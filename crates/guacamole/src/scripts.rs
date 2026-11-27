@@ -4901,6 +4901,10 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_208::way_on(name).map(str::to_owned));
         // The big battle's way out (openspec AS.404).
         placements.extend(crate::level_208::arena_exit(name).map(str::to_owned));
+        // The way to the three keys and the door (openspec AS.1070), and
+        // the robot's reveal (openspec AS.1015).
+        placements.extend(crate::level_208::keys(name).map(str::to_owned));
+        placements.extend(crate::level_208::reveal(name).map(str::to_owned));
         // Level 203's start area (openspec AS.704).
         placements.extend(crate::level_203::start(name).map(str::to_owned));
     }

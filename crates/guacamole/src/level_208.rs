@@ -321,6 +321,36 @@ pub fn arena_exit(level: &str) -> impl Iterator<Item = &'static str> {
     ARENA_EXIT.iter().copied().filter(move |_| on)
 }
 
+/// The way to the three keys and the keyed door before the robot's reveal,
+/// by name (openspec AS.1070). Provisional while it's read.
+pub const KEYS: [&str; 10] = [
+    "Wall_Spawner_Template(1)",
+    "Wall_Spawner_Template(2)",
+    "Wall_Spawner_Template(3)",
+    "Pusher",
+    "Pusher(1)",
+    "Ice_Trap_Small(17)",
+    "Ice_Trap_Small(18)",
+    "Ice_Trap_Large(12)",
+    "Ice_House(1)",
+    "Pan_Show_Keys_2",
+];
+
+/// [`KEYS`] on 208 alone.
+pub fn keys(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    KEYS.iter().copied().filter(move |_| on)
+}
+
+/// The robot's reveal (openspec AS.1015). Provisional while it's read.
+pub const REVEAL: [&str; 1] = ["IGC_AI_RobotReveal"];
+
+/// [`REVEAL`] on 208 alone.
+pub fn reveal(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    REVEAL.iter().copied().filter(move |_| on)
+}
+
 /// Level 208's snowmen, by name (openspec AS.1021): the nine placed
 /// `Snowman_Whole.ai`s, each a capsule 8 ft wide and 12 ft high solid to
 /// actors. Its script waits until a player's minion runs into it or hurts
@@ -457,6 +487,7 @@ pub const WAY: Encounter = Encounter {
         "Enemy_Chompy_Ice(36)",
         "Enemy_Chompy_Ice(37)",
         "Enemy_Chompy_Ice(38)",
+        "Enemy_BombThrower(4)",
     ],
     clones: &[],
     steered: &[],
