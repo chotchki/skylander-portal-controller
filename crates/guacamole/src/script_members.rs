@@ -617,6 +617,16 @@ fn pressure(was: bool, now: bool) -> i32 {
     }
 }
 
+/// A facing written on an actor, kept within a turn (openspec AS.348): one
+/// a whole turn or more either way taken into `[0, 360)`, the rest as is.
+pub(crate) fn one_turn(x: f32) -> f32 {
+    if x.abs() >= 360.0 {
+        x.rem_euclid(360.0)
+    } else {
+        x
+    }
+}
+
 fn float(v: Value) -> Result<f32, HostFault> {
     v.as_f32().ok_or(HostFault::Nothing)
 }
@@ -2347,7 +2357,13 @@ impl ScriptWorld {
                     _ => 0,
                 };
                 match m {
-                    Member::Facing => a.angles.facing = x,
+                    // Kept within a turn once past one (openspec AS.348;
+                    // stand-in ledger: `facing-wrap`): a beam pivot adds 45°
+                    // a press, and level 208's last crystal asks its pivot
+                    // for a facing between 5° and 90°, which it reaches only
+                    // turned past 360°. A facing within a turn either way
+                    // reads back as written (AS.1081's -135°).
+                    Member::Facing => a.angles.facing = one_turn(x),
                     // One hung from nothing turns by it about its own axis
                     // (openspec AG.60: a spinning coin's loot update writes
                     // its spin speed each tick, and AH.11's recordings have
@@ -6776,6 +6792,35 @@ mod tests {
         assert_eq!(w.angles(BALL, &mut e).map(|g| g.facing), Some(90.0));
         w.actors.get_mut(&BALL).unwrap().attach = Value::Null;
         assert_eq!(w.angles(BALL, &mut e).map(|g| g.facing), Some(9.0));
+    }
+
+    /// openspec AS.348: a facing written past a whole turn reads back within
+    /// one (a beam pivot at 280° turned twice by 45° reads 10°, which level
+    /// 208's last crystal waits on); one within a turn either way reads as
+    /// written.
+    #[test]
+    fn a_facing_written_past_a_turn_reads_back_within_one() {
+        let mut e = bench();
+        let mut w = world();
+        w.actors.insert(BALL, Actor::blank());
+        let turn = w.objs.value(Object::Facet(BALL, Facet::Orientation));
+        let facing = at("orientationmeasurement", "facing", Some(turn), None);
+        for (written, read) in [
+            (370.0, 10.0),
+            (725.0, 5.0),
+            (-400.0, 320.0),
+            (360.0, 0.0),
+            (325.0, 325.0),
+            (-135.0, -135.0),
+        ] {
+            w.set_member(&facing, Member::Facing, Value::Float(written), &mut e)
+                .unwrap();
+            assert_eq!(
+                w.get_member(&facing, Member::Facing, &mut e),
+                Ok(Value::Float(read)),
+                "{written}"
+            );
+        }
     }
 
     /// openspec AS.1081: a facing a script writes on an actor hung from
