@@ -1501,18 +1501,18 @@ impl ScriptWorld {
 
     /// A turn the scripts measure between two things on one point (openspec
     /// AS.1150: 205's close-up looked from one dummy onto the other, both
-    /// where `Global(38)`'s stood, and drew the sky): kept, with the point,
-    /// in [`ScriptWorld::onto_itself`] until a turn between them measures
-    /// again from apart. The camera's WARN reads it (`hero::step_cameras`).
+    /// where `Global(38)`'s stood, and drew the sky): each such pair kept,
+    /// with its point, in [`ScriptWorld::onto_itself`] until a turn between
+    /// them measures again from apart. The camera's WARN reads them
+    /// (`hero::step_cameras`).
     fn note_onto_itself(&mut self, from: Option<Value>, to: Option<Value>, a: Vec3, b: Vec3) {
         let pair = (from.unwrap_or(Value::Null), to.unwrap_or(Value::Null));
         if pair.0 == pair.1 {
             return;
         }
+        self.onto_itself.retain(|(p, _)| *p != pair);
         if crate::viewport::onto_itself(a, b) {
-            self.onto_itself = Some((pair.0, pair.1, a));
-        } else if self.onto_itself.is_some_and(|(x, y, _)| (x, y) == pair) {
-            self.onto_itself = None;
+            self.onto_itself.push((pair, a));
         }
     }
 
@@ -5669,17 +5669,10 @@ mod tests {
             .unwrap();
         };
         turn(&mut w, &mut e, Member::Pitch, "pitch");
-        assert_eq!(
-            w.onto_itself,
-            Some((
-                Value::Entity(from),
-                Value::Entity(to),
-                Vec3::new(3.0, 2.0, 1.0)
-            ))
-        );
+        assert_eq!(w.onto_itself(), [Vec3::new(3.0, 2.0, 1.0)]);
         w.actors.get_mut(&to).unwrap().position.x += 2.0;
         turn(&mut w, &mut e, Member::Heading, "heading");
-        assert_eq!(w.onto_itself, None);
+        assert!(w.onto_itself().is_empty());
         // An actor's turn to itself is no look between two things.
         w.get_member(
             &at(
@@ -5692,7 +5685,7 @@ mod tests {
             &mut e,
         )
         .unwrap();
-        assert_eq!(w.onto_itself, None);
+        assert!(w.onto_itself().is_empty());
         assert!(crate::viewport::onto_itself(Vec3::ONE, Vec3::ONE + 5e-4));
         assert!(!crate::viewport::onto_itself(Vec3::ONE, Vec3::ONE + 0.01));
     }

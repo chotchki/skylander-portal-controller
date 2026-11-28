@@ -3713,7 +3713,7 @@ fn on_to_the_galleon_in(setup: Setup) -> AtCali {
                     v.eye,
                     v.forward(),
                     v.eye + v.forward(),
-                    run.world.onto_itself().map(|(_, _, at)| at),
+                    &run.world.onto_itself(),
                 ),
                 None,
                 "the scripts' view looks at nothing at step {}: eye {} forward {}",

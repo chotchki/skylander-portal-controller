@@ -649,14 +649,11 @@ pub(crate) fn step_cameras(
         // turns so, naming its rig.
         // AS.1150: a turn the scripts measured from a point onto itself,
         // where the scripts' view stands.
-        let onto = match rig {
-            "scripts" => world
-                .as_deref()
-                .and_then(|w| w.onto_itself())
-                .map(|(_, _, at)| at),
-            _ => None,
+        let onto = match (rig, world.as_deref()) {
+            ("scripts", Some(w)) => w.onto_itself(),
+            _ => Vec::new(),
         };
-        let bad = viewport_degenerate(place.translation, *place.forward(), follow.drawn.aim, onto);
+        let bad = viewport_degenerate(place.translation, *place.forward(), follow.drawn.aim, &onto);
         if bad.is_some() && bad != *looked_at_nothing {
             warn!(
                 rig,

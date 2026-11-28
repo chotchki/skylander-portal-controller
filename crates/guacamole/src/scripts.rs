@@ -456,10 +456,10 @@ pub struct ScriptWorld {
     /// path ([`ScriptWorld::set_rest_nodes`]): where a clone of it stands
     /// its nodes before anything has posed it (openspec AS.1150).
     pub(crate) rest_nodes: HashMap<String, Vec<NodePose>>,
-    /// The last two things the scripts measured a turn between while they
-    /// stood on one point, and the point, until they stand apart (openspec
+    /// Each two things the scripts measured a turn between while they stood
+    /// on one point, with the point, until they stand apart (openspec
     /// AS.1150: a camera's look from a point onto itself).
-    pub(crate) onto_itself: Option<(Value, Value, Vec3)>,
+    pub(crate) onto_itself: Vec<((Value, Value), Vec3)>,
     /// Every placed light's values (openspec AH.65): a light placement's
     /// members read and write these; a clone of one copies them.
     pub(crate) light_templates: HashMap<Obj, Light>,
@@ -1037,7 +1037,7 @@ impl ScriptWorld {
             program: None,
             origin_nodes: HashMap::new(),
             rest_nodes: HashMap::new(),
-            onto_itself: None,
+            onto_itself: Vec::new(),
             light_templates: files.lights.clone(),
             emitters: files.emitters.clone(),
             lightning: HashMap::new(),
@@ -2266,11 +2266,10 @@ impl ScriptWorld {
         self.rest_nodes = nodes;
     }
 
-    /// The two things the scripts last measured a turn between while they
-    /// stood on one point, and the point, while they still do (openspec
-    /// AS.1150).
-    pub fn onto_itself(&self) -> Option<(Value, Value, Vec3)> {
-        self.onto_itself
+    /// The points where two things the scripts measured a turn between
+    /// stand on one point, while they still do (openspec AS.1150).
+    pub fn onto_itself(&self) -> Vec<Vec3> {
+        self.onto_itself.iter().map(|(_, at)| *at).collect()
     }
 
     /// Whether [`Self::set_rest_nodes`] gave any.
