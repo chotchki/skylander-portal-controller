@@ -397,6 +397,7 @@ fn actor_of(p: &Placed) -> Actor {
         facing: p.rotation[1],
         roll: p.rotation[2],
     };
+    a.origin_angles = a.angles;
     a.scale = p.scale;
     a.tint = p.tint;
     if let Some(ph) = p.physics {
@@ -3120,6 +3121,7 @@ impl ScriptWorld {
             a.angles.facing = f;
         }
         a.origin = a.position;
+        a.origin_angles = a.angles;
         // A clone of a template the level's encounter walks walks too
         // (openspec AS.54): a spawner's Chompy steered as a placed one is.
         if hero.is_none()
@@ -4053,13 +4055,17 @@ pub const BOMB_SCRIPTS: [&str; 7] = [
 /// lock's pieces `Door_Lock.ai`), and once every lock turns the door opens.
 /// Level 214's second island holds three: the first, at the way out of the
 /// gangplank's yard, opens to the key in the lobe below it. Chapter 1
-/// places none.
-pub const DOOR_SCRIPTS: [&str; 6] = [
+/// places none. Level 205's doors are metal: their lock
+/// (`Door_Lock_Intact_Metal.ai`) shatters into its pieces as the door opens,
+/// as the wooden one does (openspec AS.1121: unlisted, it hung on in the
+/// air by the open door).
+pub const DOOR_SCRIPTS: [&str; 7] = [
     "Key_Pickup_Spawner.ai",
     "Key_pickup.ai",
     "Door_Skylanders_2.ai",
     "Door_Key.ai",
     "Door_Lock_Intact_Wood.ai",
+    "Door_Lock_Intact_Metal.ai",
     "Door_Lock.ai",
 ];
 
@@ -4930,6 +4936,18 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // (openspec AS.327).
         placements.extend(
             crate::level_205::stretch_3(name)
+                .iter()
+                .map(|s| (*s).to_owned()),
+        );
+        // What level 205's broken gates and walls throw (openspec AS.1122).
+        placements.extend(
+            crate::level_205::broken_pieces(name)
+                .iter()
+                .map(|s| (*s).to_owned()),
+        );
+        // Level 205's Giants' walls (openspec AS.1120, AS.1160).
+        placements.extend(
+            crate::level_205::giant_walls(name)
                 .iter()
                 .map(|s| (*s).to_owned()),
         );

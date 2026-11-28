@@ -370,8 +370,7 @@ pub fn galleon(level: &str) -> &'static [&'static str] {
 /// woken by Cali's script already), the cannon's blocker
 /// (`Cannon_Blocker`, which only joins the set a push checks ahead of it,
 /// 4.1 m off the cannon's one straight track, so never inside a push's
-/// 29 ft, 20° cone; the walk the same to the step with it listed), the
-/// third metal wall (`Breakable_Metal_Wall(2)`, off the way) and
+/// 29 ft, 20° cone; the walk the same to the step with it listed) and
 /// Setup_004's two doors (`Interior_Door(8)`, `(6)`; its controller sets
 /// its foes at their places itself), each walked the same without.
 pub const STRETCH_3: [&str; 4] = [
@@ -386,6 +385,63 @@ pub const STRETCH_3: [&str; 4] = [
 pub fn stretch_3(level: &str) -> &'static [&'static str] {
     match level {
         LEVEL => &STRETCH_3,
+        _ => &[],
+    }
+}
+
+/// What a broken gate or metal wall on level 205 throws (openspec
+/// AS.1122), by template name (a clone runs under its template's): the
+/// metal walls' pieces (`MetalWall_Piece.ai`: each flung at a random speed
+/// under gravity, then faded and taken off) and the padlock gate's padlock,
+/// its parts and its chain link, as level 214's padlock gate lists them.
+/// Unlisted, the blown gate's pieces stood where they spawned, in the
+/// gate's own shape.
+pub const BROKEN_PIECES: [&str; 11] = [
+    "Metal Wall Piece 1",
+    "Metal Wall Piece 2",
+    "Metal Wall Piece 3",
+    "Metal Wall Piece 4",
+    "MetalWall_Brick",
+    "Padlock",
+    "Padlock_Part_02",
+    "Padlock_Part_03",
+    "Padlock_Part_04",
+    "Padlock_Part_05",
+    "Chain_Link",
+];
+
+/// The placements [`BROKEN_PIECES`] lists for the level whose archive is
+/// `level`: none on another level.
+pub fn broken_pieces(level: &str) -> &'static [&'static str] {
+    match level {
+        LEVEL => &BROKEN_PIECES,
+        _ => &[],
+    }
+}
+
+/// Level 205's Giants' walls (openspec AS.1120, AS.1160): every metal wall
+/// (`MetalWall.ai`) placed on the level but the two the push cannon breaks
+/// ([`STRETCH_3`]). A Giant's own attacks break one (its hurt check takes a
+/// Giant's titan hurt or a thrown boulder's) and nothing else does, and at
+/// its STARTUP it raises its icons at its waypoints (`Elemental_Icon_Hint`,
+/// which `Elemental_Symbol_Hints.ai` makes a `Giant_icon`, beside a
+/// `Bomb_icon` or `Canon_Icon` by its waypoints' count): what tells a kid
+/// without a Giant why it won't open. Interior 2's (`(6)`, which its
+/// house's controller wakes with the room) bars the room's far side before
+/// `Chest(1)`; `(4)` stands before `Chest(4)`, `(2)` before a loot bag and
+/// coin piles. Unlisted, each stood inert with no icon and not even a
+/// Giant got through.
+pub const GIANT_WALLS: [&str; 3] = [
+    "Breakable_Metal_Wall(6)",
+    "Breakable_Metal_Wall(4)",
+    "Breakable_Metal_Wall(2)",
+];
+
+/// The placements [`GIANT_WALLS`] lists for the level whose archive is
+/// `level`: none on another level.
+pub fn giant_walls(level: &str) -> &'static [&'static str] {
+    match level {
+        LEVEL => &GIANT_WALLS,
         _ => &[],
     }
 }
