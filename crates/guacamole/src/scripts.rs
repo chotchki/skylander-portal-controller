@@ -6861,7 +6861,14 @@ mod tests {
         );
         // A template with an actor: its clones on the actor, none loose.
         let grunt = Value::Object(GRUNT);
-        assert!(w.op(&call(Class::Spawn, Some(grunt)), &mut |_| 902, &mut NoEngine).is_ok());
+        assert!(
+            w.op(
+                &call(Class::Spawn, Some(grunt)),
+                &mut |_| 902,
+                &mut NoEngine
+            )
+            .is_ok()
+        );
         assert_eq!(
             w.elements(&clones(grunt), &mut NoEngine),
             Ok(vec![Value::Entity(902)])
