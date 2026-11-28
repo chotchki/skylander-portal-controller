@@ -1069,11 +1069,11 @@ impl ScriptWorld {
 
     /// Attach node `i` of a skinned clone nothing has posed yet, at its
     /// idle's first pose and the clone's scale ([`ScriptWorld::set_rest_nodes`],
-    /// openspec AS.1150): in the step it's spawned, before the embedder poses
-    /// it, what hangs on its node stands there, not at its pivot.
+    /// openspec AS.1150): in the step it's spawned alone, before the embedder
+    /// poses it, what hangs on its node stands there, not at its pivot.
     fn rest_node(&self, a: Handle, i: u32) -> Option<crate::script_engine::NodePose> {
         let actor = self.actors.get(&a)?;
-        if actor.obj.is_some() {
+        if actor.obj.is_some() || !self.fresh_clones.contains(&a) {
             return None;
         }
         let model = self.templates.get(&actor.template?)?.model.as_deref()?;
@@ -5637,8 +5637,9 @@ mod tests {
     }
 
     /// openspec AS.1150: a skinned clone nothing has posed reads its node at
-    /// its model's rest pose, turned by the facing the scripts read it by
-    /// (its carrier's added); with no rest pose, or posed, not.
+    /// its model's rest pose in the step it's spawned, turned by the facing
+    /// the scripts read it by (its carrier's added); with no rest pose, past
+    /// that step, or posed, not.
     #[test]
     fn a_skinned_clones_unposed_node_stands_at_its_rest_pose() {
         const CHAIN: Obj = Obj { unit: 5, index: 9 };
@@ -5660,6 +5661,7 @@ mod tests {
         c.position = Vec3::new(10.0, 0.0, 0.0);
         c.attach = Value::Entity(peg);
         w.actors.insert(clone, c);
+        w.fresh_clones.push(clone);
         let node = w.objs.value(Object::Node(clone, 0));
         assert_eq!(w.point(node, &mut e), Some(Vec3::new(10.0, 0.0, 0.0)));
         w.set_rest_nodes(HashMap::from([(
@@ -5668,10 +5670,14 @@ mod tests {
         )]));
         let at = w.point(node, &mut e).unwrap();
         assert!(at.distance(Vec3::new(10.0, 0.0, 1.0)) < 1e-5, "{at}");
+        // Past the step it was spawned in, unposed, its pivot as before.
+        w.advance(1.0 / 60.0, &mut e);
+        let pivot = w.actor(clone).unwrap().position;
+        assert_eq!(w.point(node, &mut e), Some(pivot));
         // Posed, its pose holds.
         w.set_nodes(clone, vec![NodePose::at(Vec3::new(0.0, 2.0, 0.0))]);
         let at = w.point(node, &mut e).unwrap();
-        assert!(at.distance(Vec3::new(10.0, 2.0, 0.0)) < 1e-5, "{at}");
+        assert!(at.distance(pivot + Vec3::new(0.0, 2.0, 0.0)) < 1e-5, "{at}");
     }
 
     /// openspec AS.1150: a heading or pitch measured between two actors on

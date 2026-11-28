@@ -456,6 +456,9 @@ pub struct ScriptWorld {
     /// path ([`ScriptWorld::set_rest_nodes`]): where a clone of it stands
     /// its nodes before anything has posed it (openspec AS.1150).
     pub(crate) rest_nodes: HashMap<String, Vec<NodePose>>,
+    /// The clones spawned since the last [`ScriptWorld::advance`]: only
+    /// these read [`ScriptWorld::rest_nodes`] (openspec AS.1150).
+    pub(crate) fresh_clones: Vec<Handle>,
     /// Each two things the scripts measured a turn between while they stood
     /// on one point, with the point, until they stand apart (openspec
     /// AS.1150: a camera's look from a point onto itself).
@@ -1037,6 +1040,7 @@ impl ScriptWorld {
             program: None,
             origin_nodes: HashMap::new(),
             rest_nodes: HashMap::new(),
+            fresh_clones: Vec::new(),
             onto_itself: Vec::new(),
             light_templates: files.lights.clone(),
             emitters: files.emitters.clone(),
@@ -2269,6 +2273,7 @@ impl ScriptWorld {
     /// at in the step it was spawned, before the embedder has posed it
     /// (openspec AS.1150: 205's chain, cloned at the peg's STARTUP, has the
     /// peg's talk point hung on its node and let go in the same step).
+    /// After that step one nothing poses reads its pivot as before.
     pub fn set_rest_nodes(&mut self, nodes: HashMap<String, Vec<NodePose>>) {
         self.rest_nodes = nodes;
     }
@@ -2425,6 +2430,9 @@ impl ScriptWorld {
         self.move_actors(dt, engine);
         crate::interiors::land(self, dt, engine);
         self.advance_sounds(engine);
+        // A clone's rest nodes hold for the step it's spawned in alone
+        // (openspec AS.1150, [`ScriptWorld::set_rest_nodes`]).
+        self.fresh_clones.clear();
     }
 
     /// How many actors the game's pause lets rest now (openspec AS.205).
@@ -3136,6 +3144,7 @@ impl ScriptWorld {
             a.physics.gravity_acceleration = 0.0;
         }
         self.actors.insert(h, a);
+        self.fresh_clones.push(h);
         if let Some(hero) = engine.hero(h) {
             if let Some(p) = place {
                 hero.pivot = p;
