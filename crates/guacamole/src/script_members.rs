@@ -1367,7 +1367,7 @@ impl ScriptWorld {
             && owner != h
             && let Some(q) = self.node_turn(owner, i, engine, depth - 1)
         {
-            return Some(a.held_on(angles_of(q)));
+            return Some(a.held_on_turn(q));
         }
         // Hung from another actor, it turns with it (openspec AS.76: a
         // turret's body on its base, whose facing `New Turret - Find Target`
@@ -4584,7 +4584,7 @@ impl ScriptWorld {
                 // never moved; the as-turrets review: a crane's basket, its
                 // tilt written alone, held at facing 0 as its crane swung).
                 if let Some(q) = turn {
-                    a.angles = a.held_on(angles_of(q));
+                    a.angles = a.held_on_turn(q);
                 }
                 if let (Some(now), Some(last)) = (owner_facing, a.hung_facing)
                     && now != last

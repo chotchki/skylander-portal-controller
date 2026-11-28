@@ -321,6 +321,24 @@ impl Actor {
         }
     }
 
+    /// [`Actor::held_on`] for a node turned `node`, its facing alone
+    /// written while the node is tilted or rolled (openspec AS.1140: a
+    /// card stone's blade marks, each hung on the stone's node with its
+    /// facing written for its edge): that facing is a turn in the node's own
+    /// plane, so the mark tilts with the stone; read as three angles, a mark
+    /// at 90 took the stone's tilt about its own turned axis and stood out of
+    /// the stone's plane. A node level, or other axes written (a crane's
+    /// basket, its tilt), [`Actor::held_on`] as before, to the bit.
+    pub fn held_on_turn(&self, node: Quat) -> Angles {
+        let n = angles_of(node);
+        let level = n.tilt.abs() < 1e-3 && n.roll.abs() < 1e-3;
+        if self.turned_axes != Self::FACING || level {
+            return self.held_on(n);
+        }
+        let own = Quat::from_rotation_y((self.angles.facing - n.facing).to_radians());
+        angles_of(node * own)
+    }
+
     /// Whether this clone stands in the world as something a hero meets
     /// and stands on (openspec AS.168): its collision a shape (box,
     /// capsule, sphere or cylinder), solid to actors and an actor surface,
@@ -908,6 +926,39 @@ impl Engine for NoEngine {
 
 #[cfg(test)]
 mod tests {
+
+    /// openspec AS.1140: a blade mark hung on a tilted stone's node, its
+    /// facing alone written for its edge, lies in the stone's plane at every
+    /// facing (its up the stone's up); on a level node, or with its tilt
+    /// written (a crane's basket), [`Actor::held_on`] to the bit.
+    #[test]
+    fn a_mark_on_a_tilted_node_turns_in_its_plane() {
+        let drawn = |g: Angles| guac_motion::solid::euler([g.tilt, g.facing, g.roll]);
+        let stone = guac_motion::solid::euler([-30.0, 0.0, 0.0]);
+        for facing in [0.0f32, 90.0, 180.0, 270.0] {
+            let mut mark = Actor::blank();
+            mark.angles.facing = facing;
+            mark.turned_axes = Actor::FACING;
+            let q = drawn(mark.held_on_turn(stone));
+            let up = q * Vec3::Y;
+            assert!(up.distance(stone * Vec3::Y) < 1e-4, "{facing}: up {up}");
+            // Its own forward is the stone's turned by its facing.
+            let want = stone * (Quat::from_rotation_y(facing.to_radians()) * Vec3::Z);
+            assert!((q * Vec3::Z).distance(want) < 1e-4, "{facing}");
+        }
+        let level = guac_motion::solid::euler([0.0, 40.0, 0.0]);
+        let mut basket = Actor::blank();
+        basket.angles.tilt = 12.0;
+        basket.turned_axes = Actor::TILT;
+        for node in [stone, level] {
+            assert_eq!(basket.held_on_turn(node), basket.held_on(angles_of(node)));
+        }
+        let mut mark = Actor::blank();
+        mark.angles.facing = 90.0;
+        mark.turned_axes = Actor::FACING;
+        assert_eq!(mark.held_on_turn(level), mark.held_on(angles_of(level)));
+    }
+
     use super::*;
 
     #[test]
