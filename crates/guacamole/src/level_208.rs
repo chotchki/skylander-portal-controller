@@ -351,6 +351,32 @@ pub fn reveal(level: &str) -> impl Iterator<Item = &'static str> {
     REVEAL.iter().copied().filter(move |_| on)
 }
 
+/// The fifth beam set and the level's end (openspec AS.348). Provisional
+/// while it's read.
+pub const SET_5: [&str; 15] = [
+    "15_Push_Block_Art_Crystal",
+    "Reflect_Switchbase",
+    "PvP_JumpPad_NORMAL(7)",
+    "Reflect_Start(5)",
+    "Reflect_Pivot_Round(4)",
+    "Reflect_Pivot_Round(5)",
+    "Melting_Ice_blocks_reflect_5",
+    "Melting_Ice_blocks_reflect_5(2)",
+    "Melting_Ice_blocks_reflect_5(3)",
+    "Reflect_Special_Crystal1",
+    "Reflect_Special_Start",
+    "_Temp_Level_End",
+    "IceWall",
+    "IGC_Closing_Controller",
+    "208_Outro_Landing_Pod(1)",
+];
+
+/// [`SET_5`] on 208 alone.
+pub fn set_5(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    SET_5.iter().copied().filter(move |_| on)
+}
+
 /// Level 208's snowmen, by name (openspec AS.1021): the nine placed
 /// `Snowman_Whole.ai`s, each a capsule 8 ft wide and 12 ft high solid to
 /// actors. Its script waits until a player's minion runs into it or hurts

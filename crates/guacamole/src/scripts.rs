@@ -458,6 +458,12 @@ pub struct ScriptWorld {
     pub(crate) light_templates: HashMap<Obj, Light>,
     /// Every emitter's name (openspec AH.87).
     pub(crate) emitters: HashMap<Obj, String>,
+    /// The clones of each template object that has no actor of its own (an
+    /// emitter's, a particle template's), in the order spawned: what its
+    /// `abstractplacement.clones` answers (openspec AS.348: level 208's last
+    /// crystal counts the beam ends, `Reflect_Beam_End`'s clones, near it).
+    /// A template with an actor keeps its clones on it.
+    pub(crate) loose_clones: HashMap<Obj, Vec<Handle>>,
     /// The level's lightning emitters (openspec AS.700, [`crate::lightning`]):
     /// what `particleinfo.generators` answers for, and what each clone's
     /// scripts wrote of its beam.
@@ -1031,6 +1037,7 @@ impl ScriptWorld {
             origin_nodes: HashMap::new(),
             light_templates: files.lights.clone(),
             emitters: files.emitters.clone(),
+            loose_clones: HashMap::new(),
             lightning: HashMap::new(),
             lightning_named: HashMap::new(),
             beams: HashMap::new(),
@@ -3095,6 +3102,8 @@ impl ScriptWorld {
             && let Some(ta) = self.actors.get_mut(&t)
         {
             ta.clones.push(h);
+        } else if let Value::Object(o) = template {
+            self.loose_clones.entry(o).or_default().push(h);
         }
         if let Some(t) = source
             && self.templates.get(&t).is_some_and(|p| p.script.is_some())
@@ -4923,6 +4932,7 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // the robot's reveal (openspec AS.1015).
         placements.extend(crate::level_208::keys(name).map(str::to_owned));
         placements.extend(crate::level_208::reveal(name).map(str::to_owned));
+        placements.extend(crate::level_208::set_5(name).map(str::to_owned));
         // Level 203's start area (openspec AS.704).
         placements.extend(crate::level_203::start(name).map(str::to_owned));
     }

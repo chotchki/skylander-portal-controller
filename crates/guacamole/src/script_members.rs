@@ -2825,6 +2825,20 @@ impl ScriptWorld {
             }
             Member::AttachedObjects => self.attached_to(recv.ok_or(HostFault::Nothing)?),
             Member::Clones => {
+                // A template object with no actor (an emitter's): its clones
+                // as spawned ([`ScriptWorld::loose_clones`]).
+                if let Some(Value::Object(o)) = recv
+                    && self.actor_of(recv).is_none()
+                {
+                    return Ok(self
+                        .loose_clones
+                        .get(&o)
+                        .into_iter()
+                        .flatten()
+                        .filter(|c| self.actors.get(c).is_some_and(|a| !a.removed))
+                        .map(|c| Value::Entity(*c))
+                        .collect());
+                }
                 let h = self.actor_of(recv).ok_or(HostFault::Nothing)?;
                 self.actors
                     .get(&h)
