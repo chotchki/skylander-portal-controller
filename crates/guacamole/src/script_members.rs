@@ -5659,6 +5659,7 @@ mod tests {
         let mut c = Actor::blank();
         c.template = Some(CHAIN);
         c.position = Vec3::new(10.0, 0.0, 0.0);
+        c.scale = [200.0; 3];
         c.attach = Value::Entity(peg);
         w.actors.insert(clone, c);
         w.fresh_clones.push(clone);
@@ -5668,8 +5669,9 @@ mod tests {
             "C:/m/TitanChain.mdl".to_owned(),
             vec![NodePose::at(Vec3::new(1.0, 0.0, 0.0))],
         )]));
+        // At the clone's scale (200 %): the rest node 2 m out.
         let at = w.point(node, &mut e).unwrap();
-        assert!(at.distance(Vec3::new(10.0, 0.0, 1.0)) < 1e-5, "{at}");
+        assert!(at.distance(Vec3::new(10.0, 0.0, 2.0)) < 1e-5, "{at}");
         // Past the step it was spawned in, unposed, its pivot as before.
         w.advance(1.0 / 60.0, &mut e);
         let pivot = w.actor(clone).unwrap().position;

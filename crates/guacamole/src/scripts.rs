@@ -9236,15 +9236,26 @@ mod tests {
     #[test]
     fn a_control_of_a_levels_template_skips_its_block() {
         const CHAIN: Obj = Obj { unit: 5, index: 27 };
+        const ROPE: Obj = Obj { unit: 5, index: 29 };
         let files = Files {
             placed: vec![
                 Placed::named(GRUNT, "Grunt", Some("C:/x/Grunt.ai"), RUNNING),
                 Placed::named(CHAIN, "Titan_Chain", None, 5),
+                Placed::named(ROPE, "Rope", None, RUNNING),
             ],
             ..Files::default()
         };
         let handles = headless_handles(&files);
         let mut w = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        // A running placement with no script is live: controlled.
+        let rope = Value::Entity(handles[&ROPE]);
+        assert_eq!(
+            w.op(&call(Class::Control, Some(rope)), &mut |_| 0, &mut NoEngine),
+            Ok(Answer::Run {
+                receiver: Some(rope),
+                result: Some(rope)
+            })
+        );
         let chain = Value::Entity(handles[&CHAIN]);
         assert_eq!(
             w.op(

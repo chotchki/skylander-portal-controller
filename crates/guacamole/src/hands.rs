@@ -344,10 +344,14 @@ mod tests {
         use crate::scripts::{Files, Placed, headless_handles, headless_objects};
         let chain = guac_script::Obj { unit: 5, index: 1 };
         let grunt = guac_script::Obj { unit: 5, index: 2 };
+        let peg = guac_script::Obj { unit: 5, index: 3 };
+        let rope = guac_script::Obj { unit: 5, index: 4 };
         let files = Files {
             placed: vec![
                 Placed::named(chain, "Titan_Chain", None, 5),
                 Placed::named(grunt, "Grunt", Some("C:/x/Grunt.ai"), 4),
+                Placed::named(peg, "Peg", Some("C:/x/Peg.ai"), 5),
+                Placed::named(rope, "Rope", None, 4),
             ],
             ..Files::default()
         };
@@ -429,6 +433,12 @@ mod tests {
         // A clone of the scripted one goes back to its idle.
         world.actors.get_mut(&clone).unwrap().template = Some(grunt);
         assert!(posing(&world, clone, &palette).is_empty(), "his clone");
+        // So does a clone of a scripted template, and of a scriptless live
+        // placement (AS.1150's widening reaches a scriptless template alone).
+        for (t, what) in [(peg, "a scripted template's"), (rope, "a live placement's")] {
+            world.actors.get_mut(&clone).unwrap().template = Some(t);
+            assert!(posing(&world, clone, &palette).is_empty(), "{what} clone");
+        }
         // What hangs on the chain's node rides its pose; one hung on the
         // grunt doesn't list him.
         let (boat, other) = (991, 992);
