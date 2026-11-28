@@ -3069,8 +3069,14 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
             flat(r.hero().pivot, spot) < 0.8
         });
         out.scenes.extend(to.scenes);
-        // Reached, not tapped from wherever the walk stopped.
-        assert!(to.ended, "before lock {i}: {}", run.hero().pivot);
+        // Before the lock, not tapped from wherever the walk stopped (the
+        // door's solid and the flood leave him within about 1 m of it).
+        let off = flat(run.hero().pivot, spot);
+        assert!(
+            to.ended || off < 1.5,
+            "before lock {i}: {} ({off:.2} m off)",
+            run.hero().pivot
+        );
         let d = run.placement(DOOR_208);
         let received = |r: &Run| match r.vm.local(d, "keys recieved").map(|v| r.vm.value(v)) {
             Some(guac_script::Value::Int(n)) => n,
