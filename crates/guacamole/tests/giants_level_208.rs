@@ -3069,6 +3069,8 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
             flat(r.hero().pivot, spot) < 0.8
         });
         out.scenes.extend(to.scenes);
+        // Reached, not tapped from wherever the walk stopped.
+        assert!(to.ended, "before lock {i}: {}", run.hero().pivot);
         let d = run.placement(DOOR_208);
         let received = |r: &Run| match r.vm.local(d, "keys recieved").map(|v| r.vm.value(v)) {
             Some(guac_script::Value::Int(n)) => n,

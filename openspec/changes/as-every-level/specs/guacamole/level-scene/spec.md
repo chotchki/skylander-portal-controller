@@ -348,6 +348,13 @@ Level 208's ledge bombers SHALL fall to their own bombs and its big battle SHALL
 - **WHEN** a hero beats Setup_004's floor, throws the bombers' bombs back, rides pads (4) and (5) facing north, breaks the wall, drops into the arena and fights there
 - **THEN** both bombers fall, the big battle's controller comes off with all 28 beaten, and pad (15) lands him on the plateau, with nothing stopped
 
+### Requirement: Level 208's keys, robot's reveal and end
+Level 208 SHALL end by its own scripts once its keys are used: a hero carries all three at once and each △ at the door puts one in its next lock; the third opens it, and the robot's reveal wakes the fifth beam set; pivot (4) turned, two blocks pushed onto the crystal's line and the third into its drop, pad (7) and pivot (5) wake the closing scene and the move to the hub (headless Eruptor at step 19,312; on the Mac from the reveal, no top-up).
+
+#### Scenario: From the plateau to the hub
+- **WHEN** a hero with the arena's key fetches the two far keys, taps △ before the door's locks and works the fifth set
+- **THEN** the door opens, the reveal plays, the closing scene plays and the level changes to the hub, with nothing stopped
+
 ### Requirement: Level 208's river edge
 Level 208 SHALL bring a hero who goes over the frozen river's north edge back up: the level's mesh leaves a 4 m gap where the river's floor runs to a 20 m drop, and the jump pad at the drop's foot carries him back onto the river (headless 25 s from the edge; on the Mac he was back up 5 s after reaching the pad).
 
