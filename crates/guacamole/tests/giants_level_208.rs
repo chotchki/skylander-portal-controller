@@ -2928,7 +2928,6 @@ fn turn_the_beam(run: &mut Run, stops: &mut Vec<String>, cap: u32) -> Beam {
     beam
 }
 
-
 /// The door before the robot's reveal and the three key spawners
 /// (openspec AS.1070).
 const DOOR_208: &str = "Door_Template_Skylanders_2(1)";
@@ -2993,7 +2992,11 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
             out.taken[i],
             run.hero().pivot
         );
-        assert!(out.taken[i].is_some(), "{spawner}'s key: {}", run.hero().pivot);
+        assert!(
+            out.taken[i].is_some(),
+            "{spawner}'s key: {}",
+            run.hero().pivot
+        );
     }
     let held = run
         .world
@@ -3029,7 +3032,11 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
             .clones()
             .into_iter()
             .filter(|h| run.world.name(*h) == "Key Pickup")
-            .filter_map(|h| run.world.actor(h).filter(|a| !a.removed).map(|a| a.position))
+            .filter_map(|h| run
+                .world
+                .actor(h)
+                .filter(|a| !a.removed)
+                .map(|a| a.position))
             .collect::<Vec<_>>()
     );
     assert!(by < 3.0, "at the door: {}", run.hero().pivot);
@@ -3041,12 +3048,21 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
         .clones()
         .into_iter()
         .filter(|h| run.world.name(*h) == "Door_Lock_Intact_Wood")
-        .filter_map(|h| run.world.actor(h).filter(|a| !a.removed).map(|a| a.position))
+        .filter_map(|h| {
+            run.world
+                .actor(h)
+                .filter(|a| !a.removed)
+                .map(|a| a.position)
+        })
         .filter(|p| flat(*p, door) < 8.0)
         .collect();
     locks.sort_by(|a, b| b.x.total_cmp(&a.x));
     assert_eq!(locks.len(), 3, "the door's three locks");
-    let front = heading(run.world.actor(run.placed(DOOR_208).0).map_or(198.0, |a| a.angles.facing));
+    let front = heading(
+        run.world
+            .actor(run.placed(DOOR_208).0)
+            .map_or(198.0, |a| a.angles.facing),
+    );
     for (i, lock) in locks.iter().enumerate() {
         let spot = *lock + front * 2.4;
         let to = fight_to(run, stops, &[], &[], spot, 600, &|r: &Run| {
@@ -3094,11 +3110,19 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
             .filter(|h| run.world.name(*h) == "Key Pickup")
             .filter_map(|h| run.world.actor(h).filter(|a| !a.removed).map(|a| (
                 a.position,
-                run.vm.placement_of(h).and_then(|i| run.vm.behaviour(i)).unwrap_or("-").to_owned()
+                run.vm
+                    .placement_of(h)
+                    .and_then(|i| run.vm.behaviour(i))
+                    .unwrap_or("-")
+                    .to_owned()
             )))
             .collect::<Vec<_>>()
     );
-    assert!(out.opened.is_some(), "the door: {}", behaviour(run, DOOR_208));
+    assert!(
+        out.opened.is_some(),
+        "the door: {}",
+        behaviour(run, DOOR_208)
+    );
     out
 }
 
@@ -3283,30 +3307,74 @@ fn level_208s_fifth_beam_set_ends_the_level() {
     the_reveal(&mut run, &mut stops);
     let gone = |n: &'static str| move |r: &Run| gone_actor(r, n);
     // Ice block 5(2), at pivot (4)'s 341°.
-    assert!(turn_switch(&mut run, &mut stops, SWITCH_4, 7), "to switch (4)");
-    let melted_52 = still_until(&mut run, &mut stops, 900, &gone("Melting_Ice_blocks_reflect_5(2)"));
+    assert!(
+        turn_switch(&mut run, &mut stops, SWITCH_4, 7),
+        "to switch (4)"
+    );
+    let melted_52 = still_until(
+        &mut run,
+        &mut stops,
+        900,
+        &gone("Melting_Ice_blocks_reflect_5(2)"),
+    );
     println!("5(2) gone at {melted_52:?}");
     assert!(melted_52.is_some(), "5(2) melted");
     // The crystal block onto the beam's line, then ice block 5.
-    let m14 = push_until_still(&mut run, &mut stops, "Push_Block_Template(14)", heading(240.0));
-    let m8 = push_until_still(&mut run, &mut stops, "Push_Block_Template(8)", heading(150.0));
+    let m14 = push_until_still(
+        &mut run,
+        &mut stops,
+        "Push_Block_Template(14)",
+        heading(240.0),
+    );
+    let m8 = push_until_still(
+        &mut run,
+        &mut stops,
+        "Push_Block_Template(8)",
+        heading(150.0),
+    );
     println!("pushes: 14 {m14}, 8 {m8}");
     assert!(m14 >= 1 && m8 >= 1, "the blocks moved");
-    assert!(turn_switch(&mut run, &mut stops, SWITCH_4, 5), "back to switch (4)");
-    let melted_5 = still_until(&mut run, &mut stops, 900, &gone("Melting_Ice_blocks_reflect_5"));
+    assert!(
+        turn_switch(&mut run, &mut stops, SWITCH_4, 5),
+        "back to switch (4)"
+    );
+    let melted_5 = still_until(
+        &mut run,
+        &mut stops,
+        900,
+        &gone("Melting_Ice_blocks_reflect_5"),
+    );
     println!("5 gone at {melted_5:?}");
     assert!(melted_5.is_some(), "5 melted through the crystal block");
     // Push block (7) into its drop; out of the beam's line.
-    let m7 = push_until_still(&mut run, &mut stops, "Push_Block_Template(7)", heading(330.0));
-    println!("push 7: {m7} at {:?}", run.world.actor(run.placed("Push_Block_Template(7)").0).map(|a| a.position));
+    let m7 = push_until_still(
+        &mut run,
+        &mut stops,
+        "Push_Block_Template(7)",
+        heading(330.0),
+    );
+    println!(
+        "push 7: {m7} at {:?}",
+        run.world
+            .actor(run.placed("Push_Block_Template(7)").0)
+            .map(|a| a.position)
+    );
     assert!(m7 >= 1, "block 7 moved");
     straight_to(&mut run, &mut stops, Vec3::new(-176.0, 2.8, 134.0), 600);
-    let melted_53 = still_until(&mut run, &mut stops, 900, &gone("Melting_Ice_blocks_reflect_5(3)"));
+    let melted_53 = still_until(
+        &mut run,
+        &mut stops,
+        900,
+        &gone("Melting_Ice_blocks_reflect_5(3)"),
+    );
     let special = still_until(&mut run, &mut stops, 900, &|r: &Run| {
         !r.vm.asleep(r.placement("Reflect_Special_Start"))
     });
     println!("5(3) gone at {melted_53:?}, the special start woken at {special:?}");
-    assert!(melted_53.is_some() && special.is_some(), "the special crystal powered");
+    assert!(
+        melted_53.is_some() && special.is_some(),
+        "the special crystal powered"
+    );
     // Pad (7) onto the ledge, pivot (5) turned twice.
     let pad = run.at(PAD_7);
     let below = Vec3::new(-164.8, pad.y, 171.0);
@@ -3317,7 +3385,10 @@ fn level_208s_fifth_beam_set_ends_the_level() {
     let up = ride(&mut run, &mut stops, PAD_7, pad + heading(330.0) * 30.0);
     println!("pad (7): landed at {up:?}");
     assert!(up.is_some_and(|p| p.y > 15.0), "onto the ledge: {up:?}");
-    assert!(turn_switch(&mut run, &mut stops, SWITCH_5, 2), "to switch (5)");
+    assert!(
+        turn_switch(&mut run, &mut stops, SWITCH_5, 2),
+        "to switch (5)"
+    );
     let (mut scenes, mut change) = (Vec::new(), None);
     for _ in 0..8000 {
         if let Some(cs) = cutscene_name(&run)
@@ -3336,7 +3407,10 @@ fn level_208s_fifth_beam_set_ends_the_level() {
         behaviour(&run, "IGC_Closing_Controller")
     );
     assert!(removed(&run, "_Temp_Level_End") || behaviour(&run, "_Temp_Level_End") == "done");
-    assert!(scenes.iter().any(|(_, n)| n == "208_ClosingIGC"), "the closing scene");
+    assert!(
+        scenes.iter().any(|(_, n)| n == "208_ClosingIGC"),
+        "the closing scene"
+    );
     assert_eq!(
         change.map(|(_, n)| n).as_deref(),
         Some("level_hub_2_stage_1"),

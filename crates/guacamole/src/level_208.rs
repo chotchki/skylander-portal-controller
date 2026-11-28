@@ -629,13 +629,19 @@ mod tests {
                     "{name} on {other}"
                 );
             }
-            assert_eq!(keys(other).count() + reveal(other).count() + set_5(other).count(), 0);
+            assert_eq!(
+                keys(other).count() + reveal(other).count() + set_5(other).count(),
+                0
+            );
         }
         // Bomber (4), by the third key, is walked as the level's foes are.
         assert!(WAY.placements.contains(&"Enemy_BombThrower(4)"));
         // The fifth set's other pieces aren't listed by name: the door is
         // the generic listing's.
-        assert!(!on.whitelist.lists("Door_Template_Skylanders_2(9)", "C:/l/Unlisted.ai"));
+        assert!(
+            !on.whitelist
+                .lists("Door_Template_Skylanders_2(9)", "C:/l/Unlisted.ai")
+        );
     }
 
     /// openspec AS.404: the arena's jump pad and its activator are on
@@ -784,9 +790,10 @@ mod tests {
         }
         // 208's other walls stay off until a kid's way reaches them (the
         // fifth set is on since AS.348).
-        for name in ["Wall_Spawner_Template(8)"] {
-            assert!(!on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
-        }
+        assert!(
+            !on.whitelist
+                .lists("Wall_Spawner_Template(8)", "C:/l/Unlisted.ai")
+        );
     }
 
     /// openspec AS.776: the way west of the second ice block is on 208's
