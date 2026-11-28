@@ -782,9 +782,9 @@ mod tests {
         for name in ["Wall_Spawner_Template(9)", "Snow_Push_Block_Art_Crystal"] {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
-        // 208's other walls and sets stay off until a kid's way reaches
-        // them.
-        for name in ["Wall_Spawner_Template(8)", "Reflect_Start(5)"] {
+        // 208's other walls stay off until a kid's way reaches them (the
+        // fifth set is on since AS.348).
+        for name in ["Wall_Spawner_Template(8)"] {
             assert!(!on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
     }
