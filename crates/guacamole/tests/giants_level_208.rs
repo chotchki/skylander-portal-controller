@@ -3022,22 +3022,82 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
         }
     }
     let by = flat(run.hero().pivot, door);
+    println!(
+        "at the door: him {} ({by:.2} m), keys {:?}",
+        run.hero().pivot,
+        run.world
+            .clones()
+            .into_iter()
+            .filter(|h| run.world.name(*h) == "Key Pickup")
+            .filter_map(|h| run.world.actor(h).filter(|a| !a.removed).map(|a| a.position))
+            .collect::<Vec<_>>()
+    );
     assert!(by < 3.0, "at the door: {}", run.hero().pivot);
-    for k in 0..3000u32 {
+    // Before each lock in turn, east to west, △ tapped until it takes a
+    // key: a Giant's keys float higher over him, out of a lock's reach
+    // from a spot along the door the others reach from.
+    let mut locks: Vec<Vec3> = run
+        .world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == "Door_Lock_Intact_Wood")
+        .filter_map(|h| run.world.actor(h).filter(|a| !a.removed).map(|a| a.position))
+        .filter(|p| flat(*p, door) < 8.0)
+        .collect();
+    locks.sort_by(|a, b| b.x.total_cmp(&a.x));
+    assert_eq!(locks.len(), 3, "the door's three locks");
+    let front = heading(run.world.actor(run.placed(DOOR_208).0).map_or(198.0, |a| a.angles.facing));
+    for (i, lock) in locks.iter().enumerate() {
+        let spot = *lock + front * 2.4;
+        let to = fight_to(run, stops, &[], &[], spot, 600, &|r: &Run| {
+            flat(r.hero().pivot, spot) < 0.8
+        });
+        out.scenes.extend(to.scenes);
+        let d = run.placement(DOOR_208);
+        let received = |r: &Run| match r.vm.local(d, "keys recieved").map(|v| r.vm.value(v)) {
+            Some(guac_script::Value::Int(n)) => n,
+            _ => 0,
+        };
+        for k in 0..900u32 {
+            if received(run) > i as i32 || KEY_SPAWNERS.iter().all(|n| removed(run, n)) {
+                break;
+            }
+            if let Some(cs) = cutscene_name(run)
+                && out.scenes.last().is_none_or(|(_, n)| *n != cs)
+            {
+                out.scenes.push((run.steps, cs));
+            }
+            let tap = k % 20 == 10;
+            out.taps += u32::from(tap);
+            still(run, stops, [false, false, false, tap]);
+        }
+    }
+    for _ in 0..600 {
         if KEY_SPAWNERS.iter().all(|n| removed(run, n)) {
             out.opened = Some(run.steps);
             break;
         }
-        if let Some(cs) = cutscene_name(run)
-            && out.scenes.last().is_none_or(|(_, n)| *n != cs)
-        {
-            out.scenes.push((run.steps, cs));
-        }
-        let tap = k % 20 == 10;
-        out.taps += u32::from(tap);
-        still(run, stops, [false, false, false, tap]);
+        still(run, stops, [false; 4]);
     }
-    println!("the keys: {out:?}, the door {}", behaviour(run, DOOR_208));
+    let d = run.placement(DOOR_208);
+    let loc = |n: &str| run.vm.local(d, n).map(|v| run.vm.value(v));
+    println!(
+        "the keys: {out:?}, the door {} (toggle {:?}, received {:?}, turned {:?}, carrying {:?}), keys {:?}",
+        behaviour(run, DOOR_208),
+        loc("toggle"),
+        loc("keys recieved"),
+        loc("keys turned"),
+        loc("is carrying object"),
+        run.world
+            .clones()
+            .into_iter()
+            .filter(|h| run.world.name(*h) == "Key Pickup")
+            .filter_map(|h| run.world.actor(h).filter(|a| !a.removed).map(|a| (
+                a.position,
+                run.vm.placement_of(h).and_then(|i| run.vm.behaviour(i)).unwrap_or("-").to_owned()
+            )))
+            .collect::<Vec<_>>()
+    );
     assert!(out.opened.is_some(), "the door: {}", behaviour(run, DOOR_208));
     out
 }
