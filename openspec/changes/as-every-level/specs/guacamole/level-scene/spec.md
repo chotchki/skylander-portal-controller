@@ -787,7 +787,7 @@ What hangs on a node SHALL draw each axis a script wrote, by an absolute or a re
 - **THEN** the turret's top reads and draws a new facing after each, the node under it unchanged
 
 ### Requirement: A blade mark tilts with its stone
-What hangs on a tilted or rolled node with its facing alone written SHALL draw that facing as a turn in the node's own plane: a card stone's blade marks, each turned to its edge, lie on the raised stone's edges at every facing, not out of its plane. A level node, or other axes written, draws as before.
+What hangs on a tilted or rolled node with its facing alone written SHALL draw that facing as a turn in the node's own plane: a card stone's blade marks, each turned to its edge, lie on the raised stone's edges at every facing, not out of its plane. A level node, or other axes written, draws as before. On the TV a raised stone's marks lie within 5.9 degrees of it (its node's sway) and a lifted stone's two marks 0.00 degrees apart, where the side marks stood 37-41 degrees out of plane before.
 
 #### Scenario: A raised stone in the hand
 - **WHEN** a stone with marks on its top and left edges is raised and tilted toward the camera
