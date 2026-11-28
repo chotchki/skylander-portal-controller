@@ -6816,6 +6816,59 @@ mod tests {
         assert_eq!(world.emitter_placement(902), None, "no actor");
     }
 
+    /// openspec AS.348 (as-208-keys2-review): a template object with no
+    /// actor of its own (an emitter's, level 208's `Reflect_Beam_End`) keeps
+    /// the clones spawned from it, in order, and its
+    /// `abstractplacement.clones` answers them, less any removed; a
+    /// template with an actor keeps its clones on the actor, as before.
+    #[test]
+    fn an_actorless_templates_clones_are_kept_and_answered() {
+        const END: Obj = Obj { unit: 4, index: 12 };
+        let files = Files {
+            placed: vec![Placed::named(GRUNT, "Grunt", None, RUNNING)],
+            emitters: HashMap::from([(END, "Reflect_Beam_End".to_owned())]),
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let mut w = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        let clones = |r| at("abstractplacement", "clones", Some(r));
+        let end = Value::Object(END);
+        assert_eq!(w.elements(&clones(end), &mut NoEngine), Ok(vec![]));
+        for h in [900, 901] {
+            assert_eq!(
+                w.op(&call(Class::Spawn, Some(end)), &mut |_| h, &mut NoEngine),
+                Ok(Answer::Run {
+                    receiver: Some(Value::Entity(h)),
+                    result: Some(Value::Entity(h))
+                })
+            );
+        }
+        assert_eq!(
+            w.elements(&clones(end), &mut NoEngine),
+            Ok(vec![Value::Entity(900), Value::Entity(901)])
+        );
+        assert_eq!(
+            w.op(
+                &call(Class::Remove, Some(Value::Entity(900))),
+                &mut |_| 0,
+                &mut NoEngine
+            ),
+            Ok(Answer::Done)
+        );
+        assert_eq!(
+            w.elements(&clones(end), &mut NoEngine),
+            Ok(vec![Value::Entity(901)])
+        );
+        // A template with an actor: its clones on the actor, none loose.
+        let grunt = Value::Object(GRUNT);
+        assert!(w.op(&call(Class::Spawn, Some(grunt)), &mut |_| 902, &mut NoEngine).is_ok());
+        assert_eq!(
+            w.elements(&clones(grunt), &mut NoEngine),
+            Ok(vec![Value::Entity(902)])
+        );
+        assert!(!w.loose_clones.contains_key(&GRUNT));
+    }
+
     /// openspec AS.700: a level's lightning emitter answers its generators
     /// as itself, its width (the template's, in feet, until a script writes
     /// one) and the target a script sets, which the TV reads as the beam's
