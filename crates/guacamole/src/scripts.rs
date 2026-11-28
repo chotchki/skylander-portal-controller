@@ -1488,15 +1488,22 @@ impl ScriptWorld {
     }
 
     /// Whether `h` is a file's placement held as a template (file state 5)
-    /// rather than as a live placement: the card game's `CardGameManager`
-    /// (openspec AS.366), level 205's `Titan_Chain` (AS.1150).
+    /// that a `control` takes for no live placement: one of the card game's
+    /// streams (openspec AS.366: the board's `CardGameManager`), or one with
+    /// no script of its own (AS.1150: level 205's `Titan_Chain`, 214's
+    /// `Chain_titan_Pull`). A level's template with a script is controlled as
+    /// before: a script may set one up before cloning it.
     pub(crate) fn file_template(&self, h: Handle) -> bool {
         const TEMPLATE: u32 = 5;
         self.actors
             .get(&h)
             .and_then(|a| a.obj)
-            .and_then(|o| self.templates.get(&o))
-            .is_some_and(|p| p.activity_state == TEMPLATE)
+            .and_then(|o| Some((o, self.templates.get(&o)?)))
+            .is_some_and(|(o, p)| {
+                p.activity_state == TEMPLATE
+                    && (p.script.is_none()
+                        || self.card_streams.units.iter().any(|(_, u)| *u == o.unit))
+            })
     }
 
     /// The level placement named `name` in the file linked as `unit`, by
@@ -2860,10 +2867,11 @@ impl ScriptWorld {
                 }
                 match (first, target) {
                     (_, Some(h)) if self.actors.get(&h).is_some_and(|k| k.removed) => Answer::Skip,
-                    // A file's template is no live placement to control:
-                    // the block is skipped, so the script spawns its clone
-                    // from it, as the original's controller does (openspec
-                    // AS.366: the card board's `CardGameManager`; AS.1150:
+                    // A card stream's template, or a level's with no
+                    // script, is no live placement to control: the block is
+                    // skipped, so the script spawns its clone from it, as
+                    // the original's controller does (openspec AS.366: the
+                    // card board's `CardGameManager`; AS.1150:
                     // `TitanChainPull.ai` controls the chain 205's level
                     // definition hands it, else spawns one at the peg, and
                     // only the spawn writes the `chain` its close-up's
@@ -9213,8 +9221,9 @@ mod tests {
     }
 
     /// openspec AS.1150: a `control` of a level's own template (file state
-    /// 5, 205's `Titan_Chain`) skips its block, so the script spawns its
-    /// clone from it; a running placement's runs with it.
+    /// 5) with no script of its own (205's `Titan_Chain`) skips its block,
+    /// so the script spawns its clone from it; a running placement's, and a
+    /// scripted template's, run with it.
     #[test]
     fn a_control_of_a_levels_template_skips_its_block() {
         const CHAIN: Obj = Obj { unit: 5, index: 27 };
@@ -9249,6 +9258,22 @@ mod tests {
             })
         );
         assert!(w.file_template(handles[&CHAIN]) && !w.file_template(handles[&GRUNT]));
+        // A level's template with a script of its own is controlled.
+        const SCRIPTED: Obj = Obj { unit: 5, index: 28 };
+        let files = Files {
+            placed: vec![Placed::named(SCRIPTED, "Peg", Some("C:/x/Peg.ai"), 5)],
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let mut w = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        let peg = Value::Entity(handles[&SCRIPTED]);
+        assert_eq!(
+            w.op(&call(Class::Control, Some(peg)), &mut |_| 0, &mut NoEngine),
+            Ok(Answer::Run {
+                receiver: Some(peg),
+                result: Some(peg)
+            })
+        );
     }
 
     #[test]

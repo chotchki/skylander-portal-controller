@@ -117,7 +117,7 @@ From the step a card game's board goes until the pirate's scene aims the view, t
 - **THEN** no frame between the board and the pirate's scene or loot shows the board's empty place
 
 ### Requirement: A chain peg spawns the chain it's handed as a template
-A `control` of a placement its file holds as a template SHALL skip its block, so a script that controls what it's handed or else spawns a clone takes the spawn: level 205's and 214's chain pegs spawn their chains at the peg, and the chain pull's close-up looks from one of the chain's nodes to another, never from a point onto itself.
+A `control` of a placement its file holds as a template with no script of its own SHALL skip its block, so a script that controls what it's handed or else spawns a clone takes the spawn: level 205's and 214's chain pegs spawn their chains at the peg, and the chain pull's close-up looks from one of the chain's nodes to another, never from a point onto itself.
 
 #### Scenario: A Giant takes 205's chain
 - **WHEN** a Giant takes the chain and mashes
