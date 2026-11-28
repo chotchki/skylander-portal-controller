@@ -322,7 +322,29 @@ pub fn arena_exit(level: &str) -> impl Iterator<Item = &'static str> {
 }
 
 /// The way to the three keys and the keyed door before the robot's reveal,
-/// by name (openspec AS.1070). Provisional while it's read.
+/// by name (openspec AS.1070). The door (`Door_Template_Skylanders_2(1)`,
+/// [`crate::scripts::DOOR_SCRIPTS`]' family, on the generic listing) wants
+/// three keys at once, its id; one is the big battle's, the other two lie
+/// east and north-east of the plateau, past what's listed here:
+/// - **Three brick walls** (`Wall_Spawner_Template(1)`, `(2)`, `(3)`,
+///   [`EXIT`]'s family): unlisted, each an invisible box no attack beat.
+///   Listed, each lays its bricks as he comes in range and a few hits take
+///   it off: (1) on the way north, (3) before `Key Spawner(2)`, (2) by the
+///   long-range key.
+/// - **Two pushers** (`Pusher`, `Pusher(1)`, `Velocity_pusher.ai`) by the
+///   long-range key: a player in one, facing within 45° of its own facing,
+///   is pushed along it.
+/// - **Three ice traps** (`Ice_Trap_Small(17)`, `(18)`, `Ice_Trap_Large(12)`,
+///   `Ice_Trap.ai`) round the bomber's ledge: an unkillable bumper that
+///   throws back and hurts what touches it; unlisted, a box that did nothing.
+/// - **The ice crypt** (`Ice_House(1)`, `Ice_Crypt_Explode.ai`) by the
+///   bomber: a bomb bursting on it blows it open over its loot.
+/// - **The keys' pan** (`Pan_Show_Keys_2`, by the door): as a key goes in
+///   with others still out it pans to each; with all three spawners off it
+///   wakes the robot's reveal ([`REVEAL`]) and goes.
+///
+/// The keys follow the hero who walks into them, all three at once; at the
+/// door each tap of △ puts one in its lock, and the third opens it.
 pub const KEYS: [&str; 10] = [
     "Wall_Spawner_Template(1)",
     "Wall_Spawner_Template(2)",
@@ -342,7 +364,10 @@ pub fn keys(level: &str) -> impl Iterator<Item = &'static str> {
     KEYS.iter().copied().filter(move |_| on)
 }
 
-/// The robot's reveal (openspec AS.1015). Provisional while it's read.
+/// The robot's reveal behind the door (openspec AS.1015,
+/// `208_IGC_RobotReveal.ai`): a player in its box stops, its two pans play
+/// with the AI's lines (△ skips), and it wakes the fifth set's start
+/// ([`SET_5`]) and goes.
 pub const REVEAL: [&str; 1] = ["IGC_AI_RobotReveal"];
 
 /// [`REVEAL`] on 208 alone.
@@ -351,8 +376,26 @@ pub fn reveal(level: &str) -> impl Iterator<Item = &'static str> {
     REVEAL.iter().copied().filter(move |_| on)
 }
 
-/// The fifth beam set and the level's end (openspec AS.348). Provisional
-/// while it's read.
+/// The fifth beam set and the level's end, by name (openspec AS.348). The
+/// set's start (`Reflect_Start(5)`) beams at pivot (4), whose switch (a
+/// `Reflect_Switchbase` clone: the set's switches are the plain template,
+/// not [`BEAM`]'s `_ICE` one) turns it 45° a press. A kid:
+/// - turns pivot (4) round to 341° (seven presses): its beam melts ice
+///   block `5(2)`, which stands across the way to jump pad (7);
+/// - pushes the snow block (14) west off its spot and the crystal block (8)
+///   (its art `15_Push_Block_Art_Crystal`, `Reflect_Square.ai`) south-east
+///   onto it, then turns pivot (4) on to 206° (five presses): the crystal
+///   relays its beam north-west along 330° into ice block `5`, which melts,
+///   opening the way west;
+/// - pushes the snow block (7) north-west off the same line into the drop
+///   at its track's end: the beam goes on through ice block `5(3)` to the
+///   special crystal (`Reflect_Special_Crystal1`, `208_Special_Crystal.ai`),
+///   which beams up to the ledge above and wakes the special start there,
+///   aimed at pivot (5) (a pan shows it);
+/// - rides pad (7) up onto the ledge and turns pivot (5) twice: at a facing
+///   between 5° and 90° the crystal wakes `_Temp_Level_End`, which wakes the
+///   closing scene (`IGC_Closing_Controller`, with its ice wall `IceWall`
+///   and landing pod), whose `Game - Level End` names the hub.
 pub const SET_5: [&str; 15] = [
     "15_Push_Block_Art_Crystal",
     "Reflect_Switchbase",
@@ -566,6 +609,35 @@ mod tests {
         }
     }
 
+    /// openspec AS.1070, AS.1015, AS.348: the way to the keys, the reveal
+    /// and the fifth set with the level's end are on 208's listing and on
+    /// no other level's; the door and the key spawners stay the generic
+    /// listing's, by script.
+    #[test]
+    fn level_208s_keys_reveal_and_fifth_set_are_on_its_listing_alone() {
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert_eq!(keys(LEVEL).collect::<Vec<_>>(), KEYS);
+        assert_eq!(reveal(LEVEL).collect::<Vec<_>>(), REVEAL);
+        assert_eq!(set_5(LEVEL).collect::<Vec<_>>(), SET_5);
+        for other in ["level_202", "level_205_piratecards", "level_201"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            for name in KEYS.iter().chain(&REVEAL).chain(&SET_5) {
+                assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+                assert!(
+                    !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
+                    "{name} on {other}"
+                );
+            }
+            assert_eq!(keys(other).count() + reveal(other).count() + set_5(other).count(), 0);
+        }
+        // Bomber (4), by the third key, is walked as the level's foes are.
+        assert!(WAY.placements.contains(&"Enemy_BombThrower(4)"));
+        // The fifth set's other pieces aren't listed by name: the door is
+        // the generic listing's.
+        assert!(!on.whitelist.lists("Door_Template_Skylanders_2(9)", "C:/l/Unlisted.ai"));
+    }
+
     /// openspec AS.404: the arena's jump pad and its activator are on
     /// 208's listing and on no other level's.
     #[test]
@@ -744,12 +816,7 @@ mod tests {
         ] {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
-        for name in [
-            "Wall_Spawner_Template(8)",
-            "Reflect_Start(5)",
-            "Melting_Ice_blocks_reflect_5",
-            "Ice_Trap_Large(1)",
-        ] {
+        for name in ["Wall_Spawner_Template(8)", "Ice_Trap_Large(1)"] {
             assert!(!on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
     }

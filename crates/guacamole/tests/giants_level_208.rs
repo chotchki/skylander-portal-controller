@@ -2094,6 +2094,14 @@ fn to_the_big_battle() -> (Run, Vec<String>) {
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_208s_big_battle_by_its_own_triggers() {
+    let (_, stops) = big_battle_won();
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// [`level_208s_big_battle_by_its_own_triggers`], asserted as it goes: the
+/// run on the plateau where pad (15) set him down, the arena's key over him.
+fn big_battle_won() -> (Run, Vec<String>) {
     let (mut run, mut stops) = to_the_big_battle();
     let place = run.at(SETUP_005_CONTROLLER);
     let full = run.health().expect("his health");
@@ -2186,8 +2194,7 @@ fn level_208s_big_battle_by_its_own_triggers() {
     println!("pad (15): landed at {out:?}");
     let out = out.expect("pad (15) carried him");
     assert!(out.y > -2.0, "onto the plateau: {out}");
-    assert!(stops.is_empty(), "{stops:#?}");
-    println!("load at end: {}", load());
+    (run, stops)
 }
 
 /// Whether the hero carries a key (its pickup grabbed by the player: it
@@ -2919,4 +2926,362 @@ fn turn_the_beam(run: &mut Run, stops: &mut Vec<String>, cap: u32) -> Beam {
         step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
     }
     beam
+}
+
+
+/// The door before the robot's reveal and the three key spawners
+/// (openspec AS.1070).
+const DOOR_208: &str = "Door_Template_Skylanders_2(1)";
+const KEY_SPAWNERS: [&str; 3] = [
+    "Key Spawner(1)",
+    "Key Spawner(1)_needs long acti-range",
+    "Key Spawner(2)",
+];
+/// The brick walls on the way to the keys, wall (4) on the way back east
+/// from the plateau among them.
+const KEY_WALLS: [&str; 4] = [
+    "Wall_Spawner_Template(4)",
+    "Wall_Spawner_Template(1)",
+    "Wall_Spawner_Template(2)",
+    "Wall_Spawner_Template(3)",
+];
+const REVEAL_208: &str = "IGC_AI_RobotReveal";
+
+/// What fetching the keys and opening the door took
+/// ([`keys_to_the_door`]).
+#[derive(Debug, Default)]
+struct Keys {
+    /// The step each far key was taken, `Key Spawner(2)`'s then the
+    /// long-range one's.
+    taken: [Option<u32>; 2],
+    /// △ taps at the door, and the step it opened.
+    taps: u32,
+    opened: Option<u32>,
+    /// His health set back (every 600 steps of the walk).
+    top_ups: u32,
+    /// The cutscenes (the keys' pans) and their first steps.
+    scenes: Vec<(u32, String)>,
+}
+
+/// The two far keys fetched and all three used at the door, as a kid does it
+/// with the arena's key already over him: east off the plateau through wall
+/// (4), north through walls (1) and (3) to `Key Spawner(2)`'s key, east to
+/// the long-range one by wall (2) (each wall beaten with the attack as he
+/// meets it, AS.1014's walk), back west to the door; there △ tapped every
+/// 20 steps, one key into its lock a tap, until the three spawners are off.
+/// His health set back every 600 steps.
+fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
+    let mut out = Keys::default();
+    let full = run.health().expect("his health");
+    assert!(key_held(run), "the arena's key over him");
+    let spawners = [KEY_SPAWNERS[2], KEY_SPAWNERS[1]];
+    for (i, spawner) in spawners.into_iter().enumerate() {
+        let at = run.at(spawner);
+        for _ in 0..12 {
+            out.top_ups += u32::from(top_up(run, full));
+            let f = fight_to(run, stops, &KEY_WALLS, &[], at, 600, &|r: &Run| {
+                flat(r.hero().pivot, at) < 1.5
+            });
+            out.scenes.extend(f.scenes);
+            if f.ended {
+                out.taken[i] = Some(run.steps);
+                break;
+            }
+        }
+        println!(
+            "{spawner}: taken at {:?}, him at {}",
+            out.taken[i],
+            run.hero().pivot
+        );
+        assert!(out.taken[i].is_some(), "{spawner}'s key: {}", run.hero().pivot);
+    }
+    let held = run
+        .world
+        .clones()
+        .into_iter()
+        .filter(|h| {
+            run.world.name(*h) == "Key Pickup"
+                && run
+                    .vm
+                    .placement_of(*h)
+                    .and_then(|i| run.vm.behaviour(i))
+                    .is_some_and(|b| b == "grabbed by player")
+        })
+        .count();
+    assert_eq!(held, 3, "three keys over him");
+    // Up against the door (its solid holds him 2.4 m from its middle).
+    let door = run.at(DOOR_208);
+    for _ in 0..12 {
+        out.top_ups += u32::from(top_up(run, full));
+        let f = fight_to(run, stops, &[], &[], door, 600, &|r: &Run| {
+            flat(r.hero().pivot, door) < 1.5
+        });
+        out.scenes.extend(f.scenes);
+        if flat(run.hero().pivot, door) < 3.0 {
+            break;
+        }
+    }
+    let by = flat(run.hero().pivot, door);
+    assert!(by < 3.0, "at the door: {}", run.hero().pivot);
+    for k in 0..3000u32 {
+        if KEY_SPAWNERS.iter().all(|n| removed(run, n)) {
+            out.opened = Some(run.steps);
+            break;
+        }
+        if let Some(cs) = cutscene_name(run)
+            && out.scenes.last().is_none_or(|(_, n)| *n != cs)
+        {
+            out.scenes.push((run.steps, cs));
+        }
+        let tap = k % 20 == 10;
+        out.taps += u32::from(tap);
+        still(run, stops, [false, false, false, tap]);
+    }
+    println!("the keys: {out:?}, the door {}", behaviour(run, DOOR_208));
+    assert!(out.opened.is_some(), "the door: {}", behaviour(run, DOOR_208));
+    out
+}
+
+/// Through the open door into the robot's reveal (openspec AS.1015): the
+/// stick at it until its scene starts, then still until it's over and the
+/// stick his again. The scenes it played.
+fn the_reveal(run: &mut Run, stops: &mut Vec<String>) -> Vec<(u32, String)> {
+    let at = run.at(REVEAL_208);
+    let f = fight_to(run, stops, &[], &[], at, 3000, &|r: &Run| {
+        cutscene_name(r).is_some() || removed(r, REVEAL_208)
+    });
+    assert!(f.ended, "into the reveal: {}", run.hero().pivot);
+    let mut scenes = f.scenes;
+    for _ in 0..3000 {
+        if let Some(cs) = cutscene_name(run)
+            && scenes.last().is_none_or(|(_, n)| *n != cs)
+        {
+            scenes.push((run.steps, cs));
+        }
+        if removed(run, REVEAL_208)
+            && cutscene_name(run).is_none()
+            && !guacamole::anchors::scene_holds(&run.vm)
+        {
+            break;
+        }
+        still(run, stops, [false; 4]);
+    }
+    println!(
+        "the reveal: {scenes:?}, over at {}, the fifth set's start {}",
+        run.steps,
+        behaviour(run, "Reflect_Start(5)")
+    );
+    assert!(removed(run, REVEAL_208), "the reveal over");
+    assert!(!scenes.is_empty(), "its scene played");
+    assert!(
+        !run.vm.asleep(run.placement("Reflect_Start(5)")),
+        "the fifth set's start woken"
+    );
+    scenes
+}
+
+/// The plateau as pad (15) leaves him, the shorter way: a fresh 208 as
+/// `character`, its intro over, the arena's key taken by setting him down
+/// beside its spawner, and him set down on the plateau where pad (15) lands
+/// ([`PLATEAU_NORTH`]).
+fn on_the_plateau_with_the_arenas_key(character: Option<Character>) -> (Run, Vec<String>) {
+    let mut stops = Vec::new();
+    let mut run = joined_208_as(character, &mut stops);
+    for k in 0..6000u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if k > 200 && scene_of(&run).is_none() && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    let spawner = run.at("Key Spawner(1)");
+    run.put(spawner + Vec3::new(1.0, 0.5, 0.0), -90.0);
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(key_held(&run), "the arena's key taken");
+    run.put(Vec3::new(-192.1, 0.5, 90.1), 0.0);
+    for _ in 0..30 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    (run, stops)
+}
+
+/// openspec AS.1070, AS.1015: from pad (15)'s landing after the big battle
+/// ([`big_battle_won`], Eruptor), the two far keys fetched past walls (4),
+/// (1), (3) and (2) and the three used at the door, then through it into
+/// the robot's reveal, which plays and wakes the fifth set.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_keys_door_and_reveal_from_pad_15s_landing() {
+    let (mut run, mut stops) = big_battle_won();
+    let from = run.steps;
+    let keys = keys_to_the_door(&mut run, &mut stops);
+    let reveal = the_reveal(&mut run, &mut stops);
+    println!(
+        "keys to the reveal's end: {} steps; {keys:?}; reveal {reveal:?}",
+        run.steps - from
+    );
+    for n in KEY_WALLS {
+        assert!(removed(&run, n), "{n} beaten");
+    }
+    assert!(removed(&run, "Pan_Show_Keys_2"), "the keys' pan done");
+    assert!(keys.top_ups <= 4, "{} top-ups", keys.top_ups);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1070, AS.1015: the same with a melee hero (Ninjini), set
+/// down where pad (15) lands with the arena's key
+/// ([`on_the_plateau_with_the_arenas_key`]).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_keys_door_and_reveal_with_a_melee_hero() {
+    println!("load at start: {}", load());
+    let (mut run, mut stops) = on_the_plateau_with_the_arenas_key(Some(NINJINI));
+    let keys = keys_to_the_door(&mut run, &mut stops);
+    let reveal = the_reveal(&mut run, &mut stops);
+    println!("{keys:?}; reveal {reveal:?}; step {}", run.steps);
+    assert!(keys.top_ups <= 4, "{} top-ups", keys.top_ups);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// Pivot (4)'s and pivot (5)'s switches (openspec AS.348), and where pad
+/// (7)'s ride is aimed: north-west onto the ledge above.
+const SWITCH_4: Vec3 = Vec3::new(-153.9, 2.8, 140.6);
+const SWITCH_5: Vec3 = Vec3::new(-191.3, 18.5, 170.8);
+const PAD_7: &str = "PvP_JumpPad_NORMAL(7)";
+
+/// To `switch` over the flood's cells, then the talk button there `presses`
+/// times, 120 steps apart. Whether he got there.
+fn turn_switch(run: &mut Run, stops: &mut Vec<String>, switch: Vec3, presses: u32) -> bool {
+    let to = fight_to(run, stops, &[], &[], switch, 4000, &|r: &Run| {
+        flat(r.hero().pivot, switch) < 2.0
+    });
+    if !to.ended {
+        return false;
+    }
+    for _ in 0..presses {
+        for k in 0..120u32 {
+            still(run, stops, [false, false, false, k == 0]);
+        }
+    }
+    true
+}
+
+/// `steps` with the stick let go, until `done` holds; the step it did.
+fn still_until(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    steps: u32,
+    done: &dyn Fn(&Run) -> bool,
+) -> Option<u32> {
+    for _ in 0..steps {
+        if done(run) {
+            return Some(run.steps);
+        }
+        still(run, stops, [false; 4]);
+    }
+    done(run).then_some(run.steps)
+}
+
+/// The full stick straight at `to` until within a metre of it, or `cap`.
+fn straight_to(run: &mut Run, stops: &mut Vec<String>, to: Vec3, cap: u32) {
+    for _ in 0..cap {
+        let me = run.hero().pivot;
+        if flat(me, to) < 1.0 {
+            break;
+        }
+        run.bench.view = (to.x - me.x).atan2(to.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    run.bench.hold_view = false;
+}
+
+/// The direction `deg` degrees round from north.
+fn heading(deg: f32) -> Vec3 {
+    Vec3::new(deg.to_radians().sin(), 0.0, deg.to_radians().cos())
+}
+
+/// openspec AS.348: the fifth beam set to the level's end by its own
+/// triggers, Eruptor from where pad (15) lands
+/// ([`on_the_plateau_with_the_arenas_key`]): the keys and the reveal as
+/// above, then as `level_208::SET_5` has a kid work it: pivot (4) turned to
+/// 341° (ice block 5(2) melts); push block (14) pushed off its spot and the
+/// crystal block (8) onto it; pivot (4) on to 206° (the crystal relays into
+/// ice block 5, which melts); push block (7) pushed into its drop (ice block
+/// 5(3) melts and the special crystal wakes the special start above); pad
+/// (7) ridden onto the ledge; pivot (5) turned twice; the closing scene to
+/// its level change, the hub.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_fifth_beam_set_ends_the_level() {
+    println!("load at start: {}", load());
+    let (mut run, mut stops) = on_the_plateau_with_the_arenas_key(None);
+    keys_to_the_door(&mut run, &mut stops);
+    the_reveal(&mut run, &mut stops);
+    let gone = |n: &'static str| move |r: &Run| gone_actor(r, n);
+    // Ice block 5(2), at pivot (4)'s 341°.
+    assert!(turn_switch(&mut run, &mut stops, SWITCH_4, 7), "to switch (4)");
+    let melted_52 = still_until(&mut run, &mut stops, 900, &gone("Melting_Ice_blocks_reflect_5(2)"));
+    println!("5(2) gone at {melted_52:?}");
+    assert!(melted_52.is_some(), "5(2) melted");
+    // The crystal block onto the beam's line, then ice block 5.
+    let m14 = push_until_still(&mut run, &mut stops, "Push_Block_Template(14)", heading(240.0));
+    let m8 = push_until_still(&mut run, &mut stops, "Push_Block_Template(8)", heading(150.0));
+    println!("pushes: 14 {m14}, 8 {m8}");
+    assert!(m14 >= 1 && m8 >= 1, "the blocks moved");
+    assert!(turn_switch(&mut run, &mut stops, SWITCH_4, 5), "back to switch (4)");
+    let melted_5 = still_until(&mut run, &mut stops, 900, &gone("Melting_Ice_blocks_reflect_5"));
+    println!("5 gone at {melted_5:?}");
+    assert!(melted_5.is_some(), "5 melted through the crystal block");
+    // Push block (7) into its drop; out of the beam's line.
+    let m7 = push_until_still(&mut run, &mut stops, "Push_Block_Template(7)", heading(330.0));
+    println!("push 7: {m7} at {:?}", run.world.actor(run.placed("Push_Block_Template(7)").0).map(|a| a.position));
+    assert!(m7 >= 1, "block 7 moved");
+    straight_to(&mut run, &mut stops, Vec3::new(-176.0, 2.8, 134.0), 600);
+    let melted_53 = still_until(&mut run, &mut stops, 900, &gone("Melting_Ice_blocks_reflect_5(3)"));
+    let special = still_until(&mut run, &mut stops, 900, &|r: &Run| {
+        !r.vm.asleep(r.placement("Reflect_Special_Start"))
+    });
+    println!("5(3) gone at {melted_53:?}, the special start woken at {special:?}");
+    assert!(melted_53.is_some() && special.is_some(), "the special crystal powered");
+    // Pad (7) onto the ledge, pivot (5) turned twice.
+    let pad = run.at(PAD_7);
+    let below = Vec3::new(-164.8, pad.y, 171.0);
+    let to = fight_to(&mut run, &mut stops, &[], &[], below, 3000, &|r: &Run| {
+        flat(r.hero().pivot, below) < 1.5
+    });
+    assert!(to.ended, "below pad (7): {}", run.hero().pivot);
+    let up = ride(&mut run, &mut stops, PAD_7, pad + heading(330.0) * 30.0);
+    println!("pad (7): landed at {up:?}");
+    assert!(up.is_some_and(|p| p.y > 15.0), "onto the ledge: {up:?}");
+    assert!(turn_switch(&mut run, &mut stops, SWITCH_5, 2), "to switch (5)");
+    let (mut scenes, mut change) = (Vec::new(), None);
+    for _ in 0..8000 {
+        if let Some(cs) = cutscene_name(&run)
+            && scenes.last().is_none_or(|(_, n): &(u32, String)| *n != cs)
+        {
+            scenes.push((run.steps, cs));
+        }
+        if let Some(c) = run.world.level_change() {
+            change = Some((run.steps, c.name.clone()));
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!(
+        "the end: scenes {scenes:?}, change {change:?}, the closing {}",
+        behaviour(&run, "IGC_Closing_Controller")
+    );
+    assert!(removed(&run, "_Temp_Level_End") || behaviour(&run, "_Temp_Level_End") == "done");
+    assert!(scenes.iter().any(|(_, n)| n == "208_ClosingIGC"), "the closing scene");
+    assert_eq!(
+        change.map(|(_, n)| n).as_deref(),
+        Some("level_hub_2_stage_1"),
+        "to the hub"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
 }
