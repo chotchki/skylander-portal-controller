@@ -5605,6 +5605,37 @@ mod tests {
         assert!(lands_on(Vec3::new(0.0, 0.0, 20.0), Vec3::NEG_Z));
     }
 
+    /// openspec AS.1140: a blade mark hung on a raised stone's posed node,
+    /// its facing written for its edge, is placed in the stone's plane (its
+    /// up the stone's up), as its facing reads to the scripts.
+    #[test]
+    fn a_mark_hung_on_a_tilted_stone_is_placed_in_its_plane() {
+        let mut w = world();
+        let mut e = bench();
+        let (stone, mark) = (0x6000_0041, 0x6000_0042);
+        w.actors.insert(stone, Actor::blank());
+        let tilt = guac_motion::solid::euler([-30.0, 0.0, 0.0]);
+        w.set_nodes(
+            stone,
+            vec![NodePose {
+                at: Vec3::new(0.0, 0.5, 0.0),
+                turn: tilt,
+            }],
+        );
+        let mut m = Actor::blank();
+        m.attach = w.objs.value(Object::Node(stone, 0));
+        m.angles.facing = 90.0;
+        m.turned_axes = Actor::FACING;
+        w.actors.insert(mark, m);
+        w.place_hung(&mut e);
+        let g = w.actor(mark).unwrap().angles;
+        let up = guac_motion::solid::euler([g.tilt, g.facing, g.roll]) * Vec3::Y;
+        assert!(up.distance(tilt * Vec3::Y) < 1e-4, "up {up} angles {g:?}");
+        let read = w.angles(mark, &mut e).unwrap();
+        let up = guac_motion::solid::euler([read.tilt, read.facing, read.roll]) * Vec3::Y;
+        assert!(up.distance(tilt * Vec3::Y) < 1e-4, "read up {up}");
+    }
+
     /// openspec AS.1150: a skinned clone nothing has posed reads its node at
     /// its model's rest pose, turned by the facing the scripts read it by
     /// (its carrier's added); with no rest pose, or posed, not.
