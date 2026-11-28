@@ -920,7 +920,14 @@ impl ScriptWorld {
         }
         let at = a.position;
         let origin = at + Vec3::Y * 0.1;
-        let actors = self.actor_bodies(engine);
+        // Never its own solid (openspec AS.1185): the seam moves a prop's
+        // solid to its actor after the step, so a script that moves its
+        // actor and reads its ground in one tick met its own solid where it
+        // stood. Level 205's east push block, woken in its pit, read its
+        // own top 0.2 m under it, took itself for no block in a pit and
+        // hung 3.7 m over the street's gap, the bridge gone.
+        let mut actors = self.actor_bodies(engine);
+        actors.extend(engine.body(h));
         let hit = guac_motion::ground::ray(engine.seam(), origin, Vec3::NEG_Y, 160.0, &actors)
             .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors))?;
         let normal = if hit.normal.y < -0.05 {
@@ -7156,6 +7163,74 @@ mod tests {
             touch(&mut w, &mut e, hero, plane),
             Ok(Value::Int(1)),
             "scripted"
+        );
+    }
+
+    /// openspec AS.1185: a placement's ground is never its own solid. A push
+    /// block's solid still stands where it lay (its top 3.6 m up) as its
+    /// script lifts it to 3.7 m and asks its ground in the same tick: the
+    /// floor under it, not its own top, and another block's solid still
+    /// counts.
+    #[test]
+    fn a_placements_ground_is_never_its_own_solid() {
+        const BLOCK: Handle = 0x6000_0041;
+        const OTHER: Handle = 0x6000_0042;
+        struct Lifted(ParryWorld);
+        impl Engine for Lifted {
+            fn hero(&mut self, _: Handle) -> Option<&mut Hero> {
+                None
+            }
+            fn heroes(&self) -> Vec<Handle> {
+                Vec::new()
+            }
+            fn seam(&self) -> &dyn PhysicsSeam {
+                &self.0
+            }
+            fn view_heading(&self) -> f32 {
+                0.0
+            }
+            fn pad(&self, _: usize) -> Pad {
+                Pad::default()
+            }
+            fn body(&self, actor: Handle) -> Option<BodyId> {
+                (actor == BLOCK).then_some(BodyId(1))
+            }
+            fn actor_of(&self, body: BodyId) -> Option<Handle> {
+                (body == BodyId(1)).then_some(BLOCK)
+            }
+        }
+        let floor = Body {
+            id: BodyId(2),
+            kind: BodyKind::Kinematic,
+            pose: Pose::at(Vec3::new(0.0, -0.5, 0.0)),
+            collider: Collider::Convex(Shape::Box {
+                half_extents: Vec3::new(10.0, 0.5, 10.0),
+                margin: 0.0,
+            }),
+        };
+        let block = Body {
+            id: BodyId(1),
+            kind: BodyKind::Kinematic,
+            pose: Pose::at(Vec3::new(0.0, 1.8, 0.0)),
+            collider: Collider::Convex(Shape::Box {
+                half_extents: Vec3::new(1.8, 1.8, 1.8),
+                margin: 0.0,
+            }),
+        };
+        let mut e = Lifted(ParryWorld::new(&[floor, block]).unwrap());
+        let mut w = world();
+        for h in [BLOCK, OTHER] {
+            let mut a = Actor::blank();
+            a.position = Vec3::new(0.0, 3.7, 0.0);
+            w.actors.insert(h, a);
+        }
+        let y = |w: &ScriptWorld, e: &mut Lifted, h| w.ground(h, e).map(|g| g.0.y);
+        let own = y(&w, &mut e, BLOCK).expect("a ground");
+        assert!(own.abs() < 0.01, "its own top for its ground: {own}");
+        let other = y(&w, &mut e, OTHER).expect("a ground");
+        assert!(
+            (other - 3.6).abs() < 0.01,
+            "another's solid under it: {other}"
         );
     }
 
