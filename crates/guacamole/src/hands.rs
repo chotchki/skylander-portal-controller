@@ -55,6 +55,13 @@ pub fn posed(
         .collect()
 }
 
+/// `nodes` posed by `idle`'s first frame alone ([`posed`]): where a skinned
+/// model's nodes stand before anything has posed it (openspec AS.1150,
+/// [`ScriptWorld::set_rest_nodes`]).
+pub fn rest(skeleton: &Skeleton, nodes: &AttachNodes, idle: &Clip) -> Vec<NodePose> {
+    posed(skeleton, nodes, &[(idle, 0.0, 1.0)], &[], 1.0)
+}
+
 /// The clips `actor`'s scripts play on him out of `palette`, each at its
 /// time this step, oldest first (a later one lies over it): every sequence
 /// on him that hasn't played out or been stopped, by its palette slot, but
@@ -146,9 +153,14 @@ pub fn posing<'p>(
 /// (openspec AS.672, the as-cards-pad review: a stone's stock turns over on
 /// a one-shot clip, its other side its new owner's colour, and nothing
 /// plays on it after; back at its idle every stone the opponent flipped
-/// showed the player's colour again). Stand-in ledger: `held-clip`.
+/// showed the player's colour again), and a clone of a level's scriptless
+/// template (openspec AS.1150: 205's chain, cloned from `Titan_Chain` at
+/// the peg, the galleon hung on its node; back at its idle the galleon went
+/// out again). Stand-in ledger: `held-clip`.
 pub fn holds_last_clip(world: &ScriptWorld, actor: Handle) -> bool {
-    world.scriptless(actor) || crate::card_game::card_clone(world, actor)
+    world.scriptless(actor)
+        || world.scriptless_template_clone(actor)
+        || crate::card_game::card_clone(world, actor)
 }
 
 /// The palette slot [`posing`] poses `actor` at last (the topmost clip):
@@ -321,10 +333,11 @@ mod tests {
 
     /// openspec AS.371: a placement with no script of its own holds the
     /// last clip others' scripts played on it, at its end, once nothing
-    /// plays on it (the chain pull's chain, the galleon on its node 0); one
-    /// with a script, and a clone of the scriptless one's template, go back
-    /// to their idle. The scriptless actors something hangs on are listed,
-    /// while they're on.
+    /// plays on it (the chain pull's chain, the galleon on its node 0), and
+    /// so does a clone of its template, a file's template with no script
+    /// (AS.1150: the chain 205's peg spawns off it); one with a script, and
+    /// a clone of it, go back to their idle. The scriptless actors something
+    /// hangs on are listed, while they're on.
     #[test]
     fn a_scriptless_placement_holds_its_last_clip() {
         use crate::script_engine::{Actor, Object, Sequence};
@@ -410,7 +423,12 @@ mod tests {
         assert_eq!(held[0].0.name, "pull2.ma");
         assert!((held[0].1 - 0.999).abs() < 1e-6, "{}", held[0].1);
         assert!(posing(&world, g, &palette).is_empty(), "his script's");
-        assert!(posing(&world, clone, &palette).is_empty(), "a clone");
+        let held = posing(&world, clone, &palette);
+        assert_eq!(held.len(), 1, "the template's clone holds its pull");
+        assert_eq!(held[0].0.name, "pull2.ma");
+        // A clone of the scripted one goes back to its idle.
+        world.actors.get_mut(&clone).unwrap().template = Some(grunt);
+        assert!(posing(&world, clone, &palette).is_empty(), "his clone");
         // What hangs on the chain's node rides its pose; one hung on the
         // grunt doesn't list him.
         let (boat, other) = (991, 992);

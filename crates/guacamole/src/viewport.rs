@@ -214,10 +214,14 @@ pub fn scripts_view(v: &Viewport, feet: Option<Vec3>) -> View {
 
 /// What makes a drawn view look at nothing, if anything (openspec AS.1135):
 /// a forward within a degree of straight up or down, or an aim behind the
-/// eye. A guard for the log, not a fix: the next such view names its rig.
-pub fn degenerate(eye: Vec3, forward: Vec3, aim: Vec3) -> Option<&'static str> {
+/// eye; or (AS.1150) the scripts' turn for it measured from a point onto
+/// itself where its eye stands (`onto`, [`crate::scripts::ScriptWorld::onto_itself`]'s
+/// point). A guard for the log, not a fix: the next such view names its rig.
+pub fn degenerate(eye: Vec3, forward: Vec3, aim: Vec3, onto: Option<Vec3>) -> Option<&'static str> {
     let vertical = 1.0f32.to_radians().cos();
-    if forward.y >= vertical {
+    if onto.is_some_and(|p| eye.distance(p) < 0.01) {
+        Some("a look from its eye onto itself")
+    } else if forward.y >= vertical {
         Some("straight up")
     } else if forward.y <= -vertical {
         Some("straight down")
@@ -226,6 +230,13 @@ pub fn degenerate(eye: Vec3, forward: Vec3, aim: Vec3) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Whether a look from `from` to `to` is from a point onto itself (openspec
+/// AS.1150): the two within a millimetre, so no turn between them means
+/// anything.
+pub fn onto_itself(from: Vec3, to: Vec3) -> bool {
+    from.distance_squared(to) < 1e-6
 }
 
 /// The chain at rest where `view` stands, his feet at `feet` (openspec
@@ -403,25 +414,40 @@ mod tests {
 
     /// openspec AS.1135: straight up or down within a degree, or a target
     /// behind the eye, is caught; a view looking down at him isn't.
+    /// AS.1150: a look onto itself at the eye is caught too.
     #[test]
     fn a_view_looking_at_nothing_is_caught() {
         let eye = Vec3::new(23.3, 21.1, 131.1);
-        assert_eq!(degenerate(eye, Vec3::Y, eye + Vec3::Y), Some("straight up"));
         assert_eq!(
-            degenerate(eye, -Vec3::Y, eye - Vec3::Y),
+            degenerate(eye, Vec3::Y, eye + Vec3::Y, None),
+            Some("straight up")
+        );
+        assert_eq!(
+            degenerate(eye, -Vec3::Y, eye - Vec3::Y, None),
             Some("straight down")
         );
         let tilt = |deg: f32| {
             let r = deg.to_radians();
             Vec3::new(0.0, r.sin(), -r.cos())
         };
-        assert_eq!(degenerate(eye, tilt(89.5), eye), Some("straight up"));
-        assert_eq!(degenerate(eye, tilt(88.5), eye + tilt(88.5)), None);
+        assert_eq!(degenerate(eye, tilt(89.5), eye, None), Some("straight up"));
+        assert_eq!(degenerate(eye, tilt(88.5), eye + tilt(88.5), None), None);
         let f = tilt(-30.0);
-        assert_eq!(degenerate(eye, f, eye + f * 10.0), None);
+        assert_eq!(degenerate(eye, f, eye + f * 10.0, None), None);
         assert_eq!(
-            degenerate(eye, f, eye - f * 10.0),
+            degenerate(eye, f, eye - f * 10.0, None),
             Some("its target behind it")
+        );
+        // openspec AS.1150: the scripts' turn measured from a point onto
+        // itself at the eye, whatever way the view then looks; elsewhere,
+        // or further than a centimetre off, not.
+        assert_eq!(
+            degenerate(eye, f, eye + f * 10.0, Some(eye + Vec3::X * 0.005)),
+            Some("a look from its eye onto itself")
+        );
+        assert_eq!(
+            degenerate(eye, f, eye + f * 10.0, Some(eye + Vec3::X * 0.05)),
+            None
         );
     }
 }

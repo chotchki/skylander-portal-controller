@@ -3671,10 +3671,63 @@ fn on_to_the_galleon_in(setup: Setup) -> AtCali {
     assert_eq!(run.toy, TREE_REX.toy);
     let (mut took, mut mash_up, mut camera, mut docked, mut on) = (None, None, None, None, None);
     let mut most_shake = 0.0f32;
+    // openspec AS.1150: from the chain taken to the pull's own camera (the
+    // lock and the mash), the close-up's two dummies apart and the scripts'
+    // eye within sight of him, never straight up or down (205's all-sky
+    // frame was the look from one dummy onto the other, both left where
+    // `Global(38)`'s stood).
+    let (mut closest_dummies, mut farthest_eye, mut views) = (f32::MAX, 0.0f32, 0u32);
     for k in 0..4000u32 {
         trail.note(&run);
         if toggle(&run) == Some(2) && took.is_none() {
             took = Some(run.steps);
+        }
+        let dummy = |field: &str| match chain_data(&run, field) {
+            Some(guac_script::Value::Entity(h)) => run.world.actor(h).map(|a| a.position),
+            _ => None,
+        };
+        if took.is_some()
+            && camera.is_none()
+            && run.world.viewport().scripted()
+            && let (Some(from), Some(to)) = (
+                dummy("close up camera look from"),
+                dummy("close up camera look to"),
+            )
+        {
+            let v = run.world.viewport();
+            let eye_off = v.eye.distance(run.hero().pivot);
+            closest_dummies = closest_dummies.min(from.distance(to));
+            farthest_eye = farthest_eye.max(eye_off);
+            views += 1;
+            if views == 1 || views % 200 == 0 {
+                println!(
+                    "step {}: the close-up's look from {from} to {to} ({:.2} m apart), eye {} forward {} {eye_off:.1} m off him",
+                    run.steps,
+                    from.distance(to),
+                    v.eye,
+                    v.forward()
+                );
+            }
+            assert_eq!(
+                guacamole::viewport::degenerate(
+                    v.eye,
+                    v.forward(),
+                    v.eye + v.forward(),
+                    run.world.onto_itself().map(|(_, _, at)| at),
+                ),
+                None,
+                "the scripts' view looks at nothing at step {}: eye {} forward {}",
+                run.steps,
+                v.eye,
+                v.forward()
+            );
+            assert!(
+                v.forward().y.abs() < 1.0f32.to_radians().cos(),
+                "the scripts' view straight up or down at step {}: eye {} forward {}",
+                run.steps,
+                v.eye,
+                v.forward()
+            );
         }
         if mash_up.is_none()
             && !guacamole::announcements::gesture_prompts(&run.vm, &run.world).is_empty()
@@ -3711,6 +3764,21 @@ fn on_to_the_galleon_in(setup: Setup) -> AtCali {
         galleon_off(&run),
         run.at("Titan_Chain_Boat"),
         hints_up(&run)
+    );
+    println!(
+        "the scripts' view in the lock and the mash: {views} steps, the close-up's dummies at least {closest_dummies:.2} m apart, the eye at most {farthest_eye:.1} m off him"
+    );
+    assert!(
+        views > 0,
+        "no scripts' view with the close-up's dummies in the lock and the mash"
+    );
+    assert!(
+        closest_dummies > 1.0,
+        "the close-up looks from a point onto itself: {closest_dummies:.2} m"
+    );
+    assert!(
+        farthest_eye < 30.0,
+        "the close-up's eye {farthest_eye:.1} m off him"
     );
     assert!(took.is_some(), "Tree Rex never took the chain");
     assert!(mash_up.is_some(), "no mash prompt");

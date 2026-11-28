@@ -1761,7 +1761,16 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
         let nodes = levels::nodes(&igzs[LEVEL as usize], level, identity())
             .expect("the level's nodes")
             .ir;
+        let mut rest = HashMap::new();
         for (path, model) in skinned_models_of(level) {
+            // Where a clone of it stands its nodes before it's posed, as
+            // the TV's `give_rest_nodes` sets them (openspec AS.1150).
+            if let Some(n) = nodes.get(&path) {
+                rest.insert(
+                    path.clone(),
+                    guacamole::hands::rest(&model.skeleton, n, &model.idle),
+                );
+            }
             if let (Some(palette), Some(n)) = (
                 palettes.palettes.iter().find(|x| x.owner == path),
                 nodes.get(&path),
@@ -1774,6 +1783,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
                 });
             }
         }
+        world.set_rest_nodes(rest);
         for p in files.placed.iter().filter(|p| {
             p.obj.unit == LEVEL
                 && p.model

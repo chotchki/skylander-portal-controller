@@ -1003,6 +1003,13 @@ impl ScriptWorld {
             let facing = self.angles(a, engine).map_or(0.0, |g| g.facing);
             return Some(pivot + Quat::from_rotation_y(facing.to_radians()) * posed.at);
         }
+        // A skinned clone's rest node turns as its posed nodes will: by the
+        // facing the scripts read it by (openspec AS.1150: 205's chain, hung
+        // on the peg, faces the peg's way).
+        if let Some(rest) = self.rest_node(a, i) {
+            let facing = self.angles(a, engine).map_or(0.0, |g| g.facing);
+            return Some(pivot + Quat::from_rotation_y(facing.to_radians()) * rest.at);
+        }
         let Some(off) = self.origin_node(a, i) else {
             return Some(pivot);
         };
@@ -1060,6 +1067,23 @@ impl ScriptWorld {
         })
     }
 
+    /// Attach node `i` of a skinned clone nothing has posed yet, at its
+    /// idle's first pose and the clone's scale ([`ScriptWorld::set_rest_nodes`],
+    /// openspec AS.1150): in the step it's spawned, before the embedder poses
+    /// it, what hangs on its node stands there, not at its pivot.
+    fn rest_node(&self, a: Handle, i: u32) -> Option<crate::script_engine::NodePose> {
+        let actor = self.actors.get(&a)?;
+        if actor.obj.is_some() {
+            return None;
+        }
+        let model = self.templates.get(&actor.template?)?.model.as_deref()?;
+        let node = self.rest_nodes.get(model)?.get(i as usize)?;
+        Some(crate::script_engine::NodePose {
+            at: node.at * Vec3::from_array(actor.scale) / 100.0,
+            turn: node.turn,
+        })
+    }
+
     /// Attach node `i` of actor `a`'s turn in the level, where the embedder
     /// posed it ([`ScriptWorld::set_nodes`]): its own turned by the actor's
     /// facing as it stands. None for a node never posed.
@@ -1072,6 +1096,12 @@ impl ScriptWorld {
                 .angles_within(a, engine, depth)
                 .map_or(0.0, |g| g.facing);
             return Some(Quat::from_rotation_y(facing.to_radians()) * posed.turn);
+        }
+        if let Some(rest) = self.rest_node(a, i) {
+            let facing = self
+                .angles_within(a, engine, depth)
+                .map_or(0.0, |g| g.facing);
+            return Some(Quat::from_rotation_y(facing.to_radians()) * rest.turn);
         }
         let node = self.origin_node(a, i)?;
         Some(self.drawn_turn(a, engine)? * node.turn)
@@ -1467,6 +1497,23 @@ impl ScriptWorld {
                 Object::Facet(g, Facet::Ground) => Some(g),
                 _ => None,
             })
+    }
+
+    /// A turn the scripts measure between two things on one point (openspec
+    /// AS.1150: 205's close-up looked from one dummy onto the other, both
+    /// where `Global(38)`'s stood, and drew the sky): kept, with the point,
+    /// in [`ScriptWorld::onto_itself`] until a turn between them measures
+    /// again from apart. The camera's WARN reads it (`hero::step_cameras`).
+    fn note_onto_itself(&mut self, from: Option<Value>, to: Option<Value>, a: Vec3, b: Vec3) {
+        let pair = (from.unwrap_or(Value::Null), to.unwrap_or(Value::Null));
+        if pair.0 == pair.1 {
+            return;
+        }
+        if crate::viewport::onto_itself(a, b) {
+            self.onto_itself = Some((pair.0, pair.1, a));
+        } else if self.onto_itself.is_some_and(|(x, y, _)| (x, y) == pair) {
+            self.onto_itself = None;
+        }
     }
 
     pub(crate) fn get_member(
@@ -1894,10 +1941,12 @@ impl ScriptWorld {
             }
             Member::Heading => {
                 let (a, b) = (me(self, engine)?, other(self, engine)?);
+                self.note_onto_itself(recv, at.other_point, a, b);
                 Value::Float(heading_of(a - b))
             }
             Member::Pitch => {
                 let (a, b) = (me(self, engine)?, other(self, engine)?);
+                self.note_onto_itself(recv, at.other_point, a, b);
                 Value::Float(pitch_of(a - b))
             }
             Member::Separation => {
@@ -5554,6 +5603,98 @@ mod tests {
         assert!(!lands_on(down * 20.0, up));
         assert!(lands_on(Vec3::new(0.0, -15.0, 10.0), up));
         assert!(lands_on(Vec3::new(0.0, 0.0, 20.0), Vec3::NEG_Z));
+    }
+
+    /// openspec AS.1150: a skinned clone nothing has posed reads its node at
+    /// its model's rest pose, turned by the facing the scripts read it by
+    /// (its carrier's added); with no rest pose, or posed, not.
+    #[test]
+    fn a_skinned_clones_unposed_node_stands_at_its_rest_pose() {
+        const CHAIN: Obj = Obj { unit: 5, index: 9 };
+        let mut chain = crate::scripts::Placed::named(CHAIN, "Titan_Chain", None, 5);
+        chain.model = Some("C:/m/TitanChain.mdl".into());
+        let files = Files {
+            placed: vec![chain],
+            ..Files::default()
+        };
+        let handles = crate::scripts::headless_handles(&files);
+        let mut w = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        let mut e = bench();
+        let (peg, clone) = (0x6000_0031, 0x6000_0032);
+        let mut p = Actor::blank();
+        p.angles.facing = 270.0;
+        w.actors.insert(peg, p);
+        let mut c = Actor::blank();
+        c.template = Some(CHAIN);
+        c.position = Vec3::new(10.0, 0.0, 0.0);
+        c.attach = Value::Entity(peg);
+        w.actors.insert(clone, c);
+        let node = w.objs.value(Object::Node(clone, 0));
+        assert_eq!(w.point(node, &mut e), Some(Vec3::new(10.0, 0.0, 0.0)));
+        w.set_rest_nodes(HashMap::from([(
+            "C:/m/TitanChain.mdl".to_owned(),
+            vec![NodePose::at(Vec3::new(1.0, 0.0, 0.0))],
+        )]));
+        let at = w.point(node, &mut e).unwrap();
+        assert!(at.distance(Vec3::new(10.0, 0.0, 1.0)) < 1e-5, "{at}");
+        // Posed, its pose holds.
+        w.set_nodes(clone, vec![NodePose::at(Vec3::new(0.0, 2.0, 0.0))]);
+        let at = w.point(node, &mut e).unwrap();
+        assert!(at.distance(Vec3::new(10.0, 2.0, 0.0)) < 1e-5, "{at}");
+    }
+
+    /// openspec AS.1150: a heading or pitch measured between two actors on
+    /// one point is kept as a look onto itself, with the point, until they
+    /// stand apart; one between apart actors, or an actor and itself, isn't.
+    #[test]
+    fn a_turn_measured_from_a_point_onto_itself_is_noted() {
+        let mut e = bench();
+        let mut w = world();
+        let (from, to) = (0x6000_0011, 0x6000_0012);
+        let mut a = Actor::blank();
+        a.position = Vec3::new(3.0, 2.0, 1.0);
+        w.actors.insert(from, a.clone());
+        w.actors.insert(to, a);
+        let turn = |w: &mut ScriptWorld, e: &mut Bench, m: Member, name: &str| {
+            w.get_member(
+                &at(
+                    "positionmeasurement",
+                    name,
+                    Some(Value::Entity(from)),
+                    Some(Value::Entity(to)),
+                ),
+                m,
+                e,
+            )
+            .unwrap();
+        };
+        turn(&mut w, &mut e, Member::Pitch, "pitch");
+        assert_eq!(
+            w.onto_itself,
+            Some((
+                Value::Entity(from),
+                Value::Entity(to),
+                Vec3::new(3.0, 2.0, 1.0)
+            ))
+        );
+        w.actors.get_mut(&to).unwrap().position.x += 2.0;
+        turn(&mut w, &mut e, Member::Heading, "heading");
+        assert_eq!(w.onto_itself, None);
+        // An actor's turn to itself is no look between two things.
+        w.get_member(
+            &at(
+                "positionmeasurement",
+                "heading",
+                Some(Value::Entity(from)),
+                Some(Value::Entity(from)),
+            ),
+            Member::Heading,
+            &mut e,
+        )
+        .unwrap();
+        assert_eq!(w.onto_itself, None);
+        assert!(crate::viewport::onto_itself(Vec3::ONE, Vec3::ONE + 5e-4));
+        assert!(!crate::viewport::onto_itself(Vec3::ONE, Vec3::ONE + 0.01));
     }
 
     #[test]
