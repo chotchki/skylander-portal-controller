@@ -773,11 +773,15 @@ A drawn placement SHALL take its own replace colour by its percent on its parts,
 - **THEN** its parts draw washed red at 75, then as their model's own
 
 ### Requirement: A level's lightning draws to its target
-A level's own emitter whose generator is a lightning SHALL be drawn as a strip from its generator to the target its clone's scripts set (`lightningfields.target`), at the width they set or else its file's, its texture repeating along it; with no target set it SHALL draw nothing. Level 208's reflect beams are these.
+A level's own emitter whose generator is a lightning SHALL be drawn as a strip from its generator to the target its clone's scripts set (`lightningfields.target`), at the width and tint they set or else its file's, its texture repeating along it; with none set it SHALL end where the level's file places its emitter, unless that is the origin or the clone's own place. Level 208's reflect beams are these.
 
 #### Scenario: The first beam puzzle's two beams
 - **WHEN** level 208's first reflect start is powered and the pivot's target is lit
 - **THEN** a beam runs from the start to the pivot and one from the pivot along its facing, each turn of the switch moving the second, until it reaches the ice block (headless as the block first melts: 10.4 m and 11.0 m, both 1.1 m wide)
+
+#### Scenario: Flynn's departure for 205
+- **WHEN** the hub's departure for 205 clones its sky and strike bolts, neither given an end
+- **THEN** each runs to its emitter's file place on the ship, lit 4 steps until the scripts blank its tint, and is taken off 30 steps after it was made (TV, every frame kept: sky 6929-6932, strike 6988-6991)
 
 ### Requirement: A hero's lightning draws to its target
 A spawn archive's emitter whose generator is a lightning (a hero's attack, the level-up's) SHALL draw as a level's does, to the end its clone's scripts set, an actor or an actor's attach node, where that actor stands as it's drawn that frame (a hero where his controller holds him); with none set it SHALL draw nothing.

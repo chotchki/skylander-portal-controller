@@ -1948,6 +1948,103 @@ const CYNDER: Character = Character {
     toy: 32,
 };
 
+/// openspec AS.1173: where Cynder's breath puts its `main dummy` (the point
+/// her strips are drawn toward) at a target below her, against the oracle's
+/// own read of the same press (the as-aim-own review's session `r2-cynder`:
+/// at anchor A facing `pottery_1(11)`, 0.83 m below her, its new
+/// `032_Dummy_Actor` stood at (42.08, 51.06, -73.68) at the first press's
+/// read, under her feet at 51.45). Her script sets it `range` ahead, then
+/// 6 ft over the ground there when the ground is walkable, unless its pitch
+/// off the main strip passes 30 degrees either way (7 ft over her). Held 30
+/// steps from the oracle's place and facing, ours takes the ground's arm:
+/// every main dummy set in the breath stands under 1.2 m over her feet, and
+/// their mean within 0.6 m of the mean of the oracle's two reads.
+#[test]
+#[ignore = "reads GUAC_GIANTS_DUMP; run on the Mac"]
+fn cynders_main_dummy_lands_on_the_ground_ahead_as_the_oracles_did() {
+    let started = Instant::now();
+    println!("load at start: {}", load());
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        "level_213_tutotial",
+        Setup {
+            character: Some(CYNDER),
+            lightning: true,
+            props: true,
+            interface: true,
+            posed_rigs: true,
+            ..Setup::default()
+        },
+    );
+    run.world.skip_cutscenes = true;
+    for _ in 0..2 {
+        let _ = run.step_play();
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let idle = pad([false; 4], Stick::CENTRED);
+    for _ in 0..120 {
+        run.bench.pads[0] = idle;
+        let _ = run.step_play();
+    }
+    let her = Vec3::new(31.183_895, 51.445_747, -73.003_81);
+    // The oracle's main dummy at its reads after the first and third
+    // presses (b0, b2).
+    let oracle = (Vec3::new(42.081_764, 51.062_664, -73.676_08)
+        + Vec3::new(41.931_416, 50.440_92, -73.656_42))
+        * 0.5;
+    let pot = run.at("pottery_1(11)");
+    let facing = (pot.x - her.x).atan2(pot.z - her.z).to_degrees();
+    for _ in 0..30 {
+        run.put(her, facing);
+        run.bench.pads[0] = idle;
+        let _ = run.step_play();
+    }
+    let feet = run.hero().pivot;
+    let mut seen: Vec<Vec3> = Vec::new();
+    for k in 0..40u32 {
+        run.bench.pads[0] = pad([k < 30, false, false, false], Stick::CENTRED);
+        let _ = run.step_play();
+        // Her main dummies: set her breath's range ahead (35 ft at her
+        // upgrades, 10.67 m); the fork dummy stands a random share of the
+        // way, the ones at rest at her.
+        for h in run.world.clones() {
+            if run.world.name(h) != "032_Dummy_Actor" {
+                continue;
+            }
+            let Some(at) = run
+                .world
+                .actor(h)
+                .filter(|a| !a.removed)
+                .map(|a| a.position)
+            else {
+                continue;
+            };
+            let ahead = Vec3::new(at.x - feet.x, 0.0, at.z - feet.z).length();
+            if (10.0..11.5).contains(&ahead) {
+                seen.push(at);
+            }
+        }
+    }
+    assert!(!seen.is_empty(), "no main dummy set ahead of her");
+    let mean = seen.iter().copied().fold(Vec3::ZERO, |a, b| a + b) / seen.len() as f32;
+    let top = seen.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+    let low = seen.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+    println!(
+        "her feet {feet:?}; {} main dummy reads, mean {mean:?}, heights {low:.2}-{top:.2}; the oracle's mean {oracle:?}: {:.2} m; {:.2?}; load after: {}",
+        seen.len(),
+        mean.distance(oracle),
+        started.elapsed(),
+        load()
+    );
+    assert!(mean.distance(oracle) < 0.6, "{mean:?}");
+    // The arm over her stands 7 ft (2.13 m) over her; between placements a
+    // dummy on the ground's arm drifts up 0.7 m at most here.
+    assert!(
+        top < feet.y + 1.2,
+        "every one on the ground's arm: {top} against {feet:?}"
+    );
+}
+
 /// as-aim-ref-review: Cynder's breath held 40 steps from beside anchor A, as
 /// the oracle's was (2026-11-26, the as-aim-ref review's session `s5`,
 /// Cynder swapped in, the first button held 40 frames at each spot): facing

@@ -547,6 +547,16 @@ fn a_lightning_runs_from_its_generator_to_its_target() {
     s.width = Some(1.5);
     let seg = segment(&s, &g, STILL, view, Vec3::ZERO, 0).unwrap();
     assert!((across(&seg) - 1.5).abs() < 1e-4, "{}", across(&seg));
+    // A tint its scripts wrote stands for the file's (openspec AS.1125):
+    // `UI - Particle Remover` writes it to nothing as it lets one go.
+    s.tint = Some([0; 4]);
+    let seg = segment(&s, &g, STILL, view, Vec3::ZERO, 0).unwrap();
+    assert!(
+        seg.colors.as_ref().unwrap().iter().all(|c| *c == [0; 4]),
+        "{:?}",
+        seg.colors
+    );
+    s.tint = None;
     // Frozen, it holds what it drew while its ends hold.
     let frozen = generator(Kind::Lightning(Lightning {
         freeze: true,
