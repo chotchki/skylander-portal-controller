@@ -24,7 +24,12 @@
 //! ([`GeneratorState::target`]), in `segments` pieces whose middle points
 //! stray off the line, drawn anew each frame (held once drawn where it
 //! freezes) by up to its chaos percent of a piece's length (our reading:
-//! stand-in ledger `lightning`); with no target it draws nothing.
+//! stand-in ledger `lightning`); with no target it draws nothing, unless
+//! it's frozen and drew already: then it keeps the shape it last drew while
+//! its clone is in play (openspec AS.1223: Cynder's breath takes each set's
+//! end off, freezes it and fades it out over 0.05 s; our reading of the
+//! freeze, the fade drawing nothing otherwise). Its pieces are the count its
+//! clone's scripts wrote, else its file's.
 //!
 //! The emitter's clone the scripts take off stops it, and what it made
 //! lives out its life: the throw's flash is taken off a step after it
@@ -45,7 +50,8 @@
 //!
 //! Drawn on the character material (AE's remaster look): unlit, the
 //! texture times the vertex colour times two (a sprite generator's 0x7F is
-//! full strength; a ribbon's 0xFF, so its colour goes in halved), alpha
+//! full strength, a lightning's too, openspec AS.1223; a ribbon's 0xFF, so
+//! its colour goes in halved), alpha
 //! the texture's times the colour's, added or blended by it, writing no
 //! depth, the runtime's fog and point lights owned off; a generator with a
 //! bloom glows by its alpha ([`model::Glow::LayerAlpha`]). Quads face the
@@ -164,6 +170,10 @@ pub struct GeneratorState {
     /// A lightning's tint as its clone's scripts wrote it, four codes red
     /// first (openspec AS.1125), handed in with its end.
     pub tint: Option<[u8; 4]>,
+    /// A lightning's pieces and freeze as its clone's scripts wrote them
+    /// (openspec AS.1223), handed in with its end.
+    pub segments: Option<u16>,
+    pub freeze: Option<bool>,
 }
 
 /// The middle key's place in a life, `None` where it has none.
@@ -285,7 +295,8 @@ impl GeneratorState {
 
     /// A lightning's points from its generator to its target, its middle
     /// ones strayed (the module docs); none while it's off, before its
-    /// delay or with no target.
+    /// delay or with no target, except a frozen one's last (the module
+    /// docs).
     fn step_lightning(
         &mut self,
         l: &Lightning,
@@ -294,15 +305,18 @@ impl GeneratorState {
         delay: f32,
         rng: &mut Cosmetic,
     ) {
+        let freeze = self.freeze.unwrap_or(l.freeze);
         let Some(to) = self.target.filter(|_| on && self.clock >= delay) else {
-            self.points.clear();
+            if !(freeze && on && self.points.len() > 1) {
+                self.points.clear();
+            }
             return;
         };
         let from = at.at;
-        let n = usize::from(l.segments.max(1));
+        let n = usize::from(self.segments.unwrap_or(l.segments).max(1));
         let line = to - from;
         let reach = line.length() / n as f32 * l.chaos_percent.max(0.0) / 100.0;
-        let held = l.freeze
+        let held = freeze
             && self.points.len() == n + 1
             && self.points[0].at.distance(from) < 1e-4
             && self.points[n].at.distance(to) < 1e-4;
@@ -620,13 +634,12 @@ pub fn segment(
             let scale_v = l.scale_uv_percent / 100.0;
             let scroll = l.scroll_uv_percent / 100.0 * state.clock;
             let width = state.width.unwrap_or(l.width).max(0.0) * frame.scale;
-            // A lightning's 0xFF is full strength, as a ribbon's; a tint its
+            // A lightning's 0x7F is full strength, as a sprite's: its codes
+            // go in as stored (openspec AS.1223: the original's strips at
+            // anchor A draw white where Cynder's (255, 129, 255) meets the
+            // texture's core, which halved it can't reach). A tint its
             // clone's scripts wrote stands for the file's (openspec AS.1125).
-            let tint = state.tint.unwrap_or(l.colour);
-            let colour = codes(std::array::from_fn(|c| {
-                let v = f32::from(tint[c]);
-                if c < 3 { v / 2.0 } else { v }
-            }));
+            let colour = state.tint.unwrap_or(l.colour);
             let half = |i: usize| {
                 let f = i as f32 / (n - 1).max(1) as f32;
                 let taper = match l.taper {

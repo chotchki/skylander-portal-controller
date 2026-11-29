@@ -89,6 +89,8 @@ pub(crate) enum Member {
     LightningTint,
     LightningTarget,
     LightningTaper,
+    LightningSegments,
+    LightningFreeze,
     GeneratorUnanswered,
     // AH.16's: the console and the game, placements' numbers, the pads and
     // the portal.
@@ -330,6 +332,16 @@ impl Member {
         );
         add("lightningfields", "target", Member::LightningTarget);
         add("segmentgenerator", "taper", Member::LightningTaper);
+        add(
+            "segmentgenerator",
+            "segment count",
+            Member::LightningSegments,
+        );
+        add(
+            "lightningfields",
+            "freeze animation",
+            Member::LightningFreeze,
+        );
         for (ns, name, _) in crate::lightning::UNANSWERED {
             add(ns, name, Member::GeneratorUnanswered);
         }
@@ -1773,6 +1785,17 @@ impl ScriptWorld {
                 let (_, t) = self.lightning_of(r).ok_or(HostFault::Nothing)?;
                 Value::Int(i32::from(t.taper))
             }
+            // Its pieces and freeze, written or its file's (openspec AS.1223).
+            Member::LightningSegments | Member::LightningFreeze => {
+                let r = recv.ok_or(HostFault::Nothing)?;
+                let (_, t) = self.lightning_of(r).ok_or(HostFault::Nothing)?;
+                let b = self.handle(r).and_then(|h| self.beams.get(&h));
+                if m == Member::LightningSegments {
+                    Value::Int(i32::from(b.and_then(|b| b.segments).unwrap_or(t.segments)))
+                } else {
+                    Value::Int(i32::from(b.and_then(|b| b.freeze).unwrap_or(t.freeze)))
+                }
+            }
             Member::Generators | Member::GeneratorUnanswered => return Err(HostFault::Nothing),
             // A node's root is the actor it's on (openspec AS.47: a scene's
             // actor attached to the camera rig's node reads the rig by it);
@@ -2597,7 +2620,11 @@ impl ScriptWorld {
             }
             // What a script writes of a lightning clone's beam (openspec
             // AS.700); a template's own values stay as its file has them.
-            Member::LightningWidth | Member::LightningTint | Member::LightningTarget => {
+            Member::LightningWidth
+            | Member::LightningTint
+            | Member::LightningTarget
+            | Member::LightningSegments
+            | Member::LightningFreeze => {
                 let r = recv.ok_or(HostFault::Nothing)?;
                 self.lightning_of(r).ok_or(HostFault::Nothing)?;
                 let h = actor.ok_or(HostFault::Nothing)?;
@@ -2608,6 +2635,10 @@ impl ScriptWorld {
                         Value::Color(c) => beam.tint = Some(c),
                         _ => return Err(HostFault::Nothing),
                     },
+                    Member::LightningSegments => {
+                        beam.segments = Some(float(v)?.clamp(0.0, f32::from(u16::MAX)) as u16)
+                    }
+                    Member::LightningFreeze => beam.freeze = Some(float(v)? != 0.0),
                     _ => beam.target = v,
                 }
             }
