@@ -384,7 +384,7 @@ pub fn crypts(level: &str) -> impl Iterator<Item = &'static str> {
 /// start finds its end among the registered teleporters by id. The crypt
 /// holding the ship part (`Ice_House(2)`) and the paint stand on a ledge the
 /// headless flood finds no walk up to (a 3 m step) and `TeleporterStart(1)`
-/// reaches; unlisted, no teleporter ran.
+/// reaches, on the TV as on the bench; unlisted, no teleporter ran.
 pub const TELEPORTERS: [&str; 8] = [
     "TeleporterStart(1)",
     "TeleporterStart(2)",
