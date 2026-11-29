@@ -1995,6 +1995,20 @@ impl ScriptWorld {
             }
             Member::Heading => {
                 let (a, b) = (me(self, engine)?, other(self, engine)?);
+                // An actor's heading at itself is its own facing (openspec
+                // AS.1230; stand-in ledger: `self-heading`): every script
+                // that asks it turns something by it (203's Chompy pipes
+                // throw along it, each facing into its arena; a crusher's
+                // drop zone, 201's bridge roots and 208's snowball spawn),
+                // where the zero vector's heading, 0, threw pipe (8)'s
+                // Chompies off the lower floor.
+                if let Some(h) = actor
+                    && recv == at.other_point
+                    && self.actors.contains_key(&h)
+                {
+                    let facing = self.angles(h, engine).ok_or(HostFault::Nothing)?.facing;
+                    return Ok(Value::Float(facing));
+                }
                 self.note_onto_itself(recv, at.other_point, a, b);
                 Value::Float(heading_of(a - b))
             }
@@ -5821,6 +5835,40 @@ mod tests {
         assert!(w.onto_itself().is_empty());
         assert!(crate::viewport::onto_itself(Vec3::ONE, Vec3::ONE + 5e-4));
         assert!(!crate::viewport::onto_itself(Vec3::ONE, Vec3::ONE + 0.01));
+    }
+
+    /// openspec AS.1230: an actor's heading at itself is its own facing (a
+    /// Chompy pipe throws along it), and its heading at another the line
+    /// between them as before.
+    #[test]
+    fn an_actors_heading_at_itself_is_its_facing() {
+        let mut e = bench();
+        let mut w = world();
+        let (pipe, floor) = (0x6000_0021, 0x6000_0022);
+        let mut a = Actor::blank();
+        a.position = Vec3::new(-29.0, -7.0, -239.0);
+        a.angles.facing = 225.0;
+        w.actors.insert(pipe, a.clone());
+        a.position = Vec3::new(-29.0, -7.0, -249.0);
+        w.actors.insert(floor, a);
+        let heading = |w: &mut ScriptWorld, e: &mut Bench, from: Handle, to: Handle| {
+            w.get_member(
+                &at(
+                    "positionmeasurement",
+                    "heading",
+                    Some(Value::Entity(from)),
+                    Some(Value::Entity(to)),
+                ),
+                Member::Heading,
+                e,
+            )
+            .unwrap()
+        };
+        assert_eq!(heading(&mut w, &mut e, pipe, pipe), Value::Float(225.0));
+        w.actors.get_mut(&pipe).unwrap().angles.facing = 315.0;
+        assert_eq!(heading(&mut w, &mut e, pipe, pipe), Value::Float(315.0));
+        // From the floor's place to the pipe's: due +z, whatever its facing.
+        assert_eq!(heading(&mut w, &mut e, pipe, floor), Value::Float(0.0));
     }
 
     #[test]
