@@ -453,6 +453,17 @@ pub struct ScriptWorld {
     /// The attach nodes each model holds on its own origin, by its path
     /// ([`ScriptWorld::set_origin_nodes`]).
     pub(crate) origin_nodes: HashMap<String, Vec<NodePose>>,
+    /// Each skinned model's attach nodes at its idle's first pose, by its
+    /// path ([`ScriptWorld::set_rest_nodes`]): where a clone of it stands
+    /// its nodes before anything has posed it (openspec AS.1150).
+    pub(crate) rest_nodes: HashMap<String, Vec<NodePose>>,
+    /// The clones spawned since the last [`ScriptWorld::advance`]: only
+    /// these read [`ScriptWorld::rest_nodes`] (openspec AS.1150).
+    pub(crate) fresh_clones: Vec<Handle>,
+    /// Each two things the scripts measured a turn between while they stood
+    /// on one point, with the point, until they stand apart (openspec
+    /// AS.1150: a camera's look from a point onto itself).
+    pub(crate) onto_itself: Vec<((Value, Value), Vec3)>,
     /// Every placed light's values (openspec AH.65): a light placement's
     /// members read and write these; a clone of one copies them.
     pub(crate) light_templates: HashMap<Obj, Light>,
@@ -1035,6 +1046,9 @@ impl ScriptWorld {
             templates,
             program: None,
             origin_nodes: HashMap::new(),
+            rest_nodes: HashMap::new(),
+            fresh_clones: Vec::new(),
+            onto_itself: Vec::new(),
             light_templates: files.lights.clone(),
             emitters: files.emitters.clone(),
             loose_clones: HashMap::new(),
@@ -1485,16 +1499,23 @@ impl ScriptWorld {
         out
     }
 
-    /// Whether `h` is a placement the card game's streams hold as a
-    /// template (file state 5) rather than as a live placement.
-    pub(crate) fn card_stream_template(&self, h: Handle) -> bool {
+    /// Whether `h` is a file's placement held as a template (file state 5)
+    /// that a `control` takes for no live placement: one of the card game's
+    /// streams (openspec AS.366: the board's `CardGameManager`), or one with
+    /// no script of its own (AS.1150: level 205's `Titan_Chain`, 214's
+    /// `Chain_titan_Pull`). A level's template with a script is controlled as
+    /// before: a script may set one up before cloning it.
+    pub(crate) fn file_template(&self, h: Handle) -> bool {
         const TEMPLATE: u32 = 5;
         self.actors
             .get(&h)
             .and_then(|a| a.obj)
-            .filter(|o| self.card_streams.units.iter().any(|(_, u)| *u == o.unit))
-            .and_then(|o| self.templates.get(&o))
-            .is_some_and(|p| p.activity_state == TEMPLATE)
+            .and_then(|o| Some((o, self.templates.get(&o)?)))
+            .is_some_and(|(o, p)| {
+                p.activity_state == TEMPLATE
+                    && (p.script.is_none()
+                        || self.card_streams.units.iter().any(|(_, u)| *u == o.unit))
+            })
     }
 
     /// The level placement named `name` in the file linked as `unit`, by
@@ -1602,6 +1623,19 @@ impl ScriptWorld {
             a.obj
                 .and_then(|o| self.templates.get(&o))
                 .is_some_and(|p| p.script.is_none())
+        })
+    }
+
+    /// Whether `h` is a clone of a file's template (file state 5) that has
+    /// no script of its own (openspec AS.1150: the chain 205's peg spawns
+    /// off `Titan_Chain`, AS.366's rule taking it for no live placement).
+    pub fn scriptless_template_clone(&self, h: Handle) -> bool {
+        const TEMPLATE: u32 = 5;
+        self.actors.get(&h).is_some_and(|a| {
+            a.obj.is_none()
+                && a.template
+                    .and_then(|t| self.templates.get(&t))
+                    .is_some_and(|p| p.script.is_none() && p.activity_state == TEMPLATE)
         })
     }
 
@@ -2242,6 +2276,27 @@ impl ScriptWorld {
         self.origin_nodes = nodes;
     }
 
+    /// Each skinned model's attach nodes at its idle's first pose, by its
+    /// path ([`crate::hands::rest`]): what a clone of one reads its nodes
+    /// at in the step it was spawned, before the embedder has posed it
+    /// (openspec AS.1150: 205's chain, cloned at the peg's STARTUP, has the
+    /// peg's talk point hung on its node and let go in the same step).
+    /// After that step one nothing poses reads its pivot as before.
+    pub fn set_rest_nodes(&mut self, nodes: HashMap<String, Vec<NodePose>>) {
+        self.rest_nodes = nodes;
+    }
+
+    /// The points where two things the scripts measured a turn between
+    /// stand on one point, while they still do (openspec AS.1150).
+    pub fn onto_itself(&self) -> Vec<Vec3> {
+        self.onto_itself.iter().map(|(_, at)| *at).collect()
+    }
+
+    /// Whether [`Self::set_rest_nodes`] gave any.
+    pub fn has_rest_nodes(&self) -> bool {
+        !self.rest_nodes.is_empty()
+    }
+
     /// The level's lightning emitters (openspec AS.700,
     /// [`crate::lightning::templates`]): unset, `particleinfo.generators`
     /// answers nothing anywhere.
@@ -2383,6 +2438,9 @@ impl ScriptWorld {
         self.move_actors(dt, engine);
         crate::interiors::land(self, dt, engine);
         self.advance_sounds(engine);
+        // A clone's rest nodes hold for the step it's spawned in alone
+        // (openspec AS.1150, [`ScriptWorld::set_rest_nodes`]).
+        self.fresh_clones.clear();
     }
 
     /// How many actors the game's pause lets rest now (openspec AS.205).
@@ -2825,11 +2883,16 @@ impl ScriptWorld {
                 }
                 match (first, target) {
                     (_, Some(h)) if self.actors.get(&h).is_some_and(|k| k.removed) => Answer::Skip,
-                    // A card game stream's template (openspec AS.366: the
-                    // board's `CardGameManager`) is no live placement to
-                    // control: the block is skipped, so the script spawns
-                    // its clone from it, as the original's controller does.
-                    (_, Some(h)) if self.card_stream_template(h) => Answer::Skip,
+                    // A card stream's template, or a level's with no
+                    // script, is no live placement to control: the block is
+                    // skipped, so the script spawns its clone from it, as
+                    // the original's controller does (openspec AS.366: the
+                    // card board's `CardGameManager`; AS.1150:
+                    // `TitanChainPull.ai` controls the chain 205's level
+                    // definition hands it, else spawns one at the peg, and
+                    // only the spawn writes the `chain` its close-up's
+                    // camera dummies stand on).
+                    (_, Some(h)) if self.file_template(h) => Answer::Skip,
                     (Some(v), _) if self.sprite_removed(v) => Answer::Skip,
                     (Some(v), Some(_)) => Answer::Run {
                         receiver: Some(v),
@@ -3090,6 +3153,7 @@ impl ScriptWorld {
             a.physics.gravity_acceleration = 0.0;
         }
         self.actors.insert(h, a);
+        self.fresh_clones.push(h);
         if let Some(hero) = engine.hero(h) {
             if let Some(p) = place {
                 hero.pivot = p;
@@ -9253,6 +9317,73 @@ mod tests {
             Ok(Answer::Run {
                 receiver: Some(pad),
                 result: Some(pad)
+            })
+        );
+    }
+
+    /// openspec AS.1150: a `control` of a level's own template (file state
+    /// 5) with no script of its own (205's `Titan_Chain`) skips its block,
+    /// so the script spawns its clone from it; a running placement's, and a
+    /// scripted template's, run with it.
+    #[test]
+    fn a_control_of_a_levels_template_skips_its_block() {
+        const CHAIN: Obj = Obj { unit: 5, index: 27 };
+        const ROPE: Obj = Obj { unit: 5, index: 29 };
+        let files = Files {
+            placed: vec![
+                Placed::named(GRUNT, "Grunt", Some("C:/x/Grunt.ai"), RUNNING),
+                Placed::named(CHAIN, "Titan_Chain", None, 5),
+                Placed::named(ROPE, "Rope", None, RUNNING),
+            ],
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let mut w = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        // A running placement with no script is live: controlled.
+        let rope = Value::Entity(handles[&ROPE]);
+        assert_eq!(
+            w.op(&call(Class::Control, Some(rope)), &mut |_| 0, &mut NoEngine),
+            Ok(Answer::Run {
+                receiver: Some(rope),
+                result: Some(rope)
+            })
+        );
+        let chain = Value::Entity(handles[&CHAIN]);
+        assert_eq!(
+            w.op(
+                &call(Class::Control, Some(chain)),
+                &mut |_| 0,
+                &mut NoEngine
+            ),
+            Ok(Answer::Skip)
+        );
+        let grunt = Value::Entity(handles[&GRUNT]);
+        assert_eq!(
+            w.op(
+                &call(Class::Control, Some(grunt)),
+                &mut |_| 0,
+                &mut NoEngine
+            ),
+            Ok(Answer::Run {
+                receiver: Some(grunt),
+                result: Some(grunt)
+            })
+        );
+        assert!(w.file_template(handles[&CHAIN]) && !w.file_template(handles[&GRUNT]));
+        // A level's template with a script of its own is controlled.
+        const SCRIPTED: Obj = Obj { unit: 5, index: 28 };
+        let files = Files {
+            placed: vec![Placed::named(SCRIPTED, "Peg", Some("C:/x/Peg.ai"), 5)],
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let mut w = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        let peg = Value::Entity(handles[&SCRIPTED]);
+        assert_eq!(
+            w.op(&call(Class::Control, Some(peg)), &mut |_| 0, &mut NoEngine),
+            Ok(Answer::Run {
+                receiver: Some(peg),
+                result: Some(peg)
             })
         );
     }

@@ -116,6 +116,13 @@ From the step a card game's board goes until the pirate's scene aims the view, t
 - **WHEN** a game is quit, one lost and one won, and their ends filmed at 60 frames a second
 - **THEN** no frame between the board and the pirate's scene or loot shows the board's empty place
 
+### Requirement: A chain peg spawns the chain it's handed as a template
+A `control` of a placement its file holds as a template with no script of its own SHALL skip its block, so a script that controls what it's handed or else spawns a clone takes the spawn: level 205's chain peg spawns its chain at the peg (214's is handed one the same way), and the close-up looks from one of the chain's nodes to another, 12.00 m apart through the lock and the mash, never from a point onto itself.
+
+#### Scenario: A Giant takes 205's chain
+- **WHEN** a Giant takes the chain and mashes
+- **THEN** the close-up's look-from and look-to stand apart on the chain and the view frames the Giant, never the sky
+
 ### Requirement: An asleep camera switch takes no camera
 A placement with no script of its own that the activity rule holds asleep SHALL touch nothing when a script asks whether something meets its box: a camera switch with no activation range until a script wakes it, so its plane never takes the camera, and a box with a range, a trigger or a plane, while the hero stands beyond that range.
 

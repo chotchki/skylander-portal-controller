@@ -647,7 +647,13 @@ pub(crate) fn step_cameras(
         *transform = place;
         // openspec AS.1135: a view looking at nothing is logged once as it
         // turns so, naming its rig.
-        let bad = viewport_degenerate(place.translation, *place.forward(), follow.drawn.aim);
+        // AS.1150: a turn the scripts measured from a point onto itself,
+        // where the scripts' view stands.
+        let onto = match (rig, world.as_deref()) {
+            ("scripts", Some(w)) => w.onto_itself(),
+            _ => Vec::new(),
+        };
+        let bad = viewport_degenerate(place.translation, *place.forward(), follow.drawn.aim, &onto);
         if bad.is_some() && bad != *looked_at_nothing {
             warn!(
                 rig,

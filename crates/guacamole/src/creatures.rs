@@ -219,7 +219,7 @@ impl Plugin for CreaturesPlugin {
             )
             .add_systems(
                 Update,
-                (draw_creatures, pose_creatures)
+                (give_rest_nodes, draw_creatures, pose_creatures)
                     .chain()
                     .after(LevelSystems)
                     .run_if(resource_exists::<ScriptWorld>),
@@ -393,6 +393,30 @@ pub(crate) fn pose_creature_nodes(
     let props = crate::hero_scripts::standing_props(&level, &world, source.as_deref());
     let mut engine = crate::hero_scripts::TvEngine::new(&mut heroes, &seam, view, &props);
     world.place_hung(&mut engine);
+}
+
+/// The level's skinned models' attach nodes at their idles' first poses,
+/// given to the scripts once the level's loaded (openspec AS.1150,
+/// [`ScriptWorld::set_rest_nodes`]): where a clone of one stands its nodes
+/// in the step it's spawned, before [`pose_creature_nodes`] poses it.
+fn give_rest_nodes(mut world: ResMut<ScriptWorld>, level: Res<Level>) {
+    if world.has_rest_nodes() {
+        return;
+    }
+    let rest: HashMap<String, Vec<guacamole::script_engine::NodePose>> = level
+        .creature_models()
+        .iter()
+        .filter_map(|c| {
+            let nodes = c.nodes.as_deref()?;
+            Some((
+                c.path.clone(),
+                guacamole::hands::rest(&c.model.skeleton, nodes, &c.model.idle),
+            ))
+        })
+        .collect();
+    if !rest.is_empty() {
+        world.set_rest_nodes(rest);
+    }
 }
 
 /// Each drawn creature at its actor's place as the step left it, eased

@@ -2135,6 +2135,11 @@ impl Level {
         self.stage.loaded()?.mouths.as_deref()
     }
 
+    /// The level's skinned models, once it's loaded (none before).
+    pub(crate) fn creature_models(&self) -> &[CreatureModel] {
+        self.stage.loaded().map_or(&[], |l| &l.creatures)
+    }
+
     /// The creature model at `path` (AH.25) and a lookup of the level's
     /// textures by view for its materials, once the level's loaded.
     pub(crate) fn creature(

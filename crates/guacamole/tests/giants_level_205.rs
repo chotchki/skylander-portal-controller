@@ -3712,10 +3712,63 @@ fn on_to_the_galleon_in(setup: Setup) -> AtCali {
     assert_eq!(run.toy, TREE_REX.toy);
     let (mut took, mut mash_up, mut camera, mut docked, mut on) = (None, None, None, None, None);
     let mut most_shake = 0.0f32;
+    // openspec AS.1150: from the chain taken to the pull's own camera (the
+    // lock and the mash), the close-up's two dummies apart and the scripts'
+    // eye within sight of him, never straight up or down (205's all-sky
+    // frame was the look from one dummy onto the other, both left where
+    // `Global(38)`'s stood).
+    let (mut closest_dummies, mut farthest_eye, mut views) = (f32::MAX, 0.0f32, 0u32);
     for k in 0..4000u32 {
         trail.note(&run);
         if toggle(&run) == Some(2) && took.is_none() {
             took = Some(run.steps);
+        }
+        let dummy = |field: &str| match chain_data(&run, field) {
+            Some(guac_script::Value::Entity(h)) => run.world.actor(h).map(|a| a.position),
+            _ => None,
+        };
+        if took.is_some()
+            && camera.is_none()
+            && run.world.viewport().scripted()
+            && let (Some(from), Some(to)) = (
+                dummy("close up camera look from"),
+                dummy("close up camera look to"),
+            )
+        {
+            let v = run.world.viewport();
+            let eye_off = v.eye.distance(run.hero().pivot);
+            closest_dummies = closest_dummies.min(from.distance(to));
+            farthest_eye = farthest_eye.max(eye_off);
+            views += 1;
+            if views == 1 || views % 200 == 0 {
+                println!(
+                    "step {}: the close-up's look from {from} to {to} ({:.2} m apart), eye {} forward {} {eye_off:.1} m off him",
+                    run.steps,
+                    from.distance(to),
+                    v.eye,
+                    v.forward()
+                );
+            }
+            assert_eq!(
+                guacamole::viewport::degenerate(
+                    v.eye,
+                    v.forward(),
+                    v.eye + v.forward(),
+                    &run.world.onto_itself(),
+                ),
+                None,
+                "the scripts' view looks at nothing at step {}: eye {} forward {}",
+                run.steps,
+                v.eye,
+                v.forward()
+            );
+            assert!(
+                v.forward().y.abs() < 1.0f32.to_radians().cos(),
+                "the scripts' view straight up or down at step {}: eye {} forward {}",
+                run.steps,
+                v.eye,
+                v.forward()
+            );
         }
         if mash_up.is_none()
             && !guacamole::announcements::gesture_prompts(&run.vm, &run.world).is_empty()
@@ -3752,6 +3805,21 @@ fn on_to_the_galleon_in(setup: Setup) -> AtCali {
         galleon_off(&run),
         run.at("Titan_Chain_Boat"),
         hints_up(&run)
+    );
+    println!(
+        "the scripts' view in the lock and the mash: {views} steps, the close-up's dummies at least {closest_dummies:.2} m apart, the eye at most {farthest_eye:.1} m off him"
+    );
+    assert!(
+        views > 0,
+        "no scripts' view with the close-up's dummies in the lock and the mash"
+    );
+    assert!(
+        closest_dummies > 1.0,
+        "the close-up looks from a point onto itself: {closest_dummies:.2} m"
+    );
+    assert!(
+        farthest_eye < 30.0,
+        "the close-up's eye {farthest_eye:.1} m off him"
     );
     assert!(took.is_some(), "Tree Rex never took the chain");
     assert!(mash_up.is_some(), "no mash prompt");
@@ -4079,6 +4147,16 @@ const SETUP_004_FOES: [&str; 16] = [
     "Enemy_Elf_Lobber(15)",
     "Enemy_Elf_Lobber(16)",
 ];
+
+/// The east block (shoved off its ledge, Setup_004's bridge onto the south
+/// street); the way up to it off the lower town (the ramp's foot and top,
+/// the east street's end by the block); how high the lobbers' ledge over
+/// the south street stands at least (it's at 41.7, the street at 38.3).
+const EAST_BLOCK: &str = "Push_Block_Template(3)";
+const RAMP_FOOT: Vec3 = Vec3::new(-11.8, 33.1, -12.5);
+const RAMP_TOP: Vec3 = Vec3::new(-1.8, 35.8, -4.6);
+const BRIDGE_END: Vec3 = Vec3::new(2.8, 36.5, -24.0);
+const LEDGE_Y: f32 = 40.5;
 
 /// The gate's pirate, the jailed pirate's cell's scene and the push
 /// cannon the gate's pirate wakes.
@@ -4435,7 +4513,7 @@ fn on_to_setup_004s_end(setup: Setup) -> AtCali {
     for _ in 0..600 {
         still(&mut run, &mut stops, [false; 4]);
     }
-    let east = "Push_Block_Template(3)";
+    let east = EAST_BLOCK;
     let n3 = run.at(east) + Vec3::new(0.0, 0.0, 3.15);
     walk_near(&mut run, &mut stops, &mut scenes, &mut trail, n3, 1.5);
     let moves = shove(&mut run, &mut stops, &mut trail, east, 180.0, &|r: &Run| {
@@ -4554,31 +4632,60 @@ fn on_to_setup_004s_end(setup: Setup) -> AtCali {
         run.steps,
         behaviour(&run, "Setup_004_Controller")
     );
-    // Up to them by the way 2.0's walk went (openspec AS.632, off its
-    // per-step trail): east up the ramp off the lower town, south along the
-    // upper street, west to their ledge. The fight's flood finds no way up
-    // from where the left door's fights leave him.
+    // Up to them as a kid walks it (openspec AS.1185): over the lower town
+    // to the ramp's foot, up it, south along the east street to its end
+    // by the east block (shoved off its ledge into the street's gap, the
+    // bridge), over the block onto the south street and up onto their
+    // ledge. Each leg over the flood from where the last one ended, each
+    // asserted, wherever the left door's fights left him. The left door's
+    // fights take him past the block's 220 ft, so it slept; woken as he
+    // comes back it must settle in its pit again (its ground read under
+    // its own solid), or the bridge is gone.
     let up: Vec<&str> = lobbers
         .iter()
         .copied()
         .filter(|n| behaviour(&run, n) != "removed")
         .collect();
-    if !up.is_empty() {
-        let way = [
-            (-17.2, 1.0),
-            (-1.7, -4.5),
-            (4.6, -5.2),
-            (4.7, -20.0),
-            (2.7, -35.4),
-            (-2.4, -38.2),
-            (-14.1, -38.1),
-            (-20.1, -38.0),
-        ];
-        let went = go_by(&mut run, &mut stops, &mut scenes, &mut trail, &way, 900);
-        println!(
-            "up to the lobbers {up:?}: {went} at {}, step {}",
-            run.hero().pivot,
-            run.steps
+    if let Some(first) = up.first() {
+        let from = run.hero().pivot;
+        for (leg, to) in [
+            ("the ramp's foot", RAMP_FOOT),
+            ("the ramp's top", RAMP_TOP),
+            ("the east street's end", BRIDGE_END),
+        ] {
+            walk_to(&mut run, &mut stops, &mut scenes, &mut trail, to, 1.5);
+            let at = run.hero().pivot;
+            println!("{leg} at {at}, step {}", run.steps);
+            assert!(
+                (at.x - to.x).hypot(at.z - to.z) < 1.6 && (at.y - to.y).abs() < 1.0,
+                "short of {leg} {to} (from {from}): at {at}"
+            );
+        }
+        let block = run.at(EAST_BLOCK);
+        assert_eq!(
+            behaviour(&run, EAST_BLOCK),
+            "special - push block inactive",
+            "the bridge at {block}"
+        );
+        assert!(block.y < 34.0, "the bridge out of its pit: {block}");
+        let to = run.at(first);
+        walk_until(
+            &mut run,
+            &mut stops,
+            &mut scenes,
+            &mut trail,
+            to,
+            2.0,
+            &|r: &Run| {
+                let p = r.hero().pivot;
+                p.y > LEDGE_Y && (p.x - to.x).hypot(p.z - to.z) < 6.0
+            },
+        );
+        let at = run.hero().pivot;
+        println!("up to the lobbers {up:?} at {at}, step {}", run.steps);
+        assert!(
+            at.y > LEDGE_Y && (at.x - to.x).hypot(at.z - to.z) < 6.0,
+            "short of the lobbers' ledge ({first} at {to}): at {at}"
         );
     }
     let up_there = up.first().map_or(run.at(lobbers[0]), |n| run.at(n));

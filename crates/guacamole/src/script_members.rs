@@ -930,7 +930,14 @@ impl ScriptWorld {
         }
         let at = a.position;
         let origin = at + Vec3::Y * 0.1;
-        let actors = self.actor_bodies(engine);
+        // Never its own solid (openspec AS.1185): the seam moves a prop's
+        // solid to its actor after the step, so a script that moves its
+        // actor and reads its ground in one tick met its own solid where it
+        // stood. Level 205's east push block, woken in its pit, read its
+        // own top 0.2 m under it, took itself for no block in a pit and
+        // hung 3.7 m over the street's gap, the bridge gone.
+        let mut actors = self.actor_bodies(engine);
+        actors.extend(engine.body(h));
         let hit = guac_motion::ground::ray(engine.seam(), origin, Vec3::NEG_Y, 160.0, &actors)
             .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors))?;
         let normal = if hit.normal.y < -0.05 {
@@ -1013,6 +1020,13 @@ impl ScriptWorld {
             let facing = self.angles(a, engine).map_or(0.0, |g| g.facing);
             return Some(pivot + Quat::from_rotation_y(facing.to_radians()) * posed.at);
         }
+        // A skinned clone's rest node turns as its posed nodes will: by the
+        // facing the scripts read it by (openspec AS.1150: 205's chain, hung
+        // on the peg, faces the peg's way).
+        if let Some(rest) = self.rest_node(a, i) {
+            let facing = self.angles(a, engine).map_or(0.0, |g| g.facing);
+            return Some(pivot + Quat::from_rotation_y(facing.to_radians()) * rest.at);
+        }
         let Some(off) = self.origin_node(a, i) else {
             return Some(pivot);
         };
@@ -1070,6 +1084,23 @@ impl ScriptWorld {
         })
     }
 
+    /// Attach node `i` of a skinned clone nothing has posed yet, at its
+    /// idle's first pose and the clone's scale ([`ScriptWorld::set_rest_nodes`],
+    /// openspec AS.1150): in the step it's spawned alone, before the embedder
+    /// poses it, what hangs on its node stands there, not at its pivot.
+    fn rest_node(&self, a: Handle, i: u32) -> Option<crate::script_engine::NodePose> {
+        let actor = self.actors.get(&a)?;
+        if actor.obj.is_some() || !self.fresh_clones.contains(&a) {
+            return None;
+        }
+        let model = self.templates.get(&actor.template?)?.model.as_deref()?;
+        let node = self.rest_nodes.get(model)?.get(i as usize)?;
+        Some(crate::script_engine::NodePose {
+            at: node.at * Vec3::from_array(actor.scale) / 100.0,
+            turn: node.turn,
+        })
+    }
+
     /// Attach node `i` of actor `a`'s turn in the level, where the embedder
     /// posed it ([`ScriptWorld::set_nodes`]): its own turned by the actor's
     /// facing as it stands. None for a node never posed.
@@ -1082,6 +1113,12 @@ impl ScriptWorld {
                 .angles_within(a, engine, depth)
                 .map_or(0.0, |g| g.facing);
             return Some(Quat::from_rotation_y(facing.to_radians()) * posed.turn);
+        }
+        if let Some(rest) = self.rest_node(a, i) {
+            let facing = self
+                .angles_within(a, engine, depth)
+                .map_or(0.0, |g| g.facing);
+            return Some(Quat::from_rotation_y(facing.to_radians()) * rest.turn);
         }
         let node = self.origin_node(a, i)?;
         Some(self.drawn_turn(a, engine)? * node.turn)
@@ -1352,7 +1389,7 @@ impl ScriptWorld {
             && owner != h
             && let Some(q) = self.node_turn(owner, i, engine, depth - 1)
         {
-            return Some(a.held_on(angles_of(q)));
+            return Some(a.held_on_turn(q));
         }
         // Hung from another actor, it turns with it (openspec AS.76: a
         // turret's body on its base, whose facing `New Turret - Find Target`
@@ -1482,6 +1519,23 @@ impl ScriptWorld {
                 Object::Facet(g, Facet::Ground) => Some(g),
                 _ => None,
             })
+    }
+
+    /// A turn the scripts measure between two things on one point (openspec
+    /// AS.1150: 205's close-up looked from one dummy onto the other, both
+    /// where `Global(38)`'s stood, and drew the sky): each such pair kept,
+    /// with its point, in [`ScriptWorld::onto_itself`] until a turn between
+    /// them measures again from apart. The camera's WARN reads them
+    /// (`hero::step_cameras`).
+    fn note_onto_itself(&mut self, from: Option<Value>, to: Option<Value>, a: Vec3, b: Vec3) {
+        let pair = (from.unwrap_or(Value::Null), to.unwrap_or(Value::Null));
+        if pair.0 == pair.1 {
+            return;
+        }
+        self.onto_itself.retain(|(p, _)| *p != pair);
+        if crate::viewport::onto_itself(a, b) {
+            self.onto_itself.push((pair, a));
+        }
     }
 
     pub(crate) fn get_member(
@@ -1909,10 +1963,12 @@ impl ScriptWorld {
             }
             Member::Heading => {
                 let (a, b) = (me(self, engine)?, other(self, engine)?);
+                self.note_onto_itself(recv, at.other_point, a, b);
                 Value::Float(heading_of(a - b))
             }
             Member::Pitch => {
                 let (a, b) = (me(self, engine)?, other(self, engine)?);
+                self.note_onto_itself(recv, at.other_point, a, b);
                 Value::Float(pitch_of(a - b))
             }
             Member::Separation => {
@@ -4579,7 +4635,7 @@ impl ScriptWorld {
                 // never moved; the as-turrets review: a crane's basket, its
                 // tilt written alone, held at facing 0 as its crane swung).
                 if let Some(q) = turn {
-                    a.angles = a.held_on(angles_of(q));
+                    a.angles = a.held_on_turn(q);
                 }
                 if let (Some(now), Some(last)) = (owner_facing, a.hung_facing)
                     && now != last
@@ -5598,6 +5654,130 @@ mod tests {
         assert!(!lands_on(down * 20.0, up));
         assert!(lands_on(Vec3::new(0.0, -15.0, 10.0), up));
         assert!(lands_on(Vec3::new(0.0, 0.0, 20.0), Vec3::NEG_Z));
+    }
+
+    /// openspec AS.1140: a blade mark hung on a raised stone's posed node,
+    /// its facing written for its edge, is placed in the stone's plane (its
+    /// up the stone's up), as its facing reads to the scripts.
+    #[test]
+    fn a_mark_hung_on_a_tilted_stone_is_placed_in_its_plane() {
+        let mut w = world();
+        let mut e = bench();
+        let (stone, mark) = (0x6000_0041, 0x6000_0042);
+        w.actors.insert(stone, Actor::blank());
+        let tilt = guac_motion::solid::euler([-30.0, 0.0, 0.0]);
+        w.set_nodes(
+            stone,
+            vec![NodePose {
+                at: Vec3::new(0.0, 0.5, 0.0),
+                turn: tilt,
+            }],
+        );
+        let mut m = Actor::blank();
+        m.attach = w.objs.value(Object::Node(stone, 0));
+        m.angles.facing = 90.0;
+        m.turned_axes = Actor::FACING;
+        w.actors.insert(mark, m);
+        w.place_hung(&mut e);
+        let g = w.actor(mark).unwrap().angles;
+        let up = guac_motion::solid::euler([g.tilt, g.facing, g.roll]) * Vec3::Y;
+        assert!(up.distance(tilt * Vec3::Y) < 1e-4, "up {up} angles {g:?}");
+        let read = w.angles(mark, &mut e).unwrap();
+        let up = guac_motion::solid::euler([read.tilt, read.facing, read.roll]) * Vec3::Y;
+        assert!(up.distance(tilt * Vec3::Y) < 1e-4, "read up {up}");
+    }
+
+    /// openspec AS.1150: a skinned clone nothing has posed reads its node at
+    /// its model's rest pose in the step it's spawned, turned by the facing
+    /// the scripts read it by (its carrier's added); with no rest pose, past
+    /// that step, or posed, not.
+    #[test]
+    fn a_skinned_clones_unposed_node_stands_at_its_rest_pose() {
+        const CHAIN: Obj = Obj { unit: 5, index: 9 };
+        let mut chain = crate::scripts::Placed::named(CHAIN, "Titan_Chain", None, 5);
+        chain.model = Some("C:/m/TitanChain.mdl".into());
+        let files = Files {
+            placed: vec![chain],
+            ..Files::default()
+        };
+        let handles = crate::scripts::headless_handles(&files);
+        let mut w = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        let mut e = bench();
+        let (peg, clone) = (0x6000_0031, 0x6000_0032);
+        let mut p = Actor::blank();
+        p.angles.facing = 270.0;
+        w.actors.insert(peg, p);
+        let mut c = Actor::blank();
+        c.template = Some(CHAIN);
+        c.position = Vec3::new(10.0, 0.0, 0.0);
+        c.scale = [200.0; 3];
+        c.attach = Value::Entity(peg);
+        w.actors.insert(clone, c);
+        w.fresh_clones.push(clone);
+        let node = w.objs.value(Object::Node(clone, 0));
+        assert_eq!(w.point(node, &mut e), Some(Vec3::new(10.0, 0.0, 0.0)));
+        w.set_rest_nodes(HashMap::from([(
+            "C:/m/TitanChain.mdl".to_owned(),
+            vec![NodePose::at(Vec3::new(1.0, 0.0, 0.0))],
+        )]));
+        // At the clone's scale (200 %): the rest node 2 m out.
+        let at = w.point(node, &mut e).unwrap();
+        assert!(at.distance(Vec3::new(10.0, 0.0, 2.0)) < 1e-5, "{at}");
+        // Past the step it was spawned in, unposed, its pivot as before.
+        w.advance(1.0 / 60.0, &mut e);
+        let pivot = w.actor(clone).unwrap().position;
+        assert_eq!(w.point(node, &mut e), Some(pivot));
+        // Posed, its pose holds.
+        w.set_nodes(clone, vec![NodePose::at(Vec3::new(0.0, 2.0, 0.0))]);
+        let at = w.point(node, &mut e).unwrap();
+        assert!(at.distance(pivot + Vec3::new(0.0, 2.0, 0.0)) < 1e-5, "{at}");
+    }
+
+    /// openspec AS.1150: a heading or pitch measured between two actors on
+    /// one point is kept as a look onto itself, with the point, until they
+    /// stand apart; one between apart actors, or an actor and itself, isn't.
+    #[test]
+    fn a_turn_measured_from_a_point_onto_itself_is_noted() {
+        let mut e = bench();
+        let mut w = world();
+        let (from, to) = (0x6000_0011, 0x6000_0012);
+        let mut a = Actor::blank();
+        a.position = Vec3::new(3.0, 2.0, 1.0);
+        w.actors.insert(from, a.clone());
+        w.actors.insert(to, a);
+        let turn = |w: &mut ScriptWorld, e: &mut Bench, m: Member, name: &str| {
+            w.get_member(
+                &at(
+                    "positionmeasurement",
+                    name,
+                    Some(Value::Entity(from)),
+                    Some(Value::Entity(to)),
+                ),
+                m,
+                e,
+            )
+            .unwrap();
+        };
+        turn(&mut w, &mut e, Member::Pitch, "pitch");
+        assert_eq!(w.onto_itself(), [Vec3::new(3.0, 2.0, 1.0)]);
+        w.actors.get_mut(&to).unwrap().position.x += 2.0;
+        turn(&mut w, &mut e, Member::Heading, "heading");
+        assert!(w.onto_itself().is_empty());
+        // An actor's turn to itself is no look between two things.
+        w.get_member(
+            &at(
+                "positionmeasurement",
+                "heading",
+                Some(Value::Entity(from)),
+                Some(Value::Entity(from)),
+            ),
+            Member::Heading,
+            &mut e,
+        )
+        .unwrap();
+        assert!(w.onto_itself().is_empty());
+        assert!(crate::viewport::onto_itself(Vec3::ONE, Vec3::ONE + 5e-4));
+        assert!(!crate::viewport::onto_itself(Vec3::ONE, Vec3::ONE + 0.01));
     }
 
     #[test]
@@ -7042,6 +7222,74 @@ mod tests {
             touch(&mut w, &mut e, hero, plane),
             Ok(Value::Int(1)),
             "scripted"
+        );
+    }
+
+    /// openspec AS.1185: a placement's ground is never its own solid. A push
+    /// block's solid still stands where it lay (its top 3.6 m up) as its
+    /// script lifts it to 3.7 m and asks its ground in the same tick: the
+    /// floor under it, not its own top, and another block's solid still
+    /// counts.
+    #[test]
+    fn a_placements_ground_is_never_its_own_solid() {
+        const BLOCK: Handle = 0x6000_0041;
+        const OTHER: Handle = 0x6000_0042;
+        struct Lifted(ParryWorld);
+        impl Engine for Lifted {
+            fn hero(&mut self, _: Handle) -> Option<&mut Hero> {
+                None
+            }
+            fn heroes(&self) -> Vec<Handle> {
+                Vec::new()
+            }
+            fn seam(&self) -> &dyn PhysicsSeam {
+                &self.0
+            }
+            fn view_heading(&self) -> f32 {
+                0.0
+            }
+            fn pad(&self, _: usize) -> Pad {
+                Pad::default()
+            }
+            fn body(&self, actor: Handle) -> Option<BodyId> {
+                (actor == BLOCK).then_some(BodyId(1))
+            }
+            fn actor_of(&self, body: BodyId) -> Option<Handle> {
+                (body == BodyId(1)).then_some(BLOCK)
+            }
+        }
+        let floor = Body {
+            id: BodyId(2),
+            kind: BodyKind::Kinematic,
+            pose: Pose::at(Vec3::new(0.0, -0.5, 0.0)),
+            collider: Collider::Convex(Shape::Box {
+                half_extents: Vec3::new(10.0, 0.5, 10.0),
+                margin: 0.0,
+            }),
+        };
+        let block = Body {
+            id: BodyId(1),
+            kind: BodyKind::Kinematic,
+            pose: Pose::at(Vec3::new(0.0, 1.8, 0.0)),
+            collider: Collider::Convex(Shape::Box {
+                half_extents: Vec3::new(1.8, 1.8, 1.8),
+                margin: 0.0,
+            }),
+        };
+        let mut e = Lifted(ParryWorld::new(&[floor, block]).unwrap());
+        let mut w = world();
+        for h in [BLOCK, OTHER] {
+            let mut a = Actor::blank();
+            a.position = Vec3::new(0.0, 3.7, 0.0);
+            w.actors.insert(h, a);
+        }
+        let y = |w: &ScriptWorld, e: &mut Lifted, h| w.ground(h, e).map(|g| g.0.y);
+        let own = y(&w, &mut e, BLOCK).expect("a ground");
+        assert!(own.abs() < 0.01, "its own top for its ground: {own}");
+        let other = y(&w, &mut e, OTHER).expect("a ground");
+        assert!(
+            (other - 3.6).abs() < 0.01,
+            "another's solid under it: {other}"
         );
     }
 
