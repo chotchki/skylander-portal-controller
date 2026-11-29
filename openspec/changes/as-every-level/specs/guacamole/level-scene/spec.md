@@ -801,6 +801,13 @@ A cutscene's fade (`Cutscene Camera - FX - Fade Out/In`) SHALL draw over the lev
 - **WHEN** the hub's departure for 205 makes its sky bolt, then its strike
 - **THEN** the screen whites at alpha 100 for 3 steps, then at alpha 200 for 4 (headless 3230-3232 and 3289-3292; TV 6358-6360 and 6417-6420)
 
+### Requirement: A level's intro opens on black
+A level whose intro the TV holds for its hero SHALL show no frame of the bare level before the intro's scene: from the hold until the scripts' first fade, the screen SHALL be the intro's opening black while a hero is in or on his way, as the original's intro goes at the level's start and its first step cuts to black. A hero whose scripts are off SHALL see the level.
+
+#### Scenario: A level change into an intro
+- **WHEN** the hero is carried from one level into the next, whose intro waits for his entry beam
+- **THEN** the screen is black from the new level's first frame and the intro clears it over its own fade
+
 ### Requirement: A turn a script writes on a node-hung piece holds
 What hangs on a node SHALL draw each axis a script wrote, by an absolute or a relative facing, tilt or roll, as written, and the rest as the node turns: Sprocket's turret top turns with the stick on the TV (343, then 285 after the stick right and 99 after left, where it read 0 throughout), level 214's turret hatch holds its 90 degree turn where it took its node's 351, and a turret's ball keeps the aim its script writes each step.
 
