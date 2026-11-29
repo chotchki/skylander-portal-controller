@@ -33,11 +33,14 @@ impl Plugin for CutsceneFadePlugin {
     }
 }
 
-/// The last step's fade and the strongest since the last drawn frame.
+/// The last step's fade, the strongest since the last drawn frame, and the
+/// colour the last frame drew (the test mirror's `fade`, a burst frame's
+/// line).
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Fade {
     pub last: Option<[u8; 4]>,
     pub strongest: Option<[u8; 4]>,
+    pub drawn: Option<[u8; 4]>,
 }
 
 #[derive(Component)]
@@ -62,6 +65,7 @@ fn draw_fade(
     let started = play.as_deref().is_some_and(Play::started);
     let shown = guacamole::screen_fade::shown(fade.last, fade.strongest).filter(|_| started);
     fade.strongest = None;
+    fade.drawn = shown;
     let Some([r, g, b, a]) = shown else {
         for (e, _) in &screens {
             commands.entity(e).despawn();
@@ -113,6 +117,7 @@ mod tests {
         app.insert_resource(Fade {
             last: None,
             strongest: Some([255, 255, 255, 100]),
+            drawn: None,
         });
         app.update();
         assert!(screens(&mut app).is_empty(), "not before the level starts");
@@ -120,8 +125,13 @@ mod tests {
         app.insert_resource(Fade {
             last: None,
             strongest: Some([255, 255, 255, 100]),
+            drawn: None,
         });
         app.update();
+        assert_eq!(
+            app.world().resource::<Fade>().drawn,
+            Some([255, 255, 255, 100])
+        );
         assert_eq!(
             screens(&mut app),
             vec![Color::srgba_u8(255, 255, 255, 100)],

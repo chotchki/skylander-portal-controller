@@ -187,6 +187,9 @@ pub struct TvSnapshot {
     /// what hangs on the ship and the Dragon Engine's flag; none while no
     /// run is in.
     pub ship_parts: Option<guacamole::ship_parts::ShipReport>,
+    /// The cutscene fade the last frame drew over the level (openspec
+    /// AS.1251, AS.1274), its colour red first; none while none is drawn.
+    pub fade: Option<[u8; 4]>,
 }
 
 /// Shared with the routes: the last snapshot, skips asked for over HTTP,
@@ -1359,6 +1362,7 @@ fn mirror_tv(
             Option<Res<crate::turret_hud::TurretReport>>,
             Option<Res<crate::script_sprites::SpriteReport>>,
             Option<Res<guacamole::scripts::ScriptRuntime>>,
+            Option<Res<crate::cutscene_fade::Fade>>,
         ),
     ),
 ) {
@@ -1429,6 +1433,7 @@ fn mirror_tv(
             .as_deref()
             .zip(story.1.as_deref())
             .map(|(rt, world)| guacamole::ship_parts::report(&rt.vm, world)),
+        fade: story.8.as_deref().and_then(|f| f.drawn),
     };
     let mut shared = mirror.0.lock().unwrap_or_else(|e| e.into_inner());
     if *shared != snapshot {

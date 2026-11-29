@@ -165,7 +165,11 @@ fn burst(
         Option<Res<crate::hero_scripts::ScriptLog>>,
         Option<Res<crate::emitters::ParticleReport>>,
     ),
-    (mut clock, fixed): (ResMut<Time<Virtual>>, Res<Time<Fixed>>),
+    (mut clock, fixed, fade): (
+        ResMut<Time<Virtual>>,
+        Res<Time<Fixed>>,
+        Option<Res<crate::cutscene_fade::Fade>>,
+    ),
     mut run: Local<Option<(u32, u32, Duration)>>,
 ) {
     if run.is_none()
@@ -206,8 +210,11 @@ fn burst(
         {
             let _ = writeln!(
                 f,
-                "{} s{step} emitters={:?} beams={:?}",
-                state.seq, r.emitters, r.beams
+                "{} s{step} emitters={:?} beams={:?} fade={:?}",
+                state.seq,
+                r.emitters,
+                r.beams,
+                fade.as_deref().and_then(|f| f.drawn)
             );
         }
     }
