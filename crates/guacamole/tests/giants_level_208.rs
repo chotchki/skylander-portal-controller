@@ -3612,7 +3612,9 @@ fn level_208s_bombers_own_bomb_opens_the_ice_crypt() {
     assert!(out.thrown >= 1 && out.taken >= 1);
     assert_eq!(coins_range, Some(300.0), "its coins woken");
     assert!(removed(&run, BOMBER_4), "the blast took the bomber");
-    assert!(out.lost < 40.0, "dodged: lost {}", out.lost);
+    // One of the bomber's throws lands on him on the way (32 every run: a hit
+    // is `EnemyStats`' 30 plus up to 7); a second would be 60 or more.
+    assert!(out.lost < 40.0, "one bomber hit at most: lost {}", out.lost);
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
@@ -3739,7 +3741,11 @@ fn level_208s_ice_traps_hurt_and_throw_back() {
 /// write does to his walk is printed, the same walk on the same spot with
 /// the pusher moved 60 m off beside it: the mover update, last in the frame,
 /// sets his velocity to the one it keeps after the pusher's write (AS.1210
-/// waits on the oracle), so the two match today.
+/// waits on the oracle), so the two match today. While his primary attack
+/// holds him off the movers (`009_Eruptor.ai`'s `use alt move` 0 until it
+/// ends, which `Movement - Update Add/Remove Movers` takes him off for), the
+/// write stands: facing its way it carries him on along its facing, against
+/// or across it doesn't, and with the pusher moved off nothing does.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_208s_pushers_see_a_hero_facing_their_way() {
@@ -3787,6 +3793,47 @@ fn level_208s_pushers_see_a_hero_facing_their_way() {
         }
         run.set_at(pusher, p, facing);
         println!("{pusher}: (in place, facing, metres in 40 steps at half stick) {walked:?}");
+        // Off the movers for his attack: stood in it, the attack held 10
+        // steps, how far along the pusher's facing he goes in 40.
+        let mut attacked = Vec::new();
+        for (placed, f) in [
+            (true, facing),
+            (true, facing + 180.0),
+            (true, facing + 90.0),
+            (false, facing),
+        ] {
+            let at = if placed {
+                p
+            } else {
+                p + Vec3::new(0.0, 0.0, 60.0)
+            };
+            run.set_at(pusher, at, facing);
+            run.put(p + Vec3::new(0.0, 0.5, 0.0), f);
+            for _ in 0..5 {
+                still(&mut run, &mut stops, [false; 4]);
+            }
+            let a0 = run.hero().pivot;
+            for k in 0..40 {
+                run.bench.view = f;
+                run.bench.hold_view = true;
+                step(
+                    &mut run,
+                    &mut stops,
+                    Stick::new(0.0, 0.0),
+                    [k < 10, false, false, false],
+                );
+            }
+            run.bench.hold_view = false;
+            let d = run.hero().pivot - a0;
+            let along = d.x * facing.to_radians().sin() + d.z * facing.to_radians().cos();
+            attacked.push((placed, f, along, flat(a0, run.hero().pivot)));
+        }
+        run.set_at(pusher, p, facing);
+        println!("{pusher}: attacking (in place, facing, along its facing, metres) {attacked:?}");
+        assert!(attacked[0].2 > 1.0, "{pusher} carries him: {attacked:?}");
+        for a in &attacked[1..] {
+            assert!(a.3 < 0.05, "{pusher}: {attacked:?}");
+        }
     }
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
