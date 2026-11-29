@@ -88,6 +88,7 @@ pub(crate) enum Member {
     LightningWidth,
     LightningTint,
     LightningTarget,
+    LightningTaper,
     GeneratorUnanswered,
     // AH.16's: the console and the game, placements' numbers, the pads and
     // the portal.
@@ -328,6 +329,7 @@ impl Member {
             Member::LightningTint,
         );
         add("lightningfields", "target", Member::LightningTarget);
+        add("segmentgenerator", "taper", Member::LightningTaper);
         for (ns, name, _) in crate::lightning::UNANSWERED {
             add(ns, name, Member::GeneratorUnanswered);
         }
@@ -1764,6 +1766,13 @@ impl ScriptWorld {
                     .and_then(|h| self.beams.get(&h))
                     .map_or(Value::Null, |b| b.target)
             }
+            // The file's taper (openspec AS.1125): what `UI - Particle
+            // Remover` tells a lightning by.
+            Member::LightningTaper => {
+                let r = recv.ok_or(HostFault::Nothing)?;
+                let (_, t) = self.lightning_of(r).ok_or(HostFault::Nothing)?;
+                Value::Int(i32::from(t.taper))
+            }
             Member::Generators | Member::GeneratorUnanswered => return Err(HostFault::Nothing),
             // A node's root is the actor it's on (openspec AS.47: a scene's
             // actor attached to the camera rig's node reads the rig by it);
@@ -2602,7 +2611,10 @@ impl ScriptWorld {
                     _ => beam.target = v,
                 }
             }
-            Member::Generators | Member::GeneratorLightning | Member::GeneratorUnanswered => {
+            Member::Generators
+            | Member::GeneratorLightning
+            | Member::GeneratorUnanswered
+            | Member::LightningTaper => {
                 return Err(HostFault::Nothing);
             }
             Member::AttachNode => {

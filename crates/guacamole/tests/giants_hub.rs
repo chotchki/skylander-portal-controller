@@ -528,6 +528,123 @@ fn hub_stage_1s_way_on_is_cali_then_flynn_into_level_201() {
     );
 }
 
+/// openspec AS.1125: Flynn's departure for level 205 (hub stage 1 with the
+/// story past 201, `Levels_Completed` 3: his question asked from the same
+/// spot, the scene `HS3 - Outro`) clones its sky and strike bolts at the
+/// scene's two lightning objects and gives neither an end. Each lives
+/// through `UI - Particle Remover`'s quarter second (both were taken off the
+/// step they were made: the remover told a lightning by a `taper` the host
+/// didn't answer), ends where its emitter's file places it (the ledger's
+/// `lightning` reading) and is let go dark, its tint written to nothing.
+/// Ends when the scene asks for its level, or fails once 1,500 steps pass
+/// with no bolt made. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn flynns_departure_for_205_draws_its_sky_and_strike_bolts() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let (mut run, _found) = run_on_level(
+        Mode::Play,
+        HUB_1,
+        Setup {
+            lightning: true,
+            ..setup(&[])
+        },
+    );
+    let mut stops = Vec::new();
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap());
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let intro = run.placement("CS_Intro_Controller");
+    while !run.vm.removed(intro) {
+        assert!(run.steps < 3600, "the intro's end");
+        stops.extend(run.step_play().unwrap());
+    }
+    let v = guac_motion::seam::Vec3::from_array;
+    talk(&mut run, &mut stops, v(BY_FLYNN), |_| true);
+    talk(&mut run, &mut stops, v(BY_CALI), |_| false);
+    let done = run
+        .vm
+        .program()
+        .global_named("Levels_Completed")
+        .expect("Levels_Completed");
+    assert!(run.vm.set_global(done, Value::Int(3)));
+    run.put(v(BY_FLYNN), 0.0);
+    for _ in 0..10 {
+        stops.extend(run.step_play().unwrap());
+    }
+    let sky_at = run.placed("201_Intro_LightningSky_Target").1;
+    let strike_at = run.placed("201_Intro_LightningStrike_Target").1;
+    // (made, last in play, its place, its end, the step its tint went dark)
+    let mut bolts: std::collections::BTreeMap<u64, (u32, u32, [f32; 3], [f32; 3], Option<u32>)> =
+        std::collections::BTreeMap::new();
+    let (mut yes, mut scene) = (None, None);
+    while run.world.level_change().is_none() {
+        let k = run.steps;
+        talk_button(&mut run, yes.is_none() && k % 20 == 0);
+        stops.extend(run.step_play().unwrap());
+        if scene.is_none() {
+            scene = cutscene_name(&run);
+        }
+        if let Some(p) = guacamole::prompt::up(&run.vm, &run.world) {
+            run.with_host(|vm, host| guacamole::prompt::answer(vm, host, &p, true))
+                .unwrap_or_else(|h| panic!("the answer: {h}"));
+            yes = Some(run.steps);
+        }
+        for h in run.world.clones() {
+            let Some(end) = run.world.untargeted_end(h) else {
+                continue;
+            };
+            let at = run.world.actor(h).expect("in play").position.to_array();
+            let b = bolts
+                .entry(h)
+                .or_insert((run.steps, run.steps, at, end, None));
+            b.1 = run.steps;
+            if b.4.is_none() && run.world.beam_tint(h) == Some([0; 4]) {
+                b.4 = Some(run.steps);
+            }
+        }
+        let since = yes.unwrap_or(run.steps);
+        assert!(
+            !bolts.is_empty() || run.steps < since + 1500,
+            "no bolt 1,500 steps after the yes ({yes:?})"
+        );
+        assert!(run.steps < 9000, "the departure's end");
+    }
+    println!(
+        "scene {scene:?}, yes at {yes:?}, the level change at {}: {bolts:?}",
+        run.steps
+    );
+    // The scene is the 205 departure's; the level it asks for is the one
+    // Flynn's start read off the stage then (201), before the run wrote 3.
+    assert_eq!(scene.as_deref(), Some("HS3 - Outro"));
+    let bolts: Vec<_> = bolts.into_values().collect();
+    assert_eq!(bolts.len(), 2, "{bolts:?}");
+    let want = [
+        (sky_at, [-25.912_95, 8.877_425, 29.602_922]),
+        (strike_at, [-25.912_95, -6.518_148, 19.183_668]),
+    ];
+    for ((made, last, at, end, dark), (want_at, want_end)) in bolts.iter().zip(want) {
+        assert!(v(*at).distance(want_at) < 0.01, "made at {at:?}");
+        assert!(v(*end).distance(v(want_end)) < 0.01, "ends at {end:?}");
+        let lived = last - made + 1;
+        assert!((15..=60).contains(&lived), "in play {lived} steps");
+        let dark = dark.expect("let go dark") - made;
+        assert!(dark <= 8, "dark {dark} steps after it's made");
+    }
+    assert!(
+        stops.is_empty(),
+        "{:#?}",
+        stops.iter().map(ToString::to_string).collect::<Vec<_>>()
+    );
+    println!(
+        "{:.1} s; load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+}
+
 /// The AS.125 review: Cali's challenge question answered yes by one player
 /// asks for her challenges' screen, which the TV answers with nothing
 /// shown and a line in the log (AS.453, once), then pauses the game at 0 until that screen's stream reads

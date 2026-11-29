@@ -145,6 +145,8 @@ pub(crate) struct BeamDrawn {
     pub from: [f32; 3],
     pub to: [f32; 3],
     pub width: Option<f32>,
+    /// The tint its clone's scripts wrote, red first (openspec AS.1125).
+    pub tint: Option<[u8; 4]>,
     pub quads: usize,
 }
 
@@ -506,6 +508,10 @@ pub(crate) fn step_systems(
                 .and_then(|w| w.beam_end(clone.to_bits(), &mut held)),
             Source::Placed(_) => None,
         };
+        let tint = match system.source {
+            Source::Clone(clone) => world.as_deref().and_then(|w| w.beam_tint(clone.to_bits())),
+            Source::Placed(_) => None,
+        };
         for (k, (state, g)) in system
             .generators
             .iter_mut()
@@ -515,6 +521,7 @@ pub(crate) fn step_systems(
             if matches!(g.kind, guac_ir::particle::Kind::Lightning(_)) {
                 state.target = beam.map(|(end, _)| Vec3::from_array(end));
                 state.width = beam.and_then(|(_, w)| w);
+                state.tint = tint;
             }
             let was_off_for = state.off_for;
             state.step(g, system.place, system.on, dt, &mut rng.0);
@@ -615,6 +622,7 @@ pub(crate) fn step_systems(
                             from: system.place.of(g).at.to_array(),
                             to: end,
                             width,
+                            tint,
                             quads: m.count_vertices() / 4,
                         });
                     }

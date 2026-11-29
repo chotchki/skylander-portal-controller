@@ -2330,16 +2330,21 @@ impl ScriptWorld {
 
     /// Each lightning clone in play whose scripts set it an end, with where
     /// that end stands and its width in metres where they set one (openspec
-    /// AS.700): what the TV draws its beam to.
+    /// AS.700): what the TV draws its beam to. A level's lightning no script
+    /// gives an end ends where its emitter's file places it (openspec
+    /// AS.1125, [`Self::untargeted_end`]).
     pub fn beam_end(
         &self,
         h: Handle,
         engine: &mut dyn crate::script_engine::Engine,
     ) -> Option<([f32; 3], Option<f32>)> {
-        let b = self.beams.get(&h)?;
+        let b = self.beams.get(&h).copied().unwrap_or_default();
         let width = b
             .width_feet
             .map(|w| w * crate::script_engine::METRES_PER_FOOT);
+        if b.target == Value::Null {
+            return self.untargeted_end(h).map(|end| (end, width));
+        }
         // An actor's attach node (openspec AS.714), while its actor stands:
         // a hero's where his controller holds him, as `engine` answers.
         if let Some(p) = self.node_point(b.target, engine) {
@@ -2357,6 +2362,32 @@ impl ScriptWorld {
         }
         let at = engine.hero(target).map_or(end.position, |hero| hero.pivot);
         Some((at.to_array(), width))
+    }
+
+    /// Where a lightning clone in play that no script gave an end ends
+    /// (openspec AS.1125): at its emitter's place in the level's file, the
+    /// only end the data holds (every lightning generator on the disc keeps
+    /// its own end field empty). Our reading, stand-in ledger `lightning`:
+    /// Flynn's departure for 205 clones its sky and strike bolts at objects
+    /// of their own, and their emitters' file places stand on the ship in
+    /// the middle of the shot. None for a spawn archive's lightning, one
+    /// whose emitter the file leaves at the level's origin (a template never
+    /// placed) or one standing where its clone does.
+    pub fn untargeted_end(&self, h: Handle) -> Option<[f32; 3]> {
+        let a = self.actors.get(&h).filter(|a| !a.removed)?;
+        let (_, t) = self.lightning_of(Value::Entity(h))?;
+        let at = Vec3::from_array(t.at?);
+        (at != Vec3::ZERO && at.distance(a.position) > 0.01).then(|| at.to_array())
+    }
+
+    /// A lightning clone's tint as its scripts wrote it, four codes red
+    /// first (openspec AS.1125): `UI - Particle Remover` writes it to nothing
+    /// as it lets one go, so the TV draws it dark from then on.
+    pub fn beam_tint(&self, h: Handle) -> Option<[u8; 4]> {
+        self.beams
+            .get(&h)
+            .and_then(|b| b.tint)
+            .map(u32::to_be_bytes)
     }
 
     /// The attach nodes on the origin of the model at `path`, as
@@ -6982,6 +7013,8 @@ mod tests {
             crate::lightning::Template {
                 width: 0.3048,
                 tint: [1, 2, 3, 4],
+                taper: 0,
+                at: None,
             },
         )]));
         for r in [beam, Value::Object(BEAM)] {
@@ -7044,6 +7077,87 @@ mod tests {
         assert_eq!(world.beam_end(900, &mut NoEngine), None);
     }
 
+    /// openspec AS.1125: a level's lightning answers its file's taper (what
+    /// `UI - Particle Remover` tells a lightning by), and a clone no script
+    /// gave an end ends where its emitter's file places it, until a script
+    /// writes one; none for a clone taken off, one whose emitter the file
+    /// leaves at the origin, or one standing at its emitter's place. A tint
+    /// a script writes reads back for the TV, red first.
+    #[test]
+    fn an_untargeted_level_lightning_ends_at_its_emitters_place() {
+        const BOLT: Obj = Obj { unit: 4, index: 12 };
+        const LOOSE: Obj = Obj { unit: 4, index: 13 };
+        let files = Files {
+            placed: vec![Placed::named(GRUNT, "Grunt", None, RUNNING)],
+            emitters: HashMap::from([
+                (BOLT, "IGC_Bolt".to_owned()),
+                (LOOSE, "Loose_Bolt".to_owned()),
+            ]),
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let mut world = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        for (h, t, y) in [(900, BOLT, 50.0), (901, LOOSE, 50.0), (902, BOLT, -6.0)] {
+            world.actors.insert(
+                h,
+                Actor {
+                    template: Some(t),
+                    position: Vec3::new(if h == 902 { 3.0 } else { 1.0 }, y, 4.0),
+                    ..Actor::blank()
+                },
+            );
+        }
+        let template = |at| crate::lightning::Template {
+            width: 0.3048,
+            tint: [1, 2, 3, 4],
+            taper: 2,
+            at,
+        };
+        world.set_lightning(HashMap::from([
+            (BOLT, template(Some([3.0, -6.0, 4.0]))),
+            (LOOSE, template(Some([0.0; 3]))),
+        ]));
+        let taper = |r| at("segmentgenerator", "taper", Some(r));
+        for r in [Value::Entity(900), Value::Object(BOLT)] {
+            assert_eq!(world.get(&taper(r), &mut NoEngine), Ok(Value::Int(2)));
+        }
+        assert_eq!(
+            world.get(&taper(Value::Entity(handles[&GRUNT])), &mut NoEngine),
+            Err(HostFault::Nothing)
+        );
+        assert_eq!(
+            world.beam_end(900, &mut NoEngine),
+            Some(([3.0, -6.0, 4.0], None))
+        );
+        assert_eq!(
+            world.beam_end(901, &mut NoEngine),
+            None,
+            "an unplaced emitter"
+        );
+        assert_eq!(world.beam_end(902, &mut NoEngine), None, "at its own place");
+        // A written end wins.
+        world.actors.get_mut(&handles[&GRUNT]).unwrap().position = Vec3::new(7.0, 8.0, 9.0);
+        let target = at("lightningfields", "target", Some(Value::Entity(900)));
+        world
+            .set(&target, Value::Entity(handles[&GRUNT]), &mut NoEngine)
+            .unwrap();
+        assert_eq!(
+            world.beam_end(900, &mut NoEngine),
+            Some(([7.0, 8.0, 9.0], None))
+        );
+        world.set(&target, Value::Null, &mut NoEngine).unwrap();
+        // The tint as written, none before.
+        assert_eq!(world.beam_tint(900), None);
+        let tint = at("segmentgenerator", "tint color", Some(Value::Entity(900)));
+        world
+            .set(&tint, Value::Color(0x1122_3344), &mut NoEngine)
+            .unwrap();
+        assert_eq!(world.beam_tint(900), Some([0x11, 0x22, 0x33, 0x44]));
+        // Taken off, none.
+        world.actors.get_mut(&900).unwrap().removed = true;
+        assert_eq!(world.beam_end(900, &mut NoEngine), None);
+    }
+
     /// openspec AS.714: a spawn archive's lightning emitter, told by name,
     /// answers its generators on a clone of it as a level's does, and a
     /// beam whose scripts set its end on an actor's attach node ends where
@@ -7091,6 +7205,8 @@ mod tests {
             crate::lightning::Template {
                 width: 1.4,
                 tint: [255; 4],
+                taper: 0,
+                at: None,
             },
         )]));
         assert_eq!(world.elements(&gens(bolt), &mut NoEngine), Ok(vec![bolt]));
