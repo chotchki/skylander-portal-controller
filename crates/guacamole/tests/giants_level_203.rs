@@ -1117,8 +1117,14 @@ fn to_the_second_gate(stops: &mut Vec<String>) -> (Run, Fought) {
     let (b1, r1) = (at(&run, blocker).y, at(&run, rail).y);
     println!("the button: pan {pan}, blocker {b0} -> {b1}, rail {r0} -> {r1}");
     assert!(pan, "its pan to the block");
-    assert!((b0 - b1 - 3.35).abs() < 0.1, "the block 11 ft down: {b0} -> {b1}");
-    assert!((r1 - r0 - 2.44).abs() < 0.1, "its rail 8 ft up: {r0} -> {r1}");
+    assert!(
+        (b0 - b1 - 3.35).abs() < 0.1,
+        "the block 11 ft down: {b0} -> {b1}"
+    );
+    assert!(
+        (r1 - r0 - 2.44).abs() < 0.1,
+        "its rail 8 ft up: {r0} -> {r1}"
+    );
     top_up(&mut run);
     let mut started = false;
     walk(&mut run, stops, &BACK_ROUND_AND_WEST, &mut |run| {
@@ -1329,7 +1335,12 @@ fn level_203s_lower_floors_fight_then_the_pad_to_the_second_button_by_his_own_pl
         pan |= behaviour(run, button) == "simple camera pan";
         lowered |= behaviour(run, "drill_block_conveyor_blocker_b") == "slide_barrier_down";
     };
-    walk(&mut run, &mut stops, &[(-17.0, -231.0), (-11.0, -230.6)], &mut each);
+    walk(
+        &mut run,
+        &mut stops,
+        &[(-17.0, -231.0), (-11.0, -230.6)],
+        &mut each,
+    );
     for _ in 0..240u32 {
         still(&mut run, &mut stops, [false; 4]);
         each(&run);
@@ -1342,7 +1353,10 @@ fn level_203s_lower_floors_fight_then_the_pad_to_the_second_button_by_his_own_pl
     );
     assert!(run.hero().pivot.y > 5.0, "up on the shelf");
     assert!(pan && lowered, "the second block's button");
-    assert_eq!(behaviour(&run, "drill_block_conveyor_blocker_b"), "wait forever");
+    assert_eq!(
+        behaviour(&run, "drill_block_conveyor_blocker_b"),
+        "wait forever"
+    );
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
