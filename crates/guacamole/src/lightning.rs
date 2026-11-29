@@ -14,6 +14,14 @@
 //! level-up's) answers the same, found by its emitter's name (openspec
 //! AS.714, [`spawn_templates`]), and a beam may end on an actor's attach
 //! node as well as on an actor. Stand-in ledger: `lightning`.
+//!
+//! Its `taper` answers the file's (openspec AS.1125): `UI - Particle
+//! Remover` tells a lightning from a sprite by it, and answered nothing a
+//! lightning took the sprite's arm and was removed the step it was made, so
+//! Flynn's departure for 205 drew none of its three systems. A level
+//! lightning no script gives an end ends where its emitter's file places it
+//! ([`Template::at`], our reading: the file holds no end, stand-in ledger
+//! `lightning`).
 
 use std::collections::HashMap;
 
@@ -24,11 +32,15 @@ use guac_script::{Kind, MemberSpec, Members};
 use crate::script_engine::FEET_PER_METRE;
 
 /// What a level's lightning emitter holds as its file stores it: its first
-/// lightning generator's width (metres) and tint (four codes).
+/// lightning generator's width (metres), tint (four codes) and taper, and
+/// where the level's file places the emitter (metres; none for a spawn
+/// archive's).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Template {
     pub width: f32,
     pub tint: [u8; 4],
+    pub taper: u8,
+    pub at: Option<[f32; 3]>,
 }
 
 impl Template {
@@ -76,6 +88,8 @@ pub fn templates(unit: u16, part: &LevelEmitters) -> HashMap<Obj, Template> {
                 Template {
                     width: l.width,
                     tint: l.colour,
+                    taper: l.taper,
+                    at: Some(p.position),
                 },
             ))
         })
@@ -101,6 +115,8 @@ pub fn spawn_templates<'a>(
                 Template {
                     width: l.width,
                     tint: l.colour,
+                    taper: l.taper,
+                    at: None,
                 },
             ))
         })
@@ -109,7 +125,7 @@ pub fn spawn_templates<'a>(
 
 /// The members the host answers for a lightning (the module docs), each
 /// as the live member table registers it.
-pub const MEMBERS: [(&str, &str, Kind, f32, f32); 4] = [
+pub const MEMBERS: [(&str, &str, Kind, f32, f32); 5] = [
     ("particleinfo", "generators", Kind::Set, 0.0, 0.0),
     ("generatorinfo", "lightning", Kind::Reference, 0.0, 0.0),
     (
@@ -120,12 +136,13 @@ pub const MEMBERS: [(&str, &str, Kind, f32, f32); 4] = [
         2_147_483_647.0,
     ),
     ("lightningfields", "target", Kind::Reference, 0.0, 0.0),
+    ("segmentgenerator", "taper", Kind::Int, 0.0, 3.0),
 ];
 
 /// The generator's members the built levels' scripts reach past
 /// `generators` that a lightning answers nothing for, as before (openspec
 /// AS.700's read of 201, 205, 208, 213, 214 and the hub's first stage).
-pub const UNANSWERED: [(&str, &str, Kind); 15] = [
+pub const UNANSWERED: [(&str, &str, Kind); 14] = [
     ("generatorinfo", "ribbon", Kind::Reference),
     ("generatorinfo", "appearance", Kind::Reference),
     ("generatorinfo", "movement", Kind::Reference),
@@ -134,7 +151,6 @@ pub const UNANSWERED: [(&str, &str, Kind); 15] = [
     ("generatorinfo", "bloom intensity", Kind::Float),
     ("generatorinfo", "sort overlay layer", Kind::Int),
     ("generatorinfo", "start delay", Kind::Float),
-    ("segmentgenerator", "taper", Kind::Int),
     ("segmentgenerator", "uv scroll", Kind::Float),
     ("segmentgenerator", "uv scale", Kind::Float),
     ("segmentgenerator", "segment count", Kind::Int),
@@ -218,7 +234,9 @@ mod tests {
             found["Bolt"],
             Template {
                 width: 1.4,
-                tint: [1, 2, 3, 4]
+                tint: [1, 2, 3, 4],
+                taper: 0,
+                at: None,
             }
         );
     }

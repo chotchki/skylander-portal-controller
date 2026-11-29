@@ -364,6 +364,44 @@ pub fn keys(level: &str) -> impl Iterator<Item = &'static str> {
     KEYS.iter().copied().filter(move |_| on)
 }
 
+/// The level's other two ice crypts (openspec AS.1212), `Ice_Crypt_Explode.ai`
+/// as [`KEYS`]' `Ice_House(1)`: each joins the bomb targets and, a picked-up
+/// bomb bursting within 20 ft, opens and wakes what its id names. `Ice_House(2)`
+/// (id 1), by bomber (3)'s ledge north of Setup_003, holds the level's ship
+/// part, the Dragon Paint (`Legendary_Treasure_Dragon_Paint(1)`); `Ice_House`
+/// (id 0), by the frozen river, an XP wheel (`UpgradeWheelPickup_XP(1)`).
+/// Unlisted, neither ever opened, so 208's ship part could never be had.
+pub const CRYPTS: [&str; 2] = ["Ice_House", "Ice_House(2)"];
+
+/// [`CRYPTS`] on 208 alone.
+pub fn crypts(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    CRYPTS.iter().copied().filter(move |_| on)
+}
+
+/// The level's teleporters (openspec AS.1214, `Teleporter.ai`) and the
+/// helper each spawns on the player it sends (`Teleporter_Helper.ai`): a
+/// start finds its end among the registered teleporters by id. The crypt
+/// holding the ship part (`Ice_House(2)`) and the paint stand on a ledge the
+/// headless flood finds no walk up to (a 3 m step) and `TeleporterStart(1)`
+/// reaches, on the TV as on the bench; unlisted, no teleporter ran.
+pub const TELEPORTERS: [&str; 8] = [
+    "TeleporterStart(1)",
+    "TeleporterStart(2)",
+    "TeleporterStart(3)",
+    "TeleporterEnd(1)",
+    "TeleporterEnd(2)",
+    "TeleporterEnd(3)",
+    "TeleporterEnd(4)",
+    "TeleporterHelper",
+];
+
+/// [`TELEPORTERS`] on 208 alone.
+pub fn teleporters(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    TELEPORTERS.iter().copied().filter(move |_| on)
+}
+
 /// The robot's reveal behind the door (openspec AS.1015,
 /// `208_IGC_RobotReveal.ai`): a player in its box stops, its two pans play
 /// with the AI's lines (△ skips), and it wakes the fifth set's start
@@ -620,9 +658,20 @@ mod tests {
         assert_eq!(keys(LEVEL).collect::<Vec<_>>(), KEYS);
         assert_eq!(reveal(LEVEL).collect::<Vec<_>>(), REVEAL);
         assert_eq!(set_5(LEVEL).collect::<Vec<_>>(), SET_5);
+        assert_eq!(crypts(LEVEL).collect::<Vec<_>>(), CRYPTS);
+        assert_eq!(teleporters(LEVEL).collect::<Vec<_>>(), TELEPORTERS);
         for other in ["level_202", "level_205_piratecards", "level_201"] {
             let off = level_config(Mode::Play, &files, 5, other);
-            for name in KEYS.iter().chain(&REVEAL).chain(&SET_5) {
+            // Level 201 lists teleporters of the same names as its own
+            // (`level_201`'s way), so 208's are checked off on the others.
+            let teleporters_too = other != "level_201";
+            for name in KEYS
+                .iter()
+                .chain(&REVEAL)
+                .chain(&SET_5)
+                .chain(&CRYPTS)
+                .chain(TELEPORTERS.iter().filter(|_| teleporters_too))
+            {
                 assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
@@ -630,7 +679,11 @@ mod tests {
                 );
             }
             assert_eq!(
-                keys(other).count() + reveal(other).count() + set_5(other).count(),
+                keys(other).count()
+                    + reveal(other).count()
+                    + set_5(other).count()
+                    + crypts(other).count()
+                    + teleporters(other).count(),
                 0
             );
         }

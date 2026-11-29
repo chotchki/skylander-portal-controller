@@ -161,6 +161,9 @@ pub struct GeneratorState {
     /// AS.700), handed in before each step.
     pub target: Option<Vec3>,
     pub width: Option<f32>,
+    /// A lightning's tint as its clone's scripts wrote it, four codes red
+    /// first (openspec AS.1125), handed in with its end.
+    pub tint: Option<[u8; 4]>,
 }
 
 /// The middle key's place in a life, `None` where it has none.
@@ -617,9 +620,11 @@ pub fn segment(
             let scale_v = l.scale_uv_percent / 100.0;
             let scroll = l.scroll_uv_percent / 100.0 * state.clock;
             let width = state.width.unwrap_or(l.width).max(0.0) * frame.scale;
-            // A lightning's 0xFF is full strength, as a ribbon's.
+            // A lightning's 0xFF is full strength, as a ribbon's; a tint its
+            // clone's scripts wrote stands for the file's (openspec AS.1125).
+            let tint = state.tint.unwrap_or(l.colour);
             let colour = codes(std::array::from_fn(|c| {
-                let v = f32::from(l.colour[c]);
+                let v = f32::from(tint[c]);
                 if c < 3 { v / 2.0 } else { v }
             }));
             let half = |i: usize| {

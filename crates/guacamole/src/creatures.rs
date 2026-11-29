@@ -495,14 +495,26 @@ pub(crate) fn wanted(
             .and_then(|p| p.model.as_deref())
             .is_some_and(&holds)
     });
+    // A person with no script draws without one running (openspec AS.1211:
+    // level 208's closing robot stands in its first shots before anything
+    // hangs it on the war suit).
+    let people = world.people();
+    let scriptless_people: Vec<Handle> = people
+        .iter()
+        .copied()
+        .filter(|h| world.scriptless(*h))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
     world
         .creatures()
         .into_iter()
-        .chain(world.people())
+        .chain(people)
         .chain(placed)
         .filter(|h| runs(*h))
+        .chain(scriptless_people)
         .chain(clones)
         .chain(world.scriptless_hung_on())
+        .filter(|h| seen.insert(*h))
         .filter_map(|h| {
             let a = world.actor(h)?;
             if a.removed || !a.active {
@@ -2078,6 +2090,53 @@ mod tests {
         );
         assert!(world.take_off(chain));
         assert!(wanted(&world, |_| false, |_| true).is_empty(), "taken off");
+    }
+
+    /// openspec AS.1211: a level's own person with no script (208's closing
+    /// robot) is drawn though no script of its runs, once, even hung on;
+    /// on another level, or taken off, it isn't.
+    #[test]
+    fn a_scriptless_person_is_drawn_without_a_script_running() {
+        use guacamole::scripts::{Files, Placed, headless_handles, headless_objects};
+        let suit = guac_script::Obj { unit: 5, index: 1 };
+        let robot = guac_script::Obj { unit: 5, index: 2 };
+        let files = Files {
+            placed: vec![
+                Placed {
+                    model: Some("C:/m/Suit.mdl".into()),
+                    ..Placed::named(suit, "GiantRobot", None, 4)
+                },
+                Placed {
+                    model: Some("C:/m/Robot.mdl".into()),
+                    ..Placed::named(robot, "NPC_AI_Closing", None, 4)
+                },
+            ],
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let mut world = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        let (s, r) = (handles[&suit], handles[&robot]);
+        world.set_level("level_201");
+        assert!(wanted(&world, |_| false, |_| true).is_empty(), "201's");
+        world.set_level("level_208_ice");
+        let mut got = wanted(&world, |_| false, |_| true);
+        got.sort();
+        let mut want = vec![
+            (s, "C:/m/Suit.mdl".to_owned()),
+            (r, "C:/m/Robot.mdl".to_owned()),
+        ];
+        want.sort();
+        assert_eq!(got, want);
+        // Hung on the suit, the suit is drawn once.
+        assert!(world.hang(r, s, 0));
+        assert_eq!(wanted(&world, |_| false, |_| true).len(), 2);
+        assert!(world.take_off(robot));
+        assert!(
+            !wanted(&world, |_| false, |_| true)
+                .iter()
+                .any(|(h, _)| *h == r),
+            "taken off"
+        );
     }
 
     /// openspec AS.512: a placement of a skinned model with a script of its
