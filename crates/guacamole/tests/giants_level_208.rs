@@ -3427,3 +3427,263 @@ fn level_208s_fifth_beam_set_ends_the_level() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+const BOMBER_4: &str = "Enemy_BombThrower(4)";
+const CRYPT: &str = "Ice_House(1)";
+
+/// A placement's behaviour or "-".
+fn state_of(run: &Run, name: &str) -> String {
+    run.vm
+        .placement_of(run.placed(name).0)
+        .and_then(|i| run.vm.behaviour(i))
+        .unwrap_or("-")
+        .to_owned()
+}
+
+/// openspec AS.1190: bomber (4) against a hero stood still at pivot (4)'s
+/// switch, as its script asks (`S2_Enemy_Bomb_Chucker.ai`): its placement's
+/// notice radius (70 ft) takes him in from its ledge 14.4 m off, it throws
+/// at him inside 75 ft, its 60° lob lands where he stood at the throw and
+/// a hit is `EnemyStats`' 30 plus up to 7. Stood still he's hit by every
+/// throw, a throw every 456-458 steps; 1,400 steps, four throws' worth.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_bomber_hits_a_hero_stood_at_pivot_4s_switch() {
+    println!("load at start: {}", load());
+    let (mut run, mut stops) = on_the_plateau_with_the_arenas_key(None);
+    let full = run.health().unwrap();
+    run.put(SWITCH_4, 0.0);
+    set_health(&mut run, full);
+    let (mut last, mut hits, mut notice) = (full, Vec::new(), None);
+    for k in 0..1400u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if notice.is_none() {
+            let id = run.vm.placement_of(run.placed(BOMBER_4).0);
+            notice = id.and_then(|i| run.vm.local(i, "notice player range"));
+        }
+        let h = run.health().unwrap();
+        if h < last {
+            hits.push((k, last - h));
+        }
+        last = h;
+    }
+    println!("bomber (4): notice {notice:?}, hits (step, by) {hits:?}");
+    assert_eq!(notice, Some(guac_script::Value::Int(70)), "its placement's");
+    assert!(hits.len() >= 2, "{hits:?}");
+    for (_, by) in &hits {
+        assert!((30.0..=37.0).contains(by), "{hits:?}");
+    }
+    for w in hits.windows(2) {
+        assert!((440..=475).contains(&(w[1].0 - w[0].0)), "{hits:?}");
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1190, AS.1100: how a kid deals with bomber (4) and opens the
+/// ice crypt: he runs south off the switch as it winds up (its lob lands
+/// where he stood), its grenade, touching no one, lands as a bomb waiting
+/// 4 s to be grabbed (`Bomb_Rocket_Template.ai`); he walks into it, carries
+/// it within 5 m of the crypt and throws it with △. The crypt is one of the
+/// thrown bomb's targets (`Ice_Crypt_Explode.ai`): its blast opens it, the
+/// crypt wakes its coins (`Gold_Coins(3)`, by its id 2) and goes, and the
+/// same blast takes the bomber, 10.5 m off. A stall (nothing taken,
+/// thrown or opened in 1,800 steps) ends it.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_bombers_own_bomb_opens_the_ice_crypt() {
+    println!("load at start: {}", load());
+    let (mut run, mut stops) = on_the_plateau_with_the_arenas_key(None);
+    let full = run.health().unwrap();
+    run.put(SWITCH_4, 0.0);
+    set_health(&mut run, full);
+    let crypt = run.at(CRYPT);
+    let (mut attack, mut beh, mut last) = (None, String::new(), full);
+    let (mut carried, mut taken, mut thrown, mut lost, mut since) =
+        (0u32, 0u32, 0u32, 0.0f32, 0u32);
+    let mut opened = None;
+    for k in 0..5400u32 {
+        if opened.is_some_and(|o| k > o + 90) {
+            break;
+        }
+        since += 1;
+        assert!(
+            since < 1800,
+            "stalled at step {k}: taken {taken} thrown {thrown}"
+        );
+        let me = run.hero().pivot;
+        let bombs = chucker_bombs(&run);
+        let held = bombs.iter().any(|(_, s)| s == "following player");
+        if held && carried == 0 {
+            taken += 1;
+            since = 0;
+        }
+        carried = if held { carried + 1 } else { 0 };
+        let waiting = bombs
+            .iter()
+            .filter(|(p, s)| s.starts_with("wait") && flat(*p, me) < 25.0)
+            .map(|(p, _)| *p)
+            .min_by(|a, b| flat(*a, me).total_cmp(&flat(*b, me)));
+        let (goal, push, tap) = if held {
+            let near = flat(crypt, me) < 5.0;
+            let tap = near && carried > 20 && carried.is_multiple_of(20);
+            (crypt, if near { 0.0 } else { 1.0 }, tap)
+        } else if let Some(b) = waiting {
+            (b, if flat(b, me) > 0.6 { 1.0 } else { 0.0 }, false)
+        } else if attack.is_some_and(|t| k >= t + 190 && k < t + 290) {
+            (me - Vec3::Z * 10.0, 1.0, false)
+        } else if attack.is_some_and(|t| k >= t + 290 && k < t + 440) {
+            (me, 0.0, false)
+        } else {
+            (
+                SWITCH_4,
+                if flat(SWITCH_4, me) > 0.8 { 1.0 } else { 0.0 },
+                false,
+            )
+        };
+        thrown += u32::from(tap);
+        run.bench.view = (goal.x - me.x).atan2(goal.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, push),
+            [false, false, false, tap],
+        );
+        let b = state_of(&run, BOMBER_4);
+        if b != beh && b == "attack with grenade" {
+            attack = Some(k);
+        }
+        beh = b;
+        let h = run.health().unwrap();
+        lost += (last - h).max(0.0);
+        last = h;
+        if opened.is_none() && removed(&run, CRYPT) {
+            opened = Some(k);
+            since = 0;
+        }
+    }
+    run.bench.hold_view = false;
+    let (coins, _) = run.placed("Gold_Coins(3)");
+    let coins_range = run.world.actor(coins).map(|a| a.range);
+    println!(
+        "the crypt: opened at {opened:?}, bombs taken {taken} thrown {thrown}, lost {lost}, the bomber removed {}, Gold_Coins(3) range {coins_range:?} {}",
+        removed(&run, BOMBER_4),
+        behaviour(&run, "Gold_Coins(3)")
+    );
+    assert!(opened.is_some(), "the crypt opened");
+    assert!(thrown >= 1 && taken >= 1);
+    assert_eq!(coins_range, Some(300.0), "its coins woken");
+    assert!(removed(&run, BOMBER_4), "the blast took the bomber");
+    assert!(lost < 40.0, "dodged: lost {lost}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1100: each of the keys stretch's three ice traps walked into
+/// from 4 m south, the stick held 120 steps: as `Ice_Trap.ai` asks, every
+/// touch hurts 2 to 5 (`Global(578)`'s 2 plus up to 3) and throws him back,
+/// at most once a second (its bump debounce), and he never stands in it.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_ice_traps_hurt_and_throw_back() {
+    println!("load at start: {}", load());
+    let (mut run, mut stops) = on_the_plateau_with_the_arenas_key(None);
+    let full = run.health().unwrap();
+    for trap in [
+        "Ice_Trap_Small(17)",
+        "Ice_Trap_Small(18)",
+        "Ice_Trap_Large(12)",
+    ] {
+        let t = run.at(trap);
+        run.put(t + Vec3::new(0.0, 0.5, -4.0), 0.0);
+        set_health(&mut run, full);
+        for _ in 0..30 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let (mut last, mut hurts, mut nearest) = (run.health().unwrap(), Vec::new(), f32::MAX);
+        for k in 0..240u32 {
+            run.bench.view = 0.0;
+            run.bench.hold_view = true;
+            let push = if k < 120 { 1.0 } else { 0.0 };
+            step(&mut run, &mut stops, Stick::new(0.0, push), [false; 4]);
+            nearest = nearest.min(flat(run.hero().pivot, t));
+            let hp = run.health().unwrap();
+            if hp < last {
+                hurts.push((k, last - hp));
+            }
+            last = hp;
+        }
+        run.bench.hold_view = false;
+        println!("{trap}: hurts (step, by) {hurts:?}, nearest {nearest:.2} m");
+        assert!(hurts.len() >= 2, "{trap}: {hurts:?}");
+        for (_, by) in &hurts {
+            assert!((2.0..=5.0).contains(by), "{trap}: {hurts:?}");
+        }
+        for w in hurts.windows(2) {
+            assert!(w[1].0 - w[0].0 >= 60, "{trap}: {hurts:?}");
+        }
+        assert!(nearest > 1.5, "{trap}: in it at {nearest}");
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1100, AS.1210: the two pushers (`Velocity_pusher.ai`) see a
+/// hero in them and test his facing as their script does, its scratch the
+/// difference of their facing and his (-180 against, -90 across). What their
+/// write does to his walk is printed, the same walk on the same spot with
+/// the pusher moved 60 m off beside it: the mover update, last in the frame,
+/// sets his velocity to the one it keeps after the pusher's write (AS.1210
+/// waits on the oracle), so the two match today.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_pushers_see_a_hero_facing_their_way() {
+    println!("load at start: {}", load());
+    let (mut run, mut stops) = on_the_plateau_with_the_arenas_key(None);
+    for (pusher, facing) in [("Pusher", 316.0f32), ("Pusher(1)", 299.0)] {
+        let p = run.at(pusher);
+        let mut walked = Vec::new();
+        for placed in [true, false] {
+            let at = if placed {
+                p
+            } else {
+                p + Vec3::new(0.0, 0.0, 60.0)
+            };
+            run.set_at(pusher, at, facing);
+            for (f, want) in [
+                (facing, 0.0f32),
+                (facing + 180.0, -180.0),
+                (facing + 90.0, -90.0),
+            ] {
+                let back = Vec3::new(-f.to_radians().sin(), 0.0, -f.to_radians().cos()) * 1.5;
+                run.put(p + back + Vec3::new(0.0, 0.5, 0.0), f);
+                for _ in 0..5 {
+                    still(&mut run, &mut stops, [false; 4]);
+                }
+                let a0 = run.hero().pivot;
+                for _ in 0..40 {
+                    run.bench.view = f;
+                    run.bench.hold_view = true;
+                    step(&mut run, &mut stops, Stick::new(0.0, 0.5), [false; 4]);
+                }
+                let scratch = run.vm.local(run.placement(pusher), "math scratch");
+                run.bench.hold_view = false;
+                walked.push((placed, f, flat(a0, run.hero().pivot)));
+                // His way reads 0 whether it saw him or not; against and
+                // across it can only read so off him.
+                if placed && want != 0.0 {
+                    assert_eq!(
+                        scratch,
+                        Some(guac_script::Value::Float(want)),
+                        "{pusher} facing {f}"
+                    );
+                }
+            }
+        }
+        run.set_at(pusher, p, facing);
+        println!("{pusher}: (in place, facing, metres in 40 steps at half stick) {walked:?}");
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
