@@ -83,11 +83,11 @@ fn play(
     run.join().unwrap_or_else(|h| panic!("{level}: {h}"));
     let joined = run.steps;
     let mut trace = FadeTrace::default();
-    let (mut began, mut ended, mut skipped) = (None, None, None);
+    let (mut began, mut skipped) = (None, None);
     let mut covering = false;
     let mut covers = 0;
     let mut stops = Vec::new();
-    loop {
+    let ended = loop {
         assert!(
             run.steps < joined + CAP,
             "{level}: the intro's cutscene isn't over by step {}: {}",
@@ -117,10 +117,9 @@ fn play(
             && !guacamole::anchors::scene_holds(&run.vm)
             && (run.vm.removed(id) || run.steps > b + 200)
         {
-            ended = Some(run.steps);
-            break;
+            break Some(run.steps);
         }
-    }
+    };
     let grey_at_end = grey_squares(&run);
     for _ in 0..AFTER {
         stops.extend(run.step_play().unwrap());
