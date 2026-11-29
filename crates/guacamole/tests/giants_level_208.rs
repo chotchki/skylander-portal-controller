@@ -3644,6 +3644,46 @@ fn level_208s_ship_part_crypt_opens_to_a_bomb_and_wakes_the_paint() {
     println!("load at end: {}", load());
 }
 
+/// openspec AS.1214: the ship part's ledge (`Ice_House(2)` and the Dragon
+/// Paint) is reached by `TeleporterStart(1)`: Eruptor stood on it once the
+/// intro is over is carried up onto the ledge by `TeleporterEnd(2)`, within
+/// 4 m of its height and 8 m of the paint. Unlisted, no teleporter ran and
+/// nothing reached the ledge. A stall (not there in 1,200 steps) ends it.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_teleporter_takes_him_up_to_the_ship_parts_ledge() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = joined_208(&mut stops);
+    let over = still_until(&mut run, &mut stops, 6000, &intro_off);
+    assert!(over.is_some(), "the intro over");
+    let start = run.at("TeleporterStart(1)");
+    let (end, paint) = (
+        run.at("TeleporterEnd(2)"),
+        run.at("Legendary_Treasure_Dragon_Paint(1)"),
+    );
+    run.put(start, 0.0);
+    let up = still_until(&mut run, &mut stops, 1200, &|r: &Run| {
+        let me = r.hero().pivot;
+        flat(me, end) < 6.0 && (me.y - end.y).abs() < 4.0
+    });
+    let me = run.hero().pivot;
+    println!(
+        "up at {up:?}: him {me}, {:.1} m from the paint, start {} end {}",
+        flat(me, paint),
+        behaviour(&run, "TeleporterStart(1)"),
+        behaviour(&run, "TeleporterEnd(2)")
+    );
+    assert!(up.is_some(), "onto the ledge: him {me}");
+    assert!(
+        flat(me, paint) < 8.0,
+        "by the paint: {:.1} m",
+        flat(me, paint)
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.1100: each of the keys stretch's three ice traps walked into
 /// from 4 m south, the stick held 120 steps: as `Ice_Trap.ai` asks, every
 /// touch hurts 2 to 5 (`Global(578)`'s 2 plus up to 3) and throws him back,

@@ -379,6 +379,29 @@ pub fn crypts(level: &str) -> impl Iterator<Item = &'static str> {
     CRYPTS.iter().copied().filter(move |_| on)
 }
 
+/// The level's teleporters (openspec AS.1214, `Teleporter.ai`) and the
+/// helper each spawns on the player it sends (`Teleporter_Helper.ai`): a
+/// start finds its end among the registered teleporters by id. The crypt
+/// holding the ship part (`Ice_House(2)`) and the paint stand on a ledge only
+/// `TeleporterStart(1)` reaches; unlisted, no teleporter ran, so a kid who
+/// opened the crypt from below could never get up to the paint.
+pub const TELEPORTERS: [&str; 8] = [
+    "TeleporterStart(1)",
+    "TeleporterStart(2)",
+    "TeleporterStart(3)",
+    "TeleporterEnd(1)",
+    "TeleporterEnd(2)",
+    "TeleporterEnd(3)",
+    "TeleporterEnd(4)",
+    "TeleporterHelper",
+];
+
+/// [`TELEPORTERS`] on 208 alone.
+pub fn teleporters(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    TELEPORTERS.iter().copied().filter(move |_| on)
+}
+
 /// The robot's reveal behind the door (openspec AS.1015,
 /// `208_IGC_RobotReveal.ai`): a player in its box stops, its two pans play
 /// with the AI's lines (△ skips), and it wakes the fifth set's start
@@ -636,9 +659,16 @@ mod tests {
         assert_eq!(reveal(LEVEL).collect::<Vec<_>>(), REVEAL);
         assert_eq!(set_5(LEVEL).collect::<Vec<_>>(), SET_5);
         assert_eq!(crypts(LEVEL).collect::<Vec<_>>(), CRYPTS);
+        assert_eq!(teleporters(LEVEL).collect::<Vec<_>>(), TELEPORTERS);
         for other in ["level_202", "level_205_piratecards", "level_201"] {
             let off = level_config(Mode::Play, &files, 5, other);
-            for name in KEYS.iter().chain(&REVEAL).chain(&SET_5).chain(&CRYPTS) {
+            for name in KEYS
+                .iter()
+                .chain(&REVEAL)
+                .chain(&SET_5)
+                .chain(&CRYPTS)
+                .chain(&TELEPORTERS)
+            {
                 assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
@@ -649,7 +679,8 @@ mod tests {
                 keys(other).count()
                     + reveal(other).count()
                     + set_5(other).count()
-                    + crypts(other).count(),
+                    + crypts(other).count()
+                    + teleporters(other).count(),
                 0
             );
         }
