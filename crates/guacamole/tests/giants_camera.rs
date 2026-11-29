@@ -2178,3 +2178,145 @@ fn level_205s_ramp_camera_eases_past_an_asleep_switch() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// openspec AS.1136: level 205's camera by Setup_003's fight, as play hands
+/// it on. Set down in `CameraSwitch_6-6.1`'s box and walked west out of it
+/// (camera 6.1 left in use, the camera `CameraSwitch_6.1-6.8` blends from
+/// on its north face), then to the spot chotchki stood at, through
+/// (-16.4, 126.5) four times and 1 m either side of that face eight times:
+/// no step moves the scripts' eye more than 1 m or turns its look more than
+/// 5 degrees, the cameras in use are only 6.1 and 6.8 there, and no asleep
+/// switch is ever current. With an asleep switch's box answered as awake,
+/// `CameraSwitch_6.3-6.4` (no activation range) takes the camera on the way
+/// in. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_camera_by_the_yard_fight_hands_on_across_its_switch() {
+    println!("load at start: {}", load());
+    let mut stops: Vec<String> = Vec::new();
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        "level_205_piratecards",
+        Setup {
+            interface: true,
+            props: true,
+            sounds: true,
+            ..Setup::default()
+        },
+    );
+    let step = |run: &mut Run, push: f32, skip: bool, stops: &mut Vec<String>| {
+        run.bench.pads[0] = guacamole::script_engine::Pad {
+            stick: guac_motion::stick::Stick::new(0.0, push),
+            actions: [false, false, false, skip],
+            connected: true,
+        };
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    };
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    for k in 0..3000u32 {
+        step(&mut run, 0.0, k > 120 && k % 20 == 10, &mut stops);
+        if k > 400 && !guacamole::anchors::scene_holds(&run.vm) && cutscene_name(&run).is_none() {
+            break;
+        }
+    }
+    run.put(Vec3::new(0.0, 21.6, 131.0), 270.0);
+    for _ in 0..120 {
+        step(&mut run, 0.0, false, &mut stops);
+    }
+    let asleep = |run: &Run, name: &str| {
+        let (h, _) = run.placed(name);
+        !run.world.actor(h).unwrap().active
+    };
+    assert_eq!(current_plane(&run).as_deref(), Some("CameraSwitch_6-6.1"));
+    assert!(asleep(&run, "CameraSwitch_6.3-6.4"), "the switch woke");
+    // The switch's north face along its length axis (heading 25), where his
+    // solid first touches it: 6.8 m out from its middle.
+    let (mid, _) = run.placed("CameraSwitch_6.1-6.8");
+    let mid = run.world.actor(mid).unwrap().position;
+    let n = Vec3::new(25f32.to_radians().sin(), 0.0, 25f32.to_radians().cos());
+    let through = Vec3::new(-16.4, 0.0, 126.5);
+    let face = through + n * (6.8 - (through - mid).with_y(0.0).dot(n));
+    let (inside, outside) = (face - n, face + n);
+    let mut legs: Vec<(f32, f32, &str)> = vec![(-12.8, 132.1, "to the spot")];
+    for _ in 0..2 {
+        legs.push((-19.0, 123.6, "through"));
+        legs.push((-13.0, 130.0, "through"));
+    }
+    for _ in 0..4 {
+        legs.push((inside.x, inside.z, "1 m in"));
+        legs.push((outside.x, outside.z, "1 m out"));
+    }
+    let (mut most_jump, mut most_turn, mut walked) = (0.0f32, 0.0f32, 0u32);
+    let (mut toggles, mut sets) = (0u32, 0u32);
+    let mut prev: Option<(Vec3, Vec3)> = None;
+    let mut last: Option<(Option<String>, Vec<u32>)> = None;
+    for (tx, tz, what) in legs {
+        let close = if what.starts_with("1 m") { 0.2 } else { 0.6 };
+        for _ in 0..900u32 {
+            let h = run.hero().pivot;
+            if (tx - h.x).hypot(tz - h.z) < close {
+                break;
+            }
+            run.bench.view = (tx - h.x).atan2(tz - h.z).to_degrees();
+            step(&mut run, 1.0, false, &mut stops);
+            walked += 1;
+            let vp = *run.world.viewport();
+            let (eye, fwd) = (vp.eye, vp.forward());
+            if let Some((e, f)) = prev {
+                let (jump, turn) = (
+                    e.distance(eye),
+                    f.dot(fwd).clamp(-1.0, 1.0).acos().to_degrees(),
+                );
+                assert!(
+                    jump < 1.0 && turn < 5.0,
+                    "step {} ({what}), him {}: the eye jumped {jump} m and turned {turn} deg, plane {:?}, cameras {:?}",
+                    run.steps,
+                    run.hero().pivot,
+                    current_plane(&run),
+                    cameras_in_use(&run).iter().map(|c| c.0).collect::<Vec<_>>()
+                );
+                most_jump = most_jump.max(jump);
+                most_turn = most_turn.max(turn);
+            }
+            prev = Some((eye, fwd));
+            let plane = current_plane(&run);
+            if let Some(p) = &plane {
+                assert!(
+                    !asleep(&run, p),
+                    "{p} is asleep and current at step {}",
+                    run.steps
+                );
+            }
+            let ids: Vec<u32> = cameras_in_use(&run)
+                .iter()
+                .map(|c| (c.0 * 10.0).round() as u32)
+                .collect();
+            if what != "to the spot" {
+                assert!(
+                    ids.iter().all(|i| *i == 61 || *i == 68),
+                    "step {} ({what}): cameras {ids:?}",
+                    run.steps
+                );
+            }
+            if let Some((lp, li)) = &last {
+                toggles += u32::from(*lp != plane);
+                sets += u32::from(*li != ids);
+            }
+            last = Some((plane, ids));
+        }
+        let h = run.hero().pivot;
+        assert!(
+            (tx - h.x).hypot(tz - h.z) < close,
+            "short of ({tx}, {tz}) ({what}) at {h}"
+        );
+    }
+    println!(
+        "{walked} steps by the yard: the eye moved at most {most_jump:.3} m and turned {most_turn:.2} deg a step; the current plane changed {toggles} times, the cameras in use {sets} times"
+    );
+    assert!(toggles >= 8, "the face crossed {toggles} times");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
