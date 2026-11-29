@@ -518,7 +518,14 @@ mod tests {
     fn a_burst_label_names_its_frame_count() {
         assert_eq!(burst_count("burst-1"), Some(1));
         assert_eq!(burst_count("burst-300"), Some(300));
-        for no in ["burst-0", "burst-301", "burst-", "burst-x", "walkway", "xburst-3"] {
+        for no in [
+            "burst-0",
+            "burst-301",
+            "burst-",
+            "burst-x",
+            "walkway",
+            "xburst-3",
+        ] {
             assert_eq!(burst_count(no), None, "{no}");
         }
     }

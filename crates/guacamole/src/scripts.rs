@@ -7105,8 +7105,12 @@ mod tests {
         assert_eq!(world.get(&segs(beam), &mut NoEngine), Ok(Value::Int(4)));
         assert_eq!(world.get(&freeze(beam), &mut NoEngine), Ok(Value::Int(0)));
         assert_eq!(world.beam_shape(900), (None, None));
-        world.set(&segs(beam), Value::Int(7), &mut NoEngine).unwrap();
-        world.set(&freeze(beam), Value::Int(1), &mut NoEngine).unwrap();
+        world
+            .set(&segs(beam), Value::Int(7), &mut NoEngine)
+            .unwrap();
+        world
+            .set(&freeze(beam), Value::Int(1), &mut NoEngine)
+            .unwrap();
         assert_eq!(world.get(&segs(beam), &mut NoEngine), Ok(Value::Int(7)));
         assert_eq!(world.get(&freeze(beam), &mut NoEngine), Ok(Value::Int(1)));
         assert_eq!(world.beam_shape(900), (Some(7), Some(true)));

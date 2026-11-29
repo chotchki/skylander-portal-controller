@@ -623,9 +623,7 @@ pub(crate) fn step_systems(
                 Some(Ok(m)) => {
                     // A frozen strip its scripts took the end off reports
                     // the end it last drew (openspec AS.1223).
-                    let end = beam.or_else(|| {
-                        state.points.last().map(|p| (p.at.to_array(), None))
-                    });
+                    let end = beam.or_else(|| state.points.last().map(|p| (p.at.to_array(), None)));
                     if let (guac_ir::particle::Kind::Lightning(_), Some((end, width))) =
                         (&g.kind, end)
                         && now.beams.len() < 16

@@ -1293,6 +1293,11 @@ pub struct Setup {
     /// AS.700): without it a reflect beam's end and width written through
     /// `particleinfo.generators` reach nothing, as before.
     pub lightning: bool,
+    /// The walker's own archive's lightning emitters by name, as the TV's
+    /// join sets the spawn archives' (`hero_scripts`, openspec AS.714):
+    /// without it his bolt's end, tint, pieces and freeze written through
+    /// `particleinfo.generators` reach nothing (openspec AS.1223).
+    pub spawn_lightning: bool,
     /// A creature staged by name as the TV's stage stages one (openspec
     /// AS.680, `guacamole::staging`): listed and walked, nothing else set.
     pub stage: Option<&'static str>,
@@ -1697,6 +1702,11 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
         let part =
             guac_extract::particles::level_emitters(&igzs[LEVEL as usize], level, identity()).ir;
         world.set_lightning(guacamole::lightning::templates(LEVEL, &part));
+    }
+    if setup.spawn_lightning {
+        let archive = &archives[ERUPTOR as usize];
+        let read = guac_extract::particles::emitters(&igzs[ERUPTOR as usize], archive, identity());
+        world.set_spawn_lightning(guacamole::lightning::spawn_templates(&read.ir.emitters));
     }
     let template = match &walker {
         Some(w) => w.template.expect("his template"),
