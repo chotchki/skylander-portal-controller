@@ -29,7 +29,8 @@ use crate::pad::{Face, Labels, prompt};
 use crate::theme::{Role, Step};
 use crate::tv_state::Pen;
 
-/// The prompt's panel with a card, design px.
+/// The prompt's panel with a card, design px: the fresh frame and the
+/// card side by side inside the 1920 screen.
 const PANEL_W: f32 = 1760.0;
 
 /// The fresh capture's frame beside a card, design px (16:9).
@@ -40,14 +41,17 @@ const FRESH_H: f32 = 360.0;
 pub(crate) const CARD_FRAME_W: f32 = 512.0;
 pub(crate) const CARD_FRAME_H: f32 = 288.0;
 
-/// The card's column, design px.
+/// The card's column, design px: its frame and two answers' worth of text
+/// beside the fresh frame's 640.
 const CARD_W: f32 = 960.0;
 
 /// A note longer than this many characters is cut on the card, so the
-/// prompt keeps to the screen (four lines of body type in the card).
-const NOTE_SHOWN: usize = 220;
+/// prompt keeps to 1080 design px with a two-line claim under it (four
+/// lines of body type at most; three ran 150 characters on the Mac).
+const NOTE_SHOWN: usize = 160;
 
-/// The entities a card's page is drawn in again.
+/// The card's header, frame slot, note, when-and-build line, the session's
+/// line and the answer line: what a turn of the page writes again.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CardEnts {
     header: Entity,
@@ -76,7 +80,7 @@ pub(crate) struct Card {
     /// The folder whose frame is on the card's slot.
     on_slot: Option<String>,
     pub(crate) ents: Option<CardEnts>,
-    /// An answer clicked on screen.
+    /// An answer's button clicked, taken by the next `answer`.
     pub(crate) clicked: Option<Verdict>,
     /// The page's text needs drawing again.
     pub(crate) stale: bool,
@@ -248,7 +252,11 @@ impl Card {
                 t.0 = s;
             }
         };
-        set(texts, ents.header, header(&item, self.page, self.items.len()));
+        set(
+            texts,
+            ents.header,
+            header(&item, self.page, self.items.len()),
+        );
         set(texts, ents.note, note_words(&item));
         set(texts, ents.meta, meta(&item));
         set(texts, ents.claim, claim_words(&item));
@@ -261,7 +269,9 @@ impl Card {
         if self.on_slot.as_ref() != Some(&folder) {
             match self.frames.get(&folder) {
                 Some(frame) => {
-                    commands.entity(ents.frame).insert(ImageNode::new(frame.clone()));
+                    commands
+                        .entity(ents.frame)
+                        .insert(ImageNode::new(frame.clone()));
                     self.on_slot = Some(folder);
                 }
                 None if self.on_slot.is_some() => {
@@ -657,14 +667,22 @@ mod tests {
         assert_eq!(card.shown().report.folder, "c");
         assert_eq!(card.give(Verdict::Cleared), None, "this build's own");
         card.turn(1);
-        assert_eq!(card.give(Verdict::Cleared).as_deref(), Some("d"), "a quiet one can be");
+        assert_eq!(
+            card.give(Verdict::Cleared).as_deref(),
+            Some("d"),
+            "a quiet one can be"
+        );
         card.turn(-2);
         assert_eq!(card.shown().report.folder, "b");
         card.turn(-2);
         assert_eq!(card.shown().report.folder, "d", "round the ends");
         card.page = 0;
         card.give(Verdict::Cleared);
-        assert_eq!(card.answer_of("a"), Some(Verdict::Cleared), "answered again");
+        assert_eq!(
+            card.answer_of("a"),
+            Some(Verdict::Cleared),
+            "answered again"
+        );
         assert_eq!(card.answers.iter().filter(|a| a.0 == "a").count(), 1);
         assert_eq!(card.stills(), Vec::<String>::new());
         let mut one = Card::new(vec![item("x", Standing::Shows(Look::ReportedAlready))]).unwrap();
@@ -697,12 +715,21 @@ mod tests {
     #[test]
     fn follows_go_into_the_kept_capture() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("capture.json"), r#"{"note": null, "build": "b"}"#).unwrap();
+        std::fs::write(
+            tmp.path().join("capture.json"),
+            r#"{"note": null, "build": "b"}"#,
+        )
+        .unwrap();
         save_follows(tmp.path(), &[]).unwrap();
-        assert!(!std::fs::read_to_string(tmp.path().join("capture.json")).unwrap().contains("follows"));
+        assert!(
+            !std::fs::read_to_string(tmp.path().join("capture.json"))
+                .unwrap()
+                .contains("follows")
+        );
         save_follows(tmp.path(), &["a".into(), "b".into()]).unwrap();
         let j: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(tmp.path().join("capture.json")).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(tmp.path().join("capture.json")).unwrap())
+                .unwrap();
         assert_eq!(j["follows"], serde_json::json!(["a", "b"]));
         assert_eq!(j["build"], "b");
     }

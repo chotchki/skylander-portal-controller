@@ -432,13 +432,15 @@ impl Plugin for Flags {
         #[cfg(any(feature = "test-hooks", test))]
         app.insert_resource(self.asks.note.clone())
             .add_plugins(crate::capture_note::NotePlugin)
-            .add_plugins(crate::flag_near::NearPlugin(crate::flag_near::Reports::new(
-                self.dir.clone(),
-                crate::flag_reports::claims_path(
-                    self.claims.as_deref().and_then(Path::to_str),
-                    &self.dir,
+            .add_plugins(crate::flag_near::NearPlugin(
+                crate::flag_near::Reports::new(
+                    self.dir.clone(),
+                    crate::flag_reports::claims_path(
+                        self.claims.as_deref().and_then(Path::to_str),
+                        &self.dir,
+                    ),
                 ),
-            )));
+            ));
     }
 }
 

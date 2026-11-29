@@ -843,7 +843,11 @@ fn save_cancel(commands: &mut Commands, row: Entity, pen: &Pen, labels: Labels) 
 }
 
 /// An answer on the card clicked (openspec AS.1310).
-pub(crate) fn click_card(on: On<Activate>, buttons: Query<&CardButton>, mut note: ResMut<NoteOpen>) {
+pub(crate) fn click_card(
+    on: On<Activate>,
+    buttons: Query<&CardButton>,
+    mut note: ResMut<NoteOpen>,
+) {
     if let (Ok(b), Some(card)) = (
         buttons.get(on.entity),
         note.open.as_mut().and_then(|o| o.card.as_mut()),
@@ -1836,21 +1840,35 @@ mod tests {
         let claims = format!(
             r#"{{"claims": {{"{B}": {{"state": "fixed", "says": "The gate opens.", "box": "AS.1"}}}}}}"#
         );
-        let (mut app, dir, asks) =
-            tv_near(tmp.path(), &[(A, [2.0, 0.0, 0.0], "build-old"), (B, [0.0, 0.0, 5.0], "build-old")], Some(&claims), None);
+        let (mut app, dir, asks) = tv_near(
+            tmp.path(),
+            &[
+                (A, [2.0, 0.0, 0.0], "build-old"),
+                (B, [0.0, 0.0, 5.0], "build-old"),
+            ],
+            Some(&claims),
+            None,
+        );
         let n = near(&app);
         assert_eq!((n.count, n.look), (2, Some("check_this")), "{n:?}");
         assert!(n.drawn, "the badge drawn");
         capture_press(&mut app);
         let c = card(&app).expect("a card");
-        assert_eq!((c.report.as_str(), c.page, c.of), (A, 1, 2), "nearest first");
+        assert_eq!(
+            (c.report.as_str(), c.page, c.of),
+            (A, 1, 2),
+            "nearest first"
+        );
         assert!(!near(&app).drawn, "the badge hides under the prompt");
         settle(&mut app, |app| card(app).is_some_and(|c| c.frame));
         press_key(&mut app, &asks, Named::F1);
         assert!(open(&app), "one still asks");
         let r = reviews(&dir);
         assert_eq!(r.len(), 1);
-        assert_eq!((r[0].report.as_str(), r[0].answer, r[0].build.as_str()), (A, Verdict::Cleared, guac_server::http::BUILD_TOKEN));
+        assert_eq!(
+            (r[0].report.as_str(), r[0].answer, r[0].build.as_str()),
+            (A, Verdict::Cleared, guac_server::http::BUILD_TOKEN)
+        );
         assert_eq!(r[0].source, "key");
         assert_eq!(card(&app).unwrap().report, B, "on to the next");
         press_key(&mut app, &asks, Named::F2);
@@ -1859,11 +1877,21 @@ mod tests {
         assert_eq!(kept.len(), 1, "kept: it follows a still");
         assert_eq!(json(&kept[0])["follows"], serde_json::json!([B]));
         let r = reviews(&dir);
-        assert_eq!(r.len(), 4, "two answers, then both again naming the capture");
+        assert_eq!(
+            r.len(),
+            4,
+            "two answers, then both again naming the capture"
+        );
         let name = kept[0].file_name().unwrap().to_str().unwrap().to_owned();
-        assert!(r[2..].iter().all(|x| x.capture.as_deref() == Some(name.as_str())));
+        assert!(
+            r[2..]
+                .iter()
+                .all(|x| x.capture.as_deref() == Some(name.as_str()))
+        );
         // The fresh capture is this build's own: it shows reported already.
-        settle(&mut app, |app| near(app).reports.iter().all(|r| r.folder != A));
+        settle(&mut app, |app| {
+            near(app).reports.iter().all(|r| r.folder != A)
+        });
         let n = near(&app);
         let standing = |f: &str| n.reports.iter().find(|r| r.folder == f).map(|r| r.standing);
         assert_eq!(standing(A), None, "cleared: gone");
@@ -1878,7 +1906,10 @@ mod tests {
         .unwrap();
         app.world().resource::<Reports>().rebuild();
         settle(&mut app, |app| {
-            near(app).reports.iter().any(|r| r.folder == B && r.standing == "check_this")
+            near(app)
+                .reports
+                .iter()
+                .any(|r| r.folder == B && r.standing == "check_this")
         });
     }
 
@@ -1888,26 +1919,46 @@ mod tests {
     #[test]
     fn all_cleared_drops_the_capture_and_cancel_keeps_the_answer() {
         let tmp = tempfile::tempdir().unwrap();
-        let (mut app, dir, asks) = tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
+        let (mut app, dir, asks) =
+            tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
         capture_press(&mut app);
         assert_eq!(fresh(&dir, &[A]).len(), 1);
         press_key(&mut app, &asks, Named::F1);
         assert!(!open(&app), "closed by itself");
-        assert!(fresh(&dir, &[A]).is_empty(), "the capture gone, as on Cancel");
-        assert!(dir.join(A).join("capture.json").exists(), "his report untouched");
+        assert!(
+            fresh(&dir, &[A]).is_empty(),
+            "the capture gone, as on Cancel"
+        );
+        assert!(
+            dir.join(A).join("capture.json").exists(),
+            "his report untouched"
+        );
         assert_eq!(reviews(&dir).len(), 1, "no capture kept: nothing again");
 
         let tmp = tempfile::tempdir().unwrap();
-        let (mut app, dir, asks) =
-            tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old"), (B, [2.0, 0.0, 0.0], "build-old")], None, None);
+        let (mut app, dir, asks) = tv_near(
+            tmp.path(),
+            &[
+                (A, [1.0, 0.0, 0.0], "build-old"),
+                (B, [2.0, 0.0, 0.0], "build-old"),
+            ],
+            None,
+            None,
+        );
         capture_press(&mut app);
         press_key(&mut app, &asks, Named::F2);
         assert!(open(&app), "B still asks");
         press_key(&mut app, &asks, Named::Escape);
         assert!(!open(&app));
-        assert!(fresh(&dir, &[A, B]).is_empty(), "Cancel dropped the capture");
+        assert!(
+            fresh(&dir, &[A, B]).is_empty(),
+            "Cancel dropped the capture"
+        );
         let r = reviews(&dir);
-        assert_eq!((r.len(), r[0].answer, r[0].capture.clone()), (1, Verdict::Still, None));
+        assert_eq!(
+            (r.len(), r[0].answer, r[0].capture.clone()),
+            (1, Verdict::Still, None)
+        );
     }
 
     /// Text typed holds the prompt up after the last answer: Enter saves it
@@ -1916,7 +1967,8 @@ mod tests {
     #[test]
     fn a_typed_note_or_a_phones_keeps_the_prompt_and_the_capture() {
         let tmp = tempfile::tempdir().unwrap();
-        let (mut app, dir, asks) = tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
+        let (mut app, dir, asks) =
+            tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
         capture_press(&mut app);
         asks.note.push(Posted::Text("better now".into()));
         app.update();
@@ -1927,10 +1979,14 @@ mod tests {
         let kept = fresh(&dir, &[A]);
         assert_eq!(kept.len(), 1);
         assert_eq!(json(&kept[0])["note"], "better now");
-        assert!(json(&kept[0]).get("follows").is_none(), "no still, no follows");
+        assert!(
+            json(&kept[0]).get("follows").is_none(),
+            "no still, no follows"
+        );
 
         let tmp = tempfile::tempdir().unwrap();
-        let (mut app, dir, asks) = tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
+        let (mut app, dir, asks) =
+            tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
         capture_press(&mut app);
         let mut ask = asks.push_for_tests("the phone saw it");
         app.update();
@@ -1949,7 +2005,10 @@ mod tests {
         let this = guac_server::http::BUILD_TOKEN;
         let (mut app, dir, _) = tv_near(
             tmp.path(),
-            &[(A, [1.0, 0.0, 0.0], "build-old"), (B, [3.0, 0.0, 0.0], this)],
+            &[
+                (A, [1.0, 0.0, 0.0], "build-old"),
+                (B, [3.0, 0.0, 0.0], this),
+            ],
             None,
             None,
         );
@@ -1962,10 +2021,16 @@ mod tests {
         crate::test_support::tv::tap(&mut app, pad, GamepadButton::RightTrigger);
         app.update();
         let c = card(&app).unwrap();
-        assert_eq!((c.report.as_str(), c.standing, c.page), (B, "reported_already", 2));
+        assert_eq!(
+            (c.report.as_str(), c.standing, c.page),
+            (B, "reported_already", 2)
+        );
         crate::test_support::tv::tap(&mut app, pad, GamepadButton::North);
         app.update();
-        assert!(open(&app) && reviews(&dir).is_empty(), "this build's own: no answer");
+        assert!(
+            open(&app) && reviews(&dir).is_empty(),
+            "this build's own: no answer"
+        );
         crate::test_support::tv::tap(&mut app, pad, GamepadButton::LeftTrigger);
         app.update();
         assert_eq!(card(&app).unwrap().report, A);
@@ -1973,7 +2038,10 @@ mod tests {
         app.update();
         assert!(!open(&app), "A answered still: closed by itself");
         let r = reviews(&dir);
-        assert_eq!((r[0].report.as_str(), r[0].answer, r[0].source.as_str()), (A, Verdict::Still, "pad"));
+        assert_eq!(
+            (r[0].report.as_str(), r[0].answer, r[0].source.as_str()),
+            (A, Verdict::Still, "pad")
+        );
         let heard: Vec<_> = app
             .world_mut()
             .resource_mut::<Messages<crate::input::TvInput>>()
@@ -1986,7 +2054,8 @@ mod tests {
     #[test]
     fn a_click_answers() {
         let tmp = tempfile::tempdir().unwrap();
-        let (mut app, dir, _) = tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
+        let (mut app, dir, _) =
+            tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
         capture_press(&mut app);
         app.update();
         let button = app
@@ -1996,7 +2065,8 @@ mod tests {
             .find(|(_, b)| b.0 == Verdict::Cleared)
             .map(|(e, _)| e)
             .expect("drawn");
-        app.world_mut().trigger(bevy::ui_widgets::Activate { entity: button });
+        app.world_mut()
+            .trigger(bevy::ui_widgets::Activate { entity: button });
         app.update();
         assert!(!open(&app));
         assert_eq!(reviews(&dir)[0].source, "click");
@@ -2008,8 +2078,12 @@ mod tests {
     #[test]
     fn a_bad_review_line_and_no_claims_file_still_show_the_report() {
         let tmp = tempfile::tempdir().unwrap();
-        let (mut app, _, _) =
-            tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, Some("{not a line\n"));
+        let (mut app, _, _) = tv_near(
+            tmp.path(),
+            &[(A, [1.0, 0.0, 0.0], "build-old")],
+            None,
+            Some("{not a line\n"),
+        );
         let n = near(&app);
         let i = n.index.clone().unwrap();
         assert_eq!((i.reports, i.bad_reviews), (1, 1));

@@ -154,8 +154,14 @@ pub(crate) fn read_report(
     let tv = head.tv.as_ref();
     let level = summary
         .and_then(|s| s.run_level.clone().or_else(|| s.level.clone()))
-        .or_else(|| tv.and_then(|t| t.run.as_ref()).and_then(|r| r.level.clone()))
-        .or_else(|| tv.and_then(|t| t.level.as_ref()).and_then(|l| l.level.clone()))
+        .or_else(|| {
+            tv.and_then(|t| t.run.as_ref())
+                .and_then(|r| r.level.clone())
+        })
+        .or_else(|| {
+            tv.and_then(|t| t.level.as_ref())
+                .and_then(|l| l.level.clone())
+        })
         .filter(|l| !l.is_empty())
         .ok_or("no level: taken off a level")?;
     let hero = summary
@@ -194,10 +200,12 @@ pub(crate) fn read_report(
 fn notes_of(text: &str) -> Option<String> {
     let notes: Vec<&str> = text
         .lines()
-        .map(|l| match l.strip_prefix('[').and_then(|r| r.split_once("] ")) {
-            Some((_, rest)) => rest,
-            None => l,
-        })
+        .map(
+            |l| match l.strip_prefix('[').and_then(|r| r.split_once("] ")) {
+                Some((_, rest)) => rest,
+                None => l,
+            },
+        )
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
@@ -551,10 +559,7 @@ fn stamp_of(path: &Path) -> Option<(SystemTime, u64)> {
 pub(crate) fn claims_path(asked: Option<&str>, flag_dir: &Path) -> PathBuf {
     match asked.filter(|a| !a.is_empty()) {
         Some(a) => PathBuf::from(a),
-        None => flag_dir
-            .parent()
-            .unwrap_or(flag_dir)
-            .join(CLAIMS_FILE),
+        None => flag_dir.parent().unwrap_or(flag_dir).join(CLAIMS_FILE),
     }
 }
 
@@ -704,13 +709,23 @@ pub(crate) mod tests {
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .count();
         let t = std::time::Instant::now();
-        let index = build_index(&dir, &dir.join("no-claims-here.json"), &mut Cache::default());
+        let index = build_index(
+            &dir,
+            &dir.join("no-claims-here.json"),
+            &mut Cache::default(),
+        );
         let ms = t.elapsed().as_secs_f64() * 1e3;
-        assert_eq!(index.reports.len() + index.skipped.len(), folders, "every folder accounted for");
+        assert_eq!(
+            index.reports.len() + index.skipped.len(),
+            folders,
+            "every folder accounted for"
+        );
         let mut table = String::from("folder\tlevel\tplace\tx\ty\tz\tbuild\thas_note\n");
         for r in &index.reports {
             let at = match r.place {
-                Place::Hero(p) | Place::Camera(p) => format!("{:.2}\t{:.2}\t{:.2}", p[0], p[1], p[2]),
+                Place::Hero(p) | Place::Camera(p) => {
+                    format!("{:.2}\t{:.2}\t{:.2}", p[0], p[1], p[2])
+                }
                 Place::Level => "\t\t".into(),
             };
             table += &format!(
@@ -761,7 +776,11 @@ pub(crate) mod tests {
             j["actors"] = serde_json::json!(actors);
             let f = dir.join(format!("2026-11-29T00-00-{i:05}Z-pad"));
             std::fs::create_dir_all(&f).unwrap();
-            std::fs::write(f.join("capture.json"), serde_json::to_vec_pretty(&j).unwrap()).unwrap();
+            std::fs::write(
+                f.join("capture.json"),
+                serde_json::to_vec_pretty(&j).unwrap(),
+            )
+            .unwrap();
         }
         let bytes = std::fs::metadata(dir.join("2026-11-29T00-00-00000Z-pad/capture.json"))
             .unwrap()
@@ -790,7 +809,13 @@ pub(crate) mod tests {
     fn a_capture_reads_as_its_level_place_and_note() {
         let r = read_report(
             "f",
-            capture_json(Some("level_205"), Some([1.0, 2.0, 3.0]), "build-a", Some("a gate")).as_bytes(),
+            capture_json(
+                Some("level_205"),
+                Some([1.0, 2.0, 3.0]),
+                "build-a",
+                Some("a gate"),
+            )
+            .as_bytes(),
             Some("[2026-11-29T20:00:01.000Z] other"),
         )
         .unwrap();
@@ -816,7 +841,10 @@ pub(crate) mod tests {
         );
         assert_eq!(r.note.as_deref(), Some("one / two"));
         let only_tv = serde_json::json!({"tv": {"run": {"level": "level_208"}}}).to_string();
-        assert_eq!(read_report("t", only_tv.as_bytes(), None).unwrap().level, "level_208");
+        assert_eq!(
+            read_report("t", only_tv.as_bytes(), None).unwrap().level,
+            "level_208"
+        );
     }
 
     /// No hero: the follow camera's look, [`FOLLOW_GUESS_M`] on; a camera
@@ -824,8 +852,12 @@ pub(crate) mod tests {
     /// level, or JSON that doesn't parse, is no report, with its reason.
     #[test]
     fn a_capture_with_no_hero_is_placed_by_the_camera_or_its_level() {
-        let r = read_report("n", capture_json(Some("level_205"), None, "b", None).as_bytes(), None)
-            .unwrap();
+        let r = read_report(
+            "n",
+            capture_json(Some("level_205"), None, "b", None).as_bytes(),
+            None,
+        )
+        .unwrap();
         assert_eq!(r.place, Place::Camera([0.0, 10.0, -FOLLOW_GUESS_M]));
         let level_cam = serde_json::json!({
             "summary": {"run_level": "level_205"},
@@ -837,10 +869,21 @@ pub(crate) mod tests {
             Place::Level
         );
         let none = serde_json::json!({"summary": {"run_level": "level_205"}}).to_string();
-        assert_eq!(read_report("l", none.as_bytes(), None).unwrap().place, Place::Level);
+        assert_eq!(
+            read_report("l", none.as_bytes(), None).unwrap().place,
+            Place::Level
+        );
         let off = capture_json(None, Some([0.0; 3]), "b", None);
-        assert!(read_report("x", off.as_bytes(), None).unwrap_err().contains("no level"));
-        assert!(read_report("x", b"{\"summary\":", None).unwrap_err().contains("parse"));
+        assert!(
+            read_report("x", off.as_bytes(), None)
+                .unwrap_err()
+                .contains("no level")
+        );
+        assert!(
+            read_report("x", b"{\"summary\":", None)
+                .unwrap_err()
+                .contains("parse")
+        );
         assert!(read_report("x", b"[]", None).is_err());
     }
 
@@ -878,10 +921,16 @@ pub(crate) mod tests {
             ],
             ..Default::default()
         };
-        index.reviews.insert("g".into(), review("g", Verdict::Cleared, "build-x"));
-        index.reviews.insert("h".into(), review("h", Verdict::Still, this));
+        index
+            .reviews
+            .insert("g".into(), review("g", Verdict::Cleared, "build-x"));
+        index
+            .reviews
+            .insert("h".into(), review("h", Verdict::Still, this));
         fn names_in(index: &Index, n: &[Near]) -> Vec<String> {
-            n.iter().map(|n| index.reports[n.at].folder.clone()).collect()
+            n.iter()
+                .map(|n| index.reports[n.at].folder.clone())
+                .collect()
         }
         let names = |n: &[Near]| names_in(&index, n);
         let near = index.near("level_205", Some([0.0, 0.0, 0.0]), this, None);
@@ -894,12 +943,27 @@ pub(crate) mod tests {
             names(&index.near("level_205", Some([0.0; 3]), this, Some("b"))),
             ["a", "e", "h", "w"]
         );
-        assert!(index.near("level_205", Some([100.0, 0.0, 0.0]), this, None).is_empty());
-        assert!(index.near("level_205", None, this, None).is_empty(), "nowhere");
-        assert_eq!(names(&index.near("level_201", Some([0.0; 3]), this, None)), ["f"]);
-        index.reports.push(report("s1", "level_hub_2_stage_1", [0.0; 3], "build-old"));
+        assert!(
+            index
+                .near("level_205", Some([100.0, 0.0, 0.0]), this, None)
+                .is_empty()
+        );
+        assert!(
+            index.near("level_205", None, this, None).is_empty(),
+            "nowhere"
+        );
         assert_eq!(
-            names_in(&index, &index.near("level_hub_2_stage_3", Some([1.0, 0.0, 1.0]), this, None)),
+            names(&index.near("level_201", Some([0.0; 3]), this, None)),
+            ["f"]
+        );
+        index
+            .reports
+            .push(report("s1", "level_hub_2_stage_1", [0.0; 3], "build-old"));
+        assert_eq!(
+            names_in(
+                &index,
+                &index.near("level_hub_2_stage_3", Some([1.0, 0.0, 1.0]), this, None)
+            ),
             ["s1"]
         );
     }
@@ -930,17 +994,36 @@ pub(crate) mod tests {
                     box_id: None,
                 },
             );
-            assert_eq!(s(&claims, None, "build-2"), Standing::Shows(Look::CheckThis), "{state:?}");
-            assert_eq!(s(&claims, None, "build-3"), Standing::Shows(Look::CheckThis));
-            assert_eq!(s(&claims, None, "e2e-test"), Standing::Shows(Look::CheckThis), "a lane's build");
-            assert_eq!(s(&claims, None, "build-1"), Standing::Shows(Look::ReportedAlready));
+            assert_eq!(
+                s(&claims, None, "build-2"),
+                Standing::Shows(Look::CheckThis),
+                "{state:?}"
+            );
+            assert_eq!(
+                s(&claims, None, "build-3"),
+                Standing::Shows(Look::CheckThis)
+            );
+            assert_eq!(
+                s(&claims, None, "e2e-test"),
+                Standing::Shows(Look::CheckThis),
+                "a lane's build"
+            );
+            assert_eq!(
+                s(&claims, None, "build-1"),
+                Standing::Shows(Look::ReportedAlready)
+            );
         }
         let early = Claims {
             builds: vec!["build-0".into(), "build-2".into(), "build-3".into()],
             ..claims.clone()
         };
         assert_eq!(
-            standing(&report("r", "l", [0.0; 3], "build-x"), None, &early, "build-0"),
+            standing(
+                &report("r", "l", [0.0; 3], "build-x"),
+                None,
+                &early,
+                "build-0"
+            ),
             Standing::Shows(Look::Open),
             "a fix this build doesn't carry"
         );
@@ -948,13 +1031,20 @@ pub(crate) mod tests {
         assert_eq!(s(&claims, None, "build-3"), Standing::Shows(Look::Open));
         claims.claims.get_mut("r").unwrap().state = ClaimState::Fixed;
         claims.claims.get_mut("r").unwrap().build = None;
-        assert_eq!(s(&claims, None, "build-3"), Standing::Shows(Look::CheckThis), "no build: every one");
+        assert_eq!(
+            s(&claims, None, "build-3"),
+            Standing::Shows(Look::CheckThis),
+            "no build: every one"
+        );
         let cleared = review("r", Verdict::Cleared, "build-2");
         assert_eq!(s(&claims, Some(&cleared), "build-3"), Standing::Cleared);
         assert_eq!(s(&claims, Some(&cleared), "build-1"), Standing::Cleared);
         let still = review("r", Verdict::Still, "build-3");
         assert_eq!(s(&claims, Some(&still), "build-3"), Standing::Quiet);
-        assert_eq!(s(&claims, Some(&still), "build-4"), Standing::Shows(Look::CheckThis));
+        assert_eq!(
+            s(&claims, Some(&still), "build-4"),
+            Standing::Shows(Look::CheckThis)
+        );
     }
 
     /// The badge: the count of those showing and the strongest look; quiet
@@ -969,7 +1059,10 @@ pub(crate) mod tests {
         assert_eq!(badge(&[]), None);
         assert_eq!(badge(&[n(Standing::Quiet)]), None);
         assert_eq!(
-            badge(&[n(Standing::Shows(Look::ReportedAlready)), n(Standing::Quiet)]),
+            badge(&[
+                n(Standing::Shows(Look::ReportedAlready)),
+                n(Standing::Quiet)
+            ]),
             Some((1, Look::ReportedAlready))
         );
         assert_eq!(
@@ -981,7 +1074,10 @@ pub(crate) mod tests {
             Some((3, Look::CheckThis))
         );
         assert_eq!(
-            badge(&[n(Standing::Shows(Look::Open)), n(Standing::Shows(Look::ReportedAlready))]),
+            badge(&[
+                n(Standing::Shows(Look::Open)),
+                n(Standing::Shows(Look::ReportedAlready))
+            ]),
             Some((2, Look::Open))
         );
     }
@@ -1040,7 +1136,10 @@ pub(crate) mod tests {
         assert!(read_claims("[").is_err());
         let dir = Path::new("/r/playtest-flags");
         assert_eq!(claims_path(None, dir), Path::new("/r/playtest-claims.json"));
-        assert_eq!(claims_path(Some(""), dir), Path::new("/r/playtest-claims.json"));
+        assert_eq!(
+            claims_path(Some(""), dir),
+            Path::new("/r/playtest-claims.json")
+        );
         assert_eq!(claims_path(Some("/c.json"), dir), Path::new("/c.json"));
     }
 
@@ -1057,7 +1156,10 @@ pub(crate) mod tests {
             std::fs::create_dir_all(dir.join(name)).unwrap();
             std::fs::write(dir.join(name).join("capture.json"), json).unwrap();
         };
-        put("a", &capture_json(Some("level_205"), Some([0.0; 3]), "b1", Some("one")));
+        put(
+            "a",
+            &capture_json(Some("level_205"), Some([0.0; 3]), "b1", Some("one")),
+        );
         put("bad", "{");
         std::fs::create_dir_all(dir.join("empty")).unwrap();
         std::fs::write(dir.join(REVIEWS_FILE), "nope\n").unwrap();
@@ -1066,7 +1168,11 @@ pub(crate) mod tests {
         let index = build_index(&dir, &claims, &mut cache);
         assert_eq!(index.reports.len(), 1);
         assert_eq!(
-            index.skipped.iter().map(|s| s.folder.as_str()).collect::<Vec<_>>(),
+            index
+                .skipped
+                .iter()
+                .map(|s| s.folder.as_str())
+                .collect::<Vec<_>>(),
             ["bad", "empty"]
         );
         assert!(index.skipped[1].why.contains("no capture.json"));
@@ -1074,7 +1180,13 @@ pub(crate) mod tests {
         assert!(index.claims_note.is_some(), "no claims file");
         std::fs::write(&claims, "{oops").unwrap();
         let index = build_index(&dir, &claims, &mut cache);
-        assert!(index.claims_note.as_deref().unwrap().contains("doesn't parse"));
+        assert!(
+            index
+                .claims_note
+                .as_deref()
+                .unwrap()
+                .contains("doesn't parse")
+        );
         // The cache answers for an unchanged folder: its file swapped for
         // one of the same size and time reads as before.
         let path = dir.join("a").join("capture.json");
@@ -1088,7 +1200,10 @@ pub(crate) mod tests {
             .unwrap()
             .set_modified(time)
             .unwrap();
-        assert_eq!(build_index(&dir, &claims, &mut cache).reports[0].level, "level_205");
+        assert_eq!(
+            build_index(&dir, &claims, &mut cache).reports[0].level,
+            "level_205"
+        );
         std::fs::write(dir.join("a").join("note.txt"), "[t] two\n").unwrap();
         assert_eq!(
             build_index(&dir, &claims, &mut cache).reports[0].level,
@@ -1097,6 +1212,10 @@ pub(crate) mod tests {
         );
         std::fs::remove_dir_all(dir.join("a")).unwrap();
         assert!(build_index(&dir, &claims, &mut cache).reports.is_empty());
-        assert!(build_index(&tmp.path().join("none"), &claims, &mut cache).reports.is_empty());
+        assert!(
+            build_index(&tmp.path().join("none"), &claims, &mut cache)
+                .reports
+                .is_empty()
+        );
     }
 }

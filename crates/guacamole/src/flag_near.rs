@@ -93,7 +93,10 @@ impl Reports {
             info!(folder = %s.folder, why = %s.why, "an earlier report skipped");
         }
         if index.bad_reviews > 0 {
-            warn!(lines = index.bad_reviews, "reviews.jsonl lines that don't parse, skipped");
+            warn!(
+                lines = index.bad_reviews,
+                "reviews.jsonl lines that don't parse, skipped"
+            );
         }
         if let Some(note) = &index.claims_note {
             info!(%note, "no claims on the earlier reports");
@@ -188,11 +191,7 @@ pub(crate) fn items(index: &Index, near: &[Near]) -> Vec<NearItem> {
 }
 
 /// The near reports, from the mirror's own read of the level and the hero.
-fn find_near(
-    reports: Res<Reports>,
-    mirror: Option<Res<TvMirror>>,
-    mut now: ResMut<NearNow>,
-) {
+fn find_near(reports: Res<Reports>, mirror: Option<Res<TvMirror>>, mut now: ResMut<NearNow>) {
     let (level, hero) = match mirror.as_deref() {
         Some(m) => {
             let snap = m.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -258,7 +257,10 @@ impl Hides<'_> {
     fn any(&self) -> bool {
         self.note.as_deref().is_some_and(|n| n.is_open())
             || self.intro.as_deref().is_some_and(|q| q.playing().is_some())
-            || self.movies.as_deref().is_some_and(crate::movies::Movies::holds)
+            || self
+                .movies
+                .as_deref()
+                .is_some_and(crate::movies::Movies::holds)
     }
 }
 
@@ -306,7 +308,7 @@ fn look_colours(pen: &Pen, look: Look) -> (Color, Color, Color) {
         Look::CheckThis => (t.gold_bright, t.gold_shadow, ink),
         Look::Open => (t.panel[1], t.gold, t.role(Role::Primary)),
         Look::ReportedAlready => (
-            t.shadow.with_alpha(0.6),
+            t.shadow.with_alpha(0.85),
             t.gold_shadow,
             t.role(Role::Muted),
         ),
@@ -468,7 +470,9 @@ fn publish(
                 distance: i.distance,
             })
             .collect(),
-        card: note.as_deref().and_then(crate::capture_note::NoteOpen::card_shot),
+        card: note
+            .as_deref()
+            .and_then(crate::capture_note::NoteOpen::card_shot),
         index,
     };
     if *shot != next {
@@ -553,7 +557,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("flags");
         put(&dir, "a", "level_205", [10.0, 0.0, 0.0], "build-old");
-        put(&dir, "b", "level_205", [14.0, 0.0, 0.0], guac_server::http::BUILD_TOKEN);
+        put(
+            &dir,
+            "b",
+            "level_205",
+            [14.0, 0.0, 0.0],
+            guac_server::http::BUILD_TOKEN,
+        );
         let mirror = TvMirror::default();
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -589,14 +599,20 @@ mod tests {
         let s = walk(&mut app, "level_205", Some([12.0, 0.0, 0.0]));
         assert_eq!((s.count, s.look), (2, Some("open")));
         assert_eq!(
-            s.reports.iter().map(|r| r.folder.as_str()).collect::<Vec<_>>(),
+            s.reports
+                .iter()
+                .map(|r| r.folder.as_str())
+                .collect::<Vec<_>>(),
             ["a", "b"],
             "the one asking first"
         );
         let s = walk(&mut app, "level_205", Some([21.0, 0.0, 0.0]));
         assert_eq!((s.count, s.look), (1, Some("reported_already")));
         let s = walk(&mut app, "level_205", None);
-        assert!(s.last_stood && s.count == 1, "nobody on: where he stood {s:?}");
+        assert!(
+            s.last_stood && s.count == 1,
+            "nobody on: where he stood {s:?}"
+        );
         let s = walk(&mut app, "level_205", Some([40.0, 0.0, 0.0]));
         assert_eq!(s.count, 0, "out of reach");
         let s = walk(&mut app, "level_201", None);
