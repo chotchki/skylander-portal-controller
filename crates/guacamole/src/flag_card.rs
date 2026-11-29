@@ -504,7 +504,9 @@ pub(crate) fn spawn_with_card(
     let line = |commands: &mut Commands, parent: Entity, step: Step, role: Role| {
         commands
             .spawn((
-                pen.text_at("", step, role, Justify::Left),
+                Text::new(""),
+                pen.font(step),
+                TextColor(pen.theme.role(role)),
                 TextLayout::new(Justify::Left, LineBreak::WordBoundary),
                 Node {
                     max_width: px(CARD_W - 46.0),

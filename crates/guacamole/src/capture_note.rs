@@ -1718,6 +1718,312 @@ mod tests {
         assert!((after - before).abs() < 1e-9, "{before} then {after}");
     }
 
+    /// openspec AS.1310: the earlier reports in `tmp`'s flag folder, each a
+    /// capture folder with a synthetic frame, the claims file beside it, and
+    /// the TV laid out with the mirror's hero on 205 at the origin, the
+    /// index read.
+    fn tv_near(
+        tmp: &Path,
+        reports: &[(&str, [f32; 3], &str)],
+        claims: Option<&str>,
+        reviews: Option<&str>,
+    ) -> (App, PathBuf, FlagAsks) {
+        let dir = tmp.join("flags");
+        for (name, at, build) in reports {
+            let f = dir.join(name);
+            std::fs::create_dir_all(&f).unwrap();
+            std::fs::write(
+                f.join("capture.json"),
+                crate::flag_reports::tests::capture_json(
+                    Some("level_205"),
+                    Some(*at),
+                    build,
+                    Some("seen here"),
+                ),
+            )
+            .unwrap();
+            image::RgbImage::from_pixel(32, 18, image::Rgb([200, 40, 40]))
+                .save(f.join("frame.png"))
+                .unwrap();
+        }
+        if let Some(c) = claims {
+            std::fs::write(tmp.join(crate::flag_reports::CLAIMS_FILE), c).unwrap();
+        }
+        if let Some(r) = reviews {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(crate::flag_reports::REVIEWS_FILE), r).unwrap();
+        }
+        let (mut app, dir, asks) = tv(tmp);
+        let mirror = crate::mirror::TvMirror::default();
+        {
+            let mut snap = mirror.0.lock().unwrap();
+            snap.level = Some(crate::level::LevelReport {
+                level: Some("level_205".into()),
+                ..Default::default()
+            });
+            snap.hero = Some(crate::play::HeroReport {
+                position: Some([0.0; 3]),
+                ..Default::default()
+            });
+        }
+        app.insert_resource(mirror);
+        settle(&mut app, |app| near(app).index.is_some());
+        (app, dir, asks)
+    }
+
+    /// Updates until `done`, the reads on their own thread given time; 5 s
+    /// at most.
+    fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !done(app) && Instant::now() < until {
+            app.update();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.update();
+        assert!(done(app), "settled");
+    }
+
+    fn near(app: &App) -> crate::flag_near::NearShot {
+        app.world().resource::<crate::flag_near::NearShot>().clone()
+    }
+
+    fn card(app: &App) -> Option<crate::flag_near::CardShot> {
+        app.world().resource::<NoteOpen>().card_shot()
+    }
+
+    fn reviews(dir: &Path) -> Vec<Review> {
+        std::fs::read_to_string(dir.join(crate::flag_reports::REVIEWS_FILE))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn press_key(app: &mut App, asks: &FlagAsks, key: Named) {
+        asks.note.push(Posted::Key(key));
+        app.update();
+        app.update();
+    }
+
+    fn capture_press(app: &mut App) {
+        crate::test_support::tv::key(app, crate::flags::FLAG_KEY, Key::Character("f".into()));
+        app.update();
+        assert!(open(app));
+    }
+
+    /// The fresh capture of this press: the folder made that isn't one of
+    /// the reports.
+    fn fresh(dir: &Path, reports: &[&str]) -> Vec<PathBuf> {
+        folders(dir)
+            .into_iter()
+            .filter(|f| f.is_dir() && !reports.iter().any(|r| f.ends_with(r)))
+            .collect()
+    }
+
+    const A: &str = "2026-11-27T20-00-58.811Z-pad";
+    const B: &str = "2026-11-27T20-01-25.966Z-pad";
+
+    /// Two reports near, one the session claims fixed: the badge counts
+    /// both at its strongest look; a press puts the nearest on the card with
+    /// its frame; F1 clears it (its line written at once, the page on to the
+    /// next); F2 says the other's still and the prompt closes by itself with
+    /// the capture kept, following it; then the cleared one is gone and the
+    /// still one quiet on this build, lit again once the answer is another
+    /// build's.
+    #[test]
+    fn answers_write_their_lines_and_the_prompt_closes_by_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claims = format!(
+            r#"{{"claims": {{"{B}": {{"state": "fixed", "says": "The gate opens.", "box": "AS.1"}}}}}}"#
+        );
+        let (mut app, dir, asks) =
+            tv_near(tmp.path(), &[(A, [2.0, 0.0, 0.0], "build-old"), (B, [0.0, 0.0, 5.0], "build-old")], Some(&claims), None);
+        let n = near(&app);
+        assert_eq!((n.count, n.look), (2, Some("check_this")), "{n:?}");
+        assert!(n.drawn, "the badge drawn");
+        capture_press(&mut app);
+        let c = card(&app).expect("a card");
+        assert_eq!((c.report.as_str(), c.page, c.of), (A, 1, 2), "nearest first");
+        assert!(!near(&app).drawn, "the badge hides under the prompt");
+        settle(&mut app, |app| card(app).is_some_and(|c| c.frame));
+        press_key(&mut app, &asks, Named::F1);
+        assert!(open(&app), "one still asks");
+        let r = reviews(&dir);
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].report.as_str(), r[0].answer, r[0].build.as_str()), (A, Verdict::Cleared, guac_server::http::BUILD_TOKEN));
+        assert_eq!(r[0].source, "key");
+        assert_eq!(card(&app).unwrap().report, B, "on to the next");
+        press_key(&mut app, &asks, Named::F2);
+        assert!(!open(&app), "closed by itself");
+        let kept = fresh(&dir, &[A, B]);
+        assert_eq!(kept.len(), 1, "kept: it follows a still");
+        assert_eq!(json(&kept[0])["follows"], serde_json::json!([B]));
+        let r = reviews(&dir);
+        assert_eq!(r.len(), 4, "two answers, then both again naming the capture");
+        let name = kept[0].file_name().unwrap().to_str().unwrap().to_owned();
+        assert!(r[2..].iter().all(|x| x.capture.as_deref() == Some(name.as_str())));
+        // The fresh capture is this build's own: it shows reported already.
+        settle(&mut app, |app| near(app).reports.iter().all(|r| r.folder != A));
+        let n = near(&app);
+        let standing = |f: &str| n.reports.iter().find(|r| r.folder == f).map(|r| r.standing);
+        assert_eq!(standing(A), None, "cleared: gone");
+        assert_eq!(standing(B), Some("quiet"));
+        assert_eq!((n.count, n.look), (1, Some("reported_already")));
+        // His answer as another build's: B lights again.
+        let text = std::fs::read_to_string(dir.join(crate::flag_reports::REVIEWS_FILE)).unwrap();
+        std::fs::write(
+            dir.join(crate::flag_reports::REVIEWS_FILE),
+            text.replace(guac_server::http::BUILD_TOKEN, "build-other"),
+        )
+        .unwrap();
+        app.world().resource::<Reports>().rebuild();
+        settle(&mut app, |app| {
+            near(app).reports.iter().any(|r| r.folder == B && r.standing == "check_this")
+        });
+    }
+
+    /// Every one near cleared: the prompt closes by itself and the fresh
+    /// capture goes as on Cancel; Cancel after a still keeps the answer and
+    /// drops the capture with no follows.
+    #[test]
+    fn all_cleared_drops_the_capture_and_cancel_keeps_the_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, dir, asks) = tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
+        capture_press(&mut app);
+        assert_eq!(fresh(&dir, &[A]).len(), 1);
+        press_key(&mut app, &asks, Named::F1);
+        assert!(!open(&app), "closed by itself");
+        assert!(fresh(&dir, &[A]).is_empty(), "the capture gone, as on Cancel");
+        assert!(dir.join(A).join("capture.json").exists(), "his report untouched");
+        assert_eq!(reviews(&dir).len(), 1, "no capture kept: nothing again");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, dir, asks) =
+            tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old"), (B, [2.0, 0.0, 0.0], "build-old")], None, None);
+        capture_press(&mut app);
+        press_key(&mut app, &asks, Named::F2);
+        assert!(open(&app), "B still asks");
+        press_key(&mut app, &asks, Named::Escape);
+        assert!(!open(&app));
+        assert!(fresh(&dir, &[A, B]).is_empty(), "Cancel dropped the capture");
+        let r = reviews(&dir);
+        assert_eq!((r.len(), r[0].answer, r[0].capture.clone()), (1, Verdict::Still, None));
+    }
+
+    /// Text typed holds the prompt up after the last answer: Enter saves it
+    /// with its note; a phone's note joined meanwhile keeps the capture
+    /// through an all-cleared close, as through a Cancel.
+    #[test]
+    fn a_typed_note_or_a_phones_keeps_the_prompt_and_the_capture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, dir, asks) = tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
+        capture_press(&mut app);
+        asks.note.push(Posted::Text("better now".into()));
+        app.update();
+        press_key(&mut app, &asks, Named::F1);
+        assert!(open(&app), "something typed: no close by itself");
+        assert_eq!(card(&app).unwrap().answers, vec![(A.to_owned(), "cleared")]);
+        press_key(&mut app, &asks, Named::Enter);
+        let kept = fresh(&dir, &[A]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(json(&kept[0])["note"], "better now");
+        assert!(json(&kept[0]).get("follows").is_none(), "no still, no follows");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, dir, asks) = tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
+        capture_press(&mut app);
+        let mut ask = asks.push_for_tests("the phone saw it");
+        app.update();
+        assert!(ask.try_recv().unwrap().joined);
+        press_key(&mut app, &asks, Named::F1);
+        assert!(!open(&app));
+        assert_eq!(fresh(&dir, &[A]).len(), 1, "the phone's note keeps it");
+    }
+
+    /// The pad answers by its top and left faces and pages by its
+    /// shoulders, none of it reaching the screen; this build's own report
+    /// takes no answer and never closes the prompt by itself.
+    #[test]
+    fn the_pad_answers_and_pages_and_this_builds_own_asks_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let this = guac_server::http::BUILD_TOKEN;
+        let (mut app, dir, _) = tv_near(
+            tmp.path(),
+            &[(A, [1.0, 0.0, 0.0], "build-old"), (B, [3.0, 0.0, 0.0], this)],
+            None,
+            None,
+        );
+        assert_eq!(near(&app).look, Some("open"));
+        let pad = crate::test_support::tv::pad(&mut app);
+        capture_press(&mut app);
+        app.world_mut()
+            .resource_mut::<Messages<crate::input::TvInput>>()
+            .clear();
+        crate::test_support::tv::tap(&mut app, pad, GamepadButton::RightTrigger);
+        app.update();
+        let c = card(&app).unwrap();
+        assert_eq!((c.report.as_str(), c.standing, c.page), (B, "reported_already", 2));
+        crate::test_support::tv::tap(&mut app, pad, GamepadButton::North);
+        app.update();
+        assert!(open(&app) && reviews(&dir).is_empty(), "this build's own: no answer");
+        crate::test_support::tv::tap(&mut app, pad, GamepadButton::LeftTrigger);
+        app.update();
+        assert_eq!(card(&app).unwrap().report, A);
+        crate::test_support::tv::tap(&mut app, pad, GamepadButton::West);
+        app.update();
+        assert!(!open(&app), "A answered still: closed by itself");
+        let r = reviews(&dir);
+        assert_eq!((r[0].report.as_str(), r[0].answer, r[0].source.as_str()), (A, Verdict::Still, "pad"));
+        let heard: Vec<_> = app
+            .world_mut()
+            .resource_mut::<Messages<crate::input::TvInput>>()
+            .drain()
+            .collect();
+        assert!(heard.is_empty(), "the screen heard {heard:?}");
+    }
+
+    /// A click on an answer does as its key does.
+    #[test]
+    fn a_click_answers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, dir, _) = tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, None);
+        capture_press(&mut app);
+        app.update();
+        let button = app
+            .world_mut()
+            .query::<(Entity, &CardButton)>()
+            .iter(app.world())
+            .find(|(_, b)| b.0 == Verdict::Cleared)
+            .map(|(e, _)| e)
+            .expect("drawn");
+        app.world_mut().trigger(bevy::ui_widgets::Activate { entity: button });
+        app.update();
+        assert!(!open(&app));
+        assert_eq!(reviews(&dir)[0].source, "click");
+    }
+
+    /// A reviews line that doesn't parse is counted and skipped and a
+    /// missing claims file is no claims: the report still shows, open; with
+    /// nothing near the prompt has no card.
+    #[test]
+    fn a_bad_review_line_and_no_claims_file_still_show_the_report() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, _, _) =
+            tv_near(tmp.path(), &[(A, [1.0, 0.0, 0.0], "build-old")], None, Some("{not a line\n"));
+        let n = near(&app);
+        let i = n.index.clone().unwrap();
+        assert_eq!((i.reports, i.bad_reviews), (1, 1));
+        assert!(i.claims_note.is_some());
+        assert_eq!((n.count, n.look), (1, Some("open")));
+        {
+            let m = app.world().resource::<crate::mirror::TvMirror>().clone();
+            m.0.lock().unwrap().hero.as_mut().unwrap().position = Some([50.0, 0.0, 0.0]);
+        }
+        settle(&mut app, |app| near(app).count == 0);
+        capture_press(&mut app);
+        assert!(card(&app).is_none(), "nothing near: AS.805's prompt");
+    }
+
     /// The routes: the hand press and the typing refused with flags off or
     /// no prompt up, a bad body a 400, the read as published.
     #[tokio::test]
