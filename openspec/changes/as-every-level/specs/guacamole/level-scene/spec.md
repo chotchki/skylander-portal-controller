@@ -784,11 +784,22 @@ A level's own emitter whose generator is a lightning SHALL be drawn as a strip f
 - **THEN** each runs to its emitter's file place on the ship, lit 4 steps until the scripts blank its tint, and is taken off 30 steps after it was made (TV, every frame kept: sky 6929-6932, strike 6988-6991)
 
 ### Requirement: A hero's lightning draws to its target
-A spawn archive's emitter whose generator is a lightning (a hero's attack, the level-up's) SHALL draw as a level's does, to the end its clone's scripts set, an actor or an actor's attach node, where that actor stands as it's drawn that frame (a hero where his controller holds him); with none set it SHALL draw nothing.
+A spawn archive's emitter whose generator is a lightning (a hero's attack, the level-up's) SHALL draw as a level's does, to the end its clone's scripts set, an actor or an actor's attach node, where that actor stands as it's drawn that frame; with none set it SHALL draw nothing, unless its scripts froze it once drawn: then it SHALL keep its last shape while its clone stands. Its pieces SHALL be the count its scripts write, its colour at a sprite's strength.
 
 #### Scenario: Lightning Rod's thrown bolt
 - **WHEN** Lightning Rod throws his bolt
 - **THEN** a lightning runs along the projectile from node to node as it flies, and a streak from where it left his hand to the projectile
+
+#### Scenario: Cynder's breath held
+- **WHEN** Cynder breathes at 213's anchor A with the attack held
+- **THEN** strips are drawn on every step of the hold, each set lit 2 steps then frozen and faded out over 0.05 s while the next is built, each strip in pieces by its length (headless: 3-12 against her file's 15)
+
+### Requirement: A cutscene's screen fade draws
+A cutscene's fade (`Cutscene Camera - FX - Fade Out/In`) SHALL draw over the level and its HUD as one full-screen colour at the colour and alpha its sprite holds, the strongest of the steps since the last frame, so a fade that lives a step shows on a frame.
+
+#### Scenario: Flynn's bolts flash the screen
+- **WHEN** the hub's departure for 205 makes its sky bolt, then its strike
+- **THEN** the screen whites at alpha 100 for 3 steps, then at alpha 200 for 4 (headless 3230-3232 and 3289-3292; TV 6358-6360 and 6417-6420)
 
 ### Requirement: A turn a script writes on a node-hung piece holds
 What hangs on a node SHALL draw each axis a script wrote, by an absolute or a relative facing, tilt or roll, as written, and the rest as the node turns: Sprocket's turret top turns with the stick on the TV (343, then 285 after the stick right and 99 after left, where it read 0 throughout), level 214's turret hatch holds its 90 degree turn where it took its node's 351, and a turret's ball keeps the aim its script writes each step.
