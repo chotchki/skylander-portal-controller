@@ -379,14 +379,17 @@ struct Fought {
     trail: Vec<Vec3>,
     /// Each clone template's count of clones seen, by name.
     clones: HashMap<String, usize>,
+    /// How many times his health was topped up in it.
+    topped: u32,
 }
 
 /// A fight as a kid fights it (giants_level_208's): the nearest of `foes`
 /// awake within 40 m and 12 m of his height chased over the flood's cells
 /// and hit, stepping back out after 4 s pressed into one; with none awake
-/// near, on to `goal`. His health topped up below a third (a kid's food;
-/// the fight's foes outlast a level-1 hero who only swings). Over once
-/// `done` holds or after `cap` steps.
+/// near, on to `goal`. His health topped up below 90 (a kid's food; the
+/// fight's foes outlast a level-1 hero who only swings), each top-up counted
+/// in [`Fought::topped`] for the test to bound. Over once `done` holds or
+/// after `cap` steps.
 #[allow(clippy::too_many_arguments)]
 fn fight_to(
     run: &mut Run,
@@ -432,7 +435,9 @@ fn fight_to(
         if run.steps >= start + cap {
             return fought;
         }
-        top_up(run);
+        if top_up(run) {
+            fought.topped += 1;
+        }
         if cutscene_name(run).is_some() || guacamole::anchors::scene_holds(&run.vm) {
             still(run, stops, [false; 4]);
             continue;
@@ -556,6 +561,7 @@ fn level_203s_first_fight_opens_the_start_areas_gate() {
         run.hero().pivot
     );
     assert!(out.ended, "the gate opened");
+    assert_eq!(out.topped, 0, "the first fight on his own health");
     assert_eq!(behaviour(&run, GATE), "lower spikes");
     for f in FOES {
         assert!(first_in(&out.log, f, &["removed"]).is_some(), "{f} beaten");
@@ -769,15 +775,10 @@ const DOWN_THE_RAMP: [(f32, f32); 3] = [(-15.0, -256.0), (-15.0, -266.0), (-15.0
 /// The trench's south end under the lobber's ledge, 8.5 m from its spot.
 const TRENCH_END: (f32, f32) = (-15.0, -284.3);
 
-/// Back from the trench up the ramp and through the opened gate onto the
-/// conveyor under the lower crushers.
-const THROUGH_THE_GATE: [(f32, f32); 5] = [
-    (-15.0, -280.0),
-    (-15.0, -262.0),
-    (-12.0, -256.0),
-    (-4.3, -255.5),
-    (-4.3, -261.5),
-];
+/// Back from the trench up the ramp and through the opened gate to the
+/// reset point at the foot of the conveyor under the lower crushers.
+const THROUGH_THE_GATE: [(f32, f32); 4] =
+    [(-15.0, -280.0), (-15.0, -262.0), (-12.0, -256.0), RESET_AB];
 
 /// openspec AS.765, AS.990, AS.1001: the lower walkway past the
 /// introduction teleporter, by his own play from its end. As he lands the
@@ -793,7 +794,8 @@ const THROUGH_THE_GATE: [(f32, f32); 5] = [
 /// the next he shakes off by mashing the top face
 /// button (the gesture its manager asks), it's thrown back and kills the
 /// lobber, the controller ends and the gate lowers its spikes, and he walks
-/// back up and through it. No put on the ledge, nothing stops.
+/// back up and through it, then up the conveyor under crushers a and b while
+/// both are up (AS.1261). No put on the ledge, nothing stops.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_203s_lower_walkways_fight_then_its_gate_by_his_own_play() {
@@ -842,10 +844,11 @@ fn through_the_lower_gate(stops: &mut Vec<String>) -> Run {
         }
     }
     println!(
-        "Chompies beaten {} at step {}, health {:?}, pipe flames {flames}",
-        fight.ended, run.steps, fight.health
+        "Chompies beaten {} at step {}, health {:?}, topped {}, pipe flames {flames}",
+        fight.ended, run.steps, fight.health, fight.topped
     );
     assert!(fight.ended, "the nine beaten");
+    assert_eq!(fight.topped, 0, "the walkway's fight on his own health");
     assert!(flames >= 18, "two flames a launch: {flames}");
     assert!(
         first_in(&fight.log, LOBBER, &["idle"]).is_some(),
@@ -965,13 +968,26 @@ fn through_the_lower_gate(stops: &mut Vec<String>) -> Run {
     );
     assert_eq!(behaviour(&run, GATE_2), "lower spikes");
     walk(&mut run, stops, &THROUGH_THE_GATE, &mut each);
+    // From the reset point up the conveyor under crushers a and b
+    // while both are up, as a kid waits for them (AS.1261: walked as they
+    // came, each put him back 60-65 down, twice a pass).
+    let lost_ab = cross_both(
+        &mut run,
+        stops,
+        &[(-4.3, -270.0), (-4.3, -290.0)],
+        &mut each,
+    );
+    assert_eq!(lost_ab, 0.0, "under crushers a and b while they're up");
     let (molekin, crushed) = (talked.get(), dropped.get());
     println!(
         "through at {} step {}, molekin talked {molekin}, crusher dropped {crushed}",
         run.hero().pivot,
         run.steps
     );
-    assert!(run.hero().pivot.z < -260.0, "past the gate");
+    assert!(
+        run.hero().pivot.z < -285.0,
+        "past the gate and the crushers"
+    );
     assert!(molekin, "the Molekin by the first crusher talks");
     assert!(crushed, "the lower crushers on their timer");
     run
@@ -1055,6 +1071,38 @@ fn hold_until(
     panic!("held at {at:?} {cap} steps for nothing");
 }
 
+/// The reset point before crushers a and b, where one of them puts him back.
+const RESET_AB: (f32, f32) = (-4.3, -255.5);
+
+/// Holds him at [`RESET_AB`] until crushers a and b stand at their top at
+/// once (after either was seen below), then walks `goals` under them.
+/// Returns his health lost on the way.
+fn cross_both(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    goals: &[(f32, f32)],
+    each: &mut dyn FnMut(&Run),
+) -> f32 {
+    let up = |run: &Run| {
+        ["203_Crusher_lower_a", "203_Crusher_lower_b"]
+            .iter()
+            .all(|c| crusher_y(run, c) >= 11.2)
+    };
+    let mut below = !up(run);
+    let waited = hold_until(run, stops, RESET_AB, 3000, &mut |run| {
+        each(run);
+        let u = up(run);
+        let arrived = u && below;
+        below |= !u;
+        arrived
+    });
+    let before = run.health().unwrap_or(0.0);
+    walk(run, stops, goals, each);
+    let lost = before - run.health().unwrap_or(0.0);
+    println!("crushers a and b up after {waited} steps, crossed losing {lost}");
+    lost
+}
+
 /// A crusher's head height now.
 fn crusher_y(run: &Run, name: &str) -> f32 {
     at(run, name).y
@@ -1087,14 +1135,15 @@ fn cross_under(
 }
 
 /// The run [`through_the_lower_gate`] leaves, up past the platform by the
-/// first conveyor block's button, west under the third and fourth crushers
+/// first conveyor block's button, back under crushers a and b while both
+/// are up, west under the third and fourth crushers
 /// and through Setup_003's fight to its gate's opening: what it did.
 fn to_the_second_gate(stops: &mut Vec<String>) -> (Run, Fought) {
     let mut run = through_the_lower_gate(stops);
     let blocker = "drill_block_conveyor_blocker_a";
     let rail = "drill_block_small_handrail_a";
     let (b0, r0) = (at(&run, blocker).y, at(&run, rail).y);
-    walk(&mut run, stops, &UP_TO_THE_PLATFORM, &mut |_| {});
+    walk(&mut run, stops, &UP_TO_THE_PLATFORM[1..], &mut |_| {});
     // The ramp west held by the handrail: 3 s of the stick at it.
     for _ in 0..180u32 {
         let me = run.hero().pivot;
@@ -1127,9 +1176,14 @@ fn to_the_second_gate(stops: &mut Vec<String>) -> (Run, Fought) {
     );
     top_up(&mut run);
     let mut started = false;
-    walk(&mut run, stops, &BACK_ROUND_AND_WEST, &mut |run| {
+    let mut start = |run: &Run| {
         started |= behaviour(run, "trigger_lower_crushers_no_reset_00") == "start crushers";
-    });
+    };
+    walk(&mut run, stops, &BACK_ROUND_AND_WEST[..3], &mut start);
+    walk(&mut run, stops, &[RESET_AB], &mut start);
+    let lost_ab = cross_both(&mut run, stops, &BACK_ROUND_AND_WEST[4..6], &mut start);
+    walk(&mut run, stops, &BACK_ROUND_AND_WEST[6..], &mut start);
+    assert_eq!(lost_ab, 0.0, "back under crushers a and b while they're up");
     assert!(started, "the ramp's trigger starts crushers c and d");
     top_up(&mut run);
     let lost_c = cross_under(
@@ -1202,10 +1256,15 @@ fn level_203s_past_the_lower_gate_to_the_second_gate_by_his_own_play() {
         println!("  {e:?}");
     }
     println!(
-        "ended {} at step {}, health {:?}, clones {:?}",
-        out.ended, run.steps, out.health, out.clones
+        "ended {} at step {}, health {:?}, topped {}, clones {:?}",
+        out.ended, run.steps, out.health, out.topped, out.clones
     );
     assert!(out.ended, "the second gate opened");
+    // AS.1261: level-1 Eruptor doesn't win the yard on his own health: with
+    // no top-up, from 290 at the stretch's start, the lobbers' bombs (55-56)
+    // and the swarmers' swings (28-33) took him out. One top-up is the debt
+    // this test carries, bounded so a harder yard shows.
+    assert!(out.topped <= 1, "the yard's top-ups: {}", out.topped);
     assert_eq!(behaviour(&run, GATE_3), "lower spikes");
     for f in FOES_3 {
         assert!(first_in(&out.log, f, &["removed"]).is_some(), "{f} beaten");
@@ -1302,14 +1361,20 @@ fn level_203s_lower_floors_fight_then_the_pad_to_the_second_button_by_his_own_pl
     }
     let low = lowest.borrow().clone();
     println!(
-        "ended {} at step {}, health {:?}, lowest {low:?}",
-        fought.ended, run.steps, fought.health
+        "ended {} at step {}, health {:?}, topped {}, lowest {low:?}",
+        fought.ended, run.steps, fought.health, fought.topped
     );
     assert!(
         scene || first_in(&fought.log, "IGC_Flamethrower", &["removed"]).is_some(),
         "the reveal played"
     );
     assert!(fought.ended, "the pad's activator done");
+    // AS.1261: the flame's 9-12 every 15 steps; bounded as the yard's are.
+    assert!(
+        fought.topped <= 2,
+        "the lower floor's top-ups: {}",
+        fought.topped
+    );
     for f in FOES_4 {
         assert!(
             first_in(&fought.log, f, &["removed"]).is_some(),
