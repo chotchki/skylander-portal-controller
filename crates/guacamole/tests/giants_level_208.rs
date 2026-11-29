@@ -3305,7 +3305,9 @@ fn heading(deg: f32) -> Vec3 {
 /// ice block 5, which melts); push block (7) pushed into its drop (ice block
 /// 5(3) melts and the special crystal wakes the special start above); pad
 /// (7) ridden onto the ledge; pivot (5) turned twice; the closing scene to
-/// its level change, the hub.
+/// its level change, the hub. Through the closing its robot stays over the
+/// island and cam 07's shot holds it (openspec AS.1211: the war suit's node
+/// 0, which the robot rides up to, was never posed).
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_208s_fifth_beam_set_ends_the_level() {
@@ -3398,6 +3400,9 @@ fn level_208s_fifth_beam_set_ends_the_level() {
         "to switch (5)"
     );
     let (mut scenes, mut change) = (Vec::new(), None);
+    // The closing's robot (openspec AS.1211): its lowest point while the
+    // scene plays, and whether cam 07's shot (scene 5) ever holds it.
+    let (mut lowest, mut in_cam_07): (Option<(u32, Vec3)>, bool) = (None, false);
     for _ in 0..8000 {
         if let Some(cs) = cutscene_name(&run)
             && scenes.last().is_none_or(|(_, n): &(u32, String)| *n != cs)
@@ -3408,12 +3413,28 @@ fn level_208s_fifth_beam_set_ends_the_level() {
             change = Some((run.steps, c.name.clone()));
             break;
         }
+        if cutscene_name(&run).as_deref() == Some("208_ClosingIGC") {
+            let robot = run.at("NPC_AI_Closing");
+            if lowest.is_none_or(|(_, p)| robot.y < p.y) {
+                lowest = Some((run.steps, robot));
+            }
+            in_cam_07 |=
+                scene_of(&run).is_some_and(|(i, _)| i == 5) && run.world.viewport().shows(robot);
+        }
         still(&mut run, &mut stops, [false; 4]);
     }
     println!(
-        "the end: scenes {scenes:?}, change {change:?}, the closing {}",
+        "the end: scenes {scenes:?}, change {change:?}, the closing {}; its robot lowest {lowest:?}, in cam 07's shot {in_cam_07}",
         behaviour(&run, "IGC_Closing_Controller")
     );
+    // The island the scene plays on is at y -80.9 where he stands; the
+    // robot rides the war suit's node 0 above it. Unposed, it slid to the
+    // suit's pivot, to y -104.4, 23.5 m under him.
+    assert!(
+        lowest.is_some_and(|(_, p)| p.y > -85.0),
+        "the robot under the island: {lowest:?}"
+    );
+    assert!(in_cam_07, "cam 07's shot holds the robot");
     assert!(removed(&run, "_Temp_Level_End") || behaviour(&run, "_Temp_Level_End") == "done");
     assert!(
         scenes.iter().any(|(_, n)| n == "208_ClosingIGC"),
