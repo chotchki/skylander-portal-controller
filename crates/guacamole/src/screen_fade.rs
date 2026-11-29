@@ -95,6 +95,21 @@ pub fn cover(fade: Option<[u8; 4]>, opening: bool, hero_live: bool) -> Option<[u
     fade.or((opening && hero_live).then_some(INTRO_OPENS))
 }
 
+/// What covers the screen while the TV holds a level for a level change
+/// (openspec AS.1301): the fade the last frame drew stays up until the next
+/// level's run takes over. A scene that fades out to change level (Flynn's
+/// departure for 205 to black over 0.5 s) is taken down with its run, its
+/// cleanup clearing the fade on the change's own step; the original's load
+/// screen comes up behind that black, where the TV would show the bare
+/// level again while it starts reading the next.
+pub fn through_change(
+    shown: Option<[u8; 4]>,
+    drawn: Option<[u8; 4]>,
+    changing: bool,
+) -> Option<[u8; 4]> {
+    shown.or(drawn.filter(|_| changing))
+}
+
 /// What a drawn frame shows of the fades the steps since the last one
 /// left: the strongest, so a fade that lives one step shows on the frame
 /// after it even when two steps fall between frames (openspec AS.1251: the
@@ -110,6 +125,22 @@ pub fn shown(last: Option<[u8; 4]>, strongest: Option<[u8; 4]>) -> Option<[u8; 4
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// openspec AS.1301: a level change holds the last drawn fade once the
+    /// scripts' is gone, and only a level change.
+    #[test]
+    fn a_level_change_holds_the_last_fade_drawn() {
+        let black = Some(INTRO_OPENS);
+        assert_eq!(through_change(None, black, true), black);
+        assert_eq!(through_change(None, black, false), None, "no change");
+        assert_eq!(through_change(None, None, true), None, "nothing drawn");
+        let white = Some([255, 255, 255, 100]);
+        assert_eq!(
+            through_change(white, black, true),
+            white,
+            "the scripts' own"
+        );
+    }
 
     /// openspec AS.1300: the intro's opening black covers the level while
     /// the opening stands and its hero is live, and nothing else.

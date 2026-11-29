@@ -63,10 +63,11 @@ fn latch_fade(runtime: Res<ScriptRuntime>, world: Res<ScriptWorld>, mut fade: Re
 
 fn draw_fade(
     mut commands: Commands,
-    (play, world, runs): (
+    (play, world, runs, choice): (
         Option<Res<Play>>,
         Option<Res<ScriptWorld>>,
         Query<&crate::hero_scripts::HeroRun>,
+        Option<Res<crate::level_choice::LevelChoice>>,
     ),
     mut fade: ResMut<Fade>,
     mut screens: Query<(Entity, &mut BackgroundColor), With<FadeScreen>>,
@@ -79,12 +80,16 @@ fn draw_fade(
         .and_then(Play::hero)
         .and_then(|h| runs.get(h).ok())
         .is_some_and(|r| !matches!(r.join, crate::hero_scripts::Join::Off(_)));
-    let shown = guacamole::screen_fade::cover(
+    let scripted = guacamole::screen_fade::cover(
         guacamole::screen_fade::shown(fade.last, fade.strongest),
         fade.opening.covers() || world.as_deref().is_some_and(ScriptWorld::intro_waiting),
         hero_live,
-    )
-    .filter(|_| started);
+    );
+    // openspec AS.1301: the last fade drawn held while the level is held
+    // for a change ([`guacamole::screen_fade::through_change`]).
+    let changing = choice.as_deref().is_some_and(|c| c.changing());
+    let shown =
+        guacamole::screen_fade::through_change(scripted, fade.drawn, changing).filter(|_| started);
     fade.strongest = None;
     fade.drawn = shown;
     let Some([r, g, b, a]) = shown else {
