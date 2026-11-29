@@ -129,3 +129,7 @@ A placement with no script of its own that the activity rule holds asleep SHALL 
 #### Scenario: Level 205's ramp east of the dock
 - **WHEN** the hero walks up the ramp past `CameraSwitch_5.2-5.1`, asleep, and back down, twice
 - **THEN** no step moves the eye more than 1 m or turns the look more than 5 degrees, and that switch's plane is never current
+
+#### Scenario: Level 205's yard by Setup_003's fight
+- **WHEN** the hero walks west out of `CameraSwitch_6-6.1`, past `CameraSwitch_6.3-6.4`, asleep, into the yard, then across `CameraSwitch_6.1-6.8`'s north face and back, twelve times
+- **THEN** no step moves the eye more than 1 m or turns the look more than 5 degrees, only cameras 6.1 and 6.8 are in use at the face, and no asleep switch's plane is ever current
