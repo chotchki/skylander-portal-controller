@@ -2001,6 +2001,7 @@ mod tests {
     /// takes no answer and never closes the prompt by itself.
     #[test]
     fn the_pad_answers_and_pages_and_this_builds_own_asks_nothing() {
+        const C: &str = "2026-11-27T20-02-38.622Z-pad";
         let tmp = tempfile::tempdir().unwrap();
         let this = guac_server::http::BUILD_TOKEN;
         let (mut app, dir, _) = tv_near(
@@ -2008,6 +2009,7 @@ mod tests {
             &[
                 (A, [1.0, 0.0, 0.0], "build-old"),
                 (B, [3.0, 0.0, 0.0], this),
+                (C, [5.0, 0.0, 0.0], "build-old"),
             ],
             None,
             None,
@@ -2018,29 +2020,38 @@ mod tests {
         app.world_mut()
             .resource_mut::<Messages<crate::input::TvInput>>()
             .clear();
-        crate::test_support::tv::tap(&mut app, pad, GamepadButton::RightTrigger);
-        app.update();
+        let tap = |app: &mut App, b| {
+            crate::test_support::tv::tap(app, pad, b);
+            app.update();
+        };
+        tap(&mut app, GamepadButton::RightTrigger);
+        tap(&mut app, GamepadButton::RightTrigger);
         let c = card(&app).unwrap();
         assert_eq!(
             (c.report.as_str(), c.standing, c.page),
-            (B, "reported_already", 2)
+            (B, "reported_already", 3)
         );
-        crate::test_support::tv::tap(&mut app, pad, GamepadButton::North);
-        app.update();
+        tap(&mut app, GamepadButton::North);
         assert!(
             open(&app) && reviews(&dir).is_empty(),
             "this build's own: no answer"
         );
-        crate::test_support::tv::tap(&mut app, pad, GamepadButton::LeftTrigger);
-        app.update();
+        tap(&mut app, GamepadButton::LeftTrigger);
+        tap(&mut app, GamepadButton::LeftTrigger);
         assert_eq!(card(&app).unwrap().report, A);
-        crate::test_support::tv::tap(&mut app, pad, GamepadButton::West);
-        app.update();
-        assert!(!open(&app), "A answered still: closed by itself");
+        tap(&mut app, GamepadButton::North);
+        assert!(open(&app), "C still asks");
+        assert_eq!(card(&app).unwrap().report, C, "on to the next asking");
+        tap(&mut app, GamepadButton::West);
+        assert!(!open(&app), "both answered: closed by itself");
         let r = reviews(&dir);
+        let got: Vec<_> = r[..2]
+            .iter()
+            .map(|x| (x.report.as_str(), x.answer, x.source.as_str()))
+            .collect();
         assert_eq!(
-            (r[0].report.as_str(), r[0].answer, r[0].source.as_str()),
-            (A, Verdict::Still, "pad")
+            got,
+            [(A, Verdict::Cleared, "pad"), (C, Verdict::Still, "pad")]
         );
         let heard: Vec<_> = app
             .world_mut()

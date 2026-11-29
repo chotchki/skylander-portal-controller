@@ -1286,6 +1286,8 @@ mod tests {
         let asks = FlagAsks::default();
         let mirror = TvMirror::default();
         mirror.0.lock().unwrap().screen = "Portal".into();
+        // The earlier reports near (openspec AS.1310) stay out of a capture.
+        mirror.0.lock().unwrap().flag_near = Some(Default::default());
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
             .insert_resource(mirror)
@@ -1321,6 +1323,7 @@ mod tests {
         assert_eq!(json["source"], "key");
         assert_eq!(json["build"], guac_server::http::BUILD_TOKEN);
         assert_eq!(json["tv"]["screen"], "Portal");
+        assert!(json["tv"].get("flag_near").is_none(), "{}", json["tv"]);
         assert_eq!(json["summary"]["screen"], "Portal");
         assert!(json["taken"].as_str().unwrap().ends_with('Z'));
         assert_eq!(
