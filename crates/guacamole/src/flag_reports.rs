@@ -663,6 +663,126 @@ pub(crate) mod tests {
         }
     }
 
+    /// A key from the environment, else from the repo's `.env.dev`.
+    fn env_or_dotenv(key: &str) -> Option<String> {
+        if let Ok(v) = std::env::var(key) {
+            return Some(v);
+        }
+        let dotenv = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.env.dev");
+        let text = std::fs::read_to_string(dotenv).ok()?;
+        text.lines().find_map(|line| {
+            let (k, v) = line.trim().split_once('=')?;
+            (k.trim() == key).then(|| v.trim().trim_matches('"').to_owned())
+        })
+    }
+
+    /// His real flag folder (`GUAC_FLAG_DIR`, else `playtest-flags` beside
+    /// `GUAC_EXTRACT_DIR`, as the TV finds it), read only: every folder in
+    /// it placed or skipped with a reason, none lost, and the read timed.
+    /// `GUAC_FLAG_TABLE` names a file for the table (folder, level, place,
+    /// build, has-note). With neither key it says so and passes.
+    #[test]
+    #[ignore = "reads the playtest flag folder outside the tree"]
+    fn his_reports_each_read_placed_or_skipped() {
+        let dir = match env_or_dotenv("GUAC_FLAG_DIR").filter(|d| !d.is_empty()) {
+            Some(d) => PathBuf::from(d),
+            None => match env_or_dotenv("GUAC_EXTRACT_DIR") {
+                Some(x) => Path::new(&x).parent().unwrap().join("playtest-flags"),
+                None => {
+                    eprintln!("no GUAC_FLAG_DIR or GUAC_EXTRACT_DIR: nothing to read");
+                    return;
+                }
+            },
+        };
+        if !dir.is_dir() {
+            eprintln!("{} isn't a folder: nothing to read", dir.display());
+            return;
+        }
+        let folders = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .count();
+        let t = std::time::Instant::now();
+        let index = build_index(&dir, &dir.join("no-claims-here.json"), &mut Cache::default());
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(index.reports.len() + index.skipped.len(), folders, "every folder accounted for");
+        let mut table = String::from("folder\tlevel\tplace\tx\ty\tz\tbuild\thas_note\n");
+        for r in &index.reports {
+            let at = match r.place {
+                Place::Hero(p) | Place::Camera(p) => format!("{:.2}\t{:.2}\t{:.2}", p[0], p[1], p[2]),
+                Place::Level => "\t\t".into(),
+            };
+            table += &format!(
+                "{}\t{}\t{}\t{at}\t{}\t{}\n",
+                r.folder,
+                r.level,
+                r.place.name(),
+                r.build.as_deref().unwrap_or("-"),
+                r.note.is_some()
+            );
+        }
+        for s in &index.skipped {
+            table += &format!("{}\tskipped: {}\n", s.folder, s.why);
+        }
+        if let Some(out) = std::env::var_os("GUAC_FLAG_TABLE") {
+            std::fs::write(out, &table).unwrap();
+        }
+        eprintln!(
+            "{folders} folders: {} reports, {} skipped, read in {ms:.1} ms\n{table}",
+            index.reports.len(),
+            index.skipped.len()
+        );
+    }
+
+    /// The read timed over `GUAC_FLAG_SYNTH` synthetic reports (500 by
+    /// default), each `capture.json` padded with actors to about 600 KB as
+    /// his are, cold and then again with nothing changed.
+    #[test]
+    #[ignore = "writes about 300 MB of synthetic captures to the temp dir"]
+    fn the_read_over_five_hundred_synthetic_reports() {
+        let n: usize = std::env::var("GUAC_FLAG_SYNTH")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(500);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("flags");
+        let actors: Vec<serde_json::Value> = (0..2600)
+            .map(|i| serde_json::json!({"handle": i, "name": format!("actor_{i}"), "at": [1.5, 2.5, 3.5], "clips": [{"slot": 1, "time": 0.25}], "state": "awake"}))
+            .collect();
+        for i in 0..n {
+            let mut j: serde_json::Value = serde_json::from_str(&capture_json(
+                Some("level_205"),
+                Some([i as f32, 0.0, 0.0]),
+                "build-old",
+                Some("a note"),
+            ))
+            .unwrap();
+            j["actors"] = serde_json::json!(actors);
+            let f = dir.join(format!("2026-11-29T00-00-{i:05}Z-pad"));
+            std::fs::create_dir_all(&f).unwrap();
+            std::fs::write(f.join("capture.json"), serde_json::to_vec_pretty(&j).unwrap()).unwrap();
+        }
+        let bytes = std::fs::metadata(dir.join("2026-11-29T00-00-00000Z-pad/capture.json"))
+            .unwrap()
+            .len();
+        let mut cache = Cache::default();
+        let t = std::time::Instant::now();
+        let index = build_index(&dir, &tmp.path().join("c.json"), &mut cache);
+        let cold = t.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(index.reports.len(), n);
+        let t = std::time::Instant::now();
+        build_index(&dir, &tmp.path().join("c.json"), &mut cache);
+        let warm = t.elapsed().as_secs_f64() * 1e3;
+        let t = std::time::Instant::now();
+        let near = index.near("level_205", Some([250.0, 0.0, 0.0]), "b", None);
+        let pick = t.elapsed().as_secs_f64() * 1e6;
+        eprintln!(
+            "{n} reports of {bytes} bytes: read cold {cold:.0} ms, again {warm:.1} ms; near {} in {pick:.0} us",
+            near.len()
+        );
+    }
+
     /// A capture's level and hero, today's fields and the oldest's (no
     /// `run_level`, the hero only in `tv`); a note from `capture.json`
     /// first, else `note.txt` without its stamps.
