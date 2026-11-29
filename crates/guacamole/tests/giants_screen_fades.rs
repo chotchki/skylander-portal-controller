@@ -242,7 +242,7 @@ fn every_held_intro_opens_on_black_from_the_levels_start() {
         let (mut run, _) = run_on_level(Mode::Play, level, setup);
         let mut opening = IntroOpening::default();
         let mut bare = Vec::new();
-        let mut read = |run: &Run, opening: &mut IntroOpening, bare: &mut Vec<u32>| {
+        let read = |run: &Run, opening: &mut IntroOpening, bare: &mut Vec<u32>| {
             let fade = screen_fade(&run.vm, &run.world);
             opening.step(run.world.intro_waiting(), fade);
             let drawn = cover(fade, opening.covers(), true);
