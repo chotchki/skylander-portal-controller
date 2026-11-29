@@ -576,9 +576,17 @@ fn flynns_departure_for_205_draws_its_sky_and_strike_bolts() {
     }
     let sky_at = run.placed("201_Intro_LightningSky_Target").1;
     let strike_at = run.placed("201_Intro_LightningStrike_Target").1;
-    // (made, last in play, its place, its end, the step its tint went dark)
-    let mut bolts: std::collections::BTreeMap<u64, (u32, u32, [f32; 3], [f32; 3], Option<u32>)> =
-        std::collections::BTreeMap::new();
+    /// One bolt: the step it was made, its last in play, its place, its end
+    /// and the step its tint went dark.
+    #[derive(Debug)]
+    struct Bolt {
+        made: u32,
+        last: u32,
+        at: [f32; 3],
+        end: [f32; 3],
+        dark: Option<u32>,
+    }
+    let mut bolts: std::collections::BTreeMap<u64, Bolt> = std::collections::BTreeMap::new();
     let (mut yes, mut scene) = (None, None);
     while run.world.level_change().is_none() {
         let k = run.steps;
@@ -597,12 +605,16 @@ fn flynns_departure_for_205_draws_its_sky_and_strike_bolts() {
                 continue;
             };
             let at = run.world.actor(h).expect("in play").position.to_array();
-            let b = bolts
-                .entry(h)
-                .or_insert((run.steps, run.steps, at, end, None));
-            b.1 = run.steps;
-            if b.4.is_none() && run.world.beam_tint(h) == Some([0; 4]) {
-                b.4 = Some(run.steps);
+            let b = bolts.entry(h).or_insert(Bolt {
+                made: run.steps,
+                last: run.steps,
+                at,
+                end,
+                dark: None,
+            });
+            b.last = run.steps;
+            if b.dark.is_none() && run.world.beam_tint(h) == Some([0; 4]) {
+                b.dark = Some(run.steps);
             }
         }
         let since = yes.unwrap_or(run.steps);
@@ -625,12 +637,12 @@ fn flynns_departure_for_205_draws_its_sky_and_strike_bolts() {
         (sky_at, [-25.912_95, 8.877_425, 29.602_922]),
         (strike_at, [-25.912_95, -6.518_148, 19.183_668]),
     ];
-    for ((made, last, at, end, dark), (want_at, want_end)) in bolts.iter().zip(want) {
-        assert!(v(*at).distance(want_at) < 0.01, "made at {at:?}");
-        assert!(v(*end).distance(v(want_end)) < 0.01, "ends at {end:?}");
-        let lived = last - made + 1;
+    for (b, (want_at, want_end)) in bolts.iter().zip(want) {
+        assert!(v(b.at).distance(want_at) < 0.01, "made at {:?}", b.at);
+        assert!(v(b.end).distance(v(want_end)) < 0.01, "ends at {:?}", b.end);
+        let lived = b.last - b.made + 1;
         assert!((15..=60).contains(&lived), "in play {lived} steps");
-        let dark = dark.expect("let go dark") - made;
+        let dark = b.dark.expect("let go dark") - b.made;
         assert!(dark <= 8, "dark {dark} steps after it's made");
     }
     assert!(
