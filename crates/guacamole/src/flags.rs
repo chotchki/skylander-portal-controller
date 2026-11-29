@@ -182,7 +182,7 @@ pub(crate) fn stamp(at: SystemTime) -> String {
 }
 
 /// `at` as RFC 3339 UTC, the JSON's.
-fn rfc3339(at: SystemTime) -> String {
+pub(crate) fn rfc3339(at: SystemTime) -> String {
     let s = stamp(at);
     let (date, time) = s.split_once('T').unwrap_or((&s, ""));
     format!("{date}T{}", time.replacen('-', ":", 2))
@@ -385,6 +385,9 @@ pub(crate) struct Flags {
     /// openspec AS.805): off on a run nobody sits at
     /// (`GUAC_TEST_POSTED_PADS_ONLY`).
     pub(crate) prompts: bool,
+    /// The session's claims on the earlier reports (openspec AS.1310,
+    /// `GUAC_FLAG_CLAIMS`); none is `playtest-claims.json` beside `dir`.
+    pub(crate) claims: Option<PathBuf>,
 }
 
 /// Where captures go and the last one taken.
@@ -408,7 +411,7 @@ struct PostedKeyNow(bool);
 
 impl Plugin for Flags {
     fn build(&self, app: &mut App) {
-        info!(dir = %self.dir.display(), key = ?FLAG_KEY, prompts = self.prompts, "playtest flags on");
+        info!(dir = %self.dir.display(), key = ?FLAG_KEY, prompts = self.prompts, claims = ?self.claims, "playtest flags on");
         app.insert_resource(FlagState {
             dir: self.dir.clone(),
             log_dir: self.log_dir.clone(),
@@ -428,7 +431,14 @@ impl Plugin for Flags {
         .add_systems(First, watch_aim);
         #[cfg(any(feature = "test-hooks", test))]
         app.insert_resource(self.asks.note.clone())
-            .add_plugins(crate::capture_note::NotePlugin);
+            .add_plugins(crate::capture_note::NotePlugin)
+            .add_plugins(crate::flag_near::NearPlugin(crate::flag_near::Reports::new(
+                self.dir.clone(),
+                crate::flag_reports::claims_path(
+                    self.claims.as_deref().and_then(Path::to_str),
+                    &self.dir,
+                ),
+            )));
     }
 }
 
@@ -742,10 +752,17 @@ impl CaptureReads<'_, '_> {
 
     /// Everything but the frame, as `capture.json` holds it.
     fn json(&self, source: &Source, at: SystemTime, note: &str) -> serde_json::Value {
-        let tv = self
-            .mirror
-            .as_deref()
-            .map(|m| m.0.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        let tv = self.mirror.as_deref().map(|m| {
+            #[allow(unused_mut)]
+            let mut tv = m.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            // The earlier reports near (openspec AS.1310) stay out of what a
+            // capture writes.
+            #[cfg(any(feature = "test-hooks", test))]
+            {
+                tv.flag_near = None;
+            }
+            tv
+        });
         let step = self.scripts.as_deref().map_or(0, ScriptLog::last);
         let steps = self
             .scripts
@@ -1275,6 +1292,7 @@ mod tests {
                 log_dir: logs,
                 asks: asks.clone(),
                 prompts: false,
+                claims: None,
             });
         app.update();
         assert!(app.world().contains_resource::<FlagsTaken>());
@@ -1401,6 +1419,7 @@ mod tests {
                 log_dir: tmp.path().join("no-logs"),
                 asks: asks.clone(),
                 prompts: false,
+                claims: None,
             });
         app.update();
         asks.keys.fetch_add(1, Ordering::Relaxed);

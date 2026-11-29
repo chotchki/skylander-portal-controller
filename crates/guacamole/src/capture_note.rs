@@ -49,6 +49,9 @@ use bevy::ui_widgets::{Activate, Button, TextInput};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
+use crate::flag_card::{Card, CardButton};
+use crate::flag_near::{NearNow, Reports};
+use crate::flag_reports::{Review, Verdict, append_review};
 use crate::flags::{FLAG_BUTTON, FlagAsks, FlagState, Source, note_ok};
 use crate::input::FocusId;
 use crate::intro_player::{IntroPlayer, Playback, WallClockPlayback};
@@ -75,7 +78,7 @@ const NOTE_CHARS: usize = crate::flags::NOTE_MAX / 4;
 
 /// The text box's focus id: [`crate::input`]'s `keep_focus` leaves the focus
 /// on it while the prompt is up.
-const NOTE_FOCUS: &str = "capture-note";
+pub(crate) const NOTE_FOCUS: &str = "capture-note";
 
 /// A cancelled capture's folder is tried again for this many frames when it
 /// won't go at once (its frame still being written).
@@ -110,6 +113,9 @@ pub(crate) struct Open {
     focus_before: Option<Entity>,
     /// Save or Cancel pressed on screen.
     clicked: Option<Answer>,
+    /// The earlier reports near the press (openspec AS.1310), none with
+    /// none near: the prompt as AS.805 drew it.
+    card: Option<Card>,
 }
 
 /// The open prompt if any, whether it stopped the level's clock and since
@@ -132,7 +138,17 @@ impl NoteOpen {
     pub(crate) fn is_open(&self) -> bool {
         self.open.is_some()
     }
+
+    /// The card on the open prompt, as `/api/_test/tv`'s `flag_near` reads
+    /// it.
+    pub(crate) fn card_shot(&self) -> Option<crate::flag_near::CardShot> {
+        self.open.as_ref()?.card.as_ref().map(Card::shot)
+    }
 }
+
+/// Where the prompt's answers are read, for what reads after them.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct NoteAnswered;
 
 /// A capture press by the route asked to be a hand's, this frame.
 #[derive(Resource, Debug, Default)]
@@ -155,6 +171,7 @@ pub(crate) fn asks_for_note(source: &Source, prompts: bool, posted: bool, hand: 
 pub(crate) struct NoteTake<'w> {
     note: ResMut<'w, NoteOpen>,
     hand: ResMut<'w, HandNow>,
+    near: Option<Res<'w, NearNow>>,
 }
 
 impl NoteTake<'_> {
@@ -177,7 +194,15 @@ impl NoteTake<'_> {
         shot: Entity,
         by: Option<Entity>,
     ) {
-        info!(folder = %name, "a capture asks for its note: the game paused");
+        let card = self
+            .near
+            .as_deref()
+            .and_then(|n| Card::new(n.items_except(&name)));
+        info!(
+            folder = %name,
+            earlier = card.as_ref().map_or(0, |c| c.items.len()),
+            "a capture asks for its note: the game paused"
+        );
         commands.entity(shot).observe(frame_landed(folder.clone()));
         self.note.open = Some(Open {
             folder,
@@ -191,6 +216,7 @@ impl NoteTake<'_> {
             shown: false,
             focus_before: None,
             clicked: None,
+            card,
         });
     }
 }
@@ -273,7 +299,8 @@ pub(crate) fn delete_capture(folder: &Path) -> std::io::Result<()> {
 }
 
 /// A route's post: characters typed into the box, or a named key
-/// (Enter saves, Esc cancels, Backspace deletes).
+/// (Enter saves, Esc cancels, Backspace deletes; F1 and F2 answer the
+/// earlier report on the card, PageUp and PageDown page it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Posted {
     /// Characters, one key press each, all in one frame.
@@ -288,6 +315,10 @@ enum Named {
     Enter,
     Escape,
     Backspace,
+    F1,
+    F2,
+    PageUp,
+    PageDown,
 }
 
 /// What `GET /api/_test/flag/note` answers.
@@ -335,7 +366,8 @@ impl NoteAsks {
 }
 
 /// `POST /api/_test/flag/note`'s body: `{"type": ".."}` or `{"key":
-/// "enter" | "escape" | "backspace"}`.
+/// "enter" | "escape" | "backspace" | "f1" | "f2" | "pageup" |
+/// "pagedown"}`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoteBody {
@@ -347,8 +379,8 @@ struct NoteBody {
 /// `POST /api/_test/flag/hand` presses the capture key as a hand would, so
 /// the capture asks for its note even on an unattended run (202; 409 with
 /// flags off). `GET /api/_test/flag/note` reads the prompt ([`NoteShot`]).
-/// `POST /api/_test/flag/note` types into it or presses Enter, Esc or
-/// Backspace (202; 409 with no prompt up, 400 for any other body or text
+/// `POST /api/_test/flag/note` types into it or presses Enter, Esc,
+/// Backspace, F1, F2, PageUp or PageDown (202; 409 with no prompt up, 400 for any other body or text
 /// [`note_ok`] refuses or a line break).
 pub(crate) fn routes<S: Clone + Send + Sync + 'static>(flags: &FlagAsks) -> axum::Router<S> {
     use axum::http::StatusCode;
@@ -424,7 +456,7 @@ impl Plugin for NotePlugin {
             .add_systems(Update, show)
             .add_systems(
                 Last,
-                (answer, hold, publish)
+                (answer.in_set(NoteAnswered), hold, publish)
                     .chain()
                     .after(crate::flags::TakeFlags),
             );
@@ -489,6 +521,10 @@ fn feed_posted(
         Posted::Key(Named::Enter) => press(KeyCode::Enter, Key::Enter, None),
         Posted::Key(Named::Escape) => press(KeyCode::Escape, Key::Escape, None),
         Posted::Key(Named::Backspace) => press(KeyCode::Backspace, Key::Backspace, None),
+        Posted::Key(Named::F1) => press(KeyCode::F1, Key::F1, None),
+        Posted::Key(Named::F2) => press(KeyCode::F2, Key::F2, None),
+        Posted::Key(Named::PageUp) => press(KeyCode::PageUp, Key::PageUp, None),
+        Posted::Key(Named::PageDown) => press(KeyCode::PageDown, Key::PageDown, None),
     }
 }
 
@@ -572,6 +608,11 @@ fn show(
     gamepads: Query<(Entity, &Gamepad, Option<&FacesPrinted>)>,
     focus: Option<ResMut<InputFocus>>,
     mut redrawn: MessageWriter<Redrawn>,
+    (reports, images, mut texts): (
+        Option<Res<Reports>>,
+        Option<ResMut<Assets<Image>>>,
+        Query<&mut Text>,
+    ),
 ) {
     let Some(open) = note.open.as_mut() else {
         return;
@@ -585,7 +626,21 @@ fn show(
             .and_then(|e| gamepads.get(e).ok())
             .or_else(|| gamepads.iter().next());
         let labels = pad.map_or(Labels::Position, |(_, p, printed)| labels(p, printed));
-        let (root, input, slot) = spawn(&mut commands, &pen, labels);
+        let (root, input, slot) = match open.card.as_mut() {
+            None => spawn(&mut commands, &pen, labels),
+            Some(card) => {
+                let root = spawn_root(&mut commands, &pen);
+                let (input, slot, ents) = crate::flag_card::spawn_with_card(
+                    &mut commands,
+                    &pen,
+                    labels,
+                    root,
+                    &mut save_cancel,
+                );
+                card.ents = Some(ents);
+                (root, input, slot)
+            }
+        };
         open.root = Some(root);
         open.input = Some(input);
         open.slot = Some(slot);
@@ -602,6 +657,16 @@ fn show(
         open.shown = true;
         redrawn.write(Redrawn::Overlay);
     }
+    if let Some(card) = open.card.as_mut() {
+        if let Some(r) = reports.as_deref() {
+            card.ask_frame(r.dir());
+        }
+        let landed = images.is_some_and(|mut i| card.take_frames(&mut i));
+        if (card.stale || landed) && card.ents.is_some() {
+            card.draw(&mut commands, &mut texts);
+            redrawn.write(Redrawn::Overlay);
+        }
+    }
 }
 
 /// A Save or Cancel on screen, clicked.
@@ -613,7 +678,14 @@ struct NoteButton(Answer);
 /// line saying how. The root, the text box and the frame's slot.
 fn spawn(commands: &mut Commands, pen: &Pen, labels: Labels) -> (Entity, Entity, Entity) {
     let theme = &pen.theme;
-    let root = commands
+    let root = spawn_root(commands, pen);
+    spawn_panel(commands, pen, labels, root, theme)
+}
+
+/// The prompt's root: dimmed over everything.
+fn spawn_root(commands: &mut Commands, pen: &Pen) -> Entity {
+    let theme = &pen.theme;
+    commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
@@ -629,7 +701,18 @@ fn spawn(commands: &mut Commands, pen: &Pen, labels: Labels) -> (Entity, Entity,
             GlobalZIndex(NOTE_Z),
             Name::new("capture note"),
         ))
-        .id();
+        .id()
+}
+
+/// AS.805's panel, with no card: the title, the frame, the text box, Save
+/// and Cancel and the line saying how.
+fn spawn_panel(
+    commands: &mut Commands,
+    pen: &Pen,
+    labels: Labels,
+    root: Entity,
+    theme: &TvTheme,
+) -> (Entity, Entity, Entity) {
     let panel = commands
         .spawn((
             Node {
@@ -714,6 +797,21 @@ fn spawn(commands: &mut Commands, pen: &Pen, labels: Labels) -> (Entity, Entity,
             ChildOf(panel),
         ))
         .id();
+    save_cancel(commands, row, pen, labels);
+    commands.spawn((
+        pen.text(
+            "Enter saves your note, Esc throws the capture away. The game waits.",
+            Step::Caption,
+            Role::Muted,
+        ),
+        ChildOf(panel),
+    ));
+    (root, input, slot)
+}
+
+/// Save and Cancel with the pad's buttons, into `row`.
+fn save_cancel(commands: &mut Commands, row: Entity, pen: &Pen, labels: Labels) {
+    let theme = &pen.theme;
     for (answer, face, label) in [
         (Answer::Save, Face::South, "Save"),
         (Answer::Cancel, Face::East, "Cancel"),
@@ -742,15 +840,16 @@ fn spawn(commands: &mut Commands, pen: &Pen, labels: Labels) -> (Entity, Entity,
             b.spawn(pen.text(label, Step::Md, Role::Primary));
         });
     }
-    commands.spawn((
-        pen.text(
-            "Enter saves your note, Esc throws the capture away. The game waits.",
-            Step::Caption,
-            Role::Muted,
-        ),
-        ChildOf(panel),
-    ));
-    (root, input, slot)
+}
+
+/// An answer on the card clicked (openspec AS.1310).
+pub(crate) fn click_card(on: On<Activate>, buttons: Query<&CardButton>, mut note: ResMut<NoteOpen>) {
+    if let (Ok(b), Some(card)) = (
+        buttons.get(on.entity),
+        note.open.as_mut().and_then(|o| o.card.as_mut()),
+    ) {
+        card.clicked = Some(b.0);
+    }
 }
 
 /// Save or Cancel clicked.
@@ -773,6 +872,7 @@ fn answer(
     texts: Query<&EditableText>,
     mut state: Option<ResMut<FlagState>>,
     focus: Option<ResMut<InputFocus>>,
+    reports: Option<Res<Reports>>,
 ) {
     note.deleting.retain_mut(|(folder, tries)| {
         *tries -= 1;
@@ -786,6 +886,25 @@ fn answer(
     }
     let key = |k: KeyCode| keys.as_deref().is_some_and(|keys| keys.just_pressed(k));
     let pad = |b: GamepadButton| pads.iter().any(|p| p.just_pressed(b));
+    let typed = |open: &Open| {
+        open.input
+            .and_then(|e| texts.get(e).ok())
+            .is_some_and(|t| !t.value().to_string().trim().is_empty())
+    };
+    let empty = !typed(open);
+    let by_itself = open.card.as_mut().and_then(|card| {
+        card_input(card, &key, &pad, reports.as_deref());
+        // Every report asking answered and nothing typed: the prompt
+        // closes, the capture kept to follow a still, gone if all cleared.
+        (std::mem::take(&mut card.answered_now) && card.done() && empty).then(|| {
+            info!("every earlier report near answered: the prompt closes by itself");
+            if card.stills().is_empty() {
+                Answer::Cancel
+            } else {
+                Answer::Save
+            }
+        })
+    });
     let chosen = if key(KeyCode::Enter)
         || key(KeyCode::NumpadEnter)
         || pad(GamepadButton::South)
@@ -795,7 +914,7 @@ fn answer(
     } else if key(KeyCode::Escape) || pad(GamepadButton::East) {
         Some(Answer::Cancel)
     } else {
-        open.clicked.take()
+        open.clicked.take().or(by_itself)
     };
     let Some(chosen) = chosen else {
         return;
@@ -818,6 +937,7 @@ fn answer(
                 }
                 Err(why) => error!(folder = %open.name, %why, "the capture's note wasn't written"),
             }
+            follow(&open, reports.as_deref());
             if !text.trim().is_empty()
                 && let Some(last) = state
                     .as_mut()
@@ -837,6 +957,7 @@ fn answer(
             }) =>
         {
             info!(folder = %open.name, "the capture cancelled but kept: a phone's note is in it");
+            follow(&open, reports.as_deref());
         }
         Answer::Cancel => {
             if let Some(state) = state.as_mut()
@@ -867,6 +988,90 @@ fn answer(
             None => focus.clear(),
         }
     }
+}
+
+/// The card's keys and pads this frame (openspec AS.1310): F1, the pad's
+/// top face or a click answers the report shown cleared, F2 or the left face
+/// still, a line of `reviews.jsonl` written at once; PageUp and PageDown or
+/// the shoulders page.
+fn card_input(
+    card: &mut Card,
+    key: &dyn Fn(KeyCode) -> bool,
+    pad: &dyn Fn(GamepadButton) -> bool,
+    reports: Option<&Reports>,
+) {
+    if key(KeyCode::PageDown) || pad(GamepadButton::RightTrigger) {
+        card.turn(1);
+    } else if key(KeyCode::PageUp) || pad(GamepadButton::LeftTrigger) {
+        card.turn(-1);
+    }
+    let given = if key(KeyCode::F1) {
+        Some((Verdict::Cleared, "key"))
+    } else if pad(GamepadButton::North) {
+        Some((Verdict::Cleared, "pad"))
+    } else if key(KeyCode::F2) {
+        Some((Verdict::Still, "key"))
+    } else if pad(GamepadButton::West) {
+        Some((Verdict::Still, "pad"))
+    } else {
+        card.clicked.take().map(|v| (v, "click"))
+    };
+    let Some((verdict, source)) = given else {
+        return;
+    };
+    let Some(report) = card.give(verdict) else {
+        info!(folder = %card.shown().report.folder, "an earlier report made on this build takes no answer");
+        return;
+    };
+    card.answered_now = true;
+    let review = Review {
+        report: report.clone(),
+        answer: verdict,
+        at: crate::flags::rfc3339(SystemTime::now()),
+        build: guac_server::http::BUILD_TOKEN.to_owned(),
+        source: source.to_owned(),
+        capture: None,
+    };
+    match reports {
+        Some(r) => match append_review(r.dir(), &review) {
+            Ok(()) => {
+                info!(%report, answer = verdict.name(), source, "an earlier report answered");
+                r.rebuild();
+            }
+            Err(e) => error!(%report, %e, "an earlier report's answer wasn't written"),
+        },
+        None => warn!(%report, "no flag folder: the answer isn't kept"),
+    }
+}
+
+/// A kept capture with answers given from it: its `follows` (the reports
+/// answered still) into its `capture.json`, and each answer's line again
+/// naming it, so the latest line says which capture it was given from.
+fn follow(open: &Open, reports: Option<&Reports>) {
+    let (Some(card), Some(reports)) = (open.card.as_ref(), reports) else {
+        return;
+    };
+    if card.answers.is_empty() {
+        return;
+    }
+    if let Err(why) = crate::flag_card::save_follows(&open.folder, &card.stills()) {
+        error!(folder = %open.name, %why, "the capture's follows weren't written");
+    }
+    let at = crate::flags::rfc3339(SystemTime::now());
+    for (report, verdict) in &card.answers {
+        let review = Review {
+            report: report.clone(),
+            answer: *verdict,
+            at: at.clone(),
+            build: guac_server::http::BUILD_TOKEN.to_owned(),
+            source: "kept".to_owned(),
+            capture: Some(open.name.clone()),
+        };
+        if let Err(e) = append_review(reports.dir(), &review) {
+            error!(%report, %e, "an earlier report's answer wasn't written again");
+        }
+    }
+    reports.rebuild();
 }
 
 /// The prompt as the route reads it.
@@ -966,6 +1171,7 @@ mod tests {
             log_dir: logs,
             asks: asks.clone(),
             prompts,
+            claims: None,
         };
         let (app, pad) = fight_app_with(tmp, |app| {
             app.add_plugins(flags);
@@ -1150,6 +1356,7 @@ mod tests {
             log_dir: tmp.join("logs"),
             asks: asks.clone(),
             prompts: true,
+            claims: None,
         });
         app.world_mut()
             .spawn((Window::default(), bevy::window::PrimaryWindow));

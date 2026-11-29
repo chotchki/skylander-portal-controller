@@ -187,6 +187,11 @@ pub struct TvSnapshot {
     /// what hangs on the ship and the Dragon Engine's flag; none while no
     /// run is in.
     pub ship_parts: Option<guacamole::ship_parts::ShipReport>,
+    /// The earlier playtest reports near the hero, the badge and the note
+    /// prompt's card (openspec AS.1310); `test-hooks` builds with flags on.
+    #[cfg(any(feature = "test-hooks", test))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flag_near: Option<crate::flag_near::NearShot>,
 }
 
 /// Shared with the routes: the last snapshot, skips asked for over HTTP,
@@ -1361,6 +1366,7 @@ fn mirror_tv(
             Option<Res<guacamole::scripts::ScriptRuntime>>,
         ),
     ),
+    #[cfg(any(feature = "test-hooks", test))] flag_near: Option<Res<crate::flag_near::NearShot>>,
 ) {
     let Some(screen) = screen.shot() else {
         return;
@@ -1429,6 +1435,8 @@ fn mirror_tv(
             .as_deref()
             .zip(story.1.as_deref())
             .map(|(rt, world)| guacamole::ship_parts::report(&rt.vm, world)),
+        #[cfg(any(feature = "test-hooks", test))]
+        flag_near: flag_near.map(|f| f.clone()),
     };
     let mut shared = mirror.0.lock().unwrap_or_else(|e| e.into_inner());
     if *shared != snapshot {
