@@ -382,9 +382,9 @@ pub fn crypts(level: &str) -> impl Iterator<Item = &'static str> {
 /// The level's teleporters (openspec AS.1214, `Teleporter.ai`) and the
 /// helper each spawns on the player it sends (`Teleporter_Helper.ai`): a
 /// start finds its end among the registered teleporters by id. The crypt
-/// holding the ship part (`Ice_House(2)`) and the paint stand on a ledge only
-/// `TeleporterStart(1)` reaches; unlisted, no teleporter ran, so a kid who
-/// opened the crypt from below could never get up to the paint.
+/// holding the ship part (`Ice_House(2)`) and the paint stand on a ledge the
+/// headless flood finds no walk up to (a 3 m step) and `TeleporterStart(1)`
+/// reaches; unlisted, no teleporter ran.
 pub const TELEPORTERS: [&str; 8] = [
     "TeleporterStart(1)",
     "TeleporterStart(2)",
