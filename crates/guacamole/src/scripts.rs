@@ -4997,6 +4997,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_208::keys(name).map(str::to_owned));
         placements.extend(crate::level_208::reveal(name).map(str::to_owned));
         placements.extend(crate::level_208::set_5(name).map(str::to_owned));
+        // Its other two ice crypts, one holding its ship part (openspec AS.1212).
+        placements.extend(crate::level_208::crypts(name).map(str::to_owned));
         // Level 203's start area (openspec AS.704).
         placements.extend(crate::level_203::start(name).map(str::to_owned));
     }

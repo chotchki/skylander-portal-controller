@@ -3480,43 +3480,45 @@ fn level_208s_bomber_hits_a_hero_stood_at_pivot_4s_switch() {
     println!("load at end: {}", load());
 }
 
-/// openspec AS.1190, AS.1100: how a kid deals with bomber (4) and opens the
-/// ice crypt: he runs south off the switch as it winds up (its lob lands
-/// where he stood), its grenade, touching no one, lands as a bomb waiting
-/// 4 s to be grabbed (`Bomb_Rocket_Template.ai`); he walks into it, carries
-/// it within 5 m of the crypt and throws it with △. The crypt is one of the
-/// thrown bomb's targets (`Ice_Crypt_Explode.ai`): its blast opens it, the
-/// crypt wakes its coins (`Gold_Coins(3)`, by its id 2) and goes, and the
-/// same blast takes the bomber, 10.5 m off. A stall (nothing taken,
-/// thrown or opened in 1,800 steps) ends it.
-#[test]
-#[ignore = "reads the Giants dump"]
-fn level_208s_bombers_own_bomb_opens_the_ice_crypt() {
-    println!("load at start: {}", load());
-    let (mut run, mut stops) = on_the_plateau_with_the_arenas_key(None);
+/// What [`bomb_to_crypt`] did.
+#[derive(Debug, Default)]
+struct BombRun {
+    opened: Option<u32>,
+    taken: u32,
+    thrown: u32,
+    lost: f32,
+}
+
+/// Bomber (4)'s bomb taken to `crypt` and thrown at it, as a kid does it
+/// (openspec AS.1190, AS.1100, AS.1212): from pivot (4)'s switch he runs
+/// south as the bomber winds up (its lob lands where he stood), its
+/// grenade, touching no one, lands as a bomb waiting 4 s to be grabbed
+/// (`Bomb_Rocket_Template.ai`); he walks into it, carries it within 5 m of
+/// the crypt (set down 4 m south of a far one with it, `carry`) and throws
+/// it with △. A stall (nothing taken, thrown or opened in 1,800 steps) ends
+/// it; it stops 90 steps after the crypt opens.
+fn bomb_to_crypt(run: &mut Run, stops: &mut Vec<String>, crypt: &str, carry: bool) -> BombRun {
     let full = run.health().unwrap();
     run.put(SWITCH_4, 0.0);
-    set_health(&mut run, full);
-    let crypt = run.at(CRYPT);
+    set_health(run, full);
+    let at = run.at(crypt);
     let (mut attack, mut beh, mut last) = (None, String::new(), full);
-    let (mut carried, mut taken, mut thrown, mut lost, mut since) =
-        (0u32, 0u32, 0u32, 0.0f32, 0u32);
-    let mut opened = None;
+    let (mut carried, mut since, mut out) = (0u32, 0u32, BombRun::default());
     for k in 0..5400u32 {
-        if opened.is_some_and(|o| k > o + 90) {
+        if out.opened.is_some_and(|o| k > o + 90) {
             break;
         }
         since += 1;
-        assert!(
-            since < 1800,
-            "stalled at step {k}: taken {taken} thrown {thrown}"
-        );
+        assert!(since < 1800, "stalled at step {k}: {out:?}");
         let me = run.hero().pivot;
-        let bombs = chucker_bombs(&run);
+        let bombs = chucker_bombs(run);
         let held = bombs.iter().any(|(_, s)| s == "following player");
         if held && carried == 0 {
-            taken += 1;
+            out.taken += 1;
             since = 0;
+            if carry {
+                run.put(at + Vec3::new(0.0, 0.5, -4.0), 0.0);
+            }
         }
         carried = if held { carried + 1 } else { 0 };
         let waiting = bombs
@@ -3525,9 +3527,9 @@ fn level_208s_bombers_own_bomb_opens_the_ice_crypt() {
             .map(|(p, _)| *p)
             .min_by(|a, b| flat(*a, me).total_cmp(&flat(*b, me)));
         let (goal, push, tap) = if held {
-            let near = flat(crypt, me) < 5.0;
+            let near = flat(at, me) < 5.0;
             let tap = near && carried > 20 && carried.is_multiple_of(20);
-            (crypt, if near { 0.0 } else { 1.0 }, tap)
+            (at, if near { 0.0 } else { 1.0 }, tap)
         } else if let Some(b) = waiting {
             (b, if flat(b, me) > 0.6 { 1.0 } else { 0.0 }, false)
         } else if attack.is_some_and(|t| k >= t + 190 && k < t + 290) {
@@ -3541,41 +3543,82 @@ fn level_208s_bombers_own_bomb_opens_the_ice_crypt() {
                 false,
             )
         };
-        thrown += u32::from(tap);
+        out.thrown += u32::from(tap);
         run.bench.view = (goal.x - me.x).atan2(goal.z - me.z).to_degrees();
         run.bench.hold_view = true;
         step(
-            &mut run,
-            &mut stops,
+            run,
+            stops,
             Stick::new(0.0, push),
             [false, false, false, tap],
         );
-        let b = state_of(&run, BOMBER_4);
+        let b = state_of(run, BOMBER_4);
         if b != beh && b == "attack with grenade" {
             attack = Some(k);
         }
         beh = b;
         let h = run.health().unwrap();
-        lost += (last - h).max(0.0);
+        out.lost += (last - h).max(0.0);
         last = h;
-        if opened.is_none() && removed(&run, CRYPT) {
-            opened = Some(k);
+        if out.opened.is_none() && removed(run, crypt) {
+            out.opened = Some(k);
             since = 0;
         }
     }
     run.bench.hold_view = false;
+    out
+}
+
+/// openspec AS.1190, AS.1100: how a kid deals with bomber (4) and opens the
+/// ice crypt by it ([`bomb_to_crypt`]). The crypt is one of the thrown
+/// bomb's targets (`Ice_Crypt_Explode.ai`): its blast opens it, the crypt
+/// wakes its coins (`Gold_Coins(3)`, by its id 2) and goes, and the same
+/// blast takes the bomber, 10.5 m off.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_bombers_own_bomb_opens_the_ice_crypt() {
+    println!("load at start: {}", load());
+    let (mut run, mut stops) = on_the_plateau_with_the_arenas_key(None);
+    let out = bomb_to_crypt(&mut run, &mut stops, CRYPT, false);
     let (coins, _) = run.placed("Gold_Coins(3)");
     let coins_range = run.world.actor(coins).map(|a| a.range);
     println!(
-        "the crypt: opened at {opened:?}, bombs taken {taken} thrown {thrown}, lost {lost}, the bomber removed {}, Gold_Coins(3) range {coins_range:?} {}",
+        "the crypt: {out:?}, the bomber removed {}, Gold_Coins(3) range {coins_range:?} {}",
         removed(&run, BOMBER_4),
         behaviour(&run, "Gold_Coins(3)")
     );
-    assert!(opened.is_some(), "the crypt opened");
-    assert!(thrown >= 1 && taken >= 1);
+    assert!(out.opened.is_some(), "the crypt opened");
+    assert!(out.thrown >= 1 && out.taken >= 1);
     assert_eq!(coins_range, Some(300.0), "its coins woken");
     assert!(removed(&run, BOMBER_4), "the blast took the bomber");
-    assert!(lost < 40.0, "dodged: lost {lost}");
+    assert!(out.lost < 40.0, "dodged: lost {}", out.lost);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1212: the crypt holding 208's ship part (`Ice_House(2)`,
+/// listed as `level_208::CRYPTS`) opens to a thrown bomb and wakes the
+/// Dragon Paint (`Legendary_Treasure_Dragon_Paint(1)`, by its id 1) beside
+/// it: its activation range 300 ft. Unlisted, the crypt never ran and the
+/// paint never woke. The bench starts no story save, which a legendary
+/// treasure waits for (`treasure::waits_for_the_save`), so taking it is the
+/// TV's. The bomb is bomber (4)'s, carried there ([`bomb_to_crypt`]).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_ship_part_crypt_opens_to_a_bomb_and_wakes_the_paint() {
+    println!("load at start: {}", load());
+    let (mut run, mut stops) = on_the_plateau_with_the_arenas_key(None);
+    let crypt = "Ice_House(2)";
+    let paint = "Legendary_Treasure_Dragon_Paint(1)";
+    let out = bomb_to_crypt(&mut run, &mut stops, crypt, true);
+    let (ph, _) = run.placed(paint);
+    let range = run.world.actor(ph).map(|a| a.range);
+    println!(
+        "{crypt}: {out:?}; {paint} range {range:?} {}",
+        behaviour(&run, paint)
+    );
+    assert!(out.opened.is_some(), "the crypt opened");
+    assert_eq!(range, Some(300.0), "the paint given its range");
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
