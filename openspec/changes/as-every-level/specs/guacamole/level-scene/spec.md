@@ -792,10 +792,10 @@ A spawn archive's emitter whose generator is a lightning (a hero's attack, the l
 
 #### Scenario: Cynder's breath held
 - **WHEN** Cynder breathes at 213's anchor A with the attack held
-- **THEN** strips are drawn on every step of the hold, each set lit 2 steps then frozen and faded out over 0.05 s while the next is built, each strip in pieces by its length (headless: 3-12 against her file's 15)
+- **THEN** strips are drawn on every step of the hold, each set lit 2 steps then frozen and faded out over 0.05 s while the next is built, each strip in pieces by its length (headless: 1-12 against her file's 15)
 
 ### Requirement: A cutscene's screen fade draws
-A cutscene's fade (`Cutscene Camera - FX - Fade Out/In`) SHALL draw over the level and its HUD as one full-screen colour at the colour and alpha its sprite holds, the strongest of the steps since the last frame, so a fade that lives a step shows on a frame.
+A cutscene's fade (`Cutscene Camera - FX - Fade Out/In`) SHALL draw over the level and its HUD as one full-screen colour at the colour and alpha its sprite holds, the strongest of the steps since the last frame, so a fade that lives a step shows on a frame. No fade SHALL show once its cutscene is over: each intro played or skipped under a fade, and chapter 1's posts and outro, read clear from their scene's end on.
 
 #### Scenario: Flynn's bolts flash the screen
 - **WHEN** the hub's departure for 205 makes its sky bolt, then its strike
