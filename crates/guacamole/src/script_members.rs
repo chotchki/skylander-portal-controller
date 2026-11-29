@@ -1967,7 +1967,7 @@ impl ScriptWorld {
                 // AS.1230; stand-in ledger: `self-heading`): every script
                 // that asks it turns something by it (203's Chompy pipes
                 // throw along it, each facing into its arena; a crusher's
-                // drop zone, 201's bridge debris and 208's snowball spawn),
+                // drop zone, 201's bridge roots and 208's snowball spawn),
                 // where the zero vector's heading, 0, threw pipe (8)'s
                 // Chompies off the lower floor.
                 if let Some(h) = actor
