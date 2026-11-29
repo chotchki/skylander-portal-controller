@@ -2539,6 +2539,12 @@ impl ScriptWorld {
         self.actors.iter().map(|(h, a)| (*h, a))
     }
 
+    /// Whether the level's intro is held for a hero ([`hold_intro`]), not
+    /// yet let go (openspec AS.1300).
+    pub fn intro_waiting(&self) -> bool {
+        self.intro_held.is_some()
+    }
+
     /// Each file placement's handle, by its object.
     pub fn handles(&self) -> &HashMap<Obj, Handle> {
         &self.objects

@@ -41,6 +41,60 @@ pub fn screen_fade(vm: &Vm, world: &ScriptWorld) -> Option<[u8; 4]> {
         .max_by_key(|c| c[3])
 }
 
+/// The colour every intro the TV holds for its hero opens on: black, cut
+/// at once (each listed intro's first scene step fades to black over no
+/// time, the census of openspec AS.1251).
+pub const INTRO_OPENS: [u8; 4] = [0, 0, 0, 255];
+
+/// The steps past its release a held intro has to put up its first fade
+/// before the opening's cover lifts anyway (each listed intro's does within
+/// 5, headless).
+pub const OPENING_CAP: u32 = 60;
+
+/// A level's intro from its hold to its first fade (openspec AS.1300): the
+/// original's level definition lets its intro go at the level's start (its
+/// STARTUP's last op) and the intro's first scene step cuts to black, so no
+/// frame of the bare level shows before it. The TV holds the intro until
+/// the hero's entry beam lands (stand-in ledger `spawn`) and its scene
+/// starts a few steps after that, so the opening's black is drawn from the
+/// hold until the scripts' own first fade (or [`OPENING_CAP`] steps past
+/// the release).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct IntroOpening {
+    opening: bool,
+    since: u32,
+}
+
+impl IntroOpening {
+    /// One script step: whether the intro is still held, and the fade read.
+    pub fn step(&mut self, held: bool, fade: Option<[u8; 4]>) {
+        if held {
+            *self = Self {
+                opening: true,
+                since: 0,
+            };
+        } else if self.opening {
+            self.since += 1;
+            if fade.is_some() || self.since > OPENING_CAP {
+                self.opening = false;
+            }
+        }
+    }
+
+    /// Whether the opening's black stands.
+    pub fn covers(&self) -> bool {
+        self.opening
+    }
+}
+
+/// What covers the screen (openspec AS.1300): the scripts' fade, else the
+/// intro's opening black while [`IntroOpening::covers`] and a hero is in
+/// or on his way (one whose scripts are off never lets the intro go, so the
+/// level shows).
+pub fn cover(fade: Option<[u8; 4]>, opening: bool, hero_live: bool) -> Option<[u8; 4]> {
+    fade.or((opening && hero_live).then_some(INTRO_OPENS))
+}
+
 /// What a drawn frame shows of the fades the steps since the last one
 /// left: the strongest, so a fade that lives one step shows on the frame
 /// after it even when two steps fall between frames (openspec AS.1251: the
@@ -56,6 +110,42 @@ pub fn shown(last: Option<[u8; 4]>, strongest: Option<[u8; 4]>) -> Option<[u8; 4
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// openspec AS.1300: the intro's opening black covers the level while
+    /// the opening stands and its hero is live, and nothing else.
+    #[test]
+    fn a_held_intro_covers_the_level_while_its_hero_is_live() {
+        assert_eq!(cover(None, true, true), Some(INTRO_OPENS));
+        assert_eq!(cover(None, true, false), None, "a join that fell back");
+        assert_eq!(cover(None, false, true), None, "no intro held");
+        let white = Some([255, 255, 255, 100]);
+        assert_eq!(cover(white, true, true), white, "the scripts' own fade");
+        assert_eq!(cover(white, false, false), white);
+    }
+
+    /// openspec AS.1300: the opening stands from the hold through the
+    /// release until the scripts' first fade, or the cap.
+    #[test]
+    fn an_intros_opening_lasts_from_its_hold_to_its_first_fade() {
+        let mut o = IntroOpening::default();
+        o.step(false, None);
+        assert!(!o.covers(), "no intro held");
+        o.step(true, None);
+        assert!(o.covers());
+        for _ in 0..4 {
+            o.step(false, None);
+            assert!(o.covers(), "released, its scene not up yet");
+        }
+        o.step(false, Some(INTRO_OPENS));
+        assert!(!o.covers(), "the scripts' black takes over");
+        o.step(true, None);
+        for _ in 0..OPENING_CAP {
+            o.step(false, None);
+        }
+        assert!(o.covers());
+        o.step(false, None);
+        assert!(!o.covers(), "past the cap");
+    }
 
     /// openspec AS.1251: a flash that lived one step between two frames
     /// still shows on the next; a steady fade shows its last step.

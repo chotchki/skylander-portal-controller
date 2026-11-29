@@ -5,6 +5,8 @@
 //! frame; drawn as one full-screen colour over the level and its HUD, under
 //! the interiors' darkness, the pause and the alerts, while the level has
 //! started. The sprite's own art (a grey square) isn't drawn: its colour is.
+//! While the level's intro waits for its hero's entry beam, the intro's
+//! opening black covers the level (openspec AS.1300).
 
 use bevy::prelude::*;
 use guacamole::frame::Frame;
@@ -41,6 +43,8 @@ pub(crate) struct Fade {
     pub last: Option<[u8; 4]>,
     pub strongest: Option<[u8; 4]>,
     pub drawn: Option<[u8; 4]>,
+    /// The level's intro from its hold to its first fade (openspec AS.1300).
+    pub opening: guacamole::screen_fade::IntroOpening,
 }
 
 #[derive(Component)]
@@ -49,6 +53,7 @@ struct FadeScreen;
 fn latch_fade(runtime: Res<ScriptRuntime>, world: Res<ScriptWorld>, mut fade: ResMut<Fade>) {
     let now = guacamole::screen_fade::screen_fade(&runtime.vm, &world);
     fade.last = now;
+    fade.opening.step(world.intro_waiting(), now);
     if let Some(c) = now
         && fade.strongest.is_none_or(|s| c[3] > s[3])
     {
@@ -58,12 +63,28 @@ fn latch_fade(runtime: Res<ScriptRuntime>, world: Res<ScriptWorld>, mut fade: Re
 
 fn draw_fade(
     mut commands: Commands,
-    play: Option<Res<Play>>,
+    (play, world, runs): (
+        Option<Res<Play>>,
+        Option<Res<ScriptWorld>>,
+        Query<&crate::hero_scripts::HeroRun>,
+    ),
     mut fade: ResMut<Fade>,
     mut screens: Query<(Entity, &mut BackgroundColor), With<FadeScreen>>,
 ) {
     let started = play.as_deref().is_some_and(Play::started);
-    let shown = guacamole::screen_fade::shown(fade.last, fade.strongest).filter(|_| started);
+    // openspec AS.1300: a held intro's opening black over the level until
+    // its scripts' first fade ([`guacamole::screen_fade::cover`]).
+    let hero_live = play
+        .as_deref()
+        .and_then(Play::hero)
+        .and_then(|h| runs.get(h).ok())
+        .is_some_and(|r| !matches!(r.join, crate::hero_scripts::Join::Off(_)));
+    let shown = guacamole::screen_fade::cover(
+        guacamole::screen_fade::shown(fade.last, fade.strongest),
+        fade.opening.covers() || world.as_deref().is_some_and(ScriptWorld::intro_waiting),
+        hero_live,
+    )
+    .filter(|_| started);
     fade.strongest = None;
     fade.drawn = shown;
     let Some([r, g, b, a]) = shown else {
@@ -118,6 +139,7 @@ mod tests {
             last: None,
             strongest: Some([255, 255, 255, 100]),
             drawn: None,
+            ..default()
         });
         app.update();
         assert!(screens(&mut app).is_empty(), "not before the level starts");
@@ -126,6 +148,7 @@ mod tests {
             last: None,
             strongest: Some([255, 255, 255, 100]),
             drawn: None,
+            ..default()
         });
         app.update();
         assert_eq!(

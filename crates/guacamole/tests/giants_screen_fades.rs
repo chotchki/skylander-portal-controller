@@ -214,3 +214,89 @@ fn every_intro_skipped_under_a_fade_leaves_the_screen_clear() {
     );
     assert!(faults.is_empty(), "{faults:#?}");
 }
+
+/// openspec AS.1300: every intro the TV holds for its hero opens on black
+/// from the level's start: each step from its hold through its release to
+/// its scene's first fade, the TV's cover (`guacamole::screen_fade::cover`,
+/// as `cutscene_fade` draws it) is the intro's opening black, so no step
+/// shows the bare level; that first fade is the scripts' own, well inside
+/// the cap; and once it's up the opening never covers again.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn every_held_intro_opens_on_black_from_the_levels_start() {
+    use guacamole::screen_fade::{INTRO_OPENS, IntroOpening, OPENING_CAP, cover, screen_fade};
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut faults = Vec::new();
+    for (level, intro, scripts) in intros() {
+        let setup = Setup {
+            interface: true,
+            props: true,
+            sounds: true,
+            posed_rigs: true,
+            static_nodes: true,
+            lightning: true,
+            scripts,
+            ..Setup::default()
+        };
+        let (mut run, _) = run_on_level(Mode::Play, level, setup);
+        let mut opening = IntroOpening::default();
+        let mut bare = Vec::new();
+        let mut read = |run: &Run, opening: &mut IntroOpening, bare: &mut Vec<u32>| {
+            let fade = screen_fade(&run.vm, &run.world);
+            opening.step(run.world.intro_waiting(), fade);
+            let drawn = cover(fade, opening.covers(), true);
+            if drawn.is_none_or(|c| c[3] < INTRO_OPENS[3]) {
+                bare.push(run.steps);
+            }
+        };
+        assert!(run.world.intro_waiting(), "{level}: {intro} isn't held");
+        for _ in 0..2 {
+            run.step_play().unwrap();
+            read(&run, &mut opening, &mut bare);
+        }
+        run.join().unwrap_or_else(|h| panic!("{level}: {h}"));
+        let joined = run.steps;
+        let first = loop {
+            run.step_play().unwrap();
+            if let Some(c) = screen_fade(&run.vm, &run.world) {
+                read(&run, &mut opening, &mut bare);
+                break (run.steps, c);
+            }
+            read(&run, &mut opening, &mut bare);
+            if run.steps > joined + OPENING_CAP {
+                break (u32::MAX, [0; 4]);
+            }
+        };
+        let mut again = Vec::new();
+        for _ in 0..240 {
+            run.step_play().unwrap();
+            let fade = screen_fade(&run.vm, &run.world);
+            opening.step(run.world.intro_waiting(), fade);
+            if opening.covers() {
+                again.push(run.steps);
+            }
+        }
+        println!(
+            "{level} {intro}: joined at {joined}, its first fade {:?} at {}, bare steps {bare:?}, covered again {}",
+            first.1,
+            first.0,
+            again.len()
+        );
+        if !bare.is_empty() {
+            faults.push(format!("{level}: the bare level at steps {bare:?}"));
+        }
+        if first.0 == u32::MAX || first.1 != INTRO_OPENS {
+            faults.push(format!("{level}: no opening black of its own: {first:?}"));
+        }
+        if !again.is_empty() {
+            faults.push(format!("{level}: covered again at {} steps", again.len()));
+        }
+    }
+    println!(
+        "{:.1} s; load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+    assert!(faults.is_empty(), "{faults:#?}");
+}
