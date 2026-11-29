@@ -3728,7 +3728,7 @@ pub const HUB_DOORS: [&str; 2] = ["/Utilities_Controller.ai", "/Hub2_Door.ai"];
 /// Level 214's rooms' talkers (AS.180): Rob in the workshop and the card
 /// pirate whose game isn't open yet in the pub, each at rest on its
 /// palette's slot 0, a random network.
-pub const LEVEL_PEOPLE: [(&str, &str); 31] = [
+pub const LEVEL_PEOPLE: [(&str, &str); 33] = [
     ("level_213_tutotial", "2.NPC_Norticus_First_Cave"),
     ("level_213_tutotial", "Slave_1_hammer(3)"),
     ("level_213_tutotial", "Slave_Carry(3)"),
@@ -3766,6 +3766,13 @@ pub const LEVEL_PEOPLE: [(&str, &str); 31] = [
     // tower's room. Undrawn, the ghost's talk came from nobody.
     ("level_201", "CardGame_Template_no_Cards"),
     ("level_201", "CardGame_Template_no_plAY"),
+    // Level 208's closing scene (openspec AS.1211): the war suit that rises
+    // from under the island and the robot it takes in. Both are scriptless
+    // skinned placements no other list names, so neither drew and the suit's
+    // nodes were never posed: the dummy hung on its node 0 sat at its pivot,
+    // 32 m under the island, and the robot and its box slid down to it.
+    ("level_208_ice", "GiantRobot"),
+    ("level_208_ice", "NPC_AI_Closing"),
 ];
 
 /// Whether a placement whose script is `script` is one of the hub's
