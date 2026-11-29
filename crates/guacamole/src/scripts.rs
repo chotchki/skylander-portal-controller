@@ -3871,6 +3871,8 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_208::WAY))
         .chain(std::iter::once(&crate::level_203::WAY))
         .chain(std::iter::once(&crate::level_203::WAY_2))
+        .chain(std::iter::once(&crate::level_203::WAY_3))
+        .chain(std::iter::once(&crate::level_203::WAY_4))
         .filter(move |e| e.level == level)
 }
 

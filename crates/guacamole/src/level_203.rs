@@ -27,7 +27,9 @@
 //!
 //! Setup_001's fight before the gate is [`WAY`]; the lower walkway past the
 //! teleporter to its gate is [`WALKWAY`] and Setup_002's fight there
-//! [`WAY_2`] (openspec AS.765).
+//! [`WAY_2`] (openspec AS.765); past that gate to the second conveyor
+//! block's button is [`LOWER`], with Setup_003's fight [`WAY_3`] at the
+//! second gate and Setup_004's [`WAY_4`] on the lower floor (AS.992).
 
 /// The archive the story reaches after 202.
 pub const LEVEL: &str = "level_203_the_machine";
@@ -55,8 +57,8 @@ pub const START: [&str; 16] = [
     "TeleporterHelper",
 ];
 
-/// [`START`] on 203 alone, with [`FIRST_FIGHT_PARTS`], [`WALKWAY`] and
-/// [`SECOND_FIGHT_PARTS`].
+/// [`START`] on 203 alone, with [`FIRST_FIGHT_PARTS`], [`WALKWAY`],
+/// [`SECOND_FIGHT_PARTS`], [`LOWER`] and [`THIRD_FIGHT_PARTS`].
 pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     START
@@ -64,6 +66,8 @@ pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
         .chain(&FIRST_FIGHT_PARTS)
         .chain(&WALKWAY)
         .chain(&SECOND_FIGHT_PARTS)
+        .chain(&LOWER)
+        .chain(&THIRD_FIGHT_PARTS)
         .copied()
         .filter(move |_| on)
 }
@@ -111,6 +115,116 @@ pub const WALKWAY: [&str; 9] = [
 /// it's thrown back at a foe in front of him. Off the listing it stayed
 /// inert: every bomb that met him stuck, and none ever hurt him.
 pub const SECOND_FIGHT_PARTS: [&str; 1] = ["PandoranLobber_BombSticky"];
+
+/// Past the lower gate to the second conveyor block's button (openspec
+/// AS.992), what runs a script, in the order he meets it. Up the conveyor
+/// under the lower crushers to a platform whose way on the first conveyor
+/// block and its handrail hold; west of it he drops onto the lobber's ledge
+/// and its floor button (`button_first_conveyor_block`), which pans to the
+/// block and slides both down; back up by the trench and the walkway, down
+/// the ramp west (its trigger starts crushers c and d, a hero one comes down
+/// on hurt and put back at the reset point he last passed), under crusher c,
+/// up the next conveyor and under crusher d, into Setup_003's yard
+/// ([`WAY_3`]) and through its gate; down the conveyor to the lower floor,
+/// where the flamethrower's reveal plays (`IGC_Flamethrower`) and Setup_004
+/// ([`WAY_4`]) sends its Chompies out of pipes (8) and (9); with all gone
+/// the jump pad's activator shows and wakes the pad up to the shelf of the
+/// second conveyor block's button. The tethers set the co-op camera's
+/// reach; the backup pad by the teleporter's end leads back up to the shelf
+/// once the yard's trigger wakes it.
+pub const LOWER: [&str; 35] = [
+    "tether_new_values_ON",
+    "new_conveyor(5)",
+    "button_first_conveyor_block",
+    "drill_block_conveyor_blocker_a",
+    "drill_block_small_handrail_a",
+    "new_conveyor(6)",
+    "new_conveyor(7)",
+    "trigger_lower_crushers_no_reset_00",
+    "reset_point_ON_4",
+    "tether_defaut_values(1)",
+    "203_Crusher_lower_c",
+    "new_conveyor(9)",
+    "reset_point_OFF_4",
+    "reset_point_ON_5",
+    "trigger_lower_crushers_no_reset_01",
+    "new_conveyor(10)",
+    "203_Crusher_lower_d",
+    "reset_point_OFF_5",
+    "reset_point_OFF_4(1)",
+    "spawn_jumppad_button_backup",
+    "PvP_JumpPad_button_backup",
+    "trigger_enemy_gate_second_blocker_b_BACK",
+    "new_conveyor(14)",
+    "IGC_Flamethrower",
+    "GasJet_Pipe(8)",
+    "GasJet_Pipe(9)",
+    "_Jumpad_Activator_lower_transition",
+    "PvP_JumpPad_start_moving_stairs",
+    "tether_defaut_values",
+    "set_reset_point_to_2",
+    "remove_backtrack_buttonskip",
+    "trigger_lower_crushers_no_reset_02",
+    "button_second_conveyor_block",
+    "drill_block_conveyor_blocker_b",
+    "drill_block_small_handrail_b",
+];
+
+/// What [`WAY_3`]'s shield swarmers make that runs a script (openspec
+/// AS.992): each one's shield, a clone that runs under its template's name
+/// and keeps a cover point 12 ft behind its shielder. While it's up a hit
+/// from within the swarmer's front half (`Shield Block`) does nothing and a
+/// projectile from there is turned back (`Shield Deflect Projectile`); the
+/// swarmer plants it to attack (`shield down`), when a hit lands.
+pub const THIRD_FIGHT_PARTS: [&str; 1] = ["shield_swarmer_shield"];
+
+/// Setup_003's fight at the second gate (openspec AS.992): its first
+/// trigger, at the yard's south end, wakes the four shield swarmers, and the
+/// two lobbers walk their intro paths in; with all six gone the gate
+/// `enemy_gate_second_blocker_b` (on the generic listing) lowers its spikes.
+pub const WAY_3: crate::scripts::Encounter = crate::scripts::Encounter {
+    level: LEVEL,
+    placements: &[
+        "Setup_003_Controller",
+        "Enemy_PandoranLobber(2)",
+        "Enemy_PandoranLobber(3)",
+        "Enemy_Shield_Swarmer(1)",
+        "Enemy_Shield_Swarmer(2)",
+        "Enemy_Shield_Swarmer(3)",
+        "Enemy_Shield_Swarmer(4)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
+/// Setup_004's fight on the lower floor (openspec AS.992): the reveal scene
+/// walks the flamethrower down from the teleporter's end and hands it the
+/// fight; the controller sends 14 Fire Chompies out of pipes (8) and (9) in
+/// three sets, each pipe throwing along its own facing into the floor; with
+/// the flamethrower and all 14 gone the jump pad's activator wakes.
+pub const WAY_4: crate::scripts::Encounter = crate::scripts::Encounter {
+    level: LEVEL,
+    placements: &[
+        "Setup_004_Controller",
+        "_Enemy_Flamethrower(1)",
+        "Enemy_Chompy_Fire(62)",
+        "Enemy_Chompy_Fire(63)",
+        "Enemy_Chompy_Fire(64)",
+        "Enemy_Chompy_Fire(65)",
+        "Enemy_Chompy_Fire(24)",
+        "Enemy_Chompy_Fire(25)",
+        "Enemy_Chompy_Fire(26)",
+        "Enemy_Chompy_Fire(27)",
+        "Enemy_Chompy_Fire(28)",
+        "Enemy_Chompy_Fire(29)",
+        "Enemy_Chompy_Fire(58)",
+        "Enemy_Chompy_Fire(59)",
+        "Enemy_Chompy_Fire(60)",
+        "Enemy_Chompy_Fire(61)",
+    ],
+    clones: &[],
+    steered: &[],
+};
 
 /// Setup_002's fight at the lower walkway's gate (openspec AS.765): its
 /// controller wakes by its own range as he lands, sends three Fire
@@ -187,6 +301,8 @@ mod tests {
             .chain(&FIRST_FIGHT_PARTS)
             .chain(&WALKWAY)
             .chain(&SECOND_FIGHT_PARTS)
+            .chain(&LOWER)
+            .chain(&THIRD_FIGHT_PARTS)
             .copied()
             .collect();
         assert_eq!(start(LEVEL).collect::<Vec<_>>(), all);
@@ -230,8 +346,11 @@ mod tests {
     fn level_203s_first_fight_is_on_its_listing_alone() {
         let files = Files::default();
         let on = level_config(Mode::Play, &files, 5, LEVEL);
-        assert_eq!(encounters(LEVEL).collect::<Vec<_>>(), vec![&WAY, &WAY_2]);
-        for name in [WAY, WAY_2]
+        assert_eq!(
+            encounters(LEVEL).collect::<Vec<_>>(),
+            vec![&WAY, &WAY_2, &WAY_3, &WAY_4]
+        );
+        for name in [WAY, WAY_2, WAY_3, WAY_4]
             .iter()
             .flat_map(|w| w.placements.iter().chain(w.clones))
         {
@@ -239,7 +358,7 @@ mod tests {
         }
         for other in ["level_202", "level_208_ice"] {
             assert!(
-                encounters(other).all(|e| *e != WAY && *e != WAY_2),
+                encounters(other).all(|e| ![WAY, WAY_2, WAY_3, WAY_4].contains(e)),
                 "{other}"
             );
             let off = level_config(Mode::Play, &files, 5, other);
@@ -247,6 +366,8 @@ mod tests {
                 "Enemy_Troll_BFG(1)",
                 "GasJet_Pipe(13)",
                 "Enemy_PandoranLobber(1)",
+                "Enemy_Shield_Swarmer(1)",
+                "_Enemy_Flamethrower(1)",
             ] {
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
