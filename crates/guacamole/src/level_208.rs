@@ -662,12 +662,15 @@ mod tests {
         assert_eq!(teleporters(LEVEL).collect::<Vec<_>>(), TELEPORTERS);
         for other in ["level_202", "level_205_piratecards", "level_201"] {
             let off = level_config(Mode::Play, &files, 5, other);
+            // Level 201 lists teleporters of the same names as its own
+            // (`level_201`'s way), so 208's are checked off on the others.
+            let teleporters_too = other != "level_201";
             for name in KEYS
                 .iter()
                 .chain(&REVEAL)
                 .chain(&SET_5)
                 .chain(&CRYPTS)
-                .chain(&TELEPORTERS)
+                .chain(TELEPORTERS.iter().filter(|_| teleporters_too))
             {
                 assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
                 assert!(
