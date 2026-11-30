@@ -446,6 +446,88 @@ pub fn giant_walls(level: &str) -> &'static [&'static str] {
     }
 }
 
+/// Level 205's enemy doors (openspec AS.1335): the monster doors of
+/// Setup_004's two houses (`Interior_Door(8)`, `(6)`) and of Setup_005's
+/// (`(9)`, `(10)`), on `205_EnemyDoor.ai`. Each is one leaf of a double
+/// door: its STARTUP spawns the other (`Interior_Door_Fake`) facing back
+/// across the doorway, and its controller's `open door` swings both open
+/// for a wave and shut again. Unlisted, each stood as one leaf at its
+/// placed turn, a door half open in a shut house.
+pub const ENEMY_DOORS: [&str; 4] = [
+    "Interior_Door(6)",
+    "Interior_Door(8)",
+    "Interior_Door(9)",
+    "Interior_Door(10)",
+];
+
+/// The shop under the town (openspec AS.1336), woken by its room's
+/// controller (`Interior_Controller_5`) as a hero comes in: the shopkeeper
+/// (`Auric(Template)(1)`, `Auric.ai`, the store actor the level's
+/// definition names), his counter and the room's button
+/// (`Special_Button.ai`). Stood on, the button pans to the spike gate
+/// before the house by the key door (`Spike_Gate_Wooden_Template(1)`,
+/// before `Interior_Door(7)`), lowers and takes it off, and gives that
+/// house's room its range. Unlisted, the shop stood empty and the spikes
+/// stood in the doorway for good.
+pub const SHOP: [&str; 3] = ["Auric(Template)(1)", "Aurics_Counter", "SpecialButton"];
+
+/// The undead area east of Setup_004 (openspec AS.1337), off the
+/// setups' line: the button-and-block puzzle (four buttons,
+/// `205_BlockSwitch.ai`, each raising or sinking its block,
+/// `205_SwitchBlock.ai`; the blocks start sunk under the floor, so the
+/// push block there has a way to make), the jump pads up the hill
+/// (`PR_PvP_jumpPad.ai`, steep throws a hero steers onto the ledge above),
+/// the spinning blades on the way (`205_Spinner.ai`) and the two
+/// controllers that wake them within reach, and the teleporter at the top
+/// back down to the town (`Teleporter.ai` and the helper its start makes).
+/// T-Bone's talk pans over it all. Unlisted, the blocks stood raised (the
+/// puzzle looking solved), the pads threw nothing and the blades stood
+/// still.
+pub const UNDEAD_AREA: [&str; 22] = [
+    "ButtonSpawner(1)",
+    "ButtonSpawner(2)",
+    "ButtonSpawner(3)",
+    "ButtonSpawner(4)",
+    "Block01(1)",
+    "Block01(2)",
+    "Block01(3)",
+    "Block01(4)",
+    "PvP_JumpPad_SUPER(2)",
+    "PvP_JumpPad_SUPER(3)",
+    "PvP_JumpPad_SUPER(4)",
+    "PvP_JumpPad_SUPER(5)",
+    "PvP_JumpPad_SUPER(6)",
+    "Spinner(1)",
+    "Spinner(2)",
+    "Spinner(3)",
+    "Spinner(5)",
+    "Spinner(8)",
+    "Spinner(10)",
+    "SpinnerController",
+    "SpinnerController(1)",
+    "TeleporterStart(1)",
+];
+
+/// The rest of [`UNDEAD_AREA`]'s teleporter: its end and the helper the
+/// start spawns on the hero it sends (openspec AS.1337, as 208's
+/// [`crate::level_208::TELEPORTERS`]).
+pub const UNDEAD_TELEPORTER: [&str; 2] = ["TeleporterEnd(1)", "TeleporterHelper"];
+
+/// What of 205's town and far yard the listing adds past Setup_003's end
+/// (openspec AS.1335-1337): [`ENEMY_DOORS`], [`SHOP`], [`UNDEAD_AREA`] and
+/// [`UNDEAD_TELEPORTER`], for the level whose archive is `level`; none on
+/// another level.
+pub fn past_setup_003(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    ENEMY_DOORS
+        .iter()
+        .chain(&SHOP)
+        .chain(&UNDEAD_AREA)
+        .chain(&UNDEAD_TELEPORTER)
+        .copied()
+        .filter(move |_| on)
+}
+
 /// The cannon's ball (openspec AS.372), whose clones fly without falling
 /// until their script sets their gravity (stand-in ledger: `cannon-shot`):
 /// the ball's STARTUP takes its fall off under a check of a variable the VM
@@ -1014,5 +1096,44 @@ mod tests {
         assert!(!on.whitelist.lists("watcher", elsewhere));
         assert!(!crate::scripts::is_music_script(elsewhere));
         assert!(music("level_201").is_empty());
+    }
+
+    /// openspec AS.1335-1337: the enemy doors, the shop and the undead
+    /// area are on 205's listing, each once and on no other level's, none
+    /// of them on an earlier stretch's or among the fights, people or
+    /// scenes.
+    #[test]
+    fn level_205s_doors_shop_and_undead_area_are_on_its_listing_alone() {
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        let off = level_config(Mode::Play, &files, 5, "level_201");
+        let mine: Vec<&str> = past_setup_003(LEVEL).collect();
+        assert_eq!(
+            mine.len(),
+            ENEMY_DOORS.len() + SHOP.len() + UNDEAD_AREA.len() + UNDEAD_TELEPORTER.len()
+        );
+        for (i, name) in mine.iter().enumerate() {
+            assert!(!mine[..i].contains(name), "{name} twice");
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+            // 201 lists its own teleporter by these names.
+            assert_eq!(
+                off.whitelist.lists(name, "C:/l/Unlisted.ai"),
+                crate::level_201::PASSAGE.contains(name),
+                "{name} on 201"
+            );
+            assert!(!WAY.placements.contains(name), "{name} fights");
+            assert!(!PASSAGE.contains(name), "{name}");
+            assert!(!STRETCH_1.contains(name), "{name}");
+            assert!(!STRETCH_2.contains(name), "{name}");
+            assert!(!STRETCH_3.contains(name), "{name}");
+            assert!(!GALLEON.contains(name), "{name}");
+            assert!(!GIANT_WALLS.contains(name), "{name}");
+            assert!(!listed(LEVEL).any(|n| n == *name), "{name}");
+        }
+        assert_eq!(past_setup_003("level_201").count(), 0);
+        // What the stretches' notes leave off stays off.
+        for name in ["Remove_Part2", "Remove_Part3", "Cannon_Blocker"] {
+            assert!(!on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
     }
 }

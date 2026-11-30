@@ -673,6 +673,11 @@ mod tests {
                 .chain(TELEPORTERS.iter().filter(|_| teleporters_too))
             {
                 assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+                // 205 lists its undead area's teleporter by these names
+                // (openspec AS.1337).
+                if crate::level_205::past_setup_003(other).any(|n| n == *name) {
+                    continue;
+                }
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
                     "{name} on {other}"
