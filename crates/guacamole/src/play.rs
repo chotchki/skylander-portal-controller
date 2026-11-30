@@ -7796,6 +7796,82 @@ mod tests {
         assert!(app.world().resource::<PortalSuspended>().0, "still resting");
     }
 
+    /// The as-pt29-cards review (openspec AS.1320): a played game's
+    /// give-back while the scripts' own pause rests the portal (`system`'s
+    /// pause state set, the portal's mark not: a loot report's). The TV's
+    /// join is held through the pause, his figure on the portal the whole
+    /// time: no alert draws over the report, he keeps no card, and once the
+    /// pause ends he joins on the new entity where he stood.
+    #[cfg(feature = "card-game-seams")]
+    #[test]
+    fn a_give_back_under_the_scripts_pause_waits_without_an_alert() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, _pad) = joined_eruptor(tmp.path());
+        app.update();
+        let first = app.world().resource::<Play>().hero().unwrap();
+        let Join::Joined(minion) = app.world().entity(first).get::<HeroRun>().unwrap().join else {
+            panic!("joined");
+        };
+        let pause = |app: &mut App, v: f32| {
+            app.world_mut()
+                .resource_mut::<ScriptRuntime>()
+                .vm
+                .set_value_cell(
+                    None,
+                    guac_script::MemberId::named("system", "pause state"),
+                    guac_script::Value::Float(v),
+                );
+        };
+        {
+            let rt = &mut *app.world_mut().resource_mut::<ScriptRuntime>();
+            let handle = rt.vm.handle_of(minion).unwrap();
+            assert!(
+                rt.vm.remove(handle),
+                "his minion off, as the board takes it"
+            );
+        }
+        pause(&mut app, 1.0);
+        app.update();
+        assert!(
+            app.world().resource::<PortalSuspended>().0,
+            "the pause rests the portal"
+        );
+        app.world_mut()
+            .resource_mut::<ScriptWorld>()
+            .card_streams
+            .restore_asked();
+        let clean = |app: &mut App| {
+            let kept = app
+                .world_mut()
+                .query::<&hero_scripts::KeepsCard>()
+                .iter(app.world())
+                .count();
+            assert_eq!(kept, 0, "no hero keeps his card");
+            assert_eq!(alert(app), None, "no alert over the report");
+        };
+        let mut waited = 0;
+        for _ in 0..120 {
+            app.update();
+            clean(&mut app);
+            let play = app.world().resource::<Play>();
+            if play.hero().is_some_and(|h| h != first) {
+                assert_ne!(join(&app).as_deref(), Some("joined"), "not under the rest");
+                waited += 1;
+            }
+        }
+        assert!(waited > 60, "the new hero in and waiting: {waited} frames");
+        pause(&mut app, 0.0);
+        for _ in 0..600 {
+            app.update();
+            clean(&mut app);
+            if join(&app).as_deref() == Some("joined") {
+                break;
+            }
+        }
+        assert_eq!(join(&app).as_deref(), Some("joined"), "joined once it ends");
+        assert_ne!(app.world().resource::<Play>().hero(), Some(first));
+    }
+
     /// AS.125's review: the rest is read off the level's run each frame,
     /// a run pausing nothing ending one left standing, and the run taken
     /// down takes its rest with it (a level end pauses through to its
