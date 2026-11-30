@@ -5015,6 +5015,9 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
                 .iter()
                 .map(|s| (*s).to_owned()),
         );
+        // Level 205's enemy doors, its shop and its undead area (openspec
+        // AS.1335-1337).
+        placements.extend(crate::level_205::past_setup_003(name).map(str::to_owned));
         // Level 205's people and scenes (openspec AS.286).
         placements.extend(crate::level_205::listed(name).map(str::to_owned));
         // Level 205's end (openspec AS.287).
