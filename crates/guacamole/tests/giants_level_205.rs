@@ -5729,3 +5729,221 @@ fn fangs_rolls_over_a_thousand_seeded_games() {
         load()
     );
 }
+
+/// A fresh 205 run past its intro (skipped), the hero handed over.
+fn past_the_intro(stops: &mut Vec<String>) -> Run {
+    let mut run = joined_205(stops);
+    for k in 0..400u32 {
+        still(
+            &mut run,
+            stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+    }
+    run
+}
+
+/// Where `name`'s placement stands in the level's file.
+fn placed_at(run: &Run, name: &str) -> Vec3 {
+    let p = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.obj.unit == LEVEL && p.name == name)
+        .unwrap_or_else(|| panic!("{name} placed"));
+    Vec3::from_array(p.position)
+}
+
+/// openspec AS.1335 (chotchki's playtest of build-1f6a0d3, captures
+/// `2026-11-29T20-23-44.976Z-pad`, `2026-11-29T20-24-28.914Z-pad`): each of
+/// 205's monster doors, woken by a hero near, stands as both its leaves,
+/// its STARTUP's other half (`Interior_Door_Fake`) spawned facing back
+/// across the doorway. Unlisted, one leaf stood alone, half open.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_enemy_doors_stand_as_both_leaves() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = past_the_intro(&mut stops);
+    // The far yard's two, then Setup_004's from the town and from its
+    // east street.
+    for (at, doors) in [
+        (
+            Vec3::new(-25.0, 42.3, -88.0),
+            &["Interior_Door(9)", "Interior_Door(10)"][..],
+        ),
+        (Vec3::new(-33.5, 33.1, -28.3), &["Interior_Door(6)"][..]),
+        (Vec3::new(15.0, 36.5, -2.0), &["Interior_Door(8)"][..]),
+    ] {
+        run.put(at, 0.0);
+        for _ in 0..30 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        for door in doors {
+            let (h, placed) = run.placed(door);
+            assert!(awake(&run, h), "{door} awake");
+            let leaves = clones_near(&run, placed, 5.0);
+            println!("{door}: {leaves:?}");
+            assert!(
+                leaves.iter().any(|c| c == "Interior_Door_Fake"),
+                "{door}'s other leaf: {leaves:?}"
+            );
+        }
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1336 (captures `2026-11-29T20-20-51.742Z-pad`,
+/// `2026-11-29T20-21-45.925Z-pad`, `2026-11-29T20-22-16.309Z-pad`): into
+/// the shop under the town through its door's controller, the shopkeeper
+/// and his counter awake; a hero on the room's button pans to the spike
+/// gate before the key door's house and takes it off. Unlisted, the room stood empty and the spikes stayed.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_shop_button_takes_the_spike_gate_off() {
+    const SPIKES: &str = "Spike_Gate_Wooden_Template(1)";
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = past_the_intro(&mut stops);
+    // In through the shop's door: its controller warps him into the room.
+    run.put(run.at("Interior_Controller_5"), 0.0);
+    let mut inside = None;
+    for k in 0..600u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if run.hero().pivot.y < -250.0 {
+            inside = Some(k);
+            break;
+        }
+    }
+    println!("in the shop at {inside:?}, {}", run.hero().pivot);
+    assert!(inside.is_some(), "into the shop");
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    for name in ["Auric(Template)(1)", "Aurics_Counter", "SpecialButton"] {
+        let (h, _) = run.placed(name);
+        assert!(awake(&run, h), "{name} awake");
+    }
+    assert_eq!(
+        behaviour(&run, SPIKES),
+        "asleep",
+        "the spikes before he presses"
+    );
+    // The breakables crowding the button (a trunk, crates, a pinata)
+    // taken off, as a kid's attacks take them (an eruption from on top of
+    // the pinata broke none of them in this test's first runs), then onto
+    // the button.
+    let button = run.at("SpecialButton");
+    let crowd: Vec<_> = run
+        .files
+        .placed
+        .iter()
+        .filter(|p| {
+            p.obj.unit == LEVEL
+                && p.script.is_none()
+                && p.physics.is_some()
+                && Vec3::from_array(p.position).distance(button) < 2.6
+        })
+        .map(|p| (p.name.clone(), p.obj))
+        .collect();
+    println!("by the button: {crowd:?}");
+    for (_, obj) in &crowd {
+        run.world.take_off(*obj);
+    }
+    for _ in 0..10 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.put(button + Vec3::new(-0.4, 0.1, -0.4), 0.0);
+    let mut off = None;
+    let mut panned = false;
+    for k in 0..1500u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if k % 100 == 0 {
+            println!(
+                "  {k}: him at {}, {:.2} m off the button, {}",
+                run.hero().pivot,
+                run.hero().pivot.distance(button),
+                behaviour(&run, "SpecialButton")
+            );
+        }
+        panned |= behaviour(&run, "SpecialButton") == "cutscene door";
+        if behaviour(&run, SPIKES) == "removed" {
+            off = Some(run.steps);
+            break;
+        }
+    }
+    println!("the spikes off at {off:?}, panned {panned}");
+    assert!(panned, "the button's pan");
+    assert!(off.is_some(), "the spike gate off");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1337 (captures `2026-11-29T20-16-19.353Z-pad`,
+/// `2026-11-29T20-16-48.489Z-pad`): in the undead area the puzzle's four
+/// blocks start sunk under their placed height and a button raises its
+/// block; the jump pad below the hill throws a hero steering south up
+/// onto the ledge; the teleporter at the top sends him down to its end by
+/// the town. Unlisted, the blocks stood raised, the pad threw nothing and
+/// the step held him on the floor.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_undead_area_runs_its_puzzle_pad_and_teleporter() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = past_the_intro(&mut stops);
+    run.put(Vec3::new(56.0, 37.1, -20.0), 0.0);
+    for _ in 0..100 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    for b in ["Block01(1)", "Block01(2)", "Block01(3)", "Block01(4)"] {
+        let (placed, now) = (placed_at(&run, b), run.at(b));
+        println!("{b}: placed {placed}, now {now}");
+        assert!(now.y < placed.y - 3.0, "{b} sunk: {now}");
+    }
+    // Onto the first button: its block comes up to its placed height.
+    run.put(run.at("ButtonSpawner(1)") + Vec3::new(0.0, 0.1, 0.0), 0.0);
+    let block = placed_at(&run, "Block01(1)");
+    let mut up = None;
+    for _ in 0..300 {
+        still(&mut run, &mut stops, [false; 4]);
+        if (run.at("Block01(1)").y - block.y).abs() < 0.05 {
+            up = Some(run.steps);
+            break;
+        }
+    }
+    println!("Block01(1) up at {up:?}");
+    assert!(up.is_some(), "the button raises its block");
+    assert!(run.at("Block01(2)").y < placed_at(&run, "Block01(2)").y - 3.0);
+    // The pad below the hill, the stick held south.
+    let pad = run.at("PvP_JumpPad_SUPER(6)");
+    run.put(pad + Vec3::new(0.0, 0.1, 2.4), 0.0);
+    let mut top = f32::MIN;
+    for _ in 0..200 {
+        step(&mut run, &mut stops, Stick::new(0.0, -1.0), [false; 4]);
+        top = top.max(run.hero().pivot.y);
+    }
+    let landed = run.hero().pivot;
+    println!("off the pad: top {top:.2}, landed {landed}");
+    assert!(top > pad.y + 5.0, "thrown: {top}");
+    assert!(
+        landed.y > pad.y + 2.0 && landed.z < pad.z - 5.0,
+        "on the ledge: {landed}"
+    );
+    // The teleporter at the top.
+    let end = run.at("TeleporterEnd(1)");
+    run.put(run.at("TeleporterStart(1)") + Vec3::new(0.0, 0.1, 0.0), 0.0);
+    let mut sent = None;
+    for _ in 0..400 {
+        still(&mut run, &mut stops, [false; 4]);
+        if run.hero().pivot.distance(end) < 1.5 {
+            sent = Some(run.steps);
+            break;
+        }
+    }
+    println!("sent to its end at {sent:?}: {}", run.hero().pivot);
+    assert!(sent.is_some(), "sent down to {end}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
