@@ -9,9 +9,11 @@
 //!   at once, then the next one asking. One made on this build asks
 //!   nothing and takes no answer.
 //! - The shoulders (and PageUp, PageDown) page, nearest first.
-//! - Every report asking answered and nothing typed: the prompt closes by
-//!   itself ([`Card::done`]), the fresh capture kept with `follows` when an
-//!   answer was still, gone as on Cancel when every one was cleared.
+//! - Every report asking answered cleared and nothing typed: the prompt
+//!   closes by itself ([`Card::done`]) and the fresh capture goes, as on
+//!   Cancel. Any answered still keeps it up, the box still taking the
+//!   keyboard and the last line saying so: Save keeps the capture with
+//!   `follows` (an empty note too), Cancel drops it and keeps the answer.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -60,6 +62,8 @@ pub(crate) struct CardEnts {
     meta: Entity,
     claim: Entity,
     status: Entity,
+    /// The line under the buttons, saying how.
+    hint: Entity,
 }
 
 /// A frame being read off its PNG, off the frame's thread.
@@ -265,6 +269,7 @@ impl Card {
             ents.status,
             status(&item, self.answer_of(&item.report.folder), self.items.len()),
         );
+        set(texts, ents.hint, hint(!self.stills().is_empty()).to_owned());
         let folder = item.report.folder;
         if self.on_slot.as_ref() != Some(&folder) {
             match self.frames.get(&folder) {
@@ -366,6 +371,16 @@ pub(crate) fn status(item: &NearItem, answer: Option<Verdict>, of: usize) -> Str
         format!("{said}. The shoulders or PgUp and PgDn page.")
     } else {
         format!("{said}.")
+    }
+}
+
+/// The line under the buttons: the keys, and once a report is answered
+/// still, that he can add what he sees now or save.
+pub(crate) fn hint(still: bool) -> &'static str {
+    if still {
+        "You said still an issue: type what it looks like now, or just save. Enter saves, Esc throws the capture away."
+    } else {
+        "F1 cleared, F2 still an issue, Enter saves your note, Esc throws the capture away. The game waits."
     }
 }
 
@@ -585,14 +600,12 @@ pub(crate) fn spawn_with_card(
         });
     }
     buttons(commands, answers, pen, labels);
-    commands.spawn((
-        pen.text(
-            "F1 cleared, F2 still an issue, Enter saves your note, Esc throws the capture away. The game waits.",
-            Step::Caption,
-            Role::Muted,
-        ),
-        ChildOf(panel),
-    ));
+    let hint = commands
+        .spawn((
+            pen.text(hint(false), Step::Caption, Role::Muted),
+            ChildOf(panel),
+        ))
+        .id();
     (
         input,
         slot,
@@ -603,6 +616,7 @@ pub(crate) fn spawn_with_card(
             meta,
             claim,
             status,
+            hint,
         },
     )
 }

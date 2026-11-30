@@ -9,9 +9,9 @@
 //!   moved or deleted by it.
 //! - Its place is its level and where the hero stood ([`Place`]). A capture
 //!   taken with nobody on the portal has no hero: its place is guessed from
-//!   the follow camera, [`FOLLOW_GUESS_M`] along its look (his 47 captures
-//!   with a hero put him 16-24 m along it, 1.3-5.5 m off the line, when the
-//!   camera followed him). Neither: the report belongs to its level as a
+//!   the follow camera, [`FOLLOW_GUESS_M`] along its look (35 of his 48
+//!   captures with a hero have the camera on him, 1.3-5.5 m off its line:
+//!   3.9-29.4 m from it, 26 of them 16-24, median 18.2). Neither: the report belongs to its level as a
 //!   whole, never near on its own and listed last beside near ones.
 //! - The hub's stages are one ship: a report on one stage is near on all
 //!   four ([`place_key`]).
@@ -38,7 +38,8 @@ pub(crate) const REACH_FLAT_M: f32 = 8.0;
 pub(crate) const REACH_UP_M: f32 = 4.0;
 
 /// A capture with no hero on the portal puts its place this far along the
-/// follow camera's look, m (the median of his captures with a hero: 18.2).
+/// follow camera's look, m (the median of his captures with the camera on
+/// the hero: 18.2).
 pub(crate) const FOLLOW_GUESS_M: f32 = 18.0;
 
 /// His answers, in the flag folder.
@@ -279,14 +280,27 @@ pub(crate) fn review_line(review: &Review) -> String {
     serde_json::to_string(review).expect("a review serialises")
 }
 
-/// Appends `review` to `reviews.jsonl` in `flag_dir`, made if missing.
+/// Appends `review` to `reviews.jsonl` in `flag_dir`, made if missing. A
+/// last line left without its line break (a crash mid-write) gets one
+/// first, so the new line never joins the broken one and is lost with it.
 pub(crate) fn append_review(flag_dir: &Path, review: &Review) -> std::io::Result<()> {
-    use std::io::Write;
+    use std::io::{Read, Seek, SeekFrom, Write};
     let mut f = std::fs::OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(flag_dir.join(REVIEWS_FILE))?;
-    writeln!(f, "{}", review_line(review))
+    let mut line = review_line(review);
+    line.push('\n');
+    if f.seek(SeekFrom::End(0))? > 0 {
+        let mut last = [0u8];
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            line.insert(0, '\n');
+        }
+    }
+    f.write_all(line.as_bytes())
 }
 
 /// What the session says a report has come to.
@@ -603,8 +617,10 @@ pub(crate) fn build_index(flag_dir: &Path, claims: &Path, cache: &mut Cache) -> 
         kept.insert(name, (stamp, read));
     }
     cache.folders = kept;
-    let reviews = std::fs::read_to_string(flag_dir.join(REVIEWS_FILE)).unwrap_or_default();
-    (index.reviews, index.bad_reviews) = read_reviews(&reviews);
+    // Bytes, not text: a stray byte that isn't UTF-8 spoils its own line
+    // (counted as one that doesn't parse), never every answer in the file.
+    let reviews = std::fs::read(flag_dir.join(REVIEWS_FILE)).unwrap_or_default();
+    (index.reviews, index.bad_reviews) = read_reviews(&String::from_utf8_lossy(&reviews));
     match std::fs::read_to_string(claims) {
         Ok(text) => match read_claims(&text) {
             Ok(c) => index.claims = c,
@@ -1217,5 +1233,87 @@ pub(crate) mod tests {
                 .reports
                 .is_empty()
         );
+    }
+
+    /// A hostile or broken `reviews.jsonl` and claims file (a report named
+    /// `../` or by an absolute path, a 10 MB line, bytes that aren't UTF-8,
+    /// a last line cut off as by a crash): each bad line counted and
+    /// skipped, the good ones still read, a path-like name only ever a key
+    /// that matches no report, nothing written by the read; and an answer
+    /// appended after the cut line is a line of its own that reads.
+    #[test]
+    fn a_hostile_reviews_file_spoils_only_its_own_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("flags");
+        for name in ["a", "b"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(
+                dir.join(name).join("capture.json"),
+                capture_json(Some("level_205"), Some([0.0; 3]), "b1", None),
+            )
+            .unwrap();
+        }
+        let line = |report: &str| review_line(&review(report, Verdict::Cleared, "b2"));
+        let mut text = Vec::new();
+        for l in [line("a"), line("../victim"), line("/abs/victim")] {
+            text.extend_from_slice(l.as_bytes());
+            text.push(b'\n');
+        }
+        text.extend_from_slice(b"{\"report\": \"");
+        text.extend(std::iter::repeat_n(b'x', 10 << 20));
+        text.extend_from_slice(b"\n\xff\xfe{\"report\": \"b\"}\n");
+        text.extend_from_slice(&line("b").as_bytes()[..20]);
+        std::fs::write(dir.join(REVIEWS_FILE), &text).unwrap();
+        let claims = tmp.path().join(CLAIMS_FILE);
+        std::fs::write(
+            &claims,
+            b"{\"claims\": {\"../a\": {\"state\": \"fixed\"}}}\xff",
+        )
+        .unwrap();
+        let listing = |d: &Path| {
+            let mut v: Vec<_> = walk(d);
+            v.sort();
+            v
+        };
+        let before = listing(tmp.path());
+        let index = build_index(&dir, &claims, &mut Cache::default());
+        assert_eq!(listing(tmp.path()), before, "the read writes nothing");
+        assert_eq!(index.bad_reviews, 3, "the 10 MB, the bytes, the cut line");
+        assert_eq!(index.reviews.len(), 3);
+        assert_eq!(
+            index.reviews["a"].answer,
+            Verdict::Cleared,
+            "a good line read"
+        );
+        assert!(!index.reviews.contains_key("b"));
+        assert!(index.claims_note.is_some(), "claims not UTF-8: none");
+        let names: Vec<_> = index.reports.iter().map(|r| r.folder.as_str()).collect();
+        assert_eq!(names, ["a", "b"], "reports come from the folder alone");
+        let near = index.near("level_205", Some([0.0; 3]), "b2", None);
+        assert_eq!(near.len(), 1, "a cleared, b open");
+        assert_eq!(index.reports[near[0].at].folder, "b");
+        append_review(&dir, &review("b", Verdict::Still, "b2")).unwrap();
+        let index = build_index(&dir, &claims, &mut Cache::default());
+        assert_eq!(index.bad_reviews, 3, "the cut line stays its own");
+        assert_eq!(
+            index.reviews["b"].answer,
+            Verdict::Still,
+            "the answer after it reads"
+        );
+    }
+
+    /// Every file under `d`, by path, with its length.
+    fn walk(d: &Path) -> Vec<(PathBuf, u64)> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.push((p.clone(), 0));
+                out.extend(walk(&p));
+            } else {
+                out.push((p.clone(), e.metadata().unwrap().len()));
+            }
+        }
+        out
     }
 }

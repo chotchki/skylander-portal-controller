@@ -898,16 +898,14 @@ fn answer(
     let empty = !typed(open);
     let by_itself = open.card.as_mut().and_then(|card| {
         card_input(card, &key, &pad, reports.as_deref());
-        // Every report asking answered and nothing typed: the prompt
-        // closes, the capture kept to follow a still, gone if all cleared.
-        (std::mem::take(&mut card.answered_now) && card.done() && empty).then(|| {
-            info!("every earlier report near answered: the prompt closes by itself");
-            if card.stills().is_empty() {
+        // Every report asking answered cleared and nothing typed: the
+        // prompt closes and the capture goes, as on Cancel. A still keeps
+        // it up for what it looks like now: Save or Cancel ends it.
+        (std::mem::take(&mut card.answered_now) && card.done() && card.stills().is_empty() && empty)
+            .then(|| {
+                info!("every earlier report near answered cleared: the prompt closes by itself");
                 Answer::Cancel
-            } else {
-                Answer::Save
-            }
-        })
+            })
     });
     let chosen = if key(KeyCode::Enter)
         || key(KeyCode::NumpadEnter)
@@ -1830,12 +1828,13 @@ mod tests {
     /// Two reports near, one the session claims fixed: the badge counts
     /// both at its strongest look; a press puts the nearest on the card with
     /// its frame; F1 clears it (its line written at once, the page on to the
-    /// next); F2 says the other's still and the prompt closes by itself with
-    /// the capture kept, following it; then the cleared one is gone and the
-    /// still one quiet on this build, lit again once the answer is another
-    /// build's.
+    /// next); F2 says the other's still and the prompt stays up, the box
+    /// keeping the keyboard and the last line saying he can add what he sees
+    /// or save; Enter with nothing typed keeps the capture, following it;
+    /// then the cleared one is gone and the still one quiet on this build,
+    /// lit again once the answer is another build's.
     #[test]
-    fn answers_write_their_lines_and_the_prompt_closes_by_itself() {
+    fn answers_write_their_lines_and_a_still_waits_for_save() {
         let tmp = tempfile::tempdir().unwrap();
         let claims = format!(
             r#"{{"claims": {{"{B}": {{"state": "fixed", "says": "The gate opens.", "box": "AS.1"}}}}}}"#
@@ -1872,9 +1871,40 @@ mod tests {
         assert_eq!(r[0].source, "key");
         assert_eq!(card(&app).unwrap().report, B, "on to the next");
         press_key(&mut app, &asks, Named::F2);
-        assert!(!open(&app), "closed by itself");
+        assert!(
+            open(&app),
+            "a still: the prompt waits for what it looks like now"
+        );
+        let input = app
+            .world()
+            .resource::<NoteOpen>()
+            .open
+            .as_ref()
+            .unwrap()
+            .input;
+        assert_eq!(
+            app.world().resource::<InputFocus>().get(),
+            input,
+            "the box keeps the keyboard"
+        );
+        let hint: Vec<String> = app
+            .world_mut()
+            .query::<&Text>()
+            .iter(app.world())
+            .map(|t| t.0.clone())
+            .filter(|t| t == crate::flag_card::hint(true))
+            .collect();
+        assert_eq!(hint.len(), 1, "the line under the buttons says so");
+        assert_eq!(asks.note.shot().text, "", "F1 and F2 typed nothing");
+        press_key(&mut app, &asks, Named::Enter);
+        assert!(!open(&app), "Enter saved it");
         let kept = fresh(&dir, &[A, B]);
         assert_eq!(kept.len(), 1, "kept: it follows a still");
+        assert_eq!(
+            json(&kept[0])["note"],
+            serde_json::Value::Null,
+            "nothing typed"
+        );
         assert_eq!(json(&kept[0])["follows"], serde_json::json!([B]));
         let r = reviews(&dir);
         assert_eq!(
@@ -2043,7 +2073,10 @@ mod tests {
         assert!(open(&app), "C still asks");
         assert_eq!(card(&app).unwrap().report, C, "on to the next asking");
         tap(&mut app, GamepadButton::West);
-        assert!(!open(&app), "both answered: closed by itself");
+        assert!(open(&app), "a still: no close by itself");
+        tap(&mut app, GamepadButton::South);
+        assert!(!open(&app), "the bottom button saved");
+        assert_eq!(fresh(&dir, &[A, B, C]).len(), 1, "kept, following C");
         let r = reviews(&dir);
         let got: Vec<_> = r[..2]
             .iter()
@@ -2107,6 +2140,263 @@ mod tests {
         settle(&mut app, |app| near(app).count == 0);
         capture_press(&mut app);
         assert!(card(&app).is_none(), "nothing near: AS.805's prompt");
+    }
+
+    /// Every file under `d` with its bytes, by path.
+    fn files(d: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![d.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    out.push((p.clone(), std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// The fast path's throw-away takes the fresh capture and nothing else:
+    /// the reports on the card, the one shown when the last answer lands
+    /// and a folder a hostile reviews line names (`../`, an absolute path)
+    /// keep every file to the byte, and the only new thing in the flag
+    /// folder is `reviews.jsonl`.
+    #[test]
+    fn the_throw_away_takes_only_the_fresh_capture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let victim = tmp.path().join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("capture.json"), "{}").unwrap();
+        let hostile = format!(
+            "{}\n{}\n",
+            crate::flag_reports::review_line(&Review {
+                report: "../victim".into(),
+                answer: Verdict::Still,
+                at: "t".into(),
+                build: "build-old".into(),
+                source: "pad".into(),
+                capture: Some("../victim".into()),
+            }),
+            crate::flag_reports::review_line(&Review {
+                report: victim.display().to_string(),
+                answer: Verdict::Still,
+                at: "t".into(),
+                build: "build-old".into(),
+                source: "pad".into(),
+                capture: Some(victim.display().to_string()),
+            }),
+        );
+        let (mut app, dir, asks) = tv_near(
+            tmp.path(),
+            &[
+                (A, [1.0, 0.0, 0.0], "build-old"),
+                (B, [2.0, 0.0, 0.0], "build-old"),
+            ],
+            None,
+            Some(&hostile),
+        );
+        let before: Vec<_> = files(tmp.path())
+            .into_iter()
+            .filter(|(p, _)| !p.ends_with(crate::flag_reports::REVIEWS_FILE))
+            .collect();
+        capture_press(&mut app);
+        settle(&mut app, |app| card(app).is_some_and(|c| c.frame));
+        assert_eq!(fresh(&dir, &[A, B]).len(), 1);
+        // Paged on to the second, answered, and the last answer lands with
+        // the card turned back onto the first.
+        press_key(&mut app, &asks, Named::PageDown);
+        assert_eq!(card(&app).unwrap().report, B);
+        press_key(&mut app, &asks, Named::F1);
+        assert_eq!(card(&app).unwrap().report, A);
+        press_key(&mut app, &asks, Named::F1);
+        assert!(!open(&app), "all cleared: closed by itself");
+        assert!(fresh(&dir, &[A, B]).is_empty(), "the fresh capture gone");
+        let after: Vec<_> = files(tmp.path())
+            .into_iter()
+            .filter(|(p, _)| !p.ends_with(crate::flag_reports::REVIEWS_FILE))
+            .collect();
+        assert_eq!(after, before, "every report and the victim to the byte");
+        let r = reviews(&dir);
+        assert_eq!(r.len(), 4, "the two hostile lines, then the two answers");
+        assert_eq!(
+            r[2..].iter().map(|x| x.report.as_str()).collect::<Vec<_>>(),
+            [B, A]
+        );
+    }
+
+    /// With no report near the prompt is AS.805's, to the text and the key:
+    /// no card in the mirror, the same words drawn as with no flag folder's
+    /// reports at all, and the pad's top and left faces, its shoulders,
+    /// F1, F2, PageUp and PageDown do nothing (no answer, no character, no
+    /// screen input); with a card F1, F2 and the paging keys type nothing.
+    #[test]
+    fn with_none_near_the_prompt_is_as_805s() {
+        let words = |app: &mut App| {
+            let mut v: Vec<String> = app
+                .world_mut()
+                .query::<&Text>()
+                .iter(app.world())
+                .map(|t| t.0.clone())
+                .collect();
+            v.sort();
+            v
+        };
+        // AS.805's: no report anywhere.
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, _, _) = tv(tmp.path());
+        let empty = words(&mut app);
+        capture_press(&mut app);
+        app.update();
+        let mut plain = words(&mut app);
+        plain.retain(|w| !empty.contains(w));
+        assert!(card(&app).is_none());
+        // A report on the level, out of reach.
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, dir, asks) = tv_near(
+            tmp.path(),
+            &[(A, [40.0, 0.0, 0.0], "build-old")],
+            None,
+            None,
+        );
+        let n = near(&app);
+        assert_eq!((n.count, n.look, n.reports.len()), (0, None, 0), "{n:?}");
+        let before = words(&mut app);
+        let pad = crate::test_support::tv::pad(&mut app);
+        capture_press(&mut app);
+        app.update();
+        assert!(card(&app).is_none(), "no card");
+        assert!(near(&app).card.is_none(), "the mirror shows none");
+        let mut drawn = words(&mut app);
+        drawn.retain(|w| !before.contains(w));
+        assert_eq!(drawn, plain, "AS.805's words, no more");
+        app.world_mut()
+            .resource_mut::<Messages<crate::input::TvInput>>()
+            .clear();
+        for b in [
+            GamepadButton::North,
+            GamepadButton::West,
+            GamepadButton::LeftTrigger,
+            GamepadButton::RightTrigger,
+        ] {
+            crate::test_support::tv::tap(&mut app, pad, b);
+        }
+        for k in [Named::F1, Named::F2, Named::PageUp, Named::PageDown] {
+            press_key(&mut app, &asks, k);
+        }
+        assert!(open(&app), "nothing answered");
+        assert_eq!(asks.note.shot().text, "", "nothing typed");
+        assert!(!dir.join(crate::flag_reports::REVIEWS_FILE).exists());
+        let heard: Vec<_> = app
+            .world_mut()
+            .resource_mut::<Messages<crate::input::TvInput>>()
+            .drain()
+            .collect();
+        assert!(heard.is_empty(), "the screen heard {heard:?}");
+        // With a card: the answer and paging keys type nothing either.
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, _, asks) = tv_near(
+            tmp.path(),
+            &[
+                (A, [1.0, 0.0, 0.0], "build-old"),
+                (B, [2.0, 0.0, 0.0], "build-old"),
+            ],
+            None,
+            None,
+        );
+        capture_press(&mut app);
+        asks.note.push(Posted::Text("ab".into()));
+        app.update();
+        for k in [Named::PageDown, Named::PageUp, Named::F2] {
+            press_key(&mut app, &asks, k);
+        }
+        assert!(open(&app));
+        assert_eq!(asks.note.shot().text, "ab", "the keys typed nothing");
+    }
+
+    /// The pad's top face held through the press that closes the prompt
+    /// by itself reaches no attack after it, till it's let go; pressed
+    /// again, it does.
+    #[test]
+    fn a_face_held_through_the_close_attacks_only_once_let_go() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("flags").join(A);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("capture.json"),
+            crate::flag_reports::tests::capture_json(
+                Some("level_x"),
+                Some([0.0; 3]),
+                "build-old",
+                None,
+            ),
+        )
+        .unwrap();
+        let (mut app, pad, _, _) = fight(tmp.path(), true);
+        let mirror = crate::mirror::TvMirror::default();
+        {
+            let mut snap = mirror.0.lock().unwrap();
+            snap.level = Some(crate::level::LevelReport {
+                level: Some("level_x".into()),
+                ..Default::default()
+            });
+            snap.hero = Some(crate::play::HeroReport {
+                position: Some([0.0; 3]),
+                ..Default::default()
+            });
+        }
+        app.insert_resource(mirror);
+        settle(&mut app, |app| near(app).count == 1);
+        test_pad::press(&mut app, pad, FLAG_BUTTON);
+        app.update();
+        assert!(open(&app));
+        let held = |app: &App| app.world().resource::<crate::hero::HeroActions>().held;
+        test_pad::button(&mut app, pad, GamepadButton::North, true);
+        app.update();
+        assert!(!open(&app), "cleared: closed by itself");
+        for _ in 0..10 {
+            app.update();
+            assert_eq!(held(&app), [false; 4], "held through the close");
+        }
+        test_pad::button(&mut app, pad, GamepadButton::North, false);
+        app.update();
+        test_pad::button(&mut app, pad, GamepadButton::North, true);
+        app.update();
+        assert!(held(&app)[3], "pressed again, it attacks");
+    }
+
+    /// Twenty prompts with a card, each closed: the images they put up
+    /// (the fresh frame, the card's frames) are gone after, as before.
+    #[test]
+    fn twenty_cards_leave_no_image_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, dir, asks) = tv_near(
+            tmp.path(),
+            &[
+                (A, [1.0, 0.0, 0.0], "build-old"),
+                (B, [2.0, 0.0, 0.0], "build-old"),
+            ],
+            None,
+            None,
+        );
+        let count = |app: &App| app.world().resource::<Assets<Image>>().len();
+        let before = count(&app);
+        for _ in 0..20 {
+            capture_press(&mut app);
+            settle(&mut app, |app| card(app).is_some_and(|c| c.frame));
+            press_key(&mut app, &asks, Named::PageDown);
+            settle(&mut app, |app| card(app).is_some_and(|c| c.frame));
+            press_key(&mut app, &asks, Named::Escape);
+            assert!(!open(&app));
+            for _ in 0..3 {
+                app.update();
+            }
+        }
+        assert!(fresh(&dir, &[A, B]).is_empty());
+        assert_eq!(count(&app), before, "every card's frame freed");
     }
 
     /// The routes: the hand press and the typing refused with flags off or
