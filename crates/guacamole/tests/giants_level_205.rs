@@ -4351,6 +4351,7 @@ impl People {
         EVERY.with_borrow_mut(|look| *look = None);
         let rows = self.0.borrow();
         let flat = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.z - b.z);
+        let mut wrong = Vec::new();
         let pirate = &rows[0];
         // His intro's walk (`speakerinit` 1.6) ends at 1 again.
         let arrived = pirate
@@ -4370,17 +4371,18 @@ impl People {
         );
         // His script turns him to the hero once, as he arrives.
         let hero_then = pirate[arrived].to_hero;
-        for r in &after {
+        if let Some(r) = after.iter().find(|r| {
             let off = (r.facing - hero_then + 540.0).rem_euclid(360.0) - 180.0;
-            assert!(
-                r.slots == [0] && off.abs() < 20.0 && flat(r.at, *gate) < 1.5,
+            r.slots != [0] || off.abs() >= 20.0 || flat(r.at, *gate) >= 1.5
+        }) {
+            wrong.push(format!(
                 "the gate's pirate at step {} (arrived {}): slots {:?}, facing {:.1} to the hero's {hero_then:.1} then, {:.2} m off his waypoint",
                 r.step,
                 pirate[arrived].step,
                 r.slots,
                 r.facing,
                 flat(r.at, *gate)
-            );
+            ));
         }
         let cali = &rows[1];
         let walked: Vec<(&PersonStep, &PersonStep)> = cali
@@ -4396,31 +4398,33 @@ impl People {
             walked.len(),
             pirate[arrived].step
         );
-        assert!(
-            walked.len() >= 60 && on_walk * 100 >= walked.len() * 85,
-            "the town's Cali: {on_walk} of {} moving steps on her walk (slot 1): {:?}",
-            walked.len(),
-            walked
-                .iter()
-                .map(|(_, b)| (b.step, b.slots.clone()))
-                .collect::<Vec<_>>()
-        );
-        let last = walked.last().unwrap().1.step;
-        let there: Vec<&PersonStep> = cali
-            .iter()
-            .filter(|r| r.step > last + 10)
-            .take(60)
-            .collect();
-        assert!(!there.is_empty(), "the town's Cali after her walk");
-        for r in there {
-            assert!(
-                r.slots == [9] && flat(r.at, *place) < 0.5,
-                "the town's Cali at step {} after her walk: slots {:?}, {:.2} m off her place",
-                r.step,
-                r.slots,
-                flat(r.at, *place)
-            );
+        if walked.len() < 60 || on_walk * 100 < walked.len() * 85 {
+            wrong.push(format!(
+                "the town's Cali: {on_walk} of {} moving steps on her walk (slot 1), first {:?}",
+                walked.len(),
+                walked.first().map(|(_, b)| (b.step, b.slots.clone()))
+            ));
         }
+        if let Some(last) = walked.last().map(|(_, b)| b.step) {
+            let there: Vec<&PersonStep> = cali
+                .iter()
+                .filter(|r| r.step > last + 10)
+                .take(60)
+                .collect();
+            assert!(!there.is_empty(), "the town's Cali after her walk");
+            if let Some(r) = there
+                .iter()
+                .find(|r| r.slots != [9] || flat(r.at, *place) >= 0.5)
+            {
+                wrong.push(format!(
+                    "the town's Cali at step {} after her walk: slots {:?}, {:.2} m off her place",
+                    r.step,
+                    r.slots,
+                    flat(r.at, *place)
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
 

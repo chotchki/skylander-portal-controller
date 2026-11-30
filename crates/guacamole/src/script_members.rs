@@ -190,7 +190,8 @@ pub(crate) enum Member {
     /// `turn to` or `move to` plays on the way, the reader's own palette's
     /// slot the original's locomotion keeps it at (0 the idle, AS.180; 1 the
     /// walk; 3 the run: AG.14's, [`crate::picks::Four::standard`]) for an
-    /// actor the engine doesn't walk (a person, a scene's actor); none for a
+    /// actor the engine doesn't walk (a person, a scene's actor), read as a
+    /// mover's `with anim` ([`ScriptWorld::with_anim`]); none for a
     /// hero (his controller picks his locomotion, AU.33's Giant turning to
     /// the cracked floor as before), a creature the engine walks (answered,
     /// chapter 1's walk stopped at its second cave) or a palette with no
@@ -1995,7 +1996,8 @@ impl ScriptWorld {
                 let h = actor.unwrap_or(at.placement);
                 match self.template_of(h) {
                     Some(t)
-                        if engine.hero(h).is_none()
+                        if self.with_anim(at.op)
+                            && engine.hero(h).is_none()
                             && self.actors.get(&h).is_some_and(|a| a.walker.is_none())
                             && self
                                 .palettes
@@ -3177,6 +3179,22 @@ impl ScriptWorld {
     }
 
     /// The template an actor was made from (itself for a file's).
+    /// Whether the read at `op` is a mover's `with anim` (openspec AS.1339,
+    /// the as-205-more review): an operand of a `turn to`, `move to` or
+    /// `move from`. Read by a `start sequence` the locomotion clips answer
+    /// nothing as before: the hub's people start their ambient as a greet
+    /// or a gesture winds down, and played it cut each one short (Flynn's
+    /// first gesture never showed). Stand-in ledger: `locomotion-clip`.
+    fn with_anim(&self, op: Option<guac_script::OpId>) -> bool {
+        let (Some(op), Some(p)) = (op, self.program.as_deref()) else {
+            return false;
+        };
+        matches!(
+            p.op_info.get(op as usize).map(|i| i.class),
+            Some(Class::TurnTo | Class::MoveTo | Class::MoveFrom)
+        )
+    }
+
     fn template_of(&self, h: Handle) -> Option<Obj> {
         let a = self.actors.get(&h)?;
         a.template.or(a.obj)
@@ -5321,17 +5339,26 @@ mod tests {
         let mut him = Actor::blank();
         him.obj = Some(template);
         w.actors.insert(HERO, him);
+        // Read by a turn's `with anim`, as a person's answers.
+        let mut program = guac_script::Program::default();
+        program.op_info = vec![guac_script::OpInfo {
+            class: Class::TurnTo,
+            obj: Obj { unit: 4, index: 0 },
+            branch: 0,
+        }];
+        w.program = Some(std::sync::Arc::new(program));
+        let turn = |a: Access| Access { op: Some(0), ..a };
         for name in ["ambient", "walk", "run"] {
             assert_eq!(
                 w.get(
-                    &at("animationinfo", name, Some(Value::Entity(HERO)), None),
+                    &turn(at("animationinfo", name, Some(Value::Entity(HERO)), None)),
                     &mut e
                 ),
                 Ok(Value::Null),
                 "{name}"
             );
             assert_eq!(
-                w.get(&at("animationinfo", name, None, None), &mut e),
+                w.get(&turn(at("animationinfo", name, None, None)), &mut e),
                 Ok(Value::Null),
                 "{name}, no palette"
             );
@@ -11872,14 +11899,40 @@ mod fight_tests {
         assert_eq!((s.template, s.length), (clips[3], 0.4));
     }
 
-    /// openspec AS.1339: `animationinfo.ambient`, `walk` and `run` read as
-    /// the reader's own palette's slots 0, 1 and 3 (the original's
-    /// locomotion's), another's by its own, none where its palette holds no
-    /// clip; a `turn to` and a `move to` naming one play it on the mover.
+    /// openspec AS.1339: `animationinfo.ambient`, `walk` and `run` read by a
+    /// mover's `with anim` as the reader's own palette's slots 0, 1 and 3
+    /// (the original's locomotion's), another's by its own, none where its
+    /// palette holds no clip, nothing read by a start sequence; a `turn to`
+    /// and a `move to` naming one play it on the mover.
     #[test]
     fn a_locomotion_clip_reads_the_readers_own_slot_and_a_turn_plays_it() {
         let mut e = pit();
         let mut w = world();
+        // The ops reading them: a turn's `with anim` (op 0), a start
+        // sequence's clip (op 1).
+        let mut program = guac_script::Program::default();
+        program.op_info = [Class::TurnTo, Class::StartSequence]
+            .map(|class| guac_script::OpInfo {
+                class,
+                obj: Obj { unit: 4, index: 0 },
+                branch: 0,
+            })
+            .to_vec();
+        w.program = Some(std::sync::Arc::new(program));
+        let read = |w: &mut ScriptWorld, e: &mut Pit, name: &str, h: Handle, op: u32| {
+            w.get(
+                &Access {
+                    placement: h,
+                    receiver: Some(Value::Entity(h)),
+                    member: MemberId::named("animationinfo", name),
+                    other_point: None,
+                    via: None,
+                    op: Some(op),
+                },
+                e,
+            )
+            .unwrap()
+        };
         let person = Obj { unit: 4, index: 77 };
         let other = Obj { unit: 4, index: 78 };
         w.set_palette(person, vec![1.6, 1.0, 0.7, 0.4]);
@@ -11898,25 +11951,23 @@ mod fight_tests {
             |w: &mut ScriptWorld, template, slot| w.objs.value(Object::Clip { template, slot });
         for (name, slot) in [("ambient", 0), ("walk", 1), ("run", 3)] {
             let want = clip(&mut w, person, slot);
+            assert_eq!(read(&mut w, &mut e, name, C1, 0), want, "{name}");
             assert_eq!(
-                get(&mut w, &mut e, "animationinfo", name, C1, C1),
-                want,
-                "{name}"
-            );
-            assert_eq!(
-                get(&mut w, &mut e, "animationinfo", name, C3, C3),
+                read(&mut w, &mut e, name, C3, 0),
                 Value::Null,
                 "{name}: a walked creature's"
             );
+            assert_eq!(
+                read(&mut w, &mut e, name, C1, 1),
+                Value::Null,
+                "{name}: read by a start sequence"
+            );
         }
         let theirs = clip(&mut w, other, 0);
-        assert_eq!(
-            get(&mut w, &mut e, "animationinfo", "ambient", C2, C2),
-            theirs
-        );
+        assert_eq!(read(&mut w, &mut e, "ambient", C2, 0), theirs);
         for name in ["walk", "run"] {
             assert_eq!(
-                get(&mut w, &mut e, "animationinfo", name, C2, C2),
+                read(&mut w, &mut e, name, C2, 0),
                 Value::Null,
                 "{name}: no clip there"
             );
