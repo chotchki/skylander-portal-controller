@@ -6287,6 +6287,19 @@ pub fn portal_suspended(vm: &Vm) -> bool {
     paused && !portal_paused(vm)
 }
 
+/// Whether a hero's join waits (openspec AS.1320): the original's portal
+/// manager brings a minion in from its own tick, which rests under a pause
+/// at 0 ([`portal_suspended`]), and so do his file's placements
+/// ([`pause_rest`]), his definition among them. A join the host drives
+/// across steps (the TV's: his file requested, then his entry the step
+/// after his definition's first tick) neither requests nor enters while
+/// this holds: requested under the rest, his definition never ticked and
+/// his entry read no minion (a card game's stone report pausing two frames
+/// after his give-back, chotchki's playtest of 2026-11-29).
+pub fn join_waits(vm: &Vm) -> bool {
+    portal_suspended(vm)
+}
+
 /// Whether the file placement `obj` is one of the game's systems: placed by
 /// the bootstrap or `global.bld`, which every level links.
 fn is_system(vm: &Vm, obj: Obj) -> bool {

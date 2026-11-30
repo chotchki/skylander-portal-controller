@@ -787,6 +787,30 @@ pub(crate) struct HeroRun {
     pub(crate) movement: Option<Movement>,
 }
 
+#[cfg(test)]
+impl HeroRun {
+    /// A run for `load_file` in `slot` at `join`, on Eruptor's shape: the
+    /// play tests' stand-in for one [`ask_join`] made.
+    pub(crate) fn for_test(load_file: &str, slot: SlotIndex, join: Join) -> Self {
+        HeroRun {
+            load_file: load_file.to_owned(),
+            unit: 0,
+            palette: None,
+            rigs: None,
+            spawn_nodes: None,
+            rig: None,
+            join,
+            slot,
+            figure: None,
+            origin: walkers::Origin::Measured,
+            shape: guac_motion::tuning::ERUPTOR_SHAPE,
+            scale: 1.0,
+            root: None,
+            movement: None,
+        }
+    }
+}
+
 /// A walker whose scripts didn't run through (AG.27): he keeps his card,
 /// the reason listed. [`crate::play`] takes him out of the level.
 #[derive(Component, Debug, Clone, PartialEq, Eq)]
@@ -1471,6 +1495,13 @@ pub(crate) fn activity_from(
     last_place.or(start).into_iter().collect()
 }
 
+/// Whether a join asked or requested goes on this step: not while the
+/// game's pause rests the portal (`waits`, [`scripts::join_waits`], openspec
+/// AS.1320). An entry beam already running is the beams' own to hold.
+fn join_moves(join: &Join, waits: bool) -> bool {
+    matches!(join, Join::Asked | Join::Requested) && !waits
+}
+
 /// The attack buttons a step's scripts read: a hero not joined, whose join
 /// failed or whose script stopped reads none (`joined`, whether he's on them).
 fn attack_buttons(joined: bool, held: [bool; 4]) -> [bool; 4] {
@@ -1522,9 +1553,10 @@ pub(crate) fn step_scripts(
         Option<Res<CameraPlacements>>,
         Option<Res<crate::play::Play>>,
     ),
-    (mut story, choice): (
+    (mut story, choice, mut waited): (
         Option<ResMut<crate::story::Story>>,
         Option<Res<crate::level_choice::LevelChoice>>,
+        Local<bool>,
     ),
 ) {
     let began = std::time::Instant::now();
@@ -1553,6 +1585,18 @@ pub(crate) fn step_scripts(
         None => (None, None),
     };
     let ran = runtime.steps;
+    // A join waits out a pause that rests the portal (openspec AS.1320).
+    let waits = scripts::join_waits(&runtime.vm);
+    let pending = run
+        .as_deref()
+        .is_some_and(|r| matches!(r.join, Join::Asked | Join::Requested));
+    if pending && waits != *waited {
+        info!(
+            waits,
+            "his join and the game's pause: it waits while the pause rests the portal"
+        );
+    }
+    *waited = pending && waits;
     let ScriptRuntime {
         vm,
         generator,
@@ -1585,6 +1629,7 @@ pub(crate) fn step_scripts(
     // its column lands, from this step on; on one without, he activates now.
     if let (Some(h), Some(r)) = (hero, run.as_deref_mut())
         && r.join == Join::Requested
+        && join_moves(&r.join, waits)
     {
         let handle = h.to_bits();
         let mut host = WorldHost {
@@ -1649,7 +1694,11 @@ pub(crate) fn step_scripts(
     }
     let files = source.as_ref().map(|s| &s.files);
     let asked = match (hero, run.as_deref()) {
-        (Some(_), Some(r)) if r.join == Join::Asked && ran >= INIT_STEPS => Some(r.unit),
+        (Some(_), Some(r))
+            if r.join == Join::Asked && ran >= INIT_STEPS && join_moves(&r.join, waits) =>
+        {
+            Some(r.unit)
+        }
         _ => None,
     };
     if let (Some(unit), Some(files)) = (asked, files) {
@@ -2804,6 +2853,19 @@ mod tests {
             (south, [true, false], [true, false]),
             "his once joined"
         );
+    }
+
+    /// openspec AS.1320: a join asked or requested goes on only while no
+    /// pause rests the portal; an entry beam already running isn't held here.
+    #[test]
+    fn a_join_waits_out_a_pause_that_rests_the_portal() {
+        for join in [Join::Asked, Join::Requested] {
+            assert!(join_moves(&join, false), "{join:?} goes on unpaused");
+            assert!(!join_moves(&join, true), "{join:?} waits under the rest");
+        }
+        for join in [Join::Entering, Join::Joined(0), Join::Off(String::new())] {
+            assert!(!join_moves(&join, false), "{join:?} isn't a join's to move");
+        }
     }
 
     /// openspec AS.670: the scripts' `accept button` is served off a pad only

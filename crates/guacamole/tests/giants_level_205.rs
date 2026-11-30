@@ -2103,8 +2103,14 @@ fn key_held(run: &Run) -> bool {
 /// blocks and Setup_002's yard to where the pirate with the key ran in.
 /// The run, its stops, the scenes seen, the trail and the top-ups.
 fn to_the_card_house() -> AtTheCardHouse {
+    to_the_card_house_with(setup())
+}
+
+/// [`to_the_card_house`] on `setup` (openspec AS.1320: a spare linked to
+/// swap in at the house).
+fn to_the_card_house_with(setup: Setup) -> AtTheCardHouse {
     let mut stops = Vec::new();
-    let mut run = joined_205(&mut stops);
+    let mut run = joined_205_with(&mut stops, setup);
     let mut scenes = over_the_crane(&mut run, &mut stops);
     let (_, goal) = run.placed("Setup_001_Trigger(2)");
     let yard = fight(
@@ -4834,12 +4840,32 @@ fn fangs_games_with(
     over: &dyn Fn(&Run) -> bool,
     story: bool,
 ) -> FangsPlayed {
+    fangs_games_backed(plans, cap, over, story, None, None)
+}
+
+/// [`fangs_games_with`] with the hero given back as `back` gives him
+/// (openspec AS.1320; the harness's [`cards::hero_back`] without), and with
+/// `spare` linked and swapped in once in the card house.
+fn fangs_games_backed(
+    plans: &[(Option<cards::Policy>, u32)],
+    cap: u32,
+    over: &dyn Fn(&Run) -> bool,
+    story: bool,
+    mut back: Option<&mut cards::TvBack>,
+    spare: Option<Character>,
+) -> FangsPlayed {
     let AtTheCardHouse {
         mut run,
         mut stops,
         mut scenes,
         ..
-    } = to_the_card_house();
+    } = match spare {
+        None => to_the_card_house(),
+        Some(c) => to_the_card_house_with(Setup {
+            spare: Some(c),
+            ..setup()
+        }),
+    };
     let mut session =
         story.then(|| guacamole::story_save::Session::new(Some("01FANGSHOST".into())));
     let mut writes = Vec::new();
@@ -4877,6 +4903,13 @@ fn fangs_games_with(
         step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
     }
     assert!(run.hero().pivot.y < -300.0, "in the card house");
+    if spare.is_some() {
+        run.swap_to()
+            .unwrap_or_else(|h| panic!("the spare swapped in: {h}"));
+        let mut freed = Vec::new();
+        assert!(cards::free(&mut run, 600, &mut freed), "the spare free");
+        stops.extend(freed.iter().map(ToString::to_string));
+    }
     // Where his intro's walk ends (the 205 suite's), and beside him for a
     // talk after a game (his first question is his intro scene's).
     let mut by_fangs = Vec3::new(377.0, -304.4, 288.3);
@@ -4959,7 +4992,11 @@ fn fangs_games_with(
         if chances.is_none() {
             chances = cards::chances(&run);
         }
-        if cards::hero_back(&mut run) {
+        let given = match back.as_deref_mut() {
+            Some(b) => b.step(&mut run),
+            None => cards::hero_back(&mut run),
+        };
+        if given {
             backs += 1;
         }
         serve(&mut run, &mut writes);
@@ -5115,6 +5152,223 @@ fn fangs_games_with(
         names,
         run,
     }
+}
+
+/// Fangs' first game won in a story run with `who` swapped in at the house,
+/// the hero given back in the TV's order ([`cards::TvBack`], his join asked
+/// `TV_BACK_DELAY` steps after the give-back), waiting out the pause or
+/// not: the give-back, how the join ended and the steps past it the stone
+/// report's pause rested the portal; then, joined, whether he walks a full
+/// stick 3 units in 150 steps on one of eight headings.
+fn tv_back_after_a_won_game(who: Character, waits: bool) -> (cards::TvBack, FangsPlayed, f32) {
+    let mut back = cards::TvBack::new(TV_BACK_DELAY, waits);
+    let mut p = fangs_games_backed(
+        &[(Some(cards::Policy::Strong), FANGS_SEEDS[2])],
+        30_000,
+        &|_| true,
+        true,
+        Some(&mut back),
+        Some(who),
+    );
+    // The loot's reports passed (the pirate's accept presses) and his join
+    // through: the run on until it ends, a stall of 1200 steps its end.
+    let mut stops = Vec::new();
+    for _ in 0..1200 {
+        if back.ended.is_some() && !guacamole::scripts::portal_suspended(&p.run.vm) {
+            break;
+        }
+        let press = p.run.steps % 20 < 2;
+        p.run.bench.pads[0] = Pad {
+            actions: [press, false, false, false],
+            connected: true,
+            ..Pad::default()
+        };
+        stops.extend(p.run.step_play().unwrap().iter().map(ToString::to_string));
+        back.step(&mut p.run);
+    }
+    p.stops.extend(stops);
+    let walked = match back.ended {
+        Some(Ok(_)) => {
+            let mut stops = Vec::new();
+            let freed = cards::free(&mut p.run, 900, &mut stops);
+            let far = if freed {
+                cards::walk_off(&mut p.run, 150, &mut stops)
+                    .into_iter()
+                    .fold(0.0f32, f32::max)
+            } else {
+                0.0
+            };
+            p.stops.extend(stops.iter().map(ToString::to_string));
+            far
+        }
+        _ => 0.0,
+    };
+    (back, p, walked)
+}
+
+/// Steps from the give-back to his join's request on the TV (chotchki's
+/// third game of 2026-11-29: 9-10 at 60 a second, his model read first).
+const TV_BACK_DELAY: u32 = 8;
+
+/// openspec AS.1320 (chotchki's playtest of 2026-11-29, capture
+/// `2026-11-29T20-29-51.348Z-pad`: after a won game the stone report's
+/// screen couldn't be left). Hex given back after a won game in the TV's
+/// order: the report's pause comes before his join is asked, so a join
+/// that doesn't wait it out requests his file under the rest, his
+/// definition never ticks and his entry reads no minion (the TV's "the
+/// definition registered no minion template"); the join that waits joins
+/// once the report's accepted, and he walks.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn hex_given_back_under_the_stone_reports_pause_joins_once_it_ends() {
+    println!("load at start: {}", load());
+    let started = std::time::Instant::now();
+    let (back, p, walked) = tv_back_after_a_won_game(HEX, true);
+    println!(
+        "waiting: games {:?}, put back {}, rested at {:?}.., waited {} steps, ended {:?}, walked {walked:.2} m; {:.1} s, load {}",
+        p.games,
+        p.backs,
+        back.rested.iter().take(4).collect::<Vec<_>>(),
+        back.waited,
+        back.ended,
+        started.elapsed().as_secs_f32(),
+        load()
+    );
+    assert!(p.stops.is_empty(), "{:#?}", p.stops);
+    assert_eq!(p.backs, 1, "given back once");
+    assert!(
+        back.rested.first().is_some_and(|s| *s <= TV_BACK_DELAY),
+        "the report's pause before his join was asked: {:?}",
+        back.rested.first()
+    );
+    assert!(back.waited > 0, "his join waited");
+    assert!(
+        matches!(back.ended, Some(Ok(_))),
+        "joined: {:?}",
+        back.ended
+    );
+    assert!(walked > 3.0, "he walks: {walked:.2} m");
+}
+
+/// openspec AS.1320's reproduction, a probe (`AS1320_PROBE=1`, else it
+/// returns at once): [`hex_given_back_under_the_stone_reports_pause_joins_once_it_ends`]
+/// with the join as it went before, not waiting: how it ends.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_probe_of_hex_given_back_without_the_wait() {
+    if std::env::var_os("AS1320_PROBE").is_none() {
+        println!("AS1320_PROBE unset: nothing run");
+        return;
+    }
+    let started = std::time::Instant::now();
+    let (back, p, walked) = tv_back_after_a_won_game(HEX, false);
+    println!(
+        "not waiting: games {:?}, put back {}, rested at {:?}.., ended {:?}, walked {walked:.2} m, {} stops; {:.1} s, load {}",
+        p.games,
+        p.backs,
+        back.rested.iter().take(4).collect::<Vec<_>>(),
+        back.ended,
+        p.stops.len(),
+        started.elapsed().as_secs_f32(),
+        load()
+    );
+}
+
+/// The roster's heroes, one a toy (its variants left out), off the
+/// extract's hero records: each as a [`Character`].
+fn roster() -> Vec<Character> {
+    let root = env_or_dotenv("GUAC_EXTRACT_DIR").expect("GUAC_EXTRACT_DIR");
+    let dir = std::fs::read_dir(&root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path().join("heroes"))
+        .find(|p| p.is_dir())
+        .expect("an extract with heroes");
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()?
+                .strip_suffix(".ron")
+                .map(str::to_owned)
+        })
+        .collect();
+    names.sort();
+    let mut out: Vec<Character> = Vec::new();
+    for n in names {
+        let Some(toy) = n.get(..3).and_then(|t| t.parse::<u16>().ok()) else {
+            continue;
+        };
+        // The base record sorts first; a variant (`_Alt`, `_Legendary`, ...)
+        // of a toy already listed is left out.
+        if out.iter().any(|c| c.toy == toy) {
+            continue;
+        }
+        let archive = format!("character/{}.bld", n.to_lowercase());
+        out.push(Character {
+            archive: Box::leak(archive.into_boxed_str()),
+            load_file: Box::leak(n.into_boxed_str()),
+            toy,
+        });
+    }
+    out
+}
+
+/// openspec AS.1320's table: every hero of the roster given back after a
+/// won game in the TV's order, waiting out the stone report's pause: joins
+/// or doesn't, and why. `AS1320_ROSTER=all` runs them all (a 205 run to the
+/// card house and a game each), a comma list of load files those; unset,
+/// Crusher alone (the session's first give-back).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn every_hero_given_back_after_a_won_game_joins() {
+    println!("load at start: {}", load());
+    let started = std::time::Instant::now();
+    let asked = std::env::var("AS1320_ROSTER").unwrap_or_else(|_| "102_Titan_Earth".into());
+    let heroes: Vec<Character> = roster()
+        .into_iter()
+        .filter(|c| asked == "all" || asked.split(',').any(|a| a == c.load_file))
+        .collect();
+    assert!(!heroes.is_empty(), "none of {asked} in the roster");
+    let mut table = Vec::new();
+    for who in heroes {
+        let one = std::time::Instant::now();
+        let ran = std::panic::catch_unwind(|| tv_back_after_a_won_game(who, true));
+        let row = match ran {
+            Ok((back, p, walked)) => format!(
+                "{} | {} | rested at +{:?} | waited {} | {:?} | walked {walked:.2} m | {} stops | {:.0} s",
+                who.load_file,
+                if matches!(back.ended, Some(Ok(_))) && walked > 3.0 {
+                    "joins"
+                } else {
+                    "DOESN'T"
+                },
+                back.rested.first(),
+                back.waited,
+                back.ended,
+                p.stops.len(),
+                one.elapsed().as_secs_f32()
+            ),
+            Err(e) => format!(
+                "{} | DOESN'T | the run panicked: {:?}",
+                who.load_file,
+                e.downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| e.downcast_ref::<&str>().copied())
+            ),
+        };
+        println!("AS1320 {row}");
+        table.push(row);
+    }
+    println!(
+        "{} heroes in {:.1} s, load {}",
+        table.len(),
+        started.elapsed().as_secs_f32(),
+        load()
+    );
+    let failed: Vec<&String> = table.iter().filter(|r| r.contains("DOESN'T")).collect();
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// A kid's first game (openspec AS.367's note of 2026-11-16, settled

@@ -800,6 +800,23 @@ impl Run {
     /// (openspec AH.105: the portal manager keeps a figure's stored data by
     /// its tag).
     pub fn join_tag(&mut self, tag: Tag) -> Result<(), Halt> {
+        self.request_tag(tag)?;
+        self.step()?;
+        self.activate()
+    }
+
+    /// The join's first half with his own toy's tag (openspec AS.1320): his
+    /// figure's tag on the portal and his file's placements requested, no
+    /// step; [`Run::activate`] is its second, after the definition's first
+    /// tick. For a run that steps between the two as the TV does.
+    pub fn request(&mut self) -> Result<(), Halt> {
+        self.request_tag(Tag {
+            toy_id: u32::from(self.toy),
+            ..eruptor_tag(Values::default())
+        })
+    }
+
+    fn request_tag(&mut self, tag: Tag) -> Result<(), Halt> {
         let files = self.files.clone();
         let handles = self.handles.clone();
         let layout = self.layout.clone();
@@ -807,7 +824,11 @@ impl Run {
         self.figure = Some(data);
         let unit = self.unit;
         self.with_host(|vm, host| scripts::join_request(vm, host, &files, unit, &handles))?;
-        self.step()?;
+        Ok(())
+    }
+
+    /// The join's second half ([`Run::request`]'s): his minion activated.
+    pub fn activate(&mut self) -> Result<(), Halt> {
         let hero = self.hero;
         let minion = self.with_host(|vm, host| scripts::join_activate(vm, host, hero))?;
         self.minion = Some(minion);
@@ -1328,6 +1349,14 @@ pub struct Character {
     /// His toy id.
     pub toy: u16,
 }
+
+/// Hex (openspec AS.1320: the figure chotchki's third game of 2026-11-29
+/// gave back).
+pub const HEX: Character = Character {
+    archive: "character/029_shadowmaid.bld",
+    load_file: "029_ShadowMaid",
+    toy: 29,
+};
 
 /// Crusher, the earth Giant.
 pub const CRUSHER: Character = Character {

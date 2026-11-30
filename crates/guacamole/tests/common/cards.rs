@@ -514,6 +514,79 @@ pub fn hero_back(run: &mut Run) -> bool {
     true
 }
 
+/// The hero put back after a game as the TV's swap puts him back (openspec
+/// AS.1320): owed ([`guacamole::card_game::hero_owed`]), he's taken off at
+/// once, and his join is asked `delay` steps later (the TV reads his model
+/// first: 9-10 steps from the give-back to his file's placements joined in
+/// chotchki's third game of 2026-11-29), his file requested then and his
+/// minion activated the step after his definition's first tick. With
+/// `waits`, neither half goes on while [`guacamole::scripts::join_waits`]
+/// holds, as the TV's join waits; without, the join as it went before.
+#[derive(Debug)]
+pub struct TvBack {
+    pub delay: u32,
+    pub waits: bool,
+    stage: Option<(u32, bool)>,
+    /// Each step past the give-back the pause rested the portal, the steps
+    /// the join waited, and how the join ended (`Err`: why it stopped).
+    pub rested: Vec<u32>,
+    pub waited: u32,
+    pub ended: Option<Result<u32, String>>,
+    owed_at: u32,
+}
+
+impl TvBack {
+    pub fn new(delay: u32, waits: bool) -> Self {
+        Self {
+            delay,
+            waits,
+            stage: None,
+            rested: Vec::new(),
+            waited: 0,
+            ended: None,
+            owed_at: 0,
+        }
+    }
+
+    /// Before the step's own: the give-back or its join's next half. Whether
+    /// he was given back this step.
+    pub fn step(&mut self, run: &mut Run) -> bool {
+        let Some((left, requested)) = self.stage else {
+            let off = run.minion.is_some_and(|m| run.vm.removed(m));
+            if self.ended.is_some() || !guacamole::card_game::hero_owed(&run.vm, &run.world, off) {
+                return false;
+            }
+            let _ = run.deactivate();
+            run.world.card_streams.hero_returned();
+            self.owed_at = run.steps;
+            self.stage = Some((self.delay, false));
+            return true;
+        };
+        let rests = guacamole::scripts::join_waits(&run.vm);
+        if rests {
+            self.rested.push(run.steps - self.owed_at);
+        }
+        if left > 0 {
+            self.stage = Some((left - 1, requested));
+            return false;
+        }
+        if self.waits && rests {
+            self.waited += 1;
+            return false;
+        }
+        let at = run.steps - self.owed_at;
+        if !requested {
+            run.request()
+                .unwrap_or_else(|h| panic!("his file's request after the game: {h}"));
+            self.stage = Some((0, true));
+        } else {
+            self.stage = None;
+            self.ended = Some(run.activate().map(|()| at).map_err(|h| h.to_string()));
+        }
+        false
+    }
+}
+
 /// Steps until his minion's spawn sequence has let him go (his behaviour
 /// past `disabled`: `Portal - Minion Spawn Sequence` holds a joined minion
 /// under designer control while his spawn clip plays), at most `cap`; the

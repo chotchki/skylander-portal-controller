@@ -2198,8 +2198,14 @@ fn judge_portal(
     let on_portal = current.is_some_and(|c| matches!(c.screen, TvScreen::Portal { .. }));
     // The portal let rest by the game's pause (AS.125): its alert stands as
     // it stood until the game's unpaused, as the original's portal answers
-    // no figure then.
-    let rests = on_portal && play.inside.is_some() && suspended.is_some_and(|s| s.0);
+    // no figure then. Not with no hero in (openspec AS.1320): one whose
+    // join failed under the pause (he keeps his card) leaves the level held
+    // with nothing to step its scripts, so the screen that paused it could
+    // never pass; the call for a Skylander shows instead, and the one put on
+    // comes in, his join waiting out the pause (`scripts::join_waits`).
+    let rests = on_portal
+        && play.inside.as_ref().is_some_and(|i| i.hero.is_some())
+        && suspended.is_some_and(|s| s.0);
     let alert = match turntables.shelf().filter(|_| on_portal) {
         Some(_) if rests => play.alert,
         Some(shelf) => {
@@ -7751,6 +7757,43 @@ mod tests {
         until(&mut app, "the second one in", |a| mode(a) == Mode::Level);
         let c = app.world().resource::<Play>().candidate.as_ref().unwrap();
         assert_eq!(c.slot.as_u8(), 3, "the other comes in in his place");
+    }
+
+    /// AS.1320 (chotchki's playtest of 2026-11-29, capture
+    /// `2026-11-29T20-29-51.348Z-pad`): a hero whose scripts don't run
+    /// (he keeps his card) while the scripts rest the portal leaves no hero
+    /// in; the portal calls for a Skylander rather than holding its alert
+    /// as it stood (none, the level held with nothing stepping it), and the
+    /// figure put back brings him in under the rest.
+    #[test]
+    fn a_hero_kept_out_under_the_scripts_rest_leaves_the_portal_calling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, _pad) = walking(tmp.path());
+        app.insert_resource(PortalSuspended(true));
+        for _ in 0..5 {
+            app.update();
+            assert_eq!(alert(&app), None, "no alert under the rest, him in");
+        }
+        let hero = app.world().resource::<Play>().on_stage().unwrap().hero;
+        app.world_mut().entity_mut(hero).insert((
+            hero_scripts::KeepsCard("his minion didn't activate: the test's".into()),
+            HeroRun::for_test(
+                "009_Eruptor",
+                SlotIndex::new(0).unwrap(),
+                Join::Off("the test's".into()),
+            ),
+        ));
+        until(&mut app, "the call for a Skylander", |a| {
+            alert(a) == Some(Alert::PlaceSkylander)
+        });
+        assert!(app.world().resource::<Play>().on_stage().is_none());
+        clear(&mut app, 0);
+        app.update();
+        place(&mut app, 0, ERUPTOR, "Eruptor");
+        until(&mut app, "him in again under the rest", |a| {
+            a.world().resource::<Play>().on_stage().is_some() && alert(a).is_none()
+        });
+        assert!(app.world().resource::<PortalSuspended>().0, "still resting");
     }
 
     /// AS.125's review: the rest is read off the level's run each frame,
