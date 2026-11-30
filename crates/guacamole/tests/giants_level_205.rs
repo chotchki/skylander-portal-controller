@@ -48,11 +48,13 @@ fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, actions: [bool; 4]
     note_beds(run);
 }
 
+/// A probe's look at the run after a step ([`LOOK`]).
+type Look = Box<dyn FnMut(&Run)>;
+
 thread_local! {
     /// A probe's look at the run after each step of [`fangs_games_backed`]'s
     /// loop (openspec AS.1323's reads), if one's set.
-    static LOOK: std::cell::RefCell<Option<Box<dyn FnMut(&Run)>>> =
-        std::cell::RefCell::new(None);
+    static LOOK: std::cell::RefCell<Option<Look>> = std::cell::RefCell::new(None);
     /// The music and ambience plays (`mu_*`, `am_*`) this test's run has
     /// started, each as it was first seen: the step, its name and the sound
     /// clock it started on ([`note_beds`]).
