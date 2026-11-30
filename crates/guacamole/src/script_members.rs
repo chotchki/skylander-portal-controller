@@ -12005,6 +12005,21 @@ mod fight_tests {
         );
         ask(&mut w, &mut e, &bare);
         assert!(playing(&w, C2).is_empty());
+        // Nor a clip that isn't its own idle, walk or run: its own slot 2,
+        // another's idle (the review's own-clips guard).
+        for named in [clip(&mut w, person, 2), theirs] {
+            let turn = op(
+                Class::TurnTo,
+                C1,
+                vec![
+                    ("_facingRHS", Some(Value::Float(45.0))),
+                    ("_NP", Some(named)),
+                ],
+                Vec::new(),
+            );
+            ask(&mut w, &mut e, &turn);
+            assert_eq!(playing(&w, C1), [idle], "{named:?}");
+        }
     }
 
     /// AS.37: a clip's copies, as `clonedsequence.clones` reads them off
