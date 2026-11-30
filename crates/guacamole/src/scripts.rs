@@ -2390,6 +2390,15 @@ impl ScriptWorld {
             .map(u32::to_be_bytes)
     }
 
+    /// A lightning clone's pieces and freeze as its scripts wrote them
+    /// (openspec AS.1223): Cynder's breath writes each strip's pieces by its
+    /// length and freezes a set as it lets it go.
+    pub fn beam_shape(&self, h: Handle) -> (Option<u16>, Option<bool>) {
+        self.beams
+            .get(&h)
+            .map_or((None, None), |b| (b.segments, b.freeze))
+    }
+
     /// The attach nodes on the origin of the model at `path`, as
     /// [`Self::set_origin_nodes`] and [`Self::add_origin_nodes`] left them.
     pub fn origin_nodes_at(&self, path: &str) -> Option<&[NodePose]> {
@@ -2528,6 +2537,12 @@ impl ScriptWorld {
     /// order: a reader's (openspec AS.440's capture), never a script's.
     pub fn actors(&self) -> impl Iterator<Item = (Handle, &Actor)> {
         self.actors.iter().map(|(h, a)| (*h, a))
+    }
+
+    /// Whether the level's intro is held for a hero ([`hold_intro`]), not
+    /// yet let go (openspec AS.1300).
+    pub fn intro_waiting(&self) -> bool {
+        self.intro_held.is_some()
     }
 
     /// Each file placement's handle, by its object.
@@ -7027,6 +7042,8 @@ mod tests {
                 width: 0.3048,
                 tint: [1, 2, 3, 4],
                 taper: 0,
+                segments: 4,
+                freeze: false,
                 at: None,
             },
         )]));
@@ -7088,6 +7105,31 @@ mod tests {
         // Its end taken off, no beam.
         world.actors.get_mut(&handles[&GRUNT]).unwrap().removed = true;
         assert_eq!(world.beam_end(900, &mut NoEngine), None);
+        // openspec AS.1223: its pieces and freeze read its file's until a
+        // script writes them, then the clone's own, for the TV; the
+        // template keeps its file's.
+        let segs = |r| at("segmentgenerator", "segment count", Some(r));
+        let freeze = |r| at("lightningfields", "freeze animation", Some(r));
+        assert_eq!(world.get(&segs(beam), &mut NoEngine), Ok(Value::Int(4)));
+        assert_eq!(world.get(&freeze(beam), &mut NoEngine), Ok(Value::Int(0)));
+        assert_eq!(world.beam_shape(900), (None, None));
+        world
+            .set(&segs(beam), Value::Int(7), &mut NoEngine)
+            .unwrap();
+        world
+            .set(&freeze(beam), Value::Int(1), &mut NoEngine)
+            .unwrap();
+        assert_eq!(world.get(&segs(beam), &mut NoEngine), Ok(Value::Int(7)));
+        assert_eq!(world.get(&freeze(beam), &mut NoEngine), Ok(Value::Int(1)));
+        assert_eq!(world.beam_shape(900), (Some(7), Some(true)));
+        assert_eq!(
+            world.get(&segs(Value::Object(BEAM)), &mut NoEngine),
+            Ok(Value::Int(4))
+        );
+        assert_eq!(
+            world.set(&freeze(Value::Entity(901)), Value::Int(1), &mut NoEngine),
+            Err(HostFault::Nothing)
+        );
     }
 
     /// openspec AS.1125: a level's lightning answers its file's taper (what
@@ -7124,6 +7166,8 @@ mod tests {
             width: 0.3048,
             tint: [1, 2, 3, 4],
             taper: 2,
+            segments: 4,
+            freeze: false,
             at,
         };
         world.set_lightning(HashMap::from([
@@ -7219,6 +7263,8 @@ mod tests {
                 width: 1.4,
                 tint: [255; 4],
                 taper: 0,
+                segments: 4,
+                freeze: false,
                 at: None,
             },
         )]));

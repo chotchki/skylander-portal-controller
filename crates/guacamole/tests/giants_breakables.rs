@@ -2162,3 +2162,99 @@ fn cynders_breath_breaks_what_the_oracles_did_and_a_capture_keeps_its_pick() {
     }
     println!("{:.2?}; load after: {}", started.elapsed(), load());
 }
+
+/// openspec AS.1223: Cynder's breath at anchor A keeps a strip lit on every
+/// step of a held press once its first set is made, as the original's
+/// frames there show strips on 9 flips straight. Her script lets each set
+/// go by taking its end off, freezing it and sliding its tint's alpha to
+/// nothing over 0.05 s while the next set is built; our host kept neither
+/// the freeze nor the pieces she writes, so the TV drew each set 3 steps in
+/// 5. Lit here: a clone of her breath in play, its alpha over 0, and an end
+/// or a freeze to hold its shape by. Each strip's pieces are her write, by
+/// its length.
+#[test]
+#[ignore = "needs a Giants extract (GUAC_EXTRACT_DIR)"]
+fn cynders_strips_stay_lit_through_their_fades() {
+    let started = Instant::now();
+    println!("load at start: {}", load());
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        "level_213_tutotial",
+        Setup {
+            character: Some(CYNDER),
+            lightning: true,
+            spawn_lightning: true,
+            props: true,
+            interface: true,
+            posed_rigs: true,
+            ..Setup::default()
+        },
+    );
+    run.world.skip_cutscenes = true;
+    for _ in 0..2 {
+        let _ = run.step_play();
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let idle = pad([false; 4], Stick::CENTRED);
+    for _ in 0..120 {
+        run.bench.pads[0] = idle;
+        let _ = run.step_play();
+    }
+    let her = Vec3::new(31.183_895, 51.445_747, -73.003_81);
+    let pot = run.at("pottery_1(11)");
+    let facing = (pot.x - her.x).atan2(pot.z - her.z).to_degrees();
+    for _ in 0..30 {
+        run.put(her, facing);
+        run.bench.pads[0] = idle;
+        let _ = run.step_play();
+    }
+    let mut lit_by_step = Vec::new();
+    let (mut fading, mut frozen, mut pieces) = (0, 0, Vec::new());
+    for k in 0..40u32 {
+        run.bench.pads[0] = pad([k < 30, false, false, false], Stick::CENTRED);
+        let _ = run.step_play();
+        let mut lit = 0;
+        for h in run.world.clones() {
+            if run.world.emitter_of(h) != Some("032_Lightning_Breath")
+                || run.world.actor(h).is_none_or(|a| a.removed)
+            {
+                continue;
+            }
+            let alpha = run.world.beam_tint(h).map_or(255, |t| t[3]);
+            let (segments, freeze) = run.world.beam_shape(h);
+            let ended = run
+                .world
+                .beam_end(h, &mut guacamole::script_engine::NoEngine)
+                .is_some();
+            if freeze == Some(true) {
+                frozen += 1;
+                if !ended && (1..255).contains(&alpha) {
+                    fading += 1;
+                }
+            }
+            if alpha > 0 && (ended || freeze == Some(true)) {
+                lit += 1;
+            }
+            if ended && let Some(n) = segments {
+                pieces.push(n);
+            }
+        }
+        lit_by_step.push(lit);
+    }
+    let first = lit_by_step
+        .iter()
+        .position(|&n| n > 0)
+        .expect("a strip lit");
+    let dark: Vec<usize> = (first..30).filter(|&k| lit_by_step[k] == 0).collect();
+    println!(
+        "lit by step {lit_by_step:?}; frozen reads {frozen}, fading {fading}; pieces {pieces:?}; {:.2?}; load after: {}",
+        started.elapsed(),
+        load()
+    );
+    assert!(dark.is_empty(), "dark steps in the press: {dark:?}");
+    assert!(fading > 0, "no set faded by its alpha");
+    assert!(
+        !pieces.is_empty() && pieces.iter().all(|&n| n < 15),
+        "her pieces by length, under her file's 15 at this reach: {pieces:?}"
+    );
+}

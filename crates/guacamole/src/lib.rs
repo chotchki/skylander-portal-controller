@@ -40,6 +40,7 @@ pub mod picks;
 pub mod player_loop;
 pub mod prompt;
 pub mod props;
+pub mod screen_fade;
 pub mod script_engine;
 mod script_members;
 pub mod scripts;

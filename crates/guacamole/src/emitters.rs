@@ -512,6 +512,12 @@ pub(crate) fn step_systems(
             Source::Clone(clone) => world.as_deref().and_then(|w| w.beam_tint(clone.to_bits())),
             Source::Placed(_) => None,
         };
+        let (segments, freeze) = match system.source {
+            Source::Clone(clone) => world
+                .as_deref()
+                .map_or((None, None), |w| w.beam_shape(clone.to_bits())),
+            Source::Placed(_) => (None, None),
+        };
         for (k, (state, g)) in system
             .generators
             .iter_mut()
@@ -522,6 +528,8 @@ pub(crate) fn step_systems(
                 state.target = beam.map(|(end, _)| Vec3::from_array(end));
                 state.width = beam.and_then(|(_, w)| w);
                 state.tint = tint;
+                state.segments = segments;
+                state.freeze = freeze;
             }
             let was_off_for = state.off_for;
             state.step(g, system.place, system.on, dt, &mut rng.0);
@@ -613,8 +621,11 @@ pub(crate) fn step_systems(
                 .map(|seg| faded(seg, alpha));
             let shown = match laid.as_ref().map(static_mesh) {
                 Some(Ok(m)) => {
+                    // A frozen strip its scripts took the end off reports
+                    // the end it last drew (openspec AS.1223).
+                    let end = beam.or_else(|| state.points.last().map(|p| (p.at.to_array(), None)));
                     if let (guac_ir::particle::Kind::Lightning(_), Some((end, width))) =
-                        (&g.kind, beam)
+                        (&g.kind, end)
                         && now.beams.len() < 16
                     {
                         now.beams.push(BeamDrawn {

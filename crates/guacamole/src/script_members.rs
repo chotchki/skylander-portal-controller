@@ -89,6 +89,8 @@ pub(crate) enum Member {
     LightningTint,
     LightningTarget,
     LightningTaper,
+    LightningSegments,
+    LightningFreeze,
     GeneratorUnanswered,
     // AH.16's: the console and the game, placements' numbers, the pads and
     // the portal.
@@ -330,6 +332,16 @@ impl Member {
         );
         add("lightningfields", "target", Member::LightningTarget);
         add("segmentgenerator", "taper", Member::LightningTaper);
+        add(
+            "segmentgenerator",
+            "segment count",
+            Member::LightningSegments,
+        );
+        add(
+            "lightningfields",
+            "freeze animation",
+            Member::LightningFreeze,
+        );
         for (ns, name, _) in crate::lightning::UNANSWERED {
             add(ns, name, Member::GeneratorUnanswered);
         }
@@ -1773,6 +1785,17 @@ impl ScriptWorld {
                 let (_, t) = self.lightning_of(r).ok_or(HostFault::Nothing)?;
                 Value::Int(i32::from(t.taper))
             }
+            // Its pieces and freeze, written or its file's (openspec AS.1223).
+            Member::LightningSegments | Member::LightningFreeze => {
+                let r = recv.ok_or(HostFault::Nothing)?;
+                let (_, t) = self.lightning_of(r).ok_or(HostFault::Nothing)?;
+                let b = self.handle(r).and_then(|h| self.beams.get(&h));
+                if m == Member::LightningSegments {
+                    Value::Int(i32::from(b.and_then(|b| b.segments).unwrap_or(t.segments)))
+                } else {
+                    Value::Int(i32::from(b.and_then(|b| b.freeze).unwrap_or(t.freeze)))
+                }
+            }
             Member::Generators | Member::GeneratorUnanswered => return Err(HostFault::Nothing),
             // A node's root is the actor it's on (openspec AS.47: a scene's
             // actor attached to the camera rig's node reads the rig by it);
@@ -2611,7 +2634,11 @@ impl ScriptWorld {
             }
             // What a script writes of a lightning clone's beam (openspec
             // AS.700); a template's own values stay as its file has them.
-            Member::LightningWidth | Member::LightningTint | Member::LightningTarget => {
+            Member::LightningWidth
+            | Member::LightningTint
+            | Member::LightningTarget
+            | Member::LightningSegments
+            | Member::LightningFreeze => {
                 let r = recv.ok_or(HostFault::Nothing)?;
                 self.lightning_of(r).ok_or(HostFault::Nothing)?;
                 let h = actor.ok_or(HostFault::Nothing)?;
@@ -2622,6 +2649,10 @@ impl ScriptWorld {
                         Value::Color(c) => beam.tint = Some(c),
                         _ => return Err(HostFault::Nothing),
                     },
+                    Member::LightningSegments => {
+                        beam.segments = Some(float(v)?.clamp(0.0, f32::from(u16::MAX)) as u16)
+                    }
+                    Member::LightningFreeze => beam.freeze = Some(float(v)? != 0.0),
                     _ => beam.target = v,
                 }
             }
@@ -4173,7 +4204,11 @@ impl ScriptWorld {
     }
 
     /// Its solid as the seam's query shape, posed where it stands: a hero's
-    /// his controller's.
+    /// his controller's; anything else's turned by its own angles under the
+    /// turn of the actor it hangs on, as it's drawn (openspec AS.1262: 203's
+    /// crushers hang a damage zone spawned at facing 0 on themselves, facing
+    /// 90; read at 0, its 22 ft lay along the conveyor, past the drawn head
+    /// on both sides, and hurt a hero between two crushers).
     fn query(&self, h: Handle, engine: &mut dyn Engine) -> Option<(Shape, Pose)> {
         if let Some(hero) = engine.hero(h) {
             let solid = *hero.solid();
@@ -4184,7 +4219,8 @@ impl ScriptWorld {
         }
         let a = self.actors.get(&h)?;
         let solid = a.havok()?;
-        let rotation = guac_motion::solid::euler([a.angles.tilt, a.angles.facing, a.angles.roll]);
+        let rotation = a.carried.unwrap_or(Quat::IDENTITY)
+            * guac_motion::solid::euler([a.angles.tilt, a.angles.facing, a.angles.roll]);
         Some((
             solid.grown(0.0),
             solid.pose(Pose::new(a.position, rotation)),
@@ -7155,6 +7191,50 @@ mod tests {
         );
         w.actors.get_mut(&HERO).unwrap().attach = Value::Null;
         assert!(!w.hang_at(HERO, to, &mut e), "hung from nothing");
+    }
+
+    /// openspec AS.1262: a box hung on an actor that turns it (`carried`)
+    /// touches as it's drawn: a 12 x 22 ft zone at facing 0 on a crusher
+    /// facing 90 lies 22 ft across x, so a hero-sized ball 2.8 m along z
+    /// (inside the unturned box) is clear of it and one 2.8 m along x isn't.
+    #[test]
+    fn a_hung_box_touches_turned_with_what_it_hangs_on() {
+        let mut e = bench();
+        let mut w = world();
+        let (zone, ball_h) = (0x6000_0041, 0x6000_0042);
+        let mut z = Actor::blank();
+        z.solid = Solid {
+            width: 12.0,
+            length: 22.0,
+            height: 14.0,
+            shape: 1,
+            ..Solid::default()
+        };
+        z.carried = Some(Quat::from_rotation_y(90f32.to_radians()));
+        w.actors.insert(zone, z);
+        let mut b = ball(Vec3::new(0.0, 1.0, 2.8), 0.0);
+        b.solid.width = 1.0;
+        b.solid.offset = [0.0; 3];
+        w.actors.insert(ball_h, b);
+        let touch = |w: &mut ScriptWorld, e: &mut Bench| {
+            let a = at(
+                "positionmeasurement",
+                "collision",
+                Some(Value::Entity(ball_h)),
+                Some(Value::Entity(zone)),
+            );
+            w.get_member(&a, Member::Collision, e)
+        };
+        assert_eq!(touch(&mut w, &mut e), Ok(Value::Int(0)), "clear along z");
+        w.actors.get_mut(&ball_h).unwrap().position = Vec3::new(2.8, 1.0, 0.0);
+        assert_eq!(touch(&mut w, &mut e), Ok(Value::Int(1)), "in it along x");
+        // Hung on nothing that turns it, it lies along z as its own angles say.
+        w.actors.get_mut(&zone).unwrap().carried = None;
+        assert_eq!(
+            touch(&mut w, &mut e),
+            Ok(Value::Int(0)),
+            "unturned, along z"
+        );
     }
 
     /// openspec AS.76: the ray caster's collision picks what the ray passes

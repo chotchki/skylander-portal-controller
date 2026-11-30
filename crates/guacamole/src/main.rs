@@ -28,6 +28,7 @@ mod collected_box;
 mod completion;
 mod completion_motion;
 mod creatures;
+mod cutscene_fade;
 mod darkness;
 mod defeat;
 mod desk;
@@ -646,6 +647,7 @@ fn run_tv(
             hud::HudPlugin,
             defeat::DefeatPlugin,
             darkness::DarknessPlugin,
+            cutscene_fade::CutsceneFadePlugin,
             // AU.6: a dialogue's yes-or-no question over the level.
             yes_no::YesNoPlugin,
             // AS.441: a collected item's box over the level.

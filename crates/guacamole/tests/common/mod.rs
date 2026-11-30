@@ -1293,6 +1293,11 @@ pub struct Setup {
     /// AS.700): without it a reflect beam's end and width written through
     /// `particleinfo.generators` reach nothing, as before.
     pub lightning: bool,
+    /// The walker's own archive's lightning emitters by name, as the TV's
+    /// join sets the spawn archives' (`hero_scripts`, openspec AS.714):
+    /// without it his bolt's end, tint, pieces and freeze written through
+    /// `particleinfo.generators` reach nothing (openspec AS.1223).
+    pub spawn_lightning: bool,
     /// A creature staged by name as the TV's stage stages one (openspec
     /// AS.680, `guacamole::staging`): listed and walked, nothing else set.
     pub stage: Option<&'static str>,
@@ -1697,6 +1702,11 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
         let part =
             guac_extract::particles::level_emitters(&igzs[LEVEL as usize], level, identity()).ir;
         world.set_lightning(guacamole::lightning::templates(LEVEL, &part));
+    }
+    if setup.spawn_lightning {
+        let archive = &archives[ERUPTOR as usize];
+        let read = guac_extract::particles::emitters(&igzs[ERUPTOR as usize], archive, identity());
+        world.set_spawn_lightning(guacamole::lightning::spawn_templates(&read.ir.emitters));
     }
     let template = match &walker {
         Some(w) => w.template.expect("his template"),
@@ -2373,4 +2383,81 @@ pub fn way_to(run: &Run, from: Vec3, to: Vec3) -> (Vec<Vec3>, f32) {
     }
     way.reverse();
     (way, cells[end].distance(to))
+}
+
+/// Each step's cutscene screen fade as the TV reads it
+/// (`guacamole::screen_fade`, openspec AS.1251, AS.1280): its spans (steps
+/// running with a fade over 0, the strongest, its colour and whether a
+/// scene was up on every step of it) and the steps a fade read with no
+/// cutscene up at all, which on the TV is a screen covered with play
+/// running under it (a cutscene between its scenes, as the departure's
+/// last fade to black, counts as up).
+#[derive(Debug, Default)]
+pub struct FadeTrace {
+    pub spans: Vec<FadeSpan>,
+    pub loose: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FadeSpan {
+    pub from: u32,
+    pub to: u32,
+    pub strongest: [u8; 4],
+    pub last: [u8; 4],
+    pub in_scene: bool,
+}
+
+impl FadeTrace {
+    pub fn read(&mut self, run: &Run) {
+        let Some(c) = guacamole::screen_fade::screen_fade(&run.vm, &run.world) else {
+            return;
+        };
+        let scene = scene_of(run).is_some();
+        let step = run.steps;
+        if cutscene_name(run).is_none() {
+            self.loose.push(step);
+        }
+        match self.spans.last_mut() {
+            Some(s) if s.to + 1 == step => {
+                s.to = step;
+                s.last = c;
+                s.in_scene &= scene;
+                if c[3] > s.strongest[3] {
+                    s.strongest = c;
+                }
+            }
+            _ => self.spans.push(FadeSpan {
+                from: step,
+                to: step,
+                strongest: c,
+                last: c,
+                in_scene: scene,
+            }),
+        }
+    }
+
+    /// The spans as `from-to rgb@strongest>last`, `!` where a step of one
+    /// had no scene up.
+    pub fn summary(&self) -> String {
+        let spans: Vec<String> = self
+            .spans
+            .iter()
+            .map(|s| {
+                let [r, g, b, a] = s.strongest;
+                format!(
+                    "{}-{} ({r},{g},{b})@{a}>{}{}",
+                    s.from,
+                    s.to,
+                    s.last[3],
+                    if s.in_scene { "" } else { "!" }
+                )
+            })
+            .collect();
+        format!(
+            "{} spans [{}]; {} steps with no scene up",
+            spans.len(),
+            spans.join(", "),
+            self.loose.len()
+        )
+    }
 }

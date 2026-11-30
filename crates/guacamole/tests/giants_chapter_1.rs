@@ -29,6 +29,8 @@ struct Walk {
     /// Each hat met hanging on an actor taken off, drawn nowhere (AS.186),
     /// with whom it hangs on.
     hidden: Vec<(Handle, String)>,
+    /// Every step's cutscene screen fade (openspec AS.1280).
+    fades: FadeTrace,
 }
 
 const TURBAN: &str = "Turban_hat";
@@ -79,6 +81,7 @@ impl Walk {
         };
         let stopped = self.run.step_play().unwrap();
         self.stops.extend(stopped.iter().map(ToString::to_string));
+        self.fades.read(&self.run);
         if self.run.steps.is_multiple_of(10) {
             self.watch_people();
         }
@@ -344,6 +347,7 @@ fn into_the_cave() -> Walk {
         people: PEOPLE.iter().map(|_| Met::default()).collect(),
         hats: Vec::new(),
         hidden: Vec::new(),
+        fades: FadeTrace::default(),
     };
     w.still(60);
     w.run.put(Vec3::new(15.6, 22.4, -31.0), 90.0);
@@ -586,6 +590,11 @@ fn chapter_1_is_walked_from_its_cave_to_its_end() {
         Some("level_214_tutotial_2")
     );
     people_met(&w);
+    // openspec AS.1280: no cutscene fade over the screen with no cutscene
+    // up (the posts' and the outro's fades go with their cutscenes'
+    // shutdowns).
+    println!("fades: {}", w.fades.summary());
+    assert!(w.fades.loose.is_empty(), "{}", w.fades.summary());
     assert!(w.stops.is_empty(), "{:#?}", w.stops);
 }
 
