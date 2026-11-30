@@ -784,11 +784,29 @@ A level's own emitter whose generator is a lightning SHALL be drawn as a strip f
 - **THEN** each runs to its emitter's file place on the ship, lit 4 steps until the scripts blank its tint, and is taken off 30 steps after it was made (TV, every frame kept: sky 6929-6932, strike 6988-6991)
 
 ### Requirement: A hero's lightning draws to its target
-A spawn archive's emitter whose generator is a lightning (a hero's attack, the level-up's) SHALL draw as a level's does, to the end its clone's scripts set, an actor or an actor's attach node, where that actor stands as it's drawn that frame (a hero where his controller holds him); with none set it SHALL draw nothing.
+A spawn archive's emitter whose generator is a lightning (a hero's attack, the level-up's) SHALL draw as a level's does, to the end its clone's scripts set, an actor or an actor's attach node, where that actor stands as it's drawn that frame; with none set it SHALL draw nothing, unless its scripts froze it once drawn: then it SHALL keep its last shape while its clone stands. Its pieces SHALL be the count its scripts write, its colour at a sprite's strength.
 
 #### Scenario: Lightning Rod's thrown bolt
 - **WHEN** Lightning Rod throws his bolt
 - **THEN** a lightning runs along the projectile from node to node as it flies, and a streak from where it left his hand to the projectile
+
+#### Scenario: Cynder's breath held
+- **WHEN** Cynder breathes at 213's anchor A with the attack held
+- **THEN** strips are drawn on every step of the hold, each set lit 2 steps then frozen and faded out over 0.05 s while the next is built, each strip in pieces by its length (headless: 1-12 against her file's 15)
+
+### Requirement: A cutscene's screen fade draws
+A cutscene's fade (`Cutscene Camera - FX - Fade Out/In`) SHALL draw over the level and its HUD as one full-screen colour at the colour and alpha its sprite holds, the strongest of the steps since the last frame, so a fade that lives a step shows on a frame. No fade SHALL show once its cutscene is over: each intro played or skipped under a fade, and chapter 1's posts and outro, read clear from their scene's end on.
+
+#### Scenario: Flynn's bolts flash the screen
+- **WHEN** the hub's departure for 205 makes its sky bolt, then its strike
+- **THEN** the screen whites at alpha 100 for 3 steps, then at alpha 200 for 4 (headless 3230-3232 and 3289-3292; TV 6358-6360 and 6417-6420)
+
+### Requirement: A level's intro opens on black
+A level whose intro the TV holds for its hero SHALL show no frame of the bare level before the intro's scene: from the hold until the scripts' first fade, the screen SHALL be the intro's opening black while a hero is in or on his way, as the original's intro goes at the level's start and its first step cuts to black. A hero whose scripts are off SHALL see the level.
+
+#### Scenario: A level change into an intro
+- **WHEN** the hero is carried from one level into the next, whose intro waits for his entry beam
+- **THEN** the screen is black from the new level's first frame and the intro clears it over its own fade
 
 ### Requirement: A turn a script writes on a node-hung piece holds
 What hangs on a node SHALL draw each axis a script wrote, by an absolute or a relative facing, tilt or roll, as written, and the rest as the node turns: Sprocket's turret top turns with the stick on the TV (343, then 285 after the stick right and 99 after left, where it read 0 throughout), level 214's turret hatch holds its 90 degree turn where it took its node's 351, and a turret's ball keeps the aim its script writes each step.
@@ -831,3 +849,14 @@ While the original's pause holds the game with the portal's own pause unmarked, 
 #### Scenario: Given back under the loot report
 - **WHEN** a won game gives Hex back and the loot report pauses the game before her join is asked
 - **THEN** her join waits until the report is accepted, she joins where she stood and walks, and no alert draws over the report
+
+### Requirement: A playtest's earlier reports show where they were made
+In a test build, a capture SHALL be kept as a report, and a report on the hero's level within 8 m flat and 4 m up SHALL light a badge under the join code: check this when the session claims a fix the build carries, open otherwise, reported already when this build made it. A capture press near one SHALL show the nearest on the note prompt, answered cleared (gone on every build) or still an issue (quiet on this build). All cleared with nothing typed SHALL close the prompt and drop the capture.
+
+#### Scenario: chotchki checks a fix on a later build
+- **WHEN** he stands where he captured on an earlier build, the session's claim says fixed, and he presses capture and the top face button
+- **THEN** the badge read check this before the press, his answer is a line in the flag folder's reviews, the prompt closes by itself and the badge is gone there after
+
+#### Scenario: chotchki finds a report still wrong
+- **WHEN** he answers still an issue on the card, types what it looks like now and saves
+- **THEN** the prompt waits for him after the answer, and the capture kept names the report it follows

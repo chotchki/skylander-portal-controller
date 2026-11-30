@@ -537,13 +537,13 @@ fn a_lightning_runs_from_its_generator_to_its_target() {
         [[0.0, 0.0], [1.0, 0.0], [0.0, 0.25], [1.0, 0.25]],
         "{ends:?}"
     );
-    // Its own width, then the scripts'; its colour halved for the shader's
-    // doubling, its alpha as stored.
+    // Its own width, then the scripts'; its colour as stored, a sprite's
+    // 0x7F full strength (openspec AS.1223), its alpha as stored.
     let across = |seg: &guac_ir::model::Segment| {
         Vec3::from_array(seg.positions[0]).distance(Vec3::from_array(seg.positions[3]))
     };
     assert!((across(&seg) - 0.5).abs() < 1e-4, "{}", across(&seg));
-    assert_eq!(seg.colors.as_ref().unwrap()[0], [128, 64, 32, 255]);
+    assert_eq!(seg.colors.as_ref().unwrap()[0], [255, 128, 64, 255]);
     s.width = Some(1.5);
     let seg = segment(&s, &g, STILL, view, Vec3::ZERO, 0).unwrap();
     assert!((across(&seg) - 1.5).abs() < 1e-4, "{}", across(&seg));
@@ -573,6 +573,116 @@ fn a_lightning_runs_from_its_generator_to_its_target() {
     // Off, gone at once.
     s.step(&g, STILL, false, 1.0 / 60.0, &mut rng);
     assert!(!s.live());
+}
+
+/// openspec AS.1223: Cynder's breath lets each set go by taking its end
+/// off, freezing it and fading its tint's alpha out over 0.05 s; a frozen
+/// strip whose end goes keeps the shape it last drew while its clone's in
+/// play, and fades by the alpha written. Unfrozen, or once off, nothing.
+#[test]
+fn a_frozen_lightning_whose_end_goes_keeps_its_last_shape_until_taken_off() {
+    let bolt = Lightning {
+        taper: 2,
+        segments: 15,
+        scroll_uv_percent: 0.0,
+        scale_uv_percent: 50.0,
+        width: 0.25,
+        colour: [255, 129, 255, 255],
+        chaos_percent: 40.0,
+        chaos_constrained: false,
+        freeze: false,
+    };
+    let g = generator(Kind::Lightning(bolt));
+    let mut rng = Cosmetic::new(3);
+    let to = Vec3::new(6.0, 0.0, 0.0);
+    let lit = |freeze: Option<bool>, rng: &mut Cosmetic| {
+        let mut s = GeneratorState {
+            target: Some(to),
+            freeze,
+            ..GeneratorState::default()
+        };
+        s.step(&g, STILL, true, 1.0 / 60.0, rng);
+        assert_eq!(s.points.len(), 16);
+        s
+    };
+    // The file's freeze is off: its end taken off, nothing.
+    let mut s = lit(None, &mut rng);
+    s.target = None;
+    s.step(&g, STILL, true, 1.0 / 60.0, &mut rng);
+    assert!(!s.live(), "unfrozen, its end gone, nothing");
+    // Its scripts froze it: the last shape held, step after step.
+    let mut s = lit(Some(true), &mut rng);
+    let shape: Vec<Vec3> = s.points.iter().map(|p| p.at).collect();
+    s.target = None;
+    for _ in 0..3 {
+        s.step(&g, STILL, true, 1.0 / 60.0, &mut rng);
+        assert_eq!(shape, s.points.iter().map(|p| p.at).collect::<Vec<_>>());
+    }
+    let view = View {
+        right: Vec3::X,
+        up: Vec3::Y,
+        eye: Vec3::new(3.0, 0.0, 10.0),
+    };
+    // Drawn at the alpha its fade wrote.
+    s.tint = Some([255, 129, 255, 96]);
+    let seg = segment(&s, &g, STILL, view, Vec3::ZERO, 0).expect("drawn");
+    assert_eq!(seg.positions.len(), 15 * 4);
+    assert!(
+        seg.colors
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|c| *c == [255, 129, 255, 96])
+    );
+    // Taken off, gone.
+    s.step(&g, STILL, false, 1.0 / 60.0, &mut rng);
+    assert!(!s.live(), "off, nothing");
+    // Frozen but never drawn: nothing to hold.
+    let mut s = GeneratorState {
+        freeze: Some(true),
+        ..GeneratorState::default()
+    };
+    s.step(&g, STILL, true, 1.0 / 60.0, &mut rng);
+    assert!(!s.live());
+}
+
+/// openspec AS.1223: a lightning lays the pieces its clone's scripts wrote
+/// (Cynder's breath: a strip's length over her range, times 15), else its
+/// file's.
+#[test]
+fn a_lightning_lays_the_pieces_its_scripts_wrote() {
+    let bolt = Lightning {
+        taper: 0,
+        segments: 15,
+        scroll_uv_percent: 0.0,
+        scale_uv_percent: 100.0,
+        width: 0.25,
+        colour: [255; 4],
+        chaos_percent: 40.0,
+        chaos_constrained: false,
+        freeze: false,
+    };
+    let g = generator(Kind::Lightning(bolt));
+    let mut rng = Cosmetic::new(5);
+    let mut s = GeneratorState {
+        target: Some(Vec3::new(4.0, 0.0, 0.0)),
+        ..GeneratorState::default()
+    };
+    s.step(&g, STILL, true, 1.0 / 60.0, &mut rng);
+    assert_eq!(s.points.len(), 16, "its file's 15");
+    s.segments = Some(4);
+    s.step(&g, STILL, true, 1.0 / 60.0, &mut rng);
+    assert_eq!(s.points.len(), 5, "the scripts' 4");
+    // Each middle point strays up to 40 % of its one-metre piece.
+    assert!(
+        s.points
+            .iter()
+            .enumerate()
+            .all(|(k, p)| p.at.distance(Vec3::new(k as f32, 0.0, 0.0)) <= 0.4 + 1e-5)
+    );
+    s.segments = Some(0);
+    s.step(&g, STILL, true, 1.0 / 60.0, &mut rng);
+    assert_eq!(s.points.len(), 2, "none written as one");
 }
 
 #[test]

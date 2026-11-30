@@ -22,6 +22,13 @@
 //! lightning no script gives an end ends where its emitter's file places it
 //! ([`Template::at`], our reading: the file holds no end, stand-in ledger
 //! `lightning`).
+//!
+//! Its `freeze animation` and `segment count` are kept per clone where a
+//! script writes them, else the file's (openspec AS.1223): Cynder's breath
+//! writes each strip's pieces by its length and, as it lets a set go, takes
+//! its end off, freezes it and slides its tint's alpha to nothing over
+//! 0.05 s. The TV draws a frozen strip whose end is taken off in the shape
+//! it last drew while that fade runs ([`crate::particles`]).
 
 use std::collections::HashMap;
 
@@ -40,6 +47,8 @@ pub struct Template {
     pub width: f32,
     pub tint: [u8; 4],
     pub taper: u8,
+    pub segments: u16,
+    pub freeze: bool,
     pub at: Option<[f32; 3]>,
 }
 
@@ -51,12 +60,14 @@ impl Template {
 }
 
 /// What the scripts wrote on a lightning clone: its target, its width in
-/// feet and its tint, each where written.
+/// feet, its tint, its pieces and its freeze, each where written.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Beam {
     pub target: Value,
     pub width_feet: Option<f32>,
     pub tint: Option<u32>,
+    pub segments: Option<u16>,
+    pub freeze: Option<bool>,
 }
 
 impl Default for Beam {
@@ -65,6 +76,8 @@ impl Default for Beam {
             target: Value::Null,
             width_feet: None,
             tint: None,
+            segments: None,
+            freeze: None,
         }
     }
 }
@@ -89,6 +102,8 @@ pub fn templates(unit: u16, part: &LevelEmitters) -> HashMap<Obj, Template> {
                     width: l.width,
                     tint: l.colour,
                     taper: l.taper,
+                    segments: l.segments,
+                    freeze: l.freeze,
                     at: Some(p.position),
                 },
             ))
@@ -116,6 +131,8 @@ pub fn spawn_templates<'a>(
                     width: l.width,
                     tint: l.colour,
                     taper: l.taper,
+                    segments: l.segments,
+                    freeze: l.freeze,
                     at: None,
                 },
             ))
@@ -125,7 +142,7 @@ pub fn spawn_templates<'a>(
 
 /// The members the host answers for a lightning (the module docs), each
 /// as the live member table registers it.
-pub const MEMBERS: [(&str, &str, Kind, f32, f32); 5] = [
+pub const MEMBERS: [(&str, &str, Kind, f32, f32); 7] = [
     ("particleinfo", "generators", Kind::Set, 0.0, 0.0),
     ("generatorinfo", "lightning", Kind::Reference, 0.0, 0.0),
     (
@@ -137,12 +154,20 @@ pub const MEMBERS: [(&str, &str, Kind, f32, f32); 5] = [
     ),
     ("lightningfields", "target", Kind::Reference, 0.0, 0.0),
     ("segmentgenerator", "taper", Kind::Int, 0.0, 3.0),
+    (
+        "segmentgenerator",
+        "segment count",
+        Kind::Int,
+        0.0,
+        65_535.0,
+    ),
+    ("lightningfields", "freeze animation", Kind::Int, 0.0, 1.0),
 ];
 
 /// The generator's members the built levels' scripts reach past
 /// `generators` that a lightning answers nothing for, as before (openspec
 /// AS.700's read of 201, 205, 208, 213, 214 and the hub's first stage).
-pub const UNANSWERED: [(&str, &str, Kind); 14] = [
+pub const UNANSWERED: [(&str, &str, Kind); 12] = [
     ("generatorinfo", "ribbon", Kind::Reference),
     ("generatorinfo", "appearance", Kind::Reference),
     ("generatorinfo", "movement", Kind::Reference),
@@ -153,10 +178,8 @@ pub const UNANSWERED: [(&str, &str, Kind); 14] = [
     ("generatorinfo", "start delay", Kind::Float),
     ("segmentgenerator", "uv scroll", Kind::Float),
     ("segmentgenerator", "uv scale", Kind::Float),
-    ("segmentgenerator", "segment count", Kind::Int),
     ("lightningfields", "chaos", Kind::Float),
     ("lightningfields", "constrained", Kind::Int),
-    ("lightningfields", "freeze animation", Kind::Int),
 ];
 
 /// `segmentgenerator.tint color`, kept where a script writes it.
@@ -236,6 +259,8 @@ mod tests {
                 width: 1.4,
                 tint: [1, 2, 3, 4],
                 taper: 0,
+                segments: 4,
+                freeze: false,
                 at: None,
             }
         );

@@ -588,6 +588,8 @@ fn flynns_departure_for_205_draws_its_sky_and_strike_bolts() {
     }
     let mut bolts: std::collections::BTreeMap<u64, Bolt> = std::collections::BTreeMap::new();
     let (mut yes, mut scene) = (None, None);
+    // Each step's screen fade (openspec AS.1251), as runs of one colour.
+    let mut fades: Vec<(u32, u32, [u8; 4])> = Vec::new();
     while run.world.level_change().is_none() {
         let k = run.steps;
         talk_button(&mut run, yes.is_none() && k % 20 == 0);
@@ -617,6 +619,12 @@ fn flynns_departure_for_205_draws_its_sky_and_strike_bolts() {
                 b.dark = Some(run.steps);
             }
         }
+        if let Some(c) = guacamole::screen_fade::screen_fade(&run.vm, &run.world) {
+            match fades.last_mut() {
+                Some((_, to, last)) if *last == c && *to + 1 == run.steps => *to = run.steps,
+                _ => fades.push((run.steps, run.steps, c)),
+            }
+        }
         let since = yes.unwrap_or(run.steps);
         assert!(
             !bolts.is_empty() || run.steps < since + 1500,
@@ -644,6 +652,27 @@ fn flynns_departure_for_205_draws_its_sky_and_strike_bolts() {
         assert!((15..=60).contains(&lived), "in play {lived} steps");
         let dark = b.dark.expect("let go dark") - b.made;
         assert!(dark <= 8, "dark {dark} steps after it's made");
+    }
+    // openspec AS.1251: the scene whites the screen at each bolt, at alpha
+    // 100 within a few steps of the sky bolt and 200 of the strike, each a
+    // flash of under 5 steps (its 0.01 s in, its hold, 0.01 s out: 3 and 4
+    // steps headless); the rest of its fades go to black and back.
+    println!("fades (first step, last step, colour): {fades:?}");
+    for (b, alpha) in bolts.iter().zip([100, 200]) {
+        let flash: Vec<_> = fades
+            .iter()
+            .filter(|(from, _, c)| {
+                c[..3] == [255, 255, 255] && from.abs_diff(b.made) <= 4 && c[3] == alpha
+            })
+            .collect();
+        assert_eq!(
+            flash.len(),
+            1,
+            "white at {alpha} by the bolt made at {}: {fades:?}",
+            b.made
+        );
+        let (from, to, _) = flash[0];
+        assert!(to - from < 4, "a flash, not a fade: {from}-{to}");
     }
     assert!(
         stops.is_empty(),

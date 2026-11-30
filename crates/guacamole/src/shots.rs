@@ -130,7 +130,100 @@ impl Plugin for Shots {
         })
         .add_systems(PostStartup, render_offscreen)
         .add_systems(Last, snap);
+        #[cfg(feature = "test-hooks")]
+        if std::env::var_os("GUAC_TEST_SHOT_BURST").is_some() {
+            app.add_systems(Last, burst.before(snap));
+        }
     }
+}
+
+/// The frames an asked label `burst-<n>` shoots (openspec AS.1270): `n`, 1
+/// to 300 (the shot folder's batch), or none for any other label.
+#[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+fn burst_count(label: &str) -> Option<u32> {
+    label
+        .strip_prefix("burst-")
+        .and_then(|n| n.parse().ok())
+        .filter(|n| (1..=300).contains(n))
+}
+
+/// `test-hooks` with `GUAC_TEST_SHOT_BURST` set (openspec AS.1270): an asked
+/// shot labelled `burst-<n>` shoots the next `n` drawn frames, one each,
+/// with the game's clock held to at most one fixed step a frame while they
+/// run, so a look that lives a few steps (a bolt, a fade) is seen on every
+/// step it's drawn rather than on the frames the Mac's frame rate lands.
+/// Each frame's PNG names the scripts' step, and `burst-frames.txt` beside
+/// them lists that frame's emitters and lightnings. A frame drawn faster
+/// than a step shows the step again: the names say so.
+#[cfg(feature = "test-hooks")]
+#[allow(clippy::type_complexity)]
+fn burst(
+    mut commands: Commands,
+    mut state: ResMut<ShotState>,
+    (asked, log, report): (
+        Option<Res<crate::mirror::AskedShots>>,
+        Option<Res<crate::hero_scripts::ScriptLog>>,
+        Option<Res<crate::emitters::ParticleReport>>,
+    ),
+    (mut clock, fixed, fade): (
+        ResMut<Time<Virtual>>,
+        Res<Time<Fixed>>,
+        Option<Res<crate::cutscene_fade::Fade>>,
+    ),
+    mut run: Local<Option<(u32, u32, Duration)>>,
+) {
+    if run.is_none()
+        && let Some(asked) = asked.as_deref()
+    {
+        let mut q = asked.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = q.iter().position(|l| burst_count(l).is_some()) {
+            let label = q.remove(i);
+            let n = burst_count(&label).unwrap_or(0);
+            *run = Some((n, 0, clock.max_delta()));
+            clock.set_max_delta(fixed.timestep());
+            info!(n, step = ?fixed.timestep(), "shot burst");
+        }
+    }
+    let Some((n, done, before)) = *run else {
+        return;
+    };
+    let Some(target) = state.target.clone() else {
+        return;
+    };
+    state.seq += 1;
+    let step = log
+        .as_deref()
+        .map(crate::hero_scripts::ScriptLog::last)
+        .unwrap_or(0);
+    let path = state
+        .dir
+        .join(format!("{:05}-burst-{done:03}-s{step}.png", state.seq));
+    commands
+        .spawn(Screenshot::image(target))
+        .observe(store(path));
+    if let Some(r) = report.as_deref() {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(state.dir.join("burst-frames.txt"))
+        {
+            let _ = writeln!(
+                f,
+                "{} s{step} emitters={:?} beams={:?} fade={:?}",
+                state.seq,
+                r.emitters,
+                r.beams,
+                fade.as_deref().and_then(|f| f.drawn)
+            );
+        }
+    }
+    *run = if done + 1 >= n {
+        clock.set_max_delta(before);
+        None
+    } else {
+        Some((n, done + 1, before))
+    };
 }
 
 #[derive(Resource)]
@@ -425,6 +518,23 @@ mod tests {
             asked_name(3, "x", "-a255", std::iter::empty()),
             "03-asked-x-a255-cw0.png"
         );
+    }
+
+    /// openspec AS.1270: only `burst-<n>` with n in 1-300 starts a burst.
+    #[test]
+    fn a_burst_label_names_its_frame_count() {
+        assert_eq!(burst_count("burst-1"), Some(1));
+        assert_eq!(burst_count("burst-300"), Some(300));
+        for no in [
+            "burst-0",
+            "burst-301",
+            "burst-",
+            "burst-x",
+            "walkway",
+            "xburst-3",
+        ] {
+            assert_eq!(burst_count(no), None, "{no}");
+        }
     }
 
     #[test]

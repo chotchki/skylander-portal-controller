@@ -28,6 +28,7 @@ mod collected_box;
 mod completion;
 mod completion_motion;
 mod creatures;
+mod cutscene_fade;
 mod darkness;
 mod defeat;
 mod desk;
@@ -36,6 +37,12 @@ mod driver;
 mod emitters;
 mod extraction;
 mod fireworks;
+#[cfg(any(feature = "test-hooks", test))]
+mod flag_card;
+#[cfg(any(feature = "test-hooks", test))]
+mod flag_near;
+#[cfg(any(feature = "test-hooks", test))]
+mod flag_reports;
 mod flags;
 mod held_band;
 mod hero;
@@ -316,6 +323,12 @@ fn playtest_flags(
                 // AS.805: a hand's capture asks for its note, never on a
                 // run nobody sits at.
                 prompts: !posted_pads_only(),
+                // AS.1310: the session's claims on the earlier reports.
+                claims: std::env::var("GUAC_FLAG_CLAIMS")
+                    .ok()
+                    .or_else(|| setup::env().get("GUAC_FLAG_CLAIMS").cloned())
+                    .filter(|c| !c.is_empty())
+                    .map(PathBuf::from),
             })
         }
         Err(flags::FlagDirError::InCheckout { dir, repo }) => {
@@ -634,6 +647,7 @@ fn run_tv(
             hud::HudPlugin,
             defeat::DefeatPlugin,
             darkness::DarknessPlugin,
+            cutscene_fade::CutsceneFadePlugin,
             // AU.6: a dialogue's yes-or-no question over the level.
             yes_no::YesNoPlugin,
             // AS.441: a collected item's box over the level.

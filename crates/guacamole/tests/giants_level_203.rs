@@ -1425,3 +1425,78 @@ fn level_203s_lower_floors_fight_then_the_pad_to_the_second_button_by_his_own_pl
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// openspec AS.1262: crushers a and b from their reset point (a: 5 s a
+/// cycle, at its top 2 s; b: 6.5 s), a walk up the conveyor started at each
+/// quarter second of a's cycle, his health full before each: every hurt
+/// comes with him under a crusher whose drawn head is down on him (16 ft
+/// along the conveyor, its pivot under 4.5 m), and most walks lose nothing.
+/// Each crusher's damage zone (12 x 22 ft, spawned at facing 0 and hung on
+/// its crusher, which faces 90) is read turned with its crusher, as it's
+/// drawn: read at 0 its 22 ft lay along the conveyor, past the drawn head on
+/// each side, and walks were hit at a's spot with a at its top and b down
+/// 4.4 m away.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_crushers_a_and_b_hurt_only_under_their_heads() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = through_the_lower_gate(&mut stops);
+    walk(&mut run, &mut stops, &[RESET_AB], &mut |_| {});
+    let ab = ["203_Crusher_lower_a", "203_Crusher_lower_b"];
+    let mut clean = 0;
+    let mut wrong = Vec::new();
+    for d in (0..300u32).step_by(15) {
+        // a's rise: up from its base.
+        let (mut last, mut low) = (crusher_y(&run, ab[0]), false);
+        hold_until(&mut run, &mut stops, RESET_AB, 1200, &mut |run| {
+            let y = crusher_y(run, ab[0]);
+            low |= y < 4.0;
+            let up = low && y > last + 0.001;
+            last = y;
+            up
+        });
+        let mut waited = 0;
+        hold_until(&mut run, &mut stops, RESET_AB, d + 1, &mut |_| {
+            waited += 1;
+            waited > d
+        });
+        if let Some(m) = run.minion {
+            guacamole::scripts::set_health(&mut run.vm, m, 290);
+        }
+        let mut hp = run.health().unwrap_or(0.0);
+        let mut was = run.hero().pivot.z;
+        let mut hurts = Vec::new();
+        walk(
+            &mut run,
+            &mut stops,
+            &[(-4.3, -270.0), (-4.3, -290.0)],
+            &mut |run| {
+                let now = run.health().unwrap_or(0.0);
+                // Where he stood as the step began: a crusher's hurt puts
+                // him back at the reset point in the same step.
+                let z = std::mem::replace(&mut was, run.hero().pivot.z);
+                if now < hp {
+                    let under = ab.iter().any(|c| {
+                        let at = at(run, c);
+                        (z - at.z).abs() <= 2.44 + 0.6 && at.y < 4.5
+                    });
+                    hurts.push((z, crusher_y(run, ab[0]), crusher_y(run, ab[1]), under));
+                }
+                hp = now;
+            },
+        );
+        println!("{d} steps after a rose: hurts {hurts:?}");
+        clean += usize::from(hurts.is_empty());
+        wrong.extend(hurts.into_iter().filter(|h| !h.3).map(|h| (d, h)));
+        run.put(Vec3::new(RESET_AB.0, 2.4, RESET_AB.1), 180.0);
+        for _ in 0..30 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    println!("clean {clean} of 20");
+    assert!(wrong.is_empty(), "hurt clear of the heads: {wrong:?}");
+    assert!(clean >= 12, "clean {clean} of 20");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
