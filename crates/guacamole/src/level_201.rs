@@ -405,6 +405,10 @@ mod tests {
                 {
                     continue;
                 }
+                // And its undead area's teleporter (openspec AS.1337).
+                if crate::level_205::past_setup_003(level).any(|n| n == *name) {
+                    continue;
+                }
                 let off = level_config(Mode::Play, &files, 5, level);
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),

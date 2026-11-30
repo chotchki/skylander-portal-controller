@@ -311,9 +311,11 @@ mod tests {
             assert_eq!(start(other).count(), 0);
             for &name in &all {
                 assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
-                // 201 and 208 place their own teleporter helpers by the same
-                // name (208's since AS.1214).
-                if name == "TeleporterHelper" && ["level_201", "level_208_ice"].contains(&other) {
+                // 201, 205 and 208 place their own teleporter helpers by the
+                // same name (208's since AS.1214, 205's since AS.1337).
+                if name == "TeleporterHelper"
+                    && ["level_201", "level_205_piratecards", "level_208_ice"].contains(&other)
+                {
                     continue;
                 }
                 assert!(
