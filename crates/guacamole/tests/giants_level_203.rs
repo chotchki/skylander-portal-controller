@@ -1500,3 +1500,385 @@ fn level_203s_crushers_a_and_b_hurt_only_under_their_heads() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// Setup_006's foes (`level_203::WAY_6`): its two riveter Trolls and its
+/// twelve Fire Chompies.
+const FOES_6: [&str; 14] = [
+    "Enemy_Troll_BFG(2)",
+    "Enemy_Troll_BFG(3)",
+    "Enemy_Chompy_Fire(30)",
+    "Enemy_Chompy_Fire(31)",
+    "Enemy_Chompy_Fire(32)",
+    "Enemy_Chompy_Fire(33)",
+    "Enemy_Chompy_Fire(34)",
+    "Enemy_Chompy_Fire(35)",
+    "Enemy_Chompy_Fire(36)",
+    "Enemy_Chompy_Fire(37)",
+    "Enemy_Chompy_Fire(38)",
+    "Enemy_Chompy_Fire(39)",
+    "Enemy_Chompy_Fire(44)",
+    "Enemy_Chompy_Fire(45)",
+];
+
+/// Setup_007's foes (`level_203::WAY_7`): four riveter Trolls, two lobbers.
+const FOES_7: [&str; 6] = [
+    "Enemy_Troll_BFG(4)",
+    "Enemy_Troll_BFG(5)",
+    "Enemy_Troll_BFG(6)",
+    "Enemy_Troll_BFG(7)",
+    "Enemy_PandoranLobber(4)",
+    "Enemy_PandoranLobber(5)",
+];
+
+/// Setup_008's foes (`level_203::WAY_8`): the second flamethrower and three
+/// shield swarmers.
+const FOES_8: [&str; 4] = [
+    "_Enemy_Flamethrower(2)",
+    "Enemy_Shield_Swarmer(5)",
+    "Enemy_Shield_Swarmer(6)",
+    "Enemy_Shield_Swarmer(7)",
+];
+
+/// The five middle crushers over the conveyors to Setup_008, north to south.
+const MIDDLE: [&str; 5] = [
+    "203_Crusher_middle_a",
+    "203_Crusher_middle_b",
+    "203_Crusher_middle_c",
+    "203_Crusher_middle_d",
+    "203_Crusher_middle_e",
+];
+
+/// Holds him at `wait` until every one of `crushers` stands at or over its
+/// `top` at once, after one was seen below, then walks `goals` under them.
+/// Returns his health lost on the way.
+fn cross_all(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    crushers: &[(&str, f32)],
+    wait: (f32, f32),
+    goals: &[(f32, f32)],
+) -> f32 {
+    let up = |run: &Run| crushers.iter().all(|(c, top)| crusher_y(run, c) >= *top);
+    let mut below = !up(run);
+    let waited = hold_until(run, stops, wait, 6000, &mut |run| {
+        let u = up(run);
+        let arrived = u && below;
+        below |= !u;
+        arrived
+    });
+    let before = run.health().unwrap_or(0.0);
+    walk(run, stops, goals, &mut |_| {});
+    let lost = before - run.health().unwrap_or(0.0);
+    let names: Vec<&str> = crushers.iter().map(|c| c.0).collect();
+    println!("{names:?} up after {waited} steps, crossed losing {lost}");
+    lost
+}
+
+/// From where the second button's pad lands him, back to the second
+/// conveyor block's corner by a kid's way: off the shelf's south lip onto
+/// the walkway, under crushers a and b, up past the platform and the ramp
+/// west, under c and d, each crossed while up.
+fn back_to_the_block(stops: &mut Vec<String>) -> Run {
+    let (mut run, out) = to_the_second_gate(stops);
+    assert!(out.ended, "the second gate opened");
+    walk(&mut run, stops, &DOWN_TO_THE_FLOOR, &mut |_| {});
+    let pad = "_Jumpad_Activator_lower_transition";
+    let done = |run: &Run| behaviour(run, pad) == "removed";
+    let fought = fight_to(
+        &mut run,
+        stops,
+        &FOES_4,
+        &["Setup_004_Controller", "IGC_Flamethrower", pad],
+        Vec3::new(-41.0, -7.2, -270.0),
+        12000,
+        &done,
+    );
+    assert!(fought.ended, "the lower floor's pad");
+    top_up(&mut run);
+    walk(&mut run, stops, &TO_THE_PAD, &mut |_| {});
+    walk(
+        &mut run,
+        stops,
+        &[(-17.0, -231.0), (-11.0, -230.6)],
+        &mut |_| {},
+    );
+    hold_until(&mut run, stops, (-11.0, -230.6), 600, &mut |run| {
+        behaviour(run, "drill_block_conveyor_blocker_b") == "wait forever"
+    });
+    assert!(run.hero().pivot.y > 5.0, "up on the shelf");
+    top_up(&mut run);
+    walk(
+        &mut run,
+        stops,
+        &[(-10.0, -238.0), (-10.0, -245.0), (-10.0, -252.0), RESET_AB],
+        &mut |_| {},
+    );
+    let ab = cross_both(&mut run, stops, &BACK_ROUND_AND_WEST[4..6], &mut |_| {});
+    walk(&mut run, stops, &BACK_ROUND_AND_WEST[6..], &mut |_| {});
+    let c = cross_under(
+        &mut run,
+        stops,
+        "203_Crusher_lower_c",
+        11.59,
+        (-27.6, -302.4),
+        &UNDER_C,
+    );
+    let d = cross_under(
+        &mut run,
+        stops,
+        "203_Crusher_lower_d",
+        16.78,
+        UNDER_C[2],
+        &UNDER_D[..1],
+    );
+    assert_eq!((ab, c, d), (0.0, 0.0, 0.0), "each crusher crossed while up");
+    println!(
+        "at the block's corner {} step {}",
+        run.hero().pivot,
+        run.steps
+    );
+    run
+}
+
+/// openspec AS.1233: past the second conveyor block to Setup_008's gate, by
+/// his own play from the level's start. South through the lowered block,
+/// `Trigger_03_middle` brings back the middle area the level's start took
+/// off (the mid pad's activator awake again); under crusher e while it's up
+/// and down the conveyor to Setup_006's floor, where its trigger wakes the
+/// two riveters and pipes (7) and (10) send their twelve Chompies, each on
+/// the floor; with all 14 gone the mid pad's activator pans to the pad and
+/// wakes it, and it throws him up to the middle deck. There Setup_007's
+/// trigger sends the riveters up (each mine one drops blows on its fuse) and
+/// with its six gone `enemy_gate_mid_01` lowers its spikes; through it the
+/// middle crushers' triggers start them and he crosses under a and b, then
+/// c, d and e, while they're up; Setup_008's four beaten lower
+/// `enemy_gate_mid_02`, and past it the back-track trigger takes the first
+/// gate off. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = back_to_the_block(&mut stops);
+    let pad = "_Jumpad_Activator_mid_transition";
+    assert_eq!(
+        behaviour(&run, pad),
+        "removed",
+        "off from the level's start"
+    );
+    walk(
+        &mut run,
+        &mut stops,
+        &[(-28.0, -345.0), (-28.0, -352.0)],
+        &mut |_| {},
+    );
+    assert_eq!(behaviour(&run, "Trigger_03_middle"), "removed");
+    assert_eq!(behaviour(&run, pad), "wait", "the middle area brought back");
+    // Crusher e (16.78 m at its top): a hero under its lowered head is hurt
+    // and put back at `reset_point_ON_6`.
+    let lost_e = cross_under(
+        &mut run,
+        &mut stops,
+        "203_Crusher_lower_e",
+        16.78,
+        (-28.0, -358.5),
+        &[
+            (-28.0, -366.0),
+            (-28.0, -376.0),
+            (-28.0, -386.0),
+            (-20.0, -395.0),
+        ],
+    );
+    assert_eq!(lost_e, 0.0, "under crusher e while it's up");
+    top_up(&mut run);
+    let lowest: std::cell::RefCell<HashMap<&str, f32>> = Default::default();
+    let done = |run: &Run| {
+        let mut low = lowest.borrow_mut();
+        for f in &FOES_6[2..] {
+            let h = run.placed(f).0;
+            if let (Some(id), Some(a)) = (run.vm.placement_of(h), run.world.actor(h))
+                && !run.vm.removed(id)
+                && !run.vm.asleep(id)
+            {
+                let e = low.entry(f).or_insert(a.position.y);
+                *e = e.min(a.position.y);
+            }
+        }
+        behaviour(run, pad) == "removed"
+    };
+    let six = fight_to(
+        &mut run,
+        &mut stops,
+        &FOES_6,
+        &["Setup_006_Controller", pad, "Trigger_kill_02_lower_PLUS"],
+        Vec3::new(-15.0, 2.5, -400.0),
+        12000,
+        &done,
+    );
+    for e in &six.log {
+        println!("  {e:?}");
+    }
+    let low = lowest.borrow().clone();
+    println!(
+        "Setup_006 ended {} at step {}, health {:?}, topped {}, lowest {low:?}",
+        six.ended, run.steps, six.health, six.topped
+    );
+    assert!(six.ended, "the mid pad's activator done");
+    assert!(
+        first_in(&six.log, pad, &["simple pan"]).is_some(),
+        "its pan"
+    );
+    for f in FOES_6 {
+        assert!(first_in(&six.log, f, &["removed"]).is_some(), "{f} beaten");
+    }
+    assert_eq!(low.len(), 12, "each Chompy came out: {low:?}");
+    for (f, y) in &low {
+        assert!(*y > 1.5, "{f} on the floor: {y}");
+    }
+    assert!(six.topped <= 2, "Setup_006's top-ups: {}", six.topped);
+    top_up(&mut run);
+    let mut top = f32::MIN;
+    walk(
+        &mut run,
+        &mut stops,
+        &[(-5.0, -403.6), (1.6, -403.6)],
+        &mut |run| top = top.max(run.hero().pivot.y),
+    );
+    for _ in 0..120u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        top = top.max(run.hero().pivot.y);
+    }
+    println!("off the mid pad at {} (top {top})", run.hero().pivot);
+    assert!(run.hero().pivot.y > 11.0, "up on the middle deck");
+    // Setup_007: its trigger, then the riveters and lobbers to the gate.
+    walk(
+        &mut run,
+        &mut stops,
+        &[(12.0, -397.4), (13.0, -397.4)],
+        &mut |_| {},
+    );
+    let gate = "enemy_gate_mid_01";
+    let mines: std::cell::RefCell<HashMap<guac_script::Handle, (u32, Option<u32>)>> =
+        Default::default();
+    let opened = |run: &Run| {
+        let mut m = mines.borrow_mut();
+        for h in run.world.clones() {
+            if template_of(run, h) == "Troll_BFG_Mine" {
+                let e = m.entry(h).or_insert((run.steps, None));
+                if e.1.is_none() && run.world.actor(h).is_none_or(|a| a.removed) {
+                    e.1 = Some(run.steps);
+                }
+            }
+        }
+        !["wait to be opened", "asleep"].contains(&behaviour(run, gate).as_str())
+    };
+    let seven = fight_to(
+        &mut run,
+        &mut stops,
+        &FOES_7,
+        &["Setup_007_Controller", gate],
+        Vec3::new(30.0, 11.4, -369.0),
+        12000,
+        &opened,
+    );
+    for e in &seven.log {
+        println!("  {e:?}");
+    }
+    let mines = mines.into_inner();
+    println!(
+        "Setup_007 ended {} at step {}, health {:?}, topped {}, mines {mines:?}",
+        seven.ended, run.steps, seven.health, seven.topped
+    );
+    assert!(seven.ended, "enemy_gate_mid_01 opened");
+    assert_eq!(behaviour(&run, gate), "lower spikes");
+    for f in FOES_7 {
+        assert!(
+            first_in(&seven.log, f, &["removed"]).is_some(),
+            "{f} beaten"
+        );
+    }
+    for (made, gone) in mines.values() {
+        assert!(
+            gone.is_some_and(|g| g - made <= 150),
+            "each mine blows on its fuse: {mines:?}"
+        );
+    }
+    assert!(seven.topped <= 2, "Setup_007's top-ups: {}", seven.topped);
+    top_up(&mut run);
+    // Through the gate; the crushers' triggers bring them back and start
+    // them.
+    let mut started = false;
+    walk(
+        &mut run,
+        &mut stops,
+        &[
+            (30.0, -369.0),
+            (37.0, -369.0),
+            (43.7, -368.6),
+            (51.4, -372.0),
+        ],
+        &mut |run| {
+            started |= behaviour(run, "Trigger_crushers_middle") == "start crushers";
+        },
+    );
+    assert!(started, "the middle crushers started");
+    let at_top = |c: &'static str| (c, 25.0);
+    let lost_ab = cross_all(
+        &mut run,
+        &mut stops,
+        &[at_top(MIDDLE[0]), at_top(MIDDLE[1])],
+        (51.4, -385.0),
+        &[(51.4, -395.0), (51.4, -404.0)],
+    );
+    let lost_cde = cross_all(
+        &mut run,
+        &mut stops,
+        &[at_top(MIDDLE[2]), at_top(MIDDLE[3]), at_top(MIDDLE[4])],
+        (51.4, -404.0),
+        &[(51.4, -415.0), (51.5, -428.0)],
+    );
+    assert_eq!((lost_ab, lost_cde), (0.0, 0.0), "under each while it's up");
+    walk(&mut run, &mut stops, &[(51.0, -440.0)], &mut |_| {});
+    top_up(&mut run);
+    let gate_2 = "enemy_gate_mid_02";
+    let opened_2 =
+        |run: &Run| !["wait to be opened", "asleep"].contains(&behaviour(run, gate_2).as_str());
+    let eight = fight_to(
+        &mut run,
+        &mut stops,
+        &FOES_8,
+        &["Setup_008_Controller", gate_2],
+        Vec3::new(51.0, 16.2, -448.0),
+        12000,
+        &opened_2,
+    );
+    for e in &eight.log {
+        println!("  {e:?}");
+    }
+    println!(
+        "Setup_008 ended {} at step {}, health {:?}, topped {}",
+        eight.ended, run.steps, eight.health, eight.topped
+    );
+    assert!(eight.ended, "enemy_gate_mid_02 opened");
+    assert_eq!(behaviour(&run, gate_2), "lower spikes");
+    for f in FOES_8 {
+        assert!(
+            first_in(&eight.log, f, &["removed"]).is_some(),
+            "{f} beaten"
+        );
+    }
+    // AS.1261's yard again: the swarmers' shields turn his frontal hits while
+    // the flamethrower burns him (5 top-ups on the run that set this).
+    assert!(eight.topped <= 6, "Setup_008's top-ups: {}", eight.topped);
+    walk(
+        &mut run,
+        &mut stops,
+        &[(58.0, -452.5), (63.0, -452.8)],
+        &mut |_| {},
+    );
+    println!("through at {} step {}", run.hero().pivot, run.steps);
+    assert!(run.hero().pivot.x > 60.0, "past enemy_gate_mid_02");
+    assert_eq!(behaviour(&run, gate), "removed", "the back-track trigger");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
