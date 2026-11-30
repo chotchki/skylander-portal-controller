@@ -6508,3 +6508,61 @@ fn level_205s_bone_mounds_break_and_open_the_way_in_his_order() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// openspec AS.1342: one of each of 205's breakable kinds, broken by an
+/// eruption beside it, throws its own debris within 10 steps of the break:
+/// the archetype setups (`level_205::BREAKABLE_SETUPS`) give each kind its
+/// debris set. Unlisted, each broke with none.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_breakables_throw_their_own_debris() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = past_the_intro(&mut stops);
+    let kinds = [
+        ("barrel_clown_intact(1)", "barrel_Clown_debris"),
+        ("barrel_mabu(10)", "barrel_mabu_debris"),
+        ("Bones_Mound1_intact(1)", "Bones_Mound_debris"),
+        ("CottonCandy_Cart_intact(1)", "CottonCandy_debris"),
+        ("mabu_trunk(27)", "mabu_trunk_debris"),
+        ("pinata(10)", "mabu_pinata"),
+    ];
+    let gone = |run: &Run, n: &str| {
+        let p = run
+            .files
+            .placed
+            .iter()
+            .find(|p| p.obj.unit == LEVEL && p.name == n)
+            .unwrap_or_else(|| panic!("{n} placed"));
+        run.world.taken_off(p.obj)
+    };
+    for (target, debris) in kinds {
+        let at = placed_at(&run, target);
+        let before: std::collections::HashSet<_> = run.world.clones().into_iter().collect();
+        run.put(at + Vec3::new(0.0, 0.3, 2.0), 180.0);
+        let mut broke = None;
+        for k in 0..600u32 {
+            still(&mut run, &mut stops, [false, k % 40 < 30, false, false]);
+            if gone(&run, target) {
+                broke = Some(run.steps);
+                break;
+            }
+        }
+        let broke = broke.unwrap_or_else(|| panic!("{target} never broke"));
+        for _ in 0..10 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let made: Vec<String> = run
+            .world
+            .clones()
+            .into_iter()
+            .filter(|c| !before.contains(c))
+            .map(|c| run.world.name(c))
+            .filter(|n| n.starts_with(debris))
+            .collect();
+        println!("{target} broke at {broke}: {made:?}");
+        assert!(!made.is_empty(), "{target}: no {debris}");
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
