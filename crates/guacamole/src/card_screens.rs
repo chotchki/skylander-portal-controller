@@ -717,7 +717,6 @@ struct CardArt {
 
 /// The reports' pieces in the global record (openspec AS.1323, AS.1324).
 const REPORT_BAR: &str = "UI TR Bar";
-const REPORT_RAYS: &str = "UI_Godray_Selection_FX";
 const REPORT_COIN: &str = "HUD2_Coin";
 
 fn load_card_art(
@@ -757,7 +756,9 @@ fn load_card_art(
                 crate::yes_no::NO_OFF,
             ],
         ),
-        report: load(FONT_ARCHIVE, &[REPORT_BAR, REPORT_RAYS, REPORT_COIN]),
+        // The god-ray (`REPORT_RAYS`) is an effect's container, no image:
+        // not drawn (openspec AS.1323's note).
+        report: load(FONT_ARCHIVE, &[REPORT_BAR, REPORT_COIN]),
     }
 }
 
@@ -1198,7 +1199,6 @@ fn spawn_coins(
     art: &CardArt,
     c: card_game::CoinCounts,
 ) {
-    let a = art.prompt.as_ref();
     panel
         .spawn((
             CardScreenRoot("coins"),
@@ -1213,11 +1213,16 @@ fn spawn_coins(
             if let Some(coin) = art.report.as_ref().and_then(|r| r.pieces.get(REPORT_COIN)) {
                 row.spawn(stone_picture(coin, 72.0 / (coin.size.y * UNIT).max(1.0)));
             }
-            row.spawn(CardScreenRoot("coins total"))
-                .with_children(|t| label(t, pen, a, &c.shown().to_string(), 64.0));
+            // The TV's type: the disc's bitmap font draws no digits.
+            row.spawn((
+                CardScreenRoot("coins total"),
+                pen.text(&c.shown().to_string(), Step::Lg, Role::Primary),
+            ));
             if c.gain_up() {
-                row.spawn(CardScreenRoot("coins gained"))
-                    .with_children(|t| label(t, pen, a, &format!("+{}", c.gained), LABEL_SIZE));
+                row.spawn((
+                    CardScreenRoot("coins gained"),
+                    pen.text(&format!("+{}", c.gained), Step::Md, Role::Accent),
+                ));
             }
         });
 }
@@ -1388,14 +1393,15 @@ const REPORT_BAR_H: f32 = 88.0 * UNIT;
 
 /// The board's end report (openspec AS.1323; stand-in ledger
 /// `card-report`): the report bar across the screen in the global
-/// record's own art, from the report's raising; the god-ray behind the
-/// bar's middle from stage 4; the won or lost line and the opponent's name
+/// record's own art, from the report's raising (the god-ray it raises at
+/// stage 4 is an effect's container, no image, so not drawn); the won or
+/// lost line and the opponent's name
 /// on the bar from stage 5; the box under it from stage 6, the score line
 /// in it from stage 8; every word the interface's, read at run time. Ours:
-/// the places (the update's slides end there), the type, no 3D stack.
+/// the places (the update's slides end there), the type, no 3D stack, no
+/// god-ray.
 fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportShown) -> Entity {
     let ra = art.report.as_ref();
-    let a = art.prompt.as_ref();
     commands
         .spawn((
             CardScreenRoot("report"),
@@ -1410,21 +1416,6 @@ fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportSho
             },
         ))
         .with_children(|root| {
-            if r.stage >= 4
-                && let Some(rays) = ra.and_then(|a| a.pieces.get(REPORT_RAYS))
-            {
-                root.spawn((
-                    CardScreenRoot("report rays"),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        top: px(REPORT_BAR_H / 2.0 - rays.size.y * UNIT * 0.35 / 2.0),
-                        width: px(rays.size.x * UNIT * 0.35),
-                        height: px(rays.size.y * UNIT * 0.35),
-                        ..default()
-                    },
-                    upright_image(rays.image.clone()),
-                ));
-            }
             let mut bar = root.spawn((
                 CardScreenRoot("report bar"),
                 Node {
@@ -1484,8 +1475,11 @@ fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportSho
                     if r.score_up()
                         && let Some(score) = &r.score
                     {
-                        bx.spawn(CardScreenRoot("report score"))
-                            .with_children(|t| label(t, pen, a, score, LABEL_SIZE));
+                        // The TV's type: the disc's bitmap font draws no digits.
+                        bx.spawn((
+                            CardScreenRoot("report score"),
+                            pen.text(score, Step::Md, Role::Primary),
+                        ));
                     }
                 });
             }

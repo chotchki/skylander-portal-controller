@@ -1256,15 +1256,21 @@ pub fn loot_up(vm: &Vm, world: &ScriptWorld) -> Option<LootUp> {
                 let data = field(vm, def, "context data")
                     .and_then(|s| vm.set(s).and_then(|s| s.first().copied()))
                     .map(|c| vm.value(c));
-                let n = |f: &str| data.and_then(|d| field(vm, d, f)).and_then(|v| v.as_i32());
+                // Counts the scripts may hold as floats (a coin data's
+                // `starting count` reads as one on the TV).
+                let n = |f: &str| {
+                    data.and_then(|d| field(vm, d, f))
+                        .and_then(|v| v.as_f32())
+                        .map(|x| x.round() as i32)
+                };
                 up.coin_counts = Some(CoinCounts {
                     start: n("starting count").unwrap_or(0),
                     gained: n("gained count").unwrap_or(0),
                     stage: data
                         .and_then(|d| field(vm, d, "anim data"))
                         .and_then(|a| field(vm, a, "stage"))
-                        .and_then(|v| v.as_i32())
-                        .unwrap_or(0),
+                        .and_then(|v| v.as_f32())
+                        .map_or(0, |x| x.round() as i32),
                 });
             }
             _ => {}
