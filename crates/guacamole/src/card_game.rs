@@ -1084,6 +1084,18 @@ pub struct LootUp {
     pub waiting: bool,
 }
 
+/// A report's context data as its layout and update read it (openspec
+/// AS.1324): the first element of its def's `context data` that isn't
+/// null (`UI - TR - Reward - Coins - Layout` loops past the null ones; the
+/// coins' report's first element read as nothing on the TV).
+pub fn context_data(vm: &Vm, def: Value) -> Option<Value> {
+    let set = field(vm, def, "context data")?;
+    vm.set(set)?
+        .iter()
+        .map(|c| vm.value(*c))
+        .find(|c| *c != Value::Null)
+}
+
 /// The coins' report's counts ([`LootUp::coin_counts`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct CoinCounts {
@@ -1165,9 +1177,7 @@ pub fn card_report(vm: &Vm, world: &ScriptWorld) -> Option<CardReport> {
         if vm.program().name_of(update) != Some(CARD_REPORT) {
             continue;
         }
-        let data = field(vm, def, "context data")
-            .and_then(|s| vm.set(s).and_then(|s| s.first().copied()))
-            .map(|c| vm.value(c));
+        let data = context_data(vm, def);
         let n = |f: &str| data.and_then(|d| field(vm, d, f)).and_then(|v| v.as_i32());
         let (player, enemy) = (
             n("score player").unwrap_or(0),
@@ -1253,9 +1263,7 @@ pub fn loot_up(vm: &Vm, world: &ScriptWorld) -> Option<LootUp> {
                 any = true;
                 up.coins = true;
                 up.coins_title = title;
-                let data = field(vm, def, "context data")
-                    .and_then(|s| vm.set(s).and_then(|s| s.first().copied()))
-                    .map(|c| vm.value(c));
+                let data = context_data(vm, def);
                 // Counts the scripts may hold as floats (a coin data's
                 // `starting count` reads as one on the TV).
                 let n = |f: &str| {
