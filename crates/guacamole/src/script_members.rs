@@ -4537,6 +4537,21 @@ impl ScriptWorld {
         (owner != h && self.actors.contains_key(&owner)).then_some(owner)
     }
 
+    /// Whether actor `h` hangs on `root`, on one of its nodes, or on what
+    /// hangs there, up the chain (as-pt29-look: what's hung on a hero the
+    /// TV hides with him).
+    pub fn hangs_on(&self, h: Handle, root: Handle) -> bool {
+        let mut at = h;
+        for _ in 0..HUNG_DEPTH {
+            match self.carrier(at) {
+                Some(o) if o == root => return true,
+                Some(o) => at = o,
+                None => return false,
+            }
+        }
+        false
+    }
+
     /// The actors something not taken off hangs on a node of, each once in
     /// handle order: whose nodes an embedder poses (openspec AH.138), the
     /// rest left at their pivots for nothing.
@@ -7947,6 +7962,40 @@ mod tests {
     /// bow hangs on its lid on the box); put back, it hangs on him again.
     /// What hangs from nothing, from itself, from a ground or round a loop
     /// of live actors hangs on something.
+    /// What hangs on a hero, on one of his nodes or up a chain of such,
+    /// hangs on him; what hangs elsewhere, nowhere or on itself doesn't
+    /// (as-pt29-look: a Giant's hammer hides with him).
+    #[test]
+    fn what_hangs_on_a_hero_up_the_chain_hangs_on_him() {
+        const HERO: Handle = 0x70;
+        const HAMMER: Handle = 0x71;
+        const GEM: Handle = 0x72;
+        const SPARK: Handle = 0x73;
+        const OTHER: Handle = 0x74;
+        const LOOSE: Handle = 0x75;
+        let mut w = world();
+        let hung = |w: &mut ScriptWorld, h: Handle, attach: Value| {
+            let mut a = Actor::blank();
+            a.attach = attach;
+            w.actors.insert(h, a);
+        };
+        hung(&mut w, HERO, Value::Null);
+        hung(&mut w, OTHER, Value::Null);
+        let on_hero = w.objs.value(Object::Node(HERO, 3));
+        hung(&mut w, HAMMER, on_hero);
+        hung(&mut w, GEM, Value::Entity(HERO));
+        let on_hammer = w.objs.value(Object::Node(HAMMER, 0));
+        hung(&mut w, SPARK, on_hammer);
+        hung(&mut w, LOOSE, Value::Entity(LOOSE));
+        assert!(w.hangs_on(HAMMER, HERO), "on his node");
+        assert!(w.hangs_on(GEM, HERO), "on him");
+        assert!(w.hangs_on(SPARK, HERO), "up the chain");
+        assert!(!w.hangs_on(SPARK, OTHER));
+        assert!(!w.hangs_on(HERO, HERO), "himself");
+        assert!(!w.hangs_on(LOOSE, HERO), "on itself");
+        assert!(!w.hangs_on(OTHER, HERO), "on nothing");
+    }
+
     #[test]
     fn what_hangs_on_an_actor_taken_off_hangs_on_nothing() {
         const MABU: Handle = 0x60;

@@ -2512,23 +2512,64 @@ fn enter(
 /// activation on; a hero with no run, or one whose join fell back, is drawn
 /// from his entry. Nor while his tint is see-through, and the extract's
 /// fresh parts only while his scripts don't hang his parts themselves
-/// (openspec AS.444, [`guacamole::props::hero_drawn`]).
+/// (openspec AS.444, [`guacamole::props::hero_drawn`]). Nor while the
+/// level camera's eye stands inside his reach (as-pt29-look,
+/// [`guacamole::props::eye_inside_reach`]: a talk's shot from in front of a
+/// Giant).
 fn show_hero(
     mut commands: Commands,
     play: Res<Play>,
     world: Option<Res<ScriptWorld>>,
     runs: Query<&HeroRun>,
     mut shown: Query<&mut Visibility>,
+    reach: Query<&avian3d::prelude::ColliderAabb>,
+    eyes: Query<&GlobalTransform>,
+    clones: Query<
+        (Entity, &crate::hero_scripts::CloneDrawn),
+        With<guacamole::scripts::ScriptClone>,
+    >,
 ) {
     let Some(h) = play.on_stage() else {
         return;
     };
     let run = runs.get(h.hero).ok();
-    let drawn = guacamole::props::hero_drawn(
+    let mut drawn = guacamole::props::hero_drawn(
         run.is_some_and(|r| r.join.pending()),
         run.is_some_and(|r| matches!(r.join, Join::Joined(_))),
         world.as_deref().and_then(|w| w.actor(h.hero.to_bits())),
     );
+    let eye = play
+        .inside
+        .as_ref()
+        .and_then(|i| eyes.get(i.camera).ok())
+        .map(GlobalTransform::translation);
+    let inside = matches!(
+        (eye, reach.get(h.hero)),
+        (Some(eye), Ok(aabb)) if guacamole::props::eye_inside_reach(eye, aabb.min, aabb.max)
+    );
+    if inside {
+        drawn.body = false;
+        drawn.fresh_parts = false;
+    }
+    // What his scripts hang on him (a Giant's hammer and gems) goes with
+    // him while the eye's inside his reach.
+    if let Some(world) = world.as_deref() {
+        for (clone, d) in &clones {
+            if !d.draws || !world.hangs_on(clone.to_bits(), h.hero.to_bits()) {
+                continue;
+            }
+            let want = if inside {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            if let Ok(mut v) = shown.get_mut(clone)
+                && *v != want
+            {
+                *v = want;
+            }
+        }
+    }
     let want = |on: bool| match on {
         true => Visibility::Inherited,
         false => Visibility::Hidden,
