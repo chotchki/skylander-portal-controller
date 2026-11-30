@@ -620,14 +620,12 @@ fn a_stone_stands_on_its_tile_with_its_pips_and_badge() {
     };
     let mut pieces: std::collections::HashMap<&'static str, crate::completion::Piece> =
         [(STONE_TILE, piece(256.0, 256.0))].into_iter().collect();
-    for name in LOOK_ART {
-        let size = if name.starts_with("CardArt_Pip") {
-            (256.0, 37.0)
-        } else {
-            (64.0, 64.0)
-        };
-        pieces.insert(name, piece(size.0, size.1));
+    // Only the strips and badge this stone uses: one taken by the wrong
+    // strength or element draws nothing and fails below.
+    for name in ["CardArt_Pip1", "CardArt_Pip2", "CardArt_Pip4"] {
+        pieces.insert(name, piece(256.0, 37.0));
     }
+    pieces.insert("CardArt_ElementalIcon_(05)", piece(64.0, 64.0));
     let art = crate::completion::Art::for_tests(pieces);
     let p = piece(128.0, 128.0);
     let mut app = App::new();
