@@ -5285,6 +5285,62 @@ fn a_probe_of_hex_given_back_without_the_wait() {
     );
 }
 
+/// The as-pt29-cards review's probe (openspec AS.1327: the lane's TV
+/// driver got no second question after a won game), `AS1327_PROBE=1`, else
+/// it returns at once. A story run on 205: Fangs' first game won, the hero
+/// given back in the TV's order waiting out the loot's pause
+/// ([`cards::TvBack`]), then beside Fangs pressing the talk button as a
+/// player presses it, the run on until a second game ends or nothing
+/// happens for [`STALL`] steps. Prints the games, the join and where the
+/// hero stood against Fangs. On the review's run (2026-11-29) no second
+/// question came in the 20,000 steps after the win, the hero 1.6 m from
+/// him; chotchki's second game that day came after he'd left the house and
+/// come back.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_probe_of_a_second_game_after_a_won_one() {
+    if std::env::var_os("AS1327_PROBE").is_none() {
+        println!("AS1327_PROBE unset: nothing run");
+        return;
+    }
+    println!("load at start: {}", load());
+    let started = std::time::Instant::now();
+    let mut back = cards::TvBack::new(TV_BACK_DELAY, true);
+    // The run ends at the second game's end (the board gone a second time).
+    let (seen, ends) = (std::cell::Cell::new(false), std::cell::Cell::new(0));
+    let over = |r: &Run| {
+        let on = cards::board(r).is_some();
+        if seen.get() && !on {
+            ends.set(ends.get() + 1);
+        }
+        seen.set(on);
+        ends.get() >= 1
+    };
+    let p = fangs_games_backed(
+        &[
+            (Some(cards::Policy::Strong), FANGS_SEEDS[2]),
+            (Some(cards::Policy::Strong), FANGS_SEEDS[0]),
+        ],
+        60_000,
+        &over,
+        true,
+        Some(&mut back),
+        None,
+    );
+    let (_, fangs_at) = p.run.placed(guacamole::level_205::CARD_HOUSE_PIRATE);
+    println!(
+        "rematch: games {:?}, given back {}, his join {:?} after waiting {} steps, hand offers {}, Fangs at {fangs_at}, hero at {}; {:.1} s, load {}",
+        p.games,
+        p.backs,
+        back.ended,
+        back.waited,
+        p.offers.len(),
+        p.run.hero().pivot,
+        started.elapsed().as_secs_f32(),
+        load()
+    );
+}
+
 /// The awake interface sprites' template names, sorted, deduplicated.
 fn awake_sprites(run: &Run) -> Vec<String> {
     let Some(k) = run.world.interface() else {
