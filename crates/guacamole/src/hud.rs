@@ -63,6 +63,23 @@ pub(crate) const DAMAGE_Z: i32 = 850;
 const BAR_WIDTH: f32 = 520.0;
 const HEALTH_HEIGHT: f32 = 44.0;
 const XP_HEIGHT: f32 = 20.0;
+/// The bars' gold borders.
+const HEALTH_EDGE: f32 = 4.0;
+const XP_EDGE: f32 = 3.0;
+
+/// A bar's fill's corner radius: the bar's inner edge, half its height
+/// less its border.
+fn fill_radius(height: f32, edge: f32) -> f32 {
+    height / 2.0 - edge
+}
+
+/// A bar's fill's height at `share` of its bar: the bar's inside, or the
+/// fill's own width while that's less, centred, so a fill narrower than its
+/// bar is tall draws as a dot inside the border's curve rather than a sliver
+/// the full height across it (as-pt29-look-review: 1 health of 460).
+fn fill_height(share: f32, height: f32, edge: f32) -> f32 {
+    (height - 2.0 * edge).min(share.clamp(0.0, 1.0) * (BAR_WIDTH - 2.0 * edge))
+}
 
 /// How long a damage number shows, how long it's red first and how far it
 /// rises (AH.10's shots: a red bubble by him that turns white and rises).
@@ -745,11 +762,13 @@ fn patch(
                 t.0 = s;
             }
         };
-        let set_width = |node: Option<Mut<Node>>, share: f32| {
+        let set_width = |node: Option<Mut<Node>>, share: f32, height: f32, edge: f32| {
+            let tall = px(fill_height(share, height, edge));
             if let Some(mut n) = node
-                && n.width != percent(share * 100.0)
+                && (n.width != percent(share * 100.0) || n.height != tall)
             {
                 n.width = percent(share * 100.0);
+                n.height = tall;
             }
         };
         match part {
@@ -758,7 +777,7 @@ fn patch(
             HudPart::XpText => set_text(text, v.xp_text()),
             HudPart::Gold => set_text(text, v.gold_text()),
             HudPart::HealthFill => {
-                set_width(node, v.health_fill());
+                set_width(node, v.health_fill(), HEALTH_HEIGHT, HEALTH_EDGE);
                 let want = if v.low() { theme.hurt } else { theme.health };
                 if let Some(mut f) = fill
                     && f.0 != want
@@ -766,7 +785,7 @@ fn patch(
                     f.0 = want;
                 }
             }
-            HudPart::XpFill => set_width(node, v.xp_fill()),
+            HudPart::XpFill => set_width(node, v.xp_fill(), XP_HEIGHT, XP_EDGE),
             HudPart::HealthBar => {
                 let want = BorderColor::all(if flashing { theme.light } else { theme.gold });
                 if let Some(mut e) = edge
@@ -819,9 +838,14 @@ fn spawn_hud(commands: &mut Commands, pen: &Pen, v: &HudValues, shows: Visibilit
         overflow: Overflow::clip(),
         ..default()
     };
-    let fill = |share: f32| Node {
+    // A bar clips to a rectangle (Bevy's clip ignores its rounding), so its
+    // fill rounds itself to the bar's inner edge or its square corners draw
+    // over the border's curve (chotchki's 2026-10-31 and 2026-11-29 notes).
+    let fill = |share: f32, height: f32, edge: f32| Node {
         width: percent(share * 100.0),
-        height: percent(100),
+        height: px(fill_height(share, height, edge)),
+        align_self: AlignSelf::Center,
+        border_radius: BorderRadius::all(px(fill_radius(height, edge))),
         ..default()
     };
     commands
@@ -868,14 +892,14 @@ fn spawn_hud(commands: &mut Commands, pen: &Pen, v: &HudValues, shows: Visibilit
                 ));
                 row.spawn((
                     HudPart::HealthBar,
-                    bar(HEALTH_HEIGHT, 4.0),
+                    bar(HEALTH_HEIGHT, HEALTH_EDGE),
                     BackgroundColor(theme.panel[2]),
                     BorderColor::all(theme.gold),
                 ))
                 .with_children(|bar| {
                     bar.spawn((
                         HudPart::HealthFill,
-                        fill(v.health_fill()),
+                        fill(v.health_fill(), HEALTH_HEIGHT, HEALTH_EDGE),
                         BackgroundColor(if v.low() { theme.hurt } else { theme.health }),
                     ));
                     bar.spawn((
@@ -913,13 +937,13 @@ fn spawn_hud(commands: &mut Commands, pen: &Pen, v: &HudValues, shows: Visibilit
             })
             .with_children(|row| {
                 row.spawn((
-                    bar(XP_HEIGHT, 3.0),
+                    bar(XP_HEIGHT, XP_EDGE),
                     BackgroundColor(theme.panel[2]),
                     BorderColor::all(theme.gold_mid),
                 ))
                 .with_child((
                     HudPart::XpFill,
-                    fill(v.xp_fill()),
+                    fill(v.xp_fill(), XP_HEIGHT, XP_EDGE),
                     BackgroundColor(theme.gold_bright),
                 ));
                 row.spawn((
@@ -1340,6 +1364,168 @@ mod tests {
             "hidden once drawn"
         );
         assert_eq!(drawn, 0, "none of its {nodes} nodes drawn");
+    }
+
+    /// The HUD laid out by Bevy's UI on a `physical` target at
+    /// `scale_factor`, as the TV's camera has it (UiScale as `tv::scale_ui`
+    /// sets it), showing `v`, after a value it changed from (`from`, so the
+    /// fills' update path is laid out, not only their spawn).
+    fn hud_laid_out(physical: UVec2, scale_factor: f32, from: HudValues, v: HudValues) -> App {
+        use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::image::ImagePlugin::default(),
+            bevy::image::TextureAtlasPlugin,
+            bevy::input::InputPlugin,
+            WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..default()
+            },
+            bevy::transform::TransformPlugin,
+            bevy::text::TextPlugin,
+            bevy::picking::DefaultPickingPlugins,
+            bevy::ui::UiPlugin,
+        ));
+        let stars =
+            crate::starfield::Sprites::new(&mut app.world_mut().resource_mut::<Assets<Image>>());
+        let logical_height = physical.y as f32 / scale_factor;
+        app.insert_resource(TvAssets {
+            font: Handle::default(),
+            qr: None,
+            stars,
+        })
+        .insert_resource(TvTheme::default())
+        .insert_resource(UiScale(logical_height / crate::tv::DESIGN_HEIGHT))
+        .init_resource::<Hud>()
+        .add_systems(Update, draw_hud);
+        app.world_mut().spawn((
+            Camera2d,
+            IsDefaultUiCamera,
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: physical,
+                        scale_factor,
+                    }),
+                    ..default()
+                },
+                ..default()
+            },
+        ));
+        app.world_mut().resource_mut::<Hud>().shown = Some(from);
+        app.update();
+        app.update();
+        app.world_mut().resource_mut::<Hud>().shown = Some(v);
+        app.update();
+        app.update();
+        app
+    }
+
+    /// Whether `p` (relative to a rounded box's centre) lies inside the box
+    /// of half size `half` with elliptic corners `r`, `slack` pixels given.
+    fn in_rounded(p: Vec2, half: Vec2, r: Vec2, slack: f32) -> bool {
+        let q = p.abs();
+        let (half, r) = (half + slack, r + slack);
+        if q.x > half.x || q.y > half.y {
+            return false;
+        }
+        let c = half - r;
+        if q.x <= c.x || q.y <= c.y || r.min_element() <= 0.0 {
+            return true;
+        }
+        let d = (q - c) / r;
+        d.length_squared() <= 1.0
+    }
+
+    /// Each bar's fill, laid out on the TV's targets (1920, 2560 and 3840
+    /// wide, scale factor 1 and 2: his TV window is 2560 at 2), full, part
+    /// full and narrower than its own radius (1 health of 460, 3 experience
+    /// of 1,000), draws inside its bar's inner curve: every point of the
+    /// fill's own rounded outline inside the border's inside, to within a
+    /// physical pixel (chotchki's capture `2026-11-29T19-58-44.095Z-pad`; the
+    /// bar clips to a rectangle, so a square corner or a full-height sliver
+    /// draws over the gold border's curve).
+    #[test]
+    fn the_bars_fills_round_with_their_borders() {
+        use bevy::ui::{ComputedNode, UiGlobalTransform};
+        let health = |h: i32, full: i32| HudValues {
+            health: Some((h, full)),
+            ..at(184)
+        };
+        // His capture's numbers (full, the experience part full), the bar
+        // half, and the two slivers.
+        let cases = [
+            ("full", health(470, 470)),
+            ("half", health(230, 460)),
+            ("1 of 460", health(1, 460)),
+            ("12 of 460", health(12, 460)),
+            ("3 xp of 1000", HudValues { ..at(3) }),
+        ];
+        let targets = [
+            (UVec2::new(1920, 1080), 1.0),
+            (UVec2::new(2560, 1440), 1.0),
+            (UVec2::new(2560, 1440), 2.0),
+            (UVec2::new(3840, 2160), 1.0),
+            (UVec2::new(3840, 2160), 2.0),
+        ];
+        let mut checked = 0;
+        for (size, scale) in targets {
+            for (name, v) in &cases {
+                let mut app = hud_laid_out(size, scale, health(470, 470), v.clone());
+                let world = app.world_mut();
+                let mut parts =
+                    world.query::<(&HudPart, &ComputedNode, &UiGlobalTransform, &ChildOf)>();
+                let found: Vec<(HudPart, ComputedNode, Vec2, Entity)> = parts
+                    .iter(world)
+                    .map(|(p, c, t, up)| (*p, *c, t.translation, up.parent()))
+                    .collect();
+                let mut nodes = world.query::<(&ComputedNode, &UiGlobalTransform)>();
+                for want in [HudPart::HealthFill, HudPart::XpFill] {
+                    let at = format!("{want:?} at {size} x{scale}, {name}");
+                    let (_, fill, centre, bar) = found
+                        .iter()
+                        .find(|(p, _, _, _)| *p == want)
+                        .unwrap_or_else(|| panic!("{at}: laid out"));
+                    let (bar, bar_t) = nodes.get(world, *bar).expect("its bar laid out");
+                    assert!(bar.size().y > 0.0, "{at}: its bar has a size");
+                    // The border's inside: the box less the border, each
+                    // outer corner less the border on its sides (Bevy's
+                    // `inner_radius` is the outer one, clamped, not this).
+                    let edge = bar.border();
+                    let half = bar.size() / 2.0 - edge.min_inset;
+                    let inner = (bar.border_radius().top_left - edge.min_inset).max(Vec2::ZERO);
+                    assert!(inner.min_element() > 1.0, "{at}: its bar rounds");
+                    if fill.size().x <= 0.0 {
+                        continue;
+                    }
+                    let (g, r) = (fill.size() / 2.0, fill.border_radius().top_left);
+                    let off = *centre - bar_t.translation;
+                    for corner in [
+                        Vec2::new(1.0, 1.0),
+                        Vec2::new(-1.0, 1.0),
+                        Vec2::new(1.0, -1.0),
+                        Vec2::new(-1.0, -1.0),
+                    ] {
+                        for k in 0..=12 {
+                            let a = k as f32 / 12.0 * std::f32::consts::FRAC_PI_2;
+                            let p = off
+                                + corner
+                                    * ((g - r).max(Vec2::ZERO) + r * Vec2::new(a.cos(), a.sin()));
+                            assert!(
+                                in_rounded(p, half, inner, 1.0),
+                                "{at}: the fill ({} at {off}, corners {r}) draws over its border at {p} (inside {half}, curve {inner})",
+                                fill.size()
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 1000, "{checked} points checked");
     }
 
     /// The level-up's arrows (AH.248) on the oracle's frames' clock: none

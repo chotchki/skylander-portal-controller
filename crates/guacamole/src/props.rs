@@ -420,6 +420,54 @@ pub fn hero_drawn(entering: bool, scripted: bool, actor: Option<&Actor>) -> Hero
     }
 }
 
+/// Whether the camera's eye stands inside a hero's reach (as-pt29-look,
+/// chotchki's 2026-11-29 point 1: 205's card house talk puts its eye 1.8 m in
+/// front of the player's mark, inside a Giant's chest). His reach: his
+/// solid's box (`min`, `max`) grown across by its own width either side of
+/// his middle, so it spans what his model swings past his solid (a Giant's
+/// arms and hammer); his height as the box has it. The TV doesn't draw him
+/// while it does (stand-in ledger: `eye-in-hero`; whether the original
+/// draws him there is the oracle's).
+pub fn eye_inside_reach(eye: Vec3, min: Vec3, max: Vec3) -> bool {
+    let middle = (min + max) / 2.0;
+    let across = (max - min) / 2.0;
+    let reach = Vec3::new(across.x * 2.0, across.y, across.z * 2.0);
+    let off = (eye - middle).abs();
+    off.x <= reach.x && off.y <= reach.y && off.z <= reach.z
+}
+
+/// How long a scene's eye stands in a hero's reach before the TV stops
+/// drawing him ([`EyeHold`]).
+pub const EYE_HOLD_SECONDS: f32 = 0.25;
+
+/// When [`eye_inside_reach`] hides a hero (as-pt29-look-review): once the
+/// eye has stood in his reach [`EYE_HOLD_SECONDS`] straight while a scene
+/// holds the game (`Cutscene State` up: a cutscene's or a talk's shot,
+/// [`crate::anchors::scene_holds`]), and then until the eye leaves his
+/// reach, a one-step drop of the scene between two of a talk's included
+/// (205's card house talk, headless). So the follow camera never hides him,
+/// and a scene's camera sweeping past or handing back over a Giant (208's
+/// plaza, 4 and 2 steps headless) doesn't blink him; drawn again the frame
+/// the eye leaves.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct EyeHold {
+    inside_for: f32,
+    hidden: bool,
+}
+
+impl EyeHold {
+    /// The hold stepped by `dt` seconds: whether he's hidden this frame.
+    pub fn hides(&mut self, inside: bool, scene: bool, dt: f32) -> bool {
+        if !inside {
+            *self = Self::default();
+        } else if !self.hidden {
+            self.inside_for = if scene { self.inside_for + dt } else { 0.0 };
+            self.hidden = self.inside_for >= EYE_HOLD_SECONDS;
+        }
+        self.hidden
+    }
+}
+
 /// An actor's replace colour as its scripts hold it (openspec AS.590), in
 /// the shader's terms: the colour (packed RGBA, red high) in linear light
 /// and its percent as the amount it covers the shaded colour, 0 to 1;
@@ -666,6 +714,64 @@ pub fn solid(placement: &Placement, solid: &Solid) -> Option<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// His capture's numbers (`2026-11-29T19-54-57.578Z-pad`): the talk's
+    /// eye in Crusher's reach; the same eye over a small hero on the same
+    /// mark, and a play camera behind and over Crusher, aren't.
+    #[test]
+    fn the_talks_eye_is_inside_a_giants_reach_and_no_small_heros() {
+        let eye = Vec3::new(380.98, -301.35, 287.98);
+        let box_of = |centre: Vec3, size: Vec3| (centre - size / 2.0, centre + size / 2.0);
+        let (lo, hi) = box_of(
+            Vec3::new(381.59, -301.55, 290.21),
+            Vec3::new(3.89, 5.63, 3.89),
+        );
+        assert!(eye_inside_reach(eye, lo, hi), "inside Crusher");
+        // His solid alone doesn't hold it: 2.23 m off his middle along z.
+        assert!(!(eye.cmpge(lo).all() && eye.cmple(hi).all()));
+        let (lo, hi) = box_of(Vec3::new(382.26, -303.79, 289.26), Vec3::new(2.2, 1.3, 2.2));
+        assert!(!eye_inside_reach(eye, lo, hi), "over a small hero");
+        let (lo, hi) = box_of(
+            Vec3::new(381.59, -301.55, 290.21),
+            Vec3::new(3.89, 5.63, 3.89),
+        );
+        let play = Vec3::new(381.59, -296.0, 299.0);
+        assert!(!eye_inside_reach(play, lo, hi), "a play camera");
+        // Each axis bounds it.
+        for off in [Vec3::X * 4.0, Vec3::Y * 2.9, Vec3::Z * 4.0] {
+            assert!(!eye_inside_reach((lo + hi) / 2.0 + off, lo, hi), "{off}");
+        }
+    }
+
+    /// The eye rule's hold (as-pt29-look-review): a talk's shot held in a
+    /// Giant hides him after a quarter second, through a step's drop of the
+    /// scene, and shows him the frame the eye leaves; a scene camera's
+    /// 4-step sweep through him (208's plaza, headless) and the follow
+    /// camera in his reach never hide him.
+    #[test]
+    fn a_scenes_eye_hides_him_only_once_it_holds_in_his_reach() {
+        let dt = 1.0 / 60.0;
+        let mut talk = EyeHold::default();
+        let hidden: Vec<bool> = (0..60).map(|_| talk.hides(true, true, dt)).collect();
+        let first = hidden.iter().position(|h| *h).expect("hidden in the talk");
+        assert!((14..=16).contains(&first), "hidden from frame {first}");
+        assert!(hidden[first..].iter().all(|h| *h), "held hidden");
+        assert!(talk.hides(true, false, dt), "a step's drop of the scene");
+        assert!(!talk.hides(false, false, dt), "the eye goes back to him");
+        let mut sweep = EyeHold::default();
+        for k in 0..20 {
+            let inside = (5..9).contains(&k);
+            assert!(!sweep.hides(inside, true, dt), "the sweep, frame {k}");
+        }
+        let mut play = EyeHold::default();
+        assert!((0..120).all(|_| !play.hides(true, false, dt)), "no scene");
+        let mut edge = EyeHold::default();
+        for _ in 0..30 {
+            edge.hides(true, true, dt);
+        }
+        assert!(!edge.hides(false, true, dt), "out of his reach");
+        assert!(!edge.hides(true, true, dt), "back in: held again");
+    }
     use crate::census;
     use guac_ir::level::{EffectMaterial, LevelMaterial, RefusedProp};
     use guac_ir::model::{Blend, Joint, Skeleton};

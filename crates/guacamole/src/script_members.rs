@@ -77,6 +77,13 @@ const FULL_BLEND: f32 = 100.0;
 /// module docs).
 const SURFACE_SHIFT: u8 = 2;
 
+/// The palette slots `animationinfo.ambient`, `walk` and `run` answer
+/// (AG.14's locomotion: the idle, the walk, the run), the clips a `turn to`
+/// plays (openspec AS.1339). Any other clip a turn names stays unplayed:
+/// played, chapter 1's walk stopped at its second cave (stand-in ledger:
+/// `locomotion-clip`).
+const LOCOMOTION_SLOTS: [u32; 3] = [0, 1, 3];
+
 /// What a member answers, by what it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Member {
@@ -179,12 +186,17 @@ pub(crate) enum Member {
     Blend,
     /// `animationinfo.is layered`.
     IsLayered,
-    /// `animationinfo.walk` and `animationinfo.run`, read only: the clip a
-    /// `turn to` or `move to` plays on the way. Nothing yet: what asks it on
-    /// chapter 1 (the Giant's turn to the cracked floor) turns as well
-    /// without one, and AS.39 reads the actor's own.
-    /// Stand-in ledger: `locomotion-clip`.
-    LocomotionClip,
+    /// `animationinfo.ambient`, `walk` and `run`, read only: the clip a
+    /// `turn to` or `move to` plays on the way, the reader's own palette's
+    /// slot the original's locomotion keeps it at (0 the idle, AS.180; 1 the
+    /// walk; 3 the run: AG.14's, [`crate::picks::Four::standard`]) for an
+    /// actor the engine doesn't walk (a person, a scene's actor), read as a
+    /// mover's `with anim` ([`ScriptWorld::with_anim`]); none for a
+    /// hero (his controller picks his locomotion, AU.33's Giant turning to
+    /// the cracked floor as before), a creature the engine walks (answered,
+    /// chapter 1's walk stopped at its second cave) or a palette with no
+    /// clip there (openspec AS.1339). Stand-in ledger: `locomotion-clip`.
+    LocomotionClip(u32),
     /// `animationinfo.type`, read only.
     ClipKind,
     Distance,
@@ -504,8 +516,9 @@ impl Member {
         add("animationinfo", "blend percent", Member::Blend);
         add("animationinfo", "is layered", Member::IsLayered);
         add("animationinfo", "type", Member::ClipKind);
-        add("animationinfo", "walk", Member::LocomotionClip);
-        add("animationinfo", "run", Member::LocomotionClip);
+        add("animationinfo", "ambient", Member::LocomotionClip(0));
+        add("animationinfo", "walk", Member::LocomotionClip(1));
+        add("animationinfo", "run", Member::LocomotionClip(3));
         add("positionmeasurement", "distance", Member::Distance);
         add("positionmeasurement", "heading", Member::Heading);
         add("positionmeasurement", "pitch", Member::Pitch);
@@ -1979,7 +1992,24 @@ impl ScriptWorld {
                 }
                 _ => return Err(HostFault::Nothing),
             })),
-            Member::LocomotionClip => Value::Null,
+            Member::LocomotionClip(slot) => {
+                let h = actor.unwrap_or(at.placement);
+                match self.template_of(h) {
+                    Some(t)
+                        if self.with_anim(at.op)
+                            && engine.hero(h).is_none()
+                            && self.actors.get(&h).is_some_and(|a| a.walker.is_none())
+                            && self
+                                .palettes
+                                .get(&t)
+                                .and_then(|l| l.get(slot as usize))
+                                .is_some_and(|&l| l > 0.0) =>
+                    {
+                        self.objs.value(Object::Clip { template: t, slot })
+                    }
+                    _ => Value::Null,
+                }
+            }
             Member::Distance => {
                 let (a, b) = (me(self, engine)?, other(self, engine)?);
                 let d = a - b;
@@ -3154,6 +3184,22 @@ impl ScriptWorld {
     }
 
     /// The template an actor was made from (itself for a file's).
+    /// Whether the read at `op` is a mover's `with anim` (openspec AS.1339,
+    /// the as-205-more review): an operand of a `turn to`, `move to` or
+    /// `move from`. Read by a `start sequence` the locomotion clips answer
+    /// nothing as before: the hub's people start their ambient as a greet
+    /// or a gesture winds down, and played it cut each one short (Flynn's
+    /// first gesture never showed). Stand-in ledger: `locomotion-clip`.
+    fn with_anim(&self, op: Option<guac_script::OpId>) -> bool {
+        let (Some(op), Some(p)) = (op, self.program.as_deref()) else {
+            return false;
+        };
+        matches!(
+            p.op_info.get(op as usize).map(|i| i.class),
+            Some(Class::TurnTo | Class::MoveTo | Class::MoveFrom)
+        )
+    }
+
     fn template_of(&self, h: Handle) -> Option<Obj> {
         let a = self.actors.get(&h)?;
         a.template.or(a.obj)
@@ -3973,6 +4019,19 @@ impl ScriptWorld {
                 result: None,
             });
         }
+        // `with anim` (openspec AS.1339): a locomotion clip of its own
+        // ([`LOCOMOTION_SLOTS`]) played on a turner the engine doesn't walk
+        // as `move to`'s is, so a person turning to the hero on arrival plays
+        // the idle his script names over the run his move started (the
+        // gate's pirate); the op's reissue each tick starts nothing new.
+        if self.actors.get(&h).is_some_and(|a| a.walker.is_none())
+            && let Some(clip) = self.move_clip(call)
+            && let Some(Object::Clip { template, slot }) = self.object(Some(clip))
+            && self.template_of(h) == Some(template)
+            && LOCOMOTION_SLOTS.contains(&slot)
+        {
+            self.play_on(clip, h);
+        }
         let a = self.actors.get_mut(&h).ok_or(HostFault::Nothing)?;
         match a.walker.as_deref_mut() {
             Some(w) if !faces => {
@@ -4540,6 +4599,21 @@ impl ScriptWorld {
             _ => None,
         }?;
         (owner != h && self.actors.contains_key(&owner)).then_some(owner)
+    }
+
+    /// Whether actor `h` hangs on `root`, on one of its nodes, or on what
+    /// hangs there, up the chain (as-pt29-look: what's hung on a hero the
+    /// TV hides with him).
+    pub fn hangs_on(&self, h: Handle, root: Handle) -> bool {
+        let mut at = h;
+        for _ in 0..HUNG_DEPTH {
+            match self.carrier(at) {
+                Some(o) if o == root => return true,
+                Some(o) => at = o,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// The actors something not taken off hangs on a node of, each once in
@@ -5272,17 +5346,42 @@ mod tests {
         assert!(w.engine_walk(HERO, Push::NONE).is_some(), "the next step's");
     }
 
-    /// AU.33: `animationinfo.walk` and `run` read as nothing, so a `turn to`
-    /// naming one to play turns on with no clip (the Giant's at the floor).
+    /// AU.33 kept (openspec AS.1339): a hero's `animationinfo.ambient`,
+    /// `walk` and `run` read as nothing, his own palette or not (his
+    /// controller picks his locomotion: the Giant turns to the cracked floor
+    /// with no clip on), and so does a reader with no palette.
     #[test]
-    fn a_locomotion_clip_reads_as_nothing() {
-        let mut w = world();
-        let mut e = crate::script_engine::NoEngine;
-        for name in ["walk", "run"] {
+    fn a_heros_locomotion_clip_reads_as_nothing() {
+        let (mut w, mut e) = (world(), bench());
+        let solid = guac_motion::tuning::eruptor_solid();
+        e.hero = Some(Hero::actor(solid, Vec3::ZERO, 0.0));
+        let template = Obj { unit: 4, index: 9 };
+        w.set_palette(template, vec![1.0, 1.0, 1.0, 1.0]);
+        let mut him = Actor::blank();
+        him.obj = Some(template);
+        w.actors.insert(HERO, him);
+        // Read by a turn's `with anim`, as a person's answers.
+        let mut program = guac_script::Program::default();
+        program.op_info = vec![guac_script::OpInfo {
+            class: Class::TurnTo,
+            obj: Obj { unit: 4, index: 0 },
+            branch: 0,
+        }];
+        w.program = Some(std::sync::Arc::new(program));
+        let turn = |a: Access| Access { op: Some(0), ..a };
+        for name in ["ambient", "walk", "run"] {
             assert_eq!(
-                w.get(&at("animationinfo", name, None, None), &mut e),
+                w.get(
+                    &turn(at("animationinfo", name, Some(Value::Entity(HERO)), None)),
+                    &mut e
+                ),
                 Ok(Value::Null),
                 "{name}"
+            );
+            assert_eq!(
+                w.get(&turn(at("animationinfo", name, None, None)), &mut e),
+                Ok(Value::Null),
+                "{name}, no palette"
             );
         }
     }
@@ -8005,6 +8104,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(e.hero.as_ref().unwrap().walk.velocity, Vec3::X);
+    }
+
+    /// What hangs on a hero, on one of his nodes or up a chain of such,
+    /// hangs on him; what hangs elsewhere, nowhere or on itself doesn't
+    /// (as-pt29-look: a Giant's hammer hides with him).
+    #[test]
+    fn what_hangs_on_a_hero_up_the_chain_hangs_on_him() {
+        const HERO: Handle = 0x70;
+        const HAMMER: Handle = 0x71;
+        const GEM: Handle = 0x72;
+        const SPARK: Handle = 0x73;
+        const OTHER: Handle = 0x74;
+        const LOOSE: Handle = 0x75;
+        let mut w = world();
+        let hung = |w: &mut ScriptWorld, h: Handle, attach: Value| {
+            let mut a = Actor::blank();
+            a.attach = attach;
+            w.actors.insert(h, a);
+        };
+        hung(&mut w, HERO, Value::Null);
+        hung(&mut w, OTHER, Value::Null);
+        let on_hero = w.objs.value(Object::Node(HERO, 3));
+        hung(&mut w, HAMMER, on_hero);
+        hung(&mut w, GEM, Value::Entity(HERO));
+        let on_hammer = w.objs.value(Object::Node(HAMMER, 0));
+        hung(&mut w, SPARK, on_hammer);
+        hung(&mut w, LOOSE, Value::Entity(LOOSE));
+        assert!(w.hangs_on(HAMMER, HERO), "on his node");
+        assert!(w.hangs_on(GEM, HERO), "on him");
+        assert!(w.hangs_on(SPARK, HERO), "up the chain");
+        assert!(!w.hangs_on(SPARK, OTHER));
+        assert!(!w.hangs_on(HERO, HERO), "himself");
+        assert!(!w.hangs_on(LOOSE, HERO), "on itself");
+        assert!(!w.hangs_on(OTHER, HERO), "on nothing");
     }
 
     /// AS.186: what hangs on an actor taken off, by a node of his or on him
@@ -11879,6 +12012,129 @@ mod fight_tests {
         assert!(matches!(ask(&mut w, &mut e, &call), Answer::Run { .. }));
         let s = w.sequences().last().unwrap();
         assert_eq!((s.template, s.length), (clips[3], 0.4));
+    }
+
+    /// openspec AS.1339: `animationinfo.ambient`, `walk` and `run` read by a
+    /// mover's `with anim` as the reader's own palette's slots 0, 1 and 3
+    /// (the original's locomotion's), another's by its own, none where its
+    /// palette holds no clip, nothing read by a start sequence; a `turn to`
+    /// and a `move to` naming one play it on the mover.
+    #[test]
+    fn a_locomotion_clip_reads_the_readers_own_slot_and_a_turn_plays_it() {
+        let mut e = pit();
+        let mut w = world();
+        // The ops reading them: a turn's `with anim` (op 0), a start
+        // sequence's clip (op 1).
+        let mut program = guac_script::Program::default();
+        program.op_info = [Class::TurnTo, Class::StartSequence]
+            .map(|class| guac_script::OpInfo {
+                class,
+                obj: Obj { unit: 4, index: 0 },
+                branch: 0,
+            })
+            .to_vec();
+        w.program = Some(std::sync::Arc::new(program));
+        let read = |w: &mut ScriptWorld, e: &mut Pit, name: &str, h: Handle, op: u32| {
+            w.get(
+                &Access {
+                    placement: h,
+                    receiver: Some(Value::Entity(h)),
+                    member: MemberId::named("animationinfo", name),
+                    other_point: None,
+                    via: None,
+                    op: Some(op),
+                },
+                e,
+            )
+            .unwrap()
+        };
+        let person = Obj { unit: 4, index: 77 };
+        let other = Obj { unit: 4, index: 78 };
+        w.set_palette(person, vec![1.6, 1.0, 0.7, 0.4]);
+        w.set_palette(other, vec![2.0, 0.0]);
+        // Two people (no walker) and a creature the engine walks, on the
+        // people's palette.
+        for (h, t) in [(C1, person), (C2, other)] {
+            let mut a = Actor::blank();
+            a.obj = Some(t);
+            w.actors.insert(h, a);
+        }
+        let mut c = chompy(Vec3::ZERO, 0.0);
+        c.obj = Some(person);
+        w.actors.insert(C3, c);
+        let clip =
+            |w: &mut ScriptWorld, template, slot| w.objs.value(Object::Clip { template, slot });
+        for (name, slot) in [("ambient", 0), ("walk", 1), ("run", 3)] {
+            let want = clip(&mut w, person, slot);
+            assert_eq!(read(&mut w, &mut e, name, C1, 0), want, "{name}");
+            assert_eq!(
+                read(&mut w, &mut e, name, C3, 0),
+                Value::Null,
+                "{name}: a walked creature's"
+            );
+            assert_eq!(
+                read(&mut w, &mut e, name, C1, 1),
+                Value::Null,
+                "{name}: read by a start sequence"
+            );
+        }
+        let theirs = clip(&mut w, other, 0);
+        assert_eq!(read(&mut w, &mut e, "ambient", C2, 0), theirs);
+        for name in ["walk", "run"] {
+            assert_eq!(
+                read(&mut w, &mut e, name, C2, 0),
+                Value::Null,
+                "{name}: no clip there"
+            );
+        }
+        // Turned with its idle named: the idle plays, as a move's run does;
+        // on the creature nothing.
+        let idle = clip(&mut w, person, 0);
+        for h in [C1, C3] {
+            let turn = op(
+                Class::TurnTo,
+                h,
+                vec![
+                    ("_facingRHS", Some(Value::Float(90.0))),
+                    ("_NP", Some(idle)),
+                ],
+                Vec::new(),
+            );
+            ask(&mut w, &mut e, &turn);
+        }
+        let playing = |w: &ScriptWorld, h: Handle| -> Vec<Value> {
+            w.sequences()
+                .iter()
+                .filter(|s| s.actor == h && s.plays())
+                .map(|s| s.template)
+                .collect()
+        };
+        assert_eq!(playing(&w, C1), [idle]);
+        assert!(playing(&w, C3).is_empty());
+        // Without one it plays nothing.
+        let bare = op(
+            Class::TurnTo,
+            C2,
+            vec![("_facingRHS", Some(Value::Float(90.0))), ("_NP", None)],
+            Vec::new(),
+        );
+        ask(&mut w, &mut e, &bare);
+        assert!(playing(&w, C2).is_empty());
+        // Nor a clip that isn't its own idle, walk or run: its own slot 2,
+        // another's idle (the review's own-clips guard).
+        for named in [clip(&mut w, person, 2), theirs] {
+            let turn = op(
+                Class::TurnTo,
+                C1,
+                vec![
+                    ("_facingRHS", Some(Value::Float(45.0))),
+                    ("_NP", Some(named)),
+                ],
+                Vec::new(),
+            );
+            ask(&mut w, &mut e, &turn);
+            assert_eq!(playing(&w, C1), [idle], "{named:?}");
+        }
     }
 
     /// AS.37: a clip's copies, as `clonedsequence.clones` reads them off

@@ -513,9 +513,25 @@ pub const UNDEAD_AREA: [&str; 22] = [
 /// [`crate::level_208::TELEPORTERS`]).
 pub const UNDEAD_TELEPORTER: [&str; 2] = ["TeleporterEnd(1)", "TeleporterHelper"];
 
+/// 205's archetype setups for its breakables (openspec AS.1342), as
+/// chapter 1's are [`crate::scripts::BREAKABLES`]: each sets its archetype's
+/// explosion, debris set and sounds at the level's start and takes itself
+/// off. Unlisted, the Mabu barrels, the bone mounds, the cotton candy
+/// carts, the trunks and the pinatas broke with no burst, debris or sound.
+/// The clown barrels' (`init_temp_barrel_clown`) stays off: listed, the
+/// market's Chompies stood disabled and its fight never ended (AS.1350).
+pub const BREAKABLE_SETUPS: [&str; 5] = [
+    "init_temp_barrel_mabu",
+    "init_temp_Bones_Mounds",
+    "init_temp_CottonCandy_Cart",
+    "init_temp_mabu_trunk",
+    "init_temp_pinata",
+];
+
 /// What of 205's town and far yard the listing adds past Setup_003's end
-/// (openspec AS.1335-1337): [`ENEMY_DOORS`], [`SHOP`], [`UNDEAD_AREA`] and
-/// [`UNDEAD_TELEPORTER`], for the level whose archive is `level`; none on
+/// (openspec AS.1335-1337, AS.1342): [`ENEMY_DOORS`], [`SHOP`],
+/// [`UNDEAD_AREA`], [`UNDEAD_TELEPORTER`] and the level's
+/// [`BREAKABLE_SETUPS`], for the level whose archive is `level`; none on
 /// another level.
 pub fn past_setup_003(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
@@ -524,6 +540,7 @@ pub fn past_setup_003(level: &str) -> impl Iterator<Item = &'static str> {
         .chain(&SHOP)
         .chain(&UNDEAD_AREA)
         .chain(&UNDEAD_TELEPORTER)
+        .chain(&BREAKABLE_SETUPS)
         .copied()
         .filter(move |_| on)
 }
@@ -1098,8 +1115,8 @@ mod tests {
         assert!(music("level_201").is_empty());
     }
 
-    /// openspec AS.1335-1337: the enemy doors, the shop and the undead
-    /// area are on 205's listing, each once and on no other level's, none
+    /// openspec AS.1335-1337, AS.1342: the enemy doors, the shop, the undead
+    /// area and the breakables' setups are on 205's listing, each once and on no other level's, none
     /// of them on an earlier stretch's or among the fights, people or
     /// scenes.
     #[test]
@@ -1110,7 +1127,11 @@ mod tests {
         let mine: Vec<&str> = past_setup_003(LEVEL).collect();
         assert_eq!(
             mine.len(),
-            ENEMY_DOORS.len() + SHOP.len() + UNDEAD_AREA.len() + UNDEAD_TELEPORTER.len()
+            ENEMY_DOORS.len()
+                + SHOP.len()
+                + UNDEAD_AREA.len()
+                + UNDEAD_TELEPORTER.len()
+                + BREAKABLE_SETUPS.len()
         );
         for (i, name) in mine.iter().enumerate() {
             assert!(!mine[..i].contains(name), "{name} twice");

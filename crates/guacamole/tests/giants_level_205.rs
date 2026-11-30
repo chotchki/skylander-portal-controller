@@ -46,12 +46,19 @@ fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, actions: [bool; 4]
     stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
     note_card(run);
     note_beds(run);
+    EVERY.with_borrow_mut(|look| {
+        if let Some(look) = look.as_mut() {
+            look(run);
+        }
+    });
 }
 
 /// A probe's look at the run after a step ([`LOOK`]).
 type Look = Box<dyn FnMut(&Run)>;
 
 thread_local! {
+    /// A test's look at the run after every step ([`step`]), if one's set.
+    static EVERY: std::cell::RefCell<Option<Look>> = std::cell::RefCell::new(None);
     /// A probe's look at the run after each step of [`fangs_games_backed`]'s
     /// loop (openspec AS.1323's reads), if one's set.
     static LOOK: std::cell::RefCell<Option<Look>> = std::cell::RefCell::new(None);
@@ -4244,9 +4251,19 @@ fn fire_at(
 /// the upper town, its block pushed off the north ledge, woken below as the
 /// town's block and pushed west into place) and its last fights to its
 /// controller's end. Nothing stops.
+///
+/// openspec AS.1348 (chotchki's points 8 and 16 of 2026-11-29), read on
+/// every step of the same walk ([`People`]): the gate's pirate, arrived at
+/// his gate (`speakerinit` 1), stands on his idle (palette slot 0, his
+/// turn's `with anim` of `animationinfo.ambient`) facing the hero, his run
+/// gone; the town's Cali, walked to her place by her script
+/// (`speakerinit` 5.1, `with anim` `animationinfo.walk`), plays her walk
+/// (slot 1) while she moves and her talk (slot 9, what her script starts)
+/// once there. On the base both failed: he ran on at the gate, she slid.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_205s_way_on_from_setup_003s_end_ends_setup_004() {
+    let people = People::watch();
     let AtCali {
         at:
             AtSetup002sEnd {
@@ -4266,7 +4283,149 @@ fn level_205s_way_on_from_setup_003s_end_ends_setup_004() {
         started.elapsed().as_secs_f64()
     );
     assert!(stops.is_empty(), "{stops:#?}");
+    people.check(&run_waypoints());
     println!("load at end: {}", load());
+}
+
+/// The two waypoints [`People::check`] measures against: the gate's
+/// pirate's (`Pirate_3_Waypoint`) and the town Cali's place
+/// (`Mechanic_Town_Waypoint(1)`), as the level's file places them.
+fn run_waypoints() -> [Vec3; 2] {
+    [Vec3::new(-20.3, 31.8, 40.5), Vec3::new(-31.9, 32.8, -20.2)]
+}
+
+/// One step's read of a person: the step, `speakerinit`, where, facing,
+/// the heading to the hero and the palette slots playing on it.
+#[derive(Debug, Clone)]
+struct PersonStep {
+    step: u32,
+    state: Option<f32>,
+    at: Vec3,
+    facing: f32,
+    to_hero: f32,
+    slots: Vec<u32>,
+}
+
+/// The gate's pirate's and the town Cali's every step on a walk (openspec
+/// AS.1348), recorded by [`EVERY`].
+struct People(std::rc::Rc<std::cell::RefCell<[Vec<PersonStep>; 2]>>);
+
+impl People {
+    fn watch() -> Self {
+        let rows = std::rc::Rc::new(std::cell::RefCell::new([Vec::new(), Vec::new()]));
+        let into = rows.clone();
+        EVERY.with_borrow_mut(|look| {
+            *look = Some(Box::new(move |run: &Run| {
+                let hero = run.hero().pivot;
+                for (i, name) in [GATE_PIRATE, "Cali_Town"].into_iter().enumerate() {
+                    let (h, _) = run.placed(name);
+                    let Some(a) = run.world.actor(h) else {
+                        continue;
+                    };
+                    let state = run
+                        .vm
+                        .placement_of(h)
+                        .and_then(|id| run.vm.local(id, "speakerinit"))
+                        .and_then(|v| run.vm.value(v).as_f32());
+                    let p = a.position;
+                    into.borrow_mut()[i].push(PersonStep {
+                        step: run.steps,
+                        state,
+                        at: p,
+                        facing: a.angles.facing,
+                        to_hero: (hero.x - p.x).atan2(hero.z - p.z).to_degrees(),
+                        slots: run.world.clips_on(h).iter().map(|c| c.slot).collect(),
+                    });
+                }
+            }));
+        });
+        People(rows)
+    }
+
+    /// The pirate on his idle, facing the hero as he stood when the pirate
+    /// arrived, 30-300 steps after, his run gone, within 1.5 m of his
+    /// waypoint; Cali on her walk
+    /// on 85 % of the steps she moves while her script walks her, at least
+    /// 60 of them, and on her talk at her place, within 0.5 m of it.
+    fn check(&self, [gate, place]: &[Vec3; 2]) {
+        EVERY.with_borrow_mut(|look| *look = None);
+        let rows = self.0.borrow();
+        let flat = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.z - b.z);
+        let mut wrong = Vec::new();
+        let pirate = &rows[0];
+        // His intro's walk (`speakerinit` 1.6) ends at 1 again.
+        let arrived = pirate
+            .windows(2)
+            .position(|w| w[0].state.is_some_and(|s| s > 1.0) && w[1].state == Some(1.0))
+            .map(|i| i + 1)
+            .expect("the gate's pirate arrives (speakerinit 1.6 to 1)");
+        let after: Vec<&PersonStep> = pirate[arrived + 30..]
+            .iter()
+            .take(270)
+            .take_while(|r| r.state == Some(1.0))
+            .collect();
+        assert!(
+            after.len() >= 60,
+            "the pirate's wait at his gate: {}",
+            after.len()
+        );
+        // His script turns him to the hero once, as he arrives.
+        let hero_then = pirate[arrived].to_hero;
+        if let Some(r) = after.iter().find(|r| {
+            let off = (r.facing - hero_then + 540.0).rem_euclid(360.0) - 180.0;
+            r.slots != [0] || off.abs() >= 20.0 || flat(r.at, *gate) >= 1.5
+        }) {
+            wrong.push(format!(
+                "the gate's pirate at step {} (arrived {}): slots {:?}, facing {:.1} to the hero's {hero_then:.1} then, {:.2} m off his waypoint",
+                r.step,
+                pirate[arrived].step,
+                r.slots,
+                r.facing,
+                flat(r.at, *gate)
+            ));
+        }
+        let cali = &rows[1];
+        let walked: Vec<(&PersonStep, &PersonStep)> = cali
+            .windows(2)
+            .map(|w| (&w[0], &w[1]))
+            .filter(|(a, b)| {
+                b.state.is_some_and(|s| (s - 5.1).abs() < 0.01) && flat(a.at, b.at) > 0.01
+            })
+            .collect();
+        let on_walk = walked.iter().filter(|(_, b)| b.slots == [1]).count();
+        println!(
+            "the town's Cali walked {} steps, {on_walk} on her walk; the pirate arrived at step {}",
+            walked.len(),
+            pirate[arrived].step
+        );
+        if walked.len() < 60 || on_walk * 100 < walked.len() * 85 {
+            wrong.push(format!(
+                "the town's Cali: {on_walk} of {} moving steps on her walk (slot 1), first {:?}",
+                walked.len(),
+                walked.first().map(|(_, b)| (b.step, b.slots.clone()))
+            ));
+        }
+        if let Some(last) = walked.last().map(|(_, b)| b.step) {
+            let there: Vec<&PersonStep> = cali
+                .iter()
+                .filter(|r| r.step > last + 10)
+                .take(60)
+                .collect();
+            assert!(!there.is_empty(), "the town's Cali after her walk");
+            if let Some(r) = there
+                .iter()
+                .find(|r| r.slots != [9] || flat(r.at, *place) >= 0.5)
+            {
+                wrong.push(format!(
+                    "the town's Cali at step {} after her walk: slots {:?}, {:.2} m off her place",
+                    r.step,
+                    r.slots,
+                    flat(r.at, *place)
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }
 
 /// AS.327's walk on from AS.372's ([`on_to_setup_003s_end`]) on `setup`
@@ -6555,6 +6714,208 @@ fn level_205s_undead_area_runs_its_puzzle_pad_and_teleporter() {
     }
     println!("sent to its end at {sent:?}: {}", run.hero().pivot);
     assert!(sent.is_some(), "sent down to {end}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1340 (chotchki's playtest of build-1f6a0d3, captures
+/// `2026-11-29T20-13-45.246Z-pad`, `2026-11-29T20-14-35.668Z-pad`): Setup_004's
+/// two ledge Biclopes, alerted from below their ledge, teleport down by a
+/// hero standing at his capture's place and their thrown axes hurt him: a
+/// hit is a health drop on the step a thrower's `axehitstate` turns 2 (its
+/// axe on a target). The throw leaves from the axe's node 0 (`J_attach_Axe`)
+/// posed at the throw clip's 47 %, which the posed rigs give; at the pivot
+/// (no rigs) it leaves under the floor and never lands.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_ledge_biclopes_axes_hurt_a_standing_hero() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = past_the_intro(&mut stops);
+    let throwers = ["Enemy_Biclops_Heavy_S2(2)", "Enemy_Biclops_Heavy_S2(3)"];
+    run.put(Vec3::new(-10.2, 38.6, -37.0), 0.0);
+    for _ in 0..300 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.put(Vec3::new(14.04, 36.5, 4.93), 148.0);
+    let mut hits = Vec::new();
+    let mut last = run.health();
+    let mut states: Vec<Option<i32>> = throwers
+        .iter()
+        .map(|t| local_int(&run, t, "axehitstate"))
+        .collect();
+    let mut quiet = 0u32;
+    for _ in 0..1200 {
+        still(&mut run, &mut stops, [false; 4]);
+        let now: Vec<Option<i32>> = throwers
+            .iter()
+            .map(|t| local_int(&run, t, "axehitstate"))
+            .collect();
+        let health = run.health();
+        if health < last {
+            let hero = run.hero().pivot;
+            for (i, t) in throwers.iter().enumerate() {
+                if now[i] == Some(2) && states[i] != Some(2) {
+                    let off = run.at(t).distance(hero);
+                    println!(
+                        "step {}: {t}'s axe, {last:?} -> {health:?}, {off:.1} m",
+                        run.steps
+                    );
+                    hits.push((run.steps, off));
+                }
+            }
+        }
+        // Stalled: neither has thrown for 600 steps.
+        quiet = if now == states { quiet + 1 } else { 0 };
+        assert!(quiet < 600, "no throw for 600 steps at {}", run.steps);
+        states = now;
+        last = health;
+        if hits.len() >= 2 {
+            break;
+        }
+    }
+    assert!(hits.len() >= 2, "thrown hits: {hits:?}");
+    assert!(
+        hits.iter().all(|(_, off)| *off > 6.0),
+        "from a throw's reach: {hits:?}"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1341 (chotchki's playtest of build-1f6a0d3, capture
+/// `2026-11-29T20-12-15.704Z-pad`): the bone mounds by the rail track, in
+/// his order. Thumpback breaks the Giant's gate (`Breakable_Metal_Wall(2)`)
+/// first, then stands at his capture's place facing as he faced: his slam
+/// (attack 2) breaks the three mounds, their range-0 twins stay off from
+/// the load, and the stick south walks him through the gap past the gate's
+/// line. His first attack alone from there breaks only the middle one.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_bone_mounds_break_and_open_the_way_in_his_order() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let whale = Character {
+        archive: "character/107_whale.bld",
+        load_file: "107_Whale",
+        toy: 107,
+    };
+    let mut run = joined_205_with(
+        &mut stops,
+        Setup {
+            character: Some(whale),
+            ..setup()
+        },
+    );
+    for k in 0..400u32 {
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+    }
+    let gone = |run: &Run, n: &str| {
+        let p = run
+            .files
+            .placed
+            .iter()
+            .find(|p| p.obj.unit == LEVEL && p.name == n)
+            .unwrap_or_else(|| panic!("{n} placed"));
+        run.world.taken_off(p.obj)
+    };
+    run.put(Vec3::new(-55.8, 30.9, 57.0), 0.0);
+    for k in 0..300u32 {
+        still(&mut run, &mut stops, [k % 10 < 6, false, false, false]);
+    }
+    assert!(gone(&run, "Breakable_Metal_Wall(2)"), "the gate first");
+    let mounds = [
+        "Bones_Mound2_intact(11)",
+        "Bones_Mound1_intact(13)",
+        "Bones_Mound1_intact(16)",
+    ];
+    let twins = [
+        "Bones_Mound2_intact(14)",
+        "Bones_Mound1_intact(25)",
+        "Bones_Mound1_intact(26)",
+    ];
+    let his = Vec3::new(-54.68, 30.88, 65.2);
+    run.put(his, 190.1);
+    let mut broken = None;
+    for k in 0..600u32 {
+        still(&mut run, &mut stops, [false, k % 40 < 30, false, false]);
+        if mounds.iter().all(|m| gone(&run, m)) {
+            broken = Some(run.steps);
+            break;
+        }
+    }
+    println!("the mounds broken at {broken:?}");
+    assert!(broken.is_some(), "{:?}", mounds.map(|m| gone(&run, m)));
+    assert!(twins.iter().all(|t| gone(&run, t)), "the twins stay off");
+    run.put(his, 190.1);
+    for _ in 0..300 {
+        step(&mut run, &mut stops, Stick::new(0.0, -1.0), [false; 4]);
+    }
+    let through = run.hero().pivot;
+    println!("walked to {through}");
+    assert!(through.z < 55.0, "past the gate's line (z 59.6): {through}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1342: one of each of 205's listed breakable kinds (the clown
+/// barrels' setup stays off, AS.1350), broken by an
+/// eruption beside it, throws its own debris within 10 steps of the break:
+/// the archetype setups (`level_205::BREAKABLE_SETUPS`) give each kind its
+/// debris set. Unlisted, each broke with none.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_breakables_throw_their_own_debris() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = past_the_intro(&mut stops);
+    let kinds = [
+        ("barrel_mabu(10)", "barrel_mabu_debris"),
+        ("Bones_Mound1_intact(1)", "Bones_Mound_debris"),
+        ("CottonCandy_Cart_intact(1)", "CottonCandy_debris"),
+        ("mabu_trunk(27)", "mabu_trunk_debris"),
+        ("pinata(10)", "mabu_pinata"),
+    ];
+    let gone = |run: &Run, n: &str| {
+        let p = run
+            .files
+            .placed
+            .iter()
+            .find(|p| p.obj.unit == LEVEL && p.name == n)
+            .unwrap_or_else(|| panic!("{n} placed"));
+        run.world.taken_off(p.obj)
+    };
+    for (target, debris) in kinds {
+        let at = placed_at(&run, target);
+        let before: std::collections::HashSet<_> = run.world.clones().into_iter().collect();
+        run.put(at + Vec3::new(0.0, 0.3, 2.0), 180.0);
+        let mut broke = None;
+        for k in 0..600u32 {
+            still(&mut run, &mut stops, [false, k % 40 < 30, false, false]);
+            if gone(&run, target) {
+                broke = Some(run.steps);
+                break;
+            }
+        }
+        let broke = broke.unwrap_or_else(|| panic!("{target} never broke"));
+        for _ in 0..10 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let made: Vec<String> = run
+            .world
+            .clones()
+            .into_iter()
+            .filter(|c| !before.contains(c))
+            .map(|c| run.world.name(c))
+            .filter(|n| n.starts_with(debris))
+            .collect();
+        println!("{target} broke at {broke}: {made:?}");
+        assert!(!made.is_empty(), "{target}: no {debris}");
+    }
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
