@@ -4576,6 +4576,18 @@ pub fn smash_config(mode: Mode) -> Config {
     // What AS.11's every-level run reaches past those (openspec AS.37): a
     // table the VM lane grows reaches the TV only once it's named here.
     members::register(&mut c.members, members::LEVELS);
+    // `animationinfo.ambient` on the host, over the creatures' cell
+    // (openspec AS.1339): kept as a cell it read nothing whatever the host
+    // answered, so a turn's `with anim` of it played no idle on the disc.
+    if let Some(r) = members::find(members::CREATURES, "animationinfo", "ambient") {
+        members::register(
+            &mut c.members,
+            &[members::Registered {
+                keeper: members::Keeper::Host,
+                ..r
+            }],
+        );
+    }
     // The sounds' members on the host, over the cells the tables above
     // registered for them (openspec AR.10), and what chapter 1's music
     // reaches past them (openspec AR.11), again after those tables.
@@ -10060,6 +10072,23 @@ mod tests {
                 guac_script::Listed::Every,
                 "{script}"
             );
+        }
+    }
+
+    /// openspec AS.1339 (the as-205-more review): the TV's run asks the host
+    /// for `animationinfo.ambient`, as it does `walk` and `run`, over the
+    /// creatures' table's cell, which reads nothing until written and never
+    /// reached the host's answer (the gate's pirate turned to the hero with
+    /// no idle on the disc while the host's own read answered one).
+    #[test]
+    fn the_tvs_ambient_walk_and_run_are_the_hosts() {
+        let c = smash_config(Mode::Play);
+        for name in ["ambient", "walk", "run"] {
+            let (_, place) = c
+                .members
+                .get(MemberId::named("animationinfo", name))
+                .unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(place, guac_script::Place::Host, "{name}");
         }
     }
 

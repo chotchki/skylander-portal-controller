@@ -46,12 +46,19 @@ fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, actions: [bool; 4]
     stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
     note_card(run);
     note_beds(run);
+    EVERY.with_borrow_mut(|look| {
+        if let Some(look) = look.as_mut() {
+            look(run);
+        }
+    });
 }
 
 /// A probe's look at the run after a step ([`LOOK`]).
 type Look = Box<dyn FnMut(&Run)>;
 
 thread_local! {
+    /// A test's look at the run after every step ([`step`]), if one's set.
+    static EVERY: std::cell::RefCell<Option<Look>> = std::cell::RefCell::new(None);
     /// A probe's look at the run after each step of [`fangs_games_backed`]'s
     /// loop (openspec AS.1323's reads), if one's set.
     static LOOK: std::cell::RefCell<Option<Look>> = std::cell::RefCell::new(None);
@@ -4244,9 +4251,19 @@ fn fire_at(
 /// the upper town, its block pushed off the north ledge, woken below as the
 /// town's block and pushed west into place) and its last fights to its
 /// controller's end. Nothing stops.
+///
+/// openspec AS.1348 (chotchki's points 8 and 16 of 2026-11-29), read on
+/// every step of the same walk ([`People`]): the gate's pirate, arrived at
+/// his gate (`speakerinit` 1), stands on his idle (palette slot 0, his
+/// turn's `with anim` of `animationinfo.ambient`) facing the hero, his run
+/// gone; the town's Cali, walked to her place by her script
+/// (`speakerinit` 5.1, `with anim` `animationinfo.walk`), plays her walk
+/// (slot 1) while she moves and her talk (slot 9, what her script starts)
+/// once there. On the base both failed: he ran on at the gate, she slid.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_205s_way_on_from_setup_003s_end_ends_setup_004() {
+    let people = People::watch();
     let AtCali {
         at:
             AtSetup002sEnd {
@@ -4266,7 +4283,145 @@ fn level_205s_way_on_from_setup_003s_end_ends_setup_004() {
         started.elapsed().as_secs_f64()
     );
     assert!(stops.is_empty(), "{stops:#?}");
+    people.check(&run_waypoints());
     println!("load at end: {}", load());
+}
+
+/// The two waypoints [`People::check`] measures against: the gate's
+/// pirate's (`Pirate_3_Waypoint`) and the town Cali's place
+/// (`Mechanic_Town_Waypoint(1)`), as the level's file places them.
+fn run_waypoints() -> [Vec3; 2] {
+    [Vec3::new(-20.3, 31.8, 40.5), Vec3::new(-31.9, 32.8, -20.2)]
+}
+
+/// One step's read of a person: the step, `speakerinit`, where, facing,
+/// the heading to the hero and the palette slots playing on it.
+#[derive(Debug, Clone)]
+struct PersonStep {
+    step: u32,
+    state: Option<f32>,
+    at: Vec3,
+    facing: f32,
+    to_hero: f32,
+    slots: Vec<u32>,
+}
+
+/// The gate's pirate's and the town Cali's every step on a walk (openspec
+/// AS.1348), recorded by [`EVERY`].
+struct People(std::rc::Rc<std::cell::RefCell<[Vec<PersonStep>; 2]>>);
+
+impl People {
+    fn watch() -> Self {
+        let rows = std::rc::Rc::new(std::cell::RefCell::new([Vec::new(), Vec::new()]));
+        let into = rows.clone();
+        EVERY.with_borrow_mut(|look| {
+            *look = Some(Box::new(move |run: &Run| {
+                let hero = run.hero().pivot;
+                for (i, name) in [GATE_PIRATE, "Cali_Town"].into_iter().enumerate() {
+                    let (h, _) = run.placed(name);
+                    let Some(a) = run.world.actor(h) else {
+                        continue;
+                    };
+                    let state = run
+                        .vm
+                        .placement_of(h)
+                        .and_then(|id| run.vm.local(id, "speakerinit"))
+                        .and_then(|v| run.vm.value(v).as_f32());
+                    let p = a.position;
+                    into.borrow_mut()[i].push(PersonStep {
+                        step: run.steps,
+                        state,
+                        at: p,
+                        facing: a.angles.facing,
+                        to_hero: (hero.x - p.x).atan2(hero.z - p.z).to_degrees(),
+                        slots: run.world.clips_on(h).iter().map(|c| c.slot).collect(),
+                    });
+                }
+            }));
+        });
+        People(rows)
+    }
+
+    /// The pirate on his idle, facing the hero as he stood when the pirate
+    /// arrived, 30-300 steps after, his run gone, within 1.5 m of his
+    /// waypoint; Cali on her walk
+    /// on 85 % of the steps she moves while her script walks her, at least
+    /// 60 of them, and on her talk at her place, within 0.5 m of it.
+    fn check(&self, [gate, place]: &[Vec3; 2]) {
+        EVERY.with_borrow_mut(|look| *look = None);
+        let rows = self.0.borrow();
+        let flat = |a: Vec3, b: Vec3| (a.x - b.x).hypot(a.z - b.z);
+        let pirate = &rows[0];
+        // His intro's walk (`speakerinit` 1.6) ends at 1 again.
+        let arrived = pirate
+            .windows(2)
+            .position(|w| w[0].state.is_some_and(|s| s > 1.0) && w[1].state == Some(1.0))
+            .map(|i| i + 1)
+            .expect("the gate's pirate arrives (speakerinit 1.6 to 1)");
+        let after: Vec<&PersonStep> = pirate[arrived + 30..]
+            .iter()
+            .take(270)
+            .take_while(|r| r.state == Some(1.0))
+            .collect();
+        assert!(
+            after.len() >= 60,
+            "the pirate's wait at his gate: {}",
+            after.len()
+        );
+        // His script turns him to the hero once, as he arrives.
+        let hero_then = pirate[arrived].to_hero;
+        for r in &after {
+            let off = (r.facing - hero_then + 540.0).rem_euclid(360.0) - 180.0;
+            assert!(
+                r.slots == [0] && off.abs() < 20.0 && flat(r.at, *gate) < 1.5,
+                "the gate's pirate at step {} (arrived {}): slots {:?}, facing {:.1} to the hero's {hero_then:.1} then, {:.2} m off his waypoint",
+                r.step,
+                pirate[arrived].step,
+                r.slots,
+                r.facing,
+                flat(r.at, *gate)
+            );
+        }
+        let cali = &rows[1];
+        let walked: Vec<(&PersonStep, &PersonStep)> = cali
+            .windows(2)
+            .map(|w| (&w[0], &w[1]))
+            .filter(|(a, b)| {
+                b.state.is_some_and(|s| (s - 5.1).abs() < 0.01) && flat(a.at, b.at) > 0.01
+            })
+            .collect();
+        let on_walk = walked.iter().filter(|(_, b)| b.slots == [1]).count();
+        println!(
+            "the town's Cali walked {} steps, {on_walk} on her walk; the pirate arrived at step {}",
+            walked.len(),
+            pirate[arrived].step
+        );
+        assert!(
+            walked.len() >= 60 && on_walk * 100 >= walked.len() * 85,
+            "the town's Cali: {on_walk} of {} moving steps on her walk (slot 1): {:?}",
+            walked.len(),
+            walked
+                .iter()
+                .map(|(_, b)| (b.step, b.slots.clone()))
+                .collect::<Vec<_>>()
+        );
+        let last = walked.last().unwrap().1.step;
+        let there: Vec<&PersonStep> = cali
+            .iter()
+            .filter(|r| r.step > last + 10)
+            .take(60)
+            .collect();
+        assert!(!there.is_empty(), "the town's Cali after her walk");
+        for r in there {
+            assert!(
+                r.slots == [9] && flat(r.at, *place) < 0.5,
+                "the town's Cali at step {} after her walk: slots {:?}, {:.2} m off her place",
+                r.step,
+                r.slots,
+                flat(r.at, *place)
+            );
+        }
+    }
 }
 
 /// AS.327's walk on from AS.372's ([`on_to_setup_003s_end`]) on `setup`
