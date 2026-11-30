@@ -562,10 +562,12 @@ impl TvBack {
             self.stage = Some((self.delay, false));
             return true;
         };
-        let rests = guacamole::scripts::join_waits(&run.vm);
-        if rests {
+        // What the pause rests, read on its own; what the join waits on,
+        // the TV's rule.
+        if guacamole::scripts::portal_suspended(&run.vm) {
             self.rested.push(run.steps - self.owed_at);
         }
+        let rests = guacamole::scripts::join_waits(&run.vm);
         if left > 0 {
             self.stage = Some((left - 1, requested));
             return false;
