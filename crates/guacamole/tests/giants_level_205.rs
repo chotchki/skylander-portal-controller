@@ -49,6 +49,10 @@ fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, actions: [bool; 4]
 }
 
 thread_local! {
+    /// A probe's look at the run after each step of [`fangs_games_backed`]'s
+    /// loop (openspec AS.1323's reads), if one's set.
+    static LOOK: std::cell::RefCell<Option<Box<dyn FnMut(&Run)>>> =
+        std::cell::RefCell::new(None);
     /// The music and ambience plays (`mu_*`, `am_*`) this test's run has
     /// started, each as it was first seen: the step, its name and the sound
     /// clock it started on ([`note_beds`]).
@@ -4992,6 +4996,11 @@ fn fangs_games_backed(
         if chances.is_none() {
             chances = cards::chances(&run);
         }
+        LOOK.with_borrow_mut(|l| {
+            if let Some(look) = l.as_mut() {
+                look(&run);
+            }
+        });
         let given = match back.as_deref_mut() {
             Some(b) => b.step(&mut run),
             None => cards::hero_back(&mut run),
@@ -5272,6 +5281,102 @@ fn a_probe_of_hex_given_back_without_the_wait() {
         started.elapsed().as_secs_f32(),
         load()
     );
+}
+
+/// The awake interface sprites' template names, sorted, deduplicated.
+fn awake_sprites(run: &Run) -> Vec<String> {
+    let Some(k) = run.world.interface() else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = k
+        .instances()
+        .into_iter()
+        .map(|id| k.model().sprite(id))
+        .filter(|s| s.state == guac_interface::sprite::State::Awake)
+        .map(|s| s.name.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The card game's clones by template name, with where each stands.
+fn card_clones(run: &Run, part: &str) -> Vec<(guac_script::Handle, Vec3)> {
+    let program = run.vm.program_arc();
+    run.world
+        .clones()
+        .into_iter()
+        .filter_map(|h| Some((h, run.world.actor(h)?)))
+        .filter(|(_, a)| !a.removed)
+        .filter(|(_, a)| {
+            a.template
+                .and_then(|t| program.name_of(t))
+                .is_some_and(|n| n.contains(part))
+        })
+        .map(|(h, a)| (h, a.position))
+        .collect()
+}
+
+/// openspec AS.1323-AS.1326's reads, a probe (`AS1323_PROBE=1`, else it
+/// returns at once): a won game's story run, each step's board behaviour,
+/// the interface sprites the scripts hold awake as they change (from the
+/// board's end through the loot: the win's banner, the coins' report), and
+/// the blade marks' places (clones named `Strength`) each step the board
+/// waits on the player's pick and the first 120 after each stone lands. To
+/// `AS1323_OUT` (the lane's folder), never the tree.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_probe_of_the_boards_win_loot_and_marks() {
+    let Some(out) = std::env::var_os("AS1323_OUT") else {
+        println!("AS1323_OUT unset: nothing run");
+        return;
+    };
+    use std::io::Write as _;
+    let file = std::rc::Rc::new(std::cell::RefCell::new(std::fs::File::create(out).unwrap()));
+    let w = file.clone();
+    let mut last_sprites: Vec<String> = Vec::new();
+    let mut last_board: Option<String> = None;
+    LOOK.with_borrow_mut(|l| {
+        *l = Some(Box::new(move |run: &Run| {
+            let mut f = w.borrow_mut();
+            let board = cards::board(run);
+            if board != last_board {
+                writeln!(f, "step {} board {:?}", run.steps, board).unwrap();
+                last_board.clone_from(&board);
+            }
+            let sprites = awake_sprites(run);
+            if sprites != last_sprites {
+                let gone: Vec<&String> = last_sprites
+                    .iter()
+                    .filter(|s| !sprites.contains(s))
+                    .collect();
+                let came: Vec<&String> = sprites
+                    .iter()
+                    .filter(|s| !last_sprites.contains(s))
+                    .collect();
+                writeln!(f, "step {} sprites +{came:?} -{gone:?}", run.steps).unwrap();
+                last_sprites = sprites;
+            }
+            if board.is_some() {
+                let marks = card_clones(run, "Strength");
+                if !marks.is_empty() {
+                    let at: Vec<String> = marks
+                        .iter()
+                        .map(|(h, p)| format!("{h:x}@{:.3},{:.3},{:.3}", p.x, p.y, p.z))
+                        .collect();
+                    writeln!(f, "step {} marks {}", run.steps, at.join(" ")).unwrap();
+                }
+            }
+        }));
+    });
+    let p = fangs_games_with(
+        &[(Some(cards::Policy::Strong), FANGS_SEEDS[2])],
+        30_000,
+        &|_| true,
+        true,
+    );
+    LOOK.with_borrow_mut(|l| *l = None);
+    writeln!(file.borrow_mut(), "games {:?}, load {}", p.games, load()).unwrap();
 }
 
 /// The roster's heroes, one a toy (its variants left out), off the

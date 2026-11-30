@@ -495,3 +495,101 @@ fn the_board_is_read_again_after_the_step() {
         );
     }
 }
+
+/// openspec AS.1321 (chotchki's playtest of 2026-11-29, capture
+/// `2026-11-29T20-26-40.587Z-pad`: a line through each score box): laid
+/// out at the TV's 2560 by 1440, each box's tile reaches under both its
+/// caps by a whole pixel or more, so no pixel between them shows what's
+/// behind, however each node's edge rounds.
+#[test]
+fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
+    use crate::test_support::tv::portal_app;
+    use guac_server::config::WindowMode;
+    for (w, h) in [(2560, 1440), (1920, 1080), (3840, 2160)] {
+        let mut app = portal_app(w, h, WindowMode::Tv, Default::default());
+        let piece = |x: f32, y: f32| crate::completion::Piece {
+            image: Handle::default(),
+            size: Vec2::new(x, y),
+        };
+        let art = CardArt {
+            hand: None,
+            score: Some(crate::completion::Art::for_tests(
+                [
+                    (SCORE_CAP, piece(16.0, 44.0)),
+                    (SCORE_TILE, piece(1.0, 44.0)),
+                ]
+                .into_iter()
+                .collect(),
+            )),
+            prompt: None,
+        };
+        let pen = {
+            let world = app.world();
+            Pen::new(world.resource::<TvAssets>(), world.resource::<TvTheme>())
+        };
+        {
+            let mut commands = app.world_mut().commands();
+            spawn_score(&mut commands, &pen, &art, (3, 2));
+        }
+        for _ in 0..3 {
+            app.update();
+        }
+        let world = app.world_mut();
+        let mut q = world.query::<(&ScorePiece, &ComputedNode, &UiGlobalTransform)>();
+        let mut pieces: Vec<(bool, f32, f32)> = q
+            .iter(world)
+            .map(|(p, n, t)| {
+                let c = t.translation.x;
+                let half = n.size().x / 2.0;
+                (p.cap, c - half, c + half)
+            })
+            .collect();
+        pieces.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(pieces.len(), 6, "two boxes of three at {w}: {pieces:?}");
+        for b in pieces.chunks(3) {
+            let [(true, _, l), (false, tl, tr), (true, r, _)] = [b[0], b[1], b[2]] else {
+                panic!("cap, tile, cap at {w}: {b:?}");
+            };
+            assert!(tl <= l - 1.0, "under the left cap by a pixel at {w}: {b:?}");
+            assert!(
+                tr >= r + 1.0,
+                "under the right cap by a pixel at {w}: {b:?}"
+            );
+        }
+    }
+}
+
+/// openspec AS.1322 (capture `2026-11-29T19-55-36.823Z-pad`: bare stones
+/// at the pick): with the record's tile, each stone is its picture on the
+/// tile, the tile in the bare picture's place and the picture its share of
+/// the tile's template width; with none, the picture bare as before.
+#[test]
+fn a_stone_stands_on_its_tile_where_the_record_has_one() {
+    let piece = |x: f32| crate::completion::Piece {
+        image: Handle::default(),
+        size: Vec2::splat(x),
+    };
+    let (t, p) = (piece(256.0), piece(128.0));
+    assert_eq!(on_tile(&t, &p), 0.5);
+    let (node, image) = stone_tile(&t, &p, 1.0);
+    assert_eq!((node.width, node.height), (px(256.0), px(256.0)));
+    assert!(image.flip_y, "upright");
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins);
+    let art = crate::completion::Art::for_tests([(STONE_TILE, t)].into_iter().collect());
+    let root = app.world_mut().spawn(Node::default()).id();
+    app.world_mut().commands().entity(root).with_children(|r| {
+        stone_on_tile(r, Some(&art), &p, 1.0);
+        stone_on_tile(r, None, &p, 1.0);
+    });
+    app.update();
+    let world = app.world_mut();
+    let mut tiles = world.query_filtered::<&Children, With<StoneTile>>();
+    let on: Vec<Entity> = tiles.iter(world).flat_map(|c| c.iter()).collect();
+    assert_eq!(on.len(), 1, "one stone on a tile, its picture on it");
+    let pic = world.get::<Node>(on[0]).unwrap();
+    assert_eq!(pic.width, px(128.0), "half the tile");
+    let bare = world.get::<Children>(root).unwrap()[1];
+    assert!(world.get::<StoneTile>(bare).is_none(), "no tile, bare");
+    assert_eq!(world.get::<Node>(bare).unwrap().width, px(256.0));
+}

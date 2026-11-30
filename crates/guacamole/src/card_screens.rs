@@ -107,6 +107,9 @@ pub(crate) fn game_over(board: Option<&str>) -> Option<Strip> {
     }
 }
 const SCORE_TILE: &str = "ScoreBox_Tile";
+/// How far a score box's tile reaches under each end cap, in design px
+/// (openspec AS.1321): over one of the TV's pixels at any of its scales.
+pub(crate) const SCORE_SEAM: f32 = 2.0;
 /// A tutorial stop's line box (openspec AS.877), in design px: a column at
 /// the left, under the score header's height, its width short of where the
 /// board and the hand start (a fifth of the 1920), so it never covers the
@@ -116,6 +119,10 @@ const TUTORIAL_TOP: f32 = 220.0;
 const TUTORIAL_WIDTH: f32 = 340.0;
 // Short of the board's left edge, a fifth of the screen's 1920.
 const _: () = assert!(TUTORIAL_LEFT + TUTORIAL_WIDTH < 1920.0 / 5.0);
+
+/// A stone's tile in the hand select's record (openspec AS.1322): the stone
+/// a picture sits on, twice the picture's size in the record's templates.
+const STONE_TILE: &str = "CardArt_Back";
 
 /// A stone's picture in the hand select's record, by its index.
 fn stone_sprite(stone: u16) -> String {
@@ -135,7 +142,7 @@ fn hand_art_names() -> &'static [&'static str] {
             .collect();
         names.sort_unstable();
         names.dedup();
-        names.extend([BEGIN, CUSTOM]);
+        names.extend([BEGIN, CUSTOM, STONE_TILE]);
         names
     })
 }
@@ -867,7 +874,7 @@ fn spawn_hand(
                                     // Stored upside down, as the stones'
                                     // faces are (openspec AS.554).
                                     Some(p) => {
-                                        s.spawn(stone_picture(p, 1.0));
+                                        stone_on_tile(s, a, p, 1.0);
                                     }
                                     None => {
                                         s.spawn(pen.text(
@@ -1031,7 +1038,7 @@ fn spawn_loot(
                     .unwrap_or(LOOT_UNREAD);
                 label(panel, pen, a, title, 56.0);
                 if let Some(p) = picture {
-                    panel.spawn(stone_picture(p, 2.0));
+                    stone_on_tile(panel, art.hand.as_ref(), p, 2.0);
                 }
                 if let Some(name) = &loot.stone_name {
                     label(panel, pen, a, name, LABEL_SIZE);
@@ -1252,15 +1259,21 @@ fn spawn_score(
                     .with_children(|bx| {
                         let h = cap.map_or(88.0, |c| c.size.y * UNIT);
                         if let Some(c) = cap {
-                            bx.spawn(score_cap(c, h, tint, false));
+                            bx.spawn((score_cap(c, h, tint, false), ScorePiece { cap: true }));
                         }
+                        // The tile runs under each cap's inner edge
+                        // (openspec AS.1321): three abutting nodes rounded to
+                        // the TV's pixels each on its own left a pixel of
+                        // what's behind between them at 4/3 scale.
                         let mut mid = bx.spawn(Node {
                             min_width: px(96),
                             height: px(h),
+                            margin: UiRect::horizontal(px(-SCORE_SEAM)),
                             justify_content: JustifyContent::Center,
                             align_items: AlignItems::Center,
                             ..default()
                         });
+                        mid.insert(ScorePiece { cap: false });
                         match tile {
                             Some(t) => {
                                 mid.insert(ImageNode {
@@ -1277,13 +1290,20 @@ fn spawn_score(
                             label(m, pen, art.hand.as_ref().or(a), &n.to_string(), SCORE_SIZE)
                         });
                         if let Some(c) = cap {
-                            bx.spawn(score_cap(c, h, tint, true));
+                            bx.spawn((score_cap(c, h, tint, true), ScorePiece { cap: true }));
                         }
                     });
                 }
             });
         })
         .id()
+}
+
+/// A score box's piece, for the layout tests: `cap` its end caps, else the
+/// tile between them.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScorePiece {
+    pub(crate) cap: bool,
 }
 
 /// The card screens as `/api/_test/tv` reports them.
@@ -1387,6 +1407,69 @@ fn score_cap(
         },
     )
 }
+
+/// A stone as the record makes one (openspec AS.1322, chotchki's playtest
+/// of 2026-11-29, capture `2026-11-29T19-55-36.823Z-pad`): its picture
+/// ([`stone_picture`] at `scale`) centred on the stone's tile
+/// ([`STONE_TILE`]) at the record's ratio of the two, the tile's own
+/// template size against the picture's; the picture bare where the record
+/// holds no tile.
+fn stone_on_tile(
+    parent: &mut ChildSpawnerCommands,
+    art: Option<&crate::completion::Art>,
+    p: &crate::completion::Piece,
+    scale: f32,
+) {
+    match art.and_then(|a| a.pieces.get(STONE_TILE)) {
+        Some(t) => {
+            let (node, image) = stone_tile(t, p, scale);
+            parent
+                .spawn((node, image, StoneTile))
+                .with_children(|tile| {
+                    tile.spawn(stone_picture(p, scale * on_tile(t, p)));
+                });
+        }
+        None => {
+            parent.spawn(stone_picture(p, scale));
+        }
+    }
+}
+
+/// How much of its size picture `p` keeps on tile `t`, so the stone stands
+/// no wider than the bare picture did: the tile takes the bare picture's
+/// place and the picture its share of the tile's template width (128 of
+/// 256 on the disc).
+fn on_tile(t: &crate::completion::Piece, p: &crate::completion::Piece) -> f32 {
+    if t.size.x > 0.0 {
+        (p.size.x / t.size.x).min(1.0)
+    } else {
+        1.0
+    }
+}
+
+/// A stone's tile (the `CardArt_Back` piece) in the space the bare picture
+/// `p` took at `scale`, the right way up.
+fn stone_tile(
+    t: &crate::completion::Piece,
+    p: &crate::completion::Piece,
+    scale: f32,
+) -> (Node, ImageNode) {
+    let side = p.size * UNIT * scale;
+    (
+        Node {
+            width: px(side.x),
+            height: px(side.y),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        upright_image(t.image.clone()),
+    )
+}
+
+/// A stone's tile node, for the tests.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoneTile;
 
 /// A stone's hand-select picture at `scale` times its template's size, the
 /// right way up (openspec AS.581: the interface's images run bottom row
