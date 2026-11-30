@@ -2512,10 +2512,11 @@ fn enter(
 /// activation on; a hero with no run, or one whose join fell back, is drawn
 /// from his entry. Nor while his tint is see-through, and the extract's
 /// fresh parts only while his scripts don't hang his parts themselves
-/// (openspec AS.444, [`guacamole::props::hero_drawn`]). Nor while the
-/// level camera's eye stands inside his reach (as-pt29-look,
-/// [`guacamole::props::eye_inside_reach`]: a talk's shot from in front of a
-/// Giant).
+/// (openspec AS.444, [`guacamole::props::hero_drawn`]). Nor while a
+/// scene's eye has stood inside his reach a quarter second (as-pt29-look
+/// and its review, [`guacamole::props::eye_inside_reach`] held by
+/// [`guacamole::props::EyeHold`]: a talk's shot from in front of a Giant).
+#[allow(clippy::too_many_arguments)]
 fn show_hero(
     mut commands: Commands,
     play: Res<Play>,
@@ -2528,8 +2529,13 @@ fn show_hero(
         (Entity, &crate::hero_scripts::CloneDrawn),
         With<guacamole::scripts::ScriptClone>,
     >,
+    runtime: Option<Res<ScriptRuntime>>,
+    time: Res<Time>,
+    mut hold: Local<guacamole::props::EyeHold>,
+    #[cfg(test)] scene_for_test: Option<Res<tests::SceneForTest>>,
 ) {
     let Some(h) = play.on_stage() else {
+        *hold = Default::default();
         return;
     };
     let run = runs.get(h.hero).ok();
@@ -2543,10 +2549,16 @@ fn show_hero(
         .as_ref()
         .and_then(|i| eyes.get(i.camera).ok())
         .map(GlobalTransform::translation);
-    let inside = matches!(
+    let in_reach = matches!(
         (eye, reach.get(h.hero)),
         (Some(eye), Ok(aabb)) if guacamole::props::eye_inside_reach(eye, aabb.min, aabb.max)
     );
+    let scene = runtime
+        .as_deref()
+        .is_some_and(|r| guacamole::anchors::scene_holds(&r.vm));
+    #[cfg(test)]
+    let scene = scene || scene_for_test.is_some();
+    let inside = hold.hides(in_reach, scene, time.delta_secs());
     if inside {
         drawn.body = false;
         drawn.fresh_parts = false;
@@ -3028,6 +3040,139 @@ mod tests {
     use crate::test_support::play::*;
     use crate::test_support::test_pad;
     use crate::test_support::turntable::placed;
+
+    /// What the review's app test sets in place of `Cutscene State` (the
+    /// synthetic level holds none): a scene holds the game.
+    #[derive(Resource)]
+    pub(super) struct SceneForTest;
+
+    /// The level camera's eye put at the hero's middle from `Update`'s start,
+    /// before [`show_hero`] reads it, while set.
+    #[derive(Resource)]
+    struct EyeAt(Option<Vec3>);
+
+    fn put_eye(at: Res<EyeAt>, play: Res<Play>, mut eyes: Query<&mut GlobalTransform>) {
+        if let (Some(at), Some(camera)) = (at.0, play.inside.as_ref().map(|i| i.camera))
+            && let Ok(mut g) = eyes.get_mut(camera)
+        {
+            *g = GlobalTransform::from_translation(at);
+        }
+    }
+
+    /// as-pt29-look-review (AS.1359): with a scene holding the game and the
+    /// level camera's eye at the hero's middle he isn't drawn after the
+    /// hold, nor a clone hung on him; the eye out, both drawn again that
+    /// frame; the eye in his reach with no scene, both drawn throughout.
+    #[test]
+    fn a_scenes_eye_in_his_reach_hides_him_and_what_hangs_on_him() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, _pad) = joined_eruptor(tmp.path());
+        app.insert_resource(EyeAt(None))
+            .add_systems(Update, put_eye.before(PlaySystems));
+        for _ in 0..10 {
+            app.update();
+        }
+        let hero = app.world().resource::<Play>().on_stage().unwrap().hero;
+        // Something hung on him, drawn as his scripts' clones are.
+        let hung = {
+            let source = app.world().resource::<crate::hero_scripts::ScriptSource>();
+            let world = app.world().resource::<ScriptWorld>();
+            source
+                .files()
+                .placed
+                .iter()
+                .map(|p| world.handles()[&p.obj])
+                .find(|&h| h != hero.to_bits() && world.actor(h).is_some())
+                .expect("an actor besides him")
+        };
+        let hung_e = Entity::from_bits(hung);
+        app.world_mut()
+            .resource_mut::<ScriptWorld>()
+            .hang(hung, hero.to_bits(), 0);
+        app.world_mut().entity_mut(hung_e).insert((
+            guacamole::scripts::ScriptClone(guac_script::Value::Null),
+            crate::hero_scripts::CloneDrawn {
+                draws: true,
+                attack: false,
+            },
+            Visibility::Inherited,
+        ));
+        // His solid's box where he stands (the TV's creatures pass puts his
+        // body on its own entity; this app has none).
+        let pivot = app
+            .world()
+            .get::<HeroBody>(hero)
+            .expect("his body")
+            .hero
+            .pivot;
+        app.world_mut()
+            .entity_mut(hero)
+            .insert(avian3d::prelude::ColliderAabb::from_min_max(
+                pivot - Vec3::new(1.0, 0.0, 1.0),
+                pivot + Vec3::new(1.0, 2.0, 1.0),
+            ));
+        let middle = |app: &mut App| {
+            let aabb = app
+                .world()
+                .get::<avian3d::prelude::ColliderAabb>(hero)
+                .expect("his box");
+            (aabb.min + aabb.max) / 2.0
+        };
+        let shown = |app: &App, e: Entity| app.world().get::<Visibility>(e).copied();
+        let at = middle(&mut app);
+        // In his reach, no scene: drawn.
+        app.world_mut().resource_mut::<EyeAt>().0 = Some(at);
+        for _ in 0..40 {
+            app.update();
+        }
+        assert_eq!(
+            shown(&app, hero),
+            Some(Visibility::Inherited),
+            "no scene: drawn"
+        );
+        assert_eq!(
+            shown(&app, hung_e),
+            Some(Visibility::Inherited),
+            "no scene: what hangs on him"
+        );
+        // A scene: hidden once the hold's run, with what hangs on him.
+        app.insert_resource(SceneForTest);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(
+            shown(&app, hero),
+            Some(Visibility::Inherited),
+            "held a moment"
+        );
+        for _ in 0..40 {
+            app.update();
+        }
+        assert_eq!(
+            shown(&app, hero),
+            Some(Visibility::Hidden),
+            "the eye in him"
+        );
+        assert_eq!(
+            shown(&app, hung_e),
+            Some(Visibility::Hidden),
+            "what hangs on him"
+        );
+        // The eye out: drawn again at once.
+        let out = middle(&mut app) + Vec3::new(0.0, 0.0, 40.0);
+        app.world_mut().resource_mut::<EyeAt>().0 = Some(out);
+        app.update();
+        assert_eq!(
+            shown(&app, hero),
+            Some(Visibility::Inherited),
+            "the eye out"
+        );
+        assert_eq!(
+            shown(&app, hung_e),
+            Some(Visibility::Inherited),
+            "the eye out: what hangs on him"
+        );
+    }
 
     /// AH.49: while his scripts pick his clips, his gait report, its log and
     /// the drawn log read their picks: the heaviest of the four, his walk's

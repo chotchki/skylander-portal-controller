@@ -7956,12 +7956,6 @@ mod tests {
         assert_eq!(e.hero.as_ref().unwrap().walk.velocity, Vec3::X);
     }
 
-    /// AS.186: what hangs on an actor taken off, by a node of his or on him
-    /// itself, or on what hangs so, hangs on nothing (chapter 1's outro
-    /// takes its Mabu off with their beanies on their node 2, a hat box's
-    /// bow hangs on its lid on the box); put back, it hangs on him again.
-    /// What hangs from nothing, from itself, from a ground or round a loop
-    /// of live actors hangs on something.
     /// What hangs on a hero, on one of his nodes or up a chain of such,
     /// hangs on him; what hangs elsewhere, nowhere or on itself doesn't
     /// (as-pt29-look: a Giant's hammer hides with him).
@@ -7996,6 +7990,12 @@ mod tests {
         assert!(!w.hangs_on(OTHER, HERO), "on nothing");
     }
 
+    /// AS.186: what hangs on an actor taken off, by a node of his or on him
+    /// itself, or on what hangs so, hangs on nothing (chapter 1's outro
+    /// takes its Mabu off with their beanies on their node 2, a hat box's
+    /// bow hangs on its lid on the box); put back, it hangs on him again.
+    /// What hangs from nothing, from itself, from a ground or round a loop
+    /// of live actors hangs on something.
     #[test]
     fn what_hangs_on_an_actor_taken_off_hangs_on_nothing() {
         const MABU: Handle = 0x60;
