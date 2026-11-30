@@ -1502,6 +1502,26 @@ fn join_moves(join: &Join, waits: bool) -> bool {
     matches!(join, Join::Asked | Join::Requested) && !waits
 }
 
+/// Steps a join's ask is held after it's first asked: none, but in a
+/// `test-hooks` build `GUAC_TEST_JOIN_DELAY` (the as-pt29-cards review, to
+/// meet the TV's give-back against a loot report's pause, openspec AS.1320).
+fn join_delay() -> u64 {
+    #[cfg(feature = "test-hooks")]
+    {
+        static DELAY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        *DELAY.get_or_init(|| {
+            std::env::var("GUAC_TEST_JOIN_DELAY")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+        })
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        0
+    }
+}
+
 /// The attack buttons a step's scripts read: a hero not joined, whose join
 /// failed or whose script stopped reads none (`joined`, whether he's on them).
 fn attack_buttons(joined: bool, held: [bool; 4]) -> [bool; 4] {
@@ -1553,10 +1573,11 @@ pub(crate) fn step_scripts(
         Option<Res<CameraPlacements>>,
         Option<Res<crate::play::Play>>,
     ),
-    (mut story, choice, mut waited): (
+    (mut story, choice, mut waited, mut asked_at): (
         Option<ResMut<crate::story::Story>>,
         Option<Res<crate::level_choice::LevelChoice>>,
         Local<bool>,
+        Local<Option<(Entity, u64)>>,
     ),
 ) {
     let began = std::time::Instant::now();
@@ -1593,10 +1614,25 @@ pub(crate) fn step_scripts(
     if pending && waits != *waited {
         info!(
             waits,
+            step = ran,
             "his join and the game's pause: it waits while the pause rests the portal"
         );
     }
     *waited = pending && waits;
+    // The step his join was first asked on, for the test hooks' delay.
+    let asked_on = match (hero, run.as_deref()) {
+        (Some(e), Some(r)) if r.join == Join::Asked => {
+            if asked_at.is_none_or(|(h, _)| h != e) {
+                *asked_at = Some((e, ran));
+            }
+            asked_at.map(|(_, at)| at)
+        }
+        _ => {
+            *asked_at = None;
+            None
+        }
+    };
+    let held_back = asked_on.is_some_and(|at| ran < at + join_delay());
     let ScriptRuntime {
         vm,
         generator,
@@ -1695,7 +1731,10 @@ pub(crate) fn step_scripts(
     let files = source.as_ref().map(|s| &s.files);
     let asked = match (hero, run.as_deref()) {
         (Some(_), Some(r))
-            if r.join == Join::Asked && ran >= INIT_STEPS && join_moves(&r.join, waits) =>
+            if r.join == Join::Asked
+                && ran >= INIT_STEPS
+                && join_moves(&r.join, waits)
+                && !held_back =>
         {
             Some(r.unit)
         }
