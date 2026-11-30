@@ -6027,6 +6027,31 @@ mod tests {
             panic!("a heading")
         };
         assert!((h - 180.0).abs() < 1e-3, "{h}");
+        // A dummy on a hero's point measured at him keeps the zero vector's
+        // heading, 0: his scripts ask it of their own dummies.
+        e.hero = Some(Hero::actor(
+            guac_motion::tuning::eruptor_solid(),
+            Vec3::ZERO,
+            0.0,
+        ));
+        let dummy = 0x6000_0033;
+        let mut d = Actor::blank();
+        d.angles.facing = 77.0;
+        w.actors.insert(dummy, d);
+        w.actors.insert(HERO, Actor::blank());
+        let at_him = w
+            .get_member(
+                &at(
+                    "positionmeasurement",
+                    "heading",
+                    Some(Value::Entity(dummy)),
+                    Some(Value::Entity(HERO)),
+                ),
+                Member::Heading,
+                &mut e,
+            )
+            .unwrap();
+        assert_eq!(at_him, Value::Float(0.0));
     }
 
     #[test]
