@@ -2040,6 +2040,19 @@ impl ScriptWorld {
                     return Ok(Value::Float(facing));
                 }
                 self.note_onto_itself(recv, at.other_point, a, b);
+                // Measured at another thing on its own point, the same
+                // (openspec AS.1420): 205's monster door spawns its second
+                // leaf on itself and displaces it 12 ft along the leaf's
+                // heading at the door, plus 180. Read as the zero vector's 0,
+                // every second leaf went south whatever its door faced, into
+                // the house's wall at the far yard.
+                if let Some(h) = actor
+                    && crate::viewport::onto_itself(a, b)
+                    && self.actors.contains_key(&h)
+                {
+                    let facing = self.angles(h, engine).ok_or(HostFault::Nothing)?.facing;
+                    return Ok(Value::Float(facing));
+                }
                 Value::Float(heading_of(a - b))
             }
             Member::Pitch => {
@@ -5973,6 +5986,44 @@ mod tests {
         assert_eq!(heading(&mut w, &mut e, pipe, pipe), Value::Float(315.0));
         // From the floor's place to the pipe's: due +z, whatever its facing.
         assert_eq!(heading(&mut w, &mut e, pipe, floor), Value::Float(0.0));
+    }
+
+    /// openspec AS.1420: an actor's heading at another actor on its own
+    /// point is its own facing too (205's monster door displaces its second
+    /// leaf along it), still noted as a look onto itself; a hair apart, the
+    /// line between them as before.
+    #[test]
+    fn an_actors_heading_at_another_on_its_point_is_its_facing() {
+        let mut e = bench();
+        let mut w = world();
+        let (leaf, door) = (0x6000_0031, 0x6000_0032);
+        let mut a = Actor::blank();
+        a.position = Vec3::new(-38.07, 42.25, -95.36);
+        a.angles.facing = 141.0;
+        w.actors.insert(door, a.clone());
+        a.angles.facing = 321.0;
+        w.actors.insert(leaf, a);
+        let heading = |w: &mut ScriptWorld, e: &mut Bench| {
+            w.get_member(
+                &at(
+                    "positionmeasurement",
+                    "heading",
+                    Some(Value::Entity(leaf)),
+                    Some(Value::Entity(door)),
+                ),
+                Member::Heading,
+                e,
+            )
+            .unwrap()
+        };
+        assert_eq!(heading(&mut w, &mut e), Value::Float(321.0));
+        assert_eq!(w.onto_itself().len(), 1);
+        // Half a metre south of the door: the line, due -z, 180.
+        w.actors.get_mut(&leaf).unwrap().position.z -= 0.5;
+        let Value::Float(h) = heading(&mut w, &mut e) else {
+            panic!("a heading")
+        };
+        assert!((h - 180.0).abs() < 1e-3, "{h}");
     }
 
     #[test]

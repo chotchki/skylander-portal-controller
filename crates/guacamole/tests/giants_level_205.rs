@@ -6364,6 +6364,30 @@ fn level_205s_enemy_doors_stand_as_both_leaves() {
                 leaves.iter().any(|c| c == "Interior_Door_Fake"),
                 "{door}'s other leaf: {leaves:?}"
             );
+            // openspec AS.1420 (point 21): the other leaf stands across the
+            // doorway, 12 ft along its door's facing (8 ft for the scaled
+            // door, id 2), turned back; read at 0 every leaf went south and
+            // stood in the far yard's walls.
+            let d = run.world.actor(h).unwrap();
+            let feet = if d.id == 2 { 8.0 } else { 12.0 };
+            let want = d.position
+                + guacamole::script_engine::direction(d.angles.facing, 0.0) * (feet * 0.3048);
+            let fake = run
+                .world
+                .clones()
+                .into_iter()
+                .filter(|c| run.world.name(*c) == "Interior_Door_Fake")
+                .filter_map(|c| run.world.actor(c).filter(|a| a.active && !a.removed))
+                .min_by(|a, b| a.position.distance(placed).total_cmp(&b.position.distance(placed)))
+                .unwrap();
+            let off = fake.position.distance(want);
+            let turn = (fake.angles.facing - d.angles.facing - 180.0).rem_euclid(360.0);
+            println!(
+                "{door} facing {:.0}: its leaf at {} facing {:.0}, {off:.2} m off {want}",
+                d.angles.facing, fake.position, fake.angles.facing
+            );
+            assert!(off < 0.05, "{door}'s other leaf {off:.2} m off its doorway");
+            assert!(turn.min(360.0 - turn) < 0.5, "{door}'s other leaf turned {turn}");
         }
     }
     assert!(stops.is_empty(), "{stops:#?}");
