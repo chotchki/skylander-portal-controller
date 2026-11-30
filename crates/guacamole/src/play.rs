@@ -7884,7 +7884,19 @@ mod tests {
             clean(&mut app);
             let play = app.world().resource::<Play>();
             if play.hero().is_some_and(|h| h != first) {
-                assert_ne!(join(&app).as_deref(), Some("joined"), "not under the rest");
+                let now = join(&app);
+                assert_ne!(now.as_deref(), Some("joined"), "not under the rest");
+                // Paused before the ask, his file isn't requested under the
+                // rest either: on the disc a request made under it never
+                // joins, even with his entry held to the pause's end (the
+                // review's run of `giants_level_205`'s Hex give-back).
+                if !at_request {
+                    assert_eq!(
+                        now.as_deref(),
+                        Some("asked"),
+                        "not requested under the rest"
+                    );
+                }
                 waited += 1;
             }
         }
