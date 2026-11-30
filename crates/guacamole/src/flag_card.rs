@@ -207,7 +207,13 @@ impl Card {
         let spawned = std::thread::Builder::new()
             .name("flag-card-frame".into())
             .spawn(move || {
+                let t = std::time::Instant::now();
                 let read = thumbnail(&png);
+                tracing::info!(
+                    ms = format!("{:.1}", t.elapsed().as_secs_f64() * 1e3),
+                    ok = read.is_ok(),
+                    "an earlier report's frame read for its card"
+                );
                 *landing.lock().unwrap_or_else(|e| e.into_inner()) = Some(read);
             });
         if let Err(e) = spawned {
@@ -293,16 +299,29 @@ impl Card {
 /// A frame's PNG, scaled to the card's slot.
 fn thumbnail(png: &Path) -> Result<Image, String> {
     let image = image::open(png).map_err(|e| format!("{}: {e}", png.display()))?;
-    let small = image.resize_exact(
-        CARD_FRAME_W as u32,
-        CARD_FRAME_H as u32,
-        image::imageops::FilterType::Triangle,
-    );
     Ok(Image::from_dynamic(
-        image::DynamicImage::ImageRgba8(small.to_rgba8()),
+        image::DynamicImage::ImageRgba8(letterboxed(&image)),
         true,
         bevy::asset::RenderAssetUsages::RENDER_WORLD,
     ))
+}
+
+/// `image` fitted into the card's 16:9 slot with its own shape kept, black
+/// bars on the sides it doesn't fill: a capture from a wider window (his
+/// 7680x3240 ones) isn't squeezed.
+fn letterboxed(image: &image::DynamicImage) -> image::RgbaImage {
+    let (w, h) = (CARD_FRAME_W as u32, CARD_FRAME_H as u32);
+    let small = image
+        .resize(w, h, image::imageops::FilterType::Triangle)
+        .to_rgba8();
+    let mut slot = image::RgbaImage::from_pixel(w, h, image::Rgba([0, 0, 0, 255]));
+    image::imageops::overlay(
+        &mut slot,
+        &small,
+        i64::from((w - small.width()) / 2),
+        i64::from((h - small.height()) / 2),
+    );
+    slot
 }
 
 /// The card's first line: its look in our words and the page.
@@ -724,6 +743,33 @@ mod tests {
         assert!(status(&i, Some(Verdict::Still), 2).starts_with("Your answer: still an issue."));
         let own = item("b", Standing::Shows(Look::ReportedAlready));
         assert!(status(&own, None, 1).contains("nothing to answer"));
+    }
+
+    /// A wide frame keeps its shape on the card: bars above and below, the
+    /// picture across the middle; a 16:9 one fills the slot.
+    #[test]
+    fn a_wide_frame_is_letterboxed_not_squeezed() {
+        let wide = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            768,
+            324,
+            image::Rgb([200, 40, 40]),
+        ));
+        let card = letterboxed(&wide);
+        assert_eq!(
+            card.dimensions(),
+            (CARD_FRAME_W as u32, CARD_FRAME_H as u32)
+        );
+        let at = |y: u32| card.get_pixel(256, y).0;
+        assert_eq!(at(10), [0, 0, 0, 255], "a bar above");
+        assert_eq!(at(277), [0, 0, 0, 255], "a bar below");
+        assert_eq!(at(144), [200, 40, 40, 255], "the picture between");
+        let full = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            1024,
+            576,
+            image::Rgb([9, 9, 9]),
+        ));
+        let card = letterboxed(&full);
+        assert_eq!(card.get_pixel(0, 0).0, [9, 9, 9, 255], "no bar at 16:9");
     }
 
     #[test]

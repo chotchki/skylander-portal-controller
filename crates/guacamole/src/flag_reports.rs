@@ -1043,6 +1043,23 @@ pub(crate) mod tests {
             Standing::Shows(Look::Open),
             "a fix this build doesn't carry"
         );
+        // A claim naming a build the list doesn't hold (the session forgot
+        // to add it) is carried by every build, as a build the list doesn't
+        // hold carries every claim.
+        let missing = Claims {
+            builds: vec!["build-1".into(), "build-2".into()],
+            ..claims.clone()
+        };
+        assert_eq!(
+            s(&missing, None, "build-2"),
+            Standing::Shows(Look::CheckThis),
+            "the claim's build missing from the list"
+        );
+        assert_eq!(
+            s(&missing, None, "build-3"),
+            Standing::Shows(Look::CheckThis),
+            "this build missing from the list"
+        );
         claims.claims.get_mut("r").unwrap().state = ClaimState::Open;
         assert_eq!(s(&claims, None, "build-3"), Standing::Shows(Look::Open));
         claims.claims.get_mut("r").unwrap().state = ClaimState::Fixed;
@@ -1136,7 +1153,7 @@ pub(crate) mod tests {
           "claims": {
             "2026-11-29T20-26-40.587Z-pad": {
               "state": "fixed", "build": "build-abc1234",
-              "says": "The score trackers' edge drawn whole.", "box": "AS.1312"
+              "says": "The gate's edge drawn whole.", "box": "AS.1312"
             },
             "x": {"state": "open"}
           }

@@ -826,8 +826,12 @@ A Pandoran lobber's bomb that meets a hero SHALL stick to him and blow up on its
 - **THEN** the first takes 55-62 off him, the second kills the lobber and the gate lowers its spikes
 
 ### Requirement: A playtest's earlier reports show where they were made
-In a test build, a capture SHALL be kept as a report, and a report on the hero's level within 8 m flat and 4 m up SHALL light a badge under the join code: check this when the session claims a fix the build carries, open otherwise, reported already when this build made it. A capture press near one SHALL show the nearest on the note prompt, answered cleared (gone on every build) or still an issue (quiet on this build).
+In a test build, a capture SHALL be kept as a report, and a report on the hero's level within 8 m flat and 4 m up SHALL light a badge under the join code: check this when the session claims a fix the build carries, open otherwise, reported already when this build made it. A capture press near one SHALL show the nearest on the note prompt, answered cleared (gone on every build) or still an issue (quiet on this build). All cleared with nothing typed SHALL close the prompt and drop the capture.
 
 #### Scenario: chotchki checks a fix on a later build
 - **WHEN** he stands where he captured on an earlier build, the session's claim says fixed, and he presses capture and the top face button
 - **THEN** the badge read check this before the press, his answer is a line in the flag folder's reviews, the prompt closes by itself and the badge is gone there after
+
+#### Scenario: chotchki finds a report still wrong
+- **WHEN** he answers still an issue on the card, types what it looks like now and saves
+- **THEN** the prompt waits for him after the answer, and the capture kept names the report it follows
