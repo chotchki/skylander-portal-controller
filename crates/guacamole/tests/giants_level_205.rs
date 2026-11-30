@@ -6429,3 +6429,82 @@ fn level_205s_ledge_biclopes_axes_hurt_a_standing_hero() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// openspec AS.1341 (chotchki's playtest of build-1f6a0d3, capture
+/// `2026-11-29T20-12-15.704Z-pad`): the bone mounds by the rail track, in
+/// his order. Thumpback breaks the Giant's gate (`Breakable_Metal_Wall(2)`)
+/// first, then stands at his capture's place facing as he faced: his slam
+/// (attack 2) breaks the three mounds, their range-0 twins stay off from
+/// the load, and the stick south walks him through the gap past the gate's
+/// line. His first attack alone from there breaks only the middle one.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_bone_mounds_break_and_open_the_way_in_his_order() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let whale = Character {
+        archive: "character/107_whale.bld",
+        load_file: "107_Whale",
+        toy: 107,
+    };
+    let mut run = joined_205_with(
+        &mut stops,
+        Setup {
+            character: Some(whale),
+            ..setup()
+        },
+    );
+    for k in 0..400u32 {
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+    }
+    let gone = |run: &Run, n: &str| {
+        let p = run
+            .files
+            .placed
+            .iter()
+            .find(|p| p.obj.unit == LEVEL && p.name == n)
+            .unwrap_or_else(|| panic!("{n} placed"));
+        run.world.taken_off(p.obj)
+    };
+    run.put(Vec3::new(-55.8, 30.9, 57.0), 0.0);
+    for k in 0..300u32 {
+        still(&mut run, &mut stops, [k % 10 < 6, false, false, false]);
+    }
+    assert!(gone(&run, "Breakable_Metal_Wall(2)"), "the gate first");
+    let mounds = [
+        "Bones_Mound2_intact(11)",
+        "Bones_Mound1_intact(13)",
+        "Bones_Mound1_intact(16)",
+    ];
+    let twins = [
+        "Bones_Mound2_intact(14)",
+        "Bones_Mound1_intact(25)",
+        "Bones_Mound1_intact(26)",
+    ];
+    let his = Vec3::new(-54.68, 30.88, 65.2);
+    run.put(his, 190.1);
+    let mut broken = None;
+    for k in 0..600u32 {
+        still(&mut run, &mut stops, [false, k % 40 < 30, false, false]);
+        if mounds.iter().all(|m| gone(&run, m)) {
+            broken = Some(run.steps);
+            break;
+        }
+    }
+    println!("the mounds broken at {broken:?}");
+    assert!(broken.is_some(), "{:?}", mounds.map(|m| gone(&run, m)));
+    assert!(twins.iter().all(|t| gone(&run, t)), "the twins stay off");
+    run.put(his, 190.1);
+    for _ in 0..300 {
+        step(&mut run, &mut stops, Stick::new(0.0, -1.0), [false; 4]);
+    }
+    let through = run.hero().pivot;
+    println!("walked to {through}");
+    assert!(through.z < 55.0, "past the gate's line (z 59.6): {through}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
