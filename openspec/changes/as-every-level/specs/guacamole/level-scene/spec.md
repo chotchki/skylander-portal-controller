@@ -867,3 +867,17 @@ In a test build, a capture SHALL be kept as a report, and a report on the hero's
 #### Scenario: chotchki finds a report still wrong
 - **WHEN** he answers still an issue on the card, types what it looks like now and saves
 - **THEN** the prompt waits for him after the answer, and the capture kept names the report it follows
+
+### Requirement: A scene's camera inside a hero doesn't draw him
+Once a cutscene's or a talk's camera has stood inside a hero's reach (his solid's box, twice as wide) for a quarter second, the TV SHALL draw neither him nor what hangs on him until the camera leaves; the play camera SHALL never hide him. Headless, 205's card house talk hides a Giant 276 steps in one stretch; over 1.07 M steps of seven suites every hiding starts under a scene.
+
+#### Scenario: Crusher at the card house's challenge
+- **WHEN** Crusher stands on the player's mark as the card house pirate's talk takes the camera
+- **THEN** a quarter second on none of Crusher is drawn, and he is drawn again the frame the talk's camera leaves him
+
+### Requirement: The HUD's bars fill inside their borders
+Each HUD bar's fill SHALL draw inside its gold border's rounded inside at every share, on the TV's sizes from 1920 to 3840 wide at scale factor 1 or 2: full and part full with round ends, and narrower than the bar is tall as a dot that wide (1 health of 460, 3 experience of 1,000).
+
+#### Scenario: Nearly out of health
+- **WHEN** the hero has 1 health of 460
+- **THEN** the health bar's fill is a small dot at its left end and none of it draws over the gold border
