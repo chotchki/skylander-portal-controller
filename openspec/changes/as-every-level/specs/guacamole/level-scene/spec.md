@@ -469,6 +469,13 @@ Past the blown gate, level 205's push cannon SHALL break the wall before the tur
 - **WHEN** a hero past the blown gate fires the push cannon west into the lever's wall, pulls the lever, fires the cannon east into the cell and wins the jailed pirate's game
 - **THEN** the gate's pirate opens his gate, and Setup_004's fights and its bridge run to its controller's end with nothing stopped
 
+### Requirement: Level 205's doors, shop and undead area run
+Level 205's monster doors SHALL stand as both their leaves; its shop SHALL wake its shopkeeper, his counter and a button that, stood on, takes the spike post off the key door's house; T-Bone's undead area SHALL start its puzzle's blocks sunk and raise one by its button, its jump pads SHALL throw a hero up the hill and its top teleporter SHALL send him to the town.
+
+#### Scenario: The shop's button
+- **WHEN** a hero comes into the shop under the town and stands on its button
+- **THEN** the spike post before the key door's house is taken off, nothing stopped
+
 ### Requirement: The hub stands at the story's every point
 A hub stage SHALL show what the adventures done open, by what the host's save holds or the last level just finished: its count, its sky and zone, its people and removals and the next chapter Flynn offers. A level end just finished SHALL bring its first-visit scenes, a story movie among them played full screen, and its intro SHALL hand the hero over where every stage does, nothing stopped.
 
