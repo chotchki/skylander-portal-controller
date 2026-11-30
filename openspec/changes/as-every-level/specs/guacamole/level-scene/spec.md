@@ -824,3 +824,10 @@ A Pandoran lobber's bomb that meets a hero SHALL stick to him and blow up on its
 #### Scenario: Eruptor opens 203's lower gate from the trench
 - **WHEN** Eruptor stands at the trench's end under the lobber's ledge, lets one bomb blow and mashes the top face button while the next is on him
 - **THEN** the first takes 55-62 off him, the second kills the lobber and the gate lowers its spikes
+
+### Requirement: A hero's join waits out the game's pause
+While the original's pause holds the game with the portal's own pause unmarked, a hero coming in (a card game's give-back, a figure put back) SHALL neither load his scripts nor enter until the pause lifts, then join where he stood; with no hero in, the portal SHALL call for a Skylander. Hex given back under a won game's loot report waits 98 steps, joins and walks 16.72 m; all 48 heroes do.
+
+#### Scenario: Given back under the loot report
+- **WHEN** a won game gives Hex back and the loot report pauses the game before her join is asked
+- **THEN** her join waits until the report is accepted, she joins where she stood and walks, and no alert draws over the report
