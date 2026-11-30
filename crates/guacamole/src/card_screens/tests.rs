@@ -554,17 +554,30 @@ fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
             .map(|(p, n, t)| {
                 let c = t.translation;
                 let half = n.size() / 2.0;
-                (p.cap, [c.x - half.x, c.x + half.x, c.y - half.y, c.y + half.y])
+                (
+                    p.cap,
+                    [c.x - half.x, c.x + half.x, c.y - half.y, c.y + half.y],
+                )
             })
             .collect();
         pieces.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
-        assert_eq!(pieces.len(), 6, "two boxes of three at {w} x{sf}: {pieces:?}");
+        assert_eq!(
+            pieces.len(),
+            6,
+            "two boxes of three at {w} x{sf}: {pieces:?}"
+        );
         for b in pieces.chunks(3) {
             let [(true, lc), (false, t), (true, rc)] = [b[0], b[1], b[2]] else {
                 panic!("cap, tile, cap at {w} x{sf}: {b:?}");
             };
-            assert!(t[0] <= lc[1] - 1.0, "under the left cap by a pixel at {w} x{sf}: {b:?}");
-            assert!(t[1] >= rc[0] + 1.0, "under the right cap by a pixel at {w} x{sf}: {b:?}");
+            assert!(
+                t[0] <= lc[1] - 1.0,
+                "under the left cap by a pixel at {w} x{sf}: {b:?}"
+            );
+            assert!(
+                t[1] >= rc[0] + 1.0,
+                "under the right cap by a pixel at {w} x{sf}: {b:?}"
+            );
             for c in [lc, rc] {
                 assert_eq!(
                     (c[2], c[3]),
@@ -608,7 +621,11 @@ fn a_stone_stands_on_its_tile_with_its_pips_and_badge() {
     let mut pieces: std::collections::HashMap<&'static str, crate::completion::Piece> =
         [(STONE_TILE, piece(256.0, 256.0))].into_iter().collect();
     for name in LOOK_ART {
-        let size = if name.starts_with("CardArt_Pip") { (256.0, 37.0) } else { (64.0, 64.0) };
+        let size = if name.starts_with("CardArt_Pip") {
+            (256.0, 37.0)
+        } else {
+            (64.0, 64.0)
+        };
         pieces.insert(name, piece(size.0, size.1));
     }
     let art = crate::completion::Art::for_tests(pieces);
@@ -638,8 +655,14 @@ fn a_stone_stands_on_its_tile_with_its_pips_and_badge() {
         .to_vec()
         .into_iter()
         .map(|c| {
-            let turn = world.get::<UiTransform>(c).map_or(0.0, |t| t.rotation.as_degrees());
-            (*world.get::<StonePiece>(c).unwrap(), world.get::<Node>(c).unwrap().clone(), turn)
+            let turn = world
+                .get::<UiTransform>(c)
+                .map_or(0.0, |t| t.rotation.as_degrees());
+            (
+                *world.get::<StonePiece>(c).unwrap(),
+                world.get::<Node>(c).unwrap().clone(),
+                turn,
+            )
         })
         .collect();
     got.sort_by_key(|(p, _, _)| format!("{p:?}"));
@@ -659,13 +682,25 @@ fn a_stone_stands_on_its_tile_with_its_pips_and_badge() {
     let near = |v: Val, want: f32| matches!(v, Val::Px(x) if (x - want).abs() < 0.01);
     for (kind, node, turn) in &got {
         match kind {
-            StonePiece::Tile => assert!(near(node.left, l.back_at * f) && near(node.width, l.back * f)),
-            StonePiece::Picture => assert!(near(node.width, 128.0 * f) && near(node.left, l.picture_at * f)),
-            StonePiece::Badge(_) => assert!(near(node.width, BADGE * f) && near(node.top, l.badge_at.y * f)),
+            StonePiece::Tile => {
+                assert!(near(node.left, l.back_at * f) && near(node.width, l.back * f))
+            }
+            StonePiece::Picture => {
+                assert!(near(node.width, 128.0 * f) && near(node.left, l.picture_at * f))
+            }
+            StonePiece::Badge(_) => {
+                assert!(near(node.width, BADGE * f) && near(node.top, l.badge_at.y * f))
+            }
             StonePiece::Pips(edge, _) => {
                 let (c, t) = l.pips[*edge as usize];
-                assert!(near(node.left, (c.x - l.pip.x / 2.0) * f), "{kind:?} {node:?}");
-                assert!(near(node.top, (c.y - l.pip.y / 2.0) * f), "{kind:?} {node:?}");
+                assert!(
+                    near(node.left, (c.x - l.pip.x / 2.0) * f),
+                    "{kind:?} {node:?}"
+                );
+                assert!(
+                    near(node.top, (c.y - l.pip.y / 2.0) * f),
+                    "{kind:?} {node:?}"
+                );
                 let off = (turn - t).rem_euclid(360.0);
                 assert!(off < 0.01 || off > 359.99, "{kind:?} {turn}");
             }
@@ -709,7 +744,10 @@ fn a_won_boards_report_raises_its_banner_by_its_stages() {
     app.world_mut().resource_mut::<CardRead>().report = Some(report(1));
     let (words, roots) = drawn(&mut app);
     assert!(roots.contains(&"report bar"), "{roots:?}");
-    assert!(!words.iter().any(|w| w == "Test won"), "lines wait: {words:?}");
+    assert!(
+        !words.iter().any(|w| w == "Test won"),
+        "lines wait: {words:?}"
+    );
     assert!(!roots.contains(&"report box"));
     app.world_mut().resource_mut::<CardRead>().report = Some(report(5));
     let (words, roots) = drawn(&mut app);
@@ -721,7 +759,10 @@ fn a_won_boards_report_raises_its_banner_by_its_stages() {
     app.world_mut().resource_mut::<CardRead>().report = Some(report(8));
     let (words, roots) = drawn(&mut app);
     assert!(roots.contains(&"report score"), "{roots:?}");
-    assert!(words.iter().any(|w| w == crate::collected_box::CONTINUE), "the strip: {words:?}");
+    assert!(
+        words.iter().any(|w| w == crate::collected_box::CONTINUE),
+        "the strip: {words:?}"
+    );
     app.world_mut().resource_mut::<CardRead>().report = None;
     let (_, roots) = drawn(&mut app);
     assert!(!roots.contains(&"report"), "gone with its reporter");

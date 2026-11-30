@@ -352,7 +352,10 @@ impl CardRead {
 
     /// A stone's pips and badge as read for the hand select.
     pub(crate) fn look_of(&self, stone: u16) -> Option<card_game::StoneLook> {
-        self.looks.iter().find(|(s, _)| *s == stone).map(|(_, l)| *l)
+        self.looks
+            .iter()
+            .find(|(s, _)| *s == stone)
+            .map(|(_, l)| *l)
     }
 }
 
@@ -986,7 +989,13 @@ fn spawn_hand(
                                     // Stored upside down, as the stones'
                                     // faces are (openspec AS.554).
                                     Some(p) => {
-                                        stone_on_tile(s, a, p, 1.0, looks.get(i).copied().flatten());
+                                        stone_on_tile(
+                                            s,
+                                            a,
+                                            p,
+                                            1.0,
+                                            looks.get(i).copied().flatten(),
+                                        );
                                     }
                                     None => {
                                         s.spawn(pen.text(
@@ -1441,10 +1450,16 @@ fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportSho
             if r.lines_up() {
                 bar.with_children(|b| {
                     if let Some(line) = &r.line {
-                        b.spawn((CardScreenRoot("report line"), pen.text(line, Step::Md, Role::Primary)));
+                        b.spawn((
+                            CardScreenRoot("report line"),
+                            pen.text(line, Step::Md, Role::Primary),
+                        ));
                     }
                     if let Some(name) = &r.name {
-                        b.spawn((CardScreenRoot("report name"), pen.text(name, Step::Lg, Role::Accent)));
+                        b.spawn((
+                            CardScreenRoot("report name"),
+                            pen.text(name, Step::Lg, Role::Accent),
+                        ));
                     }
                 });
             }
@@ -1811,7 +1826,8 @@ fn stone_on_tile(
                     StonePiece::Badge(e),
                 ));
             }
-            for (edge, (&strength, (centre, turn))) in look.strengths.iter().zip(l.pips).enumerate() {
+            for (edge, (&strength, (centre, turn))) in look.strengths.iter().zip(l.pips).enumerate()
+            {
                 let Some(strip) = (strength > 0)
                     .then(|| a.pieces.get(pip_sprite(strength.min(4)).as_str()))
                     .flatten()

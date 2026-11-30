@@ -1169,7 +1169,10 @@ pub fn card_report(vm: &Vm, world: &ScriptWorld) -> Option<CardReport> {
             .and_then(|s| vm.set(s).and_then(|s| s.first().copied()))
             .map(|c| vm.value(c));
         let n = |f: &str| data.and_then(|d| field(vm, d, f)).and_then(|v| v.as_i32());
-        let (player, enemy) = (n("score player").unwrap_or(0), n("score enemy").unwrap_or(0));
+        let (player, enemy) = (
+            n("score player").unwrap_or(0),
+            n("score enemy").unwrap_or(0),
+        );
         return Some(CardReport {
             won: player > enemy,
             stage: field(vm, def, "anim info")
