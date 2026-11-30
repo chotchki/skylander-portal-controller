@@ -1075,8 +1075,126 @@ pub struct LootUp {
     pub coins_title: Option<Value>,
     /// The coins' report is up.
     pub coins: bool,
+    /// The coins' report's counts (openspec AS.1324): the total it counts
+    /// up from, what it adds, and its stage (`anim data/stage`: the count
+    /// runs at 7 and holds the sum from 8 on). Its title is the reporter's
+    /// default, which the coins' layout never draws.
+    pub coin_counts: Option<CoinCounts>,
     /// A report among them waits on the player's accept now.
     pub waiting: bool,
+}
+
+/// The coins' report's counts ([`LootUp::coin_counts`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CoinCounts {
+    pub start: i32,
+    pub gained: i32,
+    pub stage: i32,
+}
+
+impl CoinCounts {
+    /// The stage at which the report's number counts up by the gain and
+    /// the gain's label shows (`UI - TR - Reward - Coins - Update`).
+    pub const COUNTS_AT: i32 = 7;
+
+    /// The total the report's number shows: the start until it counts,
+    /// the sum once it has.
+    pub fn shown(&self) -> i32 {
+        if self.stage > Self::COUNTS_AT {
+            self.start + self.gained
+        } else {
+            self.start
+        }
+    }
+
+    /// Whether the gain's label is up.
+    pub fn gain_up(&self) -> bool {
+        self.stage >= Self::COUNTS_AT
+    }
+}
+
+/// The board's own end report (openspec AS.1323: chotchki's playtest of
+/// 2026-11-29, capture `2026-11-29T20-28-43.168Z-pad`), `UI - Theatrical
+/// Report - Card Game - Update` on a reporter of the board's, raised at
+/// `won` and at `lost`: a bar slid in, its 3D stack and god-ray on it,
+/// the won or lost line and the opponent's name on it from stage 5, a box
+/// under it from stage 6 holding the score line from stage 8. Strings are
+/// the interface's objects, read at run time; the score line is built as
+/// the update builds it, the label, the higher score, the colon string
+/// and the lower, spaced.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CardReport {
+    pub won: bool,
+    pub stage: i32,
+    pub player: i32,
+    pub enemy: i32,
+    pub name: Option<Value>,
+}
+
+/// The board report's update macro.
+pub const CARD_REPORT: &str = "UI - Theatrical Report - Card Game - Update";
+/// The strings the board report's update shows, by name.
+pub const CARD_REPORT_WON: &str = "UI TR Card Game Won";
+pub const CARD_REPORT_LOST: &str = "UI TR Card Game Lost";
+pub const CARD_REPORT_SCORE: &str = "UI TR Card Game Score";
+pub const CARD_REPORT_COLON: &str = "letter_s_(04)_Colon";
+
+impl CardReport {
+    /// The stage from which the bar's two lines are up.
+    pub const LINES_AT: i32 = 5;
+    /// The stage from which the box under the bar is up.
+    pub const BOX_AT: i32 = 6;
+    /// The stage from which the score line is in the box.
+    pub const SCORE_AT: i32 = 8;
+}
+
+/// The board's end report while its reporter lives (openspec AS.1323).
+pub fn card_report(vm: &Vm, world: &ScriptWorld) -> Option<CardReport> {
+    let mut pid: PlacementId = 0;
+    while let Some(h) = vm.handle_of(pid) {
+        pid += 1;
+        if vm.removed(pid - 1) || world.name(h) != REPORTER {
+            continue;
+        }
+        let Some(def) = vm.local(pid - 1, "tr def ref").map(|v| vm.value(v)) else {
+            continue;
+        };
+        let Some(Value::Object(update)) = field(vm, def, "update macro") else {
+            continue;
+        };
+        if vm.program().name_of(update) != Some(CARD_REPORT) {
+            continue;
+        }
+        let data = field(vm, def, "context data")
+            .and_then(|s| vm.set(s).and_then(|s| s.first().copied()))
+            .map(|c| vm.value(c));
+        let n = |f: &str| data.and_then(|d| field(vm, d, f)).and_then(|v| v.as_i32());
+        let (player, enemy) = (n("score player").unwrap_or(0), n("score enemy").unwrap_or(0));
+        return Some(CardReport {
+            won: player > enemy,
+            stage: field(vm, def, "anim info")
+                .and_then(|a| field(vm, a, "stage"))
+                .and_then(|v| v.as_i32())
+                .unwrap_or(0),
+            player,
+            enemy,
+            name: field(vm, def, "title ref").filter(|t| *t != Value::Null),
+        });
+    }
+    None
+}
+
+/// The text of a string the program names, read off the interface at run
+/// time.
+pub fn named_text(vm: &Vm, world: &ScriptWorld, name: &str) -> Option<String> {
+    world.text_of(Value::Object(vm.program().object_named(name)?))
+}
+
+/// The board report's score line as its update builds it: the label, the
+/// higher score, the colon string, the lower, each after a space.
+pub fn score_line(label: &str, colon: &str, (a, b): (i32, i32)) -> String {
+    let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+    format!("{label} {hi} {colon} {lo}")
 }
 
 /// The stone a `Card_Name_(NNN)` string names.
@@ -1132,6 +1250,19 @@ pub fn loot_up(vm: &Vm, world: &ScriptWorld) -> Option<LootUp> {
                 any = true;
                 up.coins = true;
                 up.coins_title = title;
+                let data = field(vm, def, "context data")
+                    .and_then(|s| vm.set(s).and_then(|s| s.first().copied()))
+                    .map(|c| vm.value(c));
+                let n = |f: &str| data.and_then(|d| field(vm, d, f)).and_then(|v| v.as_i32());
+                up.coin_counts = Some(CoinCounts {
+                    start: n("starting count").unwrap_or(0),
+                    gained: n("gained count").unwrap_or(0),
+                    stage: data
+                        .and_then(|d| field(vm, d, "anim data"))
+                        .and_then(|a| field(vm, a, "stage"))
+                        .and_then(|v| v.as_i32())
+                        .unwrap_or(0),
+                });
             }
             _ => {}
         }

@@ -502,3 +502,11 @@ fn a_stones_packed_strengths_parse_north_east_south_west() {
     assert_eq!(parse_strengths(5132), [4, 0, 2, 1]);
     assert_eq!(parse_strengths(1000), [0, 0, 0, 0]);
 }
+
+/// openspec AS.1323: the board report's score line as its update builds
+/// it, the higher score first whoever won.
+#[test]
+fn the_board_reports_score_line_puts_the_higher_first() {
+    assert_eq!(score_line("S", ":", (5, 4)), "S 5 : 4");
+    assert_eq!(score_line("S", ":", (2, 7)), "S 7 : 2");
+}

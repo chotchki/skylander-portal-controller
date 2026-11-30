@@ -533,6 +533,7 @@ fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
                 .collect(),
             )),
             prompt: None,
+            report: None,
         };
         let pen = {
             let world = app.world();
@@ -673,4 +674,96 @@ fn a_stone_stands_on_its_tile_with_its_pips_and_badge() {
     let bare = kids[1];
     assert!(world.get::<StoneTile>(bare).is_none(), "no tile, bare");
     assert_eq!(world.get::<Node>(bare).unwrap().width, px(256.0));
+}
+
+/// The words drawn and the card screens' roots up, after a frame.
+fn drawn(app: &mut App) -> (Vec<String>, Vec<&'static str>) {
+    app.update();
+    let world = app.world_mut();
+    let mut texts = world.query::<&Text>();
+    let words = texts.iter(world).map(|t| t.0.clone()).collect();
+    let mut roots = world.query::<&CardScreenRoot>();
+    (words, roots.iter(world).map(|r| r.0).collect())
+}
+
+/// openspec AS.1323 (chotchki's playtest of 2026-11-29, capture
+/// `2026-11-29T20-28-43.168Z-pad`: the announcer's call at a win and no
+/// banner): over a won board the board's own report is drawn as its stage
+/// raises it, the bar first, its two lines from stage 5, the box from 6
+/// and the score line in it from 8, the strip still under it; no report,
+/// no banner.
+#[test]
+fn a_won_boards_report_raises_its_banner_by_its_stages() {
+    let mut app = show_app();
+    at_stop(&mut app, "won", None);
+    let (words, roots) = drawn(&mut app);
+    assert!(!roots.contains(&"report"), "no report yet: {roots:?}");
+    assert!(words.iter().any(|w| w == crate::collected_box::CONTINUE));
+    let report = |stage| ReportShown {
+        won: true,
+        stage,
+        line: Some("Test won".into()),
+        name: Some("Test pirate".into()),
+        score: Some("Test 5 : 4".into()),
+    };
+    app.world_mut().resource_mut::<CardRead>().report = Some(report(1));
+    let (words, roots) = drawn(&mut app);
+    assert!(roots.contains(&"report bar"), "{roots:?}");
+    assert!(!words.iter().any(|w| w == "Test won"), "lines wait: {words:?}");
+    assert!(!roots.contains(&"report box"));
+    app.world_mut().resource_mut::<CardRead>().report = Some(report(5));
+    let (words, roots) = drawn(&mut app);
+    assert!(words.iter().any(|w| w == "Test won") && words.iter().any(|w| w == "Test pirate"));
+    assert!(!roots.contains(&"report box"), "{roots:?}");
+    app.world_mut().resource_mut::<CardRead>().report = Some(report(6));
+    let (_, roots) = drawn(&mut app);
+    assert!(roots.contains(&"report box") && !roots.contains(&"report score"));
+    app.world_mut().resource_mut::<CardRead>().report = Some(report(8));
+    let (words, roots) = drawn(&mut app);
+    assert!(roots.contains(&"report score"), "{roots:?}");
+    assert!(words.iter().any(|w| w == crate::collected_box::CONTINUE), "the strip: {words:?}");
+    app.world_mut().resource_mut::<CardRead>().report = None;
+    let (_, roots) = drawn(&mut app);
+    assert!(!roots.contains(&"report"), "gone with its reporter");
+}
+
+/// openspec AS.1324 (capture `2026-11-29T19-58-05.194Z-pad`: a box of two
+/// letters and Continue after a game): the coins' report draws the total
+/// counting up and the gain, never its title (the reporter's default
+/// string, which the coins' layout never shows).
+#[test]
+fn the_coins_report_draws_its_count_not_its_title() {
+    let mut app = show_app();
+    let coins = |stage| card_game::CoinCounts {
+        start: 120,
+        gained: 35,
+        stage,
+    };
+    let loot = |stage| LootShown {
+        coins_title: Some("ZZ".into()),
+        coins: Some(coins(stage)),
+        waiting: true,
+        ..Default::default()
+    };
+    app.world_mut().resource_mut::<CardRead>().loot = Some(loot(3));
+    let (words, roots) = drawn(&mut app);
+    assert!(roots.contains(&"coins"), "{roots:?}");
+    assert!(!words.iter().any(|w| w == "ZZ"), "no title: {words:?}");
+    assert!(roots.contains(&"coins total") && !roots.contains(&"coins gained"));
+    app.world_mut().resource_mut::<CardRead>().loot = Some(loot(9));
+    let (words, roots) = drawn(&mut app);
+    assert!(roots.contains(&"coins gained"), "{roots:?}");
+    assert!(!words.iter().any(|w| w == "ZZ"), "{words:?}");
+    assert_eq!(coins(3).shown(), 120);
+    assert_eq!(coins(7).shown(), 120, "counting");
+    assert_eq!(coins(8).shown(), 155);
+    assert!(!coins(6).gain_up() && coins(7).gain_up());
+    // The reward card's title is drawn as before.
+    app.world_mut().resource_mut::<CardRead>().loot = Some(LootShown {
+        card_title: Some("Test collected".into()),
+        ..loot(9)
+    });
+    let (words, _) = drawn(&mut app);
+    assert!(words.iter().any(|w| w == "Test collected"), "{words:?}");
+    assert!(!words.iter().any(|w| w == "ZZ"));
 }
