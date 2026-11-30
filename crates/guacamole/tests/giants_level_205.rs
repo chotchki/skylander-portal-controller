@@ -6364,3 +6364,68 @@ fn level_205s_undead_area_runs_its_puzzle_pad_and_teleporter() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// openspec AS.1340 (chotchki's playtest of build-1f6a0d3, captures
+/// `2026-11-29T20-13-45.246Z-pad`, `2026-11-29T20-14-35.668Z-pad`): Setup_004's
+/// two ledge Biclopes, alerted from below their ledge, teleport down by a
+/// hero standing at his capture's place and their thrown axes hurt him: a
+/// hit is a health drop on the step a thrower's `axehitstate` turns 2 (its
+/// axe on a target). The throw leaves from the axe's node 0 (`J_attach_Axe`)
+/// posed at the throw clip's 47 %, which the posed rigs give; at the pivot
+/// (no rigs) it leaves under the floor and never lands.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_ledge_biclopes_axes_hurt_a_standing_hero() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = past_the_intro(&mut stops);
+    let throwers = ["Enemy_Biclops_Heavy_S2(2)", "Enemy_Biclops_Heavy_S2(3)"];
+    run.put(Vec3::new(-10.2, 38.6, -37.0), 0.0);
+    for _ in 0..300 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.put(Vec3::new(14.04, 36.5, 4.93), 148.0);
+    let mut hits = Vec::new();
+    let mut last = run.health();
+    let mut states: Vec<Option<i32>> = throwers
+        .iter()
+        .map(|t| local_int(&run, t, "axehitstate"))
+        .collect();
+    let mut quiet = 0u32;
+    for _ in 0..1200 {
+        still(&mut run, &mut stops, [false; 4]);
+        let now: Vec<Option<i32>> = throwers
+            .iter()
+            .map(|t| local_int(&run, t, "axehitstate"))
+            .collect();
+        let health = run.health();
+        if health < last {
+            let hero = run.hero().pivot;
+            for (i, t) in throwers.iter().enumerate() {
+                if now[i] == Some(2) && states[i] != Some(2) {
+                    let off = run.at(t).distance(hero);
+                    println!(
+                        "step {}: {t}'s axe, {last:?} -> {health:?}, {off:.1} m",
+                        run.steps
+                    );
+                    hits.push((run.steps, off));
+                }
+            }
+        }
+        // Stalled: neither has thrown for 600 steps.
+        quiet = if now == states { quiet + 1 } else { 0 };
+        assert!(quiet < 600, "no throw for 600 steps at {}", run.steps);
+        states = now;
+        last = health;
+        if hits.len() >= 2 {
+            break;
+        }
+    }
+    assert!(hits.len() >= 2, "thrown hits: {hits:?}");
+    assert!(
+        hits.iter().all(|(_, off)| *off > 6.0),
+        "from a throw's reach: {hits:?}"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}

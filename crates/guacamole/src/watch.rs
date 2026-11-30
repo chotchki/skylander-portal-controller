@@ -94,6 +94,10 @@ pub(crate) struct WatchedShot {
     /// local, seconds (openspec AS.224).
     pub timer: Option<f32>,
     pub player_ref_timer: Option<f32>,
+    /// The palette clips playing on it, oldest first, each as `name@time`
+    /// seconds ([`ScriptWorld::clips_on`]): what a person or a creature
+    /// is drawn playing.
+    pub clips: Vec<String>,
 }
 
 /// The watch's part of `/api/_test/tv`.
@@ -229,6 +233,7 @@ pub(crate) fn read(
                     player: None,
                     timer: None,
                     player_ref_timer: None,
+                    clips: Vec::new(),
                 };
             };
             WatchedShot {
@@ -255,6 +260,11 @@ pub(crate) fn read(
                     .placement_of(h)
                     .and_then(|id| vm.local(id, "player ref timer"))
                     .and_then(|v| vm.value(v).as_f32()),
+                clips: world
+                    .clips_on(h)
+                    .into_iter()
+                    .map(|c| format!("{}@{:.2}", c.name.unwrap_or_default(), c.time))
+                    .collect(),
             }
         })
         .collect();
@@ -487,6 +497,7 @@ mod tests {
                 player: None,
                 timer: None,
                 player_ref_timer: None,
+                clips: Vec::new(),
             }
         );
         assert_eq!(shot.equivalence.hero, Some(([1.0, 2.0, 3.0], 10.0)));
