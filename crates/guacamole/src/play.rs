@@ -7798,13 +7798,30 @@ mod tests {
 
     /// The as-pt29-cards review (openspec AS.1320): a played game's
     /// give-back while the scripts' own pause rests the portal (`system`'s
-    /// pause state set, the portal's mark not: a loot report's). The TV's
-    /// join is held through the pause, his figure on the portal the whole
-    /// time: no alert draws over the report, he keeps no card, and once the
-    /// pause ends he joins on the new entity where he stood.
+    /// pause state set, the portal's mark not: a loot report's), from
+    /// before his join is asked. The TV's join is held through the pause,
+    /// his figure on the portal the whole time: no alert draws over the
+    /// report, he keeps no card, and once the pause ends he joins on the new
+    /// entity where he stood.
     #[cfg(feature = "card-game-seams")]
     #[test]
     fn a_give_back_under_the_scripts_pause_waits_without_an_alert() {
+        give_back_under_the_pause(false);
+    }
+
+    /// [`a_give_back_under_the_scripts_pause_waits_without_an_alert`] with
+    /// the pause coming between his file's request and his entry: the
+    /// join's second half waits too.
+    #[cfg(feature = "card-game-seams")]
+    #[test]
+    fn a_pause_between_his_request_and_his_entry_holds_the_entry() {
+        give_back_under_the_pause(true);
+    }
+
+    /// The give-back under the scripts' pause, paused from before the ask
+    /// or, `at_request`, from the frame his file's requested.
+    #[cfg(feature = "card-game-seams")]
+    fn give_back_under_the_pause(at_request: bool) {
         let tmp = tempfile::tempdir().unwrap();
         let (mut app, _pad) = joined_eruptor(tmp.path());
         app.update();
@@ -7830,16 +7847,6 @@ mod tests {
                 "his minion off, as the board takes it"
             );
         }
-        pause(&mut app, 1.0);
-        app.update();
-        assert!(
-            app.world().resource::<PortalSuspended>().0,
-            "the pause rests the portal"
-        );
-        app.world_mut()
-            .resource_mut::<ScriptWorld>()
-            .card_streams
-            .restore_asked();
         let clean = |app: &mut App| {
             let kept = app
                 .world_mut()
@@ -7849,6 +7856,28 @@ mod tests {
             assert_eq!(kept, 0, "no hero keeps his card");
             assert_eq!(alert(app), None, "no alert over the report");
         };
+        if !at_request {
+            pause(&mut app, 1.0);
+            app.update();
+            assert!(
+                app.world().resource::<PortalSuspended>().0,
+                "the pause rests the portal"
+            );
+        }
+        app.world_mut()
+            .resource_mut::<ScriptWorld>()
+            .card_streams
+            .restore_asked();
+        if at_request {
+            until(&mut app, "his file requested", |a| {
+                a.world()
+                    .resource::<Play>()
+                    .hero()
+                    .is_some_and(|h| h != first)
+                    && join(a).as_deref() == Some("requested")
+            });
+            pause(&mut app, 1.0);
+        }
         let mut waited = 0;
         for _ in 0..120 {
             app.update();
