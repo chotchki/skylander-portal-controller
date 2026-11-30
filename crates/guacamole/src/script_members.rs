@@ -2465,7 +2465,10 @@ impl ScriptWorld {
                     // for a facing between 5° and 90°, which it reaches only
                     // turned past 360°. A facing within a turn either way
                     // reads back as written (AS.1081's -135°).
-                    Member::Facing => a.angles.facing = one_turn(x),
+                    Member::Facing => {
+                        a.angles.facing = one_turn(x);
+                        a.written_facing = a.angles.facing;
+                    }
                     // One hung from nothing turns by it about its own axis
                     // (openspec AG.60: a spinning coin's loot update writes
                     // its spin speed each tick, and AH.11's recordings have
@@ -2478,6 +2481,7 @@ impl ScriptWorld {
                         if ground.is_none() =>
                     {
                         a.angles = turned_by(a.angles, m, x);
+                        a.written_facing = a.angles.facing;
                         // A turn by its own axis is the script's too: hung on
                         // a node it holds as turned (openspec AS.713:
                         // Sprocket's turret top, hung on its base's node and
@@ -2492,6 +2496,7 @@ impl ScriptWorld {
                     }
                     Member::RelativeFacing => {
                         a.angles.facing = x;
+                        a.written_facing = x;
                         if let Some((n, facing)) = slope {
                             let dir = guac_motion::walk::push_direction(facing + x, Some(n));
                             a.angles.tilt = pitch_of(dir);
@@ -4703,6 +4708,7 @@ impl ScriptWorld {
                     && now != last
                 {
                     a.angles.facing = (a.angles.facing + now - last).rem_euclid(360.0);
+                    a.written_facing = (a.written_facing + now - last).rem_euclid(360.0);
                 }
                 a.hung_facing = owner_facing;
             }
@@ -5738,6 +5744,7 @@ mod tests {
         let mut m = Actor::blank();
         m.attach = w.objs.value(Object::Node(stone, 0));
         m.angles.facing = 90.0;
+        m.written_facing = 90.0;
         m.turned_axes = Actor::FACING;
         w.actors.insert(mark, m);
         w.place_hung(&mut e);
@@ -5747,6 +5754,65 @@ mod tests {
         let read = w.angles(mark, &mut e).unwrap();
         let up = guac_motion::solid::euler([read.tilt, read.facing, read.roll]) * Vec3::Y;
         assert!(up.distance(tilt * Vec3::Y) < 1e-4, "read up {up}");
+    }
+
+    /// openspec AS.1325 (chotchki's playtest of build-1f6a0d3, captures
+    /// `2026-11-29T19-56-02.561Z-pad` and `2026-11-29T20-10-16.187Z-pad`): a
+    /// side mark, its facing written by the script's own member write, hung
+    /// on a tilted stone whose node sways a few degrees each step as the
+    /// focus clip turns it, stays turned in the stone's plane by the facing
+    /// written at every placing: taken from the last placing's turn, its
+    /// facing ran 17 degrees off each way on the TV.
+    #[test]
+    fn a_side_mark_on_a_swaying_stone_holds_its_written_facing() {
+        let mut w = world();
+        let mut e = bench();
+        let (stone, mark) = (0x6000_0051, 0x6000_0052);
+        w.actors.insert(stone, Actor::blank());
+        let mut m = Actor::blank();
+        m.attach = w.objs.value(Object::Node(stone, 0));
+        w.actors.insert(mark, m);
+        let turn = w.objs.value(Object::Facet(mark, Facet::Orientation));
+        let facing = Access {
+            placement: 1,
+            receiver: Some(turn),
+            member: MemberId::named("orientationmeasurement", "facing"),
+            other_point: None,
+            via: None,
+            op: None,
+        };
+        w.set_member(&facing, Member::Facing, Value::Float(90.0), &mut e)
+            .unwrap();
+        assert_eq!(w.actor(mark).unwrap().turned_axes, Actor::FACING);
+        for step in 0..240 {
+            // The node's sway: a few degrees of roll and tilt, one way for
+            // a second, then back.
+            let k = (step as f32 / 60.0 * std::f32::consts::PI).sin();
+            let node = guac_motion::solid::euler([-30.0 + 3.0 * k, 0.2 * k, 5.0 * k]);
+            w.set_nodes(
+                stone,
+                vec![NodePose {
+                    at: Vec3::new(0.0, 0.5, 0.0),
+                    turn: node,
+                }],
+            );
+            w.place_hung(&mut e);
+            let g = w.actor(mark).unwrap().angles;
+            let q = guac_motion::solid::euler([g.tilt, g.facing, g.roll]);
+            let up = q * Vec3::Y;
+            assert!(
+                up.distance(node * Vec3::Y) < 1e-3,
+                "step {step}: in the stone's plane, up {up} angles {g:?}"
+            );
+            // Its written facing turned in the stone's plane, less the
+            // stone's own facing (`Actor::held_on_turn`'s rule).
+            let nf = crate::script_engine::angles_of(node).facing;
+            let want = node * (Quat::from_rotation_y((90.0 - nf).to_radians()) * Vec3::Z);
+            assert!(
+                (q * Vec3::Z).distance(want) < 1e-3,
+                "step {step}: turned 90 in its plane, angles {g:?}"
+            );
+        }
     }
 
     /// openspec AS.1150: a skinned clone nothing has posed reads its node at

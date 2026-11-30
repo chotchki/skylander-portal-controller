@@ -491,3 +491,14 @@ fn a_leaving_streams_clones_go_with_it() {
     assert!(!world.removed(file), "a file placement");
     assert_eq!(take_off_clones_of(&mut vm, &mut world, 4), 0, "once");
 }
+
+/// openspec AS.1370: a card list entry's packed strengths read as `System -
+/// Card Game - Parse Card Strength` reads them, north, east, south, west,
+/// each digit one more than its strength.
+#[test]
+fn a_stones_packed_strengths_parse_north_east_south_west() {
+    assert_eq!(parse_strengths(1111), [0, 0, 0, 0]);
+    assert_eq!(parse_strengths(2345), [1, 2, 3, 4]);
+    assert_eq!(parse_strengths(5132), [4, 0, 2, 1]);
+    assert_eq!(parse_strengths(1000), [0, 0, 0, 0]);
+}

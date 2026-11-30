@@ -503,10 +503,21 @@ fn the_board_is_read_again_after_the_step() {
 /// behind, however each node's edge rounds.
 #[test]
 fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
-    use crate::test_support::tv::portal_app;
+    use crate::test_support::tv::portal_app_scaled;
     use guac_server::config::WindowMode;
-    for (w, h) in [(2560, 1440), (1920, 1080), (3840, 2160)] {
-        let mut app = portal_app(w, h, WindowMode::Tv, Default::default());
+    // openspec AS.1321: his TV's window was 2560 by 1440 at scale factor 2
+    // (UiScale 2/3), where the caps stood 2 px short of the tile top and
+    // bottom; the offscreen shots are scale factor 1.
+    for (w, h, sf) in [
+        (2560, 1440, 1.0),
+        (1920, 1080, 1.0),
+        (3840, 2160, 1.0),
+        (2560, 1440, 2.0),
+        (3840, 2160, 2.0),
+        (1920, 1080, 2.0),
+        (2880, 1620, 1.5),
+    ] {
+        let mut app = portal_app_scaled(w, h, sf, WindowMode::Tv, Default::default());
         let piece = |x: f32, y: f32| crate::completion::Piece {
             image: Handle::default(),
             size: Vec2::new(x, y),
@@ -536,25 +547,32 @@ fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
         }
         let world = app.world_mut();
         let mut q = world.query::<(&ScorePiece, &ComputedNode, &UiGlobalTransform)>();
-        let mut pieces: Vec<(bool, f32, f32)> = q
+        // Left, right, top, bottom in physical px.
+        let mut pieces: Vec<(bool, [f32; 4])> = q
             .iter(world)
             .map(|(p, n, t)| {
-                let c = t.translation.x;
-                let half = n.size().x / 2.0;
-                (p.cap, c - half, c + half)
+                let c = t.translation;
+                let half = n.size() / 2.0;
+                (p.cap, [c.x - half.x, c.x + half.x, c.y - half.y, c.y + half.y])
             })
             .collect();
-        pieces.sort_by(|a, b| a.1.total_cmp(&b.1));
-        assert_eq!(pieces.len(), 6, "two boxes of three at {w}: {pieces:?}");
+        pieces.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+        assert_eq!(pieces.len(), 6, "two boxes of three at {w} x{sf}: {pieces:?}");
         for b in pieces.chunks(3) {
-            let [(true, _, l), (false, tl, tr), (true, r, _)] = [b[0], b[1], b[2]] else {
-                panic!("cap, tile, cap at {w}: {b:?}");
+            let [(true, lc), (false, t), (true, rc)] = [b[0], b[1], b[2]] else {
+                panic!("cap, tile, cap at {w} x{sf}: {b:?}");
             };
-            assert!(tl <= l - 1.0, "under the left cap by a pixel at {w}: {b:?}");
-            assert!(
-                tr >= r + 1.0,
-                "under the right cap by a pixel at {w}: {b:?}"
-            );
+            assert!(t[0] <= lc[1] - 1.0, "under the left cap by a pixel at {w} x{sf}: {b:?}");
+            assert!(t[1] >= rc[0] + 1.0, "under the right cap by a pixel at {w} x{sf}: {b:?}");
+            for c in [lc, rc] {
+                assert_eq!(
+                    (c[2], c[3]),
+                    (t[2], t[3]),
+                    "a cap's top and bottom are the tile's at {w} x{sf}: {b:?}"
+                );
+                assert_eq!(c[2], c[2].round(), "on a whole pixel at {w} x{sf}: {b:?}");
+                assert_eq!(c[3], c[3].round(), "on a whole pixel at {w} x{sf}: {b:?}");
+            }
         }
     }
 }

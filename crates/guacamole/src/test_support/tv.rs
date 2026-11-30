@@ -51,6 +51,19 @@ pub(crate) fn placement(name: &str, owner: Option<&str>) -> Placement {
 }
 
 pub(crate) fn portal_app(width: u32, height: u32, mode: WindowMode, cards: PortalCards) -> App {
+    portal_app_scaled(width, height, 1.0, mode, cards)
+}
+
+/// [`portal_app`] on a TV camera whose target has `scale_factor` physical
+/// px a logical one (a Retina window at 2), `UiScale` from the logical
+/// height as `tv::scale_ui` sets it (openspec AS.1321).
+pub(crate) fn portal_app_scaled(
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+    mode: WindowMode,
+    cards: PortalCards,
+) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -104,7 +117,7 @@ pub(crate) fn portal_app(width: u32, height: u32, mode: WindowMode, cards: Porta
             since: Instant::now(),
             clients: 2,
         })
-        .insert_resource(UiScale(height as f32 / DESIGN_HEIGHT))
+        .insert_resource(UiScale(height as f32 / scale_factor / DESIGN_HEIGHT))
         .add_plugins(Screens);
     app.world_mut().spawn((
         Camera2d,
@@ -114,7 +127,7 @@ pub(crate) fn portal_app(width: u32, height: u32, mode: WindowMode, cards: Porta
             computed: ComputedCameraValues {
                 target_info: Some(RenderTargetInfo {
                     physical_size: UVec2::new(width, height),
-                    scale_factor: 1.0,
+                    scale_factor,
                 }),
                 ..default()
             },

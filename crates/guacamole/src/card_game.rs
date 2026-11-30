@@ -842,6 +842,63 @@ pub fn stone_name(vm: &Vm, world: &ScriptWorld, stone: u16) -> Option<String> {
     world.text_of(Value::Object(o))
 }
 
+/// What a stone's tile shows beside its picture (openspec AS.1370): its
+/// strength on each edge, north, east, south and west, and its element.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct StoneLook {
+    pub strengths: [u8; 4],
+    /// The index of the element set holding it (the badge's), if any does.
+    pub element: Option<u8>,
+}
+
+/// The four strengths a card list entry's `strengths` packs, as `System -
+/// Card Game - Parse Card Strength` parses them: four decimal digits north,
+/// east, south, west, each one more than its strength.
+pub fn parse_strengths(combined: i32) -> [u8; 4] {
+    let mut out = [0u8; 4];
+    let mut rest = combined;
+    for (i, place) in [1000, 100, 10, 1].into_iter().enumerate() {
+        let digit = rest / place;
+        rest -= digit * place;
+        out[i] = (digit - 1).clamp(0, 9) as u8;
+    }
+    out
+}
+
+/// A stone's [`StoneLook`] as the 2D sprites' `CardGame UI - Create Card
+/// Sprite` reads it at run time: the game systems' `card list` entry named
+/// by its `Card_Name_(NNN)` string (`System - Card Game - Get Card List
+/// Info`), its `strengths` parsed, and the index of the `card element sets`
+/// entry whose `cards` hold it (`Card Game - Get Card Element`). None where
+/// the program or the list doesn't hold it.
+pub fn stone_look(vm: &Vm, stone: u16) -> Option<StoneLook> {
+    let name = Value::Object(
+        vm.program()
+            .object_named(&format!("Card_Name_({stone:03})"))?,
+    );
+    let systems = global(vm, "Game Systems")?;
+    let members = |v: Value| -> Vec<Value> {
+        vm.set(v)
+            .map(|s| s.iter().map(|m| vm.value(*m)).collect())
+            .unwrap_or_default()
+    };
+    let entry = members(field(vm, systems, "card list")?)
+        .into_iter()
+        .find(|e| field(vm, *e, "name") == Some(name))?;
+    let strengths = parse_strengths(field(vm, entry, "strengths")?.as_i32()?);
+    let element = field(vm, systems, "card element sets")
+        .map(members)
+        .unwrap_or_default()
+        .into_iter()
+        .position(|set| {
+            field(vm, set, "cards")
+                .map(members)
+                .is_some_and(|cards| cards.contains(&entry))
+        })
+        .and_then(|i| u8::try_from(i).ok());
+    Some(StoneLook { strengths, element })
+}
+
 /// Both scores as the board's script holds them (openspec AS.556): the
 /// manager's game data's `remembered player score` and `remembered
 /// opponent score`, which `CardGame - Update Score Header` sets from the
