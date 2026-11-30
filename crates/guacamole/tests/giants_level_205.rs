@@ -5889,10 +5889,6 @@ fn a_yes_to_fangs_on_a_fresh_save_is_still_a_quit_where_the_game_isnt_built() {
 /// in minutes rather than at the run's cap.
 const STALL: u32 = 20_000;
 
-/// One of Fangs' games on its own run: `plan` from `seed`, over 120 steps
-/// after its end (a quit or a win: the board gone; a loss: the replay's
-/// start). His card house scene starts his game itself, and after one it
-/// takes his talk for its own prompt line, so each game is a run of its own.
 /// The board's own report and the coins' report as the TV reads them,
 /// each step of [`fangs_games_backed`]'s play (openspec AS.1323, AS.1324):
 /// each at the highest stage it reached. Set until [`STEP_WATCH`] is
@@ -5923,6 +5919,10 @@ fn watch_reports() -> ReportsSeen {
     seen
 }
 
+/// One of Fangs' games on its own run: `plan` from `seed`, over 120 steps
+/// after its end (a quit or a win: the board gone; a loss: the replay's
+/// start). His card house scene starts his game itself, and after one it
+/// takes his talk for its own prompt line, so each game is a run of its own.
 fn fangs_game(plan: Option<cards::Policy>, seed: u32, over: &dyn Fn(&Run) -> bool) -> FangsPlayed {
     let p = fangs_games(&[(plan, seed)], 30_000, over);
     for g in &p.games {
@@ -6020,6 +6020,57 @@ fn fangs_game_lost_ends_in_the_replay() {
         "play the game"
     );
     println!("load at end: {}", load());
+}
+
+/// openspec AS.1323 (the as-cards-reads review): a lost game raises the
+/// board's own report as a loss, walked to its score line with the
+/// opponent's name read; its accept is the replay, quit at the replay's
+/// first pick, and the hero, given back, walks off where he stands.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn fangs_game_lost_raises_the_loss_report_then_the_hero_walks() {
+    println!("load at start: {}", load());
+    let seen = watch_reports();
+    let p = fangs_games(
+        &[
+            (Some(cards::Policy::Weak), FANGS_SEEDS[1]),
+            (None, FANGS_SEEDS[0]),
+        ],
+        30_000,
+        &|r| {
+            behaviour(r, guacamole::level_205::CARD_HOUSE_PIRATE) == "wait for player"
+                && !r.minion.is_some_and(|m| r.vm.removed(m))
+        },
+    );
+    STEP_WATCH.set(None);
+    for g in &p.games {
+        println!("game {g:?}");
+    }
+    assert_eq!(p.games.len(), 2, "{:?}", p.games);
+    assert_eq!(p.games[0].2.as_deref(), Some(cards::LOST), "{:?}", p.games);
+    assert_eq!(
+        p.games[1].2.as_deref(),
+        Some(cards::PICK_STONE),
+        "{:?}",
+        p.games
+    );
+    let (report, _) = seen.take();
+    let report = report.expect("the board's own report raised at the loss");
+    println!("the board's report: {report:?}");
+    assert!(!report.won && report.player < report.enemy, "{report:?}");
+    assert!(
+        report.stage >= guacamole::card_game::CardReport::SCORE_AT,
+        "its stages walked to the score line: {report:?}"
+    );
+    assert!(report.name.is_some(), "the opponent's name: {report:?}");
+    assert!(p.stops.is_empty(), "{:#?}", p.stops);
+    let mut run = p.run;
+    let mut stops = Vec::new();
+    assert!(cards::free(&mut run, 600, &mut stops), "given back");
+    let walked = cards::walk_off(&mut run, 8, &mut stops);
+    println!("walked {walked:?}; load at end: {}", load());
+    assert!(walked.iter().any(|d| *d > 0.5), "{walked:?}");
+    assert!(stops.is_empty(), "{stops:#?}");
 }
 
 /// openspec AS.366: Fangs' game won by a strong player: the board's won

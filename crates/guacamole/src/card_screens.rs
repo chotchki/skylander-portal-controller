@@ -1218,7 +1218,8 @@ fn spawn_coins(
             if c.gained <= 0 {
                 return;
             }
-            // The TV's type: the disc's bitmap font draws no digits.
+            // The TV's type (openspec AS.1410): the disc's font holds the
+            // digits, but our bitmap line drew nothing here on the TV.
             row.spawn((
                 CardScreenRoot("coins total"),
                 pen.text(&c.shown().to_string(), Step::Lg, Role::Primary),
@@ -1480,7 +1481,8 @@ fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportSho
                     if r.score_up()
                         && let Some(score) = &r.score
                     {
-                        // The TV's type: the disc's bitmap font draws no digits.
+                        // The TV's type (openspec AS.1410): the disc's font holds the
+                        // digits, but our bitmap line drew nothing here on the TV.
                         bx.spawn((
                             CardScreenRoot("report score"),
                             pen.text(score, Step::Md, Role::Primary),
