@@ -143,6 +143,7 @@ fn hand_art_names() -> &'static [&'static str] {
         names.sort_unstable();
         names.dedup();
         names.extend([BEGIN, CUSTOM, STONE_TILE]);
+        names.extend(LOOK_ART);
         names
     })
 }
@@ -285,6 +286,9 @@ pub(crate) struct CardRead {
     pub(crate) stone_name: Option<String>,
     /// The hand select's stones' names, read once an offer (openspec AS.911).
     pub(crate) names: Vec<(u16, String)>,
+    /// The hand select's stones' pips and badges, read once an offer
+    /// (openspec AS.1370).
+    pub(crate) looks: Vec<(u16, card_game::StoneLook)>,
 }
 
 impl CardRead {
@@ -295,6 +299,30 @@ impl CardRead {
             .find(|(s, _)| *s == stone)
             .map(|(_, n)| n.as_str())
     }
+
+    /// A stone's pips and badge as read for the hand select.
+    pub(crate) fn look_of(&self, stone: u16) -> Option<card_game::StoneLook> {
+        self.looks.iter().find(|(s, _)| *s == stone).map(|(_, l)| *l)
+    }
+}
+
+/// Each stone an offer can deal, its look read ([`card_game::stone_look`]).
+fn offer_looks(
+    offer: Option<&HandOffer>,
+    look: impl Fn(u16) -> Option<card_game::StoneLook>,
+) -> Vec<(u16, card_game::StoneLook)> {
+    let mut out: Vec<(u16, card_game::StoneLook)> = Vec::new();
+    for s in offer
+        .into_iter()
+        .flat_map(|o| o.recommended.iter().chain(&o.collection))
+    {
+        if !out.iter().any(|(k, _)| k == s)
+            && let Some(l) = look(*s)
+        {
+            out.push((*s, l));
+        }
+    }
+    out
 }
 
 /// Each stone an offer can deal, its name read ([`card_game::stone_name`]).
@@ -325,6 +353,8 @@ pub struct LootShown {
     pub card_title: Option<String>,
     pub stone: Option<u16>,
     pub stone_name: Option<String>,
+    /// The stone's pips and badge (openspec AS.1370).
+    pub stone_look: Option<card_game::StoneLook>,
     pub coins_title: Option<String>,
     pub waiting: bool,
 }
@@ -336,6 +366,7 @@ impl LootShown {
             card_title: text(up.card_title),
             stone: up.stone,
             stone_name: text(up.stone_name),
+            stone_look: None,
             coins_title: text(up.coins_title),
             waiting: up.waiting,
         }
@@ -439,20 +470,28 @@ fn answer_and_read(
     let vm = &runtime.vm;
     let offer = card_game::hand_offer(vm);
     // The names a scan of the program's objects each: read once an offer.
-    let names = if offer == read.offer {
-        read.names.clone()
+    let (names, looks) = if offer == read.offer {
+        (read.names.clone(), read.looks.clone())
     } else {
-        offer_names(offer.as_ref(), |s| card_game::stone_name(vm, &world, s))
+        (
+            offer_names(offer.as_ref(), |s| card_game::stone_name(vm, &world, s)),
+            offer_looks(offer.as_ref(), |s| card_game::stone_look(vm, s)),
+        )
     };
     let now = CardRead {
         offer,
         pick: card_game::board_read(vm, &world),
         score: card_game::score(vm, &world),
         board: card_game::manager(vm, &world).is_some(),
-        loot: card_game::loot_up(vm, &world).map(|l| LootShown::of(&l, &world)),
+        loot: card_game::loot_up(vm, &world).map(|l| {
+            let mut shown = LootShown::of(&l, &world);
+            shown.stone_look = l.stone.and_then(|s| card_game::stone_look(vm, s));
+            shown
+        }),
         tutorial: card_game::tutorial_line(vm, &world),
         stone_name: card_game::placed_stone_name(vm, &world),
         names,
+        looks,
     };
     if *read != now {
         *read = now;
@@ -661,7 +700,13 @@ fn load_card_art(
 enum Drawn {
     /// The hand, the focus, Custom offered, and the focused slot's stone's
     /// name (openspec AS.911).
-    Hand(Vec<u16>, HandFocus, bool, Option<String>),
+    Hand(
+        Vec<u16>,
+        HandFocus,
+        bool,
+        Option<String>,
+        Vec<Option<card_game::StoneLook>>,
+    ),
     Quit(QuitFocus),
     Loot(LootShown, crate::pad::Labels),
     /// The strip at the bottom: a game's end (lost: A again, B leave; won:
@@ -711,6 +756,7 @@ fn show(
             e.focus,
             e.can_custom(),
             focused_name(e, &read),
+            e.hand.iter().map(|s| read.look_of(*s)).collect(),
         )),
         (None, None, Some(l)) => Some(Drawn::Loot(l.clone(), labels)),
         (None, None, None) => read.pick.as_ref().and_then(|p| {
@@ -741,11 +787,11 @@ fn show(
         }
         if let Some(w) = want {
             let e = match &w {
-                Drawn::Hand(hand, focus, custom, name) => spawn_hand(
+                Drawn::Hand(hand, focus, custom, name, looks) => spawn_hand(
                     &mut commands,
                     &pen,
                     art,
-                    hand,
+                    (hand, looks),
                     *focus,
                     (*custom, name.as_deref()),
                 ),
@@ -839,7 +885,7 @@ fn spawn_hand(
     commands: &mut Commands,
     pen: &Pen,
     art: &CardArt,
-    hand: &[u16],
+    (hand, looks): (&[u16], &[Option<card_game::StoneLook>]),
     focus: HandFocus,
     (custom, name): (bool, Option<&str>),
 ) -> Entity {
@@ -874,7 +920,7 @@ fn spawn_hand(
                                     // Stored upside down, as the stones'
                                     // faces are (openspec AS.554).
                                     Some(p) => {
-                                        stone_on_tile(s, a, p, 1.0);
+                                        stone_on_tile(s, a, p, 1.0, looks.get(i).copied().flatten());
                                     }
                                     None => {
                                         s.spawn(pen.text(
@@ -1038,7 +1084,7 @@ fn spawn_loot(
                     .unwrap_or(LOOT_UNREAD);
                 label(panel, pen, a, title, 56.0);
                 if let Some(p) = picture {
-                    stone_on_tile(panel, art.hand.as_ref(), p, 2.0);
+                    stone_on_tile(panel, art.hand.as_ref(), p, 2.0, loot.stone_look);
                 }
                 if let Some(name) = &loot.stone_name {
                     label(panel, pen, a, name, LABEL_SIZE);
@@ -1325,6 +1371,8 @@ pub struct CardScreensShot {
     pub tutorial: Option<String>,
     /// What the screens answered this session, in order.
     pub answered: Vec<String>,
+    /// The hand select's stones' pips and badges as read (openspec AS.1370).
+    pub looks: Vec<(u16, card_game::StoneLook)>,
     /// Which screens are drawn now, by name.
     pub drawn: Vec<&'static str>,
 }
@@ -1364,6 +1412,7 @@ impl CardShots<'_, '_> {
             loot: read.loot.clone(),
             tutorial: read.tutorial.clone(),
             answered: screens.answered.clone(),
+            looks: read.looks.clone(),
             drawn: self.roots.iter().map(|r| r.0).collect(),
         };
         (shot != CardScreensShot::default()).then_some(shot)
@@ -1408,63 +1457,177 @@ fn score_cap(
     )
 }
 
-/// A stone as the record makes one (openspec AS.1322, chotchki's playtest
-/// of 2026-11-29, capture `2026-11-29T19-55-36.823Z-pad`): its picture
-/// ([`stone_picture`] at `scale`) centred on the stone's tile
-/// ([`STONE_TILE`]) at the record's ratio of the two, the tile's own
-/// template size against the picture's; the picture bare where the record
+/// The hand select's back scale (`CardGame UI - Get Card Size`, openspec
+/// AS.1370): the stone's tile and its pip strips drawn at this share of
+/// their templates; its picture and badge at their own.
+pub(crate) const BACK_SCALE: f32 = 0.59;
+/// How far a pip strip's inner edge reaches over the tile, in template
+/// units (the same macro's pip offset: 6 at the back scale).
+pub(crate) const PIP_OFFSET: f32 = 6.0 * BACK_SCALE;
+/// The element badge's side, template units, at the tile's bottom left.
+pub(crate) const BADGE: f32 = 64.0;
+/// The pip strip for a strength of 1 to 4.
+fn pip_sprite(strength: u8) -> String {
+    format!("CardArt_Pip{strength}")
+}
+/// The element badge for an element set's index.
+fn badge_sprite(element: u8) -> String {
+    format!("CardArt_ElementalIcon_({element:02})")
+}
+/// Every pip strip's and badge's name, for the art's load.
+const LOOK_ART: [&str; 12] = [
+    "CardArt_Pip1",
+    "CardArt_Pip2",
+    "CardArt_Pip3",
+    "CardArt_Pip4",
+    "CardArt_ElementalIcon_(00)",
+    "CardArt_ElementalIcon_(01)",
+    "CardArt_ElementalIcon_(02)",
+    "CardArt_ElementalIcon_(03)",
+    "CardArt_ElementalIcon_(04)",
+    "CardArt_ElementalIcon_(05)",
+    "CardArt_ElementalIcon_(06)",
+    "CardArt_ElementalIcon_(07)",
+];
+
+/// Where a stone's pieces sit, as `CardGame UI - Create Card Sprite` lays
+/// them out (openspec AS.1370), in template units from the stone's
+/// top-left: the whole stone's side (the tile and the strips standing out
+/// of its edges), the tile's corner and side, the picture's corner, the
+/// badge's corner, and each edge's strip (north, east, south, west) as its
+/// centre and its turn clockwise, its strip `pip` long and `pip_h` high.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StoneLayout {
+    pub(crate) side: f32,
+    pub(crate) back_at: f32,
+    pub(crate) back: f32,
+    pub(crate) picture_at: f32,
+    pub(crate) badge_at: Vec2,
+    pub(crate) pip: Vec2,
+    pub(crate) pips: [(Vec2, f32); 4],
+}
+
+/// [`StoneLayout`] for a tile template `back` wide, a picture `picture`
+/// wide and pip strips `pip` (width, height) in the record.
+pub(crate) fn stone_layout(back: f32, picture: f32, pip: Vec2) -> StoneLayout {
+    let back = back * BACK_SCALE;
+    let pip = pip * BACK_SCALE;
+    let stand = (pip.y - PIP_OFFSET).max(0.0);
+    let side = back + 2.0 * stand;
+    let mid = side / 2.0;
+    let half = pip.y / 2.0;
+    StoneLayout {
+        side,
+        back_at: stand,
+        back,
+        picture_at: (side - picture) / 2.0,
+        badge_at: Vec2::new(stand, stand + back - BADGE),
+        pip,
+        pips: [
+            (Vec2::new(mid, half), 0.0),
+            (Vec2::new(side - half, mid), 90.0),
+            (Vec2::new(mid, side - half), 180.0),
+            (Vec2::new(half, mid), 270.0),
+        ],
+    }
+}
+
+/// A stone as the hand select's 2D sprites make one (openspec AS.1322,
+/// AS.1370; chotchki's playtest of 2026-11-29, capture
+/// `2026-11-29T19-55-36.823Z-pad`): its tile ([`STONE_TILE`]) at the back
+/// scale, its picture centred on it at its own size, its element badge at
+/// the tile's bottom left and a pip strip for its strength standing out of
+/// each edge that has one, all as [`stone_layout`] puts them; the whole in
+/// the bare picture's place at `scale`. The picture bare where the record
 /// holds no tile.
 fn stone_on_tile(
     parent: &mut ChildSpawnerCommands,
     art: Option<&crate::completion::Art>,
     p: &crate::completion::Piece,
     scale: f32,
+    look: Option<card_game::StoneLook>,
 ) {
-    match art.and_then(|a| a.pieces.get(STONE_TILE)) {
-        Some(t) => {
-            let (node, image) = stone_tile(t, p, scale);
-            parent
-                .spawn((node, image, StoneTile))
-                .with_children(|tile| {
-                    tile.spawn(stone_picture(p, scale * on_tile(t, p)));
-                });
-        }
-        None => {
-            parent.spawn(stone_picture(p, scale));
-        }
-    }
+    let Some((a, t)) = art.and_then(|a| Some((a, a.pieces.get(STONE_TILE)?))) else {
+        parent.spawn(stone_picture(p, scale));
+        return;
+    };
+    let pip_size = a
+        .pieces
+        .get("CardArt_Pip1")
+        .map_or(Vec2::new(t.size.x, 37.0), |p| p.size);
+    let l = stone_layout(t.size.x, p.size.x, pip_size);
+    // Template units to design px: the whole stone in the bare picture's place.
+    let f = p.size.x * UNIT * scale / l.side;
+    let at = |left: f32, top: f32, w: f32, h: f32| Node {
+        position_type: PositionType::Absolute,
+        left: px(left * f),
+        top: px(top * f),
+        width: px(w * f),
+        height: px(h * f),
+        ..default()
+    };
+    parent
+        .spawn((
+            Node {
+                width: px(l.side * f),
+                height: px(l.side * f),
+                ..default()
+            },
+            StoneTile,
+        ))
+        .with_children(|stone| {
+            stone.spawn((
+                at(l.back_at, l.back_at, l.back, l.back),
+                upright_image(t.image.clone()),
+                StonePiece::Tile,
+            ));
+            stone.spawn((
+                at(l.picture_at, l.picture_at, p.size.x, p.size.y),
+                upright_image(p.image.clone()),
+                StonePiece::Picture,
+            ));
+            let Some(look) = look else {
+                return;
+            };
+            if let Some(e) = look.element
+                && let Some(b) = a.pieces.get(badge_sprite(e).as_str())
+            {
+                stone.spawn((
+                    at(l.badge_at.x, l.badge_at.y, BADGE, BADGE),
+                    upright_image(b.image.clone()),
+                    StonePiece::Badge(e),
+                ));
+            }
+            for (edge, (&strength, (centre, turn))) in look.strengths.iter().zip(l.pips).enumerate() {
+                let Some(strip) = (strength > 0)
+                    .then(|| a.pieces.get(pip_sprite(strength.min(4)).as_str()))
+                    .flatten()
+                else {
+                    continue;
+                };
+                stone.spawn((
+                    at(
+                        centre.x - l.pip.x / 2.0,
+                        centre.y - l.pip.y / 2.0,
+                        l.pip.x,
+                        l.pip.y,
+                    ),
+                    upright_image(strip.image.clone()),
+                    UiTransform::from_rotation(Rot2::degrees(turn)),
+                    StonePiece::Pips(edge as u8, strength),
+                ));
+            }
+        });
 }
 
-/// How much of its size picture `p` keeps on tile `t`, so the stone stands
-/// no wider than the bare picture did: the tile takes the bare picture's
-/// place and the picture its share of the tile's template width (128 of
-/// 256 on the disc).
-fn on_tile(t: &crate::completion::Piece, p: &crate::completion::Piece) -> f32 {
-    if t.size.x > 0.0 {
-        (p.size.x / t.size.x).min(1.0)
-    } else {
-        1.0
-    }
-}
-
-/// A stone's tile (the `CardArt_Back` piece) in the space the bare picture
-/// `p` took at `scale`, the right way up.
-fn stone_tile(
-    t: &crate::completion::Piece,
-    p: &crate::completion::Piece,
-    scale: f32,
-) -> (Node, ImageNode) {
-    let side = p.size * UNIT * scale;
-    (
-        Node {
-            width: px(side.x),
-            height: px(side.y),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        upright_image(t.image.clone()),
-    )
+/// A drawn stone's piece, for the tests: its tile, its picture, its badge
+/// (the element) and a pip strip (the edge, north first, and the strength).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StonePiece {
+    Tile,
+    Picture,
+    Badge(u8),
+    Pips(u8, u8),
 }
 
 /// A stone's tile node, for the tests.

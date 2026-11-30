@@ -577,37 +577,100 @@ fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
     }
 }
 
-/// openspec AS.1322 (capture `2026-11-29T19-55-36.823Z-pad`: bare stones
-/// at the pick): with the record's tile, each stone is its picture on the
-/// tile, the tile in the bare picture's place and the picture its share of
-/// the tile's template width; with none, the picture bare as before.
+/// openspec AS.1322 and AS.1370 (capture `2026-11-29T19-55-36.823Z-pad`:
+/// bare stones at the pick): a stone as the 2D sprites' `CardGame UI -
+/// Create Card Sprite` lays it out: the tile at the back scale, the picture
+/// centred at its own size, the badge at the tile's bottom left, a pip
+/// strip for each edge's strength turned to face out; the picture bare
+/// where the record holds no tile.
 #[test]
-fn a_stone_stands_on_its_tile_where_the_record_has_one() {
-    let piece = |x: f32| crate::completion::Piece {
+fn a_stone_stands_on_its_tile_with_its_pips_and_badge() {
+    let l = stone_layout(256.0, 128.0, Vec2::new(256.0, 37.0));
+    let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+    // The tile 151 units, the strips standing 18.3 out of each edge.
+    assert!(close(l.back, 151.04), "{l:?}");
+    assert!(close(l.back_at, 18.29), "{l:?}");
+    assert!(close(l.side, 187.62), "{l:?}");
+    assert!(close(l.picture_at, (l.side - 128.0) / 2.0), "{l:?}");
+    assert!(close(l.badge_at.x, l.back_at) && close(l.badge_at.y + BADGE, l.back_at + l.back));
+    // Each strip's inner edge over the tile by the pip offset.
+    let [n, e, so, w] = l.pips;
+    assert!(close(n.0.y + l.pip.y / 2.0, l.back_at + PIP_OFFSET) && n.1 == 0.0);
+    assert!(close(e.0.x - l.pip.y / 2.0, l.back_at + l.back - PIP_OFFSET) && e.1 == 90.0);
+    assert!(close(so.0.y - l.pip.y / 2.0, l.back_at + l.back - PIP_OFFSET) && so.1 == 180.0);
+    assert!(close(w.0.x + l.pip.y / 2.0, l.back_at + PIP_OFFSET) && w.1 == 270.0);
+
+    let piece = |x: f32, y: f32| crate::completion::Piece {
         image: Handle::default(),
-        size: Vec2::splat(x),
+        size: Vec2::new(x, y),
     };
-    let (t, p) = (piece(256.0), piece(128.0));
-    assert_eq!(on_tile(&t, &p), 0.5);
-    let (node, image) = stone_tile(&t, &p, 1.0);
-    assert_eq!((node.width, node.height), (px(256.0), px(256.0)));
-    assert!(image.flip_y, "upright");
+    let mut pieces: std::collections::HashMap<&'static str, crate::completion::Piece> =
+        [(STONE_TILE, piece(256.0, 256.0))].into_iter().collect();
+    for name in LOOK_ART {
+        let size = if name.starts_with("CardArt_Pip") { (256.0, 37.0) } else { (64.0, 64.0) };
+        pieces.insert(name, piece(size.0, size.1));
+    }
+    let art = crate::completion::Art::for_tests(pieces);
+    let p = piece(128.0, 128.0);
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
-    let art = crate::completion::Art::for_tests([(STONE_TILE, t)].into_iter().collect());
+    let look = card_game::StoneLook {
+        strengths: [2, 0, 4, 1],
+        element: Some(5),
+    };
     let root = app.world_mut().spawn(Node::default()).id();
     app.world_mut().commands().entity(root).with_children(|r| {
-        stone_on_tile(r, Some(&art), &p, 1.0);
-        stone_on_tile(r, None, &p, 1.0);
+        stone_on_tile(r, Some(&art), &p, 1.0, Some(look));
+        stone_on_tile(r, None, &p, 1.0, Some(look));
     });
     app.update();
     let world = app.world_mut();
-    let mut tiles = world.query_filtered::<&Children, With<StoneTile>>();
-    let on: Vec<Entity> = tiles.iter(world).flat_map(|c| c.iter()).collect();
-    assert_eq!(on.len(), 1, "one stone on a tile, its picture on it");
-    let pic = world.get::<Node>(on[0]).unwrap();
-    assert_eq!(pic.width, px(128.0), "half the tile");
-    let bare = world.get::<Children>(root).unwrap()[1];
+    let kids = world.get::<Children>(root).unwrap().to_vec();
+    let stone = kids[0];
+    assert!(world.get::<StoneTile>(stone).is_some());
+    // The whole stone in the bare picture's place.
+    assert_eq!(world.get::<Node>(stone).unwrap().width, px(256.0));
+    let f = 256.0 / l.side;
+    let mut got: Vec<(StonePiece, Node, f32)> = world
+        .get::<Children>(stone)
+        .unwrap()
+        .to_vec()
+        .into_iter()
+        .map(|c| {
+            let turn = world.get::<UiTransform>(c).map_or(0.0, |t| t.rotation.as_degrees());
+            (*world.get::<StonePiece>(c).unwrap(), world.get::<Node>(c).unwrap().clone(), turn)
+        })
+        .collect();
+    got.sort_by_key(|(p, _, _)| format!("{p:?}"));
+    let kinds: Vec<StonePiece> = got.iter().map(|g| g.0).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            StonePiece::Badge(5),
+            StonePiece::Picture,
+            StonePiece::Pips(0, 2),
+            StonePiece::Pips(2, 4),
+            StonePiece::Pips(3, 1),
+            StonePiece::Tile,
+        ],
+        "a strip for each edge with a strength, none for the east's 0"
+    );
+    let near = |v: Val, want: f32| matches!(v, Val::Px(x) if (x - want).abs() < 0.01);
+    for (kind, node, turn) in &got {
+        match kind {
+            StonePiece::Tile => assert!(near(node.left, l.back_at * f) && near(node.width, l.back * f)),
+            StonePiece::Picture => assert!(near(node.width, 128.0 * f) && near(node.left, l.picture_at * f)),
+            StonePiece::Badge(_) => assert!(near(node.width, BADGE * f) && near(node.top, l.badge_at.y * f)),
+            StonePiece::Pips(edge, _) => {
+                let (c, t) = l.pips[*edge as usize];
+                assert!(near(node.left, (c.x - l.pip.x / 2.0) * f), "{kind:?} {node:?}");
+                assert!(near(node.top, (c.y - l.pip.y / 2.0) * f), "{kind:?} {node:?}");
+                let off = (turn - t).rem_euclid(360.0);
+                assert!(off < 0.01 || off > 359.99, "{kind:?} {turn}");
+            }
+        }
+    }
+    let bare = kids[1];
     assert!(world.get::<StoneTile>(bare).is_none(), "no tile, bare");
     assert_eq!(world.get::<Node>(bare).unwrap().width, px(256.0));
 }
