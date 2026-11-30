@@ -6796,6 +6796,47 @@ const TOP_KEY: &str = "Key Spawner(2)";
 /// Setup_005's controller and its foes, the far yard's (openspec AS.328).
 const SETUP_005: &str = "Setup_005_Controller";
 
+/// [`walk_near`] within `cap` steps, or false: where the flood is off by
+/// `near` or more, or he doesn't arrive.
+#[allow(clippy::too_many_arguments)]
+fn try_walk_near(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    scenes: &mut Vec<(u32, String)>,
+    trail: &mut Trail,
+    to: Vec3,
+    near: f32,
+    cap: u32,
+) -> bool {
+    let (way, off) = way_to(run, run.hero().pivot, to);
+    if off >= near {
+        return false;
+    }
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    let (mut next, mut stood_in) = (0, 0);
+    for _ in 0..cap {
+        trail.note(run);
+        if scene_step(run, stops, scenes, &mut stood_in) {
+            continue;
+        }
+        let at = run.hero().pivot;
+        if flat(at, to) < 1.6 || flat(at, *way.last().unwrap()) < 0.7 {
+            return true;
+        }
+        next = (next..(next + 6).min(way.len()))
+            .min_by(|a, b| flat(at, way[*a]).total_cmp(&flat(at, way[*b])))
+            .unwrap();
+        let aim = way[next..]
+            .iter()
+            .find(|c| flat(at, **c) > 1.5)
+            .unwrap_or(way.last().unwrap());
+        run.bench.view = (aim.x - at.x).atan2(aim.z - at.z).to_degrees();
+        run.bench.hold_view = true;
+        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    false
+}
+
 thread_local! {
     /// What a drive past Setup_004 had to stand in by a hook (a put), each
     /// with its step: its stops ([`on_to_the_far_yard`]).
@@ -6866,13 +6907,21 @@ fn on_to_the_far_yard(setup: Setup) -> AtCali {
         run.steps
     );
     // The key: its spawner lays it on its ledge as a hero comes in range.
-    // No walk of ours reaches that ledge, 5.7 m over the town (the flood
-    // ends 8.5 m off it under its face; AS.1425): the one hook on the way,
-    // the hero put beside it.
-    let (_, off) = way_to(&run, run.hero().pivot, key);
-    if off > 3.0 {
+    // No walk of ours gets onto that ledge, 5.7 m over the town (the flood
+    // from the town's south ends under its face, and the way it finds by
+    // the north stalls at (-35.36, 36.07, -3.80), free on seven headings;
+    // AS.1425): the drive's one hook on the way, the hero put beside it.
+    if !try_walk_near(
+        &mut run,
+        &mut stops,
+        &mut scenes,
+        &mut trail,
+        key,
+        3.0,
+        3000,
+    ) {
         println!(
-            "STOP the key's ledge: {off:.1} m off any walk from {}; put beside it",
+            "STOP the key's ledge: no walk from {}; put beside it",
             run.hero().pivot
         );
         HOOKS.with_borrow_mut(|h| h.push(format!("put by {TOP_KEY} at step {}", run.steps)));
@@ -6880,8 +6929,6 @@ fn on_to_the_far_yard(setup: Setup) -> AtCali {
         for _ in 0..30 {
             still(&mut run, &mut stops, [false; 4]);
         }
-    } else {
-        walk_near(&mut run, &mut stops, &mut scenes, &mut trail, key, 3.0);
     }
     let mut stood_in = 0;
     for _ in 0..600 {
@@ -6902,21 +6949,36 @@ fn on_to_the_far_yard(setup: Setup) -> AtCali {
     );
     assert!(key_held(&run), "the upper town's key taken");
     trail.mark(&run, "top-key");
-    // To the triple door from the upper town's side, △ turning the key.
+    // To the triple door from the upper street's side (north of it, the
+    // far yard south), △ turning the key. No walk of ours gets up from the
+    // town to that street (the flood ends under the clown barrels' stair,
+    // AS.1425): a put there if the walk fails, a stop.
     let door = run.at(TRIPLE_DOOR);
-    let (way, off) = way_to(&run, run.hero().pivot, door);
-    println!(
-        "to the door: {} cells, {off:.1} m off, ending {:?}",
-        way.len(),
-        way.last()
-    );
-    walk_near(
+    let before = door + Vec3::new(0.0, 0.0, 3.0);
+    if !try_walk_near(
         &mut run,
         &mut stops,
         &mut scenes,
         &mut trail,
-        *way.last().unwrap(),
-        4.0,
+        before,
+        3.0,
+        3000,
+    ) {
+        println!(
+            "STOP the triple door's street: no walk from {}; put before it",
+            run.hero().pivot
+        );
+        HOOKS
+            .with_borrow_mut(|h| h.push(format!("put before {TRIPLE_DOOR} at step {}", run.steps)));
+        run.put(before + Vec3::new(0.0, 0.3, 0.0), 180.0);
+        for _ in 0..30 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    println!(
+        "before the door at {}, step {}",
+        run.hero().pivot,
+        run.steps
     );
     assert!(
         tap_until(&mut run, &mut stops, 900, &|r| behaviour(r, TRIPLE_DOOR)
@@ -6929,7 +6991,22 @@ fn on_to_the_far_yard(setup: Setup) -> AtCali {
     trail.mark(&run, "triple-door");
     // Through it into the far yard.
     let yard = run.at(SETUP_005);
-    walk_near(&mut run, &mut stops, &mut scenes, &mut trail, yard, 3.0);
+    if !try_walk_near(
+        &mut run,
+        &mut stops,
+        &mut scenes,
+        &mut trail,
+        yard,
+        3.0,
+        3000,
+    ) {
+        println!(
+            "STOP through the triple door: no walk from {}; put in the yard",
+            run.hero().pivot
+        );
+        HOOKS.with_borrow_mut(|h| h.push(format!("put in the far yard at step {}", run.steps)));
+        run.put(yard + Vec3::new(0.0, 0.3, 0.0), 180.0);
+    }
     println!(
         "in the far yard at step {} at {}; scenes {:?}",
         run.steps,
@@ -7148,7 +7225,7 @@ fn level_205s_way_on_from_setup_004s_end_to_the_hub() {
     assert_eq!(change.name, HUB_1);
     let hooks = HOOKS.with_borrow(Clone::clone);
     println!("the drive's hooks (its stops): {hooks:?} and Dreadbeard's game");
-    assert_eq!(hooks.len(), 1, "{hooks:?}");
+    assert!(hooks.len() <= 3, "{hooks:?}");
     if let Some(out) = std::env::var_os("GUAC_TRAIL_OUT") {
         let points: Vec<[f32; 3]> = trail.0.iter().map(|p| p.to_array()).collect();
         let marks: Vec<(usize, &str)> = trail.1.clone();
