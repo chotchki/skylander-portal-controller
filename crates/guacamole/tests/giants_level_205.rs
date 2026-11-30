@@ -4175,6 +4175,21 @@ const EAST_BLOCK: &str = "Push_Block_Template(3)";
 const RAMP_FOOT: Vec3 = Vec3::new(-11.8, 33.1, -12.5);
 const RAMP_TOP: Vec3 = Vec3::new(-1.8, 35.8, -4.6);
 const BRIDGE_END: Vec3 = Vec3::new(2.8, 36.5, -24.0);
+/// From the ramp's top round by the right door's square onto the east
+/// street (openspec AS.1420): the flood's way from the top runs between
+/// the houses there, where the walk pressed into a wall for good, free on
+/// all eight headings, once the left door's fights left the lobbers up
+/// (its second leaf now across the right door's doorway). These are the
+/// points that check walked.
+const ROUND_TO_THE_EAST_STREET: [(f32, f32); 7] = [
+    (-1.8, 4.0),
+    (4.6, 10.4),
+    (13.8, 10.4),
+    (20.3, 4.2),
+    (20.3, -3.0),
+    (13.6, -8.9),
+    (4.5, -8.9),
+];
 const LEDGE_Y: f32 = 40.5;
 
 /// The gate's pirate, the jailed pirate's cell's scene and the push
@@ -4824,6 +4839,19 @@ fn on_to_setup_004s_end(setup: Setup) -> AtCali {
             ("the ramp's top", RAMP_TOP),
             ("the east street's end", BRIDGE_END),
         ] {
+            if to == BRIDGE_END {
+                assert!(
+                    go_by(
+                        &mut run,
+                        &mut stops,
+                        &mut scenes,
+                        &mut trail,
+                        &ROUND_TO_THE_EAST_STREET,
+                        600
+                    ),
+                    "round to the east street"
+                );
+            }
             walk_to(&mut run, &mut stops, &mut scenes, &mut trail, to, 1.5);
             let at = run.hero().pivot;
             println!("{leg} at {at}, step {}", run.steps);
@@ -4840,13 +4868,15 @@ fn on_to_setup_004s_end(setup: Setup) -> AtCali {
         );
         assert!(block.y < 34.0, "the bridge out of its pit: {block}");
         let to = run.at(first);
+        // A lobber may stand at its ledge's lip, off the flood's cells: 4 m
+        // (openspec AS.1420's walk, the lobber 3.4 m off), its ledge 6.
         walk_until(
             &mut run,
             &mut stops,
             &mut scenes,
             &mut trail,
             to,
-            2.0,
+            4.0,
             &|r: &Run| {
                 let p = r.hero().pivot;
                 p.y > LEDGE_Y && (p.x - to.x).hypot(p.z - to.z) < 6.0
@@ -6378,7 +6408,11 @@ fn level_205s_enemy_doors_stand_as_both_leaves() {
                 .into_iter()
                 .filter(|c| run.world.name(*c) == "Interior_Door_Fake")
                 .filter_map(|c| run.world.actor(c).filter(|a| a.active && !a.removed))
-                .min_by(|a, b| a.position.distance(placed).total_cmp(&b.position.distance(placed)))
+                .min_by(|a, b| {
+                    a.position
+                        .distance(placed)
+                        .total_cmp(&b.position.distance(placed))
+                })
                 .unwrap();
             let off = fake.position.distance(want);
             let turn = (fake.angles.facing - d.angles.facing - 180.0).rem_euclid(360.0);
@@ -6387,7 +6421,10 @@ fn level_205s_enemy_doors_stand_as_both_leaves() {
                 d.angles.facing, fake.position, fake.angles.facing
             );
             assert!(off < 0.05, "{door}'s other leaf {off:.2} m off its doorway");
-            assert!(turn.min(360.0 - turn) < 0.5, "{door}'s other leaf turned {turn}");
+            assert!(
+                turn.min(360.0 - turn) < 0.5,
+                "{door}'s other leaf turned {turn}"
+            );
         }
     }
     assert!(stops.is_empty(), "{stops:#?}");
@@ -6745,6 +6782,384 @@ fn level_205s_breakables_throw_their_own_debris() {
             .collect();
         println!("{target} broke at {broke}: {made:?}");
         assert!(!made.is_empty(), "{target}: no {debris}");
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// The triple door between the upper town and the far yard
+/// (`Door_Template(4)`, with `(5)` and `(7)` on its place) and the key its
+/// lock takes, on its ledge west of the upper town (openspec AS.328).
+const TRIPLE_DOOR: &str = "Door_Template(4)";
+const TOP_KEY: &str = "Key Spawner(2)";
+
+/// Setup_005's controller and its foes, the far yard's (openspec AS.328).
+const SETUP_005: &str = "Setup_005_Controller";
+
+thread_local! {
+    /// What a drive past Setup_004 had to stand in by a hook (a put), each
+    /// with its step: its stops ([`on_to_the_far_yard`]).
+    static HOOKS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// AS.328's walk on from Setup_004's end on `setup`: the key off its ledge
+/// on the upper town, turned in the triple door with △, and through it into
+/// the far yard, Dreadbeard's intro played as a hero comes near.
+fn on_to_the_far_yard(setup: Setup) -> AtCali {
+    let AtCali {
+        at:
+            AtSetup002sEnd {
+                mut run,
+                mut stops,
+                mut scenes,
+                mut trail,
+                topups,
+            },
+        lowest,
+        started,
+    } = on_to_setup_004s_end(setup);
+    println!(
+        "Setup_004's end at step {} at {}, {:.1} s",
+        run.steps,
+        run.hero().pivot,
+        started.elapsed().as_secs_f64()
+    );
+    let me = run.hero().pivot;
+    for (name, to) in [
+        ("the key", run.at(TOP_KEY)),
+        ("the triple door", run.at(TRIPLE_DOOR)),
+        ("the far yard", run.at(SETUP_005)),
+    ] {
+        let (way, off) = way_to(&run, me, to);
+        println!(
+            "from {me} to {name} {to}: {} cells, {off:.1} m off",
+            way.len()
+        );
+    }
+    // Off the lobbers' ledge where Setup_004 ended, down into the town as
+    // a kid goes: the stick held at 225 to the ledge's south-west corner,
+    // then at 315 down by the clown barrels (eight headings from a put at
+    // each, `as-205-doors/logs/ledge2.log`).
+    let key = run.at(TOP_KEY);
+    for (heading, there) in [
+        (
+            225.0,
+            &(|p: Vec3| p.x < -29.9 && p.z < -51.4) as &dyn Fn(Vec3) -> bool,
+        ),
+        (315.0, &|p: Vec3| p.y < 34.0),
+    ] {
+        for _ in 0..240 {
+            if there(run.hero().pivot) && run.hero().footing.supported {
+                break;
+            }
+            run.bench.view = heading;
+            run.bench.hold_view = true;
+            trail.note(&run);
+            step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        }
+    }
+    let down = run.hero().pivot;
+    assert!(down.y < 34.0, "down off the lobbers' ledge: {down}");
+    println!(
+        "down off the ledge at {}, step {}",
+        run.hero().pivot,
+        run.steps
+    );
+    // The key: its spawner lays it on its ledge as a hero comes in range.
+    // No walk of ours reaches that ledge, 5.7 m over the town (the flood
+    // ends 8.5 m off it under its face; AS.1425): the one hook on the way,
+    // the hero put beside it.
+    let (_, off) = way_to(&run, run.hero().pivot, key);
+    if off > 3.0 {
+        println!(
+            "STOP the key's ledge: {off:.1} m off any walk from {}; put beside it",
+            run.hero().pivot
+        );
+        HOOKS.with_borrow_mut(|h| h.push(format!("put by {TOP_KEY} at step {}", run.steps)));
+        run.put(key + Vec3::new(0.0, 0.3, 1.5), 180.0);
+        for _ in 0..30 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    } else {
+        walk_near(&mut run, &mut stops, &mut scenes, &mut trail, key, 3.0);
+    }
+    let mut stood_in = 0;
+    for _ in 0..600 {
+        if key_held(&run) {
+            break;
+        }
+        if !scene_step(&mut run, &mut stops, &mut scenes, &mut stood_in) {
+            let at = run.hero().pivot;
+            run.bench.view = (key.x - at.x).atan2(key.z - at.z).to_degrees();
+            step(&mut run, &mut stops, Stick::new(0.0, 0.5), [false; 4]);
+        }
+    }
+    println!(
+        "the key at step {}: {} at {}",
+        run.steps,
+        key_held(&run),
+        run.hero().pivot
+    );
+    assert!(key_held(&run), "the upper town's key taken");
+    trail.mark(&run, "top-key");
+    // To the triple door from the upper town's side, △ turning the key.
+    let door = run.at(TRIPLE_DOOR);
+    let (way, off) = way_to(&run, run.hero().pivot, door);
+    println!(
+        "to the door: {} cells, {off:.1} m off, ending {:?}",
+        way.len(),
+        way.last()
+    );
+    walk_near(
+        &mut run,
+        &mut stops,
+        &mut scenes,
+        &mut trail,
+        *way.last().unwrap(),
+        4.0,
+    );
+    assert!(
+        tap_until(&mut run, &mut stops, 900, &|r| behaviour(r, TRIPLE_DOOR)
+            == "done"),
+        "the triple door open: {}",
+        behaviour(&run, TRIPLE_DOOR)
+    );
+    assert!(!key_held(&run), "the key in its lock");
+    println!("the triple door open at step {}", run.steps);
+    trail.mark(&run, "triple-door");
+    // Through it into the far yard.
+    let yard = run.at(SETUP_005);
+    walk_near(&mut run, &mut stops, &mut scenes, &mut trail, yard, 3.0);
+    println!(
+        "in the far yard at step {} at {}; scenes {:?}",
+        run.steps,
+        run.hero().pivot,
+        &scenes[scenes.len().saturating_sub(4)..]
+    );
+    trail.mark(&run, "far-yard");
+    AtCali {
+        at: AtSetup002sEnd {
+            run,
+            stops,
+            scenes,
+            trail,
+            topups,
+        },
+        lowest,
+        started,
+    }
+}
+
+/// openspec AS.328: level 205 from Setup_004's end through the triple door
+/// into the far yard, by the pad as a kid plays it. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_way_on_from_setup_004s_end_reaches_the_far_yard() {
+    let AtCali {
+        at: AtSetup002sEnd { stops, .. },
+        started,
+        ..
+    } = on_to_the_far_yard(Setup {
+        spare: Some(TREE_REX),
+        ..setup()
+    });
+    println!("{:.1} s", started.elapsed().as_secs_f64());
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// Setup_005's foes, the far yard's waves (openspec AS.328), as
+/// `level_205::WAY` lists them.
+const SETUP_005_FOES: [&str; 26] = [
+    "Enemy_Biclops_Heavy_S2(6)",
+    "Enemy_Biclops_Heavy_S2(7)",
+    "Enemy_Cyclops_Near(10)",
+    "Enemy_Cyclops_Near(11)",
+    "Enemy_Cyclops_Near(12)",
+    "Enemy_Cyclops_Near(23)",
+    "Enemy_Cyclops_Near(24)",
+    "Enemy_Cyclops_Near(25)",
+    "Enemy_Cyclops_Near(26)",
+    "Enemy_Elf_Heavy_S2(6)",
+    "Enemy_Elf_Heavy_S2(7)",
+    "Enemy_Elf_Lobber(11)",
+    "Enemy_Elf_Lobber(12)",
+    "Enemy_Elf_Lobber(13)",
+    "Enemy_Elf_Lobber(14)",
+    "Enemy_Elf_Lobber(17)",
+    "Enemy_Elf_Lobber(18)",
+    "Enemy_Chompy(17)",
+    "Enemy_Chompy(18)",
+    "Enemy_Chompy(19)",
+    "Enemy_Chompy(20)",
+    "Enemy_Chompy(21)",
+    "Enemy_Chompy(22)",
+    "Enemy_Chompy(23)",
+    "Enemy_Chompy(24)",
+    "Enemy_Chompy(25)",
+];
+
+/// openspec AS.328, AS.287: level 205 from Setup_004's end to its level
+/// end, by the pad wherever a kid plays it: the key and the triple door,
+/// Setup_005's waves fought by their own triggers out of the far yard's
+/// two houses, Dreadbeard's scenes, his question answered yes and his card
+/// game won (the one hook: the headless run has no card game, so his game
+/// is stood in won, `level_205::finale_stand_in`'s game alone), his outro,
+/// the completion screen, its continue, the movie and the change to the
+/// hub. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_way_on_from_setup_004s_end_to_the_hub() {
+    use guacamole::level_205::{self, FINALE_SCENE};
+    use guacamole::scripts::MovieEnd;
+    let AtCali {
+        at:
+            AtSetup002sEnd {
+                mut run,
+                mut stops,
+                mut scenes,
+                mut trail,
+                ..
+            },
+        started,
+        ..
+    } = on_to_the_far_yard(Setup {
+        spare: Some(TREE_REX),
+        ..setup()
+    });
+    run.world.plays_movies = true;
+    run.world.sequence.shows_completion = true;
+    let scene_state = |run: &Run| {
+        let (h, _) = run.placed(FINALE_SCENE);
+        run.vm
+            .placement_of(h)
+            .and_then(|id| run.vm.local(id, level_205::SCENE_STATE))
+            .and_then(|v| run.vm.value(v).as_f32())
+    };
+    // Setup_005 by its own triggers: its waves out of the two houses,
+    // between them Dreadbeard's scenes, fought until its controller goes.
+    let goal = run.at(SETUP_005);
+    let foes: Vec<&str> = SETUP_005_FOES
+        .iter()
+        .copied()
+        .filter(|n| behaviour(&run, n) != "removed")
+        .collect();
+    let fought = fight(&mut run, &mut stops, SETUP_005, &foes, goal, 30000);
+    scenes.extend(fought.scenes.iter().cloned());
+    trail.0.extend(fought.trail.iter().copied());
+    for (step, n, b) in fought.log.iter().filter(|(_, n, _)| *n == SETUP_005) {
+        println!("  {step} {n} {b}");
+    }
+    println!(
+        "Setup_005 {} at step {}, the scene at {:?}, him at {}; lowest {:?}, top-ups {}",
+        if fought.ended { "ended" } else { "not ended" },
+        run.steps,
+        scene_state(&run),
+        run.hero().pivot,
+        fought.lowest,
+        fought.topups.len()
+    );
+    assert!(
+        fought.ended,
+        "Setup_005: {:?}",
+        &fought.log[fought.log.len().saturating_sub(12)..]
+    );
+    trail.mark(&run, "setup-005-end");
+    // Dreadbeard: his question answered yes, his game stood in won.
+    let mut stood_in = 0u32;
+    let mut asked = Vec::new();
+    let from = run.steps;
+    while run.world.sequence.completion.is_none() {
+        assert!(
+            run.steps < from + 12000,
+            "no completion screen by step {}: the scene at {:?}, {:?}",
+            run.steps,
+            scene_state(&run),
+            &scenes[scenes.len().saturating_sub(6)..]
+        );
+        if let Some(p) = guacamole::prompt::up(&run.vm, &run.world) {
+            asked.push(match p.question {
+                guac_script::Value::Object(o) => run.vm.program().name_of(o).map(str::to_owned),
+                _ => None,
+            });
+            assert!(
+                run.with_host(|vm, host| guacamole::prompt::answer(vm, host, &p, true))
+                    .unwrap_or_else(|h| panic!("the answer: {h}"))
+            );
+        }
+        if scene_state(&run) == Some(level_205::ON_THE_GAME as f32)
+            && level_205::finale_stand_in(&mut run.vm, &mut run.world, LEVEL).game
+        {
+            stood_in += 1;
+            println!("Dreadbeard's game stood in won at step {}", run.steps);
+        }
+        if let Some(cs) = cutscene_name(&run)
+            && scenes.last().is_none_or(|(_, n)| *n != cs)
+        {
+            scenes.push((run.steps, cs));
+        }
+        let me = run.hero().pivot;
+        let by = run.at(level_205::BY_DREADBEARD);
+        if cutscene_name(&run).is_none() && (me.x - by.x).hypot(me.z - by.z) > 3.0 {
+            run.bench.view = (by.x - me.x).atan2(by.z - me.z).to_degrees();
+            run.bench.hold_view = true;
+            step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        } else {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    println!(
+        "the completion screen at {}; asked {asked:?}; stood in {stood_in}; scenes {:?}",
+        run.steps,
+        &scenes[scenes.len().saturating_sub(8)..]
+    );
+    assert_eq!(stood_in, 1, "Dreadbeard's game");
+    assert!(
+        run.world.removed(run.placed(level_205::DREADBEARD).0),
+        "Dreadbeard off"
+    );
+    run.world
+        .sequence
+        .completion
+        .as_mut()
+        .unwrap()
+        .continue_asked = true;
+    let continued_at = run.steps;
+    while run.world.level_end_movie().is_none() {
+        assert!(run.steps < continued_at + 60, "no movie by {}", run.steps);
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.world.movie_playing();
+    for _ in 0..30 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.world.movie_over(MovieEnd::Skipped);
+    let over_at = run.steps;
+    while run.world.level_change().is_none() {
+        assert!(run.steps < over_at + 60, "no level change by {}", run.steps);
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let change = run.world.level_change().cloned().unwrap();
+    println!(
+        "the change at {}: {change:?}, {:.1} s",
+        run.steps,
+        started.elapsed().as_secs_f64()
+    );
+    assert_eq!(change.name, HUB_1);
+    let hooks = HOOKS.with_borrow(Clone::clone);
+    println!("the drive's hooks (its stops): {hooks:?} and Dreadbeard's game");
+    assert_eq!(hooks.len(), 1, "{hooks:?}");
+    if let Some(out) = std::env::var_os("GUAC_TRAIL_OUT") {
+        let points: Vec<[f32; 3]> = trail.0.iter().map(|p| p.to_array()).collect();
+        let marks: Vec<(usize, &str)> = trail.1.clone();
+        let json = format!(
+            "{{\"points\":{points:?},\"marks\":{:?}}}",
+            marks
+                .iter()
+                .map(|(i, n)| format!("{i}:{n}"))
+                .collect::<Vec<_>>()
+        );
+        std::fs::write(out, json).expect("the trail written");
     }
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());

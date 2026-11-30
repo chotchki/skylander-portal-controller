@@ -2040,15 +2040,18 @@ impl ScriptWorld {
                     return Ok(Value::Float(facing));
                 }
                 self.note_onto_itself(recv, at.other_point, a, b);
-                // Measured at another thing on its own point, the same
-                // (openspec AS.1420): 205's monster door spawns its second
-                // leaf on itself and displaces it 12 ft along the leaf's
-                // heading at the door, plus 180. Read as the zero vector's 0,
-                // every second leaf went south whatever its door faced, into
-                // the house's wall at the far yard.
+                // Measured at another actor on its point, its own facing too
+                // (openspec AS.1420; stand-in ledger: `self-heading`): 205's
+                // monster doors put their second leaf along it. A hero keeps
+                // the zero vector's: his scripts ask it of his dummies.
                 if let Some(h) = actor
+                    && let Some(o) = at.other_point.and_then(|o| self.actor_of(Some(o)))
+                    && o != h
                     && crate::viewport::onto_itself(a, b)
                     && self.actors.contains_key(&h)
+                    && self.actors.contains_key(&o)
+                    && engine.hero(h).is_none()
+                    && engine.hero(o).is_none()
                 {
                     let facing = self.angles(h, engine).ok_or(HostFault::Nothing)?.facing;
                     return Ok(Value::Float(facing));

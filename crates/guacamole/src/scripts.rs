@@ -3961,6 +3961,47 @@ pub const BREAKABLES: [&str; 3] = [
     "init_temp_pottery",
 ];
 
+/// The other built levels' archetype setups for their own breakables
+/// (openspec AS.1346), as [`BREAKABLES`] are 213's and chapter 1's and
+/// [`crate::level_205::BREAKABLE_SETUPS`] are 205's: each sets its kind's
+/// explosion, debris set and sounds at the level's start and takes itself
+/// off. Unlisted, those kinds broke with no burst, debris or sound. Level
+/// 201's crates, buckets and the Mabu's table and chairs.
+pub const BREAKABLES_201: [&str; 3] = [
+    "init_temp_destructible_crates_02",
+    "init_temp_mabu_interior_furniture",
+    "init_temp_destructible_mabu_table_chair",
+];
+
+/// Level 203's troll barrels, hand carts, jerry cans and tool chests
+/// (openspec AS.1346).
+pub const BREAKABLES_203: [&str; 5] = [
+    "init_temp_barrel_troll",
+    "init_temp_troll_hand_cart_01",
+    "init_temp_troll_hand_cart_02",
+    "init_temp_troll_jerry_can",
+    "init_temp_troll_Tool_Chest",
+];
+
+/// Level 208's snow barrels, fire crystals and snow pots (openspec
+/// AS.1346).
+pub const BREAKABLES_208: [&str; 3] = [
+    "init_temp_barrel_snow",
+    "init_temp_elemental_crystal_fire",
+    "init_temp_pottery_snow",
+];
+
+/// [`BREAKABLES_201`]'s, [`BREAKABLES_203`]'s or [`BREAKABLES_208`]'s for
+/// the level whose archive is `level`; none on a level without its own.
+pub fn breakable_setups(level: &str) -> &'static [&'static str] {
+    match level {
+        "level_201" => &BREAKABLES_201,
+        "level_203_the_machine" => &BREAKABLES_203,
+        "level_208_ice" => &BREAKABLES_208,
+        _ => &[],
+    }
+}
+
 /// The start's scripts on the props (openspec AG.60, design decision 2's
 /// whitelist), every tick, by script: what level 213's start-up scripts do
 /// to its placements before the hero moves, run on the VM rather than
@@ -5032,6 +5073,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_205::past_setup_003(name).map(str::to_owned));
         // Level 205's people and scenes (openspec AS.286).
         placements.extend(crate::level_205::listed(name).map(str::to_owned));
+        // The other levels' breakables' archetype setups (openspec AS.1346).
+        placements.extend(breakable_setups(name).iter().map(|s| (*s).to_owned()));
         // Level 205's end (openspec AS.287).
         placements.extend(crate::level_205::end(name).iter().map(|s| (*s).to_owned()));
         // Level 208's way out of its start plaza (openspec AS.344).
@@ -9116,6 +9159,34 @@ mod tests {
         );
         assert_eq!(w.revived, [(grunt, GRUNT)]);
         assert!(w.actor(grunt).unwrap().walker.is_none(), "walked by none");
+    }
+
+    /// AS.1346: 201's, 203's and 208's archetype setups each on their own
+    /// level's listing and on no other's (the names don't repeat across
+    /// them, nor 213's [`BREAKABLES`], which every level lists).
+    #[test]
+    fn each_levels_breakable_setups_are_on_its_listing_alone() {
+        let files = Files::default();
+        let levels = [
+            ("level_201", &BREAKABLES_201[..]),
+            ("level_203_the_machine", &BREAKABLES_203[..]),
+            ("level_208_ice", &BREAKABLES_208[..]),
+        ];
+        for (level, mine) in levels {
+            assert_eq!(breakable_setups(level), mine);
+            let on = level_config(Mode::Play, &files, 5, level);
+            for (other, theirs) in levels {
+                for name in theirs {
+                    assert!(!BREAKABLES.contains(name), "{name}");
+                    assert_eq!(
+                        on.whitelist.lists(name, "C:/l/Unlisted.ai"),
+                        other == level,
+                        "{name} on {level}"
+                    );
+                }
+            }
+        }
+        assert!(breakable_setups("level_205_piratecards").is_empty());
     }
 
     /// AS.372: on level 205 a clone of the cannon's ball flies without
