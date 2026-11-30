@@ -516,11 +516,11 @@ pub const UNDEAD_TELEPORTER: [&str; 2] = ["TeleporterEnd(1)", "TeleporterHelper"
 /// 205's archetype setups for its breakables (openspec AS.1342), as
 /// chapter 1's are [`crate::scripts::BREAKABLES`]: each sets its archetype's
 /// explosion, debris set and sounds at the level's start and takes itself
-/// off. Unlisted, the clown and Mabu barrels, the bone mounds, the cotton
-/// candy carts, the trunks and the pinatas broke with no burst, debris or
-/// sound.
-pub const BREAKABLE_SETUPS: [&str; 6] = [
-    "init_temp_barrel_clown",
+/// off. Unlisted, the Mabu barrels, the bone mounds, the cotton candy
+/// carts, the trunks and the pinatas broke with no burst, debris or sound.
+/// The clown barrels' (`init_temp_barrel_clown`) stays off: listed, the
+/// market's Chompies stood disabled and its fight never ended (AS.1350).
+pub const BREAKABLE_SETUPS: [&str; 5] = [
     "init_temp_barrel_mabu",
     "init_temp_Bones_Mounds",
     "init_temp_CottonCandy_Cart",

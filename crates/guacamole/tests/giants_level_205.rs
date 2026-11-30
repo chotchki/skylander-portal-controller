@@ -6509,7 +6509,8 @@ fn level_205s_bone_mounds_break_and_open_the_way_in_his_order() {
     println!("load at end: {}", load());
 }
 
-/// openspec AS.1342: one of each of 205's breakable kinds, broken by an
+/// openspec AS.1342: one of each of 205's listed breakable kinds (the clown
+/// barrels' setup stays off, AS.1350), broken by an
 /// eruption beside it, throws its own debris within 10 steps of the break:
 /// the archetype setups (`level_205::BREAKABLE_SETUPS`) give each kind its
 /// debris set. Unlisted, each broke with none.
@@ -6520,7 +6521,6 @@ fn level_205s_breakables_throw_their_own_debris() {
     let mut stops = Vec::new();
     let mut run = past_the_intro(&mut stops);
     let kinds = [
-        ("barrel_clown_intact(1)", "barrel_Clown_debris"),
         ("barrel_mabu(10)", "barrel_mabu_debris"),
         ("Bones_Mound1_intact(1)", "Bones_Mound_debris"),
         ("CottonCandy_Cart_intact(1)", "CottonCandy_debris"),
