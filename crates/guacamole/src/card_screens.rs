@@ -1213,6 +1213,11 @@ fn spawn_coins(
             if let Some(coin) = art.report.as_ref().and_then(|r| r.pieces.get(REPORT_COIN)) {
                 row.spawn(stone_picture(coin, 72.0 / (coin.size.y * UNIT).max(1.0)));
             }
+            // No gain read (on the TV the counts read 0, openspec AS.1385):
+            // the coin alone, no number that says nothing was paid.
+            if c.gained <= 0 {
+                return;
+            }
             // The TV's type: the disc's bitmap font draws no digits.
             row.spawn((
                 CardScreenRoot("coins total"),

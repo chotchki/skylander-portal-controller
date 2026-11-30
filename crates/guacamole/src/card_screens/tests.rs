@@ -797,6 +797,18 @@ fn the_coins_report_draws_its_count_not_its_title() {
     assert_eq!(coins(7).shown(), 120, "counting");
     assert_eq!(coins(8).shown(), 155);
     assert!(!coins(6).gain_up() && coins(7).gain_up());
+    // No gain read: the coin alone, no numbers.
+    app.world_mut().resource_mut::<CardRead>().loot = Some(LootShown {
+        coins: Some(card_game::CoinCounts {
+            start: 0,
+            gained: 0,
+            stage: 9,
+        }),
+        ..loot(9)
+    });
+    let (_, roots) = drawn(&mut app);
+    assert!(roots.contains(&"coins"), "{roots:?}");
+    assert!(!roots.contains(&"coins total") && !roots.contains(&"coins gained"));
     // The reward card's title is drawn as before.
     app.world_mut().resource_mut::<CardRead>().loot = Some(LootShown {
         card_title: Some("Test collected".into()),
