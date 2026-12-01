@@ -76,7 +76,7 @@ use crate::proxy::{self, AIRBORNE_SHARE, KEEP, LEAVE_NORMAL, LEAVE_SPEED, Proxy,
 use crate::seam::{BodyId, PhysicsSeam, Pose, Quat, Shape, Vec3};
 use crate::solid::HavokSolid;
 use crate::steer;
-use crate::stick::Stick;
+use crate::stick::{Push, Stick};
 use crate::tuning::{FOOT, NOMINAL_STEP, Tuning};
 use crate::walk::{Footing, Walk, turn_facing};
 
@@ -418,6 +418,10 @@ pub struct Hero {
     /// scene's rig or ship, a turret): his controller takes no step, and his
     /// place is what he hangs from's.
     pub hung: bool,
+    /// A walk no stick of his makes (a knock, a lunge: his controller
+    /// isn't his pad's) stops at an edge the walk refuses
+    /// ([`Hero::hold_at_edge`]). Stand-in ledger: `knock-edge`.
+    pub holds_at_edges: bool,
     /// His last step off the ground got him nowhere, asked to move
     /// (`Proxy::integrate`'s `stalled`, openspec AS.159).
     stalled: bool,
@@ -450,6 +454,7 @@ impl Hero {
             probe_held: false,
             gait_speed: 0.0,
             hung: false,
+            holds_at_edges: false,
             stalled: false,
             steps: [NOMINAL_STEP; 2],
             solid,
@@ -877,8 +882,39 @@ impl Hero {
             self.velocity = Vec3::ZERO;
             return;
         }
+        if self.holds_at_edges {
+            self.hold_at_edge(seam, exclude);
+        }
         self.gait_speed = self.walk.velocity.length();
         self.engine(seam, step, exclude, surfaces);
+    }
+
+    /// A walk on the ground no stick of his makes, stopped at an edge the
+    /// walk refuses (openspec AS.1423): the edge probe along it as his
+    /// stick's walk is probed ([`edge::point`], [`edge::walkable`]), and on
+    /// a refusal his walk across the ground zeroed. True when it held him.
+    ///
+    /// The original's scripts run no ground check for him while a knock has
+    /// his controller unassigned (`Minion - Run Minion` skips its walkable
+    /// check with no controller; `Minion.ai` hangs the unassign on his
+    /// knockback's start and sets his `can fall to death` 0), so whether
+    /// its knock carries a hero over an edge with no wall is the oracle's
+    /// to say; ours holds him, as the walk does. Stand-in ledger:
+    /// `knock-edge`.
+    pub fn hold_at_edge(&mut self, seam: &dyn PhysicsSeam, exclude: &[BodyId]) -> bool {
+        if !self.footing.supported {
+            return false;
+        }
+        let Some(point) = edge::point(self.pivot, self.walk.velocity, Push::NONE, &self.tuning)
+        else {
+            return false;
+        };
+        if edge::walkable(seam, self.pivot, point, exclude) {
+            return false;
+        }
+        self.walk.velocity.x = 0.0;
+        self.walk.velocity.z = 0.0;
+        true
     }
 
     /// One game frame of an actor no stick drives (openspec AH.18, AH design
@@ -1165,6 +1201,35 @@ mod catch {
             assert!(!h.catch_fall());
         }
         h
+    }
+
+    /// AS.1423: a knock's walk (no stick, his scripts' velocity) toward the
+    /// floor's open edge, 0.31 m inside it: held there when he holds at
+    /// edges, over it when he doesn't. Along the edge it isn't
+    /// held, and a walk away from it isn't either.
+    #[test]
+    fn a_knock_stops_at_an_edge_the_walk_refuses() {
+        let world = floor();
+        let knocked = |holds: bool, along: Vec3| {
+            let mut h = walked(&world, 30);
+            h.pivot = Vec3::new(5.0 - 0.31, 0.0, 0.0);
+            h.settle(&world, &[]);
+            h.holds_at_edges = holds;
+            for _ in 0..60 {
+                h.walk.velocity = along * 32.5;
+                h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+            }
+            h.pivot
+        };
+        let held = knocked(true, Vec3::X);
+        assert!(held.x < 5.0 && held.y.abs() < 0.05, "held: {held}");
+        // Past the edge (his fall is his scripts' to add on this path).
+        let over = knocked(false, Vec3::X);
+        assert!(over.x > 5.5, "over: {over}");
+        let back = knocked(true, -Vec3::X);
+        assert!(back.x < 0.0, "away from it: {back}");
+        let across = knocked(true, Vec3::Z);
+        assert!(across.z > 3.0, "along it: {across}");
     }
 
     /// AS.146: a fall past the depth ends where he stood a while ago, his

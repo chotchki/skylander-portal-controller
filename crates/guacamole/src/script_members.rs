@@ -5096,6 +5096,15 @@ impl ScriptWorld {
         exclude: &[BodyId],
         surfaces: &Surfaces,
     ) {
+        // A walk his pad doesn't drive (a knock, with his controller
+        // unassigned) stops at an edge the walk refuses (openspec AS.1423).
+        // Stand-in ledger: `knock-edge`.
+        hero.holds_at_edges = self.actors.get(&handle).is_some_and(|a| {
+            !self
+                .controllers
+                .iter()
+                .any(|c| a.controller == Value::Entity(*c))
+        });
         match self.engine_walk(handle, push).filter(|_| !hero.hung) {
             Some((physics, aim)) => hero.step_steered(seam, &physics, aim, step, exclude, surfaces),
             None => hero.step_engine(seam, step, exclude, surfaces),
