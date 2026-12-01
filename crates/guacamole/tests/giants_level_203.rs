@@ -1672,7 +1672,16 @@ fn back_to_the_block(stops: &mut Vec<String>) -> Run {
 fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
-    let mut run = back_to_the_block(&mut stops);
+    through_setup_008s_gate(&mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// [`level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play`]'s
+/// walk, its asserts with it: from the level's start to past
+/// `enemy_gate_mid_02`.
+fn through_setup_008s_gate(stops: &mut Vec<String>) -> Run {
+    let mut run = back_to_the_block(stops);
     let pad = "_Jumpad_Activator_mid_transition";
     assert_eq!(
         behaviour(&run, pad),
@@ -1681,7 +1690,7 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     );
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[(-28.0, -345.0), (-28.0, -352.0)],
         &mut |_| {},
     );
@@ -1691,7 +1700,7 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     // and put back at `reset_point_ON_6`.
     let lost_e = cross_under(
         &mut run,
-        &mut stops,
+        stops,
         "203_Crusher_lower_e",
         16.78,
         (-28.0, -358.5),
@@ -1721,7 +1730,7 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     };
     let six = fight_to(
         &mut run,
-        &mut stops,
+        stops,
         &FOES_6,
         &["Setup_006_Controller", pad, "Trigger_kill_02_lower_PLUS"],
         Vec3::new(-15.0, 2.5, -400.0),
@@ -1754,12 +1763,12 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     let mut top = f32::MIN;
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[(-5.0, -403.6), (1.6, -403.6)],
         &mut |run| top = top.max(run.hero().pivot.y),
     );
     for _ in 0..120u32 {
-        still(&mut run, &mut stops, [false; 4]);
+        still(&mut run, stops, [false; 4]);
         top = top.max(run.hero().pivot.y);
     }
     println!("off the mid pad at {} (top {top})", run.hero().pivot);
@@ -1767,7 +1776,7 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     // Setup_007: its trigger, then the riveters and lobbers to the gate.
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[(12.0, -397.4), (13.0, -397.4)],
         &mut |_| {},
     );
@@ -1788,7 +1797,7 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     };
     let seven = fight_to(
         &mut run,
-        &mut stops,
+        stops,
         &FOES_7,
         &["Setup_007_Controller", gate],
         Vec3::new(30.0, 11.4, -369.0),
@@ -1842,7 +1851,7 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     let mut started = false;
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[
             (30.0, -369.0),
             (37.0, -369.0),
@@ -1857,27 +1866,27 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     let at_top = |c: &'static str| (c, 25.0);
     let lost_ab = cross_all(
         &mut run,
-        &mut stops,
+        stops,
         &[at_top(MIDDLE[0]), at_top(MIDDLE[1])],
         (51.4, -385.0),
         &[(51.4, -395.0), (51.4, -404.0)],
     );
     let lost_cde = cross_all(
         &mut run,
-        &mut stops,
+        stops,
         &[at_top(MIDDLE[2]), at_top(MIDDLE[3]), at_top(MIDDLE[4])],
         (51.4, -404.0),
         &[(51.4, -415.0), (51.5, -428.0)],
     );
     assert_eq!((lost_ab, lost_cde), (0.0, 0.0), "under each while it's up");
-    walk(&mut run, &mut stops, &[(51.0, -440.0)], &mut |_| {});
+    walk(&mut run, stops, &[(51.0, -440.0)], &mut |_| {});
     assert!(!top_up(&mut run), "between fights here he stays over 90");
     let gate_2 = "enemy_gate_mid_02";
     let opened_2 =
         |run: &Run| !["wait to be opened", "asleep"].contains(&behaviour(run, gate_2).as_str());
     let eight = fight_to(
         &mut run,
-        &mut stops,
+        stops,
         &FOES_8,
         &["Setup_008_Controller", gate_2],
         Vec3::new(51.0, 16.2, -448.0),
@@ -1902,13 +1911,238 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     assert!(eight.topped <= 6, "Setup_008's top-ups: {}", eight.topped);
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[(58.0, -452.5), (63.0, -452.8)],
         &mut |_| {},
     );
     println!("through at {} step {}", run.hero().pivot, run.steps);
     assert!(run.hero().pivot.x > 60.0, "past enemy_gate_mid_02");
     assert_eq!(behaviour(&run, gate), "removed", "the back-track trigger");
+    run
+}
+
+/// Setup_009's Chompies (`level_203::WAY_9`) that it sends out of pipe (15):
+/// (11) twice, so six placements.
+const FOES_9: [&str; 6] = [
+    "Enemy_Chompy_Fire(6)",
+    "Enemy_Chompy_Fire(7)",
+    "Enemy_Chompy_Fire(8)",
+    "Enemy_Chompy_Fire(9)",
+    "Enemy_Chompy_Fire(10)",
+    "Enemy_Chompy_Fire(11)",
+];
+
+/// The seven top crushers over the walk north from the earth corner, south
+/// to north: a-c over the low walk (top 32.3 m), d-g past the conveyor up
+/// (top 36.6 m).
+const TOP_CRUSHERS: [&str; 7] = [
+    "203_Crusher_top_a",
+    "203_Crusher_top_b",
+    "203_Crusher_top_c",
+    "203_Crusher_top_d",
+    "203_Crusher_top_e",
+    "203_Crusher_top_f",
+    "203_Crusher_top_g",
+];
+
+/// The snake blocks, east to west.
+const SNAKE: [&str; 8] = [
+    "drill_block_snake_block_a",
+    "drill_block_snake_block_b",
+    "drill_block_snake_block_c",
+    "drill_block_snake_block_d",
+    "drill_block_snake_block_e",
+    "drill_block_snake_block_f",
+    "drill_block_snake_block_g",
+    "drill_block_snake_block_h",
+];
+
+/// openspec AS.1540: past Setup_008's gate over the top to the top-mid
+/// trigger, by his own play from the level's start. Up the conveyor east,
+/// the top crushers come back and start; he crosses a-c, then d-g, while
+/// they're up. Past them `Trigger_reset_05_top_lower_b` brings the top's
+/// lower sets back (the stairs pad, the snake blocks). At the stairs' foot
+/// Setup_009 sends six Chompies out of pipe (15), each landing on the floor
+/// and fought there. The stairs pad, walked onto facing north with the stick
+/// held, throws him up onto the alcove, whose back-track trigger raises the
+/// last crushers' back gate behind him. Off its west lip, stepped onto the
+/// first snake block as it holds out, he walks west over the blocks, block
+/// d's pad throwing him over the gap, to the west ledge, and
+/// `Trigger_06_top_mid` fires. Nothing stops; the fight hurts him, its
+/// top-ups counted and bounded, none between.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = through_setup_008s_gate(&mut stops);
+    for c in TOP_CRUSHERS {
+        assert_eq!(behaviour(&run, c), "removed", "{c} off from the start");
+    }
+    let mut started = false;
+    walk(
+        &mut run,
+        &mut stops,
+        &[(70.0, -452.8), (78.9, -453.2)],
+        &mut |run| started |= behaviour(run, "Trigger_crushers_04") == "start crushers",
+    );
+    assert!(started, "Trigger_crushers_04 started the top crushers");
+    assert_eq!(behaviour(&run, "Trigger_crushers_beta_once"), "removed");
+    walk(
+        &mut run,
+        &mut stops,
+        &[(87.2, -445.0), (87.2, -432.0)],
+        &mut |_| {},
+    );
+    let at_top = |c: &'static str, top: f32| (c, top);
+    let lost_abc = cross_all(
+        &mut run,
+        &mut stops,
+        &[
+            at_top(TOP_CRUSHERS[0], 32.0),
+            at_top(TOP_CRUSHERS[1], 32.0),
+            at_top(TOP_CRUSHERS[2], 32.0),
+        ],
+        (87.2, -432.0),
+        &[(87.3, -420.0), (87.3, -409.0), (87.3, -405.5)],
+    );
+    let lost_dg = cross_all(
+        &mut run,
+        &mut stops,
+        &[
+            at_top(TOP_CRUSHERS[3], 36.3),
+            at_top(TOP_CRUSHERS[4], 36.3),
+            at_top(TOP_CRUSHERS[5], 36.3),
+            at_top(TOP_CRUSHERS[6], 36.3),
+        ],
+        (87.3, -405.5),
+        &[(87.3, -395.0), (87.3, -385.0), (87.3, -372.0)],
+    );
+    assert_eq!((lost_abc, lost_dg), (0.0, 0.0), "under each while it's up");
+    assert_eq!(behaviour(&run, "Trigger_reset_05_top_lower_b"), "removed");
+    assert_ne!(
+        behaviour(&run, "PvP_JumpPad_top_stairs"),
+        "removed",
+        "the top's lower sets brought back"
+    );
+    assert!(!top_up(&mut run), "between fights here he stays over 90");
+    // Setup_009 at the stairs' foot.
+    walk(&mut run, &mut stops, &[(87.3, -365.0)], &mut |_| {});
+    let lowest: std::cell::RefCell<HashMap<&str, f32>> = Default::default();
+    let done = |run: &Run| {
+        let mut low = lowest.borrow_mut();
+        for f in &FOES_9 {
+            let h = run.placed(f).0;
+            if let (Some(id), Some(a)) = (run.vm.placement_of(h), run.world.actor(h))
+                && !run.vm.removed(id)
+                && !run.vm.asleep(id)
+            {
+                let e = low.entry(f).or_insert(a.position.y);
+                *e = e.min(a.position.y);
+            }
+        }
+        FOES_9.iter().all(|f| behaviour(run, f) == "removed")
+    };
+    let nine = fight_to(
+        &mut run,
+        &mut stops,
+        &FOES_9,
+        &["Setup_009_Controller", "GasJet_Pipe(15)"],
+        Vec3::new(87.5, 27.3, -358.0),
+        12000,
+        &done,
+    );
+    for e in &nine.log {
+        println!("  {e:?}");
+    }
+    let low = lowest.borrow().clone();
+    println!(
+        "Setup_009 ended {} at step {}, health {:?}, topped {}, lowest {low:?}",
+        nine.ended, run.steps, nine.health, nine.topped
+    );
+    assert!(nine.ended, "Setup_009's six beaten");
+    assert_eq!(behaviour(&run, "Setup_009_Controller"), "removed");
+    for f in FOES_9 {
+        assert!(fought_then_gone(&nine.log, f), "{f} fought and beaten");
+    }
+    assert_eq!(low.len(), 6, "each Chompy came out: {low:?}");
+    for (f, y) in &low {
+        assert!(*y > 26.0, "{f} on the floor: {y}");
+    }
+    assert!(nine.health.1 < nine.health.0, "Setup_009 hurt him");
+    assert!(nine.topped <= 2, "Setup_009's top-ups: {}", nine.topped);
+    assert!(!top_up(&mut run), "between fights here he stays over 90");
+    // The stairs pad, the stick held north.
+    walk(&mut run, &mut stops, &[(87.5, -357.0)], &mut |_| {});
+    let mut top = f32::MIN;
+    for _ in 0..180u32 {
+        run.bench.view = 0.0;
+        run.bench.hold_view = true;
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        top = top.max(run.hero().pivot.y);
+        if run.hero().pivot.z > -343.5 && run.hero().footing.supported {
+            break;
+        }
+    }
+    println!("off the stairs pad at {} (top {top})", run.hero().pivot);
+    assert!(top > 36.0, "the pad threw him: {top}");
+    assert!(run.hero().pivot.y > 34.0, "up on the alcove");
+    assert_eq!(
+        behaviour(&run, "Trigger_enemy_gate_top_backtrack_PLUS"),
+        "removed",
+        "the alcove's back-track trigger"
+    );
+    assert_eq!(
+        behaviour(&run, "enemy_gate_last_crushers_BACK"),
+        "wait to be opened",
+        "the back gate behind him"
+    );
+    // West along the alcove to its lip, then onto the snake as block a holds
+    // out.
+    walk(
+        &mut run,
+        &mut stops,
+        &[(84.7, -343.2), (81.1, -341.2), (78.5, -339.0)],
+        &mut |_| {},
+    );
+    let a = SNAKE[0];
+    let mut seen_out = false;
+    hold_until(&mut run, &mut stops, (78.5, -339.0), 1200, &mut |run| {
+        seen_out |= behaviour(run, a) == "move_out";
+        seen_out && behaviour(run, a) == "time_delay_out"
+    });
+    let (mut top, mut low, mut fired) = (f32::MIN, f32::MAX, None);
+    let before = run.health().unwrap_or(0.0);
+    for k in 0..900u32 {
+        if run.hero().pivot.x < 35.0 {
+            break;
+        }
+        run.bench.view = -90.0;
+        run.bench.hold_view = true;
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        let me = run.hero().pivot;
+        (top, low) = (top.max(me.y), low.min(me.y));
+        if fired.is_none() && behaviour(&run, "Trigger_06_top_mid") == "removed" {
+            fired = Some((k, me));
+        }
+    }
+    println!(
+        "over the snake to {} step {}, top {top}, low {low}, top-mid at {fired:?}",
+        run.hero().pivot,
+        run.steps
+    );
+    assert!(
+        run.hero().pivot.x < 35.0,
+        "over the snake to the west ledge"
+    );
+    assert!(low > 33.5, "never off the blocks: {low}");
+    assert!(top > 40.0, "block d's pad threw him over the gap: {top}");
+    assert!(fired.is_some(), "Trigger_06_top_mid fired");
+    assert_eq!(
+        run.health().unwrap_or(0.0),
+        before,
+        "the snake hurts no one"
+    );
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
