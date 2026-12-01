@@ -1933,8 +1933,8 @@ const FOES_9: [&str; 6] = [
 ];
 
 /// The seven top crushers over the walk north from the earth corner, south
-/// to north: a-c over the low walk (top 32.3 m), d-g past the conveyor up
-/// (top 36.6 m).
+/// to north: a-c over the low walk (32.3 m at the top, 23.1 down), d-g past
+/// the conveyor up (36.6 m at the top, 27.4 down).
 const TOP_CRUSHERS: [&str; 7] = [
     "203_Crusher_top_a",
     "203_Crusher_top_b",
@@ -1962,8 +1962,8 @@ const SNAKE: [&str; 8] = [
 /// the top crushers come back and start; he crosses a-c, then d-g, while
 /// they're up. Past them `Trigger_reset_05_top_lower_b` brings the top's
 /// lower sets back (the stairs pad, the snake blocks). At the stairs' foot
-/// Setup_009 sends six Chompies out of pipe (15), each landing on the floor
-/// and fought there. The stairs pad, walked onto facing north with the stick
+/// Setup_009 sends six Chompies out of pipe (15), each landing on the floor;
+/// the first, let come, bites him, and all six are fought there. The stairs pad, walked onto facing north with the stick
 /// held, throws him up onto the alcove, whose back-track trigger raises the
 /// last crushers' back gate behind him. Off its west lip, stepped onto the
 /// first snake block as it holds out, he walks west over the blocks, block
@@ -2004,19 +2004,24 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
             at_top(TOP_CRUSHERS[2], 32.0),
         ],
         (87.2, -432.0),
-        &[(87.3, -420.0), (87.3, -409.0), (87.3, -405.5)],
+        &[(87.3, -420.0), (87.3, -409.0), (87.3, -404.0)],
     );
+    // d-g on the next walk drop in a wave (d, f, then e and g) and seldom
+    // stand at their tops together: he goes from short of d once every
+    // head is clear of him (5 m over the walk; a head reaches a hero under
+    // about 4.5 m, AS.1262) and crosses all four in one go.
+    walk(&mut run, &mut stops, &[(87.3, -396.5)], &mut |_| {});
     let lost_dg = cross_all(
         &mut run,
         &mut stops,
         &[
-            at_top(TOP_CRUSHERS[3], 36.3),
-            at_top(TOP_CRUSHERS[4], 36.3),
-            at_top(TOP_CRUSHERS[5], 36.3),
-            at_top(TOP_CRUSHERS[6], 36.3),
+            at_top(TOP_CRUSHERS[3], 32.5),
+            at_top(TOP_CRUSHERS[4], 32.5),
+            at_top(TOP_CRUSHERS[5], 32.5),
+            at_top(TOP_CRUSHERS[6], 32.5),
         ],
-        (87.3, -405.5),
-        &[(87.3, -395.0), (87.3, -385.0), (87.3, -372.0)],
+        (87.3, -396.5),
+        &[(87.3, -385.0), (87.3, -370.5)],
     );
     assert_eq!((lost_abc, lost_dg), (0.0, 0.0), "under each while it's up");
     assert_eq!(behaviour(&run, "Trigger_reset_05_top_lower_b"), "removed");
@@ -2026,12 +2031,25 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
         "the top's lower sets brought back"
     );
     assert!(!top_up(&mut run), "between fights here he stays over 90");
-    // Setup_009 at the stairs' foot.
+    // Setup_009 at the stairs' foot. He waits for the first Chompy unswung:
+    // its bite has to land. Each Chompy's states and lowest height are kept
+    // from here through the fight.
     walk(&mut run, &mut stops, &[(87.3, -365.0)], &mut |_| {});
     let lowest: std::cell::RefCell<HashMap<&str, f32>> = Default::default();
-    let done = |run: &Run| {
+    let states: std::cell::RefCell<Vec<(u32, String, String)>> = Default::default();
+    let note = |run: &Run| {
         let mut low = lowest.borrow_mut();
+        let mut log = states.borrow_mut();
         for f in &FOES_9 {
+            let b = behaviour(run, f);
+            if log
+                .iter()
+                .rev()
+                .find(|e| e.1 == *f)
+                .is_none_or(|e| e.2 != b)
+            {
+                log.push((run.steps, (*f).to_owned(), b));
+            }
             let h = run.placed(f).0;
             if let (Some(id), Some(a)) = (run.vm.placement_of(h), run.world.actor(h))
                 && !run.vm.removed(id)
@@ -2041,6 +2059,17 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
                 *e = e.min(a.position.y);
             }
         }
+    };
+    let before_bite = run.health().unwrap_or(0.0);
+    let bitten = hold_until(&mut run, &mut stops, (87.3, -362.0), 1500, &mut |run| {
+        note(run);
+        run.health().unwrap_or(0.0) < before_bite
+    });
+    let bite = before_bite - run.health().unwrap_or(0.0);
+    println!("the first Chompy bit him {bite} after {bitten} steps");
+    assert!(bite > 5.0, "a Chompy's bite hurts: {bite}");
+    let done = |run: &Run| {
+        note(run);
         FOES_9.iter().all(|f| behaviour(run, f) == "removed")
     };
     let nine = fight_to(
@@ -2052,7 +2081,8 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
         12000,
         &done,
     );
-    for e in &nine.log {
+    let log = states.into_inner();
+    for e in &log {
         println!("  {e:?}");
     }
     let low = lowest.borrow().clone();
@@ -2063,13 +2093,12 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
     assert!(nine.ended, "Setup_009's six beaten");
     assert_eq!(behaviour(&run, "Setup_009_Controller"), "removed");
     for f in FOES_9 {
-        assert!(fought_then_gone(&nine.log, f), "{f} fought and beaten");
+        assert!(fought_then_gone(&log, f), "{f} fought and beaten");
     }
     assert_eq!(low.len(), 6, "each Chompy came out: {low:?}");
     for (f, y) in &low {
         assert!(*y > 26.0, "{f} on the floor: {y}");
     }
-    assert!(nine.health.1 < nine.health.0, "Setup_009 hurt him");
     assert!(nine.topped <= 2, "Setup_009's top-ups: {}", nine.topped);
     assert!(!top_up(&mut run), "between fights here he stays over 90");
     // The stairs pad, the stick held north.
