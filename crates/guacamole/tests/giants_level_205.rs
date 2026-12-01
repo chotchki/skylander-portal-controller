@@ -4177,10 +4177,14 @@ const RAMP_TOP: Vec3 = Vec3::new(-1.8, 35.8, -4.6);
 const BRIDGE_END: Vec3 = Vec3::new(2.8, 36.5, -24.0);
 /// From the ramp's top round by the right door's square onto the east
 /// street (openspec AS.1420): the flood's way from the top runs between
-/// the houses there, where the walk pressed into a wall for good, free on
-/// all eight headings, once the left door's fights left the lobbers up
-/// (its second leaf now across the right door's doorway). These are the
-/// points that check walked.
+/// the houses there, where the lane's walk pressed into a wall for good,
+/// free on all eight headings. These are the points that check walked. The
+/// one heading AS.1420 changes on the walk here is door 8's second leaf's
+/// (`Interior_Door_Fake` at `Interior_Door(8)`: 180, across its doorway as
+/// the door's script puts it, where the zero vector's 0 stood it 3.7 m
+/// behind); on this route Setup_004 ends at the same step with the rule on
+/// or off, its lobbers beaten either way (the as-205-doors review,
+/// `walk004-on.log`, `walk004-off.log`).
 const ROUND_TO_THE_EAST_STREET: [(f32, f32); 7] = [
     (-1.8, 4.0),
     (4.6, 10.4),
@@ -7274,10 +7278,12 @@ const SETUP_005_FOES: [&str; 26] = [
 /// end, by the pad wherever a kid plays it: the key and the triple door,
 /// Setup_005's waves fought by their own triggers out of the far yard's
 /// two houses, Dreadbeard's scenes, his question answered yes and his card
-/// game won (the one hook: the headless run has no card game, so his game
-/// is stood in won, `level_205::finale_stand_in`'s game alone), his outro,
-/// the completion screen, its continue, the movie and the change to the
-/// hub. Nothing stops.
+/// game played on the VM by the harness until won (a loss replays it), his
+/// outro, the completion screen, its continue, the movie and the change to
+/// the hub. Nothing stops. Not walked (AS.1425): the hero is put beside the
+/// top key on its ledge and before the triple door's street, the drive's
+/// two hooks; the walk to Setup_004's end stands in Fangs' and the jailed
+/// pirate's games won (`card_house_stand_in`, `jail_stand_in`).
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_205s_way_on_from_setup_004s_end_to_the_hub() {
@@ -7300,6 +7306,9 @@ fn level_205s_way_on_from_setup_004s_end_to_the_hub() {
     });
     run.world.plays_movies = true;
     run.world.sequence.shows_completion = true;
+    // Dreadbeard's game played on the VM by the harness, as Fangs' is
+    // (openspec AS.366): nothing counts his game won without the game.
+    run.world.card_streams.play_games();
     let scene_state = |run: &Run| {
         let (h, _) = run.placed(FINALE_SCENE);
         run.vm
@@ -7336,13 +7345,16 @@ fn level_205s_way_on_from_setup_004s_end_to_the_hub() {
         &fought.log[fought.log.len().saturating_sub(12)..]
     );
     trail.mark(&run, "setup-005-end");
-    // Dreadbeard: his question answered yes, his game stood in won.
-    let mut stood_in = 0u32;
+    // Dreadbeard: his question answered yes, his game played until he's
+    // beaten (a loss replays it), his loot's reports accepted as a player
+    // reads them.
     let mut asked = Vec::new();
+    let mut player = cards::Player::new(cards::Policy::Strong);
+    let mut boards: Vec<(u32, String)> = Vec::new();
     let from = run.steps;
     while run.world.sequence.completion.is_none() {
         assert!(
-            run.steps < from + 12000,
+            run.steps < from + 30000,
             "no completion screen by step {}: the scene at {:?}, {:?}",
             run.steps,
             scene_state(&run),
@@ -7358,12 +7370,28 @@ fn level_205s_way_on_from_setup_004s_end_to_the_hub() {
                     .unwrap_or_else(|h| panic!("the answer: {h}"))
             );
         }
-        if scene_state(&run) == Some(level_205::ON_THE_GAME as f32)
-            && level_205::finale_stand_in(&mut run.vm, &mut run.world, LEVEL).game
-        {
-            stood_in += 1;
-            println!("Dreadbeard's game stood in won at step {}", run.steps);
+        if guacamole::card_game::hand_offer(&run.vm).is_some() {
+            let played = run
+                .with_host(|vm, host| {
+                    guacamole::card_game::play_hand(
+                        vm,
+                        host,
+                        &guacamole::card_game::HandChoice::Recommended,
+                    )
+                })
+                .unwrap_or_else(|h| panic!("the hand select's answer: {h}"));
+            assert!(played, "the hand select answered");
         }
+        if let Some(b) = cards::board(&run) {
+            if boards.last().is_none_or(|(_, l)| *l != b) {
+                boards.push((run.steps, b));
+            }
+            run.bench.pads[0] = player.pad(&run);
+            stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+            cards::hero_back(&mut run);
+            continue;
+        }
+        cards::hero_back(&mut run);
         if let Some(cs) = cutscene_name(&run)
             && scenes.last().is_none_or(|(_, n)| *n != cs)
         {
@@ -7376,15 +7404,24 @@ fn level_205s_way_on_from_setup_004s_end_to_the_hub() {
             run.bench.hold_view = true;
             step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
         } else {
-            still(&mut run, &mut stops, [false; 4]);
+            let accept = run.steps % 20 < 2;
+            still(&mut run, &mut stops, [accept, false, false, false]);
         }
     }
+    let ends: Vec<&(u32, String)> = boards
+        .iter()
+        .filter(|(_, b)| b.as_str() == cards::WON || b.as_str() == "lost")
+        .collect();
     println!(
-        "the completion screen at {}; asked {asked:?}; stood in {stood_in}; scenes {:?}",
+        "the completion screen at {}; asked {asked:?}; his games' ends {ends:?}; scenes {:?}",
         run.steps,
         &scenes[scenes.len().saturating_sub(8)..]
     );
-    assert_eq!(stood_in, 1, "Dreadbeard's game");
+    assert_eq!(
+        ends.last().map(|e| e.1.as_str()),
+        Some(cards::WON),
+        "his last game won on the board"
+    );
     assert!(
         run.world.removed(run.placed(level_205::DREADBEARD).0),
         "Dreadbeard off"
@@ -7418,8 +7455,10 @@ fn level_205s_way_on_from_setup_004s_end_to_the_hub() {
     );
     assert_eq!(change.name, HUB_1);
     let hooks = HOOKS.with_borrow(Clone::clone);
-    println!("the drive's hooks (its stops): {hooks:?} and Dreadbeard's game");
-    assert!(hooks.len() <= 3, "{hooks:?}");
+    println!("the drive's hooks (its stops): {hooks:?}");
+    // The two puts of AS.1425; a third (the yard past the triple door) is
+    // a walk lost.
+    assert!(hooks.len() <= 2, "{hooks:?}");
     if let Some(out) = std::env::var_os("GUAC_TRAIL_OUT") {
         let points: Vec<[f32; 3]> = trail.0.iter().map(|p| p.to_array()).collect();
         let marks: Vec<(usize, &str)> = trail.1.clone();
