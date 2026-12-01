@@ -3973,10 +3973,11 @@ pub const BREAKABLES_201: [&str; 3] = [
     "init_temp_destructible_mabu_table_chair",
 ];
 
-/// Level 203's troll barrels, hand carts, jerry cans and tool chests
-/// (openspec AS.1346).
-pub const BREAKABLES_203: [&str; 5] = [
-    "init_temp_barrel_troll",
+/// Level 203's hand carts, jerry cans and tool chests (openspec AS.1346).
+/// The troll barrels' (`init_temp_barrel_troll`) stays off: listed, the
+/// yard before the second gate cost three health top-ups where its test
+/// allows one (AS.1427).
+pub const BREAKABLES_203: [&str; 4] = [
     "init_temp_troll_hand_cart_01",
     "init_temp_troll_hand_cart_02",
     "init_temp_troll_jerry_can",

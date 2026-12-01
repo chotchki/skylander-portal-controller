@@ -2423,8 +2423,9 @@ fn level_201s_breakables_throw_their_own_debris() {
     println!("load at end: {}", load());
 }
 
-/// openspec AS.1346: level 203's troll barrels, hand carts (both kinds)
-/// and tool chests throw their own debris, their archetype setups listed.
+/// openspec AS.1346: level 203's hand carts (both kinds) and tool chests
+/// throw their own debris, their archetype setups listed (the troll
+/// barrels' stays off, AS.1427).
 /// Its jerry cans' setup gives them their burst alone (its debris set
 /// null), so a can throws nothing of its own by its script.
 #[test]
@@ -2432,7 +2433,6 @@ fn level_201s_breakables_throw_their_own_debris() {
 fn level_203s_breakables_throw_their_own_debris() {
     println!("load at start: {}", load());
     let kinds = [
-        ("barrel_troll_intact(109)", "barrel_troll_debris"),
         ("troll_hand_cart_01_intact(1)", "troll_hand_cart_01_debris"),
         ("troll_hand_cart_02_intact(3)", "troll_hand_cart_02_debris"),
         ("troll_Tool_Chest_intact(7)", "troll_tool_chest_debris"),
