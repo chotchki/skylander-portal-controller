@@ -512,6 +512,16 @@ fn fight_to(
     }
 }
 
+/// Whether `name` fought before it went: in `log`, beaten (removed) after
+/// being in some state past waking and going down (`asleep`, `spawn`,
+/// `idle`, `disabled`, `death`, `removed`), so a foe the fight's own checks
+/// took off unfought doesn't count as beaten.
+fn fought_then_gone(log: &[(u32, String, String)], name: &str) -> bool {
+    const QUIET: [&str; 6] = ["asleep", "spawn", "idle", "disabled", "death", "removed"];
+    let mine = || log.iter().filter(|(_, n, _)| n == name);
+    mine().any(|(_, _, b)| !QUIET.contains(&b.as_str())) && mine().any(|(_, _, b)| b == "removed")
+}
+
 /// The step `name` was first in one of `states`, from `log`.
 fn first_in(log: &[(u32, String, String)], name: &str, states: &[&str]) -> Option<u32> {
     log.iter()
@@ -1653,7 +1663,10 @@ fn back_to_the_block(stops: &mut Vec<String>) -> Run {
 /// middle crushers' triggers start them and he crosses under a and b, then
 /// c, d and e, while they're up; Setup_008's four beaten lower
 /// `enemy_gate_mid_02`, and past it the back-track trigger takes the first
-/// gate off. Nothing stops.
+/// gate off. Nothing stops. Each fight hurts him, and each foe counts as
+/// beaten only if it fought before it went, but for the two riveters the
+/// scripts' fall check takes in their jump (AS.1440); a top-up (to 270 below
+/// 90) comes only in a fight, counted there and bounded.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
@@ -1690,7 +1703,7 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
         ],
     );
     assert_eq!(lost_e, 0.0, "under crusher e while it's up");
-    top_up(&mut run);
+    assert!(!top_up(&mut run), "between fights here he stays over 90");
     let lowest: std::cell::RefCell<HashMap<&str, f32>> = Default::default();
     let done = |run: &Run| {
         let mut low = lowest.borrow_mut();
@@ -1729,14 +1742,15 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
         "its pan"
     );
     for f in FOES_6 {
-        assert!(first_in(&six.log, f, &["removed"]).is_some(), "{f} beaten");
+        assert!(fought_then_gone(&six.log, f), "{f} fought and beaten");
     }
+    assert!(six.health.1 < six.health.0, "Setup_006 hurt him");
     assert_eq!(low.len(), 12, "each Chompy came out: {low:?}");
     for (f, y) in &low {
         assert!(*y > 1.5, "{f} on the floor: {y}");
     }
     assert!(six.topped <= 2, "Setup_006's top-ups: {}", six.topped);
-    top_up(&mut run);
+    assert!(!top_up(&mut run), "between fights here he stays over 90");
     let mut top = f32::MIN;
     walk(
         &mut run,
@@ -1791,12 +1805,30 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     );
     assert!(seven.ended, "enemy_gate_mid_01 opened");
     assert_eq!(behaviour(&run, gate), "lower spikes");
+    // Riveters (4) and (7), sent up path C1, die in their own jump unfought:
+    // the scripts' fall check (`Combat - Creature Prescript`, every 0.3 s)
+    // meets the deck hole's no-walk rim under him (AS.1440). The four others
+    // fight and are beaten.
     for f in FOES_7 {
-        assert!(
-            first_in(&seven.log, f, &["removed"]).is_some(),
-            "{f} beaten"
-        );
+        if ["Enemy_Troll_BFG(4)", "Enemy_Troll_BFG(7)"].contains(&f) {
+            let states: Vec<&str> = seven
+                .log
+                .iter()
+                .filter(|(_, n, _)| n == f)
+                .map(|e| e.2.as_str())
+                .collect();
+            assert!(
+                states.contains(&"removed")
+                    && states
+                        .iter()
+                        .all(|b| ["asleep", "spawn", "disabled", "removed"].contains(b)),
+                "{f} falls in its jump, unfought (AS.1440): {states:?}"
+            );
+        } else {
+            assert!(fought_then_gone(&seven.log, f), "{f} fought and beaten");
+        }
     }
+    assert!(seven.health.1 < seven.health.0, "Setup_007 hurt him");
     for (made, gone) in mines.values() {
         assert!(
             gone.is_some_and(|g| g - made <= 150),
@@ -1804,7 +1836,7 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
         );
     }
     assert!(seven.topped <= 2, "Setup_007's top-ups: {}", seven.topped);
-    top_up(&mut run);
+    assert!(!top_up(&mut run), "between fights here he stays over 90");
     // Through the gate; the crushers' triggers bring them back and start
     // them.
     let mut started = false;
@@ -1839,7 +1871,7 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     );
     assert_eq!((lost_ab, lost_cde), (0.0, 0.0), "under each while it's up");
     walk(&mut run, &mut stops, &[(51.0, -440.0)], &mut |_| {});
-    top_up(&mut run);
+    assert!(!top_up(&mut run), "between fights here he stays over 90");
     let gate_2 = "enemy_gate_mid_02";
     let opened_2 =
         |run: &Run| !["wait to be opened", "asleep"].contains(&behaviour(run, gate_2).as_str());
@@ -1862,11 +1894,9 @@ fn level_203s_past_the_second_block_to_setup_008s_gate_by_his_own_play() {
     assert!(eight.ended, "enemy_gate_mid_02 opened");
     assert_eq!(behaviour(&run, gate_2), "lower spikes");
     for f in FOES_8 {
-        assert!(
-            first_in(&eight.log, f, &["removed"]).is_some(),
-            "{f} beaten"
-        );
+        assert!(fought_then_gone(&eight.log, f), "{f} fought and beaten");
     }
+    assert!(eight.health.1 < eight.health.0, "Setup_008 hurt him");
     // AS.1261's yard again: the swarmers' shields turn his frontal hits while
     // the flamethrower burns him (5 top-ups on the run that set this).
     assert!(eight.topped <= 6, "Setup_008's top-ups: {}", eight.topped);
