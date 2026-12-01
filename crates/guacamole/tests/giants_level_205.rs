@@ -5017,6 +5017,10 @@ thread_local! {
     /// TV reads them), set for its run and taken after.
     static STEP_WATCH: std::cell::RefCell<Option<StepWatch>> =
         const { std::cell::RefCell::new(None) };
+    /// The starter stones collected as the hero comes into the card house
+    /// (openspec AS.1385: the TV's `/api/_test/tv/card_starters`), so Fangs'
+    /// game isn't the tutorial and a win pays coins. Set for a run.
+    static STARTERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// [`fangs_games_with`] with the hero given back as `back` gives him
@@ -5079,6 +5083,12 @@ fn fangs_games_backed(
         step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
     }
     assert!(run.hero().pivot.y < -300.0, "in the card house");
+    if STARTERS.get() {
+        let given = run
+            .with_host(guacamole::card_game::give_starter_stones)
+            .unwrap_or_else(|h| panic!("the starter stones: {h}"));
+        assert!(given, "the starter stones given");
+    }
     if spare.is_some() {
         run.swap_to()
             .unwrap_or_else(|h| panic!("the spare swapped in: {h}"));
@@ -6917,5 +6927,101 @@ fn level_205s_breakables_throw_their_own_debris() {
         assert!(!made.is_empty(), "{target}: no {debris}");
     }
     assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1385 (chotchki's capture `2026-11-29T19-58-05.194Z-pad`: the
+/// coins report after a game): Fangs' game won past the tutorial (the
+/// starter stones given in the card house, as the TV's starter route gives
+/// them) raises his coins report, and the TV's read of its counts is what
+/// his script handed the report: his `starting coins` and his loot's `loot
+/// value`, read on the step the report came. Both read 0 on our VM: his
+/// reward tiers hold nothing (no script on the disc as linked fills `tier
+/// rewards`), and `starting coins` is read off his `player`, the hero as he
+/// was before the game, which the give-back replaced; the oracle's question
+/// is on the box.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_won_game_past_the_tutorial_raises_the_coins_report_with_his_counts() {
+    println!("load at start: {}", load());
+    STARTERS.set(true);
+    type Seen = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+    let seen: Seen = Default::default();
+    let first: std::rc::Rc<
+        std::cell::RefCell<Option<(guacamole::card_game::CoinCounts, i32, i32)>>,
+    > = Default::default();
+    let (into, at) = (seen.clone(), first.clone());
+    STEP_WATCH.set(Some(Box::new(move |r: &Run| {
+        let Some(c) = guacamole::card_game::loot_up(&r.vm, &r.world).and_then(|l| l.coin_counts)
+        else {
+            return;
+        };
+        let pid = r.placement(guacamole::level_205::CARD_HOUSE_PIRATE);
+        let loc = |n: &str| r.vm.local(pid, n).map(|v| r.vm.value(v));
+        let int =
+            |v: Option<guac_script::Value>| v.and_then(|v| v.as_f32()).map_or(0, |f| f as i32);
+        let start = int(loc("starting coins"));
+        let gain = int(loc("loot earned")
+            .and_then(|e| r.vm.field(e, "loot value"))
+            .map(|v| r.vm.value(v)));
+        let mut a = at.borrow_mut();
+        if a.is_none() {
+            let player = loc("player");
+            let stale = match player {
+                Some(guac_script::Value::Entity(e)) => {
+                    r.vm.placement_of(e)
+                        .map(|id| (r.vm.removed(id), Some(id) == r.minion))
+                }
+                _ => None,
+            };
+            into.borrow_mut().push(format!(
+                "step {}: counts {c:?}; his starting coins {start}, loot value {gain}; \
+                 his loot earned {:?}; his player (removed, the hero joined now) {stale:?}",
+                r.steps,
+                loc("loot earned")
+            ));
+            *a = Some((c, start, gain));
+        }
+    })));
+    let p = fangs_games_with(
+        &[(Some(cards::Policy::Strong), FANGS_SEEDS[2])],
+        30_000,
+        &|r| behaviour(r, guacamole::level_205::CARD_HOUSE_PIRATE) == "wait for igc",
+        true,
+    );
+    STEP_WATCH.set(None);
+    STARTERS.set(false);
+    for l in seen.borrow().iter() {
+        println!("{l}");
+    }
+    for g in &p.games {
+        println!("game {g:?}");
+    }
+    let gs = global(&p.run, "Game Systems");
+    let rewards = gs
+        .and_then(|g| p.run.vm.field(g, "card game rewards"))
+        .map(|v| p.run.vm.value(v));
+    for tier in [
+        "card rewards - rare",
+        "card rewards - uncommon",
+        "card rewards - common",
+    ] {
+        let n = rewards
+            .and_then(|r| p.run.vm.field(r, tier))
+            .map(|v| p.run.vm.value(v))
+            .and_then(|t| p.run.vm.field(t, "tier rewards"))
+            .map(|v| p.run.vm.value(v))
+            .and_then(|v| p.run.vm.set(v).map(|s| s.len()));
+        println!("{tier}: {n:?} rewards");
+    }
+    assert!(p.stops.is_empty(), "{:#?}", p.stops);
+    let (c, start, gain) = first
+        .take()
+        .expect("the coins report raised after a won game past the tutorial");
+    assert_eq!(
+        (c.start, c.gained),
+        (start, gain),
+        "the read is his script's counts"
+    );
     println!("load at end: {}", load());
 }

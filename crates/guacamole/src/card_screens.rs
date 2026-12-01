@@ -1760,6 +1760,8 @@ pub struct CardScreensShot {
     pub quit: Option<QuitFocus>,
     /// A pirate's loot up, as drawn (openspec AS.673).
     pub loot: Option<LootShown>,
+    /// The board's own end report up, as drawn (openspec AS.1411).
+    pub report: Option<ReportShown>,
     /// A tutorial stop's line as read off the disc (openspec AS.877).
     pub tutorial: Option<String>,
     /// What the screens answered this session, in order.
@@ -1803,6 +1805,7 @@ impl CardShots<'_, '_> {
             pick: read.pick.clone(),
             quit: screens.quit,
             loot: read.loot.clone(),
+            report: read.report.clone(),
             tutorial: read.tutorial.clone(),
             answered: screens.answered.clone(),
             looks: read.looks.clone(),
