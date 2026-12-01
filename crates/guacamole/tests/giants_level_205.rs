@@ -7161,6 +7161,15 @@ const UP_TO_THE_TOP_KEY: [(f32, f32); 12] = [
     (-46.0, -46.0),
     (-47.0, -42.5),
 ];
+/// Off the key's ledge north, down into the pocket by Auric's door, and
+/// east out of it into the town.
+const OFF_THE_KEYS_LEDGE: [(f32, f32); 5] = [
+    (-47.5, -38.0),
+    (-47.5, -33.0),
+    (-47.0, -29.6),
+    (-34.0, -29.6),
+    (-30.0, -24.0),
+];
 /// Past the east street's gap (the east block in its pit, crossed by the
 /// flood's walk as the lobbers' leg crosses it), then south along the
 /// street and up the slope west onto the triple door's street.
@@ -7285,11 +7294,12 @@ fn on_to_the_far_yard(setup: Setup) -> AtCali {
     // The key, walked as a kid walks to it (openspec AS.1425; the
     // as-205-last lane's NOTES.md). Its ledge has one way up, a ramp whose
     // foot stands 3.5 m over the town, and between that foot and the north
-    // street's end lies the town's block at its path's end: 12 ft high
-    // (its script's 0.8 of its 15 ft side), flush with both, a bridge.
-    // Setup_004's checker takes it within 10 ft; a kid shoves it on until
-    // it stops. The north street opens onto the plateau through the spike
-    // gate Setup_004's left door's foes hold up (`Spike_Gate_Wooden_
+    // street's end lies the town's block at its path's end: its solid 12 ft
+    // high (its script's 0.8 of its 15 ft side), flush with both, a bridge.
+    // Setup_004's checker takes it within 10 ft, which only its path's end
+    // is (0.69 m off; the cell before is 5.3 m off), so Setup_004's end
+    // leaves it there. The north street opens onto the plateau through the
+    // spike gate Setup_004's left door's foes hold up (`Spike_Gate_Wooden_
     // Template(4)`'s open set), down once they're gone; the plateau is up
     // the town's north-west ramp.
     let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
@@ -7299,25 +7309,8 @@ fn on_to_the_far_yard(setup: Setup) -> AtCali {
         "the town's block at {b14}, {:.2} m off its checker",
         flat(b14, checker)
     );
-    if flat(b14, checker) > 1.0 {
-        walk_to(
-            &mut run,
-            &mut stops,
-            &mut scenes,
-            &mut trail,
-            b14 + Vec3::new(4.2, 0.0, 0.0),
-            2.0,
-        );
-        let moves = shove(&mut run, &mut stops, &mut trail, TOWN_BLOCK, -90.0, &|r| {
-            flat(r.at(TOWN_BLOCK), checker) < 1.0
-        });
-        println!(
-            "the town's block on to its end in {moves}: {}",
-            run.at(TOWN_BLOCK)
-        );
-    }
     assert!(
-        flat(run.at(TOWN_BLOCK), checker) < 1.0,
+        flat(b14, checker) < 1.0,
         "the town's block short of its end: {}",
         run.at(TOWN_BLOCK)
     );
@@ -7368,18 +7361,33 @@ fn on_to_the_far_yard(setup: Setup) -> AtCali {
     );
     assert!(key_held(&run), "the upper town's key taken");
     trail.mark(&run, "top-key");
-    // To the triple door: back the way he came, down the ramp, over the
-    // block, along the north street and down the plateau's ramp into the
-    // town (off the ledge's north side he'd land in the pocket by Auric's
-    // door, which the block at its end closes), then up the north-east
-    // ramp and round by the right door's square onto the east street (the
-    // lobbers' leg's way), south along it and up the slope west onto the
-    // door's street, the far yard south of the door.
-    let back: Vec<(f32, f32)> = UP_TO_THE_TOP_KEY.iter().rev().skip(1).copied().collect();
+    // To the triple door the short way down: off the ledge's north side
+    // into the pocket by Auric's door and east out of it, which shoves the
+    // town's block back along its path (with the block at its end it closes
+    // the pocket's way into the town, and walking east from the pocket
+    // shoves it; the as-205-last review's `pocket1.log`), then up the
+    // north-east ramp and round by the right door's square onto the east
+    // street (the lobbers' leg's way), south along it and up the slope west
+    // onto the door's street, the far yard south of the door.
+    let end = run.at(TOWN_BLOCK);
     assert!(
-        go_by(&mut run, &mut stops, &mut scenes, &mut trail, &back, 600),
-        "back from the key's ledge"
+        go_by(
+            &mut run,
+            &mut stops,
+            &mut scenes,
+            &mut trail,
+            &OFF_THE_KEYS_LEDGE,
+            600
+        ),
+        "off the key's ledge into the pocket and out east"
     );
+    let shoved = flat(run.at(TOWN_BLOCK), end);
+    println!(
+        "out of the pocket at {}, step {}; the town's block shoved back {shoved:.2} m",
+        run.hero().pivot,
+        run.steps
+    );
+    assert!(shoved > 4.0, "the town's block shoved back east: {shoved}");
     for to in [RAMP_FOOT, RAMP_TOP] {
         walk_to(&mut run, &mut stops, &mut scenes, &mut trail, to, 1.5);
     }
@@ -7634,9 +7642,10 @@ fn level_205s_way_on_from_setup_004s_end_to_the_hub() {
         let me = run.hero().pivot;
         let by = run.at(level_205::BY_DREADBEARD);
         // His loot's reports are accepted wherever he stands, as a kid
-        // presses on through them: walked from where Setup_005 left him
-        // he can stop short of Dreadbeard's spot (pressed into something on
-        // the way, AS.1425's walk), and the reports wait on the press.
+        // presses on through them: Dreadbeard's third scene sets him at the
+        // card table, 3.6 m from Dreadbeard's spot on this walk (and in
+        // chotchki's playtest of 2026-11-29), and he stays disabled through
+        // the reports, so no stick moves him; the press alone clears them.
         let loot = behaviour(&run, level_205::DREADBEARD) == "wait for loot theatrics";
         if cutscene_name(&run).is_none() && !loot && (me.x - by.x).hypot(me.z - by.z) > 3.0 {
             run.bench.view = (by.x - me.x).atan2(by.z - me.z).to_degrees();
