@@ -935,3 +935,99 @@ fn the_reports_bitmap_lines_lay_out_inside_their_boxes() {
         }
     }
 }
+
+/// openspec AS.1411 (chotchki's capture `2026-11-29T20-28-43.168Z-pad`: a
+/// banner?): the report's pieces slide as `UI - Theatrical Report - Card
+/// Game - Update` slides them, each from its stage's coming: the bar up from
+/// below and settling, the lines in from the left (the name slower), the box
+/// up and settling, the bar down again from stage 12.
+#[test]
+fn the_reports_pieces_slide_by_their_stages() {
+    let mut clock = ReportClock::default();
+    let at = |c: &ReportClock, p, t| report_offset(p, c, t);
+    let near = |a: Vec2, b: Vec2| a.distance(b) < 0.01;
+    clock.note(Some(0), 10.0);
+    assert!(near(
+        at(&clock, ReportPiece::Bar, 10.0),
+        Vec2::new(0.0, 735.0)
+    ));
+    let mid = at(&clock, ReportPiece::Bar, 10.25).y;
+    assert!(mid < 735.0 && mid > -15.0, "rising: {mid}");
+    assert!(near(
+        at(&clock, ReportPiece::Bar, 10.5),
+        Vec2::new(0.0, -15.0)
+    ));
+    assert!(near(
+        at(&clock, ReportPiece::Bar, 10.6),
+        Vec2::new(0.0, 5.0)
+    ));
+    assert!(
+        near(at(&clock, ReportPiece::Bar, 11.0), Vec2::ZERO),
+        "at rest"
+    );
+    // The lines from stage 5, the name slower than the line.
+    clock.note(Some(5), 12.0);
+    assert!(near(
+        at(&clock, ReportPiece::Line, 12.0),
+        Vec2::new(-900.0, 0.0)
+    ));
+    assert!(near(at(&clock, ReportPiece::Line, 12.3), Vec2::ZERO));
+    assert!(
+        at(&clock, ReportPiece::Name, 12.3).x < -1.0,
+        "the name still coming"
+    );
+    assert!(near(at(&clock, ReportPiece::Name, 12.7), Vec2::ZERO));
+    // A later stage's respawn doesn't start them again.
+    clock.note(Some(6), 13.0);
+    assert!(near(at(&clock, ReportPiece::Line, 13.0), Vec2::ZERO));
+    assert!(near(
+        at(&clock, ReportPiece::Box, 13.0),
+        Vec2::new(0.0, 985.0)
+    ));
+    assert!(near(
+        at(&clock, ReportPiece::Box, 13.5),
+        Vec2::new(0.0, -15.0)
+    ));
+    clock.note(Some(7), 13.6);
+    assert!(near(at(&clock, ReportPiece::Box, 13.7), Vec2::ZERO));
+    assert!(near(at(&clock, ReportPiece::Bar, 14.0), Vec2::ZERO));
+    clock.note(Some(12), 20.0);
+    assert!(
+        near(at(&clock, ReportPiece::Bar, 20.5), Vec2::new(0.0, 1035.0)),
+        "out"
+    );
+    // Gone: the clock starts again with the next report.
+    clock.note(None, 30.0);
+    assert!(clock.came.is_empty());
+}
+
+/// openspec AS.1411: the drawn report's pieces carry their slides (the bar
+/// on the report's root, so all on it rides with it).
+#[test]
+fn the_drawn_reports_pieces_carry_their_slides() {
+    let mut app = show_app();
+    app.init_resource::<ReportClock>();
+    at_stop(&mut app, "won", None);
+    app.world_mut().resource_mut::<CardRead>().report = Some(ReportShown {
+        won: true,
+        stage: 8,
+        line: Some("Test won".into()),
+        name: Some("Test pirate".into()),
+        score: Some("Test 5 : 4".into()),
+    });
+    app.update();
+    let world = app.world_mut();
+    let mut q = world.query::<(&ReportPiece, Option<&CardScreenRoot>)>();
+    let mut got: Vec<(ReportPiece, Option<&'static str>)> =
+        q.iter(world).map(|(p, r)| (*p, r.map(|r| r.0))).collect();
+    got.sort_by_key(|g| g.0 as u8);
+    assert_eq!(
+        got,
+        vec![
+            (ReportPiece::Bar, Some("report")),
+            (ReportPiece::Line, None),
+            (ReportPiece::Name, None),
+            (ReportPiece::Box, Some("report box")),
+        ]
+    );
+}

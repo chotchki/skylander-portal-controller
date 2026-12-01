@@ -477,7 +477,8 @@ impl Plugin for CardScreensPlugin {
                     .run_if(resource_exists::<ScriptRuntime>)
                     .run_if(resource_exists::<ScriptWorld>),
             )
-            .add_systems(Update, (open, presses, show).chain());
+            .init_resource::<ReportClock>()
+            .add_systems(Update, (open, presses, show, slide_report).chain());
     }
 }
 
@@ -1433,6 +1434,109 @@ const REPORT_TOP: f32 = 540.0 - 35.0 * 2.25 - REPORT_BAR_H / 2.0;
 /// The bar's height, design px (its 88 units, at the hand's 2).
 const REPORT_BAR_H: f32 = 88.0 * UNIT;
 
+/// A piece of the board's end report that slides (openspec AS.1411): the
+/// bar (with all on it), the won or lost line, the opponent's name, the box.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReportPiece {
+    Bar,
+    Line,
+    Name,
+    Box,
+}
+
+/// When each of the report's stages first came, seconds on the TV's clock
+/// (openspec AS.1411): a piece's slide runs from its stage's coming, so a
+/// respawn of the screen at the next stage doesn't start it again.
+#[derive(Resource, Debug, Default, Clone, PartialEq)]
+pub(crate) struct ReportClock {
+    pub(crate) came: Vec<f32>,
+}
+
+impl ReportClock {
+    /// The report at `stage` (none: gone) seen at `now`.
+    pub(crate) fn note(&mut self, stage: Option<i32>, now: f32) {
+        let Some(stage) = stage else {
+            self.came.clear();
+            return;
+        };
+        while self.came.len() <= stage.max(0) as usize {
+            self.came.push(now);
+        }
+    }
+
+    fn since(&self, stage: usize, now: f32) -> Option<f32> {
+        self.came.get(stage).map(|t| now - t)
+    }
+}
+
+/// One leg of a slide: `from` to `to` (the original's screen units off the
+/// piece's resting place, + right and down) over `secs`, eased out.
+fn leg(from: Vec2, to: Vec2, secs: f32, t: f32) -> Vec2 {
+    let k = (t / secs).clamp(0.0, 1.0);
+    let k = 1.0 - (1.0 - k) * (1.0 - k);
+    from.lerp(to, k)
+}
+
+/// Where `piece` stands off its resting place, in the original's screen
+/// units, `now` on the clock (openspec AS.1411, from `UI - Theatrical
+/// Report - Card Game - Layout` and `- Update`): the bar raised from 700
+/// below its gameplay container's middle to 50 over it in 0.5 s, then to 30
+/// over 0.1 s and 35 over 0.05 s (its rest), and down 1000 over 0.5 s from
+/// stage 12; the won or lost line from 900 left over 0.3 s and the name
+/// over 0.7 s, from stage 5; the box from 1000 down to 0 over 0.5 s from
+/// stage 6 and to 15 over 0.1 s from 7 (its rest).
+pub(crate) fn report_offset(piece: ReportPiece, clock: &ReportClock, now: f32) -> Vec2 {
+    let since = |s| clock.since(s, now);
+    match piece {
+        ReportPiece::Bar => {
+            if let Some(t) = since(12) {
+                return leg(Vec2::ZERO, Vec2::new(0.0, 1035.0), 0.5, t);
+            }
+            let Some(t) = since(0) else {
+                return Vec2::new(0.0, 735.0);
+            };
+            if t < 0.5 {
+                leg(Vec2::new(0.0, 735.0), Vec2::new(0.0, -15.0), 0.5, t)
+            } else if t < 0.6 {
+                leg(Vec2::new(0.0, -15.0), Vec2::new(0.0, 5.0), 0.1, t - 0.5)
+            } else {
+                leg(Vec2::new(0.0, 5.0), Vec2::ZERO, 0.05, t - 0.6)
+            }
+        }
+        ReportPiece::Line | ReportPiece::Name => {
+            let secs = if piece == ReportPiece::Line { 0.3 } else { 0.7 };
+            let t = since(card_game::CardReport::LINES_AT as usize).unwrap_or(0.0);
+            leg(Vec2::new(-900.0, 0.0), Vec2::ZERO, secs, t)
+        }
+        ReportPiece::Box => {
+            if let Some(t) = since(card_game::CardReport::BOX_AT as usize + 1) {
+                return leg(Vec2::new(0.0, -15.0), Vec2::ZERO, 0.1, t);
+            }
+            let t = since(card_game::CardReport::BOX_AT as usize).unwrap_or(0.0);
+            leg(Vec2::new(0.0, 985.0), Vec2::new(0.0, -15.0), 0.5, t)
+        }
+    }
+}
+
+/// Each frame: the report's stages noted as they come, and each piece set
+/// where its slide has it (openspec AS.1411).
+fn slide_report(
+    read: Res<CardRead>,
+    time: Res<Time>,
+    mut clock: ResMut<ReportClock>,
+    mut pieces: Query<(&ReportPiece, &mut UiTransform)>,
+) {
+    let now = time.elapsed_secs();
+    clock.note(read.report.as_ref().map(|r| r.stage), now);
+    for (piece, mut t) in &mut pieces {
+        let off = report_offset(*piece, &clock, now) * UNIT;
+        let want = Val2::px(off.x, off.y);
+        if t.translation != want {
+            t.translation = want;
+        }
+    }
+}
+
 /// The board's end report (openspec AS.1323; stand-in ledger
 /// `card-report`): the report bar across the screen in the global
 /// record's own art, from the report's raising (the god-ray it raises at
@@ -1448,6 +1552,8 @@ fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportSho
     commands
         .spawn((
             CardScreenRoot("report"),
+            ReportPiece::Bar,
+            UiTransform::default(),
             Node {
                 position_type: PositionType::Absolute,
                 left: px(0),
@@ -1484,32 +1590,40 @@ fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportSho
             if r.lines_up() {
                 bar.with_children(|b| {
                     if let Some(line) = &r.line {
-                        named_line(
-                            b,
-                            pen,
-                            a,
-                            "report line",
-                            line,
-                            (LABEL_SIZE, LABEL_COLOR),
-                            (Step::Md, Role::Primary),
-                        );
+                        b.spawn((Node::default(), ReportPiece::Line, UiTransform::default()))
+                            .with_children(|b| {
+                                named_line(
+                                    b,
+                                    pen,
+                                    a,
+                                    "report line",
+                                    line,
+                                    (LABEL_SIZE, LABEL_COLOR),
+                                    (Step::Md, Role::Primary),
+                                );
+                            });
                     }
                     if let Some(name) = &r.name {
-                        named_line(
-                            b,
-                            pen,
-                            a,
-                            "report name",
-                            name,
-                            (56.0, pen.theme.gold),
-                            (Step::Lg, Role::Accent),
-                        );
+                        b.spawn((Node::default(), ReportPiece::Name, UiTransform::default()))
+                            .with_children(|b| {
+                                named_line(
+                                    b,
+                                    pen,
+                                    a,
+                                    "report name",
+                                    name,
+                                    (56.0, pen.theme.gold),
+                                    (Step::Lg, Role::Accent),
+                                );
+                            });
                     }
                 });
             }
             if r.box_up() {
                 root.spawn((
                     CardScreenRoot("report box"),
+                    ReportPiece::Box,
+                    UiTransform::default(),
                     Node {
                         margin: UiRect::top(px(16)),
                         padding: UiRect::axes(px(48), px(20)),
