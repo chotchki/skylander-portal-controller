@@ -2040,7 +2040,7 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
     let note = |run: &Run| {
         let mut low = lowest.borrow_mut();
         let mut log = states.borrow_mut();
-        for f in &FOES_9 {
+        for f in FOES_9.iter().chain(&["GasJet_Pipe(15)"]) {
             let b = behaviour(run, f);
             if log
                 .iter()
@@ -2050,6 +2050,8 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
             {
                 log.push((run.steps, (*f).to_owned(), b));
             }
+        }
+        for f in &FOES_9 {
             let h = run.placed(f).0;
             if let (Some(id), Some(a)) = (run.vm.placement_of(h), run.world.actor(h))
                 && !run.vm.removed(id)
@@ -2099,6 +2101,13 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
     for (f, y) in &low {
         assert!(*y > 26.0, "{f} on the floor: {y}");
     }
+    // The pipe runs its own script: each launch goes through its trigger
+    // state, as pipe (13)'s does in the first fight.
+    assert!(
+        log.iter()
+            .any(|e| e.1 == "GasJet_Pipe(15)" && e.2 == "wait for trigger"),
+        "pipe (15) ran its script"
+    );
     assert!(nine.topped <= 2, "Setup_009's top-ups: {}", nine.topped);
     assert!(!top_up(&mut run), "between fights here he stays over 90");
     // The stairs pad, the stick held north.
