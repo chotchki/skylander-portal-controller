@@ -7019,10 +7019,24 @@ fn a_won_game_past_the_tutorial_raises_the_coins_report_with_his_counts() {
     > = Default::default();
     // His figure's gold as the board came up.
     let gold: std::rc::Rc<std::cell::Cell<Option<i32>>> = Default::default();
-    let (into, at, held) = (seen.clone(), first.clone(), gold.clone());
+    // The board's last behaviour before the coins came: the harness's game
+    // record keeps the planned game alone (a loss's replay ends it), so the
+    // win is read off the board here (seed 2 loses three boards first).
+    let last_board: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
+    let (into, at, held, board) = (
+        seen.clone(),
+        first.clone(),
+        gold.clone(),
+        last_board.clone(),
+    );
     STEP_WATCH.set(Some(Box::new(move |r: &Run| {
         if held.get().is_none() && cards::board(r).is_some() {
             held.set(r.figure_values().map(|v| v.gold as i32));
+        }
+        if let Some(b) = cards::board(r)
+            && at.borrow().is_none()
+        {
+            *board.borrow_mut() = Some(b);
         }
         let Some(c) = guacamole::card_game::loot_up(&r.vm, &r.world).and_then(|l| l.coin_counts)
         else {
@@ -7101,6 +7115,11 @@ fn a_won_game_past_the_tutorial_raises_the_coins_report_with_his_counts() {
         (c.start, c.gained),
         (start, gain),
         "the read is his script's counts"
+    );
+    assert_eq!(
+        last_board.borrow().as_deref(),
+        Some(cards::WON),
+        "the coins after a won board"
     );
     let gold = gold.get().expect("his figure's gold as the board came");
     assert!(gold > 0, "gold on him before the game: {gold}");
