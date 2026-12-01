@@ -108,12 +108,6 @@ impl Plugin for Shots {
             .ok()
             .and_then(|s| parse_size(&s))
             .unwrap_or(UVec2::new(1920, 1080));
-        // The offscreen target's scale factor (openspec AS.1321: his TV's
-        // window drew at 2, where the score boxes' seams showed).
-        let scale = std::env::var("GUAC_SHOT_SCALE")
-            .ok()
-            .and_then(|s| parse_scale(&s))
-            .unwrap_or(1.0);
         let yaw = std::env::var("GUAC_SHOT_YAW")
             .ok()
             .and_then(|s| parse_yaw(&s))
@@ -127,7 +121,6 @@ impl Plugin for Shots {
         app.insert_resource(ShotState {
             dir,
             size,
-            scale,
             walk,
             target: None,
             seq: 0,
@@ -237,8 +230,6 @@ fn burst(
 struct ShotState {
     dir: PathBuf,
     size: UVec2,
-    /// `GUAC_SHOT_SCALE`: the target's scale factor, 1 by default.
-    scale: f32,
     /// `GUAC_SHOT_WALK`: a shot this often while the hero walks.
     walk: Option<Duration>,
     target: Option<Handle<Image>>,
@@ -312,14 +303,6 @@ fn parse_size(s: &str) -> Option<UVec2> {
     Some(UVec2::new(w.trim().parse().ok()?, h.trim().parse().ok()?))
 }
 
-/// `GUAC_SHOT_SCALE`'s factor, 0.5 to 4.
-fn parse_scale(s: &str) -> Option<f32> {
-    s.trim()
-        .parse::<f32>()
-        .ok()
-        .filter(|f| (0.5..=4.0).contains(f))
-}
-
 /// `GUAC_SHOT_WALK`'s milliseconds, over 0.
 fn parse_every(s: &str) -> Option<Duration> {
     s.trim()
@@ -356,10 +339,7 @@ fn render_offscreen(
         // The TV's camera names itself the default UI camera already
         // (`tv::spawn_camera`); without a window target bevy_ui would pick none.
         .insert((
-            RenderTarget::Image(bevy::camera::ImageRenderTarget {
-                handle: handle.clone(),
-                scale_factor: state.scale,
-            }),
+            RenderTarget::Image(handle.clone().into()),
             IsDefaultUiCamera,
         ));
     state.target = Some(handle);
@@ -498,16 +478,6 @@ mod tests {
         assert_eq!(parse_size("big"), None);
     }
 
-    /// `GUAC_SHOT_SCALE` (openspec AS.1321): a factor 0.5 to 4, nothing else.
-    #[test]
-    fn a_shot_scale_parses_within_its_range() {
-        assert_eq!(parse_scale("2"), Some(2.0));
-        assert_eq!(parse_scale(" 1.5 "), Some(1.5));
-        assert_eq!(parse_scale("0"), None);
-        assert_eq!(parse_scale("9"), None);
-        assert_eq!(parse_scale("two"), None);
-    }
-
     /// AG.79: a walk's or an attack's shot names the scripts' step it was
     /// drawn at when they run; an asked shot's label must name a file
     /// safely, and they're taken oldest first.
@@ -638,7 +608,6 @@ mod tests {
         app.insert_resource(ShotState {
             dir: tmp.path().to_path_buf(),
             size: UVec2::new(2, 2),
-            scale: 1.0,
             walk: None,
             target: None,
             seq: 0,
