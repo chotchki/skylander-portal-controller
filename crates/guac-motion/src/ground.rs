@@ -171,8 +171,15 @@ pub fn find_seeing(
     grow: f32,
     exclude: &[BodyId],
 ) -> Option<Ground> {
-    let hit = ray_seeing(seam, at + Vec3::Y * 0.1, Vec3::NEG_Y, FINDER_REACH, grow, exclude)
-        .or_else(|| ray_seeing(seam, at, Vec3::Y, 80.0, grow, exclude))?;
+    let hit = ray_seeing(
+        seam,
+        at + Vec3::Y * 0.1,
+        Vec3::NEG_Y,
+        FINDER_REACH,
+        grow,
+        exclude,
+    )
+    .or_else(|| ray_seeing(seam, at, Vec3::Y, 80.0, grow, exclude))?;
     let normal = if hit.normal.y < -0.05 {
         -hit.normal
     } else {
