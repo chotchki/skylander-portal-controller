@@ -1979,14 +1979,18 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
     for c in TOP_CRUSHERS {
         assert_eq!(behaviour(&run, c), "removed", "{c} off from the start");
     }
-    let mut started = false;
+    let (mut started, mut carried) = (false, false);
     walk(
         &mut run,
         &mut stops,
         &[(70.0, -452.8), (78.9, -453.2)],
-        &mut |run| started |= behaviour(run, "Trigger_crushers_04") == "start crushers",
+        &mut |run| {
+            started |= behaviour(run, "Trigger_crushers_04") == "start crushers";
+            carried |= behaviour(run, "new_conveyor(18)") == "escalate";
+        },
     );
     assert!(started, "Trigger_crushers_04 started the top crushers");
+    assert!(carried, "new_conveyor(18) runs under him");
     assert_eq!(behaviour(&run, "Trigger_crushers_beta_once"), "removed");
     walk(
         &mut run,
@@ -2010,7 +2014,11 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
     // stand at their tops together: he goes from short of d once every
     // head is clear of him (5 m over the walk; a head reaches a hero under
     // about 4.5 m, AS.1262) and crosses all four in one go.
-    walk(&mut run, &mut stops, &[(87.3, -396.5)], &mut |_| {});
+    let mut carried = false;
+    walk(&mut run, &mut stops, &[(87.3, -396.5)], &mut |run| {
+        carried |= behaviour(run, "new_conveyor(19)") == "escalate";
+    });
+    assert!(carried, "new_conveyor(19) runs under him");
     let lost_dg = cross_all(
         &mut run,
         &mut stops,
@@ -2181,6 +2189,17 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
         before,
         "the snake hurts no one"
     );
+    // Setup_009's controller woke the four by the snake's far end (`WAY_9`):
+    // on the floor 7 m under the west ledge they stand idle, the next
+    // stretch's to meet.
+    for f in [
+        "Enemy_Chompy_Fire(40)",
+        "Enemy_Chompy_Fire(41)",
+        "Enemy_Chompy_Fire(42)",
+        "Enemy_Chompy_Fire(43)",
+    ] {
+        assert_eq!(behaviour(&run, f), "idle", "{f} woken by Setup_009");
+    }
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
