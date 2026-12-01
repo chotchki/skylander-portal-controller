@@ -137,11 +137,11 @@ A new game SHALL play chapter 1 from its spawn to its outro with nothing but the
 - **THEN** its cutscene plays, the screen fades, the outro plays and the level end names level 214
 
 ### Requirement: A hero over nothing comes back
-A hero on his own feet with no ground under him SHALL fall at his gravity to his 120 ft/s with the stick still his, and past the 225 ft the minion's own check reads SHALL come back on his safe point trail, the stick moving him on, so no fall leaves a kid stuck under or beside a level.
+A hero on his own feet with no ground under him SHALL read the ground finder's miss, past the 225 ft the minion's own check reads, and SHALL come back on his safe point trail at once, as the original sets back a hero a hit carries past an open edge, the stick moving him on, so no fall leaves a kid stuck under or beside a level.
 
 #### Scenario: Knocked over a gap
 - **WHEN** a hero stands on level 214's first island and is put over the gap beside it, no mesh under him
-- **THEN** he falls 69 m and stands on the ground he left, the stick walking him
+- **THEN** within 3 steps he stands on the ground he left, no lower, the stick walking him
 
 #### Scenario: Held there by a scene
 - **WHEN** a scene or a hook holds the hero over nothing

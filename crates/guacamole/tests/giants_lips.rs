@@ -87,15 +87,16 @@ fn stick_reach(run: &mut Run) -> f32 {
     best
 }
 
-/// openspec AS.155: chapter 1's lip by the first hat box, past a rim with
-/// nothing under his pivot, where his walkable check refuses every heading
-/// (the rim stands over his feet as a wall whose far side is the drop). His
-/// gravity slides him off it and he falls; his scripts set him back on his
-/// trail and the stick walks him. Before, he read a gap of 0 there, stood,
-/// and only turned on the spot for good.
+/// openspec AS.155, AS.1501: chapter 1's lip by the first hat box, past a
+/// rim with nothing under his pivot, where his walkable check refuses every
+/// heading (the rim stands over his feet as a wall whose far side is the
+/// drop). His scripts set him back on his trail at once, with no drop, as
+/// the oracle's do a hero over nothing (AS.1501), and the stick walks him.
+/// Before AS.155 he read a gap of 0 there, stood, and only turned on the
+/// spot for good; before AS.1501 he slid off and fell first.
 #[test]
 #[ignore = "reads the Giants dump"]
-fn off_a_lip_he_falls_and_his_scripts_set_him_back() {
+fn off_a_lip_his_scripts_set_him_back_at_once() {
     let t = std::time::Instant::now();
     println!("load at start: {}", load());
     let mut run = joined(CHAPTER_1);
@@ -118,7 +119,7 @@ fn off_a_lip_he_falls_and_his_scripts_set_him_back() {
         assert!(stops.is_empty(), "{stops:#?}");
         lowest = lowest.min(run.hero().pivot.y);
         let h = run.hero();
-        if lip.y - lowest > 10.0 && h.footing.supported && !h.on_a_lip() {
+        if h.footing.supported && !h.on_a_lip() {
             back = Some(k);
             break;
         }
@@ -127,7 +128,12 @@ fn off_a_lip_he_falls_and_his_scripts_set_him_back() {
         "off {lip}, down to y {lowest:.1}, back after {back:?} at {}",
         run.hero().pivot
     );
-    assert!(back.is_some(), "still at {}", run.hero().pivot);
+    assert!(
+        back.is_some_and(|k| k < 3),
+        "set back at once: {back:?}, at {}",
+        run.hero().pivot
+    );
+    assert!(lip.y - lowest < 0.5, "fell {}", lip.y - lowest);
     assert!(
         run.hero().pivot.distance(stood) < 15.0,
         "where he'd stood: {}",
