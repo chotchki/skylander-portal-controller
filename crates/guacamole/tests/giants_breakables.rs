@@ -2258,3 +2258,215 @@ fn cynders_strips_stay_lit_through_their_fades() {
         "her pieces by length, under her file's 15 at this reach: {pieces:?}"
     );
 }
+
+/// A run on `level` on the TV's listing, joined and handed over: its intro,
+/// if it has one, skipped with △ as a player skips it.
+fn joined_on(level: &str) -> Run {
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        level,
+        Setup {
+            interface: true,
+            props: true,
+            sounds: true,
+            posed_rigs: true,
+            ..Setup::default()
+        },
+    );
+    for _ in 0..2 {
+        run.step_play().unwrap();
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    for k in 0..400u32 {
+        run.bench.pads[0] = pad(
+            [false, false, false, k > 120 && k % 20 == 10],
+            Stick::CENTRED,
+        );
+        run.step_play().unwrap();
+    }
+    run
+}
+
+/// openspec AS.1346: on `level`, each of `kinds` (a placement of each kind,
+/// by name) broken by Eruptor's lob and eruption beside it: what each threw
+/// within 10 steps of going, by name (its own debris set with its
+/// archetype's setup listed, nothing without).
+fn break_each(level: &str, kinds: &[&str]) -> Vec<(String, Vec<String>)> {
+    let mut run = joined_on(level);
+    let (mut out, mut stops) = (Vec::new(), Vec::new());
+    for kind in kinds {
+        let p = run
+            .files
+            .placed
+            .iter()
+            .find(|p| p.obj.unit == LEVEL && p.name == *kind)
+            .unwrap_or_else(|| panic!("{kind} on {level}"))
+            .clone();
+        let at = Vec3::from_array(p.position);
+        // One in a room (the rooms sit 300 m under the level): into it by
+        // its controller, as a hero goes in by its door.
+        if at.y < -250.0 && run.hero().pivot.distance(at) > 40.0 {
+            assert!(
+                into_the_room_of(&mut run, &mut stops, at),
+                "into {}'s room",
+                p.name
+            );
+        }
+        assert!(!run.world.taken_off(p.obj), "{kind} off before he came");
+        let before: HashSet<_> = run.world.clones().into_iter().collect();
+        // From each side in turn (a wall or a ledge may stand on one), facing
+        // it, his lob and his eruption in turn.
+        let mut broke = None;
+        for (dx, dz) in [(0.0f32, 2.0f32), (2.0, 0.0), (-2.0, 0.0), (0.0, -2.0)] {
+            if broke.is_some() {
+                break;
+            }
+            run.put(at + Vec3::new(dx, 0.3, dz), (-dx).atan2(-dz).to_degrees());
+            for k in 0..240u32 {
+                let (lob, erupt) = (k % 60 < 6, (30..50).contains(&(k % 60)));
+                run.bench.pads[0] = pad([lob, erupt, false, false], Stick::CENTRED);
+                stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+                if run.world.taken_off(p.obj) {
+                    broke = Some(run.steps);
+                    break;
+                }
+            }
+        }
+        let broke = broke.unwrap_or_else(|| panic!("{kind} never broke on {level}"));
+        for _ in 0..10 {
+            run.bench.pads[0] = pad([false; 4], Stick::CENTRED);
+            stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+        }
+        let made: Vec<String> = run
+            .world
+            .clones()
+            .into_iter()
+            .filter(|c| !before.contains(c))
+            .filter(|c| {
+                run.world
+                    .actor(*c)
+                    .is_some_and(|a| a.position.distance(at) < 8.0)
+            })
+            .map(|c| run.world.name(c))
+            .collect();
+        println!("{level}: {kind} broke at {broke}: {made:?}");
+        out.push((p.name.clone(), made));
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    out
+}
+
+/// Into the room holding `at` by its controller: each of the level's room
+/// controllers tried in turn, the hero put on it until it takes him in.
+fn into_the_room_of(run: &mut Run, stops: &mut Vec<String>, at: Vec3) -> bool {
+    let controllers: Vec<Vec3> = run
+        .files
+        .placed
+        .iter()
+        .filter(|p| {
+            p.obj.unit == LEVEL
+                && p.activity_state == 4
+                && p.script
+                    .as_deref()
+                    .is_some_and(|s| s.ends_with("/Interior_Controller.ai"))
+        })
+        .map(|p| Vec3::from_array(p.position))
+        .collect();
+    for c in controllers {
+        run.put(c, 0.0);
+        for _ in 0..600 {
+            run.bench.pads[0] = pad([false; 4], Stick::CENTRED);
+            stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+            if run.hero().pivot.y < -250.0 {
+                break;
+            }
+        }
+        for _ in 0..60 {
+            run.bench.pads[0] = pad([false; 4], Stick::CENTRED);
+            stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+        }
+        if run.hero().pivot.distance(at) < 40.0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// The pieces among what a broken breakable threw: its debris set's models
+/// are its own kind's broken parts, named for it.
+fn debris_of(made: &[String], piece: &str) -> usize {
+    made.iter()
+        .filter(|n| n.to_ascii_lowercase().contains(piece))
+        .count()
+}
+
+/// openspec AS.1346: level 201's crates, buckets and the Mabu's table and
+/// chairs (a chair for the table's setup) throw their own debris, their
+/// archetype setups listed.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_201s_breakables_throw_their_own_debris() {
+    println!("load at start: {}", load());
+    let kinds = [
+        ("crate_b_intact(24)", "debris_crates_02"),
+        ("mabu_bucket(8)", "mabu_interior_furniture_debris"),
+        ("mabu_chair(1)", "destructible_mabu_table_chair_debris"),
+    ];
+    let names: Vec<&str> = kinds.iter().map(|k| k.0).collect();
+    let broke = break_each("level_201", &names);
+    for ((name, made), (_, piece)) in broke.iter().zip(kinds) {
+        assert!(
+            debris_of(made, &piece.to_ascii_lowercase()) > 0,
+            "{name} threw no {piece}: {made:?}"
+        );
+    }
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1346: level 203's hand carts (both kinds) and tool chests
+/// throw their own debris, their archetype setups listed (the troll
+/// barrels' stays off, AS.1427).
+/// Its jerry cans' setup gives them their burst alone (its debris set
+/// null), so a can throws nothing of its own by its script.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_breakables_throw_their_own_debris() {
+    println!("load at start: {}", load());
+    let kinds = [
+        ("troll_hand_cart_01_intact(1)", "troll_hand_cart_01_debris"),
+        ("troll_hand_cart_02_intact(3)", "troll_hand_cart_02_debris"),
+        ("troll_Tool_Chest_intact(7)", "troll_tool_chest_debris"),
+    ];
+    let names: Vec<&str> = kinds.iter().map(|k| k.0).collect();
+    let broke = break_each("level_203_the_machine", &names);
+    for ((name, made), (_, piece)) in broke.iter().zip(kinds) {
+        assert!(
+            debris_of(made, &piece.to_ascii_lowercase()) > 0,
+            "{name} threw no {piece}: {made:?}"
+        );
+    }
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1346: level 208's fire crystals throw their own debris, their
+/// archetype setup listed (the snow barrels' stays off, AS.1428). Its snow
+/// pots' setup gives them their burst alone (its debris set undefined), so
+/// a pot throws nothing of its own by its script.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_breakables_throw_their_own_debris() {
+    println!("load at start: {}", load());
+    let kinds = [(
+        "elemental_crystal_fire_intact(11)",
+        "elemental_crystal_fire_debris",
+    )];
+    let names: Vec<&str> = kinds.iter().map(|k| k.0).collect();
+    let broke = break_each("level_208_ice", &names);
+    for ((name, made), (_, piece)) in broke.iter().zip(kinds) {
+        assert!(
+            debris_of(made, &piece.to_ascii_lowercase()) > 0,
+            "{name} threw no {piece}: {made:?}"
+        );
+    }
+    println!("load at end: {}", load());
+}
