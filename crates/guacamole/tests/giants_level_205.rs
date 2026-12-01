@@ -7000,11 +7000,13 @@ fn level_205s_breakables_throw_their_own_debris() {
 /// starter stones given in the card house, as the TV's starter route gives
 /// them) raises his coins report, and the TV's read of its counts is what
 /// his script handed the report: his `starting coins` and his loot's `loot
-/// value`, read on the step the report came. Both read 0 on our VM: his
-/// reward tiers hold nothing (no script on the disc as linked fills `tier
-/// rewards`), and `starting coins` is read off his `player`, the hero as he
-/// was before the game, which the give-back replaced; the oracle's question
-/// is on the box.
+/// value`, read on the step the report came. The hero given back in the
+/// TV's order ([`cards::TvBack`]), `starting coins` is the gold his figure
+/// held before the game (openspec AS.1520: the give-back's take-off once
+/// cleared the player's `loaded data` his pirate reads it through the tick
+/// after the restore, and the start read 0); the gain is 0, his reward
+/// tiers holding nothing (no script on the disc as linked fills `tier
+/// rewards`).
 #[test]
 #[ignore = "reads the Giants dump"]
 fn a_won_game_past_the_tutorial_raises_the_coins_report_with_his_counts() {
@@ -7015,8 +7017,13 @@ fn a_won_game_past_the_tutorial_raises_the_coins_report_with_his_counts() {
     let first: std::rc::Rc<
         std::cell::RefCell<Option<(guacamole::card_game::CoinCounts, i32, i32)>>,
     > = Default::default();
-    let (into, at) = (seen.clone(), first.clone());
+    // His figure's gold as the board came up.
+    let gold: std::rc::Rc<std::cell::Cell<Option<i32>>> = Default::default();
+    let (into, at, held) = (seen.clone(), first.clone(), gold.clone());
     STEP_WATCH.set(Some(Box::new(move |r: &Run| {
+        if held.get().is_none() && cards::board(r).is_some() {
+            held.set(r.figure_values().map(|v| v.gold as i32));
+        }
         let Some(c) = guacamole::card_game::loot_up(&r.vm, &r.world).and_then(|l| l.coin_counts)
         else {
             return;
@@ -7048,14 +7055,21 @@ fn a_won_game_past_the_tutorial_raises_the_coins_report_with_his_counts() {
             *a = Some((c, start, gain));
         }
     })));
-    let p = fangs_games_with(
+    let mut back = cards::TvBack::new(TV_BACK_DELAY, true);
+    let p = fangs_games_backed(
         &[(Some(cards::Policy::Strong), FANGS_SEEDS[2])],
         30_000,
         &|r| behaviour(r, guacamole::level_205::CARD_HOUSE_PIRATE) == "wait for igc",
         true,
+        Some(&mut back),
+        None,
     );
     STEP_WATCH.set(None);
     STARTERS.set(false);
+    println!(
+        "his gold as the board came: {:?}; the give-back {back:?}",
+        gold.get()
+    );
     for l in seen.borrow().iter() {
         println!("{l}");
     }
@@ -7088,6 +7102,10 @@ fn a_won_game_past_the_tutorial_raises_the_coins_report_with_his_counts() {
         (start, gain),
         "the read is his script's counts"
     );
+    let gold = gold.get().expect("his figure's gold as the board came");
+    assert!(gold > 0, "gold on him before the game: {gold}");
+    assert_eq!(c.start, gold, "the start is the gold he held");
+    assert_eq!(c.gained, 0, "his reward tiers pay nothing");
     println!("load at end: {}", load());
 }
 

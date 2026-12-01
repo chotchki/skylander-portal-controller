@@ -1241,11 +1241,10 @@ fn spawn_coins(
             if let Some(coin) = art.report.as_ref().and_then(|r| r.pieces.get(REPORT_COIN)) {
                 row.spawn(stone_picture(coin, 72.0 / (coin.size.y * UNIT).max(1.0)));
             }
-            // No gain read (on the TV the counts read 0, openspec AS.1385):
-            // the coin alone, no number that says nothing was paid.
-            if c.gained <= 0 {
-                return;
-            }
+            // The total and the gain whatever they read, a gain of 0
+            // included, as `UI - TR - Reward - Coins - Update` shows both
+            // (openspec AS.1520: a card pirate's repeat win pays nothing by
+            // his reward tiers, and his total is the hero's gold).
             let a = art.prompt.as_ref();
             named_line(
                 row,
@@ -1434,6 +1433,29 @@ const REPORT_TOP: f32 = 540.0 - 35.0 * 2.25 - REPORT_BAR_H / 2.0;
 /// The bar's height, design px (its 88 units, at the hand's 2).
 const REPORT_BAR_H: f32 = 88.0 * UNIT;
 
+/// Where the update hangs the won or lost line and the opponent's name on
+/// the bar, the original's screen units below its middle (openspec AS.1520,
+/// `UI - Theatrical Report - Card Game - Update`'s stage 5: the line at -20,
+/// the name at 12, both centred). Stacked in the bar's column instead, the
+/// two sat a line's height apart and the name's top met the line.
+pub(crate) const REPORT_LINE_Y: f32 = -20.0;
+pub(crate) const REPORT_NAME_Y: f32 = 12.0;
+
+/// A wrapper that centres a report line on the bar `y` units below its
+/// middle, out of the bar's flow (openspec AS.1520).
+fn report_line_at(y: f32) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: px(0),
+        top: px(y * UNIT),
+        width: percent(100),
+        height: percent(100),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        ..default()
+    }
+}
+
 /// A piece of the board's end report that slides (openspec AS.1411): the
 /// bar (with all on it), the won or lost line, the opponent's name, the box.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -1483,8 +1505,9 @@ fn leg(from: Vec2, to: Vec2, secs: f32, t: f32) -> Vec2 {
 /// below its gameplay container's middle to 50 over it in 0.5 s, then to 30
 /// over 0.1 s and 35 over 0.05 s (its rest), and down 1000 over 0.5 s from
 /// stage 12; the won or lost line from 900 left over 0.3 s and the name
-/// over 0.7 s, from stage 5; the box from 1000 down to 0 over 0.5 s from
-/// stage 6 and to 15 over 0.1 s from 7 (its rest).
+/// over 0.7 s, from stage 6; the box from 1000 down to 0 over 0.5 s from
+/// stage 7 and to 15 over 0.1 s from 8 (its rest). Each from the stage its
+/// branch moves on to ([`card_game::CardReport::LINES_AT`]).
 pub(crate) fn report_offset(piece: ReportPiece, clock: &ReportClock, now: f32) -> Vec2 {
     let since = |s| clock.since(s, now);
     match piece {
@@ -1541,9 +1564,10 @@ fn slide_report(
 /// `card-report`): the report bar across the screen in the global
 /// record's own art, from the report's raising (the god-ray it raises at
 /// stage 4 is an effect's container, no image, so not drawn); the won or
-/// lost line and the opponent's name
-/// on the bar from stage 5; the box under it from stage 6, the score line
-/// in it from stage 8; every word the interface's, read at run time. Ours:
+/// lost line and the opponent's name on the bar from stage 6, each
+/// centred where the update hangs it ([`REPORT_LINE_Y`], [`REPORT_NAME_Y`]);
+/// the box under it from stage 7, the score line in it from stage 9; every
+/// word the interface's, read at run time. Ours:
 /// the places (the update's slides end there), the type, no 3D stack, no
 /// god-ray.
 fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportShown) -> Entity {
@@ -1590,32 +1614,40 @@ fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportSho
             if r.lines_up() {
                 bar.with_children(|b| {
                     if let Some(line) = &r.line {
-                        b.spawn((Node::default(), ReportPiece::Line, UiTransform::default()))
-                            .with_children(|b| {
-                                named_line(
-                                    b,
-                                    pen,
-                                    a,
-                                    "report line",
-                                    line,
-                                    (LABEL_SIZE, LABEL_COLOR),
-                                    (Step::Md, Role::Primary),
-                                );
-                            });
+                        b.spawn((
+                            report_line_at(REPORT_LINE_Y),
+                            ReportPiece::Line,
+                            UiTransform::default(),
+                        ))
+                        .with_children(|b| {
+                            named_line(
+                                b,
+                                pen,
+                                a,
+                                "report line",
+                                line,
+                                (LABEL_SIZE, LABEL_COLOR),
+                                (Step::Md, Role::Primary),
+                            );
+                        });
                     }
                     if let Some(name) = &r.name {
-                        b.spawn((Node::default(), ReportPiece::Name, UiTransform::default()))
-                            .with_children(|b| {
-                                named_line(
-                                    b,
-                                    pen,
-                                    a,
-                                    "report name",
-                                    name,
-                                    (56.0, pen.theme.gold),
-                                    (Step::Lg, Role::Accent),
-                                );
-                            });
+                        b.spawn((
+                            report_line_at(REPORT_NAME_Y),
+                            ReportPiece::Name,
+                            UiTransform::default(),
+                        ))
+                        .with_children(|b| {
+                            named_line(
+                                b,
+                                pen,
+                                a,
+                                "report name",
+                                name,
+                                (56.0, pen.theme.gold),
+                                (Step::Lg, Role::Accent),
+                            );
+                        });
                     }
                 });
             }
