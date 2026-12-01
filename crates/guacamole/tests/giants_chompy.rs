@@ -5972,3 +5972,64 @@ fn probe_the_dialogue() {
         );
     }
 }
+
+/// Where anchor B's pit ends with nothing under it (openspec AS.1501): a
+/// walkable edge opening west, no wall, no ground under it at any depth.
+const PIT_EDGE_X: f32 = -11.67;
+
+/// openspec AS.1501: a bite that carries a standing hero past an open edge
+/// sets him back on the ground at once, as the oracle's does (level 213 at
+/// anchor B, as-205-mac's k1 to k3: carried 1.2 m past the pit's west edge,
+/// back on the ground 3 to 4 m inside within 2 frames, never lower). Set
+/// down 0.7 m inside the edge facing out, the four come for him; some bite
+/// takes him past it, and he never drops under the pit's floor.
+#[test]
+#[ignore = "reads GUAC_GIANTS_DUMP"]
+fn a_bite_past_the_pits_open_edge_sets_him_back_on_the_ground() {
+    let (mut run, _) = joined(Mode::Strict);
+    let mut past = Vec::new();
+    let mut lowest = f32::MAX;
+    for k in 0..OPENING + 3000 {
+        if k == ROUTE[4].0 {
+            let mut waited = 0;
+            while guacamole::anchors::route_waits(
+                Some(k),
+                ROUTE[4].0,
+                run.world.holds_sounds_of(LEVEL) && guacamole::anchors::scene_holds(&run.vm),
+                waited,
+            ) {
+                run.bench.pads[0] = stick(Stick::CENTRED);
+                run.step().unwrap();
+                waited += 1;
+            }
+        }
+        if let Some((_, at, f)) = ROUTE.iter().find(|r| r.0 == k) {
+            run.put(Vec3::from_array(*at), *f);
+        }
+        if k == ROUTE[4].0 || k == OPENING {
+            for (name, at, f) in ANCHOR_B {
+                run.set_at(name, Vec3::from_array(at), f);
+            }
+        }
+        if k == OPENING {
+            run.alert_in(FIRST_ALERT);
+            run.put(Vec3::new(PIT_EDGE_X + 0.72, 22.4, -21.06), 270.0);
+        }
+        run.bench.pads[0] = stick(Stick::CENTRED);
+        run.step().unwrap();
+        if k < OPENING {
+            continue;
+        }
+        let p = run.hero().pivot;
+        lowest = lowest.min(p.y);
+        if p.x < PIT_EDGE_X - 0.2 {
+            past.push((k - OPENING, p));
+        }
+    }
+    println!(
+        "past the edge at {:?}; lowest {lowest:.3}",
+        &past[..past.len().min(6)]
+    );
+    assert!(!past.is_empty(), "no bite took him past the edge");
+    assert!(lowest > 22.0, "he fell: lowest {lowest}");
+}
