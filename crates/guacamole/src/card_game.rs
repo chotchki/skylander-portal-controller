@@ -842,6 +842,63 @@ pub fn stone_name(vm: &Vm, world: &ScriptWorld, stone: u16) -> Option<String> {
     world.text_of(Value::Object(o))
 }
 
+/// What a stone's tile shows beside its picture (openspec AS.1370): its
+/// strength on each edge, north, east, south and west, and its element.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct StoneLook {
+    pub strengths: [u8; 4],
+    /// The index of the element set holding it (the badge's), if any does.
+    pub element: Option<u8>,
+}
+
+/// The four strengths a card list entry's `strengths` packs, as `System -
+/// Card Game - Parse Card Strength` parses them: four decimal digits north,
+/// east, south, west, each one more than its strength.
+pub fn parse_strengths(combined: i32) -> [u8; 4] {
+    let mut out = [0u8; 4];
+    let mut rest = combined;
+    for (i, place) in [1000, 100, 10, 1].into_iter().enumerate() {
+        let digit = rest / place;
+        rest -= digit * place;
+        out[i] = (digit - 1).clamp(0, 9) as u8;
+    }
+    out
+}
+
+/// A stone's [`StoneLook`] as the 2D sprites' `CardGame UI - Create Card
+/// Sprite` reads it at run time: the game systems' `card list` entry named
+/// by its `Card_Name_(NNN)` string (`System - Card Game - Get Card List
+/// Info`), its `strengths` parsed, and the index of the `card element sets`
+/// entry whose `cards` hold it (`Card Game - Get Card Element`). None where
+/// the program or the list doesn't hold it.
+pub fn stone_look(vm: &Vm, stone: u16) -> Option<StoneLook> {
+    let name = Value::Object(
+        vm.program()
+            .object_named(&format!("Card_Name_({stone:03})"))?,
+    );
+    let systems = global(vm, "Game Systems")?;
+    let members = |v: Value| -> Vec<Value> {
+        vm.set(v)
+            .map(|s| s.iter().map(|m| vm.value(*m)).collect())
+            .unwrap_or_default()
+    };
+    let entry = members(field(vm, systems, "card list")?)
+        .into_iter()
+        .find(|e| field(vm, *e, "name") == Some(name))?;
+    let strengths = parse_strengths(field(vm, entry, "strengths")?.as_i32()?);
+    let element = field(vm, systems, "card element sets")
+        .map(members)
+        .unwrap_or_default()
+        .into_iter()
+        .position(|set| {
+            field(vm, set, "cards")
+                .map(members)
+                .is_some_and(|cards| cards.contains(&entry))
+        })
+        .and_then(|i| u8::try_from(i).ok());
+    Some(StoneLook { strengths, element })
+}
+
 /// Both scores as the board's script holds them (openspec AS.556): the
 /// manager's game data's `remembered player score` and `remembered
 /// opponent score`, which `CardGame - Update Score Header` sets from the
@@ -1018,8 +1075,139 @@ pub struct LootUp {
     pub coins_title: Option<Value>,
     /// The coins' report is up.
     pub coins: bool,
+    /// The coins' report's counts (openspec AS.1324): the total it counts
+    /// up from, what it adds, and its stage (`anim data/stage`: the count
+    /// runs at 7 and holds the sum from 8 on). Its title is the reporter's
+    /// default, which the coins' layout never draws.
+    pub coin_counts: Option<CoinCounts>,
     /// A report among them waits on the player's accept now.
     pub waiting: bool,
+}
+
+/// A report's context data as its layout and update read it (openspec
+/// AS.1324): the first element of its def's `context data` that isn't
+/// null (`UI - TR - Reward - Coins - Layout` loops past the null ones; the
+/// coins' report's first element read as nothing on the TV).
+pub fn context_data(vm: &Vm, def: Value) -> Option<Value> {
+    let set = field(vm, def, "context data")?;
+    vm.set(set)?
+        .iter()
+        .map(|c| vm.value(*c))
+        .find(|c| *c != Value::Null)
+}
+
+/// The coins' report's counts ([`LootUp::coin_counts`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CoinCounts {
+    pub start: i32,
+    pub gained: i32,
+    pub stage: i32,
+}
+
+impl CoinCounts {
+    /// The stage at which the report's number counts up by the gain and
+    /// the gain's label shows (`UI - TR - Reward - Coins - Update`).
+    pub const COUNTS_AT: i32 = 7;
+
+    /// The total the report's number shows: the start until it counts,
+    /// the sum once it has.
+    pub fn shown(&self) -> i32 {
+        if self.stage > Self::COUNTS_AT {
+            self.start + self.gained
+        } else {
+            self.start
+        }
+    }
+
+    /// Whether the gain's label is up.
+    pub fn gain_up(&self) -> bool {
+        self.stage >= Self::COUNTS_AT
+    }
+}
+
+/// The board's own end report (openspec AS.1323: chotchki's playtest of
+/// 2026-11-29, capture `2026-11-29T20-28-43.168Z-pad`), `UI - Theatrical
+/// Report - Card Game - Update` on a reporter of the board's, raised at
+/// `won` and at `lost`: a bar slid in, its 3D stack and god-ray on it,
+/// the won or lost line and the opponent's name on it from stage 5, a box
+/// under it from stage 6 holding the score line from stage 8. Strings are
+/// the interface's objects, read at run time; the score line is built as
+/// the update builds it, the label, the higher score, the colon string
+/// and the lower, spaced.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CardReport {
+    pub won: bool,
+    pub stage: i32,
+    pub player: i32,
+    pub enemy: i32,
+    pub name: Option<Value>,
+}
+
+/// The board report's update macro.
+pub const CARD_REPORT: &str = "UI - Theatrical Report - Card Game - Update";
+/// The strings the board report's update shows, by name.
+pub const CARD_REPORT_WON: &str = "UI TR Card Game Won";
+pub const CARD_REPORT_LOST: &str = "UI TR Card Game Lost";
+pub const CARD_REPORT_SCORE: &str = "UI TR Card Game Score";
+pub const CARD_REPORT_COLON: &str = "letter_s_(04)_Colon";
+
+impl CardReport {
+    /// The stage from which the bar's two lines are up.
+    pub const LINES_AT: i32 = 5;
+    /// The stage from which the box under the bar is up.
+    pub const BOX_AT: i32 = 6;
+    /// The stage from which the score line is in the box.
+    pub const SCORE_AT: i32 = 8;
+}
+
+/// The board's end report while its reporter lives (openspec AS.1323).
+pub fn card_report(vm: &Vm, world: &ScriptWorld) -> Option<CardReport> {
+    let mut pid: PlacementId = 0;
+    while let Some(h) = vm.handle_of(pid) {
+        pid += 1;
+        if vm.removed(pid - 1) || world.name(h) != REPORTER {
+            continue;
+        }
+        let Some(def) = vm.local(pid - 1, "tr def ref").map(|v| vm.value(v)) else {
+            continue;
+        };
+        let Some(Value::Object(update)) = field(vm, def, "update macro") else {
+            continue;
+        };
+        if vm.program().name_of(update) != Some(CARD_REPORT) {
+            continue;
+        }
+        let data = context_data(vm, def);
+        let n = |f: &str| data.and_then(|d| field(vm, d, f)).and_then(|v| v.as_i32());
+        let (player, enemy) = (
+            n("score player").unwrap_or(0),
+            n("score enemy").unwrap_or(0),
+        );
+        return Some(CardReport {
+            won: player > enemy,
+            stage: field(vm, def, "anim info")
+                .and_then(|a| field(vm, a, "stage"))
+                .and_then(|v| v.as_i32())
+                .unwrap_or(0),
+            player,
+            enemy,
+            name: field(vm, def, "title ref").filter(|t| *t != Value::Null),
+        });
+    }
+    None
+}
+
+/// The text of a string the program names, read off the interface at run
+/// time.
+pub fn named_text(vm: &Vm, world: &ScriptWorld, name: &str) -> Option<String> {
+    world.text_of(Value::Object(vm.program().object_named(name)?))
+}
+
+/// The board report's score line as its update builds it: the label, the
+/// higher score, the colon string, the lower, each after a space.
+pub fn score_line(label: &str, colon: &str, (a, b): (i32, i32)) -> String {
+    let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+    format!("{label} {hi} {colon} {lo}")
 }
 
 /// The stone a `Card_Name_(NNN)` string names.
@@ -1075,6 +1263,23 @@ pub fn loot_up(vm: &Vm, world: &ScriptWorld) -> Option<LootUp> {
                 any = true;
                 up.coins = true;
                 up.coins_title = title;
+                let data = context_data(vm, def);
+                // Counts the scripts may hold as floats (a coin data's
+                // `starting count` reads as one on the TV).
+                let n = |f: &str| {
+                    data.and_then(|d| field(vm, d, f))
+                        .and_then(|v| v.as_f32())
+                        .map(|x| x.round() as i32)
+                };
+                up.coin_counts = Some(CoinCounts {
+                    start: n("starting count").unwrap_or(0),
+                    gained: n("gained count").unwrap_or(0),
+                    stage: data
+                        .and_then(|d| field(vm, d, "anim data"))
+                        .and_then(|a| field(vm, a, "stage"))
+                        .and_then(|v| v.as_f32())
+                        .map_or(0, |x| x.round() as i32),
+                });
             }
             _ => {}
         }

@@ -5038,6 +5038,17 @@ fn fangs_games_with(
     fangs_games_backed(plans, cap, over, story, None, None)
 }
 
+/// A test's read of each step ([`STEP_WATCH`]).
+type StepWatch = Box<dyn FnMut(&Run)>;
+
+thread_local! {
+    /// What a test reads of each step of [`fangs_games_backed`]'s play
+    /// (openspec AS.1323: the board's report and the coins' report as the
+    /// TV reads them), set for its run and taken after.
+    static STEP_WATCH: std::cell::RefCell<Option<StepWatch>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// [`fangs_games_with`] with the hero given back as `back` gives him
 /// (openspec AS.1320; the harness's [`cards::hero_back`] without), and with
 /// `spare` linked and swapped in once in the card house.
@@ -5124,6 +5135,11 @@ fn fangs_games_backed(
     // [`STALL`] steps is a stuck board and ends there.
     let mut last_end = start;
     while run.steps - start < cap && run.steps - last_end < STALL {
+        STEP_WATCH.with_borrow_mut(|w| {
+            if let Some(w) = w.as_mut() {
+                w(&run);
+            }
+        });
         let on = games.iter().position(|g| g.1 == 0);
         let plan = plans.get(on.unwrap_or(games.len())).copied();
         let board = cards::board(&run);
@@ -5528,6 +5544,80 @@ fn a_probe_of_a_second_game_after_a_won_one() {
         started.elapsed().as_secs_f32(),
         load()
     );
+}
+
+/// Fangs' `open`, which his `wait for player` asks before offering his
+/// game as the card house's pirate (his placement id 5), and the step's
+/// behaviours of him and the house's scene.
+fn fangs_open(run: &Run) -> Option<i32> {
+    let h = run.placed(guacamole::level_205::CARD_HOUSE_PIRATE).0;
+    let id = run.vm.placement_of(h)?;
+    run.vm
+        .local(id, "open")
+        .and_then(|v| run.vm.value(v).as_i32())
+}
+
+/// openspec AS.1327: after a won game Fangs offers no second game in the
+/// same visit, as his script has it: his `wait for player`, as the card
+/// house's pirate (placement id 5), offers only while his `open` is set,
+/// and his offer clears it. A talk pressed beside him for 1,500 steps after
+/// the win brings no offer (his `igc`, the question's scene), `open` 0.
+/// chotchki's second game on build-1f6a0d3 (20:09:55 in his log) was
+/// another pirate's: `CardGame_Template(1)_Bandit` in `play the game` at
+/// his capture `2026-11-29T20-10-16.187Z-pad`, Fangs idle.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn fangs_offers_no_second_game_in_the_same_visit() {
+    println!("load at start: {}", load());
+    let started = std::time::Instant::now();
+    let (seen, ended) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let over = |r: &Run| {
+        let on = cards::board(r).is_some();
+        if seen.get() && !on {
+            ended.set(true);
+        }
+        seen.set(seen.get() || on);
+        ended.get()
+            && behaviour(r, guacamole::level_205::CARD_HOUSE_PIRATE) == "wait for player"
+            && cutscene_name(r).is_none()
+    };
+    let p = fangs_games_with(
+        &[(Some(cards::Policy::Strong), FANGS_SEEDS[2])],
+        30_000,
+        &over,
+        true,
+    );
+    assert_eq!(p.games.len(), 1, "{:?}", p.games);
+    assert_eq!(p.games[0].2.as_deref(), Some(cards::WON), "{:?}", p.games);
+    let mut run = p.run;
+    let mut stops = p.stops;
+    let open = fangs_open(&run);
+    println!(
+        "after the game: open {open:?}, Fangs {}, scene {}",
+        behaviour(&run, guacamole::level_205::CARD_HOUSE_PIRATE),
+        behaviour(&run, "CardPirate_Casino_Cine")
+    );
+    run.put(Vec3::new(377.0, -304.4, 288.3), 0.0);
+    let mut offered = None;
+    for k in 0..1_500u32 {
+        still(&mut run, &mut stops, [false, false, false, k % 20 < 2]);
+        if behaviour(&run, guacamole::level_205::CARD_HOUSE_PIRATE) == "igc" {
+            offered = Some(k);
+            break;
+        }
+    }
+    println!(
+        "a talk beside him after the win: offer at {offered:?}, open {:?}; took {:.1} s, load {}",
+        fangs_open(&run),
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+    assert_eq!(open, Some(0), "his offer cleared his open");
+    assert_eq!(
+        offered, None,
+        "no offer in the same visit, as his script has it"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
 }
 
 /// The awake interface sprites' template names, sorted, deduplicated.
@@ -5988,6 +6078,36 @@ fn a_yes_to_fangs_on_a_fresh_save_is_still_a_quit_where_the_game_isnt_built() {
 /// in minutes rather than at the run's cap.
 const STALL: u32 = 20_000;
 
+/// The board's own report and the coins' report as the TV reads them,
+/// each step of [`fangs_games_backed`]'s play (openspec AS.1323, AS.1324):
+/// each at the highest stage it reached. Set until [`STEP_WATCH`] is
+/// cleared.
+type ReportsSeen = std::rc::Rc<
+    std::cell::RefCell<(
+        Option<guacamole::card_game::CardReport>,
+        Option<guacamole::card_game::CoinCounts>,
+    )>,
+>;
+
+fn watch_reports() -> ReportsSeen {
+    let seen: ReportsSeen = Default::default();
+    let into = seen.clone();
+    STEP_WATCH.set(Some(Box::new(move |r: &Run| {
+        let mut s = into.borrow_mut();
+        if let Some(now) = guacamole::card_game::card_report(&r.vm, &r.world)
+            && s.0.as_ref().is_none_or(|w| now.stage > w.stage)
+        {
+            s.0 = Some(now);
+        }
+        if let Some(c) = guacamole::card_game::loot_up(&r.vm, &r.world).and_then(|l| l.coin_counts)
+            && s.1.is_none_or(|w| c.stage > w.stage)
+        {
+            s.1 = Some(c);
+        }
+    })));
+    seen
+}
+
 /// One of Fangs' games on its own run: `plan` from `seed`, over 120 steps
 /// after its end (a quit or a win: the board gone; a loss: the replay's
 /// start). His card house scene starts his game itself, and after one it
@@ -6091,6 +6211,57 @@ fn fangs_game_lost_ends_in_the_replay() {
     println!("load at end: {}", load());
 }
 
+/// openspec AS.1323 (the as-cards-reads review): a lost game raises the
+/// board's own report as a loss, walked to its score line with the
+/// opponent's name read; its accept is the replay, quit at the replay's
+/// first pick, and the hero, given back, walks off where he stands.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn fangs_game_lost_raises_the_loss_report_then_the_hero_walks() {
+    println!("load at start: {}", load());
+    let seen = watch_reports();
+    let p = fangs_games(
+        &[
+            (Some(cards::Policy::Weak), FANGS_SEEDS[1]),
+            (None, FANGS_SEEDS[0]),
+        ],
+        30_000,
+        &|r| {
+            behaviour(r, guacamole::level_205::CARD_HOUSE_PIRATE) == "wait for player"
+                && !r.minion.is_some_and(|m| r.vm.removed(m))
+        },
+    );
+    STEP_WATCH.set(None);
+    for g in &p.games {
+        println!("game {g:?}");
+    }
+    assert_eq!(p.games.len(), 2, "{:?}", p.games);
+    assert_eq!(p.games[0].2.as_deref(), Some(cards::LOST), "{:?}", p.games);
+    assert_eq!(
+        p.games[1].2.as_deref(),
+        Some(cards::PICK_STONE),
+        "{:?}",
+        p.games
+    );
+    let (report, _) = seen.take();
+    let report = report.expect("the board's own report raised at the loss");
+    println!("the board's report: {report:?}");
+    assert!(!report.won && report.player < report.enemy, "{report:?}");
+    assert!(
+        report.stage >= guacamole::card_game::CardReport::SCORE_AT,
+        "its stages walked to the score line: {report:?}"
+    );
+    assert!(report.name.is_some(), "the opponent's name: {report:?}");
+    assert!(p.stops.is_empty(), "{:#?}", p.stops);
+    let mut run = p.run;
+    let mut stops = Vec::new();
+    assert!(cards::free(&mut run, 600, &mut stops), "given back");
+    let walked = cards::walk_off(&mut run, 8, &mut stops);
+    println!("walked {walked:?}; load at end: {}", load());
+    assert!(walked.iter().any(|d| *d > 0.5), "{walked:?}");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
 /// openspec AS.366: Fangs' game won by a strong player: the board's won
 /// report accepted, the board down, and he goes on through his loot to his
 /// win scene. Nothing stops.
@@ -6098,9 +6269,21 @@ fn fangs_game_lost_ends_in_the_replay() {
 #[ignore = "reads the Giants dump"]
 fn fangs_game_won_ends_in_his_loot() {
     println!("load at start: {}", load());
+    let seen = watch_reports();
     let p = fangs_game(Some(cards::Policy::Strong), FANGS_SEEDS[2], &|_| true);
+    STEP_WATCH.set(None);
     let g = &p.games[0];
     assert_eq!(g.2.as_deref(), Some(cards::WON), "{g:?}");
+    // openspec AS.1323: the board's own report raised at the win and
+    // walked to its score line. This seed's game is the tutorial's, which
+    // pays no coins: the coins' report (AS.1324) comes only after a game
+    // that isn't, as on chotchki's capture `2026-11-29T19-58-05.194Z-pad`.
+    let (report, coins) = seen.take();
+    let report = report.expect("the board's own report raised at the win");
+    println!("the board's report: {report:?}");
+    assert!(report.won && report.stage >= guacamole::card_game::CardReport::SCORE_AT);
+    println!("the coins' report: {coins:?}");
+
     // His loot's reports pass on the player's accept (openspec AS.368):
     // 120 steps on he's past them, in his win scene's wait.
     assert_eq!(g.3, "wait for igc", "{g:?}");
@@ -6118,6 +6301,7 @@ fn fangs_game_won_ends_in_his_loot() {
 fn fangs_win_runs_his_theatrics_to_his_own_end() {
     println!("load at start: {}", load());
     let started = std::time::Instant::now();
+    let seen = watch_reports();
     let p = fangs_games_with(
         &[(Some(cards::Policy::Strong), FANGS_SEEDS[2])],
         30_000,
@@ -6126,6 +6310,16 @@ fn fangs_win_runs_his_theatrics_to_his_own_end() {
         &|r| cutscene_name(r).as_deref() == Some("Casino Prompt"),
         true,
     );
+    STEP_WATCH.set(None);
+    let (report, _) = seen.take();
+    let report = report.expect("the board's own report raised at the win");
+    println!("the board's report: {report:?}");
+    assert!(report.won && report.player > report.enemy, "{report:?}");
+    assert!(
+        report.stage >= guacamole::card_game::CardReport::SCORE_AT,
+        "its stages walked to the score line: {report:?}"
+    );
+    assert!(report.name.is_some(), "the opponent's name: {report:?}");
     for g in &p.games {
         println!("game {g:?}, {} steps", g.1 - g.0);
     }

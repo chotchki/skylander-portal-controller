@@ -228,6 +228,11 @@ pub struct Actor {
     /// crane baskets, whose scripts write their sway's tilt alone and turn
     /// with their cranes).
     pub turned_axes: u8,
+    /// The facing a script last wrote (openspec AS.1325): hung on a tilted
+    /// node with its facing alone written, the turn drawn and read is
+    /// [`Actor::held_on_turn`]'s, whose facing isn't this one, so each placing
+    /// turns from this and never from the turn the last placing left.
+    pub written_facing: f32,
     /// `actorinfo.controller`.
     pub controller: Value,
     /// Its clones, made from it as a template, in the order made.
@@ -333,14 +338,18 @@ impl Actor {
     /// plane, so the mark tilts with the stone; read as three angles, a mark
     /// at 90 took the stone's tilt about its own turned axis and stood out of
     /// the stone's plane. A node level, or other axes written (a crane's
-    /// basket, its tilt), [`Actor::held_on`] as before, to the bit.
+    /// basket, its tilt), [`Actor::held_on`] as before, to the bit. The
+    /// facing turned is the one the script wrote ([`Actor::written_facing`],
+    /// openspec AS.1325): taken from the turn the last placing left, a side
+    /// mark on a picked stone, whose node sways under its focus clip, added
+    /// each step's error to the next and swung 17 degrees each way.
     pub fn held_on_turn(&self, node: Quat) -> Angles {
         let n = angles_of(node);
         let level = n.tilt.abs() < 1e-3 && n.roll.abs() < 1e-3;
         if self.turned_axes != Self::FACING || level {
             return self.held_on(n);
         }
-        let own = Quat::from_rotation_y((self.angles.facing - n.facing).to_radians());
+        let own = Quat::from_rotation_y((self.written_facing - n.facing).to_radians());
         angles_of(node * own)
     }
 
@@ -389,6 +398,7 @@ impl Actor {
             carried: None,
             turned: false,
             turned_axes: 0,
+            written_facing: 0.0,
             controller: Value::Null,
             clones: Vec::new(),
             parent: Value::Null,
@@ -944,6 +954,7 @@ mod tests {
         for facing in [0.0f32, 90.0, 180.0, 270.0] {
             let mut mark = Actor::blank();
             mark.angles.facing = facing;
+            mark.written_facing = facing;
             mark.turned_axes = Actor::FACING;
             let q = drawn(mark.held_on_turn(stone));
             let up = q * Vec3::Y;
@@ -961,6 +972,7 @@ mod tests {
         }
         let mut mark = Actor::blank();
         mark.angles.facing = 90.0;
+        mark.written_facing = 90.0;
         mark.turned_axes = Actor::FACING;
         assert_eq!(mark.held_on_turn(level), mark.held_on(angles_of(level)));
     }

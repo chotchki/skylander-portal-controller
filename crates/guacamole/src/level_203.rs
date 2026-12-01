@@ -29,7 +29,10 @@
 //! teleporter to its gate is [`WALKWAY`] and Setup_002's fight there
 //! [`WAY_2`] (openspec AS.765); past that gate to the second conveyor
 //! block's button is [`LOWER`], with Setup_003's fight [`WAY_3`] at the
-//! second gate and Setup_004's [`WAY_4`] on the lower floor (AS.992).
+//! second gate and Setup_004's [`WAY_4`] on the lower floor (AS.992); past
+//! the second block to Setup_008's gate is [`MID`], with Setup_006's fight
+//! [`WAY_6`] on the floor under the middle deck, Setup_007's [`WAY_7`] on the
+//! deck and Setup_008's [`WAY_8`] past the middle crushers (AS.1233).
 
 /// The archive the story reaches after 202.
 pub const LEVEL: &str = "level_203_the_machine";
@@ -58,7 +61,8 @@ pub const START: [&str; 16] = [
 ];
 
 /// [`START`] on 203 alone, with [`FIRST_FIGHT_PARTS`], [`WALKWAY`],
-/// [`SECOND_FIGHT_PARTS`], [`LOWER`] and [`THIRD_FIGHT_PARTS`].
+/// [`SECOND_FIGHT_PARTS`], [`LOWER`], [`THIRD_FIGHT_PARTS`], [`MID`] and
+/// [`MID_FIGHT_PARTS`].
 pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     START
@@ -68,6 +72,8 @@ pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
         .chain(&SECOND_FIGHT_PARTS)
         .chain(&LOWER)
         .chain(&THIRD_FIGHT_PARTS)
+        .chain(&MID)
+        .chain(&MID_FIGHT_PARTS)
         .copied()
         .filter(move |_| on)
 }
@@ -226,6 +232,124 @@ pub const WAY_4: crate::scripts::Encounter = crate::scripts::Encounter {
     steered: &[],
 };
 
+/// Past the second conveyor block to Setup_008's gate (openspec AS.1233),
+/// what runs a script, in the order he meets it. South of crusher d's corner
+/// through the lowered block, `Trigger_03_middle` brings back the middle
+/// area's sets the level's start took off (the pad, the middle conveyors and
+/// crushers' triggers); a conveyor under the fifth crusher (one coming down
+/// on him hurts and puts him back at the reset point he last passed) and the
+/// next down onto Setup_006's floor ([`WAY_6`]). By the pad the lower area's
+/// clean-up (`Trigger_kill_02_lower_PLUS`, or its twin west) takes the
+/// lower sets off. With Setup_006's foes gone the mid pad's activator pans to
+/// it and wakes it, and it throws him up to the deck of Setup_007
+/// ([`WAY_7`]), whose end lowers `enemy_gate_mid_01` (on the generic
+/// listing). Past it the first trigger brings the five middle crushers back
+/// and the second starts them; the conveyors carry him south under them to
+/// Setup_008 ([`WAY_8`]), whose end lowers `enemy_gate_mid_02`; past that
+/// gate the back-track trigger takes the first gate off for its back one.
+pub const MID: [&str; 28] = [
+    "reset_point_OFF_5",
+    "Trigger_03_middle",
+    "reset_point_ON_6",
+    "new_conveyor(11)",
+    "203_Crusher_lower_e",
+    "reset_point_OFF_6",
+    "new_conveyor(12)",
+    "GasJet_Pipe(7)",
+    "GasJet_Pipe(10)",
+    "Trigger_kill_02_lower_PLUS",
+    "Trigger_kill_02_lower_PLUS(1)",
+    "_Jumpad_Activator_mid_transition",
+    "PvP_JumpPad_mid_transition",
+    "Trigger_crushers_once",
+    "Trigger_crushers_middle",
+    "new_conveyor(15)",
+    "new_conveyor(16)",
+    "reset_point_ON_7",
+    "203_Crusher_middle_a",
+    "203_Crusher_middle_b",
+    "reset_point_OFF_7",
+    "reset_point_ON_8",
+    "new_conveyor(17)",
+    "203_Crusher_middle_c",
+    "203_Crusher_middle_d",
+    "203_Crusher_middle_e",
+    "reset_point_OFF_8",
+    "Trigger_back_track_gate",
+];
+
+/// What [`WAY_7`]'s riveters make that runs a script (openspec AS.1233):
+/// the mine a riveter drops when a foe comes within 17 ft and none of his is
+/// out, a clone that runs under its template's name. Its fuse is 2 s; then
+/// it hurts every creature within 22 ft not blocked from it and takes itself
+/// off, giving its Troll his next. Off the listing it never blew, and its
+/// Troll, his mine never handed back, dropped no other.
+pub const MID_FIGHT_PARTS: [&str; 1] = ["Troll_BFG_Mine"];
+
+/// Setup_006's fight on the floor under the middle deck (openspec AS.1233):
+/// its first trigger, past the second block, wakes the two riveter Trolls;
+/// its second, at the conveyor's foot, sends four sets of three Fire
+/// Chompies out of pipes (7) and (10), each set once two or fewer of the last
+/// stand; with all 14 gone the mid pad's activator wakes the pad.
+pub const WAY_6: crate::scripts::Encounter = crate::scripts::Encounter {
+    level: LEVEL,
+    placements: &[
+        "Setup_006_Controller",
+        "Enemy_Troll_BFG(2)",
+        "Enemy_Troll_BFG(3)",
+        "Enemy_Chompy_Fire(30)",
+        "Enemy_Chompy_Fire(31)",
+        "Enemy_Chompy_Fire(32)",
+        "Enemy_Chompy_Fire(33)",
+        "Enemy_Chompy_Fire(34)",
+        "Enemy_Chompy_Fire(35)",
+        "Enemy_Chompy_Fire(36)",
+        "Enemy_Chompy_Fire(37)",
+        "Enemy_Chompy_Fire(38)",
+        "Enemy_Chompy_Fire(39)",
+        "Enemy_Chompy_Fire(44)",
+        "Enemy_Chompy_Fire(45)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
+/// Setup_007's fight on the middle deck (openspec AS.1233): its two lobbers
+/// wake at once; its trigger sends the four riveter Trolls up onto the deck
+/// one at a time along their intro paths, the next once one or none of them
+/// stands; with all six gone `enemy_gate_mid_01` lowers its spikes.
+pub const WAY_7: crate::scripts::Encounter = crate::scripts::Encounter {
+    level: LEVEL,
+    placements: &[
+        "Setup_007_Controller",
+        "Enemy_Troll_BFG(4)",
+        "Enemy_Troll_BFG(5)",
+        "Enemy_Troll_BFG(6)",
+        "Enemy_Troll_BFG(7)",
+        "Enemy_PandoranLobber(4)",
+        "Enemy_PandoranLobber(5)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
+/// Setup_008's fight past the middle crushers (openspec AS.1233): the
+/// controller wakes the second flamethrower and three shield swarmers by its
+/// own range and takes itself off; with all four gone `enemy_gate_mid_02`
+/// lowers its spikes.
+pub const WAY_8: crate::scripts::Encounter = crate::scripts::Encounter {
+    level: LEVEL,
+    placements: &[
+        "Setup_008_Controller",
+        "_Enemy_Flamethrower(2)",
+        "Enemy_Shield_Swarmer(5)",
+        "Enemy_Shield_Swarmer(6)",
+        "Enemy_Shield_Swarmer(7)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
 /// Setup_002's fight at the lower walkway's gate (openspec AS.765): its
 /// controller wakes by its own range as he lands, sends three Fire
 /// Chompies out of `GasJet_Pipe(14)`, wakes its lobber on the ledge past
@@ -303,6 +427,8 @@ mod tests {
             .chain(&SECOND_FIGHT_PARTS)
             .chain(&LOWER)
             .chain(&THIRD_FIGHT_PARTS)
+            .chain(&MID)
+            .chain(&MID_FIGHT_PARTS)
             .copied()
             .collect();
         assert_eq!(start(LEVEL).collect::<Vec<_>>(), all);
@@ -343,6 +469,20 @@ mod tests {
         }
     }
 
+    /// openspec AS.1233: the riveter's mine runs its own script on 203, by
+    /// its template's name, and on no other level of these.
+    #[test]
+    fn level_203s_riveter_mine_runs_its_script_there_alone() {
+        let files = Files::default();
+        const MINE: &str = "C:/l/Enemy_Troll_BFG_Mine.ai";
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert!(on.whitelist.lists("Troll_BFG_Mine", MINE));
+        for other in ["level_201", "level_205_piratecards", "level_208_ice"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert!(!off.whitelist.lists("Troll_BFG_Mine", MINE), "{other}");
+        }
+    }
+
     /// openspec AS.705: Setup_001's fight is 203's encounter, walked there
     /// alone.
     #[test]
@@ -351,9 +491,9 @@ mod tests {
         let on = level_config(Mode::Play, &files, 5, LEVEL);
         assert_eq!(
             encounters(LEVEL).collect::<Vec<_>>(),
-            vec![&WAY, &WAY_2, &WAY_3, &WAY_4]
+            vec![&WAY, &WAY_2, &WAY_3, &WAY_4, &WAY_6, &WAY_7, &WAY_8]
         );
-        for name in [WAY, WAY_2, WAY_3, WAY_4]
+        for name in [WAY, WAY_2, WAY_3, WAY_4, WAY_6, WAY_7, WAY_8]
             .iter()
             .flat_map(|w| w.placements.iter().chain(w.clones))
         {
@@ -361,7 +501,8 @@ mod tests {
         }
         for other in ["level_202", "level_208_ice"] {
             assert!(
-                encounters(other).all(|e| ![WAY, WAY_2, WAY_3, WAY_4].contains(e)),
+                encounters(other)
+                    .all(|e| ![WAY, WAY_2, WAY_3, WAY_4, WAY_6, WAY_7, WAY_8].contains(e)),
                 "{other}"
             );
             let off = level_config(Mode::Play, &files, 5, other);
@@ -371,6 +512,9 @@ mod tests {
                 "Enemy_PandoranLobber(1)",
                 "Enemy_Shield_Swarmer(1)",
                 "_Enemy_Flamethrower(1)",
+                "Setup_006_Controller",
+                "Enemy_Troll_BFG(4)",
+                "_Enemy_Flamethrower(2)",
             ] {
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
