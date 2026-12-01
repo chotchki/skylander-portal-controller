@@ -936,6 +936,33 @@ fn label(parent: &mut ChildSpawnerCommands, pen: &Pen, art: Option<&Art>, text: 
     }
 }
 
+/// A line named `root` for the shots: in the disc's bitmap font at `size`
+/// where `art` holds it, else the TV's type at `step` and `role`. The name
+/// goes on a `Node` the line sits in (openspec AS.1410): a bitmap line under
+/// a parent that isn't a UI node is neither a UI root nor any node's child,
+/// so Bevy never lays it out and it draws nothing.
+#[allow(clippy::too_many_arguments)]
+fn named_line(
+    parent: &mut ChildSpawnerCommands,
+    pen: &Pen,
+    art: Option<&Art>,
+    root: &'static str,
+    text: &str,
+    (size, color): (f32, Color),
+    (step, role): (Step, Role),
+) {
+    match art {
+        Some(a) => {
+            parent
+                .spawn((CardScreenRoot(root), Node::default()))
+                .with_children(|t| bitmap_text(t, a, text, size, color));
+        }
+        None => {
+            parent.spawn((CardScreenRoot(root), pen.text(text, step, role)));
+        }
+    }
+}
+
 /// A framed piece: a focus ring when focused.
 fn ring(focused: bool) -> (BorderColor, Node) {
     (
@@ -1218,17 +1245,26 @@ fn spawn_coins(
             if c.gained <= 0 {
                 return;
             }
-            // The TV's type (openspec AS.1410): the disc's font holds the
-            // digits, but our bitmap line drew nothing here on the TV.
-            row.spawn((
-                CardScreenRoot("coins total"),
-                pen.text(&c.shown().to_string(), Step::Lg, Role::Primary),
-            ));
+            let a = art.prompt.as_ref();
+            named_line(
+                row,
+                pen,
+                a,
+                "coins total",
+                &c.shown().to_string(),
+                (64.0, LABEL_COLOR),
+                (Step::Lg, Role::Primary),
+            );
             if c.gain_up() {
-                row.spawn((
-                    CardScreenRoot("coins gained"),
-                    pen.text(&format!("+{}", c.gained), Step::Md, Role::Accent),
-                ));
+                named_line(
+                    row,
+                    pen,
+                    a,
+                    "coins gained",
+                    &format!("+{}", c.gained),
+                    (LABEL_SIZE, pen.theme.gold),
+                    (Step::Md, Role::Accent),
+                );
             }
         });
 }
@@ -1408,6 +1444,7 @@ const REPORT_BAR_H: f32 = 88.0 * UNIT;
 /// god-ray.
 fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportShown) -> Entity {
     let ra = art.report.as_ref();
+    let a = art.prompt.as_ref();
     commands
         .spawn((
             CardScreenRoot("report"),
@@ -1447,16 +1484,26 @@ fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportSho
             if r.lines_up() {
                 bar.with_children(|b| {
                     if let Some(line) = &r.line {
-                        b.spawn((
-                            CardScreenRoot("report line"),
-                            pen.text(line, Step::Md, Role::Primary),
-                        ));
+                        named_line(
+                            b,
+                            pen,
+                            a,
+                            "report line",
+                            line,
+                            (LABEL_SIZE, LABEL_COLOR),
+                            (Step::Md, Role::Primary),
+                        );
                     }
                     if let Some(name) = &r.name {
-                        b.spawn((
-                            CardScreenRoot("report name"),
-                            pen.text(name, Step::Lg, Role::Accent),
-                        ));
+                        named_line(
+                            b,
+                            pen,
+                            a,
+                            "report name",
+                            name,
+                            (56.0, pen.theme.gold),
+                            (Step::Lg, Role::Accent),
+                        );
                     }
                 });
             }
@@ -1481,12 +1528,15 @@ fn spawn_report(commands: &mut Commands, pen: &Pen, art: &CardArt, r: &ReportSho
                     if r.score_up()
                         && let Some(score) = &r.score
                     {
-                        // The TV's type (openspec AS.1410): the disc's font holds the
-                        // digits, but our bitmap line drew nothing here on the TV.
-                        bx.spawn((
-                            CardScreenRoot("report score"),
-                            pen.text(score, Step::Md, Role::Primary),
-                        ));
+                        named_line(
+                            bx,
+                            pen,
+                            a,
+                            "report score",
+                            score,
+                            (LABEL_SIZE, LABEL_COLOR),
+                            (Step::Md, Role::Primary),
+                        );
                     }
                 });
             }

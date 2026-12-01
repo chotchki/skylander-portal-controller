@@ -818,3 +818,120 @@ fn the_coins_report_draws_its_count_not_its_title() {
     assert!(words.iter().any(|w| w == "Test collected"), "{words:?}");
     assert!(!words.iter().any(|w| w == "ZZ"));
 }
+
+/// The physical rect (left, right, top, bottom) of every node `of` names,
+/// and of every glyph (an image cut from an atlas) under it.
+fn rects_of(world: &mut World, of: &'static str) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
+    let rect = |n: &ComputedNode, t: &UiGlobalTransform| {
+        let (c, half) = (t.translation, n.size() / 2.0);
+        [c.x - half.x, c.x + half.x, c.y - half.y, c.y + half.y]
+    };
+    let mut roots = world.query::<(Entity, &CardScreenRoot, &ComputedNode, &UiGlobalTransform)>();
+    let named: Vec<(Entity, [f32; 4])> = roots
+        .iter(world)
+        .filter(|r| r.1.0 == of)
+        .map(|(e, _, n, t)| (e, rect(n, t)))
+        .collect();
+    let mut glyphs = world.query::<(Entity, &ImageNode, &ComputedNode, &UiGlobalTransform)>();
+    let mut parents = world.query::<&ChildOf>();
+    let mut under = |world: &World, mut e: Entity, top: Entity| loop {
+        if e == top {
+            return true;
+        }
+        match parents.get(world, e) {
+            Ok(p) => e = p.parent(),
+            Err(_) => return false,
+        }
+    };
+    let cut: Vec<(Entity, [f32; 4])> = glyphs
+        .iter(world)
+        .filter(|g| g.1.rect.is_some())
+        .map(|(e, _, n, t)| (e, rect(n, t)))
+        .collect();
+    let inside = cut
+        .into_iter()
+        .filter(|(e, _)| named.iter().any(|(top, _)| under(world, *e, *top)))
+        .map(|(_, r)| r)
+        .collect();
+    (named.into_iter().map(|(_, r)| r).collect(), inside)
+}
+
+/// openspec AS.1410 (the review's `t1`: the score line drawn through the
+/// disc's bitmap font showed nothing in the report's box): laid out at the
+/// TV's size, the board report's score line and lines and the coins'
+/// numbers in the bitmap font each lay out a glyph a character, each glyph
+/// with a size and inside its box.
+#[test]
+fn the_reports_bitmap_lines_lay_out_inside_their_boxes() {
+    use crate::test_support::tv::portal_app_scaled;
+    use guac_server::config::WindowMode;
+    let mut app = portal_app_scaled(1920, 1080, 1.0, WindowMode::Tv, Default::default());
+    let font = crate::completion::Art::for_tests_with_glyphs(
+        std::collections::HashMap::new(),
+        "TestwonpiraBx0123456789:+",
+    );
+    let art = CardArt {
+        hand: None,
+        score: None,
+        prompt: Some(font),
+        report: None,
+    };
+    let pen = {
+        let world = app.world();
+        Pen::new(world.resource::<TvAssets>(), world.resource::<TvTheme>())
+    };
+    let report = ReportShown {
+        won: true,
+        stage: 8,
+        line: Some("Test won".into()),
+        name: Some("Test pirate".into()),
+        score: Some("Test 5 : 4".into()),
+    };
+    let coins = card_game::CoinCounts {
+        start: 120,
+        gained: 35,
+        stage: 9,
+    };
+    {
+        let mut commands = app.world_mut().commands();
+        spawn_report(&mut commands, &pen, &art, &report);
+        commands
+            .spawn((Node::default(), CardScreenRoot("coins panel")))
+            .with_children(|p| spawn_coins(p, &pen, &art, coins));
+    }
+    for _ in 0..3 {
+        app.update();
+    }
+    let world = app.world_mut();
+    let (boxes, _) = rects_of(world, "report box");
+    let [bx] = boxes[..] else {
+        panic!("one report box: {boxes:?}");
+    };
+    for (of, text, within) in [
+        ("report score", "Test5:4", Some(bx)),
+        ("report line", "Testwon", None),
+        ("report name", "Testpirate", None),
+        ("coins total", "155", None),
+        ("coins gained", "+35", None),
+    ] {
+        let (named, glyphs) = rects_of(world, of);
+        assert_eq!(named.len(), 1, "{of} drawn once: {named:?}");
+        assert_eq!(
+            glyphs.len(),
+            text.len(),
+            "{of}: a glyph a character: {glyphs:?}"
+        );
+        for g in &glyphs {
+            assert!(
+                g[1] - g[0] > 1.0 && g[3] - g[2] > 1.0,
+                "{of}: a glyph laid out: {g:?}"
+            );
+            if let Some(b) = within {
+                assert!(
+                    g[0] >= b[0] && g[1] <= b[1] && g[2] >= b[2] && g[3] <= b[3],
+                    "{of}: inside its box {b:?}: {g:?}"
+                );
+            }
+        }
+    }
+}

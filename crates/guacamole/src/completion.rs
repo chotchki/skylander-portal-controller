@@ -176,6 +176,33 @@ impl Art {
             atlas: Handle::default(),
         }
     }
+
+    /// [`Art::for_tests`] with a font holding a 10 by 20 glyph for each of
+    /// `chars` in code order (the measure looks a glyph up by halves), 12
+    /// apart, for a test that the bitmap line lays out.
+    pub(crate) fn for_tests_with_glyphs(pieces: HashMap<&'static str, Piece>, chars: &str) -> Self {
+        let mut art = Self::for_tests(pieces);
+        art.font.height = 20.0;
+        art.font.base_line = 16.0;
+        art.font.atlas_size = [256, 32];
+        let mut units: Vec<u16> = chars.encode_utf16().collect();
+        units.sort_unstable();
+        units.dedup();
+        art.font.glyphs = units
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| guac_ir::interface::Glyph {
+                char: c,
+                step: 12.0,
+                offset: [0.0, 0.0],
+                size: [10.0, 20.0],
+                uv_min: [i as f32 * 0.04, 0.0],
+                uv_max: [i as f32 * 0.04 + 0.04, 0.6],
+                kern: [0; 4],
+            })
+            .collect();
+        art
+    }
 }
 
 /// The art loaded for the screen on show, or why there's none.
