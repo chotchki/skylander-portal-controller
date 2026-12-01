@@ -2040,15 +2040,19 @@ impl ScriptWorld {
                     return Ok(Value::Float(facing));
                 }
                 self.note_onto_itself(recv, at.other_point, a, b);
-                // Measured at another actor on its point, its own facing too
-                // (openspec AS.1420; stand-in ledger: `self-heading`): 205's
-                // monster doors put their second leaf along it. A hero keeps
-                // the zero vector's: his scripts ask it of his dummies.
+                // Measured at the actor that spawned it, on its point: its
+                // own facing too (openspec AS.1420; stand-in ledger:
+                // `self-heading`): 205's monster doors put their second leaf
+                // along it. Placed actors (214's padlocks) and a hero keep the
+                // zero vector's.
                 if let Some(h) = actor
                     && let Some(o) = at.other_point.and_then(|o| self.actor_of(Some(o)))
                     && o != h
                     && crate::viewport::onto_itself(a, b)
-                    && self.actors.contains_key(&h)
+                    && self
+                        .actors
+                        .get(&h)
+                        .is_some_and(|k| k.activator == Value::Entity(o))
                     && self.actors.contains_key(&o)
                     && engine.hero(h).is_none()
                     && engine.hero(o).is_none()
@@ -5991,10 +5995,10 @@ mod tests {
         assert_eq!(heading(&mut w, &mut e, pipe, floor), Value::Float(0.0));
     }
 
-    /// openspec AS.1420: an actor's heading at another actor on its own
-    /// point is its own facing too (205's monster door displaces its second
-    /// leaf along it), still noted as a look onto itself; a hair apart, the
-    /// line between them as before.
+    /// openspec AS.1420: an actor's heading at the actor that spawned it, on
+    /// its own point, is its own facing too (205's monster door displaces its
+    /// second leaf along it), still noted as a look onto itself; placed
+    /// there, or a hair apart, as before.
     #[test]
     fn an_actors_heading_at_another_on_its_point_is_its_facing() {
         let mut e = bench();
@@ -6005,7 +6009,7 @@ mod tests {
         a.angles.facing = 141.0;
         w.actors.insert(door, a.clone());
         a.angles.facing = 321.0;
-        w.actors.insert(leaf, a);
+        w.actors.insert(leaf, a.clone());
         let heading = |w: &mut ScriptWorld, e: &mut Bench| {
             w.get_member(
                 &at(
@@ -6019,6 +6023,11 @@ mod tests {
             )
             .unwrap()
         };
+        // Placed there, not spawned by the door (214's padlock targets at
+        // their pieces): the zero vector's, 0.
+        assert_eq!(heading(&mut w, &mut e), Value::Float(0.0));
+        // Spawned by it: its own facing.
+        w.actors.get_mut(&leaf).unwrap().activator = Value::Entity(door);
         assert_eq!(heading(&mut w, &mut e), Value::Float(321.0));
         assert_eq!(w.onto_itself().len(), 1);
         // Half a metre south of the door: the line, due -z, 180.
@@ -6037,6 +6046,7 @@ mod tests {
         let dummy = 0x6000_0033;
         let mut d = Actor::blank();
         d.angles.facing = 77.0;
+        d.activator = Value::Entity(HERO);
         w.actors.insert(dummy, d);
         w.actors.insert(HERO, Actor::blank());
         let at_him = w
