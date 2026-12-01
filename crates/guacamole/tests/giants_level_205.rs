@@ -7489,7 +7489,12 @@ fn level_205s_way_on_from_setup_004s_end_to_the_hub() {
         }
         let me = run.hero().pivot;
         let by = run.at(level_205::BY_DREADBEARD);
-        if cutscene_name(&run).is_none() && (me.x - by.x).hypot(me.z - by.z) > 3.0 {
+        // His loot's reports are accepted wherever he stands, as a kid
+        // presses on through them: walked from where Setup_005 left him
+        // he can stop short of Dreadbeard's spot (pressed into something on
+        // the way, AS.1425's walk), and the reports wait on the press.
+        let loot = behaviour(&run, level_205::DREADBEARD) == "wait for loot theatrics";
+        if cutscene_name(&run).is_none() && !loot && (me.x - by.x).hypot(me.z - by.z) > 3.0 {
             run.bench.view = (by.x - me.x).atan2(by.z - me.z).to_degrees();
             run.bench.hold_view = true;
             step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
