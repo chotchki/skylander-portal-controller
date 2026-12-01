@@ -5052,8 +5052,8 @@ thread_local! {
     static STEP_WATCH: std::cell::RefCell<Option<StepWatch>> =
         const { std::cell::RefCell::new(None) };
     /// The starter stones collected as the hero comes into the card house
-    /// (openspec AS.1385: the TV's `/api/_test/tv/card_starters`), so Fangs'
-    /// game isn't the tutorial and a win pays coins. Set for a run.
+    /// (openspec AS.1385: the TV's `/api/_test/tv/card_starters`), so the card
+    /// house pirate's game isn't the tutorial and a win pays coins. Set for a run.
     static STARTERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -6996,7 +6996,8 @@ fn level_205s_breakables_throw_their_own_debris() {
 }
 
 /// openspec AS.1385 (chotchki's capture `2026-11-29T19-58-05.194Z-pad`: the
-/// coins report after a game): Fangs' game won past the tutorial (the
+/// coins report after a game): the card house pirate's game won past the
+/// tutorial (the
 /// starter stones given in the card house, as the TV's starter route gives
 /// them) raises his coins report, and the TV's read of its counts is what
 /// his script handed the report: his `starting coins` and his loot's `loot
