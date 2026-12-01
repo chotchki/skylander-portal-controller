@@ -2448,21 +2448,18 @@ fn level_203s_breakables_throw_their_own_debris() {
     println!("load at end: {}", load());
 }
 
-/// openspec AS.1346: level 208's snow barrels and fire crystals throw their
-/// own debris, their archetype setups listed. Its snow pots' setup gives
-/// them their burst alone (its debris set undefined), so a pot throws
-/// nothing of its own by its script.
+/// openspec AS.1346: level 208's fire crystals throw their own debris, their
+/// archetype setup listed (the snow barrels' stays off, AS.1428). Its snow
+/// pots' setup gives them their burst alone (its debris set undefined), so
+/// a pot throws nothing of its own by its script.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_208s_breakables_throw_their_own_debris() {
     println!("load at start: {}", load());
-    let kinds = [
-        ("barrel_snow_intact(1)", "barrel_snow_debris"),
-        (
-            "elemental_crystal_fire_intact(11)",
-            "elemental_crystal_fire_debris",
-        ),
-    ];
+    let kinds = [(
+        "elemental_crystal_fire_intact(11)",
+        "elemental_crystal_fire_debris",
+    )];
     let names: Vec<&str> = kinds.iter().map(|k| k.0).collect();
     let broke = break_each("level_208_ice", &names);
     for ((name, made), (_, piece)) in broke.iter().zip(kinds) {

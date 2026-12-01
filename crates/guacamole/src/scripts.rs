@@ -3984,13 +3984,11 @@ pub const BREAKABLES_203: [&str; 4] = [
     "init_temp_troll_Tool_Chest",
 ];
 
-/// Level 208's snow barrels, fire crystals and snow pots (openspec
-/// AS.1346).
-pub const BREAKABLES_208: [&str; 3] = [
-    "init_temp_barrel_snow",
-    "init_temp_elemental_crystal_fire",
-    "init_temp_pottery_snow",
-];
+/// Level 208's fire crystals and snow pots (openspec AS.1346). The snow
+/// barrels' (`init_temp_barrel_snow`) stays off: listed, Setup_003's fight
+/// never ended, its foes left disabled (AS.1428).
+pub const BREAKABLES_208: [&str; 2] =
+    ["init_temp_elemental_crystal_fire", "init_temp_pottery_snow"];
 
 /// [`BREAKABLES_201`]'s, [`BREAKABLES_203`]'s or [`BREAKABLES_208`]'s for
 /// the level whose archive is `level`; none on a level without its own.
