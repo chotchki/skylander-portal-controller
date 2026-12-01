@@ -3855,6 +3855,7 @@ impl ScriptWorld {
                 );
                 a.position = b.pivot;
                 a.angles.facing = b.facing;
+                a.written_facing = b.facing;
                 a.velocity = b.walk.velocity;
                 continue;
             }
@@ -3875,6 +3876,7 @@ impl ScriptWorld {
             let grounded =
                 a.solid.interacts_with_level_mesh != 0 && people.binary_search(&h).is_ok();
             a.angles.facing = frame.facing;
+            a.written_facing = frame.facing;
             a.velocity = frame.velocity * FEET_PER_METRE;
             let ground = grounded
                 .then(|| {
@@ -4068,6 +4070,7 @@ impl ScriptWorld {
                 w.aim = Aim::Still;
                 if call.placement != h {
                     a.angles.facing = to.rem_euclid(360.0);
+                    a.written_facing = a.angles.facing;
                 }
                 Ok(Answer::Run {
                     receiver: None,
@@ -4075,7 +4078,12 @@ impl ScriptWorld {
                 })
             }
             None => {
+                // Kept as the script's (openspec AS.1325's review): hung on a
+                // tilted node, its facing reads back through `held_on_turn`,
+                // which turns `written_facing`; left behind, the turn never
+                // read as landed and the block waited for good.
                 a.angles.facing = to;
+                a.written_facing = to;
                 Ok(Answer::Run {
                     receiver: None,
                     result: None,
@@ -4114,6 +4122,7 @@ impl ScriptWorld {
         a.position = p;
         if let Some(f) = facing {
             a.angles.facing = f;
+            a.written_facing = f;
         }
         Ok(Answer::Done)
     }
@@ -4963,6 +4972,7 @@ impl ScriptWorld {
             let (p, f, v) = (b.pivot, b.facing, b.walk.velocity);
             a.position = p;
             a.angles.facing = f;
+            a.written_facing = f;
             a.velocity = v;
         }
     }
@@ -11824,6 +11834,81 @@ mod fight_tests {
         assert_eq!(
             (a.position, a.angles.facing),
             (Vec3::new(8.0, 0.0, -6.0), -90.0)
+        );
+    }
+
+    /// openspec AS.1325's review: an actor hung on a tilted node with its
+    /// facing written (a card stone's mark) reads its facing back through
+    /// `held_on_turn`, which turns the facing the script last wrote; a `turn
+    /// to` or a `teleport to` writes one too, so each reads back as asked.
+    /// Kept by the member write alone, a turn never read as landed (its
+    /// block waited for good) and a teleport's facing was dropped.
+    #[test]
+    fn a_hung_actor_turned_or_teleported_reads_the_facing_asked() {
+        let mut e = pit();
+        let mut w = world();
+        let stone = C2;
+        w.actors.insert(stone, Actor::blank());
+        let node = guac_motion::solid::euler([-30.0, 0.0, 5.0]);
+        w.set_nodes(
+            stone,
+            vec![NodePose {
+                at: Vec3::new(0.0, 0.5, 0.0),
+                turn: node,
+            }],
+        );
+        let mut m = Actor::blank();
+        m.attach = w.objs.value(Object::Node(stone, 0));
+        m.angles.facing = 90.0;
+        m.written_facing = 90.0;
+        m.turned_axes = Actor::FACING;
+        w.actors.insert(C1, m);
+        w.place_hung(&mut e);
+        // What a mark written to `f` from the start reads as.
+        let wanted = |f: f32| {
+            let mut a = Actor::blank();
+            a.angles.facing = f;
+            a.written_facing = f;
+            a.turned_axes = Actor::FACING;
+            a.held_on_turn(node)
+        };
+        let near = |a: Angles, b: Angles| {
+            let d = |x: f32, y: f32| {
+                let d = (x - y).rem_euclid(360.0);
+                d.min(360.0 - d)
+            };
+            d(a.facing, b.facing) < 1e-2 && d(a.tilt, b.tilt) < 1e-2 && d(a.roll, b.roll) < 1e-2
+        };
+        let turn = op(
+            Class::TurnTo,
+            C1,
+            vec![("_facingRHS", Some(Value::Float(30.0)))],
+            Vec::new(),
+        );
+        assert!(matches!(ask(&mut w, &mut e, &turn), Answer::Run { .. }));
+        w.place_hung(&mut e);
+        let read = w.angles(C1, &mut e).unwrap();
+        assert!(
+            near(read, wanted(30.0)),
+            "turned: {read:?} against {:?}",
+            wanted(30.0)
+        );
+        let teleport = op(
+            Class::TeleportTo,
+            C1,
+            vec![
+                ("_LHS", Some(Value::Object(WP))),
+                ("_facingRHS", Some(Value::Float(150.0))),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(ask(&mut w, &mut e, &teleport), Answer::Done);
+        w.place_hung(&mut e);
+        let read = w.angles(C1, &mut e).unwrap();
+        assert!(
+            near(read, wanted(150.0)),
+            "teleported: {read:?} against {:?}",
+            wanted(150.0)
         );
     }
 

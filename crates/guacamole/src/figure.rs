@@ -346,8 +346,17 @@ pub fn enter(vm: &mut Vm, world: &ScriptWorld) -> Result<bool, Halt> {
 /// clears it), the slot's `tag` pair 0 and its object info none (the next
 /// figure's definition makes its own). Each where the program has its
 /// place.
+///
+/// A slot the scripts' own `Portal - Exit Object` already took out (its
+/// `entered` 0: a card game's `Portal - Load Replacement Character Stream`)
+/// keeps the player's `loaded data` (openspec AS.1520): the figure is still
+/// on the portal and the board's restore loads his character back into the
+/// same slot, so nothing in the original clears that link. Cleared, the
+/// card pirate's `starting coins`, read through it the tick after the
+/// restore, came to 0 with gold on the figure.
 pub fn exit(vm: &mut Vm, world: &ScriptWorld) -> Result<(), Halt> {
     let loaded = slot_zero(vm)?;
+    let exited = vm.field(loaded, "entered").map(|v| vm.value(v)) == Some(Value::Int(0));
     vm.set_field(loaded, "entered", Value::Int(0));
     let pm = portal_manager(vm, world)?;
     let players: Vec<Value> = vm
@@ -355,7 +364,7 @@ pub fn exit(vm: &mut Vm, world: &ScriptWorld) -> Result<(), Halt> {
         .and_then(|s| vm.set(s))
         .map(<[Value]>::to_vec)
         .unwrap_or_default();
-    for player in players {
+    for player in players.into_iter().filter(|_| !exited) {
         let player = vm.value(player);
         if vm.field(player, "loaded data").map(|v| vm.value(v)) == Some(vm.value(loaded)) {
             vm.set_reference(player, "loaded data", Value::Null);

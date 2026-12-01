@@ -5051,6 +5051,10 @@ thread_local! {
     /// TV reads them), set for its run and taken after.
     static STEP_WATCH: std::cell::RefCell<Option<StepWatch>> =
         const { std::cell::RefCell::new(None) };
+    /// The starter stones collected as the hero comes into the card house
+    /// (openspec AS.1385: the TV's `/api/_test/tv/card_starters`), so the card
+    /// house pirate's game isn't the tutorial and a win pays coins. Set for a run.
+    static STARTERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// [`fangs_games_with`] with the hero given back as `back` gives him
@@ -5113,6 +5117,12 @@ fn fangs_games_backed(
         step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
     }
     assert!(run.hero().pivot.y < -300.0, "in the card house");
+    if STARTERS.get() {
+        let given = run
+            .with_host(guacamole::card_game::give_starter_stones)
+            .unwrap_or_else(|h| panic!("the starter stones: {h}"));
+        assert!(given, "the starter stones given");
+    }
     if spare.is_some() {
         run.swap_to()
             .unwrap_or_else(|h| panic!("the spare swapped in: {h}"));
@@ -6982,6 +6992,140 @@ fn level_205s_breakables_throw_their_own_debris() {
         assert!(!made.is_empty(), "{target}: no {debris}");
     }
     assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1385 (chotchki's capture `2026-11-29T19-58-05.194Z-pad`: the
+/// coins report after a game): the card house pirate's game won past the
+/// tutorial (the
+/// starter stones given in the card house, as the TV's starter route gives
+/// them) raises his coins report, and the TV's read of its counts is what
+/// his script handed the report: his `starting coins` and his loot's `loot
+/// value`, read on the step the report came. The hero given back in the
+/// TV's order ([`cards::TvBack`]), `starting coins` is the gold his figure
+/// held before the game (openspec AS.1520: the give-back's take-off once
+/// cleared the player's `loaded data` his pirate reads it through the tick
+/// after the restore, and the start read 0); the gain is 0, his reward
+/// tiers holding nothing (no script on the disc as linked fills `tier
+/// rewards`).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_won_game_past_the_tutorial_raises_the_coins_report_with_his_counts() {
+    println!("load at start: {}", load());
+    STARTERS.set(true);
+    type Seen = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+    let seen: Seen = Default::default();
+    let first: std::rc::Rc<
+        std::cell::RefCell<Option<(guacamole::card_game::CoinCounts, i32, i32)>>,
+    > = Default::default();
+    // His figure's gold as the board came up.
+    let gold: std::rc::Rc<std::cell::Cell<Option<i32>>> = Default::default();
+    // The board's last behaviour before the coins came: the harness's game
+    // record keeps the planned game alone (a loss's replay ends it), so the
+    // win is read off the board here (seed 2 loses three boards first).
+    let last_board: std::rc::Rc<std::cell::RefCell<Option<String>>> = Default::default();
+    let (into, at, held, board) = (
+        seen.clone(),
+        first.clone(),
+        gold.clone(),
+        last_board.clone(),
+    );
+    STEP_WATCH.set(Some(Box::new(move |r: &Run| {
+        if held.get().is_none() && cards::board(r).is_some() {
+            held.set(r.figure_values().map(|v| v.gold as i32));
+        }
+        if let Some(b) = cards::board(r)
+            && at.borrow().is_none()
+        {
+            *board.borrow_mut() = Some(b);
+        }
+        let Some(c) = guacamole::card_game::loot_up(&r.vm, &r.world).and_then(|l| l.coin_counts)
+        else {
+            return;
+        };
+        let pid = r.placement(guacamole::level_205::CARD_HOUSE_PIRATE);
+        let loc = |n: &str| r.vm.local(pid, n).map(|v| r.vm.value(v));
+        let int =
+            |v: Option<guac_script::Value>| v.and_then(|v| v.as_f32()).map_or(0, |f| f as i32);
+        let start = int(loc("starting coins"));
+        let gain = int(loc("loot earned")
+            .and_then(|e| r.vm.field(e, "loot value"))
+            .map(|v| r.vm.value(v)));
+        let mut a = at.borrow_mut();
+        if a.is_none() {
+            let player = loc("player");
+            let stale = match player {
+                Some(guac_script::Value::Entity(e)) => {
+                    r.vm.placement_of(e)
+                        .map(|id| (r.vm.removed(id), Some(id) == r.minion))
+                }
+                _ => None,
+            };
+            into.borrow_mut().push(format!(
+                "step {}: counts {c:?}; his starting coins {start}, loot value {gain}; \
+                 his loot earned {:?}; his player (removed, the hero joined now) {stale:?}",
+                r.steps,
+                loc("loot earned")
+            ));
+            *a = Some((c, start, gain));
+        }
+    })));
+    let mut back = cards::TvBack::new(TV_BACK_DELAY, true);
+    let p = fangs_games_backed(
+        &[(Some(cards::Policy::Strong), FANGS_SEEDS[2])],
+        30_000,
+        &|r| behaviour(r, guacamole::level_205::CARD_HOUSE_PIRATE) == "wait for igc",
+        true,
+        Some(&mut back),
+        None,
+    );
+    STEP_WATCH.set(None);
+    STARTERS.set(false);
+    println!(
+        "his gold as the board came: {:?}; the give-back {back:?}",
+        gold.get()
+    );
+    for l in seen.borrow().iter() {
+        println!("{l}");
+    }
+    for g in &p.games {
+        println!("game {g:?}");
+    }
+    let gs = global(&p.run, "Game Systems");
+    let rewards = gs
+        .and_then(|g| p.run.vm.field(g, "card game rewards"))
+        .map(|v| p.run.vm.value(v));
+    for tier in [
+        "card rewards - rare",
+        "card rewards - uncommon",
+        "card rewards - common",
+    ] {
+        let n = rewards
+            .and_then(|r| p.run.vm.field(r, tier))
+            .map(|v| p.run.vm.value(v))
+            .and_then(|t| p.run.vm.field(t, "tier rewards"))
+            .map(|v| p.run.vm.value(v))
+            .and_then(|v| p.run.vm.set(v).map(|s| s.len()));
+        println!("{tier}: {n:?} rewards");
+    }
+    assert!(p.stops.is_empty(), "{:#?}", p.stops);
+    let (c, start, gain) = first
+        .take()
+        .expect("the coins report raised after a won game past the tutorial");
+    assert_eq!(
+        (c.start, c.gained),
+        (start, gain),
+        "the read is his script's counts"
+    );
+    assert_eq!(
+        last_board.borrow().as_deref(),
+        Some(cards::WON),
+        "the coins after a won board"
+    );
+    let gold = gold.get().expect("his figure's gold as the board came");
+    assert!(gold > 0, "gold on him before the game: {gold}");
+    assert_eq!(c.start, gold, "the start is the gold he held");
+    assert_eq!(c.gained, 0, "his reward tiers pay nothing");
     println!("load at end: {}", load());
 }
 

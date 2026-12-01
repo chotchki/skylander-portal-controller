@@ -722,8 +722,8 @@ fn drawn(app: &mut App) -> (Vec<String>, Vec<&'static str>) {
 /// openspec AS.1323 (chotchki's playtest of 2026-11-29, capture
 /// `2026-11-29T20-28-43.168Z-pad`: the announcer's call at a win and no
 /// banner): over a won board the board's own report is drawn as its stage
-/// raises it, the bar first, its two lines from stage 5, the box from 6
-/// and the score line in it from 8, the strip still under it; no report,
+/// raises it, the bar first, its two lines from stage 6, the box from 7
+/// and the score line in it from 9 (openspec AS.1520), the strip still under it; no report,
 /// no banner.
 #[test]
 fn a_won_boards_report_raises_its_banner_by_its_stages() {
@@ -747,14 +747,22 @@ fn a_won_boards_report_raises_its_banner_by_its_stages() {
         "lines wait: {words:?}"
     );
     assert!(!roots.contains(&"report box"));
+    // Branch 5 spawns the lines and moves the stage on (openspec AS.1520):
+    // at 5 its wait still runs.
     app.world_mut().resource_mut::<CardRead>().report = Some(report(5));
+    let (words, _) = drawn(&mut app);
+    assert!(!words.iter().any(|w| w == "Test won"), "{words:?}");
+    app.world_mut().resource_mut::<CardRead>().report = Some(report(6));
     let (words, roots) = drawn(&mut app);
     assert!(words.iter().any(|w| w == "Test won") && words.iter().any(|w| w == "Test pirate"));
     assert!(!roots.contains(&"report box"), "{roots:?}");
-    app.world_mut().resource_mut::<CardRead>().report = Some(report(6));
+    app.world_mut().resource_mut::<CardRead>().report = Some(report(7));
     let (_, roots) = drawn(&mut app);
     assert!(roots.contains(&"report box") && !roots.contains(&"report score"));
     app.world_mut().resource_mut::<CardRead>().report = Some(report(8));
+    let (_, roots) = drawn(&mut app);
+    assert!(!roots.contains(&"report score"), "{roots:?}");
+    app.world_mut().resource_mut::<CardRead>().report = Some(report(9));
     let (words, roots) = drawn(&mut app);
     assert!(roots.contains(&"report score"), "{roots:?}");
     assert!(
@@ -797,18 +805,22 @@ fn the_coins_report_draws_its_count_not_its_title() {
     assert_eq!(coins(7).shown(), 120, "counting");
     assert_eq!(coins(8).shown(), 155);
     assert!(!coins(6).gain_up() && coins(7).gain_up());
-    // No gain read: the coin alone, no numbers.
+    // A gain of 0 (openspec AS.1520: a repeat win's empty reward tiers):
+    // his total and the gain both, as the update shows them.
     app.world_mut().resource_mut::<CardRead>().loot = Some(LootShown {
         coins: Some(card_game::CoinCounts {
-            start: 0,
+            start: 41,
             gained: 0,
             stage: 9,
         }),
         ..loot(9)
     });
-    let (_, roots) = drawn(&mut app);
-    assert!(roots.contains(&"coins"), "{roots:?}");
-    assert!(!roots.contains(&"coins total") && !roots.contains(&"coins gained"));
+    let (words, roots) = drawn(&mut app);
+    assert!(
+        roots.contains(&"coins total") && roots.contains(&"coins gained"),
+        "{roots:?}"
+    );
+    assert!(words.iter().any(|w| w == "41"), "his total: {words:?}");
     // The reward card's title is drawn as before.
     app.world_mut().resource_mut::<CardRead>().loot = Some(LootShown {
         card_title: Some("Test collected".into()),
@@ -817,4 +829,240 @@ fn the_coins_report_draws_its_count_not_its_title() {
     let (words, _) = drawn(&mut app);
     assert!(words.iter().any(|w| w == "Test collected"), "{words:?}");
     assert!(!words.iter().any(|w| w == "ZZ"));
+}
+
+/// The physical rect (left, right, top, bottom) of every node `of` names,
+/// and of every glyph (an image cut from an atlas) under it.
+fn rects_of(world: &mut World, of: &'static str) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
+    let rect = |n: &ComputedNode, t: &UiGlobalTransform| {
+        let (c, half) = (t.translation, n.size() / 2.0);
+        [c.x - half.x, c.x + half.x, c.y - half.y, c.y + half.y]
+    };
+    let mut roots = world.query::<(Entity, &CardScreenRoot, &ComputedNode, &UiGlobalTransform)>();
+    let named: Vec<(Entity, [f32; 4])> = roots
+        .iter(world)
+        .filter(|r| r.1.0 == of)
+        .map(|(e, _, n, t)| (e, rect(n, t)))
+        .collect();
+    let mut glyphs = world.query::<(Entity, &ImageNode, &ComputedNode, &UiGlobalTransform)>();
+    let mut parents = world.query::<&ChildOf>();
+    let mut under = |world: &World, mut e: Entity, top: Entity| loop {
+        if e == top {
+            return true;
+        }
+        match parents.get(world, e) {
+            Ok(p) => e = p.parent(),
+            Err(_) => return false,
+        }
+    };
+    let cut: Vec<(Entity, [f32; 4])> = glyphs
+        .iter(world)
+        .filter(|g| g.1.rect.is_some())
+        .map(|(e, _, n, t)| (e, rect(n, t)))
+        .collect();
+    let inside = cut
+        .into_iter()
+        .filter(|(e, _)| named.iter().any(|(top, _)| under(world, *e, *top)))
+        .map(|(_, r)| r)
+        .collect();
+    (named.into_iter().map(|(_, r)| r).collect(), inside)
+}
+
+/// openspec AS.1410 (the review's `t1`: the score line drawn through the
+/// disc's bitmap font showed nothing in the report's box): laid out at the
+/// TV's size, the board report's score line and lines and the coins'
+/// numbers in the bitmap font each lay out a glyph a character, each glyph
+/// with a size and inside its box.
+#[test]
+fn the_reports_bitmap_lines_lay_out_inside_their_boxes() {
+    use crate::test_support::tv::portal_app_scaled;
+    use guac_server::config::WindowMode;
+    let mut app = portal_app_scaled(1920, 1080, 1.0, WindowMode::Tv, Default::default());
+    let font = crate::completion::Art::for_tests_with_glyphs(
+        std::collections::HashMap::new(),
+        "TestwonpiraBx0123456789:+",
+    );
+    let art = CardArt {
+        hand: None,
+        score: None,
+        prompt: Some(font),
+        report: None,
+    };
+    let pen = {
+        let world = app.world();
+        Pen::new(world.resource::<TvAssets>(), world.resource::<TvTheme>())
+    };
+    let report = ReportShown {
+        won: true,
+        stage: 9,
+        line: Some("Test won".into()),
+        name: Some("Test pirate".into()),
+        score: Some("Test 5 : 4".into()),
+    };
+    let coins = card_game::CoinCounts {
+        start: 120,
+        gained: 35,
+        stage: 9,
+    };
+    {
+        let mut commands = app.world_mut().commands();
+        spawn_report(&mut commands, &pen, &art, &report);
+        commands
+            .spawn((Node::default(), CardScreenRoot("coins panel")))
+            .with_children(|p| spawn_coins(p, &pen, &art, coins));
+    }
+    for _ in 0..3 {
+        app.update();
+    }
+    let world = app.world_mut();
+    // openspec AS.1520: the line and the name each where the update hangs
+    // it, the name's glyphs wholly under the line's, their middles the
+    // update's 32 units (64 px at the TV's 1080) apart.
+    let (_, line) = rects_of(world, "report line");
+    let (_, name) = rects_of(world, "report name");
+    let mid = |g: &[[f32; 4]]| (g[0][2] + g[0][3]) / 2.0;
+    let line_bottom = line.iter().map(|g| g[3]).fold(f32::MIN, f32::max);
+    let name_top = name.iter().map(|g| g[2]).fold(f32::MAX, f32::min);
+    assert!(
+        name_top >= line_bottom,
+        "the name under the line: {line:?} {name:?}"
+    );
+    assert!(
+        (mid(&name) - mid(&line) - (REPORT_NAME_Y - REPORT_LINE_Y) * UNIT).abs() < 1.5,
+        "{line:?} {name:?}"
+    );
+    let (boxes, _) = rects_of(world, "report box");
+    let [bx] = boxes[..] else {
+        panic!("one report box: {boxes:?}");
+    };
+    for (of, text, within) in [
+        ("report score", "Test5:4", Some(bx)),
+        ("report line", "Testwon", None),
+        ("report name", "Testpirate", None),
+        ("coins total", "155", None),
+        ("coins gained", "+35", None),
+    ] {
+        let (named, glyphs) = rects_of(world, of);
+        assert_eq!(named.len(), 1, "{of} drawn once: {named:?}");
+        assert_eq!(
+            glyphs.len(),
+            text.len(),
+            "{of}: a glyph a character: {glyphs:?}"
+        );
+        for g in &glyphs {
+            assert!(
+                g[1] - g[0] > 1.0 && g[3] - g[2] > 1.0,
+                "{of}: a glyph laid out: {g:?}"
+            );
+            if let Some(b) = within {
+                assert!(
+                    g[0] >= b[0] && g[1] <= b[1] && g[2] >= b[2] && g[3] <= b[3],
+                    "{of}: inside its box {b:?}: {g:?}"
+                );
+            }
+        }
+    }
+}
+
+/// openspec AS.1411 (chotchki's capture `2026-11-29T20-28-43.168Z-pad`: a
+/// banner?): the report's pieces slide as `UI - Theatrical Report - Card
+/// Game - Update` slides them, each from its stage's coming: the bar up from
+/// below and settling, the lines in from the left (the name slower), the box
+/// up and settling, the bar down again from stage 12.
+#[test]
+fn the_reports_pieces_slide_by_their_stages() {
+    let mut clock = ReportClock::default();
+    let at = |c: &ReportClock, p, t| report_offset(p, c, t);
+    let near = |a: Vec2, b: Vec2| a.distance(b) < 0.01;
+    clock.note(Some(0), 10.0);
+    assert!(near(
+        at(&clock, ReportPiece::Bar, 10.0),
+        Vec2::new(0.0, 735.0)
+    ));
+    let mid = at(&clock, ReportPiece::Bar, 10.25).y;
+    assert!(mid < 735.0 && mid > -15.0, "rising: {mid}");
+    assert!(near(
+        at(&clock, ReportPiece::Bar, 10.5),
+        Vec2::new(0.0, -15.0)
+    ));
+    assert!(near(
+        at(&clock, ReportPiece::Bar, 10.6),
+        Vec2::new(0.0, 5.0)
+    ));
+    assert!(
+        near(at(&clock, ReportPiece::Bar, 11.0), Vec2::ZERO),
+        "at rest"
+    );
+    // Branch 4's wait (stage 5): the lines not spawned yet (openspec
+    // AS.1520).
+    clock.note(Some(5), 11.5);
+    assert!(near(
+        at(&clock, ReportPiece::Line, 11.9),
+        Vec2::new(-900.0, 0.0)
+    ));
+    // The lines from stage 6, the name slower than the line.
+    clock.note(Some(6), 12.0);
+    assert!(near(
+        at(&clock, ReportPiece::Line, 12.0),
+        Vec2::new(-900.0, 0.0)
+    ));
+    assert!(near(at(&clock, ReportPiece::Line, 12.3), Vec2::ZERO));
+    assert!(
+        at(&clock, ReportPiece::Name, 12.3).x < -1.0,
+        "the name still coming"
+    );
+    assert!(near(at(&clock, ReportPiece::Name, 12.7), Vec2::ZERO));
+    // A later stage's respawn doesn't start them again.
+    clock.note(Some(7), 13.0);
+    assert!(near(at(&clock, ReportPiece::Line, 13.0), Vec2::ZERO));
+    assert!(near(
+        at(&clock, ReportPiece::Box, 13.0),
+        Vec2::new(0.0, 985.0)
+    ));
+    assert!(near(
+        at(&clock, ReportPiece::Box, 13.5),
+        Vec2::new(0.0, -15.0)
+    ));
+    clock.note(Some(8), 13.6);
+    assert!(near(at(&clock, ReportPiece::Box, 13.7), Vec2::ZERO));
+    assert!(near(at(&clock, ReportPiece::Bar, 14.0), Vec2::ZERO));
+    clock.note(Some(12), 20.0);
+    assert!(
+        near(at(&clock, ReportPiece::Bar, 20.5), Vec2::new(0.0, 1035.0)),
+        "out"
+    );
+    // Gone: the clock starts again with the next report.
+    clock.note(None, 30.0);
+    assert!(clock.came.is_empty());
+}
+
+/// openspec AS.1411: the drawn report's pieces carry their slides (the bar
+/// on the report's root, so all on it rides with it).
+#[test]
+fn the_drawn_reports_pieces_carry_their_slides() {
+    let mut app = show_app();
+    app.init_resource::<ReportClock>();
+    at_stop(&mut app, "won", None);
+    app.world_mut().resource_mut::<CardRead>().report = Some(ReportShown {
+        won: true,
+        stage: 8,
+        line: Some("Test won".into()),
+        name: Some("Test pirate".into()),
+        score: Some("Test 5 : 4".into()),
+    });
+    app.update();
+    let world = app.world_mut();
+    let mut q = world.query::<(&ReportPiece, Option<&CardScreenRoot>)>();
+    let mut got: Vec<(ReportPiece, Option<&'static str>)> =
+        q.iter(world).map(|(p, r)| (*p, r.map(|r| r.0))).collect();
+    got.sort_by_key(|g| g.0 as u8);
+    assert_eq!(
+        got,
+        vec![
+            (ReportPiece::Bar, Some("report")),
+            (ReportPiece::Line, None),
+            (ReportPiece::Name, None),
+            (ReportPiece::Box, Some("report box")),
+        ]
+    );
 }

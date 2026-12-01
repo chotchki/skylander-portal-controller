@@ -1129,8 +1129,8 @@ impl CoinCounts {
 /// 2026-11-29, capture `2026-11-29T20-28-43.168Z-pad`), `UI - Theatrical
 /// Report - Card Game - Update` on a reporter of the board's, raised at
 /// `won` and at `lost`: a bar slid in, its 3D stack and god-ray on it,
-/// the won or lost line and the opponent's name on it from stage 5, a box
-/// under it from stage 6 holding the score line from stage 8. Strings are
+/// the won or lost line and the opponent's name on it from stage 6, a box
+/// under it from stage 7 holding the score line from stage 9. Strings are
 /// the interface's objects, read at run time; the score line is built as
 /// the update builds it, the label, the higher score, the colon string
 /// and the lower, spaced.
@@ -1152,12 +1152,16 @@ pub const CARD_REPORT_SCORE: &str = "UI TR Card Game Score";
 pub const CARD_REPORT_COLON: &str = "letter_s_(04)_Colon";
 
 impl CardReport {
+    // The update's branch for stage N runs once the slide the last branch
+    // started has ended and moves the stage on to N + 1, so what branch N
+    // spawns is up from stage N + 1 (openspec AS.1520): the lines from
+    // branch 5's, the box from 6's, the score line from 8's.
     /// The stage from which the bar's two lines are up.
-    pub const LINES_AT: i32 = 5;
+    pub const LINES_AT: i32 = 6;
     /// The stage from which the box under the bar is up.
-    pub const BOX_AT: i32 = 6;
+    pub const BOX_AT: i32 = 7;
     /// The stage from which the score line is in the box.
-    pub const SCORE_AT: i32 = 8;
+    pub const SCORE_AT: i32 = 9;
 }
 
 /// The board's end report while its reporter lives (openspec AS.1323).
