@@ -90,8 +90,9 @@ fn stick_reach(run: &mut Run) -> f32 {
 /// openspec AS.155, AS.1501: chapter 1's lip by the first hat box, past a
 /// rim with nothing under his pivot, where his walkable check refuses every
 /// heading (the rim stands over his feet as a wall whose far side is the
-/// drop). His scripts set him back on his trail at once, with no drop, as
-/// the oracle's do a hero over nothing (AS.1501), and the stick walks him.
+/// drop). His gravity slides him off it, and over nothing his scripts set
+/// him back on his trail at once, with no drop, as the oracle's do a hero
+/// over nothing (AS.1501), and the stick walks him.
 /// Before AS.155 he read a gap of 0 there, stood, and only turned on the
 /// spot for good; before AS.1501 he slid off and fell first.
 #[test]
