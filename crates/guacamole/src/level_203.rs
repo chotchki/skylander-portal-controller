@@ -731,7 +731,11 @@ mod tests {
         let files = Files::default();
         let on = level_config(Mode::Play, &files, 5, LEVEL);
         assert!(on.whitelist.lists("TEMP_trigger_boss", "C:/l/Unlisted.ai"));
-        for name in ["Lock_Template_control_room", "boss_drill_master", "Auric_203"] {
+        for name in [
+            "Lock_Template_control_room",
+            "boss_drill_master",
+            "Auric_203",
+        ] {
             assert!(!start(LEVEL).any(|n| n == name), "{name}");
             assert!(!on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }

@@ -2237,7 +2237,10 @@ fn hold_toward(
         step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
         top = top.max(run.hero().pivot.y);
     }
-    panic!("held toward {view} {cap} steps for nothing, at {}", run.hero().pivot);
+    panic!(
+        "held toward {view} {cap} steps for nothing, at {}",
+        run.hero().pivot
+    );
 }
 
 /// The control room's door, up until its lock is solved.
@@ -2270,7 +2273,11 @@ fn to_the_control_rooms_door(stops: &mut Vec<String>) -> Run {
     println!("onto the plateau at {} (top {top})", run.hero().pivot);
     assert!(top > 48.0, "the blocks' pads threw him: {top}");
     for b in blocks {
-        assert_eq!(behaviour(&run, b), "wait here forever", "{b} out and holding");
+        assert_eq!(
+            behaviour(&run, b),
+            "wait here forever",
+            "{b} out and holding"
+        );
     }
     // Trigger_07_top_high, just ahead, brings the top-high sets back.
     walk(&mut run, stops, &[(24.3, -300.0)], &mut |_| {});
@@ -2283,13 +2290,27 @@ fn to_the_control_rooms_door(stops: &mut Vec<String>) -> Run {
     walk(
         &mut run,
         stops,
-        &[(24.0, -283.0), (26.0, -278.0), (35.0, -278.0), (42.0, -280.0)],
+        &[
+            (24.0, -283.0),
+            (26.0, -278.0),
+            (35.0, -278.0),
+            (42.0, -280.0),
+        ],
         &mut |run| carried |= behaviour(run, "new_conveyor(22)") == "escalate",
     );
     assert!(carried, "new_conveyor(22) runs under him");
-    walk(&mut run, stops, &[(45.0, -291.0), (46.7, -294.2)], &mut |_| {});
+    walk(
+        &mut run,
+        stops,
+        &[(45.0, -291.0), (46.7, -294.2)],
+        &mut |_| {},
+    );
     assert!(run.hero().pivot.y < 28.0, "on Setup_010's floor");
-    assert_eq!(run.health().unwrap_or(0.0), before, "nothing on the way hurts");
+    assert_eq!(
+        run.health().unwrap_or(0.0),
+        before,
+        "nothing on the way hurts"
+    );
     run
 }
 
@@ -2389,13 +2410,16 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     walk(
         &mut run,
         &mut stops,
-        &[(-279.0, -486.0), (-294.0, -486.0), (-295.0, -479.0), (-296.3, -476.8)],
+        &[
+            (-279.0, -486.0),
+            (-294.0, -486.0),
+            (-295.0, -479.0),
+            (-296.3, -476.8),
+        ],
         &mut |run| pressed |= behaviour(run, "button_control_room") == "simple camera pan",
     );
     assert!(pressed, "the button pressed");
-    let stage = run
-        .vm
-        .local(run.placement("Setup_010_Controller"), "stage");
+    let stage = run.vm.local(run.placement("Setup_010_Controller"), "stage");
     assert_eq!(stage, Some(guac_script::Value::Int(1)), "Setup_010 let go");
     for f in finals {
         assert_ne!(behaviour(&run, f), "removed", "{f} brought back");
@@ -2404,7 +2428,12 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     walk(
         &mut run,
         &mut stops,
-        &[(-295.0, -479.0), (-294.0, -486.0), (-279.0, -486.0), (-272.0, -476.8)],
+        &[
+            (-295.0, -479.0),
+            (-294.0, -486.0),
+            (-279.0, -486.0),
+            (-272.0, -476.8),
+        ],
         &mut |_| {},
     );
     hold_toward(&mut run, &mut stops, 90.0, 600, &mut |run| {
@@ -2497,7 +2526,10 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     println!("on the apex at {} (top {top})", run.hero().pivot);
     assert!(top > 55.0, "the final blocks' pads threw him: {top}");
     assert!(back, "the apex's back trigger behind him");
-    assert!(run.health().unwrap_or(0.0) >= before, "the blocks hurt no one");
+    assert!(
+        run.health().unwrap_or(0.0) >= before,
+        "the blocks hurt no one"
+    );
     // Down onto the boss floor and in to its trigger.
     let mut woke = None;
     walk(
@@ -2517,7 +2549,10 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
             }
         },
     );
-    println!("on the boss floor at {}, its trigger woke at {woke:?}", run.hero().pivot);
+    println!(
+        "on the boss floor at {}, its trigger woke at {woke:?}",
+        run.hero().pivot
+    );
     assert!(run.hero().pivot.y > 57.0, "on the boss floor");
     assert!(woke.is_some(), "TEMP_trigger_boss woke");
     for _ in 0..300u32 {
