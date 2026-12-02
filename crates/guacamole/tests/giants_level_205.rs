@@ -7722,3 +7722,145 @@ fn level_205s_way_on_from_setup_004s_end_to_the_hub() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// Setup_005's foes, taken off once a wave has had its time
+/// ([`level_205s_far_yards_waves_knock_him_off_its_edge_and_back`]).
+const FAR_YARD_FOES: [&str; 26] = [
+    "Enemy_Biclops_Heavy_S2(6)",
+    "Enemy_Biclops_Heavy_S2(7)",
+    "Enemy_Cyclops_Near(10)",
+    "Enemy_Cyclops_Near(11)",
+    "Enemy_Cyclops_Near(12)",
+    "Enemy_Cyclops_Near(23)",
+    "Enemy_Cyclops_Near(24)",
+    "Enemy_Cyclops_Near(25)",
+    "Enemy_Cyclops_Near(26)",
+    "Enemy_Elf_Heavy_S2(6)",
+    "Enemy_Elf_Heavy_S2(7)",
+    "Enemy_Elf_Lobber(11)",
+    "Enemy_Elf_Lobber(12)",
+    "Enemy_Elf_Lobber(13)",
+    "Enemy_Elf_Lobber(14)",
+    "Enemy_Elf_Lobber(17)",
+    "Enemy_Elf_Lobber(18)",
+    "Enemy_Chompy(17)",
+    "Enemy_Chompy(18)",
+    "Enemy_Chompy(19)",
+    "Enemy_Chompy(20)",
+    "Enemy_Chompy(21)",
+    "Enemy_Chompy(22)",
+    "Enemy_Chompy(23)",
+    "Enemy_Chompy(24)",
+    "Enemy_Chompy(25)",
+];
+
+/// Where an elf's hit carried a standing hero over the far yard's west
+/// edge, which has no wall and nothing under it (openspec AS.1423).
+const FAR_YARD_EDGE: Vec3 = Vec3::new(-43.80, 42.36, -84.06);
+
+/// openspec AS.1562: on the far yard's west edge, standing and attacking
+/// at chotchki's point-21 place through Setup_005's six waves, the hits
+/// that knock him over the edge set him back on the yard the step after,
+/// as the original sets back a hero a bite carries past an open edge
+/// (AS.1501); he never drops under the yard, and the waves run to the
+/// controller's end. On the base he fell to the floor of the world five
+/// times in 12,000 steps and Setup_005 slept on each fall. Each wave's
+/// foes are taken off 2,500 steps after it opens (standing alone he
+/// swings through two), his health topped up under 150; a stall of 6,000
+/// steps on one controller behaviour ends it.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_far_yards_waves_knock_him_off_its_edge_and_back() {
+    println!("load before: {}", load());
+    let mut stops = Vec::new();
+    let mut run = joined_205(&mut stops);
+    for k in 0..400u32 {
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+    }
+    run.put(Vec3::new(-27.0, 42.36, -93.0), 180.0);
+    let ctl = "Setup_005_Controller";
+    let (mut put, mut last, mut since) = (None, String::new(), 0u32);
+    let (mut lowest, mut setbacks, mut ended) = (f32::MAX, Vec::new(), None);
+    for k in 0..30_000u32 {
+        let scene = cutscene_name(&run).is_some();
+        if put.is_none()
+            && k > 200
+            && !scene
+            && behaviour(&run, ctl) != "check if pan done equals 1"
+        {
+            run.put(FAR_YARD_EDGE, 270.0);
+            put = Some(run.steps);
+        }
+        if let (Some(hp), Some(m)) = (run.health(), run.minion)
+            && hp < 150.0
+        {
+            guacamole::scripts::set_health(&mut run.vm, m, 250);
+        }
+        let attack = put.is_some() && k % 40 < 20;
+        let before = run.hero().pivot;
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, 0.0),
+            [attack, false, false, scene && k % 20 == 10],
+        );
+        let p = run.hero().pivot;
+        if put.is_some() {
+            lowest = lowest.min(p.y);
+            if p.distance(before) > 1.0 && before.x < FAR_YARD_EDGE.x {
+                setbacks.push((run.steps, before, p));
+            }
+        }
+        let b = behaviour(&run, ctl);
+        if b == "removed" {
+            ended = Some(run.steps);
+            break;
+        }
+        if b != last {
+            println!("step {}: {ctl} {b}, he at {p}", run.steps);
+            last = b;
+            since = 0;
+        }
+        since += 1;
+        assert!(since < 6000, "stalled at {last} by step {}", run.steps);
+        if put.is_some() && k.is_multiple_of(2500) {
+            let up: Vec<&str> = FAR_YARD_FOES
+                .iter()
+                .copied()
+                .filter(|n| !matches!(behaviour(&run, n).as_str(), "removed" | "asleep" | "-"))
+                .collect();
+            for n in &up {
+                let (h, _) = run.placed(n);
+                run.vm.remove(h);
+                let obj = run
+                    .world
+                    .handles()
+                    .iter()
+                    .find(|(_, v)| **v == h)
+                    .map(|(o, _)| *o);
+                if let Some(o) = obj {
+                    run.world.take_off(o);
+                }
+            }
+        }
+    }
+    println!(
+        "put at {put:?}; ended {ended:?}; set back {} times {:?}; lowest {lowest:.3}; load after: {}",
+        setbacks.len(),
+        &setbacks[..setbacks.len().min(6)],
+        load()
+    );
+    // Where each set-back put him, and how far past the edge each began
+    // (the as-knock-back review: his trail's newest point each time).
+    for (k, from, to) in &setbacks {
+        println!("  set back at step {k}: from {from} to {to}");
+    }
+    assert!(stops.is_empty(), "{stops:?}");
+    assert!(ended.is_some(), "Setup_005 never ended");
+    assert!(!setbacks.is_empty(), "no hit knocked him past the edge");
+    assert!(lowest > 40.0, "he fell: lowest {lowest}");
+}

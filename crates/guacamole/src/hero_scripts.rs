@@ -1886,6 +1886,8 @@ pub(crate) fn step_scripts(
         Ok(r) => stopped.extend(r.stopped),
         Err(h) => stopped.push(h),
     }
+    // The heroes a hit's knock set going this step (openspec AS.1562).
+    guacamole::knock::note_knocks(vm, &mut host);
     // A level's end where the host doesn't run the original's (openspec
     // AS.15): a listed cutscene skipped, the level end's level asked for.
     match guacamole::level_end::step(vm, &mut host) {

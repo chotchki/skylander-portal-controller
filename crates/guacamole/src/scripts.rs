@@ -774,6 +774,9 @@ pub struct ScriptWorld {
     /// The heroes whose walk a script set this step (openspec AU.37): the
     /// engine's own model leaves it as written ([`ScriptWorld::engine_walk`]).
     pub(crate) walk_written: std::collections::HashSet<Handle>,
+    /// The VM's step [`crate::knock::note_knocks`] last read its knocks to
+    /// (openspec AS.1562).
+    pub(crate) knocks_read: Option<u64>,
     /// What the static member being read is read under ([`Host::told`]):
     /// the running placement, or the object a tell's block tells.
     pub(crate) told: Value,
@@ -1156,6 +1159,7 @@ impl ScriptWorld {
             scene_walks: HashMap::new(),
             scene_bodies: HashMap::new(),
             walk_written: std::collections::HashSet::new(),
+            knocks_read: None,
             told: Value::Null,
             interface: None,
             warps: Vec::new(),
@@ -5339,6 +5343,12 @@ pub fn init_chain(
     config: Config,
 ) -> Vm {
     let mut vm = Vm::new(program.clone(), config);
+    // A hit's knock read off its call (openspec AS.1562), the hero's
+    // autoaims beside it (AS.1042: the TV's capture reads them).
+    vm.watch_call(crate::knock::KNOCK_MACRO);
+    for m in crate::aim::AIM_MACROS {
+        vm.watch_call(m);
+    }
     for p in &files.placed {
         if let Some(&h) = handles.get(&p.obj) {
             vm.name_object(p.obj, h);

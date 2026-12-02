@@ -502,6 +502,8 @@ struct Snap {
     music: Option<Obj>,
     /// The music tracks playing (`mu_*`), each with its sequence's rate.
     tracks: Vec<(String, f32)>,
+    /// A hit's knock his (openspec AS.1562, guac-motion `Hero::knock`).
+    knocked: bool,
 }
 
 /// The first fight's combat music watcher (`snd_combat_watcher_213.ai`, its
@@ -668,6 +670,7 @@ impl Run {
             k,
             hero: self.hero().pivot,
             hero_facing: self.hero().facing,
+            knocked: self.hero().knock.is_some(),
             ball,
             health: self.health().unwrap_or(0.0),
             hero_speed: {
@@ -3525,12 +3528,15 @@ fn a_bite_plays_his_hurt_and_its_length_holds_him_no_longer() {
             .any(|h| h.walking.is_some_and(|w| w < h.reaction)),
         "walking again in his reaction: {held:?}"
     );
-    // A Giant's (Crusher), his hurt one clip (0.43 s), the same walk at
-    // them: the four nip at him, which hurts nothing, and go down under his
-    // feet, so none bites him and his hurt never plays here (on the Mac at
-    // level 1 neither does Tree Rex's, here or among level 214's pods).
+    // A Giant's (Crusher), his hurt one clip (0.43 s), standing at anchor B
+    // as the original's was read (openspec AS.1560, level 213, the
+    // as-knock-back lane's oracle session g2: Crusher swapped in standing,
+    // the four bit him 6 times in 900 flips, 11 to 14 each, Chompies (4),
+    // (1) and (3) at 2.62 m, and he never moved). Walked on the stick a Giant
+    // went off the pit's edge before any came.
     let (giant, gsnaps) = fight(Script {
         character: Some(CRUSHER),
+        walk: None,
         ..script(None)
     });
     let ghurt = giant.rig.palette.duration(41);
@@ -3540,11 +3546,8 @@ fn a_bite_plays_his_hurt_and_its_length_holds_him_no_longer() {
         .clip_at(41, 0.0)
         .map(|(c, _)| c.name.clone());
     let ghurts = hurts_on(&giant);
-    println!(
-        "Crusher's hurt {gname:?}, {ghurt:?} s; bites {:?}; hurts started {ghurts:?}",
-        bites_of(&gsnaps)
-    );
-    bite_holds(&gsnaps, "Crusher");
+    let gbites = bites_of(&gsnaps);
+    println!("Crusher's hurt {gname:?}, {ghurt:?} s; bites {gbites:?}; hurts started {ghurts:?}");
     for f in [0usize, 100, 300, 600, 900] {
         if let Some(s) = gsnaps.iter().find(|s| s.k == f as i64) {
             let c: Vec<String> = s
@@ -3560,24 +3563,44 @@ fn a_bite_plays_his_hurt_and_its_length_holds_him_no_longer() {
                     )
                 })
                 .collect();
-            println!("  Crusher at F0 + {f}: the four {c:?}");
+            println!("  Crusher at F0 + {f}: the four {c:?}, he at {}", s.hero);
         }
-    }
-    for (length, _) in &ghurts {
-        assert_eq!(Some(*length), ghurt, "his own clip's length");
     }
     assert!(
         ghurt.is_some(),
         "a Giant's hurt is a clip of his palette's own"
     );
-    assert!(bites_of(&gsnaps).is_empty(), "no Chompy bites a Giant");
+    assert!(gbites.len() >= 3, "the four bite a Giant: {gbites:?}");
+    for (k, took) in &gbites {
+        assert!(
+            (11.0..=14.0).contains(took),
+            "a bite at F0 + {k} took {took}"
+        );
+    }
+    assert!(!ghurts.is_empty(), "a bite plays his hurt");
+    for (length, _) in &ghurts {
+        assert_eq!(Some(*length), ghurt, "his own clip's length");
+    }
+    // No bite knocks a Giant: his resistance turns each away before it
+    // writes a velocity or a time, so no knock holds him at a step's end
+    // (one with no time would clear within its step on the ground, so
+    // `knock::tests` is what holds that none marks him; the as-knock-back
+    // review), and from his first bite on he stands where he was.
     assert!(
-        gsnaps.iter().any(|s| s
-            .chompies
-            .iter()
-            .any(|c| c.beh.as_deref() == Some("attack - nip"))),
-        "they nip at him"
+        gsnaps.iter().all(|s| !s.knocked),
+        "a bite's knock marked on a Giant at F0 + {:?}",
+        gsnaps.iter().find(|s| s.knocked).map(|s| s.k)
     );
+    let first = gbites[0].0;
+    let stood = gsnaps.iter().find(|s| s.k == first).unwrap().hero;
+    for s in gsnaps.iter().filter(|s| s.k >= first) {
+        assert!(
+            (s.hero - stood).length() < 0.1,
+            "pushed at F0 + {}: {} from {stood}",
+            s.k,
+            s.hero
+        );
+    }
     println!("load after: {}", load());
 }
 
@@ -5971,4 +5994,92 @@ fn probe_the_dialogue() {
                 .map(|(_, gl)| format!("{gl:?}").chars().take(300).collect::<String>())
         );
     }
+}
+
+/// Where anchor B's pit ends with nothing under it (openspec AS.1501): a
+/// walkable edge opening west, no wall, no ground under it at any depth.
+const PIT_EDGE_X: f32 = -11.67;
+
+/// openspec AS.1562: a bite that carries a standing hero past an open edge
+/// sets him back on the ground at once, as the original's does (level 213 at
+/// anchor B, the as-205-mac lane's oracle reads k1 to k3: carried 1.2 m past
+/// the pit's west edge, back on the ground 2.7 to 2.9 m inside within 2
+/// frames, never lower). Set down 0.7 m inside the edge facing out, the four
+/// come for him; a bite takes him past it, he's back inside on the ground
+/// within 3 steps each time and never drops under the pit's floor.
+#[test]
+#[ignore = "reads GUAC_GIANTS_DUMP"]
+fn a_bite_past_the_pits_open_edge_sets_him_back_on_the_ground() {
+    let (mut run, _) = joined(Mode::Strict);
+    // Each time he's past the edge: the step, where, and the steps until
+    // he's back inside on the ground.
+    let mut crossings: Vec<(u32, Vec3, Option<u32>)> = Vec::new();
+    let mut lowest = f32::MAX;
+    let mut hp = None;
+    for k in 0..OPENING + 3000 {
+        if k == ROUTE[4].0 {
+            let mut waited = 0;
+            while guacamole::anchors::route_waits(
+                Some(k),
+                ROUTE[4].0,
+                run.world.holds_sounds_of(LEVEL) && guacamole::anchors::scene_holds(&run.vm),
+                waited,
+            ) {
+                run.bench.pads[0] = stick(Stick::CENTRED);
+                run.step().unwrap();
+                waited += 1;
+            }
+        }
+        if let Some((_, at, f)) = ROUTE.iter().find(|r| r.0 == k) {
+            run.put(Vec3::from_array(*at), *f);
+        }
+        if k == ROUTE[4].0 || k == OPENING {
+            for (name, at, f) in ANCHOR_B {
+                run.set_at(name, Vec3::from_array(at), f);
+            }
+        }
+        if k == OPENING {
+            run.alert_in(FIRST_ALERT);
+            run.put(Vec3::new(PIT_EDGE_X + 0.72, 22.4, -21.06), 270.0);
+        }
+        run.bench.pads[0] = stick(Stick::CENTRED);
+        run.step().unwrap();
+        if k < OPENING {
+            continue;
+        }
+        let t = k - OPENING;
+        let now = run.health();
+        if now != hp {
+            println!("step {t}: health {hp:?} -> {now:?} at {}", run.hero().pivot);
+            hp = now;
+        }
+        let p = run.hero().pivot;
+        lowest = lowest.min(p.y);
+        let past = p.x < PIT_EDGE_X - 0.2;
+        match crossings.last_mut() {
+            Some((at, _, back @ None)) if !past && run.hero().footing.supported => {
+                *back = Some(t - *at);
+                println!("step {t}: back on the ground at {p}");
+            }
+            Some((_, _, None)) => {
+                if t.is_multiple_of(50) {
+                    println!("step {t}: still out at {p}");
+                }
+            }
+            _ if past => {
+                println!("step {t}: past the edge at {p}");
+                crossings.push((t, p, None));
+            }
+            _ => {}
+        }
+    }
+    println!("crossings {crossings:?}; lowest {lowest:.3}");
+    assert!(!crossings.is_empty(), "no bite took him past the edge");
+    for (at, p, back) in &crossings {
+        assert!(
+            back.is_some_and(|b| b <= 3),
+            "past the edge at step {at} ({p}): back {back:?}"
+        );
+    }
+    assert!(lowest > 22.3, "he fell: lowest {lowest}");
 }

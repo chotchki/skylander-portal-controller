@@ -519,6 +519,9 @@ impl Run {
         }
         let r =
             self.with_host(|vm, host| player_loop.walk_with(vm, host, joined, &mut stopped, then));
+        // The heroes a hit's knock set going this step, as the TV's step
+        // marks them (openspec AS.1562).
+        self.with_host(|vm, host| guacamole::knock::note_knocks(vm, host));
         assert!(stopped.is_empty(), "strict mode stops by halting");
         // The level's end where the host doesn't run the original's, as the
         // TV's step makes it (openspec AS.15).
@@ -592,6 +595,8 @@ impl Run {
         }
         let r =
             self.with_host(|vm, host| player_loop.walk_with(vm, host, joined, &mut stopped, then));
+        // The heroes a hit's knock set going this step (openspec AS.1562).
+        self.with_host(|vm, host| guacamole::knock::note_knocks(vm, host));
         if let Err(h) = self.with_host(guacamole::level_end::step) {
             stopped.push(h);
         }
