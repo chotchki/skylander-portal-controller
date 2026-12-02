@@ -397,6 +397,12 @@ pub struct Hero {
     pub catch: FallCatch,
     /// Where he walked (AS.264): a replacement takes the last hero's.
     pub trail: Trail,
+    /// A hit's knock carrying him (openspec AS.1562): the seconds of it
+    /// left, set the step `Combat - Knockback` writes his velocity
+    /// ([`Hero::knocked`]), gone once it's run out with him on the ground.
+    /// While it's set, none under him reads as the ground finder's miss
+    /// ([`Hero::knocked_over_nothing`]).
+    pub knock: Option<f32>,
     /// His last step's move over its step, m/s.
     pub velocity: Vec3,
     /// His last step's walk as the move solved it against what it met, m/s
@@ -438,6 +444,7 @@ impl Hero {
             last_ground: None,
             catch: FallCatch::default(),
             trail: Trail::default(),
+            knock: None,
             footing: Footing {
                 supported: false,
                 height: None,
@@ -971,6 +978,34 @@ impl Hero {
         self.velocity = (self.pivot - start) / step;
         self.solved = moved.velocity;
         self.look(seam, exclude, surfaces, walking, airborne, step);
+        self.knock_step(step);
+    }
+
+    /// A hit's knock sets him going for `seconds` (openspec AS.1562: the
+    /// knock time `Combat - Knockback` returns, the step it writes his
+    /// velocity).
+    pub fn knocked(&mut self, seconds: f32) {
+        self.knock = Some(seconds.max(0.0));
+    }
+
+    /// The knock's time runs on; once it's out and he stands on the ground
+    /// (a rim alone isn't ground), his walk is his own again and it's gone.
+    fn knock_step(&mut self, step: f32) {
+        if let Some(left) = &mut self.knock {
+            *left -= step;
+            if *left <= 0.0 && self.footing.supported && !self.on_a_lip() {
+                self.knock = None;
+            }
+        }
+    }
+
+    /// A knock has carried him over nothing (openspec AS.1562): no ground
+    /// under him and nothing holding him up, the knock still his. The
+    /// original sets such a hero back on his trail at once, never lower
+    /// (level 213's oracle, AS.1501), where a hero who walks, jumps or is put
+    /// over nothing falls. Stand-in ledger: `fall-reset`.
+    pub fn knocked_over_nothing(&self) -> bool {
+        self.knock.is_some() && !self.footing.supported && self.fallen().is_some()
     }
 
     /// How far he's fallen below the last ground under him, metres, with
@@ -1220,6 +1255,63 @@ mod catch {
         let moved_to = h.catch.next.unwrap();
         assert_ne!(moved_to, first);
         assert_eq!(h.catch.safe, Some(first), "a step behind");
+    }
+
+    /// AS.1562: a knock that carries him off the floor's edge leaves him
+    /// over nothing, knocked; the same move with no knock, his own walk off
+    /// it, is a plain fall. Each step until he's off is still on the floor.
+    #[test]
+    fn a_knock_off_the_edge_is_known_over_nothing() {
+        let world = floor();
+        for knock in [None, Some(0.3)] {
+            let mut h = walked(&world, 2);
+            h.pivot.x = 4.6;
+            h.settle(&world, &[]);
+            if let Some(t) = knock {
+                h.knocked(t);
+            }
+            h.walk.velocity = Vec3::X * 40.0;
+            let mut over = None;
+            for k in 0..30 {
+                h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+                if h.fallen().is_some() && !h.footing.supported {
+                    over = Some(k);
+                    break;
+                }
+                assert!(!h.knocked_over_nothing(), "on the floor at step {k}");
+            }
+            assert!(over.is_some(), "never off the floor: {}", h.pivot);
+            assert_eq!(h.knocked_over_nothing(), knock.is_some(), "{knock:?}");
+        }
+    }
+
+    /// AS.1562: the knock's gone once its time is out with him on the
+    /// ground, and not before: in its time, or off the ground, it holds.
+    #[test]
+    fn a_knock_ends_on_the_ground_once_its_time_is_out() {
+        let world = floor();
+        let mut h = walked(&world, 2);
+        h.knocked(0.1);
+        for _ in 0..5 {
+            h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+        }
+        assert!(h.knock.is_some(), "in its time");
+        for _ in 0..2 {
+            h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+        }
+        assert_eq!(h.knock, None, "out, on the ground");
+        // Out of time off the ground: held until he's down.
+        h.knocked(0.0);
+        h.pivot = Vec3::new(20.0, 0.0, 0.0);
+        for _ in 0..3 {
+            h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+        }
+        assert!(h.knock.is_some(), "over nothing at {}", h.pivot);
+        assert!(h.knocked_over_nothing());
+        h.pivot = Vec3::ZERO;
+        h.settle(&world, &[]);
+        h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+        assert_eq!(h.knock, None, "down");
     }
 
     /// AS.264: his trail keeps a point each half metre he moves on the

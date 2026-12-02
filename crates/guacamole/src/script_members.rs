@@ -2082,6 +2082,20 @@ impl ScriptWorld {
                     if hero.footing.supported && !hero.on_a_lip() {
                         return Ok(Value::Float(0.0));
                     }
+                    // A hit's knock carried him over nothing: the ground
+                    // finder's miss, its ground left as far under as it
+                    // looks, so the minion's fall check, past its 225 ft,
+                    // sets him back on his trail the step he's there, as the
+                    // original does a hero a bite carries past an open edge
+                    // (openspec AS.1562; level 213's oracle, AS.1501: back on
+                    // the ground within 2 frames, never lower). Walked,
+                    // jumped or put over nothing he falls as before.
+                    // Stand-in ledger: `fall-reset`.
+                    if hero.knocked_over_nothing() {
+                        return Ok(Value::Float(
+                            guac_motion::ground::FINDER_REACH * FEET_PER_METRE,
+                        ));
+                    }
                     // With none under him, how far he's fallen: gravity acts
                     // on him, and the minion's fall check sets him back on
                     // his trail once it's past its 225 ft (openspec AS.146).
@@ -11301,6 +11315,14 @@ mod fight_tests {
         assert!(gap(&mut e, false, None) >= 1.0, "over nothing");
         let deep = guac_motion::edge::WALKABLE_RANGE + 1.0;
         assert!(gap(&mut e, true, Some(deep)) > 225.0, "a rim over the deep");
+        // openspec AS.1562: a knock's hero over nothing reads the finder's
+        // miss, past the minion's 225 ft at once; on a rim, or on the
+        // ground, the knock changes nothing.
+        e.hero.as_mut().unwrap().knocked(0.3);
+        assert!(gap(&mut e, false, None) > 225.0, "knocked over nothing");
+        let rim = gap(&mut e, true, None);
+        assert!((1.0..225.0).contains(&rim), "knocked on a rim: {rim}");
+        assert_eq!(gap(&mut e, true, Some(0.005)), 0.0, "knocked on the ground");
     }
 
     #[test]
