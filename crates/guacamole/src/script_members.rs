@@ -4950,8 +4950,8 @@ impl ScriptWorld {
         } else {
             Vec::new()
         };
-        // One search a step for the whole world: a full one costs about
-        // 12 ms on 203, so the rest wait their turn.
+        // One search a step for the whole world: a full one costs 12-24 ms
+        // (203, 201), so the rest wait their turn.
         let mut searched = false;
         for h in walkers {
             let own: Vec<BodyId> = engine.body(h).into_iter().collect();
@@ -5296,7 +5296,7 @@ pub const NODES: u32 = 32;
 /// before its way round is looked for (openspec AS.1543), and how long
 /// after a search that found none.
 const PRESSED_STEPS: i32 = 30;
-const NO_WAY_STEPS: i32 = 120;
+const NO_WAY_STEPS: i32 = 300;
 /// A way is dropped once the hero stands this far from where it was found
 /// for, metres, or once it's been walked this many steps.
 const WAY_MOVED: f32 = 3.0;

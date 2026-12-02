@@ -58,8 +58,10 @@ pub fn sees(seam: &dyn PhysicsSeam, a: Vec3, b: Vec3, grid: &Grid, exclude: &[Bo
 }
 
 /// Whether a creature can walk straight from `a` to `b`: it sees `b`, and
-/// every half cell along the line has walkable ground under it within a
-/// step of the last.
+/// every half cell along the line short of `b` has walkable ground under it
+/// within a step of the last (`b` itself may stand over none: openspec
+/// AS.1543, 201's hero at Setup_005 stood on the crack between two floors,
+/// no ground under his pivot, and no search could end at him).
 pub fn walkable_line(
     seam: &dyn PhysicsSeam,
     a: Vec3,
@@ -73,7 +75,7 @@ pub fn walkable_line(
     let flat = Vec3::new(b.x - a.x, 0.0, b.z - a.z);
     let n = (flat.length() / (grid.cell * 0.5)).ceil().max(1.0) as usize;
     let mut y = a.y;
-    for i in 1..=n {
+    for i in 1..n {
         let t = i as f32 / n as f32;
         let p = Vec3::new(a.x + flat.x * t, y, a.z + flat.z * t);
         match floor(seam, p, grid, exclude) {
@@ -398,6 +400,36 @@ mod tests {
             way.iter().any(|p| p.z < -10.0),
             "round the near end, not through the slit: {way:?}"
         );
+    }
+
+    #[test]
+    fn a_hero_over_a_crack_between_two_floors_is_reached() {
+        // Two floors meet at x 3 with a 0.2 m crack he stands over; the
+        // wall of `walled` between.
+        let w = ParryWorld::new(&[
+            block(
+                1,
+                BodyKind::Static,
+                Vec3::new(-30.0, -1.0, -30.0),
+                Vec3::new(2.9, 0.0, 30.0),
+            ),
+            block(
+                2,
+                BodyKind::Static,
+                Vec3::new(3.1, -1.0, -30.0),
+                Vec3::new(30.0, 0.0, 30.0),
+            ),
+            block(
+                3,
+                BodyKind::Static,
+                Vec3::new(-0.5, 0.0, -10.0),
+                Vec3::new(0.5, 3.0, 10.0),
+            ),
+        ])
+        .unwrap();
+        let (from, to) = (Vec3::new(-3.0, 0.0, 6.0), Vec3::new(3.0, 0.0, 6.0));
+        let way = find(&w, from, to, &Grid::CREATURE, &[]).expect("round to him");
+        assert!(way.iter().any(|p| p.z > 10.0), "{way:?}");
     }
 
     #[test]
