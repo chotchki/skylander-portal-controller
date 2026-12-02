@@ -3525,12 +3525,15 @@ fn a_bite_plays_his_hurt_and_its_length_holds_him_no_longer() {
             .any(|h| h.walking.is_some_and(|w| w < h.reaction)),
         "walking again in his reaction: {held:?}"
     );
-    // A Giant's (Crusher), his hurt one clip (0.43 s), the same walk at
-    // them: the four nip at him, which hurts nothing, and go down under his
-    // feet, so none bites him and his hurt never plays here (on the Mac at
-    // level 1 neither does Tree Rex's, here or among level 214's pods).
+    // A Giant's (Crusher), his hurt one clip (0.43 s), standing at anchor B
+    // as the original's was read (openspec AS.1560, level 213, the
+    // as-knock-back lane's oracle session g2: Crusher swapped in standing,
+    // the four bit him 6 times in 900 flips, 11 to 14 each, Chompies (4),
+    // (1) and (3) at 2.62 m, and he never moved). Walked on the stick a Giant
+    // went off the pit's edge before any came.
     let (giant, gsnaps) = fight(Script {
         character: Some(CRUSHER),
+        walk: None,
         ..script(None)
     });
     let ghurt = giant.rig.palette.duration(41);
@@ -3540,11 +3543,8 @@ fn a_bite_plays_his_hurt_and_its_length_holds_him_no_longer() {
         .clip_at(41, 0.0)
         .map(|(c, _)| c.name.clone());
     let ghurts = hurts_on(&giant);
-    println!(
-        "Crusher's hurt {gname:?}, {ghurt:?} s; bites {:?}; hurts started {ghurts:?}",
-        bites_of(&gsnaps)
-    );
-    bite_holds(&gsnaps, "Crusher");
+    let gbites = bites_of(&gsnaps);
+    println!("Crusher's hurt {gname:?}, {ghurt:?} s; bites {gbites:?}; hurts started {ghurts:?}");
     for f in [0usize, 100, 300, 600, 900] {
         if let Some(s) = gsnaps.iter().find(|s| s.k == f as i64) {
             let c: Vec<String> = s
@@ -3560,24 +3560,35 @@ fn a_bite_plays_his_hurt_and_its_length_holds_him_no_longer() {
                     )
                 })
                 .collect();
-            println!("  Crusher at F0 + {f}: the four {c:?}");
+            println!("  Crusher at F0 + {f}: the four {c:?}, he at {}", s.hero);
         }
-    }
-    for (length, _) in &ghurts {
-        assert_eq!(Some(*length), ghurt, "his own clip's length");
     }
     assert!(
         ghurt.is_some(),
         "a Giant's hurt is a clip of his palette's own"
     );
-    assert!(bites_of(&gsnaps).is_empty(), "no Chompy bites a Giant");
-    assert!(
-        gsnaps.iter().any(|s| s
-            .chompies
-            .iter()
-            .any(|c| c.beh.as_deref() == Some("attack - nip"))),
-        "they nip at him"
-    );
+    assert!(gbites.len() >= 3, "the four bite a Giant: {gbites:?}");
+    for (k, took) in &gbites {
+        assert!(
+            (10.0..=15.0).contains(took),
+            "a bite at F0 + {k} took {took}"
+        );
+    }
+    assert!(!ghurts.is_empty(), "a bite plays his hurt");
+    for (length, _) in &ghurts {
+        assert_eq!(Some(*length), ghurt, "his own clip's length");
+    }
+    // No bite pushes a Giant: from his first bite on he stands where he was.
+    let first = gbites[0].0;
+    let stood = gsnaps.iter().find(|s| s.k == first).unwrap().hero;
+    for s in gsnaps.iter().filter(|s| s.k >= first) {
+        assert!(
+            (s.hero - stood).length() < 0.1,
+            "pushed at F0 + {}: {} from {stood}",
+            s.k,
+            s.hero
+        );
+    }
     println!("load after: {}", load());
 }
 
