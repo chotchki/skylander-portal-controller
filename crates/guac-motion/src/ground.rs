@@ -62,10 +62,6 @@ pub const GROUND_FACING: f32 = 0.3;
 /// Where the snap sets him, and how far it reaches.
 pub const SNAP_HEIGHT: f32 = 0.01;
 pub const SNAP_REACH: f32 = 0.375;
-
-/// How far down the ground finder's ray looks, metres (ag-motion section 2,
-/// as read): past it the finder misses and leaves its ground far under.
-pub const FINDER_REACH: f32 = 160.0;
 /// His lean's rate, degrees a second.
 pub const LEAN_RATE: f32 = 120.0;
 /// Within this (degrees) his lean counts as settled on a slope, so the push
@@ -171,15 +167,8 @@ pub fn find_seeing(
     grow: f32,
     exclude: &[BodyId],
 ) -> Option<Ground> {
-    let hit = ray_seeing(
-        seam,
-        at + Vec3::Y * 0.1,
-        Vec3::NEG_Y,
-        FINDER_REACH,
-        grow,
-        exclude,
-    )
-    .or_else(|| ray_seeing(seam, at, Vec3::Y, 80.0, grow, exclude))?;
+    let hit = ray_seeing(seam, at + Vec3::Y * 0.1, Vec3::NEG_Y, 160.0, grow, exclude)
+        .or_else(|| ray_seeing(seam, at, Vec3::Y, 80.0, grow, exclude))?;
     let normal = if hit.normal.y < -0.05 {
         -hit.normal
     } else {

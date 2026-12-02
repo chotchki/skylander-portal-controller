@@ -87,17 +87,15 @@ fn stick_reach(run: &mut Run) -> f32 {
     best
 }
 
-/// openspec AS.155, AS.1501: chapter 1's lip by the first hat box, past a
-/// rim with nothing under his pivot, where his walkable check refuses every
-/// heading (the rim stands over his feet as a wall whose far side is the
-/// drop). His gravity slides him off it, and over nothing his scripts set
-/// him back on his trail at once, with no drop, as the oracle's do a hero
-/// over nothing (AS.1501), and the stick walks him.
-/// Before AS.155 he read a gap of 0 there, stood, and only turned on the
-/// spot for good; before AS.1501 he slid off and fell first.
+/// openspec AS.155: chapter 1's lip by the first hat box, past a rim with
+/// nothing under his pivot, where his walkable check refuses every heading
+/// (the rim stands over his feet as a wall whose far side is the drop). His
+/// gravity slides him off it and he falls; his scripts set him back on his
+/// trail and the stick walks him. Before, he read a gap of 0 there, stood,
+/// and only turned on the spot for good.
 #[test]
 #[ignore = "reads the Giants dump"]
-fn off_a_lip_his_scripts_set_him_back_at_once() {
+fn off_a_lip_he_falls_and_his_scripts_set_him_back() {
     let t = std::time::Instant::now();
     println!("load at start: {}", load());
     let mut run = joined(CHAPTER_1);
@@ -120,7 +118,7 @@ fn off_a_lip_his_scripts_set_him_back_at_once() {
         assert!(stops.is_empty(), "{stops:#?}");
         lowest = lowest.min(run.hero().pivot.y);
         let h = run.hero();
-        if h.footing.supported && !h.on_a_lip() {
+        if lip.y - lowest > 10.0 && h.footing.supported && !h.on_a_lip() {
             back = Some(k);
             break;
         }
@@ -129,12 +127,7 @@ fn off_a_lip_his_scripts_set_him_back_at_once() {
         "off {lip}, down to y {lowest:.1}, back after {back:?} at {}",
         run.hero().pivot
     );
-    assert!(
-        back.is_some_and(|k| k < 3),
-        "set back at once: {back:?}, at {}",
-        run.hero().pivot
-    );
-    assert!(lip.y - lowest < 0.5, "fell {}", lip.y - lowest);
+    assert!(back.is_some(), "still at {}", run.hero().pivot);
     assert!(
         run.hero().pivot.distance(stood) < 15.0,
         "where he'd stood: {}",
@@ -365,9 +358,7 @@ fn no_knock_at_chapter_1s_rims_kills_the_stick() {
     let tally = knocked(CHAPTER_1, 36, f32::MAX);
     assert!(tally.moved > 0 && tally.fell > 0, "{tally:?}");
     assert!(tally.dead.is_empty(), "{:#?}", tally.dead);
-    // Set back at once once over nothing (openspec AS.1501), one knock of 97
-    // leaves him at rest by a rim, the stick still walking him (AS.1561).
-    assert!(tally.rested <= 1, "resting on a rim: {tally:?}");
+    assert_eq!(tally.rested, 0, "resting on a rim: {tally:?}");
 }
 
 /// openspec AS.155: level 214's, the same.
@@ -441,17 +432,13 @@ fn a_knock_onto_a_lip_doesnt_leave_him_on_it() {
             run.hero().pivot.distance(at),
             run.hero().pivot
         );
-        // Set back on his trail at once once over nothing (openspec AS.1501)
-        // he may come to rest by the rim he was knocked off: the stick must
-        // still walk him off it.
         if run.hero().on_a_lip() {
             scene_out(&mut run);
             let reach = stick_reach(&mut run);
-            println!(
+            panic!(
                 "at rest on a rim: {}, the stick walking him {reach} m",
                 run.hero().pivot
             );
-            assert!(reach > 0.1, "a dead stick on a rim at {}", run.hero().pivot);
         }
     }
     println!(
@@ -562,14 +549,9 @@ fn a_hero_under_the_level_is_set_back() {
     for _ in 0..3 {
         run.step_play().unwrap();
     }
-    // Over nothing with nothing holding him up, the finder's miss sets him
-    // back at once (openspec AS.1501, the oracle's set-back within 2 frames).
-    let back = run.hero().pivot;
-    println!(
-        "3 steps on at {back:?}, the ground at {:?}",
-        run.hero().footing.height
-    );
-    assert!(back.y > 20.0, "not set back at once: {back:?}");
+    let height = run.hero().footing.height;
+    println!("the ground at {height:?}");
+    assert!(height.is_some_and(|h| h < -60.0), "{height:?}");
     for _ in 0..30 {
         run.step_play().unwrap();
     }

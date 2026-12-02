@@ -2082,23 +2082,11 @@ impl ScriptWorld {
                     if hero.footing.supported && !hero.on_a_lip() {
                         return Ok(Value::Float(0.0));
                     }
-                    // With none under him and nothing holding him up, the
-                    // ground finder's miss: its ground left as far under as
-                    // it looks, so the minion's fall check, past its 225 ft,
-                    // sets him back on his trail the step he's over nothing,
-                    // as the original does a hero a bite carries past an open
-                    // edge (openspec AS.1501: level 213's oracle, set back on
-                    // the ground within 2 frames, never lower). Held up by a
-                    // rim alone (AS.155) he reads how far he's fallen, so his
-                    // gravity slides him off: level 201's walk past the
-                    // channel's special block crosses rims with nothing under
-                    // his pivot. Stand-in ledger: `fall-reset`.
+                    // With none under him, how far he's fallen: gravity acts
+                    // on him, and the minion's fall check sets him back on
+                    // his trail once it's past its 225 ft (openspec AS.146).
                     if let Some(fallen) = hero.fallen() {
-                        return Ok(Value::Float(if hero.footing.supported {
-                            (fallen * FEET_PER_METRE).max(1.0)
-                        } else {
-                            guac_motion::ground::FINDER_REACH * FEET_PER_METRE
-                        }));
+                        return Ok(Value::Float((fallen * FEET_PER_METRE).max(1.0)));
                     }
                 }
                 // From another actor's body: the gap between the two solids
@@ -11309,12 +11297,8 @@ mod fight_tests {
             0.0,
             "a ledge's drop in reach"
         );
-        // Over nothing with nothing holding him up, the finder's miss reads
-        // past the minion's 225 ft at once (openspec AS.1501); on a rim, how
-        // far he's fallen, a foot at least.
-        let rim = gap(&mut e, true, None);
-        assert!((1.0..225.0).contains(&rim), "a rim over nothing: {rim}");
-        assert!(gap(&mut e, false, None) > 225.0, "over nothing");
+        assert!(gap(&mut e, true, None) >= 1.0, "a rim over nothing");
+        assert!(gap(&mut e, false, None) >= 1.0, "over nothing");
         let deep = guac_motion::edge::WALKABLE_RANGE + 1.0;
         assert!(gap(&mut e, true, Some(deep)) > 225.0, "a rim over the deep");
     }
