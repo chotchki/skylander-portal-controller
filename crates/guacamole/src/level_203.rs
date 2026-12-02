@@ -298,9 +298,11 @@ pub const MID: [&str; 28] = [
 /// off the alcove's lip the snake blocks slide in and out of the pit's edge,
 /// one a second, and block d's pad (spawned on it) throws him over the gap;
 /// past the last block `Trigger_06_top_mid` brings back the top-mid area's
-/// sets. The alcove's own gate (`enemy_gate_aux_alcove`, on the generic
-/// listing) is a back gate nothing here opens: the teleporter behind it is
-/// the side pocket's way back up, off the way.
+/// sets. The alcove's own spike gate (`enemy_gate_aux_alcove`, on the
+/// generic listing) holds him off `TeleporterStart(1)`, whose pair ends on
+/// the boss floor by `enemy_gate_BOSS`: no script on this stretch opens it
+/// (no `open_set`, no name, no gate registry), so the way on is the snake
+/// (openspec AS.1542).
 pub const TOP: [&str; 32] = [
     "new_conveyor(18)",
     "Trigger_crushers_beta_once",
