@@ -763,7 +763,7 @@ When a creature's script turns it and moves it from its own place on one step, t
 - **THEN** it runs round where it stands, its run's clip playing, and never stands still facing one way
 
 ### Requirement: A chasing creature walks round a wall to the hero
-A creature whose script chases a hero and that stands pressed 2 s with no straight line to him SHALL walk a way round over walkable ground, never through a shut gate or off a drop it can't walk, and a creature with a clear line SHALL move as it did before. No step SHALL pay more than about 1 ms for the search: 203's Chompies came round the stairs' wall and bit after 889 steps, and no search step on 201-214 passed 1 ms.
+A creature whose script chases a hero and that stands pressed 2 s with no straight line to him SHALL walk a way round over walkable ground, never through a shut gate or off a drop it can't walk, and a creature with a clear line SHALL move as it did before. No step SHALL pay more than about 1 ms for the search: 203's Chompies came round the stairs' wall and bit after 891 steps, and no search step on 201-214 passed about 1 ms.
 
 #### Scenario: 203's stairs' wall
 - **WHEN** the hero stands behind the stairs' wall as Setup_009's Chompies land
