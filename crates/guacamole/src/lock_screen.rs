@@ -67,10 +67,9 @@ fn open(
     let shows = pads.is_some_and(|p| p.shows());
     let up = shows
         && world.is_some_and(|w| {
-            w.lock_puzzles
-                .live
-                .as_ref()
-                .is_some_and(|l| l.puzzle.is_some() && matches!(l.phase, Phase::Playing | Phase::Rating(_)))
+            w.lock_puzzles.live.as_ref().is_some_and(|l| {
+                l.puzzle.is_some() && matches!(l.phase, Phase::Playing | Phase::Rating(_))
+            })
         });
     if open.0 != up {
         open.0 = up;
@@ -80,12 +79,12 @@ fn open(
 /// The press a frame's input makes on the board, if any.
 pub(crate) fn press_of(input: TvInput) -> Option<Press> {
     match input {
-        TvInput::Move(CompassOctant::West | CompassOctant::NorthWest | CompassOctant::SouthWest) => {
-            Some(Press::Turn(Turn::Left))
-        }
-        TvInput::Move(CompassOctant::East | CompassOctant::NorthEast | CompassOctant::SouthEast) => {
-            Some(Press::Turn(Turn::Right))
-        }
+        TvInput::Move(
+            CompassOctant::West | CompassOctant::NorthWest | CompassOctant::SouthWest,
+        ) => Some(Press::Turn(Turn::Left)),
+        TvInput::Move(
+            CompassOctant::East | CompassOctant::NorthEast | CompassOctant::SouthEast,
+        ) => Some(Press::Turn(Turn::Right)),
         TvInput::Back => Some(Press::Back),
         _ => None,
     }
@@ -292,7 +291,11 @@ fn spawn(commands: &mut Commands, pen: &Pen, p: &Puzzle, won: bool) -> Entity {
                     });
                 panel.spawn(pen.text(&line, Step::Lg, Role::Accent));
                 if !won {
-                    panel.spawn(pen.text("Left or right turns the board · Back quits", Step::Md, Role::Muted));
+                    panel.spawn(pen.text(
+                        "Left or right turns the board · Back quits",
+                        Step::Md,
+                        Role::Muted,
+                    ));
                 }
             });
         })
@@ -314,7 +317,11 @@ mod tests {
     fn the_board_draws_as_its_string_reads_at_the_start() {
         let p = puzzle();
         assert_eq!(screen_size(&p), (4, 3));
-        assert_eq!(screen_cell(&p, (0, 2)), (0, 0), "the first row's first cell top left");
+        assert_eq!(
+            screen_cell(&p, (0, 2)),
+            (0, 0),
+            "the first row's first cell top left"
+        );
         assert_eq!(screen_cell(&p, (3, 0)), (3, 2));
     }
 
@@ -363,8 +370,14 @@ mod tests {
 
     #[test]
     fn left_and_right_turn_and_back_quits() {
-        assert_eq!(press_of(TvInput::Move(CompassOctant::West)), Some(Press::Turn(Turn::Left)));
-        assert_eq!(press_of(TvInput::Move(CompassOctant::East)), Some(Press::Turn(Turn::Right)));
+        assert_eq!(
+            press_of(TvInput::Move(CompassOctant::West)),
+            Some(Press::Turn(Turn::Left))
+        );
+        assert_eq!(
+            press_of(TvInput::Move(CompassOctant::East)),
+            Some(Press::Turn(Turn::Right))
+        );
         assert_eq!(press_of(TvInput::Back), Some(Press::Back));
         assert_eq!(press_of(TvInput::Activate), None);
         assert_eq!(press_of(TvInput::Move(CompassOctant::North)), None);

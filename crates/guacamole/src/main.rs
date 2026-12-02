@@ -23,8 +23,6 @@ mod button_prompt;
 mod capture_note;
 mod card_motion;
 mod card_screens;
-#[cfg(feature = "played-lock-puzzles")]
-mod lock_screen;
 mod card_view;
 mod cards;
 mod cli;
@@ -57,6 +55,8 @@ mod intro;
 mod intro_player;
 mod level;
 mod level_choice;
+#[cfg(feature = "played-lock-puzzles")]
+mod lock_screen;
 mod look;
 mod mirror;
 mod motion;

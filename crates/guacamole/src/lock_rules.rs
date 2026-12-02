@@ -89,7 +89,9 @@ impl Board {
         }
         let mut cells = vec![Cell::Empty; (width * height) as usize];
         let rows: Vec<&str> = text.split('\n').map(|r| r.trim_end_matches('\r')).collect();
-        if rows.len() as i32 > height + 1 || (rows.len() as i32 == height + 1 && !rows[height as usize].is_empty()) {
+        if rows.len() as i32 > height + 1
+            || (rows.len() as i32 == height + 1 && !rows[height as usize].is_empty())
+        {
             return Err(Refused::Overflows);
         }
         for (i, row) in rows.iter().enumerate() {
@@ -252,7 +254,8 @@ impl Puzzle {
 
     /// The rating, once won.
     pub fn rating(&self) -> Option<Rating> {
-        self.won().then(|| Rating::of(self.turns, self.board.counts))
+        self.won()
+            .then(|| Rating::of(self.turns, self.board.counts))
     }
 
     /// The fewest turns that win from here, breadth first: none when no
@@ -354,7 +357,10 @@ mod tests {
             Board::parse(OURS, (6, 5), (2, 2), None, [1, 2, 3]),
             Err(Refused::Start(2, 2))
         );
-        assert_eq!(Board::parse(OURS, (1, 5), (0, 0), None, [1, 2, 3]), Err(Refused::Size(1, 5)));
+        assert_eq!(
+            Board::parse(OURS, (1, 5), (0, 0), None, [1, 2, 3]),
+            Err(Refused::Size(1, 5))
+        );
         // A trailing newline is no extra row.
         assert!(Board::parse(&format!("{OURS}\n"), (6, 5), (1, 2), None, [3, 4, 5]).is_ok());
     }
@@ -432,7 +438,14 @@ mod tests {
 
     #[test]
     fn every_orb_wins_not_the_first() {
-        let b = Board::parse("#####\n#l  #\n#  l#\n#####", (5, 4), (2, 2), None, [9, 9, 9]).unwrap();
+        let b = Board::parse(
+            "#####\n#l  #\n#  l#\n#####",
+            (5, 4),
+            (2, 2),
+            None,
+            [9, 9, 9],
+        )
+        .unwrap();
         let mut p = Puzzle::new(b);
         p.turn(Turn::Right);
         assert_eq!(p.collected.len(), 1);

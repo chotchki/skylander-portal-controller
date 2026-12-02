@@ -3471,6 +3471,9 @@ pub fn hero_config(mode: Mode) -> Config {
     c.answered.push(crate::collected::PROMPT.to_owned());
     c.answered
         .extend(crate::prompt::SCREENS.iter().map(|s| (*s).to_owned()));
+    // A lock's start, taken by a run that plays lock puzzles and run as the
+    // original's by any other (openspec AS.1690).
+    c.answered.push(crate::lock_puzzle::START.to_owned());
     c
 }
 

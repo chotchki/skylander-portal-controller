@@ -572,7 +572,14 @@ impl Run {
         then: &mut guac_script::Native<'_>,
     ) -> Result<Vec<Halt>, Halt> {
         let pads = self.bench.pads;
-        self.world.read_pads(pads);
+        // A lock's board takes the pads as the TV's modal does, the level
+        // none (openspec AS.1690).
+        if self.world.lock_puzzles.holds() {
+            self.world.lock_puzzles.read_pads(&pads);
+            self.world.read_pads([Pad::default(); 2]);
+        } else {
+            self.world.read_pads(pads);
+        }
         self.vm.set_activity(&self.world.activity(&mut self.bench));
         let joined = self.minion.is_some();
         let player_loop = self.player_loop.clone();

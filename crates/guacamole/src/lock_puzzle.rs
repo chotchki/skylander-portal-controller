@@ -15,8 +15,9 @@
 //!   end ([`step`]) it reads the board off the puzzle data the lock passed
 //!   (the size, the start, the three counts and the string's text, at run
 //!   time) into [`crate::lock_rules`], hands the lock the control it waits
-//!   on ([`hands_control`]), takes the player's turns and back
-//!   ([`LockPuzzles::press`], from the pads or the TV's screen) and writes
+//!   on ([`hands_control`]), takes the player's turns and back (the TV's
+//!   modal screen's [`LockPuzzles::press`], or headless the pads' own read,
+//!   [`LockPuzzles::read_pads`], the level reading none meanwhile) and writes
 //!   the end the lock reads: 1 once every orb is in and the rating has
 //!   shown for [`RATING_STEPS`], 99 on a quit or on a board the rules don't
 //!   play, so no kid is left in a board that can't end.
@@ -148,7 +149,10 @@ impl LockPuzzles {
     /// The pads' turns and back, each on its press: a stick pushed past
     /// [`STICK_TURN`] from rest turns once, back (the third action) quits.
     pub fn read_pads(&mut self, pads: &[Pad]) {
-        let x = pads.iter().map(|p| p.stick.x).fold(0.0f32, |a, b| if b.abs() > a.abs() { b } else { a });
+        let x = pads
+            .iter()
+            .map(|p| p.stick.x)
+            .fold(0.0f32, |a, b| if b.abs() > a.abs() { b } else { a });
         let side = if x > STICK_TURN {
             1
         } else if x < -STICK_TURN {
@@ -227,7 +231,11 @@ fn board_of(vm: &Vm, world: &ScriptWorld, data: Value) -> (Result<Board, Refused
         return (Err(Refused::Unread), name);
     };
     let danger = field("danger ball start loc").and_then(cells_of);
-    let counts = [int("perfect score"), int("excellent score"), int("good score")];
+    let counts = [
+        int("perfect score"),
+        int("excellent score"),
+        int("good score"),
+    ];
     (Board::parse(&text, size, start, danger, counts), name)
 }
 
@@ -267,8 +275,8 @@ fn write_end(vm: &mut Vm, end: i32) -> bool {
 }
 
 /// The step's end for the board: a start read into a board (or refused),
-/// the lock found, the pads' presses taken, and the end the lock waits on
-/// written once the board is done.
+/// the lock found, and the end the lock waits on written once the board is
+/// done.
 pub fn step(vm: &mut Vm, world: &mut ScriptWorld) {
     if !world.lock_puzzles.plays {
         return;
@@ -315,8 +323,6 @@ pub fn step(vm: &mut Vm, world: &mut ScriptWorld) {
             l.lock = lock;
         }
     }
-    let pads = world.pads;
-    world.lock_puzzles.read_pads(&pads);
     let Some(live) = &mut world.lock_puzzles.live else {
         return;
     };
@@ -361,7 +367,14 @@ mod tests {
     }
 
     fn playing() -> LockPuzzles {
-        let b = Board::parse("######\n#   l#\n# w  #\n#    #\n######", (6, 5), (1, 2), None, [2, 3, 4]).unwrap();
+        let b = Board::parse(
+            "######\n#   l#\n# w  #\n#    #\n######",
+            (6, 5),
+            (1, 2),
+            None,
+            [2, 3, 4],
+        )
+        .unwrap();
         let mut l = LockPuzzles::default();
         l.play();
         l.live = Some(Live {
@@ -388,14 +401,20 @@ mod tests {
         l.read_pads(&[pad(0.0, false)]);
         l.read_pads(&[pad(-0.9, false)]);
         assert_eq!(turns(&l), 2);
-        assert_eq!(l.live.as_ref().unwrap().puzzle.as_ref().unwrap().rotation, 3);
+        assert_eq!(
+            l.live.as_ref().unwrap().puzzle.as_ref().unwrap().rotation,
+            3
+        );
     }
 
     #[test]
     fn right_turns_right() {
         let mut l = playing();
         l.read_pads(&[pad(0.9, false)]);
-        assert_eq!(l.live.as_ref().unwrap().puzzle.as_ref().unwrap().rotation, 0);
+        assert_eq!(
+            l.live.as_ref().unwrap().puzzle.as_ref().unwrap().rotation,
+            0
+        );
     }
 
     #[test]
@@ -450,7 +469,10 @@ mod tests {
 
     #[test]
     fn only_the_hubs_lock_is_listed() {
-        assert_eq!(listed("level_hub_2_stage_1").collect::<Vec<_>>(), vec!["PuzzleLock"]);
+        assert_eq!(
+            listed("level_hub_2_stage_1").collect::<Vec<_>>(),
+            vec!["PuzzleLock"]
+        );
         assert_eq!(listed("level_203_the_machine").count(), 0);
         assert_eq!(listed("level_hub_2_stage_2").count(), 0);
     }
