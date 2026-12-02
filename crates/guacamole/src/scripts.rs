@@ -508,9 +508,12 @@ pub struct ScriptWorld {
     pub(crate) sequences: Vec<Sequence>,
     /// Each looping whole clip a one-shot whole clip took the place of
     /// ([`ScriptWorld::whole_replaces`]), by the one-shot's index: the loop
-    /// it comes back to once that plays out (openspec AS.1720, stand-in
-    /// ledger `whole-clip`).
+    /// whose pose the actor holds once that plays out (openspec AS.1720,
+    /// stand-in ledger `whole-clip`).
     pub(crate) displaced: HashMap<u32, u32>,
+    /// The loop each actor's pose holds ([`ScriptWorld::held_loop`]), by
+    /// its sequence's index.
+    pub(crate) held_loops: HashMap<Handle, u32>,
     /// Each sequence a play started again (its clip's copy on its actor
     /// handed back, openspec AH.184), by its index, in the order started:
     /// a start the list of sequences doesn't show.
@@ -1076,6 +1079,7 @@ impl ScriptWorld {
             objs,
             sequences: Vec::new(),
             displaced: HashMap::new(),
+            held_loops: HashMap::new(),
             restarts: Vec::new(),
             palettes: HashMap::new(),
             in_scene: false,
@@ -2494,20 +2498,22 @@ impl ScriptWorld {
         self.fresh_clones.clear();
     }
 
-    /// The loops one-shot whole clips took the place of, back once those
-    /// have played out (openspec AS.1720, stand-in ledger `whole-clip`):
-    /// a looping whole clip a one-shot whole clip stopped plays on from
-    /// where it was once the one-shot reaches its end, unless a script has
-    /// stopped or started either since, another whole clip plays on the
-    /// actor, or the actor is gone. Level 203's drill boss lies its drill
-    /// on the floor by a looping clip and flinches by a one-shot on half
-    /// the hits it takes; the drill's dummies hang on its nodes, and at the
-    /// model's idle after a flinch they stood 20 m up, out of reach.
+    /// The loops one-shot whole clips took the place of, held in the
+    /// actor's pose once those have played out (openspec AS.1720, stand-in
+    /// ledger `whole-clip`): a looping whole clip a one-shot whole clip
+    /// stopped is what [`crate::hands::posing`] poses him in (at the time
+    /// it stopped) once the one-shot reaches its end, while no whole clip
+    /// plays on him and until a script stops or starts the loop again; the
+    /// scripts' sequences stay as they were, so a script's play of the loop
+    /// starts it as before. Level 203's drill boss lies its drill on the
+    /// floor by a loop and flinches by a one-shot on half the hits it takes;
+    /// the drill's dummies hang on its nodes, and at the model's idle after
+    /// a flinch they stood 20 m up, out of reach.
     fn resume_displaced(&mut self) {
         if self.displaced.is_empty() {
             return;
         }
-        let mut back = Vec::new();
+        let mut held = Vec::new();
         self.displaced.retain(|&new, &mut old| {
             let (Some(n), Some(o)) = (
                 self.sequences.get(new as usize),
@@ -2519,25 +2525,31 @@ impl ScriptWorld {
                 return false;
             }
             if n.done {
-                back.push(old);
+                held.push((o.actor, old));
                 return false;
             }
             true
         });
-        for old in back {
-            let actor = self.sequences[old as usize].actor;
-            let gone = self.actors.get(&actor).is_none_or(|a| a.removed);
-            let whole_plays = self.sequences.iter().any(|s| {
-                s.actor == actor
-                    && s.plays()
-                    && s.kind == ClipInfo::BASE
-                    && !s.layered
-                    && self.clip_of(s).is_some()
-            });
-            if !gone && !whole_plays {
-                self.sequences[old as usize].stopped = false;
+        for (actor, old) in held {
+            if self.actors.get(&actor).is_some_and(|a| !a.removed) {
+                self.held_loops.insert(actor, old);
             }
         }
+    }
+
+    /// The loop `actor`'s pose holds ([`ScriptWorld::resume_displaced`]),
+    /// while no whole clip plays on him and it stays stopped, not played
+    /// out, and not started again.
+    pub fn held_loop(&self, actor: Handle) -> Option<&Sequence> {
+        let s = self.sequences.get(*self.held_loops.get(&actor)? as usize)?;
+        let whole_plays = self.sequences.iter().any(|w| {
+            w.actor == actor
+                && w.plays()
+                && w.kind == ClipInfo::BASE
+                && !w.layered
+                && self.clip_of(w).is_some()
+        });
+        (s.stopped && !s.done && !whole_plays).then_some(s)
     }
 
     /// How many actors the game's pause lets rest now (openspec AS.205).

@@ -129,7 +129,9 @@ pub fn camera_rig_model(model: &str) -> bool {
 }
 
 /// What a drawn actor's clips pose as the TV draws it (openspec AS.141):
-/// [`playing`], and with none on it a camera's rig holds what [`held`] says,
+/// [`playing`] over the loop a played-out one-shot displaced
+/// ([`ScriptWorld::held_loop`], AS.1720), and with none on it a camera's
+/// rig holds what [`held`] says,
 /// and so does a placement with no script of its own (openspec AS.371,
 /// [`ScriptWorld::scriptless`]: the chain pull's chain holds its pull clip's
 /// end, the galleon docked on its node; stand-in ledger: `held-clip`),
@@ -141,6 +143,15 @@ pub fn posing<'p>(
     palette: &'p Palette,
 ) -> Vec<(&'p Clip, f64)> {
     let mut on = playing(world, actor, palette);
+    // A loop a one-shot took the place of, held under the rest once the
+    // one-shot has played out (openspec AS.1720).
+    if let Some(s) = world.held_loop(actor)
+        && let Some((_, slot)) = world.clip_of(s)
+        && let Some(held) =
+            palette.clip_at(u16::try_from(slot).unwrap_or(u16::MAX), f64::from(s.time))
+    {
+        on.insert(0, held);
+    }
     if on.is_empty() && (camera_rig(palette) || holds_last_clip(world, actor)) {
         on.extend(held(world, actor, palette));
     }
