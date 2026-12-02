@@ -11281,6 +11281,54 @@ mod fight_tests {
         assert!(!w.scene_walks[&C1].jump, "the jump over");
     }
 
+    /// openspec AS.1543 (the as-paths review): only a `move to` a hero with
+    /// no path marks the chase a way round acts on; a `move to` a point or
+    /// along a path doesn't, and the mark lasts the step it's asked in.
+    #[test]
+    fn only_a_move_to_a_hero_marks_a_chase() {
+        let mut e = pit();
+        e.hero = Some(Hero::actor(
+            guac_motion::tuning::eruptor_solid(),
+            Vec3::new(10.0, 0.0, 0.0),
+            0.0,
+        ));
+        let mut w = world();
+        w.actors.insert(C1, chompy(Vec3::new(0.0, 0.0, 0.0), 0.0));
+        let chase = |w: &ScriptWorld| w.actor(C1).unwrap().walker.as_ref().unwrap().way.chase;
+        ask(&mut w, &mut e, &move_to(Value::Entity(HERO), 2));
+        assert_eq!(chase(&w), Some(HERO), "a hero");
+        w.advance(STEP, &mut e);
+        assert_eq!(chase(&w), None, "taken by its step");
+        ask(&mut w, &mut e, &move_to(Value::Object(WP), 2));
+        assert_eq!(chase(&w), None, "a point");
+        let along = op(
+            Class::MoveTo,
+            C1,
+            vec![
+                ("_indexRHS", None),
+                ("_LHS", Some(Value::Null)),
+                ("_RHS", Some(Value::Int(2))),
+                ("_NP", None),
+            ],
+            vec![("_LHS", vec![Value::Entity(HERO), Value::Object(WP)])],
+        );
+        ask(&mut w, &mut e, &along);
+        assert_eq!(chase(&w), None, "a path, even through him");
+        let from = op(
+            Class::MoveFrom,
+            C1,
+            vec![
+                ("_indexRHS", None),
+                ("_LHS", Some(Value::Entity(HERO))),
+                ("_RHS", Some(Value::Int(2))),
+                ("_NP", None),
+            ],
+            Vec::new(),
+        );
+        ask(&mut w, &mut e, &from);
+        assert_eq!(chase(&w), None, "a move from him");
+    }
+
     #[test]
     fn along_a_path_it_walks_to_each_waypoint_in_turn() {
         let mut e = pit();
