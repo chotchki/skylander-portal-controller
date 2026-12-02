@@ -7854,6 +7854,11 @@ fn level_205s_far_yards_waves_knock_him_off_its_edge_and_back() {
         &setbacks[..setbacks.len().min(6)],
         load()
     );
+    // Where each set-back put him, and how far past the edge each began
+    // (the as-knock-back review: his trail's newest point each time).
+    for (k, from, to) in &setbacks {
+        println!("  set back at step {k}: from {from} to {to}");
+    }
     assert!(stops.is_empty(), "{stops:?}");
     assert!(ended.is_some(), "Setup_005 never ended");
     assert!(!setbacks.is_empty(), "no hit knocked him past the edge");
