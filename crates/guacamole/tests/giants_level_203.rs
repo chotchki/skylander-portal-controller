@@ -3310,3 +3310,86 @@ fn level_203s_drill_boss_second_phase_fought_to_its_whip() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// openspec AS.1666: the drill boss fought by a kid's rule from its first
+/// slam to its death and the level's end. The third phase's whip slams
+/// three places, each leaving a damage dummy on the floor; the closets let
+/// Fire Chompies and a shield swarmer out. At none of its health its death
+/// scene and the final fall; the master, its voice player done, takes
+/// itself off, and `TEMP_trigger_boss`, which waits on that, takes itself
+/// off, records the level's end and the switch goes to the hub. Hurts and
+/// top-ups counted over the whole fight.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_fought_to_its_death_and_the_levels_end() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    let start = run.steps;
+    let fought = fight_the_boss(&mut run, &mut stops, 45000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "new death")
+    });
+    let died = run.steps;
+    println!(
+        "states {:?}",
+        fought
+            .states
+            .iter()
+            .filter(|s| s.1 != "weak ai")
+            .collect::<Vec<_>>()
+    );
+    println!(
+        "hurts {} (max {:?}) topped {}, the death at {died} ({} steps of fight)",
+        fought.hurts.len(),
+        fought.hurts.iter().map(|h| h.1 as i32).max(),
+        fought.topped,
+        died - start
+    );
+    assert!(fought.ended, "the boss died");
+    assert_eq!(master_hp(&run), Some(0), "at none of its health");
+    for phase in [
+        "attack - p1 drill slam",
+        "attack - p2 drill sweep",
+        "attack - p3 drill whip",
+    ] {
+        assert!(fought.states.iter().any(|s| s.1 == phase), "{phase}");
+    }
+    assert!(fought.topped <= 20, "top-ups: {}", fought.topped);
+    // The death's scene, the final fall, the master gone, the level ended.
+    let (mut scene, mut fall, mut gone, mut recorded) = (None, None, None, None);
+    while run.world.level_change().is_none() {
+        assert!(
+            run.steps < died + 3000,
+            "no level change by step {}",
+            run.steps
+        );
+        if scene.is_none() && cutscene_name(&run).as_deref() == Some("203 drill boss - P4 CS") {
+            scene = Some(run.steps);
+        }
+        if fall.is_none() && !clones_at(&run, "203_FinalFallFXs_Controller").is_empty() {
+            fall = Some(run.steps);
+        }
+        if gone.is_none() && master(&run).is_none() {
+            gone = Some(run.steps);
+        }
+        if recorded.is_none() && guacamole::level_end::recorded(&run.vm).is_some() {
+            recorded = Some(run.steps);
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let change = run.world.level_change().cloned().unwrap();
+    println!(
+        "scene {scene:?}, fall {fall:?}, master gone {gone:?}, recorded {recorded:?}, change at {}: {change:?}",
+        run.steps
+    );
+    assert!(scene.is_some(), "the death's scene");
+    assert!(fall.is_some(), "the final fall's effects");
+    assert!(gone.is_some(), "the master took itself off");
+    assert_eq!(behaviour(&run, "TEMP_trigger_boss"), "removed");
+    assert!(recorded.is_some(), "the level end recorded");
+    assert_eq!(change.name, "level_hub_2_stage_1", "back to the hub");
+    let to = guacamole::level_end::recorded(&run.vm).expect("the level end");
+    assert_eq!(change.value, to, "the level end's own string");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}

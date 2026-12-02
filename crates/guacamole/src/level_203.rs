@@ -42,7 +42,8 @@
 //! fight [`WAY_10`] with [`TOP_FIGHT_PARTS`], the final moving blocks up to
 //! the apex and the boss floor's trigger are [`TOP_HIGH`] (AS.1662); the
 //! drill boss that trigger starts is [`BOSS`] (AS.1663), its first phase's
-//! parts [`BOSS_FIRST`] (AS.1664), its second's [`BOSS_SECOND`] (AS.1665).
+//! parts [`BOSS_FIRST`] (AS.1664), its second's [`BOSS_SECOND`] (AS.1665),
+//! its third's and its end [`BOSS_THIRD`] (AS.1666).
 
 /// The archive the story reaches after 202.
 pub const LEVEL: &str = "level_203_the_machine";
@@ -73,7 +74,8 @@ pub const START: [&str; 16] = [
 /// [`START`] on 203 alone, with [`FIRST_FIGHT_PARTS`], [`WALKWAY`],
 /// [`SECOND_FIGHT_PARTS`], [`LOWER`], [`THIRD_FIGHT_PARTS`], [`MID`],
 /// [`MID_FIGHT_PARTS`], [`TOP`], [`TOP_MID`], [`TOP_HIGH`],
-/// [`TOP_FIGHT_PARTS`], [`BOSS`], [`BOSS_FIRST`] and [`BOSS_SECOND`].
+/// [`TOP_FIGHT_PARTS`], [`BOSS`], [`BOSS_FIRST`], [`BOSS_SECOND`] and
+/// [`BOSS_THIRD`].
 pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     START
@@ -92,6 +94,7 @@ pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
         .chain(&BOSS)
         .chain(&BOSS_FIRST)
         .chain(&BOSS_SECOND)
+        .chain(&BOSS_THIRD)
         .copied()
         .filter(move |_| on)
 }
@@ -478,6 +481,26 @@ pub const BOSS_SECOND: [&str; 19] = [
     "203_cs_p3_deffrom",
 ];
 
+/// The drill boss's third phase, its death and the level's end (openspec
+/// AS.1666), what runs a script, each a clone the master makes: the whip
+/// slams three places at once, each leaving a damage dummy on the floor
+/// whose hits go to the boss, and the closets let Fire Chompies and a
+/// shield swarmer out (`Enemy_Shield_Swarmer`, the template's clone). At
+/// none of its health the death: its scene and the final fall's effects.
+/// The boss's voice player (`203_karaoke_machine`) plays each phase's lines;
+/// the master takes itself off only once the player's clones are gone, and
+/// its going is what `TEMP_trigger_boss` waits on to end the level (to the
+/// hub). Unlisted, the player stood and the level never ended.
+pub const BOSS_THIRD: [&str; 7] = [
+    "203_phase3_damage_dummyA",
+    "203_phase3_damage_dummyB",
+    "203_phase3_damage_dummyC",
+    "Enemy_Shield_Swarmer",
+    "203_cs_p4_deffrom",
+    "203_FinalFallFXs_Controller",
+    "203_karaoke_machine",
+];
+
 /// What [`WAY_10`] runs that isn't a creature (openspec AS.1662): the
 /// Chompy pipes (11) and (12) its controller launches through, and the
 /// crystal golem's shield crystals, a clone with a script of its own.
@@ -696,6 +719,7 @@ mod tests {
             .chain(&BOSS)
             .chain(&BOSS_FIRST)
             .chain(&BOSS_SECOND)
+            .chain(&BOSS_THIRD)
             .copied()
             .collect();
         assert_eq!(start(LEVEL).collect::<Vec<_>>(), all);
@@ -814,7 +838,12 @@ mod tests {
             assert!(!start(LEVEL).any(|n| n == name), "{name}");
             assert!(!on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
-        for name in BOSS.iter().chain(&BOSS_FIRST).chain(&BOSS_SECOND) {
+        for name in BOSS
+            .iter()
+            .chain(&BOSS_FIRST)
+            .chain(&BOSS_SECOND)
+            .chain(&BOSS_THIRD)
+        {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
     }
