@@ -3240,6 +3240,18 @@ fn level_203s_drill_boss_first_phase_fought_to_its_pads() {
     ] {
         let p = clones_at(&run, pad);
         assert!(p.len() == 1 && p[0].distance(at) < 1.0, "{pad} at {p:?}");
+        // Its own script running, not an inert clone.
+        let inert = run.vm.inert();
+        let runs = run.world.clones().into_iter().any(|h| {
+            run.world.name(h) == pad
+                && !inert.contains(&h)
+                && run
+                    .vm
+                    .placement_of(h)
+                    .and_then(|id| run.vm.behaviour(id))
+                    .is_some()
+        });
+        assert!(runs, "{pad} runs its script");
     }
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
