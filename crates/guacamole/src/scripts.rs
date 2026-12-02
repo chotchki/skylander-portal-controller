@@ -2913,6 +2913,7 @@ impl ScriptWorld {
             // A lock's board the TV plays hands the lock the control it
             // waits on (openspec AS.1690): no actor streams in to take.
             Class::Control if crate::lock_puzzle::hands_control(self, call.placement, first) => {
+                crate::lock_puzzle::taken(self);
                 Ok(Answer::Run {
                     receiver: None,
                     result: None,

@@ -296,3 +296,53 @@ fn the_hubs_lock_quit_stands_again_and_he_walks_away() {
         load()
     );
 }
+
+/// Back pressed the moment the board is up, while the lock still pulls its
+/// camera in (it takes the control it waits on some 70 steps later): the
+/// quit is told only once it has, so the lock stands again with its talk
+/// back instead of waiting in `2. pull_camera_in` for good (the review of
+/// AS.1690, AS.1710).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn the_hubs_lock_quit_at_once_stands_again() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = by_the_lock(&mut stops);
+    let lock = run.placed(LOCK).0;
+    talk_to_the_board(&mut run, &mut stops);
+    assert_ne!(
+        behaviour(&run, lock).as_deref(),
+        Some("3. wait till game complete"),
+        "the lock still pulling in as the board comes up"
+    );
+    // One frame let go after the talk, then back.
+    step(&mut run, &mut stops);
+    for _ in 0..4 {
+        pad(&mut run, 0.0, [false, false, true, false]);
+        step(&mut run, &mut stops);
+    }
+    let told = until(&mut run, &mut stops, "the quit told", |r| {
+        !r.world.lock_puzzles.ends.is_empty()
+    });
+    assert_eq!(run.world.lock_puzzles.ends, vec![QUIT]);
+    let back = until(&mut run, &mut stops, "the lock standing again", |r| {
+        behaviour(r, lock).as_deref() == Some(STANDS)
+    });
+    println!("told in {told}, standing {back} steps on");
+    assert!(!run.world.lock_puzzles.holds());
+    assert!(run.health().is_some(), "his health read");
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "the HUD shown"
+    );
+    let walked = walks(&mut run, &mut stops);
+    assert!(walked > 1.0, "he walks away: {walked:.2} m");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!(
+        "{:.1} s, {} steps, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        run.steps,
+        load()
+    );
+}

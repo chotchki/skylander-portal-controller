@@ -94,6 +94,12 @@ pub struct Live {
     pub phase: Phase,
     /// The lock, once found: its control is handed over.
     pub lock: Option<Handle>,
+    /// Whether the lock has taken the control it waits on ([`hands_control`]
+    /// answered): only then is it in its third behaviour, reading the end.
+    /// An end written before it (a back pressed while the lock still pulls
+    /// its camera in) would drop the board under it and leave it waiting on
+    /// that control for good, its talk gone.
+    pub taken: bool,
     /// The puzzle's string, by its object's name (for the log; its text
     /// is never kept).
     pub name: Option<String>,
@@ -191,6 +197,13 @@ pub fn answer(world: &mut ScriptWorld, name: &str, args: &[(&str, Value)]) -> bo
     world.lock_puzzles.asked = Some(data);
     world.lock_puzzles.held = (0, true);
     true
+}
+
+/// The lock's take of control ran its block: the board's end may be told.
+pub fn taken(world: &mut ScriptWorld) {
+    if let Some(live) = &mut world.lock_puzzles.live {
+        live.taken = true;
+    }
 }
 
 /// Whether the lock's take of control (`Char Stream Replacement Actor`,
@@ -329,6 +342,7 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
             puzzle,
             phase,
             lock: None,
+            taken: false,
             name,
         });
     }
@@ -354,9 +368,11 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
         Phase::Quit | Phase::Refused(_) => Some(QUIT),
     };
     // The lock reads the end in its third behaviour, once it has taken
-    // control: the end waits for the lock to be found.
+    // control: the end waits for that take, the board kept live until it
+    // (a quit or a refused board told earlier left the lock in its camera's
+    // pull for good).
     if let Some(end) = end
-        && live.lock.is_some()
+        && live.taken
     {
         tracing::info!(
             puzzle = live.name.as_deref().unwrap_or("?"),
@@ -407,6 +423,7 @@ mod tests {
             puzzle: Some(Puzzle::new(b)),
             phase: Phase::Playing,
             lock: Some(7),
+            taken: true,
             name: None,
         });
         l
