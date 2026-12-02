@@ -138,7 +138,7 @@ fn walks(run: &mut Run, stops: &mut Vec<String>) -> f32 {
 /// turn posted as a full stick pushed for 8 steps and let go for 8, as a
 /// pad does: the rating perfect, the end the lock reads 1, the lock's own
 /// script bursting it, the game room's door off its wait, and the hero
-/// back on his feet with his health read, walking.
+/// back on his feet with his health read and his HUD shown, walking.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn the_hubs_lock_is_won_by_the_pad_and_opens_its_door() {
@@ -226,6 +226,10 @@ fn the_hubs_lock_is_won_by_the_pad_and_opens_its_door() {
         step(&mut run, &mut stops);
     }
     assert!(run.health().is_some(), "his health read after");
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "the HUD shown again as the board ends"
+    );
     let walked = walks(&mut run, &mut stops);
     println!("walked {walked:.2} m");
     assert!(walked > 1.0, "he walks");
@@ -276,6 +280,10 @@ fn the_hubs_lock_quit_stands_again_and_he_walks_away() {
     assert!(!run.vm.removed(run.placement(LOCK)));
     assert_eq!(behaviour(&run, door).as_deref(), Some(WAITS));
     assert!(run.health().is_some(), "his health read");
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "the HUD shown again as the board quits"
+    );
     assert!(!run.world.lock_puzzles.holds());
     let walked = walks(&mut run, &mut stops);
     println!("walked {walked:.2} m");

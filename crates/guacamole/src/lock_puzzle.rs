@@ -25,11 +25,11 @@
 //!   no lock is on any listing ([`with_locks`] lists the ones that play, for
 //!   a build with the feature alone). Stand-in ledger: `lock-board`.
 
-use guac_script::{Handle, Value, Vm};
+use guac_script::{Halt, Handle, Value, Vm};
 
 use crate::lock_rules::{Board, Puzzle, Rating, Refused, Turn};
 use crate::script_engine::Pad;
-use crate::scripts::ScriptWorld;
+use crate::scripts::{ScriptWorld, WorldHost, running};
 
 /// The macro a lock's talk calls.
 pub const START: &str = "Lockpuzzle - Start Puzzle";
@@ -274,12 +274,30 @@ fn write_end(vm: &mut Vm, end: i32) -> bool {
     vm.set_field(systems, COMPLETE, Value::Int(end))
 }
 
+/// What the original's stream does as it ends (`GeneralBoardSetup.ai`'s
+/// shutdown), which the TV's run never streams: the player's HUD, the
+/// announcements and the dialogue shown again (1 shows, 0 leaves, as `UI -
+/// Adjust UI Visibility` reads them; the lock hid the HUD as its talk began).
+pub const SHOW_AGAIN: [(&str, i32); 7] = [
+    ("gameplay container", 0),
+    ("player hud container", 1),
+    ("player hud message container", 0),
+    ("announce container", 1),
+    ("dialogue container", 1),
+    ("portal container", 0),
+    ("menu container", 0),
+];
+const ADJUST_UI: &str = "UI - Adjust UI Visibility";
+/// The game systems' script, in whose name the TV runs the stream's end.
+const GAME_SYSTEMS_SCRIPT: &str = "GameSystems.ai";
+
 /// The step's end for the board: a start read into a board (or refused),
-/// the lock found, and the end the lock waits on written once the board is
-/// done.
-pub fn step(vm: &mut Vm, world: &mut ScriptWorld) {
+/// the lock found, and once the board is done the end the lock waits on
+/// written and the HUD shown again ([`SHOW_AGAIN`]).
+pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
+    let world = &mut *host.world;
     if !world.lock_puzzles.plays {
-        return;
+        return Ok(());
     }
     if let Some(data) = world.lock_puzzles.asked.take() {
         let (board, name) = board_of(vm, world, data);
@@ -315,7 +333,7 @@ pub fn step(vm: &mut Vm, world: &mut ScriptWorld) {
         });
     }
     let Some(live) = world.lock_puzzles.live.as_ref() else {
-        return;
+        return Ok(());
     };
     if live.lock.is_none() {
         let lock = the_lock(vm, world);
@@ -324,7 +342,7 @@ pub fn step(vm: &mut Vm, world: &mut ScriptWorld) {
         }
     }
     let Some(live) = &mut world.lock_puzzles.live else {
-        return;
+        return Ok(());
     };
     let end = match &mut live.phase {
         Phase::Playing => None,
@@ -349,7 +367,15 @@ pub fn step(vm: &mut Vm, world: &mut ScriptWorld) {
         write_end(vm, end);
         world.lock_puzzles.ends.push(end);
         world.lock_puzzles.live = None;
+        if let Some(gs) = running(vm, world, GAME_SYSTEMS_SCRIPT) {
+            let args: Vec<(&str, Value)> = SHOW_AGAIN
+                .iter()
+                .map(|(n, v)| (*n, Value::Int(*v)))
+                .collect();
+            vm.call_for(gs, ADJUST_UI, &args, &[], host)?;
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]

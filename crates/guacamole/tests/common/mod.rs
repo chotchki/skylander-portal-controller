@@ -607,8 +607,10 @@ impl Run {
         if let Err(h) = self.with_host(guacamole::level_end::step) {
             stopped.push(h);
         }
+        if let Err(h) = self.with_host(guacamole::lock_puzzle::step) {
+            stopped.push(h);
+        }
         guacamole::level_switch::step(&self.vm, &mut self.world);
-        guacamole::lock_puzzle::step(&mut self.vm, &mut self.world);
         self.world.end_step();
         scripts::add_scripted(&mut self.vm, &mut self.world);
         self.bench.stand_props(&self.world);
