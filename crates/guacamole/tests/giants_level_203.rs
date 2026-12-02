@@ -2480,7 +2480,25 @@ const FOES_10: [&str; 10] = [
 fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor() {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
-    let mut run = to_the_control_rooms_door(&mut stops);
+    let (mut run, _) = to_the_boss_floor(&mut stops);
+    for _ in 0..300u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_eq!(
+        behaviour(&run, "TEMP_trigger_boss"),
+        "wait",
+        "the level waits on the boss's end"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// [`level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor`]'s
+/// walk, its asserts with it, to the step `TEMP_trigger_boss` wakes on the
+/// boss floor (a HOOK solves the control room's lock, AS.1661), with where
+/// he stood the step before it woke.
+fn to_the_boss_floor(stops: &mut Vec<String>) -> (Run, Vec3) {
+    let mut run = to_the_control_rooms_door(stops);
     // The hook.
     let lock = run.placed("Lock_Template_control_room").0;
     assert!(run.vm.remove(lock), "the lock taken off");
@@ -2488,13 +2506,13 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     assert!(run.vm.set_local(door, "open", guac_script::Value::Int(1)));
     let mut lowered = false;
     for _ in 0..60u32 {
-        still(&mut run, &mut stops, [false; 4]);
+        still(&mut run, stops, [false; 4]);
         lowered |= behaviour(&run, ROOM_DOOR) == "lower spikes";
     }
     assert!(lowered, "the door lowers");
     // Into the room, its fade carrying him to the interior.
-    walk(&mut run, &mut stops, &[(47.3, -295.5)], &mut |_| {});
-    hold_toward(&mut run, &mut stops, 180.0, 600, &mut |run| {
+    walk(&mut run, stops, &[(47.3, -295.5)], &mut |_| {});
+    hold_toward(&mut run, stops, 180.0, 600, &mut |run| {
         run.hero().pivot.x < -200.0
     });
     println!("in the control room at {}", run.hero().pivot);
@@ -2509,7 +2527,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     let mut pressed = false;
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[
             (-279.0, -486.0),
             (-294.0, -486.0),
@@ -2527,7 +2545,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     // Out by the same door: Setup_010's trigger is by it.
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[
             (-295.0, -479.0),
             (-294.0, -486.0),
@@ -2536,7 +2554,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
         ],
         &mut |_| {},
     );
-    hold_toward(&mut run, &mut stops, 90.0, 600, &mut |run| {
+    hold_toward(&mut run, stops, 90.0, 600, &mut |run| {
         run.hero().pivot.x > 0.0
     });
     println!("out of the room at {}", run.hero().pivot);
@@ -2574,7 +2592,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     let shield_gone = std::cell::Cell::new(None);
     let ten = fight_first(
         &mut run,
-        &mut stops,
+        stops,
         &|run| {
             if shield_gone.get().is_none() && shield(run) == Some(guac_script::Value::Int(0)) {
                 shield_gone.set(Some(run.steps));
@@ -2600,7 +2618,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
         "the gate raised behind him"
     );
     // The gate lowers once the controller's clean-up has run.
-    hold_until(&mut run, &mut stops, (50.0, -270.0), 120, &mut |run| {
+    hold_until(&mut run, stops, (50.0, -270.0), 120, &mut |run| {
         behaviour(run, gate) == "spikes in down position - wait to be raised"
     });
     for f in FOES_10 {
@@ -2636,7 +2654,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     assert!(ten.topped <= 2, "Setup_010's top-ups: {}", ten.topped);
     // The activator wakes the final blocks' pad, then goes.
     let pad = "PvP_JumpPad_ON_to_final_moving_blocks";
-    hold_until(&mut run, &mut stops, (50.0, -270.0), 600, &mut |run| {
+    hold_until(&mut run, stops, (50.0, -270.0), 600, &mut |run| {
         behaviour(run, "_Jumpad_Activator_top_moving_blocks") == "removed"
     });
     assert!(
@@ -2648,7 +2666,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     // Back up to the plateau, onto the pad, east over the final blocks.
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[
             (42.0, -280.0),
             (35.0, -278.0),
@@ -2661,7 +2679,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     );
     let before = run.health().unwrap_or(0.0);
     let mut back = false;
-    let top = hold_toward(&mut run, &mut stops, 90.0, 900, &mut |run| {
+    let top = hold_toward(&mut run, stops, 90.0, 900, &mut |run| {
         // The apex's back trigger takes the middle blocks off (and wakes
         // the back gates); it stays itself.
         back |= behaviour(run, "drill_block_middle_block_a") == "removed";
@@ -2675,41 +2693,35 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
         run.health().unwrap_or(0.0) >= before,
         "the blocks hurt no one"
     );
-    // Down onto the boss floor and in to its trigger.
-    let mut woke = None;
+    // Down onto the boss floor and west until its trigger wakes.
+    let woke = |run: &Run| behaviour(run, "TEMP_trigger_boss") == "wait";
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[
             (84.5, -300.0),
             (84.5, -308.0),
             (84.5, -313.0),
             (80.0, -314.5),
-            (72.0, -315.0),
-            (66.0, -315.0),
         ],
-        &mut |run| {
-            if woke.is_none() && behaviour(run, "TEMP_trigger_boss") == "wait" {
-                woke = Some(run.hero().pivot);
-            }
-        },
+        &mut |_| {},
     );
+    let mut before = run.hero().pivot;
+    hold_toward(&mut run, stops, -90.0, 600, &mut |run| {
+        let done = woke(run);
+        if !done {
+            before = run.hero().pivot;
+        }
+        done
+    });
     println!(
-        "on the boss floor at {}, its trigger woke at {woke:?}",
-        run.hero().pivot
+        "on the boss floor at {}, its trigger woke at step {}",
+        run.hero().pivot,
+        run.steps
     );
     assert!(run.hero().pivot.y > 57.0, "on the boss floor");
-    assert!(woke.is_some(), "TEMP_trigger_boss woke");
-    for _ in 0..300u32 {
-        still(&mut run, &mut stops, [false; 4]);
-    }
-    assert_eq!(
-        behaviour(&run, "TEMP_trigger_boss"),
-        "wait",
-        "the level waits on the boss, unlisted (AS.1663)"
-    );
     assert!(stops.is_empty(), "{stops:#?}");
-    println!("load at end: {}", load());
+    (run, before)
 }
 
 /// Setup_010's floor by the control room's door, put there past the intro
@@ -2814,5 +2826,181 @@ fn level_203s_control_room_takes_a_giant_in_past_its_lock() {
         "at the door: {}",
         run.hero().pivot
     );
+    println!("load at end: {}", load());
+}
+
+/// The drill boss's master (`boss_drill_master`, a clone of the template
+/// `TEMP_trigger_boss`'s start makes), with its placement, while it stands.
+fn master(run: &Run) -> Option<(guac_script::Handle, guac_script::PlacementId)> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == "boss_drill_master")
+        .filter(|h| run.world.actor(*h).is_some_and(|a| !a.removed))
+        .find_map(|h| run.vm.placement_of(h).map(|id| (h, id)))
+}
+
+/// The master's behaviour now, its `current phase` and `attack stage`.
+fn master_state(run: &Run) -> Option<(String, String, String)> {
+    let (_, id) = master(run)?;
+    let local = |n: &str| {
+        run.vm
+            .local(id, n)
+            .map(|v| format!("{:?}", run.vm.value(v)))
+            .unwrap_or_default()
+    };
+    Some((
+        run.vm.behaviour(id).unwrap_or("?").to_owned(),
+        local("current phase"),
+        local("attack stage"),
+    ))
+}
+
+/// The master's health (`boss creature info`'s `hp`).
+fn master_hp(run: &Run) -> Option<i64> {
+    let (_, id) = master(run)?;
+    let info = run
+        .vm
+        .local(id, "boss creature info")
+        .map(|v| run.vm.value(v))?;
+    match run.vm.field(info, "hp").map(|v| run.vm.value(v))? {
+        guac_script::Value::Int(i) => Some(i64::from(i)),
+        guac_script::Value::Float(f) => Some(f as i64),
+        _ => None,
+    }
+}
+
+/// The live clones of `template`, by place.
+fn clones_at(run: &Run, template: &str) -> Vec<Vec3> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == template)
+        .filter_map(|h| {
+            run.world
+                .actor(h)
+                .filter(|a| !a.removed)
+                .map(|a| a.position)
+        })
+        .collect()
+}
+
+/// openspec AS.1663: the drill boss started from the boss floor's trigger.
+/// The trigger's start clones the master and puts him on the arena's
+/// centre (15.9 m in one step), and the master's first tick brings its
+/// intro scene up the same step, so the move lands under the scene; its own
+/// gate rises behind him, the top's sets go (the alcove's gate and its
+/// teleporters with them, AS.1542), the intro's effects controller plays
+/// the drill's landing, the boss's health bar is made, and with the scene
+/// over the master goes to its first phase's slam. Nothing hurts him in the
+/// intro; nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_starts_under_its_intro() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let (mut run, before) = to_the_boss_floor(&mut stops);
+    // The step the trigger woke: the master cloned, the intro up, him on
+    // the arena's centre.
+    let moved = run.hero().pivot.distance(before);
+    println!(
+        "woke at {}: moved {moved:.2} m from {before} to {}, scene {:?}, HUD hidden {}",
+        run.steps,
+        run.hero().pivot,
+        cutscene_name(&run),
+        guacamole::scripts::player_hud_hidden(&run.vm)
+    );
+    assert!(
+        moved > 10.0 && moved < 20.0,
+        "the arena centre's move: {moved}"
+    );
+    assert_eq!(
+        cutscene_name(&run).as_deref(),
+        Some("203 drill boss - P1 CS"),
+        "the move under the intro"
+    );
+    assert!(guacamole::anchors::scene_holds(&run.vm));
+    assert!(master(&run).is_some(), "the master cloned");
+    let hp = run.health();
+    let mut states = Vec::new();
+    let mut fx = Vec::new();
+    for _ in 0..2400u32 {
+        if let Some(s) = master_state(&run)
+            && states.last() != Some(&s)
+        {
+            println!("  {} master {s:?}", run.steps);
+            states.push(s);
+        }
+        for h in run.world.clones() {
+            if run.world.name(h) == "203_IntroFXs_Controller"
+                && let Some(id) = run.vm.placement_of(h)
+                && let Some(b) = run.vm.behaviour(id)
+                && fx.last().map(String::as_str) != Some(b)
+            {
+                fx.push(b.to_owned());
+            }
+        }
+        if states
+            .last()
+            .is_some_and(|s| s.0 == "attack - p1 drill slam")
+        {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!("fx {fx:?}");
+    let names: Vec<&str> = states.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "weak ai",
+            "delay before starting anything",
+            "weak ai",
+            "attack - p1 drill slam"
+        ],
+        "{states:?}"
+    );
+    assert_eq!(states.last().unwrap().1, "Int(1)", "the first phase");
+    for b in ["right claw lands", "drill lands", "drill pullout"] {
+        assert!(
+            fx.iter().any(|f| f == b),
+            "the intro's effects: {b} in {fx:?}"
+        );
+    }
+    assert_eq!(
+        behaviour(&run, "enemy_gate_BOSS_Drill"),
+        "wait to be opened"
+    );
+    for gone in [
+        "enemy_gate_BOSS",
+        "enemy_gate_aux_alcove",
+        "TeleporterStart(1)",
+        "TeleporterEnd(1)",
+    ] {
+        assert_eq!(behaviour(&run, gone), "removed", "{gone}");
+    }
+    let (_, id) = master(&run).expect("the master");
+    let meter = run.vm.local(id, "health meter").map(|v| run.vm.value(v));
+    assert!(
+        !matches!(meter, None | Some(guac_script::Value::Null)),
+        "the boss's health bar made: {meter:?}"
+    );
+    assert_eq!(master_hp(&run), Some(3500), "the boss's health");
+    assert!(cutscene_name(&run).is_none(), "the scene over");
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "the HUD back"
+    );
+    assert_eq!(run.health(), hp, "nothing hurt him in the intro");
+    // The slam's first stage marks where it will land.
+    for _ in 0..5u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_eq!(
+        clones_at(&run, "boss_reticle").len(),
+        1,
+        "the slam's reticle"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
