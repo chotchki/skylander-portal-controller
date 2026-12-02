@@ -76,8 +76,8 @@ pub fn walkable_line(
         let t = i as f32 / n as f32;
         let p = Vec3::new(a.x + flat.x * t, y, a.z + flat.z * t);
         match floor(seam, p, grid, exclude) {
-            Some(g) => y = g.y,
-            None => return false,
+            Some(g) if g.y - y <= grid.step_up => y = g.y,
+            _ => return false,
         }
     }
     true
@@ -397,6 +397,35 @@ mod tests {
             way.iter().any(|p| p.z < -10.0),
             "round the near end, not through the slit: {way:?}"
         );
+    }
+
+    #[test]
+    fn no_way_up_a_step_higher_than_it_walks() {
+        // He stands on a 0.55 m step past x 0, a wall along it but for
+        // the step's front.
+        let w = ParryWorld::new(&[
+            block(
+                1,
+                BodyKind::Static,
+                Vec3::new(-30.0, -1.0, -30.0),
+                Vec3::new(30.0, 0.0, 30.0),
+            ),
+            block(
+                2,
+                BodyKind::Static,
+                Vec3::new(0.0, 0.0, -30.0),
+                Vec3::new(30.0, 0.55, 30.0),
+            ),
+        ])
+        .unwrap();
+        let way = find(
+            &w,
+            Vec3::new(-4.0, 0.0, 0.0),
+            Vec3::new(4.0, 0.55, 0.0),
+            &Grid::CREATURE,
+            &[],
+        );
+        assert_eq!(way, None);
     }
 
     #[test]
