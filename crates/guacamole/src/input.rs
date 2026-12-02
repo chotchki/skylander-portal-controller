@@ -166,14 +166,28 @@ pub(crate) struct Modals<'w> {
     prompt: Option<Res<'w, crate::yes_no::PromptOpen>>,
     completion: Option<Res<'w, crate::completion::CompletionOpen>>,
     cards: Option<Res<'w, crate::card_screens::CardScreensOpen>>,
+    /// A puzzle lock's board (openspec AS.1690, `crate::lock_screen`).
+    #[cfg(feature = "played-lock-puzzles")]
+    lock_board: Option<Res<'w, crate::lock_screen::LockBoardOpen>>,
 }
 
 impl Modals<'_> {
+    #[cfg(feature = "played-lock-puzzles")]
+    fn lock_board_holds(&self) -> bool {
+        self.lock_board.as_ref().is_some_and(|b| b.0)
+    }
+
+    #[cfg(not(feature = "played-lock-puzzles"))]
+    fn lock_board_holds(&self) -> bool {
+        false
+    }
+
     pub(crate) fn hold(&self) -> bool {
         self.restart.as_ref().is_some_and(|m| m.0)
             || self.prompt.as_ref().is_some_and(|p| p.0)
             || self.completion.as_ref().is_some_and(|c| c.0)
             || self.cards.as_ref().is_some_and(|c| c.0)
+            || self.lock_board_holds()
     }
 }
 

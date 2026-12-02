@@ -287,7 +287,18 @@ pub fn step(vm: &mut Vm, world: &mut ScriptWorld) {
                 (None, Phase::Refused(why))
             }
         };
-        tracing::info!(puzzle = name.as_deref().unwrap_or("?"), "a lock's board starts");
+        // The fewest turns that win it, for the log and a driver: the
+        // turns as letters, the board itself never written.
+        let fewest = puzzle.as_ref().and_then(Puzzle::solve).map(|w| {
+            w.iter()
+                .map(|t| if *t == Turn::Left { 'L' } else { 'R' })
+                .collect::<String>()
+        });
+        tracing::info!(
+            puzzle = name.as_deref().unwrap_or("?"),
+            fewest = fewest.as_deref().unwrap_or("-"),
+            "a lock's board starts"
+        );
         world.lock_puzzles.live = Some(Live {
             puzzle,
             phase,

@@ -601,12 +601,18 @@ impl Run {
             stopped.push(h);
         }
         guacamole::level_switch::step(&self.vm, &mut self.world);
+        guacamole::lock_puzzle::step(&mut self.vm, &mut self.world);
         self.world.end_step();
         scripts::add_scripted(&mut self.vm, &mut self.world);
         self.bench.stand_props(&self.world);
         stopped.extend(r?.stopped);
         let dt = 1.0 / 60.0;
-        let push = self.bench.pads[0].stick.push(self.bench.view);
+        // A lock's board holds the pads as the TV's modal does (AS.1690).
+        let push = if self.world.lock_puzzles.holds() {
+            guac_motion::stick::Stick::new(0.0, 0.0).push(self.bench.view)
+        } else {
+            self.bench.pads[0].stick.push(self.bench.view)
+        };
         for (h, hero) in &mut self.bench.heroes {
             self.world.step_scripted(
                 *h,
