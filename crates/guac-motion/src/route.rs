@@ -7,8 +7,9 @@
 //! as far as the creature walks, never through a solid at knee height and
 //! never past one closer than its clearance; the search ends at the first
 //! cell that sees the point straight, and the way is pulled tight to the
-//! cells it can walk between in a straight line. Stand-in ledger:
-//! `creature-paths`.
+//! cells it can walk between in a straight line. A [`Search`] goes on
+//! over steps, [`RAYS_A_STEP`] rays a step, so no step pays a whole one.
+//! Stand-in ledger: `creature-paths`.
 
 use std::collections::{BinaryHeap, HashMap};
 
@@ -109,7 +110,7 @@ fn key(p: Vec3, cell: f32) -> Key {
     )
 }
 
-#[derive(PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Open(f32, usize);
 
 impl Eq for Open {}
@@ -126,10 +127,231 @@ impl Ord for Open {
     }
 }
 
+/// Rays a search may cast in one step, over every walker (openspec
+/// AS.1543, the as-paths review): about 1 ms a step at most on the M3
+/// Max's release profile (p99 over 2,477 searches from the enemies' places
+/// on 201, 203, 205, 208 and 214), where a search run whole in one step
+/// cost up to 102 ms (205). A search past it goes on at the next step
+/// ([`Search::advance`]), giving up after 162 steps at most there; the
+/// count, not the clock, so every run walks the same way.
+pub const RAYS_A_STEP: u32 = 1_500;
+
+/// A seam that counts the rays asked of it.
+struct Counted<'a> {
+    seam: &'a dyn PhysicsSeam,
+    rays: std::cell::Cell<u32>,
+}
+
+impl PhysicsSeam for Counted<'_> {
+    fn cast(
+        &self,
+        shape: &crate::seam::Shape,
+        from: crate::seam::Pose,
+        motion: Vec3,
+        contact_distance: f32,
+        exclude: &[BodyId],
+    ) -> Option<crate::seam::Cast> {
+        self.seam
+            .cast(shape, from, motion, contact_distance, exclude)
+    }
+
+    fn contacts(
+        &self,
+        shape: &crate::seam::Shape,
+        at: crate::seam::Pose,
+        distance: f32,
+        exclude: &[BodyId],
+    ) -> Vec<crate::seam::ContactPlane> {
+        self.seam.contacts(shape, at, distance, exclude)
+    }
+
+    fn ray(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        exclude: &[BodyId],
+    ) -> Option<crate::seam::RayHit> {
+        self.rays.set(self.rays.get() + 1);
+        self.seam.ray(origin, direction, max_distance, exclude)
+    }
+
+    fn overlaps(
+        &self,
+        shape: &crate::seam::Shape,
+        at: crate::seam::Pose,
+        exclude: &[BodyId],
+    ) -> Vec<BodyId> {
+        self.seam.overlaps(shape, at, exclude)
+    }
+
+    fn ray_grown(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f32,
+        grow: f32,
+        exclude: &[BodyId],
+    ) -> Option<crate::seam::RayHit> {
+        self.rays.set(self.rays.get() + 1);
+        self.seam
+            .ray_grown(origin, direction, max_distance, grow, exclude)
+    }
+}
+
+/// Where a [`Search`] stands after [`Search::advance`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Progress {
+    /// Its rays spent for this step; it goes on at the next.
+    Pending,
+    /// The way ([`find`]'s), empty when the line is clear.
+    Found(Vec<Vec3>),
+    /// No cell within reach sees the point.
+    NoWay,
+}
+
+/// [`find`] spread over steps: the open set, the cells and their parents
+/// kept between calls, each call casting about as many rays as it's given.
+#[derive(Debug, Clone)]
+pub struct Search {
+    from: Vec3,
+    /// The point it searches for.
+    pub to: Vec3,
+    lined: bool,
+    cells: Vec<Vec3>,
+    parent: Vec<usize>,
+    cost: Vec<f32>,
+    seen: HashMap<Key, usize>,
+    open: BinaryHeap<Open>,
+}
+
+impl PartialEq for Search {
+    /// Two searches are the same search when they look for the same point
+    /// from the same place and stand as far on.
+    fn eq(&self, o: &Self) -> bool {
+        self.from == o.from && self.to == o.to && self.cells == o.cells && self.lined == o.lined
+    }
+}
+
+impl Search {
+    pub fn new(from: Vec3, to: Vec3, grid: &Grid) -> Self {
+        Search {
+            from,
+            to,
+            lined: false,
+            cells: vec![from],
+            parent: vec![0],
+            cost: vec![0.0],
+            seen: HashMap::from([(key(from, grid.cell), 0usize)]),
+            open: BinaryHeap::from([Open(from.distance(to), 0)]),
+        }
+    }
+
+    /// Goes on with the search, casting rays until `budget` is spent (it
+    /// may go over by one cell's worth: its 8 neighbours' rays and one
+    /// line to the point), and takes what it cast off `budget`.
+    pub fn advance(
+        &mut self,
+        seam: &dyn PhysicsSeam,
+        grid: &Grid,
+        exclude: &[BodyId],
+        budget: &mut u32,
+    ) -> Progress {
+        let seam = Counted {
+            seam,
+            rays: std::cell::Cell::new(0),
+        };
+        let out = self.run(&seam, grid, exclude, *budget);
+        *budget = budget.saturating_sub(seam.rays.get());
+        out
+    }
+
+    fn run(&mut self, seam: &Counted, grid: &Grid, exclude: &[BodyId], budget: u32) -> Progress {
+        let (from, to) = (self.from, self.to);
+        if !self.lined {
+            self.lined = true;
+            if walkable_line(seam, from, to, grid, exclude) {
+                return Progress::Found(Vec::new());
+            }
+        }
+        let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+        let mut end = None;
+        while seam.rays.get() < budget {
+            let Some(Open(_, at)) = self.open.pop() else {
+                return Progress::NoWay;
+            };
+            let p = self.cells[at];
+            if at != 0
+                && (p.y - to.y).abs() < grid.step_up + grid.step_down + 1.0
+                && walkable_line(seam, p, to, grid, exclude)
+            {
+                end = Some(at);
+                break;
+            }
+            if self.cells.len() >= grid.cap {
+                return Progress::NoWay;
+            }
+            for (dx, dz) in [
+                (1.0f32, 0.0f32),
+                (-1.0, 0.0),
+                (0.0, 1.0),
+                (0.0, -1.0),
+                (1.0, 1.0),
+                (1.0, -1.0),
+                (-1.0, 1.0),
+                (-1.0, -1.0),
+            ] {
+                let q = p + Vec3::new(dx * grid.cell, 0.0, dz * grid.cell);
+                if flat(q, from) > grid.reach {
+                    continue;
+                }
+                let Some(g) = floor(seam, q, grid, exclude) else {
+                    continue;
+                };
+                if self.seen.contains_key(&key(g, grid.cell)) {
+                    continue;
+                }
+                // Down, the ray's own reach is the step down.
+                if g.y - p.y > grid.step_up {
+                    continue;
+                }
+                if !sees(seam, p, Vec3::new(g.x, g.y.max(p.y), g.z), grid, exclude) {
+                    continue;
+                }
+                let knee = g + Vec3::Y * grid.knee;
+                let walled = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+                    .iter()
+                    .any(|d| seam.ray(knee, *d, grid.clear, exclude).is_some());
+                if walled {
+                    continue;
+                }
+                let c = self.cost[at] + p.distance(g);
+                self.seen.insert(key(g, grid.cell), self.cells.len());
+                self.cells.push(g);
+                self.parent.push(at);
+                self.cost.push(c);
+                self.open
+                    .push(Open(c + g.distance(to), self.cells.len() - 1));
+            }
+        }
+        let Some(end) = end else {
+            return Progress::Pending;
+        };
+        let mut way = vec![self.cells[end]];
+        let mut at = end;
+        while at != 0 {
+            at = self.parent[at];
+            way.push(self.cells[at]);
+        }
+        way.reverse();
+        Progress::Found(pulled(seam, &way, grid, exclude))
+    }
+}
+
 /// The way from `from` (a creature standing on the ground) to `to` round
 /// what stands between: the waypoints to walk to in turn, the last one a
 /// place that sees `to`; none when no cell within reach sees it. Empty when
-/// `from` walks straight to it.
+/// `from` walks straight to it. A [`Search`] run to its end in one call.
 pub fn find(
     seam: &dyn PhysicsSeam,
     from: Vec3,
@@ -137,80 +359,15 @@ pub fn find(
     grid: &Grid,
     exclude: &[BodyId],
 ) -> Option<Vec<Vec3>> {
-    if walkable_line(seam, from, to, grid, exclude) {
-        return Some(Vec::new());
-    }
-    let mut cells = vec![from];
-    let mut parent = vec![0usize];
-    let mut cost = vec![0.0f32];
-    let mut seen = HashMap::from([(key(from, grid.cell), 0usize)]);
-    let mut open = BinaryHeap::from([Open(from.distance(to), 0)]);
-    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
-    let mut end = None;
-    while let Some(Open(_, at)) = open.pop() {
-        let p = cells[at];
-        if at != 0
-            && (p.y - to.y).abs() < grid.step_up + grid.step_down + 1.0
-            && sees(seam, p, to, grid, exclude)
-            && walkable_line(seam, p, to, grid, exclude)
-        {
-            end = Some(at);
-            break;
-        }
-        if cells.len() >= grid.cap {
-            break;
-        }
-        for (dx, dz) in [
-            (1.0f32, 0.0f32),
-            (-1.0, 0.0),
-            (0.0, 1.0),
-            (0.0, -1.0),
-            (1.0, 1.0),
-            (1.0, -1.0),
-            (-1.0, 1.0),
-            (-1.0, -1.0),
-        ] {
-            let q = p + Vec3::new(dx * grid.cell, 0.0, dz * grid.cell);
-            if flat(q, from) > grid.reach {
-                continue;
-            }
-            let Some(g) = floor(seam, q, grid, exclude) else {
-                continue;
-            };
-            if seen.contains_key(&key(g, grid.cell)) {
-                continue;
-            }
-            // Down, the ray's own reach is the step down.
-            if g.y - p.y > grid.step_up {
-                continue;
-            }
-            if !sees(seam, p, Vec3::new(g.x, g.y.max(p.y), g.z), grid, exclude) {
-                continue;
-            }
-            let knee = g + Vec3::Y * grid.knee;
-            let walled = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
-                .iter()
-                .any(|d| seam.ray(knee, *d, grid.clear, exclude).is_some());
-            if walled {
-                continue;
-            }
-            let c = cost[at] + p.distance(g);
-            seen.insert(key(g, grid.cell), cells.len());
-            cells.push(g);
-            parent.push(at);
-            cost.push(c);
-            open.push(Open(c + g.distance(to), cells.len() - 1));
+    let mut search = Search::new(from, to, grid);
+    loop {
+        let mut budget = u32::MAX;
+        match search.advance(seam, grid, exclude, &mut budget) {
+            Progress::Pending => continue,
+            Progress::Found(way) => return Some(way),
+            Progress::NoWay => return None,
         }
     }
-    let end = end?;
-    let mut way = vec![cells[end]];
-    let mut at = end;
-    while at != 0 {
-        at = parent[at];
-        way.push(cells[at]);
-    }
-    way.reverse();
-    Some(pulled(seam, &way, grid, exclude))
 }
 
 /// `way` (from its start) cut to the cells a creature walks between in a
@@ -487,6 +644,86 @@ mod tests {
             &[],
         );
         assert_eq!(way, None);
+    }
+
+    /// A search spread over steps finds the way it finds in one, and no
+    /// step casts more than its budget and one cell's rays (the as-paths
+    /// review: a whole search cost up to 105 ms in one step on 205).
+    #[test]
+    fn a_search_spread_over_steps_finds_the_same_way_within_each_steps_rays() {
+        let w = walled(&[]);
+        let (from, to) = (Vec3::new(-3.0, 0.0, 6.0), Vec3::new(3.0, 0.0, 6.0));
+        let whole = find(&w, from, to, &Grid::CREATURE, &[]).expect("a way round");
+        let mut search = Search::new(from, to, &Grid::CREATURE);
+        let mut steps = 0;
+        let way = loop {
+            steps += 1;
+            let mut budget = 200;
+            match search.advance(&w, &Grid::CREATURE, &[], &mut budget) {
+                Progress::Pending => assert_eq!(budget, 0, "pending only once spent"),
+                Progress::Found(way) => break way,
+                Progress::NoWay => panic!("no way after {steps} steps"),
+            }
+        };
+        assert!(steps > 3, "spread over {steps} steps");
+        assert_eq!(way, whole);
+    }
+
+    #[test]
+    fn a_step_casts_its_budget_and_one_cell_at_most() {
+        // A shut room: the search opens every cell within reach.
+        let w = walled(&[
+            block(
+                3,
+                BodyKind::Static,
+                Vec3::new(5.0, 0.0, -3.0),
+                Vec3::new(6.0, 3.0, 3.0),
+            ),
+            block(
+                4,
+                BodyKind::Static,
+                Vec3::new(10.0, 0.0, -3.0),
+                Vec3::new(11.0, 3.0, 3.0),
+            ),
+            block(
+                5,
+                BodyKind::Static,
+                Vec3::new(5.0, 0.0, -4.0),
+                Vec3::new(11.0, 3.0, -3.0),
+            ),
+            block(
+                6,
+                BodyKind::Static,
+                Vec3::new(5.0, 0.0, 3.0),
+                Vec3::new(11.0, 3.0, 4.0),
+            ),
+        ]);
+        let (from, to) = (Vec3::new(-4.0, 0.0, 0.0), Vec3::new(8.0, 0.0, 0.0));
+        let grid = Grid::CREATURE;
+        // A cell's rays: 8 neighbours' floor, line and 4 walls; then one
+        // line to the point, a ray each half cell and its sight.
+        let line = 2 + ((grid.reach + from.distance(to)) / (grid.cell * 0.5)).ceil() as u32;
+        let cell = 8 * 6 + line;
+        let mut search = Search::new(from, to, &grid);
+        let mut steps = 0;
+        loop {
+            steps += 1;
+            let counted = Counted {
+                seam: &w,
+                rays: std::cell::Cell::new(0),
+            };
+            let mut budget = RAYS_A_STEP;
+            let p = search.advance(&counted, &grid, &[], &mut budget);
+            let cast = counted.rays.get();
+            assert!(cast <= RAYS_A_STEP + cell, "step {steps}: {cast} rays");
+            assert_eq!(budget, RAYS_A_STEP.saturating_sub(cast));
+            match p {
+                Progress::Pending => continue,
+                Progress::NoWay => break,
+                Progress::Found(way) => panic!("into a shut room: {way:?}"),
+            }
+        }
+        assert!(steps > 5, "{steps} steps");
     }
 
     #[test]

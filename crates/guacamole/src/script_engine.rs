@@ -289,6 +289,9 @@ pub struct WayRound {
     pub chase: Option<Handle>,
     pub pressed: i32,
     pub route: Option<Box<Route>>,
+    /// Its search for a way, going on over steps
+    /// ([`guac_motion::route::Search`]).
+    pub search: Option<Box<guac_motion::route::Search>>,
 }
 
 /// A way found ([`WayRound`]): its waypoints, the next one, where the hero

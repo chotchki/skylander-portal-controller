@@ -762,6 +762,13 @@ When a creature's script turns it and moves it from its own place on one step, t
 - **WHEN** an idle Chompy's script turns it a few degrees and moves it from itself each step
 - **THEN** it runs round where it stands, its run's clip playing, and never stands still facing one way
 
+### Requirement: A chasing creature walks round a wall to the hero
+A creature whose script chases a hero and that stands pressed 2 s with no straight line to him SHALL walk a way round over walkable ground, never through a shut gate or off a drop it can't walk, and a creature with a clear line SHALL move as it did before. No step SHALL pay more than about 1 ms for the search: 203's Chompies came round the stairs' wall and bit after 889 steps, and no search step on 201-214 passed 1 ms.
+
+#### Scenario: 203's stairs' wall
+- **WHEN** the hero stands behind the stairs' wall as Setup_009's Chompies land
+- **THEN** a Chompy walks round the wall's south end and bites him
+
 ### Requirement: A replace colour mixes on stored values
 A replace colour SHALL be mixed over a part's shaded colour as the original's effect mixes it, on stored values: the shaded colour taken out of linear light to stored, lerped toward the replace colour as stored by its amount, and taken back. At amount 0 the colour SHALL be unchanged and at full it SHALL be the replace colour.
 
