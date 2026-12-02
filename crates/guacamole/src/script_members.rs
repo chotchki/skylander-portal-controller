@@ -14801,20 +14801,24 @@ mod way_round_tests {
         let (at, hero) = (Vec3::new(-0.8, 0.0, 6.0), Vec3::new(3.0, 0.0, 6.0));
         let grid = Grid::CREATURE;
         let mut way = WayRound::default();
+        for k in 1..6 {
+            let mut searched = false;
+            way_round_press(&mut way, (at, at, hero), &w, &grid, &[], &mut searched);
+            assert_eq!((way.pressed, searched), (k, false));
+        }
+        // A step that moves (a walk's 0.1 m) sets it back.
+        let mut searched = false;
+        let on = at + Vec3::new(0.0, 0.0, 0.1);
+        way_round_press(&mut way, (at, on, hero), &w, &grid, &[], &mut searched);
+        assert_eq!(way.pressed, 0);
         for k in 1..PRESSED_STEPS {
             let mut searched = false;
             way_round_press(&mut way, (at, at, hero), &w, &grid, &[], &mut searched);
             assert_eq!((way.pressed, searched), (k, false));
         }
-        // A step that moves sets it back.
         let mut searched = false;
-        let on = at + Vec3::new(0.0, 0.0, 0.1);
-        way_round_press(&mut way, (at, on, hero), &w, &grid, &[], &mut searched);
-        assert_eq!(way.pressed, 0);
-        for _ in 0..PRESSED_STEPS {
-            let mut searched = false;
-            way_round_press(&mut way, (at, at, hero), &w, &grid, &[], &mut searched);
-        }
+        way_round_press(&mut way, (at, at, hero), &w, &grid, &[], &mut searched);
+        assert!(searched);
         let r = way.route.as_ref().expect("a way round");
         assert!(r.points.iter().any(|p| p.z > 10.0), "{:?}", r.points);
         assert_eq!(way.pressed, 0);
