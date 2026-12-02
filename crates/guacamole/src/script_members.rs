@@ -14301,6 +14301,16 @@ mod animation_tests {
         assert_eq!(held(&w), None, "not held under the second one-shot");
         w.advance(0.5, &mut e);
         assert_eq!(held(&w), Some(0), "held again after the second");
+        // A script's stop of the loop while it's held ends the hold.
+        stop(&mut w, &mut e, clips[0]);
+        assert_eq!(held(&w), None, "a script's stop ends the hold");
+        play(&mut w, &mut e, clips[3]);
+        w.advance(0.5, &mut e);
+        assert_eq!(held(&w), None, "no loop for a one-shot to carry");
+        play(&mut w, &mut e, idle);
+        play(&mut w, &mut e, clips[3]);
+        w.advance(0.5, &mut e);
+        assert_eq!(held(&w), Some(0), "held once more");
         // A play of the loop starts it again: playing, no longer held.
         assert_eq!(play(&mut w, &mut e, idle), idle);
         assert!(plays(&w, 0) && held(&w).is_none(), "started again");
