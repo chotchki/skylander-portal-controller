@@ -7827,7 +7827,7 @@ fn level_205s_far_yards_waves_knock_him_off_its_edge_and_back() {
         }
         since += 1;
         assert!(since < 6000, "stalled at {last} by step {}", run.steps);
-        if put.is_some() && k % 2500 == 0 {
+        if put.is_some() && k.is_multiple_of(2500) {
             let up: Vec<&str> = FAR_YARD_FOES
                 .iter()
                 .copied()

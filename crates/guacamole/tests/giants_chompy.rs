@@ -6050,7 +6050,7 @@ fn a_bite_past_the_pits_open_edge_sets_him_back_on_the_ground() {
                 println!("step {t}: back on the ground at {p}");
             }
             Some((_, _, None)) => {
-                if t % 50 == 0 {
+                if t.is_multiple_of(50) {
                     println!("step {t}: still out at {p}");
                 }
             }
