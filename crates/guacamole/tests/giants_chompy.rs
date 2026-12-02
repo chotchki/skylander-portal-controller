@@ -3582,7 +3582,9 @@ fn a_bite_plays_his_hurt_and_its_length_holds_him_no_longer() {
         assert_eq!(Some(*length), ghurt, "his own clip's length");
     }
     // No bite knocks a Giant: his resistance turns each away before it
-    // writes a velocity or a time, so none marks him (the as-knock-back
+    // writes a velocity or a time, so no knock holds him at a step's end
+    // (one with no time would clear within its step on the ground, so
+    // `knock::tests` is what holds that none marks him; the as-knock-back
     // review), and from his first bite on he stands where he was.
     assert!(
         gsnaps.iter().all(|s| !s.knocked),
