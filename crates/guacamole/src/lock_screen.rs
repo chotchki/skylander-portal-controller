@@ -19,7 +19,7 @@ use std::time::Duration;
 use bevy::math::CompassOctant;
 use bevy::prelude::*;
 use guacamole::lock_puzzle::{Phase, Press};
-use guacamole::lock_rules::{Cell, Puzzle, Rating, Turn};
+use guacamole::lock_rules::{Cell, Puzzle, Turn};
 use guacamole::scripts::ScriptWorld;
 
 use crate::input::TvInput;
@@ -149,12 +149,14 @@ pub(crate) fn screen_size(p: &Puzzle) -> (i32, i32) {
     }
 }
 
-fn rating_word(r: Rating) -> &'static str {
-    match r {
-        Rating::Perfect => "Perfect!",
-        Rating::Excellent => "Excellent!",
-        Rating::Good => "Good job!",
-        Rating::Solved => "Solved!",
+/// The line under a won board: his turns against the fewest the board
+/// allows, in our own words (the original rates a win with its own report
+/// words, which stay on the disc).
+pub(crate) fn won_line(p: &Puzzle) -> String {
+    let fewest = Puzzle::new(p.board.clone()).solve().map(|w| w.len());
+    match fewest {
+        Some(f) => format!("Solved in {} turns · fewest possible {f}", p.turns),
+        None => format!("Solved in {} turns", p.turns),
     }
 }
 
@@ -208,9 +210,10 @@ fn spawn(commands: &mut Commands, pen: &Pen, p: &Puzzle, won: bool) -> Entity {
         }
     }
     let gremlin = screen_cell(p, p.at);
-    let line = match p.rating() {
-        Some(r) if won => format!("{}  {} turns", rating_word(r), p.turns),
-        _ => format!("Turns: {}", p.turns),
+    let line = if won && p.won() {
+        won_line(p)
+    } else {
+        format!("Turns: {}", p.turns)
     };
     commands
         .spawn((
@@ -381,6 +384,22 @@ mod tests {
         assert_eq!(press_of(TvInput::Back), Some(Press::Back));
         assert_eq!(press_of(TvInput::Activate), None);
         assert_eq!(press_of(TvInput::Move(CompassOctant::North)), None);
+    }
+
+    #[test]
+    fn a_win_reads_its_turns_against_the_fewest() {
+        let mut p = puzzle();
+        // Our own board: right then right takes the orb (2 turns at best).
+        p.turn(Turn::Left);
+        p.turn(Turn::Right);
+        p.turn(Turn::Right);
+        p.turn(Turn::Right);
+        assert!(p.won(), "{p:?}");
+        let fewest = Puzzle::new(p.board.clone()).solve().unwrap().len();
+        assert_eq!(
+            won_line(&p),
+            format!("Solved in {} turns · fewest possible {fewest}", p.turns)
+        );
     }
 
     #[test]
