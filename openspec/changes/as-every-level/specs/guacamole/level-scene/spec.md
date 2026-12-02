@@ -899,3 +899,14 @@ Each HUD bar's fill SHALL draw inside its gold border's rounded inside at every 
 #### Scenario: Nearly out of health
 - **WHEN** the hero has 1 health of 460
 - **THEN** the health bar's fill is a small dot at its left end and none of it draws over the gold border
+
+### Requirement: A puzzle lock's board plays by turns and gravity
+A lock puzzle SHALL play on the board its level defines, read at run time: the player turns the board a quarter turn left or right, and after each turn the gremlin falls along the new down until the cell before the first solid one, collecting every orb on his way. All orbs collected wins and rates the turns against the board's three counts; a quit leaves the lock standing. A board holding a piece the TV doesn't play SHALL quit at once.
+
+#### Scenario: The hub's lock won in its fewest turns
+- **WHEN** a kid talks to the game room's lock in a build that plays lock puzzles and turns the board the fewest times its orbs allow
+- **THEN** the last orb rates his turns perfect, the lock bursts by its own script, the door opens and he walks on
+
+#### Scenario: Quit at the board
+- **WHEN** he backs out of the board
+- **THEN** the board closes, the lock stands again with its talk back, and he walks away
