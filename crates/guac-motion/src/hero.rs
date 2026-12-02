@@ -1319,8 +1319,8 @@ mod catch {
         let mut h = walked(&world, 2);
         h.pivot.x = 4.6;
         h.settle(&world, &[]);
-        h.knocked(0.3);
-        h.walk.velocity = Vec3::X * 6.0;
+        h.knocked(0.6);
+        h.walk.velocity = Vec3::X * 8.0;
         // The engine alone has no gravity (his scripts' mover update gives
         // it him): a fall of 0.1 m a step stands in for it here.
         let mut off = false;
@@ -1329,7 +1329,10 @@ mod catch {
                 h.pivot.y = (h.pivot.y - 0.1).max(-3.0);
             }
             h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
-            off |= h.pivot.x > 5.2 && !h.footing.supported;
+            if !off && h.pivot.x > 5.2 && !h.footing.supported {
+                off = true;
+                assert!(h.knock.is_some(), "the knock out before he's off: {k}");
+            }
             assert!(
                 !h.knocked_over_nothing(),
                 "over nothing at step {k}: {}",
