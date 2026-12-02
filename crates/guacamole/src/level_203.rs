@@ -42,7 +42,7 @@
 //! fight [`WAY_10`] with [`TOP_FIGHT_PARTS`], the final moving blocks up to
 //! the apex and the boss floor's trigger are [`TOP_HIGH`] (AS.1662); the
 //! drill boss that trigger starts is [`BOSS`] (AS.1663), its first phase's
-//! parts [`BOSS_FIRST`] (AS.1664).
+//! parts [`BOSS_FIRST`] (AS.1664), its second's [`BOSS_SECOND`] (AS.1665).
 
 /// The archive the story reaches after 202.
 pub const LEVEL: &str = "level_203_the_machine";
@@ -73,7 +73,7 @@ pub const START: [&str; 16] = [
 /// [`START`] on 203 alone, with [`FIRST_FIGHT_PARTS`], [`WALKWAY`],
 /// [`SECOND_FIGHT_PARTS`], [`LOWER`], [`THIRD_FIGHT_PARTS`], [`MID`],
 /// [`MID_FIGHT_PARTS`], [`TOP`], [`TOP_MID`], [`TOP_HIGH`],
-/// [`TOP_FIGHT_PARTS`], [`BOSS`] and [`BOSS_FIRST`].
+/// [`TOP_FIGHT_PARTS`], [`BOSS`], [`BOSS_FIRST`] and [`BOSS_SECOND`].
 pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     START
@@ -91,6 +91,7 @@ pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
         .chain(&TOP_FIGHT_PARTS)
         .chain(&BOSS)
         .chain(&BOSS_FIRST)
+        .chain(&BOSS_SECOND)
         .copied()
         .filter(move |_| on)
 }
@@ -445,6 +446,38 @@ pub const BOSS_FIRST: [&str; 11] = [
     "203_boss_jumppad_R",
 ];
 
+/// The drill boss's second phase (openspec AS.1665), what runs a script,
+/// each a clone the master makes: the drill sweeps across the arena
+/// (hurting a hero within 21 ft of it) and lies along one side, its three
+/// damage dummies hung on its nodes 3-6 m up with the attack-here icons
+/// over them, while the lasers cross and the closets let foes out; then the
+/// other side. The fire receptacles along the arena's edge the master
+/// lights and puts out. Under 40% of its health the third phase's scene.
+/// The drill stays down through each window by the host's rule that a loop
+/// comes back after the one-shot that displaced it (AS.1720): its hit
+/// flinch is one.
+pub const BOSS_SECOND: [&str; 19] = [
+    "203_phase2_damage_dummyA",
+    "203_phase2_damage_dummyB",
+    "203_phase2_damage_dummyC",
+    "203_fire_edge(0)",
+    "203_fire_edge(1)",
+    "203_fire_edge(2)",
+    "203_fire_edge(3)",
+    "203_fire_edge(4)",
+    "203_fire_edge(5)",
+    "203_fire_edge(6)",
+    "203_fire_edge(7)",
+    "203_fire_edge(8)",
+    "203_fire_edge(9)",
+    "203_fire_edge(10)",
+    "203_fire_edge(11)",
+    "203_fire_edge(12)",
+    "203_fire_edge(13)",
+    "203_fire_edge(14)",
+    "203_cs_p3_deffrom",
+];
+
 /// What [`WAY_10`] runs that isn't a creature (openspec AS.1662): the
 /// Chompy pipes (11) and (12) its controller launches through, and the
 /// crystal golem's shield crystals, a clone with a script of its own.
@@ -662,6 +695,7 @@ mod tests {
             .chain(&TOP_FIGHT_PARTS)
             .chain(&BOSS)
             .chain(&BOSS_FIRST)
+            .chain(&BOSS_SECOND)
             .copied()
             .collect();
         assert_eq!(start(LEVEL).collect::<Vec<_>>(), all);
@@ -780,7 +814,7 @@ mod tests {
             assert!(!start(LEVEL).any(|n| n == name), "{name}");
             assert!(!on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
-        for name in BOSS.iter().chain(&BOSS_FIRST) {
+        for name in BOSS.iter().chain(&BOSS_FIRST).chain(&BOSS_SECOND) {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
     }

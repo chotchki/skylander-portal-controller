@@ -3251,3 +3251,62 @@ fn level_203s_drill_boss_first_phase_fought_to_its_pads() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// openspec AS.1665: the drill boss's second phase fought by a kid's rule,
+/// on from the first (AS.1664's fight). Each sweep lays the drill along one
+/// side with its three damage dummies on it 3-6 m up; from 7 m off he lobs
+/// at them and the hits go to the boss, the drill staying down through the
+/// window though the boss flinches (AS.1720); the lasers and the closets'
+/// foes come between. Under 40% of its health the third phase's scene, then
+/// the whip. Hurts and top-ups counted.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_second_phase_fought_to_its_whip() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    let first = fight_the_boss(&mut run, &mut stops, 9000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "transition delay")
+    });
+    assert!(first.ended, "phase 1 over");
+    let second = fight_the_boss(&mut run, &mut stops, 30000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "attack - p3 drill whip")
+    });
+    let sweeps = second
+        .states
+        .iter()
+        .filter(|s| s.1 == "attack - p2 drill sweep")
+        .count();
+    let hp_at = |at: u32| second.hp.iter().rev().find(|h| h.0 <= at).map(|h| h.1);
+    let p3 = second.states.iter().find(|s| s.2 == "Int(3)").map(|s| s.0);
+    println!("states {:?}", second.states);
+    println!("hp {:?}", second.hp.iter().step_by(10).collect::<Vec<_>>());
+    println!(
+        "hurts {} (max {:?}) topped {}",
+        second.hurts.len(),
+        second.hurts.iter().map(|h| h.1 as i32).max(),
+        second.topped
+    );
+    assert!(second.ended, "the whip reached");
+    assert!(sweeps >= 2, "sweeps: {sweeps}");
+    let low = second.hp.iter().map(|h| h.1).min().unwrap_or(i64::MAX);
+    assert!(low <= 1400 && low > 900, "under 40% of 3500: {low}");
+    // Each window's hits stood: the boss fought down a sweep at a time.
+    let mut down = 0;
+    for w in second.states.windows(2) {
+        if w[0].1 == "attack - p2 drill sweep"
+            && let (Some(a), Some(b)) = (hp_at(w[0].0), hp_at(w[1].0))
+        {
+            down = down.max(a - b);
+        }
+    }
+    assert!(down >= 150, "a sweep's window fought down: {down}");
+    assert!(
+        second.states.iter().any(|s| s.1 == "transition delay"),
+        "the change to the third phase"
+    );
+    assert!(p3.is_some(), "the third phase");
+    assert!(second.topped <= 8, "top-ups: {}", second.topped);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}

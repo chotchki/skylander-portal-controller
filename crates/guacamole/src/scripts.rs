@@ -506,6 +506,11 @@ pub struct ScriptWorld {
     pub(crate) view_asks: std::collections::HashSet<guac_script::OpId>,
     pub(crate) objs: Objects,
     pub(crate) sequences: Vec<Sequence>,
+    /// Each looping whole clip a one-shot whole clip took the place of
+    /// ([`ScriptWorld::whole_replaces`]), by the one-shot's index: the loop
+    /// it comes back to once that plays out (openspec AS.1720, stand-in
+    /// ledger `whole-clip`).
+    pub(crate) displaced: HashMap<u32, u32>,
     /// Each sequence a play started again (its clip's copy on its actor
     /// handed back, openspec AH.184), by its index, in the order started:
     /// a start the list of sequences doesn't show.
@@ -1070,6 +1075,7 @@ impl ScriptWorld {
             view_asks: Default::default(),
             objs,
             sequences: Vec::new(),
+            displaced: HashMap::new(),
             restarts: Vec::new(),
             palettes: HashMap::new(),
             in_scene: false,
@@ -2479,12 +2485,59 @@ impl ScriptWorld {
                 s.advance(dt);
             }
         }
+        self.resume_displaced();
         self.move_actors(dt, engine);
         crate::interiors::land(self, dt, engine);
         self.advance_sounds(engine);
         // A clone's rest nodes hold for the step it's spawned in alone
         // (openspec AS.1150, [`ScriptWorld::set_rest_nodes`]).
         self.fresh_clones.clear();
+    }
+
+    /// The loops one-shot whole clips took the place of, back once those
+    /// have played out (openspec AS.1720, stand-in ledger `whole-clip`):
+    /// a looping whole clip a one-shot whole clip stopped plays on from
+    /// where it was once the one-shot reaches its end, unless a script has
+    /// stopped or started either since, another whole clip plays on the
+    /// actor, or the actor is gone. Level 203's drill boss lies its drill
+    /// on the floor by a looping clip and flinches by a one-shot on half
+    /// the hits it takes; the drill's dummies hang on its nodes, and at the
+    /// model's idle after a flinch they stood 20 m up, out of reach.
+    fn resume_displaced(&mut self) {
+        if self.displaced.is_empty() {
+            return;
+        }
+        let mut back = Vec::new();
+        self.displaced.retain(|&new, &mut old| {
+            let (Some(n), Some(o)) = (
+                self.sequences.get(new as usize),
+                self.sequences.get(old as usize),
+            ) else {
+                return false;
+            };
+            if !o.stopped || o.done || n.stopped {
+                return false;
+            }
+            if n.done {
+                back.push(old);
+                return false;
+            }
+            true
+        });
+        for old in back {
+            let actor = self.sequences[old as usize].actor;
+            let gone = self.actors.get(&actor).is_none_or(|a| a.removed);
+            let whole_plays = self.sequences.iter().any(|s| {
+                s.actor == actor
+                    && s.plays()
+                    && s.kind == ClipInfo::BASE
+                    && !s.layered
+                    && self.clip_of(s).is_some()
+            });
+            if !gone && !whole_plays {
+                self.sequences[old as usize].stopped = false;
+            }
+        }
     }
 
     /// How many actors the game's pause lets rest now (openspec AS.205).

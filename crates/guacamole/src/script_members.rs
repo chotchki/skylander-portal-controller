@@ -3355,6 +3355,13 @@ impl ScriptWorld {
         });
         if let Some(j) = old {
             self.sequences[j].stopped = true;
+            // A loop a one-shot stops comes back once the one-shot has
+            // played out (openspec AS.1720, [`ScriptWorld::resume_displaced`]).
+            let looping = self.sequences[j].looping;
+            let one_shot = !self.sequences[i].looping;
+            if looping && one_shot {
+                self.displaced.insert(i as u32, j as u32);
+            }
         }
     }
 
@@ -3479,17 +3486,23 @@ impl ScriptWorld {
                         if let Some(s) = self.sequences.get_mut(i as usize) {
                             s.stopped = true;
                         }
+                        // A loop a script stops stays stopped (AS.1720).
+                        self.displaced.retain(|_, old| *old != i);
                     }
                     Some(Object::Clip { .. }) => {
                         let clip = first;
                         if let Some(actor) = self.handle(call.receiver) {
-                            for s in self
+                            let mut stopped = Vec::new();
+                            for (j, s) in self
                                 .sequences
                                 .iter_mut()
-                                .filter(|s| s.actor == actor && Some(s.template) == clip)
+                                .enumerate()
+                                .filter(|(_, s)| s.actor == actor && Some(s.template) == clip)
                             {
                                 s.stopped = true;
+                                stopped.push(j as u32);
                             }
+                            self.displaced.retain(|_, old| !stopped.contains(old));
                         }
                     }
                     // A sound info's copies on the receiver (openspec AR.9).
@@ -14202,6 +14215,92 @@ mod animation_tests {
         .unwrap();
         play(&mut w, &mut e, clips[3]);
         assert_eq!(playing(&w), [0, 1, 2, 3]);
+    }
+
+    /// openspec AS.1720 (stand-in ledger `whole-clip`): a looping whole
+    /// clip a one-shot whole clip took the place of plays on from where it
+    /// was once the one-shot has played out; a loop a script stopped stays
+    /// stopped, and so does a loop a one-shot stopped by a script (not
+    /// played out) displaced, or a loop another loop displaced.
+    #[test]
+    fn a_loop_a_one_shot_stopped_comes_back_once_it_has_played_out() {
+        let (mut w, mut e) = (world(), pit());
+        let clips = palette(&mut w);
+        // Slot 0 a whole loop (1 s), slot 3 a whole one-shot (0.4 s), slot 1
+        // a whole loop too.
+        let mut infos = vec![ClipInfo::of(false, false, false); 4];
+        infos[0].looping = true;
+        infos[1].looping = true;
+        w.set_clip_info(TEMPLATE, infos);
+        let plays = |w: &ScriptWorld, slot: u32| {
+            w.sequences()
+                .iter()
+                .any(|s| s.plays() && w.clip_of(s).is_some_and(|(_, c)| c == slot))
+        };
+        let stop = |w: &mut ScriptWorld, e: &mut super::fight_tests::Pit, what: Value| {
+            let call = OpCall {
+                placement: C1,
+                receiver: Value::Entity(C1),
+                class: Class::StopSequence,
+                operands: vec![("_NP", Some(what))],
+                words: Vec::new(),
+                sets: Vec::new(),
+            };
+            w.op(&call, &mut |_| 0, e).unwrap();
+        };
+        play(&mut w, &mut e, clips[0]);
+        // A looping sequence with a length and no clip on him (a sound's,
+        // as 203's drill boss has): not a whole clip, so no bar to the loop's
+        // coming back.
+        w.sequences.push(crate::script_engine::Sequence {
+            actor: C1,
+            template: Value::Int(7),
+            length: 3.0,
+            time: 0.0,
+            rate: 100.0,
+            looping: true,
+            stopped: false,
+            done: false,
+            blend: 100.0,
+            kind: 0,
+            layered: false,
+            allow_restart: false,
+            ping_pong: false,
+            back: false,
+        });
+        w.advance(0.3, &mut e);
+        let at = w.sequences()[0].time;
+        play(&mut w, &mut e, clips[3]);
+        assert!(
+            !plays(&w, 0) && plays(&w, 3),
+            "the one-shot in the loop's place"
+        );
+        w.advance(0.2, &mut e);
+        assert!(!plays(&w, 0), "not back while the one-shot plays");
+        w.advance(0.3, &mut e);
+        assert!(!plays(&w, 3), "the one-shot played out");
+        assert!(plays(&w, 0), "the loop back");
+        assert!(
+            (w.sequences()[0].time - at).abs() < 1e-4,
+            "from where it was"
+        );
+        // The loop stopped by a script while displaced: it stays stopped.
+        play(&mut w, &mut e, clips[3]);
+        stop(&mut w, &mut e, clips[0]);
+        w.advance(0.5, &mut e);
+        assert!(!plays(&w, 3), "the one-shot played out");
+        assert!(!plays(&w, 0), "a loop a script stopped stays stopped");
+        // The one-shot stopped by a script, not played out: the loop stays.
+        play(&mut w, &mut e, clips[0]);
+        let flinch = play(&mut w, &mut e, clips[3]);
+        stop(&mut w, &mut e, flinch);
+        w.advance(0.5, &mut e);
+        assert!(!plays(&w, 0), "the one-shot stopped, not played out");
+        // A loop displaced by a loop doesn't come back.
+        play(&mut w, &mut e, clips[0]);
+        play(&mut w, &mut e, clips[1]);
+        w.advance(2.0, &mut e);
+        assert!(!plays(&w, 0) && plays(&w, 1), "a loop for a loop");
     }
 
     /// openspec AS.442: a play of a clip its palette entry marks looping (a
