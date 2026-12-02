@@ -2419,8 +2419,9 @@ fn to_the_control_rooms_door(stops: &mut Vec<String>) -> Run {
 /// pad throws him onto the plateau; `Trigger_07_top_high` brings back the
 /// top-high sets; down the ramp and east to Setup_010's floor. There the
 /// control room's door holds (its lock, a puzzle the TV doesn't have, is
-/// off the listing, AS.1661) and Setup_010 waits on the room's button: a kid
-/// goes no further. Nothing stops, no put.
+/// off the listing, AS.1661) and Setup_010 waits on the room's button: a
+/// small hero goes no further (a Giant is taken in by the room's interior,
+/// AS.1684). Nothing stops, no put.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_203s_past_the_top_mid_to_the_control_rooms_door_by_his_own_play() {
@@ -2708,5 +2709,110 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
         "the level waits on the boss, unlisted (AS.1663)"
     );
     assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// Setup_010's floor by the control room's door, put there past the intro
+/// with `character` (none: Eruptor), the stick pressed at the door for 600
+/// steps: where he ends and whether the room's interior took him in.
+fn pressed_at_the_control_rooms_door(character: Option<Character>) -> (Run, bool) {
+    let mut stops = Vec::new();
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_203,
+        Setup {
+            character,
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    for k in 0..3000u32 {
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+        if k > 200 && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    // Onto the plateau by `Trigger_07_top_high`, which brings the room's
+    // lock and door back, then by the door.
+    run.put(Vec3::new(24.3, 37.7, -302.0), 0.0);
+    for _ in 0..120u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if behaviour(&run, "Trigger_07_top_high") == "removed" {
+            break;
+        }
+    }
+    assert_eq!(behaviour(&run, "Trigger_07_top_high"), "removed");
+    for _ in 0..60u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.put(Vec3::new(46.7, 27.3, -294.2), 180.0);
+    for _ in 0..300u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if behaviour(&run, ROOM_DOOR) == "wait to be opened" {
+            break;
+        }
+    }
+    println!(
+        "door {}, lock {}",
+        behaviour(&run, ROOM_DOOR),
+        behaviour(&run, "Lock_Template_control_room")
+    );
+    assert_eq!(
+        behaviour(&run, ROOM_DOOR),
+        "wait to be opened",
+        "the door up"
+    );
+    let mut inside = false;
+    for _ in 0..600u32 {
+        let me = run.hero().pivot;
+        inside |= me.x < -200.0;
+        if inside {
+            still(&mut run, &mut stops, [false; 4]);
+            continue;
+        }
+        run.bench.view = (47.3 - me.x).atan2(-299.5 - me.z).to_degrees();
+        run.bench.hold_view = true;
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    (run, inside)
+}
+
+/// openspec AS.1684: the control room's door holds a small hero, but its
+/// interior's controller (`Interior_Controller.ai`) takes a Giant in by its
+/// facing check (within its box's length and 6 ft, facing it) whatever the
+/// door's spikes and lock, as its scripts have it: its lock-out reads the
+/// script's own `undefined` and never holds. So a Giant gets past the lock
+/// puzzle (AS.1661) into the room and on to its button.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_control_room_takes_a_giant_in_past_its_lock() {
+    println!("load at start: {}", load());
+    let (run, inside) = pressed_at_the_control_rooms_door(Some(TREE_REX));
+    println!("Tree Rex at {} inside {inside}", run.hero().pivot);
+    assert!(inside, "the interior took the Giant in");
+    assert_eq!(
+        behaviour(&run, "Interior_control_room"),
+        "3. wait for exit",
+        "in the room"
+    );
+    for name in ["Lock_Template_control_room", ROOM_DOOR] {
+        assert_ne!(behaviour(&run, name), "removed", "{name} stands");
+    }
+    let (run, inside) = pressed_at_the_control_rooms_door(None);
+    println!("Eruptor at {} inside {inside}", run.hero().pivot);
+    assert!(!inside, "the door holds a small hero");
+    assert!(
+        run.hero().pivot.z > -296.5,
+        "at the door: {}",
+        run.hero().pivot
+    );
     println!("load at end: {}", load());
 }
