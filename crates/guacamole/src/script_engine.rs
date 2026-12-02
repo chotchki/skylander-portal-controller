@@ -281,7 +281,8 @@ pub struct Walker {
 /// `move to` (openspec AS.1543, [`guac_motion::route`]): the hero asked for
 /// this tick, how many steps it has stood pressed with no straight line to
 /// him (counting up to a search; held under 0 after a search found none),
-/// and the way it walks, found for where he stood.
+/// and the way it walks, found for where he stood (while it has one,
+/// `pressed` counts the steps it stands still on it).
 /// Stand-in ledger: `creature-paths`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WayRound {

@@ -5293,9 +5293,11 @@ const HUNG_DEPTH: u8 = 8;
 pub const NODES: u32 = 32;
 
 /// Steps a walker stands pressed, no straight line to the hero it chases,
-/// before its way round is looked for (openspec AS.1543), and how long
-/// after a search that found none.
-const PRESSED_STEPS: i32 = 30;
+/// before its way round is looked for (openspec AS.1543: 2 s; at 30 steps
+/// short presses the base got out of by itself moved 201's walk from its
+/// second stretch on), and how long after a search that found none or a
+/// way it stood still on.
+const PRESSED_STEPS: i32 = 120;
 const NO_WAY_STEPS: i32 = 300;
 /// A way is dropped once the hero stands this far from where it was found
 /// for, metres, or once it's been walked this many steps.
@@ -5303,6 +5305,8 @@ const WAY_MOVED: f32 = 3.0;
 const WAY_STEPS: u32 = 600;
 /// A waypoint within this of the walker, across the ground, is reached.
 const WAYPOINT_REACHED: f32 = 0.6;
+/// Steps a walker may stand still on its way before the way is dropped.
+const WAY_STALLED: i32 = 60;
 
 fn flat(v: Vec3) -> f32 {
     Vec3::new(v.x, 0.0, v.z).length()
@@ -5341,10 +5345,17 @@ fn way_round_press(
     movers: &[BodyId],
     searched: &mut bool,
 ) {
+    let still = flat(at - was) < 0.02;
     if way.route.is_some() {
+        // On its way, `pressed` counts the steps it stands still there.
+        way.pressed = if still { way.pressed + 1 } else { 0 };
+        if way.pressed >= WAY_STALLED {
+            way.route = None;
+            way.pressed = -NO_WAY_STEPS;
+        }
         return;
     }
-    let pressed = flat(hero - at) > 1.5 && flat(at - was) < 0.02;
+    let pressed = flat(hero - at) > 1.5 && still;
     way.pressed = match (way.pressed < 0, pressed) {
         (true, _) | (false, true) => way.pressed + 1,
         (false, false) => 0,
@@ -14838,6 +14849,30 @@ mod way_round_tests {
             assert!(!searched);
         }
         assert!(way.route.is_none());
+    }
+
+    /// A way it stands still on for [`WAY_STALLED`] steps is dropped and
+    /// it waits; one step on it moving sets the count back.
+    #[test]
+    fn a_way_it_stands_still_on_is_dropped() {
+        let w = walled();
+        let (at, hero) = (Vec3::new(-0.8, 0.0, 6.0), Vec3::new(3.0, 0.0, 6.0));
+        let grid = Grid::CREATURE;
+        let mut way = route(&[Vec3::new(-1.0, 0.0, 11.0)], hero);
+        let mut searched = false;
+        for _ in 0..WAY_STALLED - 1 {
+            way_round_press(&mut way, (at, at, hero), &w, &grid, &[], &mut searched);
+        }
+        let on = at + Vec3::new(0.0, 0.0, 0.1);
+        way_round_press(&mut way, (at, on, hero), &w, &grid, &[], &mut searched);
+        assert_eq!(way.pressed, 0, "a step on its way");
+        for _ in 0..WAY_STALLED - 1 {
+            way_round_press(&mut way, (at, at, hero), &w, &grid, &[], &mut searched);
+        }
+        assert!(way.route.is_some());
+        way_round_press(&mut way, (at, at, hero), &w, &grid, &[], &mut searched);
+        assert_eq!((way.route.is_none(), way.pressed), (true, -NO_WAY_STEPS));
+        assert!(!searched, "no search while it had one");
     }
 
     /// One search a step over every walker; one that finds none waits
