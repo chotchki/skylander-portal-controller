@@ -177,7 +177,8 @@ pub fn find(
             if seen.contains_key(&key(g, grid.cell)) {
                 continue;
             }
-            if g.y - p.y > grid.step_up || p.y - g.y > grid.step_down {
+            // Down, the ray's own reach is the step down.
+            if g.y - p.y > grid.step_up {
                 continue;
             }
             if !sees(seam, p, Vec3::new(g.x, g.y.max(p.y), g.z), grid, exclude) {
@@ -314,6 +315,7 @@ mod tests {
         }
         let l = length(from, &way) + last.distance(to);
         assert!(l < 16.0, "pulled tight: {l} m");
+        assert!(way.len() <= 3, "a leg to the end, one past it: {way:?}");
     }
 
     #[test]
@@ -359,6 +361,41 @@ mod tests {
         assert!(
             open.iter().all(|p| p.z.abs() < 2.0),
             "through the gap: {open:?}"
+        );
+    }
+
+    #[test]
+    fn a_slit_narrower_than_it_is_walked_round() {
+        // A 0.5 m slit in the wall at z 3, under twice its clearance; he
+        // stands across the wall at z -3. (A slit on the straight line
+        // itself reads as a line it walks: the lines are rays, so there it
+        // stands pressed as before.)
+        let w = ParryWorld::new(&[
+            block(
+                1,
+                BodyKind::Static,
+                Vec3::new(-30.0, -1.0, -30.0),
+                Vec3::new(30.0, 0.0, 30.0),
+            ),
+            block(
+                2,
+                BodyKind::Static,
+                Vec3::new(-0.5, 0.0, -10.0),
+                Vec3::new(0.5, 3.0, 2.75),
+            ),
+            block(
+                3,
+                BodyKind::Static,
+                Vec3::new(-0.5, 0.0, 3.25),
+                Vec3::new(0.5, 3.0, 10.0),
+            ),
+        ])
+        .unwrap();
+        let (from, to) = (Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 0.0, -3.0));
+        let way = find(&w, from, to, &Grid::CREATURE, &[]).expect("round an end");
+        assert!(
+            way.iter().any(|p| p.z < -10.0),
+            "round the near end, not through the slit: {way:?}"
         );
     }
 
