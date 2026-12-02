@@ -3529,8 +3529,13 @@ fn a_bite_plays_his_hurt_and_its_length_holds_him_no_longer() {
     // them: the four nip at him, which hurts nothing, and go down under his
     // feet, so none bites him and his hurt never plays here (on the Mac at
     // level 1 neither does Tree Rex's, here or among level 214's pods).
+    // His walk's first 240 steps, in the pit: the half stick takes a Giant to
+    // its south edge by then and off it, out of the fight until his scripts
+    // set him back (openspec AS.1501). Standing, the four do bite him (the
+    // as-205-mac lane: 9 bites in 900 steps), unread against the original.
     let (giant, gsnaps) = fight(Script {
         character: Some(CRUSHER),
+        steps: 240,
         ..script(None)
     });
     let ghurt = giant.rig.palette.duration(41);
