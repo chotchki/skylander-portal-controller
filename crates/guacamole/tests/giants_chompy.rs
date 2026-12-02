@@ -502,6 +502,8 @@ struct Snap {
     music: Option<Obj>,
     /// The music tracks playing (`mu_*`), each with its sequence's rate.
     tracks: Vec<(String, f32)>,
+    /// A hit's knock his (openspec AS.1562, guac-motion `Hero::knock`).
+    knocked: bool,
 }
 
 /// The first fight's combat music watcher (`snd_combat_watcher_213.ai`, its
@@ -668,6 +670,7 @@ impl Run {
             k,
             hero: self.hero().pivot,
             hero_facing: self.hero().facing,
+            knocked: self.hero().knock.is_some(),
             ball,
             health: self.health().unwrap_or(0.0),
             hero_speed: {
@@ -3570,7 +3573,7 @@ fn a_bite_plays_his_hurt_and_its_length_holds_him_no_longer() {
     assert!(gbites.len() >= 3, "the four bite a Giant: {gbites:?}");
     for (k, took) in &gbites {
         assert!(
-            (10.0..=15.0).contains(took),
+            (11.0..=14.0).contains(took),
             "a bite at F0 + {k} took {took}"
         );
     }
@@ -3578,7 +3581,14 @@ fn a_bite_plays_his_hurt_and_its_length_holds_him_no_longer() {
     for (length, _) in &ghurts {
         assert_eq!(Some(*length), ghurt, "his own clip's length");
     }
-    // No bite pushes a Giant: from his first bite on he stands where he was.
+    // No bite knocks a Giant: his resistance turns each away before it
+    // writes a velocity or a time, so none marks him (the as-knock-back
+    // review), and from his first bite on he stands where he was.
+    assert!(
+        gsnaps.iter().all(|s| !s.knocked),
+        "a bite's knock marked on a Giant at F0 + {:?}",
+        gsnaps.iter().find(|s| s.knocked).map(|s| s.k)
+    );
     let first = gbites[0].0;
     let stood = gsnaps.iter().find(|s| s.k == first).unwrap().hero;
     for s in gsnaps.iter().filter(|s| s.k >= first) {

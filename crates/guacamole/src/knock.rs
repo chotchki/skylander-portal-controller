@@ -16,6 +16,10 @@ pub const KNOCK_MACRO: &str = "Combat - Knockback";
 
 /// The hero a knock's record set going and the knock's seconds: its
 /// `target creature description`'s `creature` and its `return knock time`.
+/// A knock its target's resistance turned away (a Giant bitten) ends before
+/// it sets a time or writes a velocity and returns 0: it names none (the
+/// as-knock-back review: 450 of the 1,405 knocks its lane's `giants_*` runs
+/// marked were these).
 pub fn knocked_of(call: &CallRecord) -> Option<(Handle, f32)> {
     if call.def != KNOCK_MACRO {
         return None;
@@ -33,12 +37,12 @@ pub fn knocked_of(call: &CallRecord) -> Option<(Handle, f32)> {
         Recorded::Value(v) if n == "return knock time" => v.as_f32(),
         _ => None,
     })?;
-    Some((h, seconds))
+    (seconds > 0.0).then_some((h, seconds))
 }
 
 /// After the scripts' walk: each hero a knock closed on since the last call
-/// set going this step (his walk written: a knock its target's resistance
-/// turned away writes none) is marked knocked for its time.
+/// set going this step, with a time ([`knocked_of`]) and his walk written,
+/// is marked knocked for its time.
 pub fn note_knocks(vm: &Vm, host: &mut WorldHost<'_, '_>) {
     let since = host.world.knocks_read.replace(vm.steps());
     for call in vm.watched_calls() {
@@ -77,7 +81,7 @@ mod tests {
     }
 
     /// AS.1562: a knock's record names the hero and its time; another
-    /// macro's, or one with no creature, names none.
+    /// macro's, one with no creature, or one with no time, names none.
     #[test]
     fn a_knock_names_its_hero_and_time() {
         let r = record(KNOCK_MACRO, Value::Entity(7), Value::Float(0.25));
@@ -90,5 +94,8 @@ mod tests {
         assert_eq!(knocked_of(&other), None);
         let none = record(KNOCK_MACRO, Value::Null, Value::Float(0.25));
         assert_eq!(knocked_of(&none), None);
+        // Turned away by his resistance: no time, no knock.
+        let resisted = record(KNOCK_MACRO, Value::Entity(7), Value::Float(0.0));
+        assert_eq!(knocked_of(&resisted), None);
     }
 }

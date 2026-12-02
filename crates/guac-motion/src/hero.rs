@@ -149,6 +149,12 @@ pub const TRAIL_POINTS: usize = 512;
 /// A move on the ground this far from the trail's last point (a teleport, a
 /// warp, a fall's landing) breaks it: the walk before is behind no step.
 pub const TRAIL_BREAK: f32 = 1.5;
+/// How long past its own time a hit's knock stays his at most, seconds
+/// (openspec AS.1562, the as-knock-back review): a knock carries him over an
+/// open edge while it acts (level 213's oracle: 1.2 m past it 4 frames after
+/// the bite), so a mark this stale is a knock long done, and a later move
+/// over nothing (a pad's throw, a scene's walk) falls as one with no knock.
+pub const KNOCK_HOLD: f32 = 1.0;
 /// How far under a trail's point its ground may have gone and still be the
 /// ground he walked: past it the floor's gone (a bridge fallen since).
 pub const TRAIL_GROUND: f32 = 0.3;
@@ -399,7 +405,8 @@ pub struct Hero {
     pub trail: Trail,
     /// A hit's knock carrying him (openspec AS.1562): the seconds of it
     /// left, set the step `Combat - Knockback` writes his velocity
-    /// ([`Hero::knocked`]), gone once it's run out with him on the ground.
+    /// ([`Hero::knocked`]), gone once it's run out with him on the ground,
+    /// or [`KNOCK_HOLD`] past it wherever he is, or once a rig holds him.
     /// While it's set, none under him reads as the ground finder's miss
     /// ([`Hero::knocked_over_nothing`]).
     pub knock: Option<f32>,
@@ -882,6 +889,8 @@ impl Hero {
         if self.hung {
             self.gait_speed = 0.0;
             self.velocity = Vec3::ZERO;
+            // His rig moves him now, not a knock (openspec AS.1562).
+            self.knock = None;
             return;
         }
         self.gait_speed = self.walk.velocity.length();
@@ -990,10 +999,12 @@ impl Hero {
 
     /// The knock's time runs on; once it's out and he stands on the ground
     /// (a rim alone isn't ground), his walk is his own again and it's gone.
+    /// Past its time by [`KNOCK_HOLD`] it's gone wherever he is.
     fn knock_step(&mut self, step: f32) {
+        let down = self.footing.supported && !self.on_a_lip();
         if let Some(left) = &mut self.knock {
             *left -= step;
-            if *left <= 0.0 && self.footing.supported && !self.on_a_lip() {
+            if *left <= 0.0 && down || *left <= -KNOCK_HOLD {
                 self.knock = None;
             }
         }
@@ -1283,6 +1294,121 @@ mod catch {
             assert!(over.is_some(), "never off the floor: {}", h.pivot);
             assert_eq!(h.knocked_over_nothing(), knock.is_some(), "{knock:?}");
         }
+    }
+
+    /// The floor, and past its east edge a lower one `drop` metres down.
+    fn ledge(drop: f32) -> ParryWorld {
+        let slab = |id, x: f32, top: f32| Body {
+            id: BodyId(id),
+            kind: BodyKind::Static,
+            collider: Collider::Convex(crate::seam::Shape::Box {
+                half_extents: Vec3::new(5.0, 0.5, 5.0),
+                margin: 0.0,
+            }),
+            pose: crate::seam::Pose::new(Vec3::new(x, top - 0.5, 0.0), Quat::IDENTITY),
+        };
+        ParryWorld::new(&[slab(1, 0.0, 0.0), slab(2, 10.0, -drop)]).unwrap()
+    }
+
+    /// AS.1562 (the as-knock-back review): a knock that carries him off a
+    /// ledge with a floor 3 m under it is never over nothing: he falls onto
+    /// that floor, and the knock's gone once he's down on it.
+    #[test]
+    fn a_knock_off_a_ledge_onto_a_floor_falls_onto_it() {
+        let world = ledge(3.0);
+        let mut h = walked(&world, 2);
+        h.pivot.x = 4.6;
+        h.settle(&world, &[]);
+        h.knocked(0.3);
+        h.walk.velocity = Vec3::X * 6.0;
+        // The engine alone has no gravity (his scripts' mover update gives
+        // it him): a fall of 0.1 m a step stands in for it here.
+        let mut off = false;
+        for k in 0..120 {
+            if off && !h.footing.supported {
+                h.pivot.y = (h.pivot.y - 0.1).max(-3.0);
+            }
+            h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+            off |= h.pivot.x > 5.2 && !h.footing.supported;
+            assert!(
+                !h.knocked_over_nothing(),
+                "over nothing at step {k}: {}",
+                h.pivot
+            );
+            if off && h.footing.supported && h.pivot.y < -2.5 {
+                h.walk.velocity = Vec3::ZERO;
+                break;
+            }
+        }
+        assert!(off, "never off the ledge: {}", h.pivot);
+        assert!(
+            h.footing.supported && (h.pivot.y + 3.0).abs() < 0.1,
+            "{}",
+            h.pivot
+        );
+        for _ in 0..30 {
+            h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+        }
+        assert_eq!(h.knock, None, "down on the lower floor");
+    }
+
+    /// AS.1562 (the as-knock-back review): a knock in the air over the
+    /// floor, a jump's, is never over nothing: he comes down on the floor.
+    #[test]
+    fn a_knock_mid_jump_over_the_floor_lands_on_it() {
+        let world = floor();
+        let mut h = walked(&world, 2);
+        h.pivot.y = 1.5;
+        h.walk.velocity = Vec3::new(1.0, 0.0, 0.0);
+        h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+        assert!(!h.footing.supported, "in the air");
+        h.knocked(0.3);
+        for k in 0..120 {
+            // His scripts' gravity, as in the ledge's test.
+            if !h.footing.supported {
+                h.pivot.y = (h.pivot.y - 0.1).max(0.0);
+            } else {
+                h.walk.velocity = Vec3::ZERO;
+            }
+            h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+            assert!(
+                !h.knocked_over_nothing(),
+                "over nothing at step {k}: {}",
+                h.pivot
+            );
+        }
+        assert!(h.footing.supported && h.pivot.y.abs() < 0.1, "{}", h.pivot);
+        assert_eq!(h.knock, None, "down");
+    }
+
+    /// AS.1562 (the as-knock-back review): a knock held off the ground past
+    /// its time (a pad's throw over the floor) is gone [`KNOCK_HOLD`] past
+    /// it, so when that throw then takes him over nothing he falls as a hero
+    /// with no knock; and a rig's hold ends it.
+    #[test]
+    fn a_stale_knock_goes_past_its_hold() {
+        let world = floor();
+        let mut h = walked(&world, 2);
+        h.knocked(0.1);
+        let steps = ((0.1 + KNOCK_HOLD) * 60.0) as u32 + 2;
+        for _ in 0..steps {
+            h.pivot.y = 3.0;
+            h.walk.velocity = Vec3::ZERO;
+            h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+            assert!(!h.footing.supported, "held aloft: {}", h.pivot);
+        }
+        assert_eq!(h.knock, None, "past its hold");
+        h.pivot = Vec3::new(20.0, 0.0, 0.0);
+        h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+        assert!(
+            !h.knocked_over_nothing(),
+            "a throw over nothing at {}",
+            h.pivot
+        );
+        h.knocked(0.3);
+        h.hung = true;
+        h.step_engine(&world, 1.0 / 60.0, &[], Surfaces::NONE);
+        assert_eq!(h.knock, None, "a rig holds him");
     }
 
     /// AS.1562: the knock's gone once its time is out with him on the

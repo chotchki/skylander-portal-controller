@@ -32,7 +32,7 @@ An actor its script drives by a velocity, with a hero hung on it or on what hang
 - **THEN** he travels with his spin about 7.8 m over its 33 steps, drawn where his spin is on every step
 
 ### Requirement: A knock over nothing comes back at once
-A hero a hit's knock carries over nothing (no ground under him at any depth the ground finder reaches) SHALL be set back on his safe point trail the next step, never lower than where he stood, as the original sets back a hero a bite carries past an open edge within 2 frames. A hero who walks, jumps or is put over nothing SHALL fall as before.
+A hero a hit's knock carries over nothing (no ground at any depth the ground finder reaches) SHALL be set back on his minion's safe point trail the step after, as the original does within 2 frames: on 213's pit never under its floor, on 205's far yard 0.36 m under it. A knock his resistance turns away marks nothing; a mark lasts 1 s past the knock's time at most. Walked, jumped or put over nothing, or knocked over ground at any depth, he SHALL fall as before.
 
 #### Scenario: A bite past anchor B's open edge
 - **WHEN** a hero stands 0.7 m inside level 213's open pit edge facing out and the Chompies' bites carry him past it

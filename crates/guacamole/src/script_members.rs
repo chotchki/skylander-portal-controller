@@ -11315,6 +11315,7 @@ mod fight_tests {
         assert!(gap(&mut e, false, None) >= 1.0, "over nothing");
         let deep = guac_motion::edge::WALKABLE_RANGE + 1.0;
         assert!(gap(&mut e, true, Some(deep)) > 225.0, "a rim over the deep");
+        let over_a_floor = gap(&mut e, false, Some(3.0));
         // openspec AS.1562: a knock's hero over nothing reads the finder's
         // miss, past the minion's 225 ft at once; on a rim, or on the
         // ground, the knock changes nothing.
@@ -11323,6 +11324,12 @@ mod fight_tests {
         let rim = gap(&mut e, true, None);
         assert!((1.0..225.0).contains(&rim), "knocked on a rim: {rim}");
         assert_eq!(gap(&mut e, true, Some(0.005)), 0.0, "knocked on the ground");
+        // Knocked off a ledge with a floor 3 m under him (or mid-jump over
+        // one): what's under him, as unknocked, so he falls onto it (the
+        // as-knock-back review).
+        let knocked = gap(&mut e, false, Some(3.0));
+        assert_eq!(knocked, over_a_floor, "knocked over a floor");
+        assert!(knocked < 225.0, "knocked over a floor: {knocked}");
     }
 
     #[test]
