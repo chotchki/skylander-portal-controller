@@ -402,6 +402,23 @@ fn fight_to(
     cap: u32,
     done: &dyn Fn(&Run) -> bool,
 ) -> Fought {
+    fight_first(run, stops, &|_| Vec::new(), foes, watched, goal, cap, done)
+}
+
+/// [`fight_to`] with `first`'s places hit before any foe while one is near:
+/// what a kid goes for first when the fight shows it (the crystal golem's
+/// shield crystals, AS.1667).
+#[allow(clippy::too_many_arguments)]
+fn fight_first(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    first: &dyn Fn(&Run) -> Vec<Vec3>,
+    foes: &[&str],
+    watched: &[&str],
+    goal: Vec3,
+    cap: u32,
+    done: &dyn Fn(&Run) -> bool,
+) -> Fought {
     let mut fought = Fought::default();
     let hp = run.health().unwrap_or(0.0);
     fought.health = (hp, hp);
@@ -465,6 +482,11 @@ fn fight_to(
             })
             .filter(|p| (p.y - me.y).abs() < 12.0 && flat(*p, me) < 40.0)
             .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)));
+        let near = first(run)
+            .into_iter()
+            .filter(|p| (p.y - me.y).abs() < 12.0 && flat(*p, me) < 40.0)
+            .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)))
+            .or(near);
         let target = near.unwrap_or(goal);
         let far = flat(target, me);
         if near.is_none() && far < 1.0 {
@@ -2527,9 +2549,37 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
         "_Jumpad_Activator_top_moving_blocks",
     ];
     let done = |run: &Run| behaviour(run, "Setup_010_Controller") == "removed";
-    let ten = fight_to(
+    // The golem's shield crystals first, as its reveal's hint says (AS.1667):
+    // each one broken hurts the golem and lets the next three Chompies out,
+    // and with all six gone its shield drops.
+    let golem = run.placement("Enemy_Crystal_Golem(1)");
+    let crystals = |run: &Run| -> Vec<Vec3> {
+        let Some(set) = run.vm.local(golem, "crystal shield") else {
+            return Vec::new();
+        };
+        run.vm
+            .set(set)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| match run.vm.value(*v) {
+                guac_script::Value::Entity(h) => run.world.actor(h),
+                _ => None,
+            })
+            .filter(|a| !a.removed)
+            .map(|a| a.position)
+            .collect()
+    };
+    let shield = |run: &Run| run.vm.local(golem, "shieldactive").map(|v| run.vm.value(v));
+    let shield_gone = std::cell::Cell::new(None);
+    let ten = fight_first(
         &mut run,
         &mut stops,
+        &|run| {
+            if shield_gone.get().is_none() && shield(run) == Some(guac_script::Value::Int(0)) {
+                shield_gone.set(Some(run.steps));
+            }
+            crystals(run)
+        },
         &FOES_10,
         &watched,
         Vec3::new(52.0, 27.3, -268.0),
@@ -2562,10 +2612,27 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
         );
     }
     assert!(ten.hurt >= 1, "Setup_010 hurt him");
-    // The golem fights about 6,800 steps against a level-1 hero who only
-    // swings, then the nine Chompies come (54 hurts, 8 top-ups, lowest 10
-    // on the run that set this).
-    assert!(ten.topped <= 9, "Setup_010's top-ups: {}", ten.topped);
+    // Crystals first: the first set of Chompies out while the golem stands,
+    // its shield gone before it dies, the fight over in about 4,200 steps
+    // (4 hurts, 1 top-up, lowest 75 on the run that set this). Swinging at
+    // the golem alone, every hit cut to an eighth by the shield, took 6,800
+    // steps of golem before any Chompy came, 54 hurts and 8 top-ups.
+    let golem_died = first_in(&ten.log, "Enemy_Crystal_Golem(1)", &["death"]);
+    let first_set = first_in(&ten.log, "Enemy_Chompy_Fire(46)", &["idle"]);
+    let shield_gone = shield_gone.get();
+    println!(
+        "shield gone at {shield_gone:?}, golem died at {golem_died:?}, (46) out at {first_set:?}"
+    );
+    let died = golem_died.expect("the golem died");
+    assert!(
+        first_set.is_some_and(|s| s < died),
+        "the first set out with the golem standing"
+    );
+    assert!(
+        shield_gone.is_some_and(|s| s < died),
+        "his shield gone before he died"
+    );
+    assert!(ten.topped <= 2, "Setup_010's top-ups: {}", ten.topped);
     // The activator wakes the final blocks' pad, then goes.
     let pad = "PvP_JumpPad_ON_to_final_moving_blocks";
     hold_until(&mut run, &mut stops, (50.0, -270.0), 600, &mut |run| {
