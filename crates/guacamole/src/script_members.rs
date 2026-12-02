@@ -14919,9 +14919,8 @@ mod way_round_tests {
             assert_eq!((way.pressed, searched), (k, false));
         }
         // A step that moves (a walk's 0.1 m) sets it back.
-        let mut searched = false;
         let on = at + Vec3::new(0.0, 0.0, 0.1);
-        searched |= press(&mut way, (at, on, hero), &w, &grid);
+        assert!(!press(&mut way, (at, on, hero), &w, &grid));
         assert_eq!(way.pressed, 0);
         for k in 1..PRESSED_STEPS {
             let searched = press(&mut way, (at, at, hero), &w, &grid);
