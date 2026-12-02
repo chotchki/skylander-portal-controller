@@ -64,7 +64,7 @@ use guac_script::{Access, Answer, Handle, HostFault, MemberId, Obj, OpCall, Valu
 
 use crate::script_engine::{
     Actor, Angles, Button, Contact, Engine, FEET_PER_METRE, Facet, METRES_PER_FOOT, Normal, Object,
-    Sequence, Walker, angles_of, direction, heading_of, normalized, pitch_of,
+    Route, Sequence, Walker, WayRound, angles_of, direction, heading_of, normalized, pitch_of,
 };
 use crate::scripts::{ClipInfo, ClipState, HeroWrite, ScriptWorld, Spawner};
 
@@ -3615,6 +3615,11 @@ impl ScriptWorld {
         {
             self.play_on(clip, mover);
         }
+        // A `move to` a hero (no path): what a way round a wall reads
+        // (openspec AS.1543).
+        let chased = self
+            .actor_of(Some(target))
+            .filter(|h| toward && path.is_none() && engine.heroes().contains(h));
         let Some(w) = self
             .actors
             .get_mut(&mover)
@@ -3654,6 +3659,7 @@ impl ScriptWorld {
             _ if toward => Aim::To(point),
             _ => Aim::From(point),
         };
+        w.way.chase = chased;
         Ok(Answer::Done)
     }
 
@@ -4874,6 +4880,7 @@ impl ScriptWorld {
                         body: None,
                         aim: Aim::Still,
                         along: 0,
+                        way: Default::default(),
                     }));
                 }
                 true
@@ -4944,12 +4951,30 @@ impl ScriptWorld {
             .map(|(h, _)| *h)
             .collect();
         walkers.sort_unstable();
+        // What a way round a wall sees past: the heroes and the walked
+        // creatures, read once a step and only while one chases a hero.
+        let chasing = walkers.iter().any(|h| {
+            self.actors
+                .get(h)
+                .and_then(|a| a.walker.as_deref())
+                .is_some_and(|w| w.way.chase.is_some() || w.way.route.is_some())
+        });
+        let movers = if chasing {
+            self.actor_bodies(engine)
+        } else {
+            Vec::new()
+        };
+        // The searches' rays for the whole world this step: a whole one
+        // cost up to 105 ms in a step (the as-paths review), so each goes
+        // on over steps and the rest wait their turn.
+        let mut rays = guac_motion::route::RAYS_A_STEP;
         for h in walkers {
             let own: Vec<BodyId> = engine.body(h).into_iter().collect();
             let Some(a) = self.actors.get_mut(&h) else {
                 continue;
             };
             let solid = a.havok().filter(|_| a.solid.interacts_with_level_mesh != 0);
+            let solid_width = a.solid.width.max(a.solid.length);
             let dt = dt * a.physics.time_scale / 100.0;
             let physics = steer_physics(&a.physics);
             let (position, facing, velocity) = (a.position, a.angles.facing, a.velocity);
@@ -4957,6 +4982,7 @@ impl ScriptWorld {
                 continue;
             };
             let aim = std::mem::take(&mut w.aim);
+            let chase = w.way.chase.take();
             let Some(solid) = solid else {
                 // Nothing to sweep: it moves by its velocity, falling by its
                 // gravity as a launched actor does (openspec AU.53: a scene's
@@ -4982,8 +5008,33 @@ impl ScriptWorld {
             b.pivot = position;
             b.facing = facing;
             b.walk.velocity = velocity;
+            let target = match (chase, aim) {
+                (Some(_), Aim::To(t)) => Some(t),
+                _ => None,
+            };
+            let grid = guac_motion::route::Grid {
+                clear: (solid_width * METRES_PER_FOOT * 0.5).clamp(0.3, 1.2),
+                ..guac_motion::route::Grid::CREATURE
+            };
+            let aim = match target {
+                Some(t) => way_round_aim(&mut w.way, position, t),
+                None => {
+                    w.way = WayRound::default();
+                    aim
+                }
+            };
             b.step_steered(engine.seam(), &physics, aim, dt, &own, Surfaces::NONE);
             let (p, f, v) = (b.pivot, b.facing, b.walk.velocity);
+            if let Some(t) = target {
+                way_round_press(
+                    &mut w.way,
+                    (position, p, t),
+                    engine.seam(),
+                    &grid,
+                    &movers,
+                    &mut rays,
+                );
+            }
             a.position = p;
             a.angles.facing = f;
             a.written_facing = f;
@@ -5255,6 +5306,111 @@ const HUNG_DEPTH: u8 = 8;
 /// ([`ScriptWorld::set_origin_nodes`]), else at the actor's pivot (stand-in
 /// ledger: `nodes`).
 pub const NODES: u32 = 32;
+
+/// Steps a walker stands pressed, no straight line to the hero it chases,
+/// before its way round is looked for (openspec AS.1543: 2 s; at 30 steps
+/// short presses the base got out of by itself moved 201's walk from its
+/// second stretch on), and how long after a search that found none or a
+/// way it stood still on.
+const PRESSED_STEPS: i32 = 120;
+const NO_WAY_STEPS: i32 = 300;
+/// A way is dropped once the hero stands this far from where it was found
+/// for, metres, or once it's been walked this many steps.
+const WAY_MOVED: f32 = 3.0;
+const WAY_STEPS: u32 = 600;
+/// A waypoint within this of the walker, across the ground, is reached.
+const WAYPOINT_REACHED: f32 = 0.6;
+/// Steps a walker may stand still on its way before the way is dropped.
+const WAY_STALLED: i32 = 60;
+
+fn flat(v: Vec3) -> f32 {
+    Vec3::new(v.x, 0.0, v.z).length()
+}
+
+/// A chasing walker's aim this step (openspec AS.1543): at `hero` as its
+/// scripts asked, or along its way round to him while it has one.
+/// Stand-in ledger: `creature-paths`.
+fn way_round_aim(way: &mut WayRound, at: Vec3, hero: Vec3) -> Aim {
+    let Some(r) = way.route.as_deref_mut() else {
+        return Aim::To(hero);
+    };
+    while r.next < r.points.len() && flat(r.points[r.next] - at) < WAYPOINT_REACHED {
+        r.next += 1;
+    }
+    if r.next == r.points.len() || flat(r.to - hero) > WAY_MOVED || r.age > WAY_STEPS {
+        way.route = None;
+        way.pressed = 0;
+        return Aim::To(hero);
+    }
+    r.age += 1;
+    Aim::To(r.points[r.next])
+}
+
+/// After a chasing walker's step from `was` to `at`: one that didn't move,
+/// short of `hero`, counts a pressed step; at [`PRESSED_STEPS`] with no
+/// straight line to him past the level, its props and its gates, its way
+/// round is looked for ([`guac_motion::route::Search`]), going on over
+/// steps on the rays left this step over every walker (`rays`), the rest
+/// pressed on to the next.
+/// Stand-in ledger: `creature-paths`.
+fn way_round_press(
+    way: &mut WayRound,
+    (was, at, hero): (Vec3, Vec3, Vec3),
+    seam: &dyn guac_motion::seam::PhysicsSeam,
+    grid: &guac_motion::route::Grid,
+    movers: &[BodyId],
+    rays: &mut u32,
+) {
+    use guac_motion::route::{Progress, Search};
+    let still = flat(at - was) < 0.02;
+    if way.route.is_some() {
+        // On its way, `pressed` counts the steps it stands still there.
+        way.pressed = if still { way.pressed + 1 } else { 0 };
+        if way.pressed >= WAY_STALLED {
+            way.route = None;
+            way.pressed = -NO_WAY_STEPS;
+        }
+        return;
+    }
+    if way.search.is_none() {
+        let pressed = flat(hero - at) > 1.5 && still;
+        way.pressed = match (way.pressed < 0, pressed) {
+            (true, _) | (false, true) => way.pressed + 1,
+            (false, false) => 0,
+        };
+        if way.pressed < PRESSED_STEPS || *rays == 0 {
+            return;
+        }
+        if guac_motion::route::sees(seam, at, hero, grid, movers) {
+            way.pressed = 0;
+            return;
+        }
+        way.search = Some(Box::new(Search::new(at, hero, grid)));
+    }
+    if *rays == 0 {
+        return;
+    }
+    let Some(search) = way.search.as_deref_mut() else {
+        return;
+    };
+    match search.advance(seam, grid, movers, rays) {
+        Progress::Pending => {}
+        Progress::Found(points) if !points.is_empty() => {
+            way.route = Some(Box::new(Route {
+                points,
+                next: 0,
+                to: search.to,
+                age: 0,
+            }));
+            way.search = None;
+            way.pressed = 0;
+        }
+        _ => {
+            way.search = None;
+            way.pressed = -NO_WAY_STEPS;
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -7821,6 +7977,7 @@ mod tests {
             body: None,
             aim: guac_motion::steer::Aim::Still,
             along: 0,
+            way: Default::default(),
         }));
         assert_eq!(touch(&mut w, &mut e, FAR, 1.0), Value::Int(0), "a creature");
         w.actors.get_mut(&FAR).unwrap().walker = None;
@@ -9754,6 +9911,7 @@ mod fight_tests {
             body: None,
             aim: guac_motion::steer::Aim::Still,
             along: 0,
+            way: Default::default(),
         }));
         a
     }
@@ -9853,6 +10011,7 @@ mod fight_tests {
             body: None,
             aim: guac_motion::steer::Aim::Still,
             along: 0,
+            way: Default::default(),
         }));
         assert!(!walking.stands_for_actors());
         // Let go: no longer solid to actors, falling at 60 ft/s²; the one
@@ -11120,6 +11279,54 @@ mod fight_tests {
         );
         assert_eq!(a.velocity, Vec3::ZERO);
         assert!(!w.scene_walks[&C1].jump, "the jump over");
+    }
+
+    /// openspec AS.1543 (the as-paths review): only a `move to` a hero with
+    /// no path marks the chase a way round acts on; a `move to` a point or
+    /// along a path doesn't, and the mark lasts the step it's asked in.
+    #[test]
+    fn only_a_move_to_a_hero_marks_a_chase() {
+        let mut e = pit();
+        e.hero = Some(Hero::actor(
+            guac_motion::tuning::eruptor_solid(),
+            Vec3::new(10.0, 0.0, 0.0),
+            0.0,
+        ));
+        let mut w = world();
+        w.actors.insert(C1, chompy(Vec3::new(0.0, 0.0, 0.0), 0.0));
+        let chase = |w: &ScriptWorld| w.actor(C1).unwrap().walker.as_ref().unwrap().way.chase;
+        ask(&mut w, &mut e, &move_to(Value::Entity(HERO), 2));
+        assert_eq!(chase(&w), Some(HERO), "a hero");
+        w.advance(STEP, &mut e);
+        assert_eq!(chase(&w), None, "taken by its step");
+        ask(&mut w, &mut e, &move_to(Value::Object(WP), 2));
+        assert_eq!(chase(&w), None, "a point");
+        let along = op(
+            Class::MoveTo,
+            C1,
+            vec![
+                ("_indexRHS", None),
+                ("_LHS", Some(Value::Null)),
+                ("_RHS", Some(Value::Int(2))),
+                ("_NP", None),
+            ],
+            vec![("_LHS", vec![Value::Entity(HERO), Value::Object(WP)])],
+        );
+        ask(&mut w, &mut e, &along);
+        assert_eq!(chase(&w), None, "a path, even through him");
+        let from = op(
+            Class::MoveFrom,
+            C1,
+            vec![
+                ("_indexRHS", None),
+                ("_LHS", Some(Value::Entity(HERO))),
+                ("_RHS", Some(Value::Int(2))),
+                ("_NP", None),
+            ],
+            Vec::new(),
+        );
+        ask(&mut w, &mut e, &from);
+        assert_eq!(chase(&w), None, "a move from him");
     }
 
     #[test]
@@ -14610,5 +14817,203 @@ mod copy_tests {
         assert_eq!(r.world.sequences().len(), n + 1, "a new copy");
         let plays: Vec<bool> = r.copies(me, 1).iter().map(|(_, s)| s.plays()).collect();
         assert_eq!(plays, [false, true], "the played-out one, then the new one");
+    }
+}
+
+#[cfg(test)]
+mod way_round_tests {
+    use super::*;
+    use guac_motion::parry::ParryWorld;
+    use guac_motion::route::Grid;
+    use guac_motion::seam::{Body, BodyKind, Collider, Pose, Quat, Shape};
+
+    fn block(id: u32, min: Vec3, max: Vec3) -> Body {
+        Body {
+            id: BodyId(id),
+            kind: BodyKind::Static,
+            collider: Collider::Convex(Shape::Box {
+                half_extents: (max - min) * 0.5,
+                margin: 0.0,
+            }),
+            pose: Pose::new((min + max) * 0.5, Quat::IDENTITY),
+        }
+    }
+
+    /// A floor and a 3 m wall along z at x 0, from z -10 to 10.
+    fn walled() -> ParryWorld {
+        ParryWorld::new(&[
+            block(1, Vec3::new(-30.0, -1.0, -30.0), Vec3::new(30.0, 0.0, 30.0)),
+            block(2, Vec3::new(-0.5, 0.0, -10.0), Vec3::new(0.5, 3.0, 10.0)),
+        ])
+        .unwrap()
+    }
+
+    /// One step's press with a step's whole budget: whether it cast a
+    /// search's rays.
+    fn press(way: &mut WayRound, step: (Vec3, Vec3, Vec3), w: &ParryWorld, grid: &Grid) -> bool {
+        let mut rays = guac_motion::route::RAYS_A_STEP;
+        way_round_press(way, step, w, grid, &[], &mut rays);
+        rays < guac_motion::route::RAYS_A_STEP
+    }
+
+    fn route(points: &[Vec3], to: Vec3) -> WayRound {
+        WayRound {
+            chase: None,
+            pressed: 0,
+            search: None,
+            route: Some(Box::new(Route {
+                points: points.to_vec(),
+                next: 0,
+                to,
+                age: 0,
+            })),
+        }
+    }
+
+    #[test]
+    fn a_walker_with_no_way_aims_at_the_hero() {
+        let hero = Vec3::new(3.0, 0.0, 0.0);
+        let mut way = WayRound::default();
+        assert_eq!(way_round_aim(&mut way, Vec3::ZERO, hero), Aim::To(hero));
+    }
+
+    #[test]
+    fn a_way_is_walked_a_waypoint_at_a_time_then_dropped() {
+        let hero = Vec3::new(3.0, 0.0, 6.0);
+        let (a, b) = (Vec3::new(-1.0, 0.0, 11.0), Vec3::new(1.0, 0.0, 11.0));
+        let mut way = route(&[a, b], hero);
+        assert_eq!(
+            way_round_aim(&mut way, Vec3::new(-3.0, 0.0, 6.0), hero),
+            Aim::To(a)
+        );
+        // At the first, on to the second.
+        assert_eq!(way_round_aim(&mut way, a, hero), Aim::To(b));
+        // At the last, the hero again and the way gone.
+        assert_eq!(way_round_aim(&mut way, b, hero), Aim::To(hero));
+        assert!(way.route.is_none());
+    }
+
+    #[test]
+    fn a_way_is_dropped_once_the_hero_moves_off_it() {
+        let hero = Vec3::new(3.0, 0.0, 6.0);
+        let a = Vec3::new(-1.0, 0.0, 11.0);
+        let mut way = route(&[a], hero);
+        let moved = hero + Vec3::new(0.0, 0.0, WAY_MOVED + 0.1);
+        assert_eq!(way_round_aim(&mut way, Vec3::ZERO, moved), Aim::To(moved));
+        assert!(way.route.is_none());
+        let mut way = route(&[a], hero);
+        way.route.as_mut().unwrap().age = WAY_STEPS + 1;
+        assert_eq!(way_round_aim(&mut way, Vec3::ZERO, hero), Aim::To(hero));
+    }
+
+    /// Pressed at the wall for [`PRESSED_STEPS`] steps it finds its way
+    /// round; one that moves never counts; one that sees him never looks.
+    #[test]
+    fn pressed_at_a_wall_it_finds_its_way_round() {
+        let w = walled();
+        let (at, hero) = (Vec3::new(-0.8, 0.0, 6.0), Vec3::new(3.0, 0.0, 6.0));
+        let grid = Grid::CREATURE;
+        let mut way = WayRound::default();
+        for k in 1..6 {
+            let searched = press(&mut way, (at, at, hero), &w, &grid);
+            assert_eq!((way.pressed, searched), (k, false));
+        }
+        // A step that moves (a walk's 0.1 m) sets it back.
+        let on = at + Vec3::new(0.0, 0.0, 0.1);
+        assert!(!press(&mut way, (at, on, hero), &w, &grid));
+        assert_eq!(way.pressed, 0);
+        for k in 1..PRESSED_STEPS {
+            let searched = press(&mut way, (at, at, hero), &w, &grid);
+            assert_eq!((way.pressed, searched), (k, false));
+        }
+        let searched = press(&mut way, (at, at, hero), &w, &grid);
+        assert!(searched);
+        // Its search goes on over the next steps to its way.
+        let mut steps = 1;
+        while way.route.is_none() {
+            assert!(way.search.is_some(), "still looking at step {steps}");
+            assert!(press(&mut way, (at, at, hero), &w, &grid));
+            steps += 1;
+            assert!(steps < 20, "no way after {steps} steps");
+        }
+        let r = way.route.as_ref().expect("a way round");
+        assert!(r.points.iter().any(|p| p.z > 10.0), "{:?}", r.points);
+        assert_eq!(way.pressed, 0);
+        // Seeing him, it never looks.
+        let mut way = WayRound::default();
+        let near = Vec3::new(-3.0, 0.0, 12.0);
+        for _ in 0..PRESSED_STEPS + 5 {
+            let searched = press(&mut way, (near, near, Vec3::new(3.0, 0.0, 12.0)), &w, &grid);
+            assert!(!searched);
+        }
+        assert!(way.route.is_none());
+    }
+
+    /// A way it stands still on for [`WAY_STALLED`] steps is dropped and
+    /// it waits; one step on it moving sets the count back.
+    #[test]
+    fn a_way_it_stands_still_on_is_dropped() {
+        let w = walled();
+        let (at, hero) = (Vec3::new(-0.8, 0.0, 6.0), Vec3::new(3.0, 0.0, 6.0));
+        let grid = Grid::CREATURE;
+        let mut way = route(&[Vec3::new(-1.0, 0.0, 11.0)], hero);
+        let mut searched = false;
+        for _ in 0..WAY_STALLED - 1 {
+            searched |= press(&mut way, (at, at, hero), &w, &grid);
+        }
+        let on = at + Vec3::new(0.0, 0.0, 0.1);
+        searched |= press(&mut way, (at, on, hero), &w, &grid);
+        assert_eq!(way.pressed, 0, "a step on its way");
+        for _ in 0..WAY_STALLED - 1 {
+            searched |= press(&mut way, (at, at, hero), &w, &grid);
+        }
+        assert!(way.route.is_some());
+        searched |= press(&mut way, (at, at, hero), &w, &grid);
+        assert_eq!((way.route.is_none(), way.pressed), (true, -NO_WAY_STEPS));
+        assert!(!searched, "no search while it had one");
+    }
+
+    /// The step's rays are shared over every walker: one whose search
+    /// spends them leaves the next pressed on, its search going on at the
+    /// next step; one that finds none waits [`NO_WAY_STEPS`] before the
+    /// next press counts.
+    #[test]
+    fn a_steps_rays_are_shared_and_a_wait_after_none() {
+        let w = walled();
+        let (at, hero) = (Vec3::new(-0.8, 0.0, 6.0), Vec3::new(3.0, 0.0, 6.0));
+        let grid = Grid::CREATURE;
+        let pressed = |n| WayRound {
+            pressed: n,
+            ..WayRound::default()
+        };
+        let (mut first, mut second) = (pressed(PRESSED_STEPS), pressed(PRESSED_STEPS));
+        let mut rays = 100;
+        way_round_press(&mut first, (at, at, hero), &w, &grid, &[], &mut rays);
+        way_round_press(&mut second, (at, at, hero), &w, &grid, &[], &mut rays);
+        assert_eq!(rays, 0, "the first spent them");
+        assert!(first.search.is_some() && first.route.is_none(), "going on");
+        assert!(second.search.is_none(), "the second waits");
+        assert!(second.pressed > PRESSED_STEPS);
+        // The next steps: the first's search goes on to its way.
+        let mut steps = 0;
+        while first.route.is_none() {
+            steps += 1;
+            assert!(steps < 100, "no way after {steps} steps");
+            let mut rays = 100;
+            way_round_press(&mut first, (at, at, hero), &w, &grid, &[], &mut rays);
+        }
+        let r = first.route.as_ref().unwrap();
+        assert!(r.points.iter().any(|p| p.z > 10.0), "{:?}", r.points);
+        assert!(first.search.is_none());
+        // Shut in by a reach of nothing: no way, then a wait.
+        let none = Grid { reach: 0.1, ..grid };
+        let mut way = pressed(PRESSED_STEPS);
+        press(&mut way, (at, at, hero), &w, &none);
+        assert_eq!((way.pressed, way.route.is_none()), (-NO_WAY_STEPS, true));
+        for _ in 0..NO_WAY_STEPS {
+            let searched = press(&mut way, (at, at, hero), &w, &none);
+            assert!(!searched || way.pressed >= PRESSED_STEPS);
+        }
+        assert_eq!(way.pressed, 0);
     }
 }

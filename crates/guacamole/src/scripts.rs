@@ -3074,6 +3074,7 @@ impl ScriptWorld {
                 body: None,
                 aim: guac_motion::steer::Aim::Still,
                 along: 0,
+                way: Default::default(),
             })
         });
         if let Some(p) = k.obj.and_then(|o| self.templates.get(&o)) {
@@ -3189,6 +3190,7 @@ impl ScriptWorld {
                 body: None,
                 aim: guac_motion::steer::Aim::Still,
                 along: 0,
+                way: Default::default(),
             }));
         }
         // Level 205's cannon's ball flies without falling (openspec AS.372;
@@ -8742,6 +8744,7 @@ mod tests {
                 body: None,
                 aim: guac_motion::steer::Aim::Still,
                 along: 0,
+                way: Default::default(),
             }));
         assert!(world.unwalked_clones().is_empty(), "a walking one");
     }

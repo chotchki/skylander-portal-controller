@@ -1963,33 +1963,10 @@ const SNAKE: [&str; 8] = [
     "drill_block_snake_block_h",
 ];
 
-/// openspec AS.1540: past Setup_008's gate over the top to the top-mid
-/// trigger, by his own play from the level's start. Up the conveyor east,
-/// the top crushers come back and start; he crosses a-c, then d-g, while
-/// they're up. Past them `Trigger_reset_05_top_lower_b` brings the top's
-/// lower sets back (the stairs pad, the snake blocks). At the stairs' foot
-/// Setup_009 sends six Chompies out of pipe (15), each landing on the floor;
-/// the first, let come, bites him, and all six are fought there. The stairs pad, walked onto facing north with the stick
-/// held, throws him up onto the alcove, whose back-track trigger raises the
-/// last crushers' back gate behind him. Off its west lip, stepped onto the
-/// first snake block as it holds out, he walks west over the blocks, block
-/// d's pad throwing him over the gap, to the west ledge, and
-/// `Trigger_06_top_mid` fires. Nothing stops; the fight hurts him, its
-/// top-ups counted and bounded, none between.
-#[test]
-#[ignore = "reads the Giants dump"]
-fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play() {
-    println!("load at start: {}", load());
-    let mut stops = Vec::new();
-    to_the_top_mid(&mut stops);
-    assert!(stops.is_empty(), "{stops:#?}");
-    println!("load at end: {}", load());
-}
-
-/// [`level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play`]'s
-/// walk, its asserts with it: from the level's start to the west ledge past
-/// `Trigger_06_top_mid`.
-fn to_the_top_mid(stops: &mut Vec<String>) -> Run {
+/// From the level's start by his own play over the top crushers to the
+/// stairs' foot north of them, the top's lower sets brought back
+/// (openspec AS.1540's walk, shared with AS.1543's).
+fn past_the_top_crushers(stops: &mut Vec<String>) -> Run {
     let mut run = through_setup_008s_gate(stops);
     for c in TOP_CRUSHERS {
         assert_eq!(behaviour(&run, c), "removed", "{c} off from the start");
@@ -2054,6 +2031,106 @@ fn to_the_top_mid(stops: &mut Vec<String>) -> Run {
         "the top's lower sets brought back"
     );
     assert!(!top_up(&mut run), "between fights here he stays over 90");
+    run
+}
+
+/// openspec AS.1543: Setup_009's Chompies come round the stairs' wall. He
+/// stands behind the 6.3 m wall at the stairs' foot (x 81-82, z -345 to
+/// -360.5), east of where the pipe drops them; each runs straight at him,
+/// stands pressed against the wall and, its way round found
+/// (`guac_motion::route`), walks round its south end to him, and a bite
+/// lands. Ends as soon as every Chompy out stands still 400 steps.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_setup_009s_chompies_come_round_the_stairs_wall() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = past_the_top_crushers(&mut stops);
+    let behind = (83.3, -355.6);
+    walk(&mut run, &mut stops, &[(87.3, -365.0), behind], &mut |_| {});
+    let before = run.health().unwrap_or(0.0);
+    let mut last: HashMap<&str, Vec3> = HashMap::new();
+    let (mut still, mut round, mut out) = (0u32, Vec::new(), 0usize);
+    let bitten = hold_until(&mut run, &mut stops, behind, 3000, &mut |run| {
+        let mut moved = 0.0f32;
+        out = 0;
+        for f in &FOES_9 {
+            let h = run.placed(f).0;
+            let live = run
+                .vm
+                .placement_of(h)
+                .is_some_and(|id| !run.vm.removed(id) && !run.vm.asleep(id));
+            let Some(a) = run.world.actor(h).filter(|_| live) else {
+                continue;
+            };
+            out += 1;
+            let p = a.position;
+            if let Some(was) = last.insert(f, p) {
+                moved = moved.max(Vec3::new(p.x - was.x, 0.0, p.z - was.z).length());
+            }
+            let way = a.walker.as_ref().and_then(|w| w.way.route.as_ref());
+            if let Some(r) = way
+                && r.points.iter().any(|q| q.z < -360.5 && q.x < 84.0)
+                && !round.contains(f)
+            {
+                println!(
+                    "step {}: {f} walks round from {p}: {:?}",
+                    run.steps, r.points
+                );
+                round.push(*f);
+            }
+        }
+        still = if out > 0 && moved < 0.02 {
+            still + 1
+        } else {
+            0
+        };
+        assert!(
+            still < 400,
+            "{out} Chompies out stood still 400 steps at {}",
+            run.steps
+        );
+        run.health().unwrap_or(0.0) < before
+    });
+    let bite = before - run.health().unwrap_or(0.0);
+    println!("bitten {bite} after {bitten} steps behind the wall; round: {round:?}");
+    assert!(bite > 5.0, "a Chompy's bite lands: {bite}");
+    assert!(
+        !round.is_empty(),
+        "a Chompy walked round the wall's south end"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1540: past Setup_008's gate over the top to the top-mid
+/// trigger, by his own play from the level's start. Up the conveyor east,
+/// the top crushers come back and start; he crosses a-c, then d-g, while
+/// they're up. Past them `Trigger_reset_05_top_lower_b` brings the top's
+/// lower sets back (the stairs pad, the snake blocks). At the stairs' foot
+/// Setup_009 sends six Chompies out of pipe (15), each landing on the floor;
+/// the first, let come, bites him, and all six are fought there. The stairs pad, walked onto facing north with the stick
+/// held, throws him up onto the alcove, whose back-track trigger raises the
+/// last crushers' back gate behind him. Off its west lip, stepped onto the
+/// first snake block as it holds out, he walks west over the blocks, block
+/// d's pad throwing him over the gap, to the west ledge, and
+/// `Trigger_06_top_mid` fires. Nothing stops; the fight hurts him, its
+/// top-ups counted and bounded, none between.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    to_the_top_mid(&mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// [`level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play`]'s
+/// walk, its asserts with it: from the level's start to the west ledge past
+/// `Trigger_06_top_mid`.
+fn to_the_top_mid(stops: &mut Vec<String>) -> Run {
+    let mut run = past_the_top_crushers(stops);
     // Setup_009 at the stairs' foot. He waits for the first Chompy unswung:
     // its bite has to land. Each Chompy's states and lowest height are kept
     // from here through the fight.
