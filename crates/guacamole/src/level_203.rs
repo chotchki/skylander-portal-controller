@@ -32,7 +32,10 @@
 //! second gate and Setup_004's [`WAY_4`] on the lower floor (AS.992); past
 //! the second block to Setup_008's gate is [`MID`], with Setup_006's fight
 //! [`WAY_6`] on the floor under the middle deck, Setup_007's [`WAY_7`] on the
-//! deck and Setup_008's [`WAY_8`] past the middle crushers (AS.1233).
+//! deck and Setup_008's [`WAY_8`] past the middle crushers (AS.1233); past
+//! Setup_008's gate over the top crushers, the stairs pad and the snake
+//! blocks to the top-mid trigger is [`TOP`], with Setup_009's Chompies
+//! [`WAY_9`] at the stairs (AS.1540).
 
 /// The archive the story reaches after 202.
 pub const LEVEL: &str = "level_203_the_machine";
@@ -61,8 +64,8 @@ pub const START: [&str; 16] = [
 ];
 
 /// [`START`] on 203 alone, with [`FIRST_FIGHT_PARTS`], [`WALKWAY`],
-/// [`SECOND_FIGHT_PARTS`], [`LOWER`], [`THIRD_FIGHT_PARTS`], [`MID`] and
-/// [`MID_FIGHT_PARTS`].
+/// [`SECOND_FIGHT_PARTS`], [`LOWER`], [`THIRD_FIGHT_PARTS`], [`MID`],
+/// [`MID_FIGHT_PARTS`] and [`TOP`].
 pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     START
@@ -74,6 +77,7 @@ pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
         .chain(&THIRD_FIGHT_PARTS)
         .chain(&MID)
         .chain(&MID_FIGHT_PARTS)
+        .chain(&TOP)
         .copied()
         .filter(move |_| on)
 }
@@ -278,6 +282,62 @@ pub const MID: [&str; 28] = [
     "Trigger_back_track_gate",
 ];
 
+/// Past Setup_008's gate to the top-mid trigger (openspec AS.1540), what
+/// runs a script, in the order he meets it. All of it but the crushers comes
+/// back with the middle area's sets (`Trigger_03_middle`, on [`MID`]); the
+/// rest by its own triggers. Up the conveyor east, the first trigger brings
+/// the seven top crushers back (`crushers_BETA`) and the second starts them
+/// every 4.5 s; the back-track trigger wakes Setup_008's back gate. North
+/// under crushers a-c, up the next conveyor and under d-g (one coming down on
+/// him hurts and puts him back at the reset point he last passed); past them
+/// `Trigger_reset_05_top_lower_b` brings back the top's lower sets (the
+/// stairs pad, the snake blocks, the back-track triggers). At the stairs'
+/// foot Setup_009 ([`WAY_9`]) sends its Chompies out of pipe (15) far west;
+/// the stairs pad throws him along his facing up onto the alcove, where the
+/// back-track trigger raises the last crushers' back gate behind him. West
+/// off the alcove's lip the snake blocks slide in and out of the pit's edge,
+/// one a second, and block d's pad (spawned on it) throws him over the gap;
+/// past the last block `Trigger_06_top_mid` brings back the top-mid area's
+/// sets. The alcove's own spike gate (`enemy_gate_aux_alcove`, on the
+/// generic listing) holds him off `TeleporterStart(1)`, whose pair ends on
+/// the boss floor by `enemy_gate_BOSS`: no script on this stretch opens it
+/// (no `open_set`, no name, no gate registry), so the way on is the snake
+/// (openspec AS.1542).
+pub const TOP: [&str; 32] = [
+    "new_conveyor(18)",
+    "Trigger_crushers_beta_once",
+    "Trigger_crushers_04",
+    "reset_point_ON_9",
+    "Trigger_mid_backtrack_PLUS",
+    "203_Crusher_top_a",
+    "203_Crusher_top_b",
+    "203_Crusher_top_c",
+    "new_conveyor(19)",
+    "reset_point_OFF_9",
+    "Trigger_reset_05_top_lower_a",
+    "reset_point_ON_10",
+    "203_Crusher_top_d",
+    "203_Crusher_top_e",
+    "203_Crusher_top_f",
+    "203_Crusher_top_g",
+    "Trigger_reset_05_top_lower_b",
+    "reset_point_OFF_10",
+    "GasJet_Pipe(15)",
+    "PvP_JumpPad_top_stairs",
+    "Trigger_enemy_gate_top_backtrack_PLUS",
+    "Trigger_enemy_gate_top_backtrack_PLUS(1)",
+    "drill_block_snake_block_a",
+    "drill_block_snake_block_b",
+    "drill_block_snake_block_c",
+    "drill_block_snake_block_d",
+    "PvP_JumpPad_snake_jump",
+    "drill_block_snake_block_e",
+    "drill_block_snake_block_f",
+    "drill_block_snake_block_g",
+    "drill_block_snake_block_h",
+    "Trigger_06_top_mid",
+];
+
 /// What [`WAY_7`]'s riveters make that runs a script (openspec AS.1233):
 /// the mine a riveter drops when a foe comes within 17 ft and none of his is
 /// out, a clone that runs under its template's name. Its fuse is 2 s; then
@@ -345,6 +405,31 @@ pub const WAY_8: crate::scripts::Encounter = crate::scripts::Encounter {
         "Enemy_Shield_Swarmer(5)",
         "Enemy_Shield_Swarmer(6)",
         "Enemy_Shield_Swarmer(7)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
+/// Setup_009's Chompies at the top stairs' foot (openspec AS.1540): at its
+/// trigger the controller sends seven Fire Chompies out of pipe (15), far
+/// west by the snake's end, one at a time ((11) twice: its seventh launch
+/// names (11) again, so (69) of its set is never sent), wakes the four by the
+/// snake's far end and takes itself off. Each lands on the y 27.3 floor and
+/// runs east to him. No gate waits on it.
+pub const WAY_9: crate::scripts::Encounter = crate::scripts::Encounter {
+    level: LEVEL,
+    placements: &[
+        "Setup_009_Controller",
+        "Enemy_Chompy_Fire(6)",
+        "Enemy_Chompy_Fire(7)",
+        "Enemy_Chompy_Fire(8)",
+        "Enemy_Chompy_Fire(9)",
+        "Enemy_Chompy_Fire(10)",
+        "Enemy_Chompy_Fire(11)",
+        "Enemy_Chompy_Fire(40)",
+        "Enemy_Chompy_Fire(41)",
+        "Enemy_Chompy_Fire(42)",
+        "Enemy_Chompy_Fire(43)",
     ],
     clones: &[],
     steered: &[],
@@ -429,6 +514,7 @@ mod tests {
             .chain(&THIRD_FIGHT_PARTS)
             .chain(&MID)
             .chain(&MID_FIGHT_PARTS)
+            .chain(&TOP)
             .copied()
             .collect();
         assert_eq!(start(LEVEL).collect::<Vec<_>>(), all);
@@ -491,9 +577,9 @@ mod tests {
         let on = level_config(Mode::Play, &files, 5, LEVEL);
         assert_eq!(
             encounters(LEVEL).collect::<Vec<_>>(),
-            vec![&WAY, &WAY_2, &WAY_3, &WAY_4, &WAY_6, &WAY_7, &WAY_8]
+            vec![&WAY, &WAY_2, &WAY_3, &WAY_4, &WAY_6, &WAY_7, &WAY_8, &WAY_9]
         );
-        for name in [WAY, WAY_2, WAY_3, WAY_4, WAY_6, WAY_7, WAY_8]
+        for name in [WAY, WAY_2, WAY_3, WAY_4, WAY_6, WAY_7, WAY_8, WAY_9]
             .iter()
             .flat_map(|w| w.placements.iter().chain(w.clones))
         {
@@ -501,8 +587,9 @@ mod tests {
         }
         for other in ["level_202", "level_208_ice"] {
             assert!(
-                encounters(other)
-                    .all(|e| ![WAY, WAY_2, WAY_3, WAY_4, WAY_6, WAY_7, WAY_8].contains(e)),
+                encounters(other).all(|e| {
+                    ![WAY, WAY_2, WAY_3, WAY_4, WAY_6, WAY_7, WAY_8, WAY_9].contains(e)
+                }),
                 "{other}"
             );
             let off = level_config(Mode::Play, &files, 5, other);
@@ -515,6 +602,9 @@ mod tests {
                 "Setup_006_Controller",
                 "Enemy_Troll_BFG(4)",
                 "_Enemy_Flamethrower(2)",
+                "Setup_009_Controller",
+                "203_Crusher_top_a",
+                "drill_block_snake_block_a",
             ] {
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
