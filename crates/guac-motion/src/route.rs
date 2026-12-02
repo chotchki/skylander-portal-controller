@@ -35,7 +35,8 @@ pub struct Grid {
 
 impl Grid {
     /// A creature's: half-metre cells, a 0.5 m step up and 1 m down (no
-    /// jump, no drop off a ledge it couldn't walk), 30 m round its place.
+    /// jump, no drop off a ledge it couldn't walk), 30 m round its place, 3,000
+    /// cells at most.
     pub const CREATURE: Grid = Grid {
         cell: 0.5,
         step_up: 0.5,
@@ -43,7 +44,7 @@ impl Grid {
         clear: 0.4,
         knee: 0.5,
         reach: 30.0,
-        cap: 6000,
+        cap: 3000,
     };
 }
 
