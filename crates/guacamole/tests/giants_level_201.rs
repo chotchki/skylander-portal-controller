@@ -3113,6 +3113,9 @@ fn a_woken_grown_bridges_activator_sets_its_finished_platform_with_no_growth() {
             .count()
     };
     assert_eq!(standing(&w), 1, "the grown bridge stands");
+    // The farthest placement with ground under it: put over nothing, he'd
+    // be set back on his trail at once (openspec AS.1501).
+    let seam = guacamole::script_engine::Engine::seam(&w.run.bench);
     let far = w
         .run
         .files
@@ -3120,12 +3123,15 @@ fn a_woken_grown_bridges_activator_sets_its_finished_platform_with_no_growth() {
         .iter()
         .filter(|p| p.obj.unit == LEVEL)
         .map(|p| Vec3::from_array(p.position))
+        .filter(|p| guac_motion::ground::find(seam, *p + Vec3::new(0.0, 2.0, 0.0), &[]).is_some())
         .max_by(|a, b| a.distance(at).total_cmp(&b.distance(at)))
         .unwrap();
     w.run.put(far + Vec3::new(0.0, 0.5, 0.0), 0.0);
     w.rest(200);
     assert!(w.run.vm.asleep(id), "left behind it sleeps");
-    w.run.put(at + Vec3::new(0.0, 1.0, 5.0), 0.0);
+    // Back where he stood to grow it (5 m off the activator is over the gap
+    // its platform spans, where he'd be set back on his trail, AS.1501).
+    w.run.put(pan + Vec3::new(0.0, 1.0, 0.0), 0.0);
     let mut seen: Vec<String> = Vec::new();
     let mut set_final = None;
     for k in 0..900u32 {
