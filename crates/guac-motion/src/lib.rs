@@ -47,6 +47,7 @@ pub mod hero;
 pub mod locomotion;
 pub mod parry;
 pub mod proxy;
+pub mod route;
 #[cfg(feature = "runner")]
 pub mod runner;
 #[cfg(any(test, feature = "conformance"))]
