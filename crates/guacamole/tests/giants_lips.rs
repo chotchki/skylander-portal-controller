@@ -365,7 +365,9 @@ fn no_knock_at_chapter_1s_rims_kills_the_stick() {
     let tally = knocked(CHAPTER_1, 36, f32::MAX);
     assert!(tally.moved > 0 && tally.fell > 0, "{tally:?}");
     assert!(tally.dead.is_empty(), "{:#?}", tally.dead);
-    assert_eq!(tally.rested, 0, "resting on a rim: {tally:?}");
+    // Set back at once once over nothing (openspec AS.1501), one knock of 97
+    // leaves him at rest by a rim, the stick still walking him (AS.1561).
+    assert!(tally.rested <= 1, "resting on a rim: {tally:?}");
 }
 
 /// openspec AS.155: level 214's, the same.
@@ -439,13 +441,17 @@ fn a_knock_onto_a_lip_doesnt_leave_him_on_it() {
             run.hero().pivot.distance(at),
             run.hero().pivot
         );
+        // Set back on his trail at once once over nothing (openspec AS.1501)
+        // he may come to rest by the rim he was knocked off: the stick must
+        // still walk him off it.
         if run.hero().on_a_lip() {
             scene_out(&mut run);
             let reach = stick_reach(&mut run);
-            panic!(
+            println!(
                 "at rest on a rim: {}, the stick walking him {reach} m",
                 run.hero().pivot
             );
+            assert!(reach > 0.1, "a dead stick on a rim at {}", run.hero().pivot);
         }
     }
     println!(
@@ -556,9 +562,14 @@ fn a_hero_under_the_level_is_set_back() {
     for _ in 0..3 {
         run.step_play().unwrap();
     }
-    let height = run.hero().footing.height;
-    println!("the ground at {height:?}");
-    assert!(height.is_some_and(|h| h < -60.0), "{height:?}");
+    // Over nothing with nothing holding him up, the finder's miss sets him
+    // back at once (openspec AS.1501, the oracle's set-back within 2 frames).
+    let back = run.hero().pivot;
+    println!(
+        "3 steps on at {back:?}, the ground at {:?}",
+        run.hero().footing.height
+    );
+    assert!(back.y > 20.0, "not set back at once: {back:?}");
     for _ in 0..30 {
         run.step_play().unwrap();
     }
