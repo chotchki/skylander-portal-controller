@@ -273,6 +273,31 @@ pub struct Walker {
     pub aim: guac_motion::steer::Aim,
     /// Which waypoint of a path it's walking to (`move to` along a path).
     pub along: usize,
+    /// Its way round a wall to a hero it chases (openspec AS.1543).
+    pub way: WayRound,
+}
+
+/// A walker's way round what stands between it and a hero its scripts
+/// `move to` (openspec AS.1543, [`guac_motion::route`]): the hero asked for
+/// this tick, how many steps it has stood pressed with no straight line to
+/// him (counting up to a search; held under 0 after a search found none),
+/// and the way it walks, found for where he stood.
+/// Stand-in ledger: `creature-paths`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WayRound {
+    pub chase: Option<Handle>,
+    pub pressed: i32,
+    pub route: Option<Box<Route>>,
+}
+
+/// A way found ([`WayRound`]): its waypoints, the next one, where the hero
+/// stood and the steps walked on it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route {
+    pub points: Vec<guac_motion::seam::Vec3>,
+    pub next: usize,
+    pub to: guac_motion::seam::Vec3,
+    pub age: u32,
 }
 
 /// An actor the engine doesn't walk as a creature, steered by a script's

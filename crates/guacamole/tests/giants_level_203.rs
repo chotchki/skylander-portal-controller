@@ -1957,6 +1957,146 @@ const SNAKE: [&str; 8] = [
     "drill_block_snake_block_h",
 ];
 
+/// From the level's start by his own play over the top crushers to the
+/// stairs' foot north of them, the top's lower sets brought back
+/// (openspec AS.1540's walk, shared with AS.1543's).
+fn past_the_top_crushers(stops: &mut Vec<String>) -> Run {
+    let mut run = through_setup_008s_gate(stops);
+    for c in TOP_CRUSHERS {
+        assert_eq!(behaviour(&run, c), "removed", "{c} off from the start");
+    }
+    let (mut started, mut carried) = (false, false);
+    walk(
+        &mut run,
+        stops,
+        &[(70.0, -452.8), (78.9, -453.2)],
+        &mut |run| {
+            started |= behaviour(run, "Trigger_crushers_04") == "start crushers";
+            carried |= behaviour(run, "new_conveyor(18)") == "escalate";
+        },
+    );
+    assert!(started, "Trigger_crushers_04 started the top crushers");
+    assert!(carried, "new_conveyor(18) runs under him");
+    assert_eq!(behaviour(&run, "Trigger_crushers_beta_once"), "removed");
+    walk(
+        &mut run,
+        stops,
+        &[(87.2, -445.0), (87.2, -432.0)],
+        &mut |_| {},
+    );
+    let at_top = |c: &'static str, top: f32| (c, top);
+    let lost_abc = cross_all(
+        &mut run,
+        stops,
+        &[
+            at_top(TOP_CRUSHERS[0], 32.0),
+            at_top(TOP_CRUSHERS[1], 32.0),
+            at_top(TOP_CRUSHERS[2], 32.0),
+        ],
+        (87.2, -432.0),
+        &[(87.3, -420.0), (87.3, -409.0), (87.3, -404.0)],
+    );
+    // d-g on the next walk drop in a wave (d, f, then e and g) and seldom
+    // stand at their tops together: he goes from short of d once every
+    // head is clear of him (5 m over the walk; a head reaches a hero under
+    // about 4.5 m, AS.1262) and crosses all four in one go.
+    let mut carried = false;
+    walk(&mut run, stops, &[(87.3, -396.5)], &mut |run| {
+        carried |= behaviour(run, "new_conveyor(19)") == "escalate";
+    });
+    assert!(carried, "new_conveyor(19) runs under him");
+    let lost_dg = cross_all(
+        &mut run,
+        stops,
+        &[
+            at_top(TOP_CRUSHERS[3], 32.5),
+            at_top(TOP_CRUSHERS[4], 32.5),
+            at_top(TOP_CRUSHERS[5], 32.5),
+            at_top(TOP_CRUSHERS[6], 32.5),
+        ],
+        (87.3, -396.5),
+        &[(87.3, -385.0), (87.3, -370.5)],
+    );
+    assert_eq!((lost_abc, lost_dg), (0.0, 0.0), "under each while it's up");
+    assert_eq!(behaviour(&run, "Trigger_reset_05_top_lower_b"), "removed");
+    assert_ne!(
+        behaviour(&run, "PvP_JumpPad_top_stairs"),
+        "removed",
+        "the top's lower sets brought back"
+    );
+    assert!(!top_up(&mut run), "between fights here he stays over 90");
+    run
+}
+
+/// openspec AS.1543: Setup_009's Chompies come round the stairs' wall. He
+/// stands behind the 6.3 m wall at the stairs' foot (x 81-82, z -345 to
+/// -360.5), east of where the pipe drops them; each runs straight at him,
+/// stands pressed against the wall and, its way round found
+/// (`guac_motion::route`), walks round its south end to him, and a bite
+/// lands. Ends as soon as every Chompy out stands still 400 steps.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_setup_009s_chompies_come_round_the_stairs_wall() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = past_the_top_crushers(&mut stops);
+    let behind = (83.3, -355.6);
+    walk(&mut run, &mut stops, &[(87.3, -365.0), behind], &mut |_| {});
+    let before = run.health().unwrap_or(0.0);
+    let mut last: HashMap<&str, Vec3> = HashMap::new();
+    let (mut still, mut round, mut out) = (0u32, Vec::new(), 0usize);
+    let bitten = hold_until(&mut run, &mut stops, behind, 3000, &mut |run| {
+        let mut moved = 0.0f32;
+        out = 0;
+        for f in &FOES_9 {
+            let h = run.placed(f).0;
+            let live = run
+                .vm
+                .placement_of(h)
+                .is_some_and(|id| !run.vm.removed(id) && !run.vm.asleep(id));
+            let Some(a) = run.world.actor(h).filter(|_| live) else {
+                continue;
+            };
+            out += 1;
+            let p = a.position;
+            if let Some(was) = last.insert(f, p) {
+                moved = moved.max(Vec3::new(p.x - was.x, 0.0, p.z - was.z).length());
+            }
+            let way = a.walker.as_ref().and_then(|w| w.way.route.as_ref());
+            if let Some(r) = way
+                && r.points.iter().any(|q| q.z < -360.5 && q.x < 84.0)
+                && !round.contains(f)
+            {
+                println!(
+                    "step {}: {f} walks round from {p}: {:?}",
+                    run.steps, r.points
+                );
+                round.push(*f);
+            }
+        }
+        still = if out > 0 && moved < 0.02 {
+            still + 1
+        } else {
+            0
+        };
+        assert!(
+            still < 400,
+            "{out} Chompies out stood still 400 steps at {}",
+            run.steps
+        );
+        run.health().unwrap_or(0.0) < before
+    });
+    let bite = before - run.health().unwrap_or(0.0);
+    println!("bitten {bite} after {bitten} steps behind the wall; round: {round:?}");
+    assert!(bite > 5.0, "a Chompy's bite lands: {bite}");
+    assert!(
+        !round.is_empty(),
+        "a Chompy walked round the wall's south end"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.1540: past Setup_008's gate over the top to the top-mid
 /// trigger, by his own play from the level's start. Up the conveyor east,
 /// the top crushers come back and start; he crosses a-c, then d-g, while
@@ -1975,70 +2115,7 @@ const SNAKE: [&str; 8] = [
 fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play() {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
-    let mut run = through_setup_008s_gate(&mut stops);
-    for c in TOP_CRUSHERS {
-        assert_eq!(behaviour(&run, c), "removed", "{c} off from the start");
-    }
-    let (mut started, mut carried) = (false, false);
-    walk(
-        &mut run,
-        &mut stops,
-        &[(70.0, -452.8), (78.9, -453.2)],
-        &mut |run| {
-            started |= behaviour(run, "Trigger_crushers_04") == "start crushers";
-            carried |= behaviour(run, "new_conveyor(18)") == "escalate";
-        },
-    );
-    assert!(started, "Trigger_crushers_04 started the top crushers");
-    assert!(carried, "new_conveyor(18) runs under him");
-    assert_eq!(behaviour(&run, "Trigger_crushers_beta_once"), "removed");
-    walk(
-        &mut run,
-        &mut stops,
-        &[(87.2, -445.0), (87.2, -432.0)],
-        &mut |_| {},
-    );
-    let at_top = |c: &'static str, top: f32| (c, top);
-    let lost_abc = cross_all(
-        &mut run,
-        &mut stops,
-        &[
-            at_top(TOP_CRUSHERS[0], 32.0),
-            at_top(TOP_CRUSHERS[1], 32.0),
-            at_top(TOP_CRUSHERS[2], 32.0),
-        ],
-        (87.2, -432.0),
-        &[(87.3, -420.0), (87.3, -409.0), (87.3, -404.0)],
-    );
-    // d-g on the next walk drop in a wave (d, f, then e and g) and seldom
-    // stand at their tops together: he goes from short of d once every
-    // head is clear of him (5 m over the walk; a head reaches a hero under
-    // about 4.5 m, AS.1262) and crosses all four in one go.
-    let mut carried = false;
-    walk(&mut run, &mut stops, &[(87.3, -396.5)], &mut |run| {
-        carried |= behaviour(run, "new_conveyor(19)") == "escalate";
-    });
-    assert!(carried, "new_conveyor(19) runs under him");
-    let lost_dg = cross_all(
-        &mut run,
-        &mut stops,
-        &[
-            at_top(TOP_CRUSHERS[3], 32.5),
-            at_top(TOP_CRUSHERS[4], 32.5),
-            at_top(TOP_CRUSHERS[5], 32.5),
-            at_top(TOP_CRUSHERS[6], 32.5),
-        ],
-        (87.3, -396.5),
-        &[(87.3, -385.0), (87.3, -370.5)],
-    );
-    assert_eq!((lost_abc, lost_dg), (0.0, 0.0), "under each while it's up");
-    assert_eq!(behaviour(&run, "Trigger_reset_05_top_lower_b"), "removed");
-    assert_ne!(
-        behaviour(&run, "PvP_JumpPad_top_stairs"),
-        "removed",
-        "the top's lower sets brought back"
-    );
-    assert!(!top_up(&mut run), "between fights here he stays over 90");
+    let mut run = past_the_top_crushers(&mut stops);
     // Setup_009 at the stairs' foot. He waits for the first Chompy unswung:
     // its bite has to land. Each Chompy's states and lowest height are kept
     // from here through the fight.

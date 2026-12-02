@@ -64,7 +64,7 @@ use guac_script::{Access, Answer, Handle, HostFault, MemberId, Obj, OpCall, Valu
 
 use crate::script_engine::{
     Actor, Angles, Button, Contact, Engine, FEET_PER_METRE, Facet, METRES_PER_FOOT, Normal, Object,
-    Sequence, Walker, angles_of, direction, heading_of, normalized, pitch_of,
+    Route, Sequence, Walker, WayRound, angles_of, direction, heading_of, normalized, pitch_of,
 };
 use crate::scripts::{ClipInfo, ClipState, HeroWrite, ScriptWorld, Spawner};
 
@@ -3601,6 +3601,11 @@ impl ScriptWorld {
         {
             self.play_on(clip, mover);
         }
+        // A `move to` a hero (no path): what a way round a wall reads
+        // (openspec AS.1543).
+        let chased = self
+            .actor_of(Some(target))
+            .filter(|h| toward && path.is_none() && engine.heroes().contains(h));
         let Some(w) = self
             .actors
             .get_mut(&mover)
@@ -3640,6 +3645,7 @@ impl ScriptWorld {
             _ if toward => Aim::To(point),
             _ => Aim::From(point),
         };
+        w.way.chase = chased;
         Ok(Answer::Done)
     }
 
@@ -4860,6 +4866,7 @@ impl ScriptWorld {
                         body: None,
                         aim: Aim::Still,
                         along: 0,
+                        way: Default::default(),
                     }));
                 }
                 true
@@ -4930,12 +4937,26 @@ impl ScriptWorld {
             .map(|(h, _)| *h)
             .collect();
         walkers.sort_unstable();
+        // What a way round a wall sees past: the heroes and the walked
+        // creatures, read once a step and only while one chases a hero.
+        let chasing = walkers.iter().any(|h| {
+            self.actors
+                .get(h)
+                .and_then(|a| a.walker.as_deref())
+                .is_some_and(|w| w.way.chase.is_some() || w.way.route.is_some())
+        });
+        let movers = if chasing {
+            self.actor_bodies(engine)
+        } else {
+            Vec::new()
+        };
         for h in walkers {
             let own: Vec<BodyId> = engine.body(h).into_iter().collect();
             let Some(a) = self.actors.get_mut(&h) else {
                 continue;
             };
             let solid = a.havok().filter(|_| a.solid.interacts_with_level_mesh != 0);
+            let solid_width = a.solid.width.max(a.solid.length);
             let dt = dt * a.physics.time_scale / 100.0;
             let physics = steer_physics(&a.physics);
             let (position, facing, velocity) = (a.position, a.angles.facing, a.velocity);
@@ -4943,6 +4964,7 @@ impl ScriptWorld {
                 continue;
             };
             let aim = std::mem::take(&mut w.aim);
+            let chase = w.way.chase.take();
             let Some(solid) = solid else {
                 // Nothing to sweep: it moves by its velocity, falling by its
                 // gravity as a launched actor does (openspec AU.53: a scene's
@@ -4968,8 +4990,26 @@ impl ScriptWorld {
             b.pivot = position;
             b.facing = facing;
             b.walk.velocity = velocity;
+            let target = match (chase, aim) {
+                (Some(_), Aim::To(t)) => Some(t),
+                _ => None,
+            };
+            let grid = guac_motion::route::Grid {
+                clear: (solid_width * METRES_PER_FOOT * 0.5).clamp(0.3, 1.2),
+                ..guac_motion::route::Grid::CREATURE
+            };
+            let aim = match target {
+                Some(t) => way_round_aim(&mut w.way, position, t),
+                None => {
+                    w.way = WayRound::default();
+                    aim
+                }
+            };
             b.step_steered(engine.seam(), &physics, aim, dt, &own, Surfaces::NONE);
             let (p, f, v) = (b.pivot, b.facing, b.walk.velocity);
+            if let Some(t) = target {
+                way_round_press(&mut w.way, position, p, t, engine.seam(), &grid, &movers);
+            }
             a.position = p;
             a.angles.facing = f;
             a.written_facing = f;
@@ -5241,6 +5281,84 @@ const HUNG_DEPTH: u8 = 8;
 /// ([`ScriptWorld::set_origin_nodes`]), else at the actor's pivot (stand-in
 /// ledger: `nodes`).
 pub const NODES: u32 = 32;
+
+/// Steps a walker stands pressed, no straight line to the hero it chases,
+/// before its way round is looked for (openspec AS.1543), and how long
+/// after a search that found none.
+const PRESSED_STEPS: i32 = 30;
+const NO_WAY_STEPS: i32 = 120;
+/// A way is dropped once the hero stands this far from where it was found
+/// for, metres, or once it's been walked this many steps.
+const WAY_MOVED: f32 = 3.0;
+const WAY_STEPS: u32 = 600;
+/// A waypoint within this of the walker, across the ground, is reached.
+const WAYPOINT_REACHED: f32 = 0.6;
+
+fn flat(v: Vec3) -> f32 {
+    Vec3::new(v.x, 0.0, v.z).length()
+}
+
+/// A chasing walker's aim this step (openspec AS.1543): at `hero` as its
+/// scripts asked, or along its way round to him while it has one.
+/// Stand-in ledger: `creature-paths`.
+fn way_round_aim(way: &mut WayRound, at: Vec3, hero: Vec3) -> Aim {
+    let Some(r) = way.route.as_deref_mut() else {
+        return Aim::To(hero);
+    };
+    while r.next < r.points.len() && flat(r.points[r.next] - at) < WAYPOINT_REACHED {
+        r.next += 1;
+    }
+    if r.next == r.points.len() || flat(r.to - hero) > WAY_MOVED || r.age > WAY_STEPS {
+        way.route = None;
+        way.pressed = 0;
+        return Aim::To(hero);
+    }
+    r.age += 1;
+    Aim::To(r.points[r.next])
+}
+
+/// After a chasing walker's step from `was` to `at`: one that didn't move,
+/// short of `hero`, counts a pressed step; at [`PRESSED_STEPS`] with no
+/// straight line to him past the level, its props and its gates, its way
+/// round is looked for ([`guac_motion::route::find`]).
+/// Stand-in ledger: `creature-paths`.
+fn way_round_press(
+    way: &mut WayRound,
+    was: Vec3,
+    at: Vec3,
+    hero: Vec3,
+    seam: &dyn guac_motion::seam::PhysicsSeam,
+    grid: &guac_motion::route::Grid,
+    movers: &[BodyId],
+) {
+    if way.route.is_some() {
+        return;
+    }
+    let pressed = flat(hero - at) > 1.5 && flat(at - was) < 0.02;
+    way.pressed = match (way.pressed < 0, pressed) {
+        (true, _) | (false, true) => way.pressed + 1,
+        (false, false) => 0,
+    };
+    if way.pressed < PRESSED_STEPS {
+        return;
+    }
+    if guac_motion::route::sees(seam, at, hero, grid, movers) {
+        way.pressed = 0;
+        return;
+    }
+    match guac_motion::route::find(seam, at, hero, grid, movers) {
+        Some(points) if !points.is_empty() => {
+            way.route = Some(Box::new(Route {
+                points,
+                next: 0,
+                to: hero,
+                age: 0,
+            }));
+            way.pressed = 0;
+        }
+        _ => way.pressed = -NO_WAY_STEPS,
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -7807,6 +7925,7 @@ mod tests {
             body: None,
             aim: guac_motion::steer::Aim::Still,
             along: 0,
+            way: Default::default(),
         }));
         assert_eq!(touch(&mut w, &mut e, FAR, 1.0), Value::Int(0), "a creature");
         w.actors.get_mut(&FAR).unwrap().walker = None;
@@ -9740,6 +9859,7 @@ mod fight_tests {
             body: None,
             aim: guac_motion::steer::Aim::Still,
             along: 0,
+            way: Default::default(),
         }));
         a
     }
@@ -9839,6 +9959,7 @@ mod fight_tests {
             body: None,
             aim: guac_motion::steer::Aim::Still,
             along: 0,
+            way: Default::default(),
         }));
         assert!(!walking.stands_for_actors());
         // Let go: no longer solid to actors, falling at 60 ft/s²; the one
