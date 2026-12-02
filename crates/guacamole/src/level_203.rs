@@ -41,7 +41,8 @@
 //! lock puzzle the TV doesn't have, AS.1661) the room's button, Setup_010's
 //! fight [`WAY_10`] with [`TOP_FIGHT_PARTS`], the final moving blocks up to
 //! the apex and the boss floor's trigger are [`TOP_HIGH`] (AS.1662); the
-//! drill boss that trigger starts is [`BOSS`] (AS.1663).
+//! drill boss that trigger starts is [`BOSS`] (AS.1663), its first phase's
+//! parts [`BOSS_FIRST`] (AS.1664).
 
 /// The archive the story reaches after 202.
 pub const LEVEL: &str = "level_203_the_machine";
@@ -72,7 +73,7 @@ pub const START: [&str; 16] = [
 /// [`START`] on 203 alone, with [`FIRST_FIGHT_PARTS`], [`WALKWAY`],
 /// [`SECOND_FIGHT_PARTS`], [`LOWER`], [`THIRD_FIGHT_PARTS`], [`MID`],
 /// [`MID_FIGHT_PARTS`], [`TOP`], [`TOP_MID`], [`TOP_HIGH`],
-/// [`TOP_FIGHT_PARTS`] and [`BOSS`].
+/// [`TOP_FIGHT_PARTS`], [`BOSS`] and [`BOSS_FIRST`].
 pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     START
@@ -89,6 +90,7 @@ pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
         .chain(&TOP_HIGH)
         .chain(&TOP_FIGHT_PARTS)
         .chain(&BOSS)
+        .chain(&BOSS_FIRST)
         .copied()
         .filter(move |_| on)
 }
@@ -419,6 +421,30 @@ pub const BOSS: [&str; 3] = [
     "203_IntroFXs_Controller",
 ];
 
+/// The drill boss's first phase and its change (openspec AS.1664), what
+/// runs a script, each a clone the master makes. Each slam lands where its
+/// reticle followed the nearer hero, 23.7 m out from the master, and the
+/// drill sticks there: its damage dummy (with the attack-here icons over
+/// it) hurts every foe within 20 ft as it lands, then passes a hero's hits
+/// on it to the boss. While it's stuck the master's spawners let three Fire
+/// Chompies out of the closets (`Enemy_Chompy_Fire`, the template's clones)
+/// and a laser crosses the arena. Under 70% of its health the change's
+/// scene, then the jump pads where the two covers stood. The throwable
+/// dummy waits for a Giant's throw.
+pub const BOSS_FIRST: [&str; 11] = [
+    "203_phase1_damage_dummy",
+    "203_attack_here_icon",
+    "203_damage_dummy_throwable",
+    "203_boss_enemy_spawner",
+    "Enemy_Chompy_Fire",
+    "boss_monster_closet_L",
+    "boss_monster_closet_R",
+    "203_laser_controller",
+    "203_cs_p2_deffrom",
+    "203_boss_jumppad_L",
+    "203_boss_jumppad_R",
+];
+
 /// What [`WAY_10`] runs that isn't a creature (openspec AS.1662): the
 /// Chompy pipes (11) and (12) its controller launches through, and the
 /// crystal golem's shield crystals, a clone with a script of its own.
@@ -635,6 +661,7 @@ mod tests {
             .chain(&TOP_HIGH)
             .chain(&TOP_FIGHT_PARTS)
             .chain(&BOSS)
+            .chain(&BOSS_FIRST)
             .copied()
             .collect();
         assert_eq!(start(LEVEL).collect::<Vec<_>>(), all);
@@ -753,7 +780,7 @@ mod tests {
             assert!(!start(LEVEL).any(|n| n == name), "{name}");
             assert!(!on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
-        for name in BOSS {
+        for name in BOSS.iter().chain(&BOSS_FIRST) {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
     }

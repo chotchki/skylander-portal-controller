@@ -3004,3 +3004,243 @@ fn level_203s_drill_boss_starts_under_its_intro() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// The drill boss's dummies a hero's hits pass to it, each phase's (the
+/// third's are on its listing from AS.1666).
+const BOSS_DUMMIES: [&str; 7] = [
+    "203_phase1_damage_dummy",
+    "203_phase2_damage_dummyA",
+    "203_phase2_damage_dummyB",
+    "203_phase2_damage_dummyC",
+    "203_phase3_damage_dummyA",
+    "203_phase3_damage_dummyB",
+    "203_phase3_damage_dummyC",
+];
+
+/// What a fight with the drill boss did ([`fight_the_boss`]).
+#[derive(Debug, Default)]
+struct BossFought {
+    /// The master's behaviour and phase as they changed: step, behaviour,
+    /// `current phase`.
+    states: Vec<(u32, String, String)>,
+    /// Each hurt he took: step and how much.
+    hurts: Vec<(u32, f32)>,
+    /// His top-ups below 90.
+    topped: u32,
+    /// The boss's health after each change: step, health.
+    hp: Vec<(u32, i64)>,
+    /// Each slam's landing (its damage dummy made): step and his distance
+    /// from it across the floor then.
+    slams: Vec<(u32, f32)>,
+    /// Whether `done` held before the cap.
+    ended: bool,
+}
+
+/// The drill boss fought by a kid's rule until `done` or `cap` steps: with
+/// a slam's warning sphere up he runs out from the master along his line
+/// to 31 m (the slam lands 23.7 m out and hurts within 20 ft of it); else
+/// to the nearest of the boss's dummies standing, hitting it (from 7 m off
+/// one hung high, his lob arcing up to it), else the nearest Fire Chompy
+/// near; his health topped up below 90 (a kid's food), each counted.
+fn fight_the_boss(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    cap: u32,
+    done: &dyn Fn(&Run) -> bool,
+) -> BossFought {
+    let mut out = BossFought::default();
+    let start = run.steps;
+    let mut seen_hp = run.health().unwrap_or(0.0);
+    let mut landed = false;
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    loop {
+        if let Some((b, phase, _)) = master_state(run)
+            && out.states.last().is_none_or(|s| s.1 != b || s.2 != phase)
+        {
+            out.states.push((run.steps, b, phase));
+        }
+        if let Some(h) = master_hp(run)
+            && out.hp.last().is_none_or(|l| l.1 != h)
+        {
+            out.hp.push((run.steps, h));
+        }
+        let me = run.hero().pivot;
+        if let Some(hp) = run.health() {
+            if hp < seen_hp {
+                out.hurts.push((run.steps, seen_hp - hp));
+            }
+            seen_hp = hp;
+        }
+        if done(run) {
+            out.ended = true;
+            return out;
+        }
+        if run.steps >= start + cap {
+            return out;
+        }
+        if top_up(run) {
+            out.topped += 1;
+            seen_hp = run.health().unwrap_or(seen_hp);
+        }
+        if cutscene_name(run).is_some() || guacamole::anchors::scene_holds(&run.vm) {
+            still(run, stops, [false; 4]);
+            continue;
+        }
+        let master_at = master(run).and_then(|(h, _)| run.world.actor(h).map(|a| a.position));
+        let sphere = clones_at(run, "boss_warning_sphere");
+        match clones_at(run, "203_phase1_damage_dummy").first() {
+            Some(d) if !landed => {
+                landed = true;
+                out.slams.push((run.steps, flat(*d, me)));
+            }
+            None => landed = false,
+            _ => {}
+        }
+        let aim = |run: &mut Run, to: Vec3| {
+            let me = run.hero().pivot;
+            run.bench.view = (to.x - me.x).atan2(to.z - me.z).to_degrees();
+            run.bench.hold_view = true;
+        };
+        if let (false, Some(m)) = (sphere.is_empty(), master_at) {
+            let out_to = m + Vec3::new(me.x - m.x, 0.0, me.z - m.z).normalize_or_zero() * 31.0;
+            aim(run, out_to);
+            let push = if flat(out_to, me) > 0.8 { 1.0 } else { 0.0 };
+            step(run, stops, Stick::new(0.0, push), [false; 4]);
+            continue;
+        }
+        let nearest = |run: &Run, names: &[&str]| {
+            names
+                .iter()
+                .flat_map(|n| clones_at(run, n))
+                .filter(|p| (p.y - me.y).abs() < 8.0 && flat(*p, me) < 60.0)
+                .min_by(|a, b| flat(*a, me).total_cmp(&flat(*b, me)))
+        };
+        let swing = run.steps.is_multiple_of(20);
+        if let Some(d) = nearest(run, &BOSS_DUMMIES) {
+            let far = flat(d, me);
+            if d.y - me.y > 2.5 {
+                // One hung high: stood 7 m off it, lobbing.
+                let back = Vec3::new(me.x - d.x, 0.0, me.z - d.z).normalize_or_zero();
+                let back = if back.length() < 0.5 {
+                    Vec3::new(0.0, 0.0, 1.0)
+                } else {
+                    back
+                };
+                let spot = d + back * 7.0;
+                if (far - 7.0).abs() > 0.7 && flat(spot, me) > 0.7 {
+                    aim(run, spot);
+                    step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+                } else {
+                    aim(run, d);
+                    step(
+                        run,
+                        stops,
+                        Stick::new(0.0, 0.15),
+                        [swing, false, false, false],
+                    );
+                }
+            } else {
+                aim(run, d);
+                let push = if far > 2.5 { 1.0 } else { 0.3 };
+                step(
+                    run,
+                    stops,
+                    Stick::new(0.0, push),
+                    [far <= 5.0 && swing, false, false, false],
+                );
+            }
+            continue;
+        }
+        if let Some(c) = nearest(run, &["Enemy_Chompy_Fire"]) {
+            let far = flat(c, me);
+            aim(run, c);
+            let push = if far > 2.5 { 1.0 } else { 0.3 };
+            step(
+                run,
+                stops,
+                Stick::new(0.0, push),
+                [far <= 5.0 && swing, false, false, false],
+            );
+            continue;
+        }
+        still(run, stops, [false; 4]);
+    }
+}
+
+/// [`to_the_boss_floor`]'s run on through the drill boss's intro to its
+/// first slam.
+fn to_the_first_slam(stops: &mut Vec<String>) -> Run {
+    let (mut run, _) = to_the_boss_floor(stops);
+    for _ in 0..2400u32 {
+        if master_state(&run).is_some_and(|s| s.0 == "attack - p1 drill slam") {
+            return run;
+        }
+        still(&mut run, stops, [false; 4]);
+    }
+    panic!("no slam by step {}", run.steps);
+}
+
+/// openspec AS.1664: the drill boss's first phase fought by a kid's rule
+/// from its first slam. Each slam's reticle follows him along his line from
+/// the master, 23.7 m out, under a warning sphere that grows 3 s; run out
+/// past it, he isn't caught. The drill sticks in the floor with its damage
+/// dummy and a hero's hits on the dummy go to the boss; while it's stuck
+/// rocks fly out of the hole, the closets let three Fire Chompies out and a
+/// laser crosses the arena. Under 70% the master plays the change: its
+/// scene, then the jump pads where the two covers stood. Hurts and top-ups
+/// counted.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_first_phase_fought_to_its_pads() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    let mut scene = None;
+    let fought = fight_the_boss(&mut run, &mut stops, 9000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "transition delay")
+    });
+    for _ in 0..1200u32 {
+        if scene.is_none() && cutscene_name(&run).as_deref() == Some("203 drill boss - P2 CS") {
+            scene = Some(run.steps);
+        }
+        if clones_at(&run, "203_boss_jumppad_L").len() == 1 {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!("states {:?}", fought.states);
+    println!("hp {:?}", fought.hp.iter().step_by(10).collect::<Vec<_>>());
+    println!("slams {:?}", fought.slams);
+    println!("hurts {:?} topped {}", fought.hurts, fought.topped);
+    assert!(fought.ended, "phase 1 over");
+    let slams = fought
+        .states
+        .iter()
+        .filter(|s| s.1 == "attack - p1 drill slam")
+        .count();
+    assert!(slams >= 2, "slams: {slams}");
+    assert!(
+        fought.slams.len() == slams && fought.slams.iter().all(|s| s.1 > 6.1),
+        "run out past each slam's 20 ft: {:?}",
+        fought.slams
+    );
+    assert!(
+        fought.hurts.iter().all(|h| h.1 < 60.0),
+        "rocks and bites only: {:?}",
+        fought.hurts
+    );
+    let hp = fought.hp.last().map(|h| h.1).unwrap_or(i64::MAX);
+    assert!(hp <= 2450 && hp > 2000, "under 70% of 3500: {hp}");
+    assert!(fought.topped <= 3, "top-ups: {}", fought.topped);
+    // The change: its scene, the pads where the covers stood.
+    assert!(scene.is_some(), "the change's scene");
+    for (pad, at) in [
+        ("203_boss_jumppad_L", Vec3::new(42.95, 57.68, -305.16)),
+        ("203_boss_jumppad_R", Vec3::new(58.53, 57.76, -310.02)),
+    ] {
+        let p = clones_at(&run, pad);
+        assert!(p.len() == 1 && p[0].distance(at) < 1.0, "{pad} at {p:?}");
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
