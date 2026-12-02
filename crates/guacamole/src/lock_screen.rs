@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use bevy::math::CompassOctant;
 use bevy::prelude::*;
-use guacamole::lock_puzzle::{Phase, Press};
+use guacamole::lock_puzzle::{Live, Phase, Press};
 use guacamole::lock_rules::{Cell, Puzzle, Turn};
 use guacamole::scripts::ScriptWorld;
 
@@ -58,19 +58,30 @@ impl Plugin for LockScreenPlugin {
     }
 }
 
-/// Up while a board is played or rated on a level that shows.
+/// Whether the board is up: a board played or rated, on a level that shows
+/// and isn't standing still. Under the portal's hold (his figure taken off)
+/// or a pause the board steps aside, so the level's own prompt (put a
+/// figure on, press to play) shows and takes the pads, and it comes back as
+/// the level goes on; drawn over them, it hid them and took their press.
+pub(crate) fn board_up(shows: bool, waiting: bool, live: Option<&Live>) -> bool {
+    shows
+        && !waiting
+        && live.is_some_and(|l| {
+            l.puzzle.is_some() && matches!(l.phase, Phase::Playing | Phase::Rating(_))
+        })
+}
+
 fn open(
     world: Option<Res<ScriptWorld>>,
     pads: Option<Res<crate::pad::LevelPads>>,
     mut open: ResMut<LockBoardOpen>,
 ) {
-    let shows = pads.is_some_and(|p| p.shows());
-    let up = shows
-        && world.is_some_and(|w| {
-            w.lock_puzzles.live.as_ref().is_some_and(|l| {
-                l.puzzle.is_some() && matches!(l.phase, Phase::Playing | Phase::Rating(_))
-            })
-        });
+    let (shows, waiting) = pads.map_or((false, false), |p| (p.shows(), p.waiting()));
+    let up = board_up(
+        shows,
+        waiting,
+        world.as_ref().and_then(|w| w.lock_puzzles.live.as_ref()),
+    );
     if open.0 != up {
         open.0 = up;
     }
@@ -384,6 +395,26 @@ mod tests {
         assert_eq!(press_of(TvInput::Back), Some(Press::Back));
         assert_eq!(press_of(TvInput::Activate), None);
         assert_eq!(press_of(TvInput::Move(CompassOctant::North)), None);
+    }
+
+    #[test]
+    fn the_board_steps_aside_while_the_level_stands_still() {
+        let live = Live {
+            puzzle: Some(puzzle()),
+            phase: Phase::Playing,
+            lock: Some(7),
+            taken: true,
+            name: None,
+        };
+        assert!(board_up(true, false, Some(&live)));
+        assert!(!board_up(true, true, Some(&live)), "held or paused");
+        assert!(!board_up(false, false, Some(&live)), "no level");
+        assert!(!board_up(true, false, None));
+        let quit = Live {
+            phase: Phase::Quit,
+            ..live
+        };
+        assert!(!board_up(true, false, Some(&quit)));
     }
 
     #[test]
