@@ -35,7 +35,12 @@
 //! deck and Setup_008's [`WAY_8`] past the middle crushers (AS.1233); past
 //! Setup_008's gate over the top crushers, the stairs pad and the snake
 //! blocks to the top-mid trigger is [`TOP`], with Setup_009's Chompies
-//! [`WAY_9`] at the stairs (AS.1540).
+//! [`WAY_9`] at the stairs (AS.1540); past it by the ledge's pad and the
+//! middle moving blocks up to the top-high trigger and down to the control
+//! room's door is [`TOP_MID`] (AS.1660); behind the control room's lock (a
+//! lock puzzle the TV doesn't have, AS.1661) the room's button, Setup_010's
+//! fight [`WAY_10`] with [`TOP_FIGHT_PARTS`], the final moving blocks up to
+//! the apex and the boss floor's trigger are [`TOP_HIGH`] (AS.1662).
 
 /// The archive the story reaches after 202.
 pub const LEVEL: &str = "level_203_the_machine";
@@ -65,7 +70,8 @@ pub const START: [&str; 16] = [
 
 /// [`START`] on 203 alone, with [`FIRST_FIGHT_PARTS`], [`WALKWAY`],
 /// [`SECOND_FIGHT_PARTS`], [`LOWER`], [`THIRD_FIGHT_PARTS`], [`MID`],
-/// [`MID_FIGHT_PARTS`] and [`TOP`].
+/// [`MID_FIGHT_PARTS`], [`TOP`], [`TOP_MID`], [`TOP_HIGH`] and
+/// [`TOP_FIGHT_PARTS`].
 pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     START
@@ -78,6 +84,9 @@ pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
         .chain(&MID)
         .chain(&MID_FIGHT_PARTS)
         .chain(&TOP)
+        .chain(&TOP_MID)
+        .chain(&TOP_HIGH)
+        .chain(&TOP_FIGHT_PARTS)
         .copied()
         .filter(move |_| on)
 }
@@ -338,6 +347,96 @@ pub const TOP: [&str; 32] = [
     "Trigger_06_top_mid",
 ];
 
+/// Past the top-mid trigger to the control room's door (openspec AS.1660),
+/// what runs a script, in the order he meets it. All of it comes back with
+/// the top-mid sets (`Trigger_06_top_mid`, on [`TOP`]) or by its own trigger.
+/// West along the ledge and north onto its pad, which throws him onto the
+/// first middle moving block; each block slides out of the wall and holds,
+/// a pad on its top (`PvP_JumpPad_two_a`, both blocks' clone) throwing him
+/// on, the second onto the plateau, where `Trigger_07_top_high` brings back
+/// the top-high sets (the control room's lock and door, the activator and
+/// the final blocks' dummies, the boss floor's gate). North off the plateau
+/// down the ramp (its conveyor carries a hero back up toward it) and east
+/// down to Setup_010's floor, by the control room's door, which stays up
+/// until the room's lock is solved (AS.1661).
+pub const TOP_MID: [&str; 6] = [
+    "PvP_JumpPad_on_to_middle_moving_blocks",
+    "drill_block_middle_block_a",
+    "drill_block_middle_block_b",
+    "PvP_JumpPad_two_a",
+    "Trigger_07_top_high",
+    "new_conveyor(22)",
+];
+
+/// Behind the control room's lock to the boss floor (openspec AS.1662),
+/// what runs a script, in the order he meets it. In the room's interior the
+/// button pans to the final moving blocks, slides them out and lets
+/// Setup_010 ([`WAY_10`]) start; coming back out he meets its trigger.
+/// With its foes gone the activator on the plateau pans to the battle's
+/// gate and wakes the pad to the final blocks, each block's pad
+/// (`PvP_JumpPad_trip_1` to `_3`, clones) throwing him on up to the apex,
+/// where the back trigger raises the back gates behind him and takes the
+/// middle blocks off; down its ramp onto the boss floor (camera pop 11),
+/// `TEMP_trigger_boss` wakes within 30 ft and calls the boss's start, then
+/// waits on the boss being done to end the level. The boss
+/// (`boss_drill_master`) is off the listing: its fight is AS.1663-1666.
+/// The lock (`Lock_Template_control_room`) is off it too: its talk starts a
+/// lock puzzle the TV doesn't have and leaves the hero stuck (AS.1661).
+pub const TOP_HIGH: [&str; 17] = [
+    "button_control_room",
+    "pop_to_10_delay_1_(1)",
+    "_manage_blocks_mid_02",
+    "_Jumpad_Activator_top_moving_blocks",
+    "PvP_JumpPad_ON_to_final_moving_blocks",
+    "drill_block_final_block_a",
+    "drill_block_final_block_b",
+    "drill_block_final_block_c",
+    "drill_block_final_block_a_dummy",
+    "drill_block_final_block_b_dummy",
+    "drill_block_final_block_c_dummy",
+    "PvP_JumpPad_trip_1",
+    "PvP_JumpPad_trip_2",
+    "PvP_JumpPad_trip_3",
+    "manage_control_area_BACK",
+    "pop_to_11",
+    "TEMP_trigger_boss",
+];
+
+/// What [`WAY_10`] runs that isn't a creature (openspec AS.1662): the
+/// Chompy pipes (11) and (12) its controller launches through, and the
+/// crystal golem's shield crystals, a clone with a script of its own.
+pub const TOP_FIGHT_PARTS: [&str; 3] = [
+    "GasJet_Pipe(11)",
+    "GasJet_Pipe(12)",
+    "Crystal_Golem_shield_crystals",
+];
+
+/// Setup_010's fight on the control room's floor (openspec AS.1662): it
+/// waits for the control room's button (its `stage`), then at its trigger
+/// plays the crystal golem's reveal, raises the gate behind him and hands
+/// the golem the fight; three sets of three Fire Chompies come out of pipes
+/// (11), (12) and (11) by the golem's crystals; with all gone it cracks the
+/// Giant's floor plate, lowers the gate and takes itself off, and the
+/// activator wakes the final blocks' pad.
+pub const WAY_10: crate::scripts::Encounter = crate::scripts::Encounter {
+    level: LEVEL,
+    placements: &[
+        "Setup_010_Controller",
+        "Enemy_Crystal_Golem(1)",
+        "Enemy_Chompy_Fire(46)",
+        "Enemy_Chompy_Fire(47)",
+        "Enemy_Chompy_Fire(48)",
+        "Enemy_Chompy_Fire(49)",
+        "Enemy_Chompy_Fire(50)",
+        "Enemy_Chompy_Fire(51)",
+        "Enemy_Chompy_Fire(52)",
+        "Enemy_Chompy_Fire(53)",
+        "Enemy_Chompy_Fire(54)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
 /// What [`WAY_7`]'s riveters make that runs a script (openspec AS.1233):
 /// the mine a riveter drops when a foe comes within 17 ft and none of his is
 /// out, a clone that runs under its template's name. Its fuse is 2 s; then
@@ -515,6 +614,9 @@ mod tests {
             .chain(&MID)
             .chain(&MID_FIGHT_PARTS)
             .chain(&TOP)
+            .chain(&TOP_MID)
+            .chain(&TOP_HIGH)
+            .chain(&TOP_FIGHT_PARTS)
             .copied()
             .collect();
         assert_eq!(start(LEVEL).collect::<Vec<_>>(), all);
@@ -577,9 +679,11 @@ mod tests {
         let on = level_config(Mode::Play, &files, 5, LEVEL);
         assert_eq!(
             encounters(LEVEL).collect::<Vec<_>>(),
-            vec![&WAY, &WAY_2, &WAY_3, &WAY_4, &WAY_6, &WAY_7, &WAY_8, &WAY_9]
+            vec![
+                &WAY, &WAY_2, &WAY_3, &WAY_4, &WAY_6, &WAY_7, &WAY_8, &WAY_9, &WAY_10
+            ]
         );
-        for name in [WAY, WAY_2, WAY_3, WAY_4, WAY_6, WAY_7, WAY_8, WAY_9]
+        for name in [WAY, WAY_2, WAY_3, WAY_4, WAY_6, WAY_7, WAY_8, WAY_9, WAY_10]
             .iter()
             .flat_map(|w| w.placements.iter().chain(w.clones))
         {
@@ -588,7 +692,7 @@ mod tests {
         for other in ["level_202", "level_208_ice"] {
             assert!(
                 encounters(other).all(|e| {
-                    ![WAY, WAY_2, WAY_3, WAY_4, WAY_6, WAY_7, WAY_8, WAY_9].contains(e)
+                    ![WAY, WAY_2, WAY_3, WAY_4, WAY_6, WAY_7, WAY_8, WAY_9, WAY_10].contains(e)
                 }),
                 "{other}"
             );
@@ -605,12 +709,35 @@ mod tests {
                 "Setup_009_Controller",
                 "203_Crusher_top_a",
                 "drill_block_snake_block_a",
+                "Trigger_07_top_high",
+                "Setup_010_Controller",
+                "Enemy_Crystal_Golem(1)",
+                "TEMP_trigger_boss",
             ] {
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
                     "{name} on {other}"
                 );
             }
+        }
+    }
+
+    /// openspec AS.1661, AS.1662: the control room's lock and the drill boss
+    /// stay off 203's listing (the lock's talk starts a puzzle the TV
+    /// doesn't have; the boss's fight isn't built), with the trigger that
+    /// calls the boss's start on it.
+    #[test]
+    fn level_203s_lock_and_boss_stay_off_its_listing() {
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert!(on.whitelist.lists("TEMP_trigger_boss", "C:/l/Unlisted.ai"));
+        for name in [
+            "Lock_Template_control_room",
+            "boss_drill_master",
+            "Auric_203",
+        ] {
+            assert!(!start(LEVEL).any(|n| n == name), "{name}");
+            assert!(!on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
     }
 }

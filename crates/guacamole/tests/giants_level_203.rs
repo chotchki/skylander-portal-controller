@@ -381,6 +381,8 @@ struct Fought {
     clones: HashMap<String, usize>,
     /// How many times his health was topped up in it.
     topped: u32,
+    /// How many steps his health fell on (each hurt).
+    hurt: u32,
 }
 
 /// A fight as a kid fights it (giants_level_208's): the nearest of `foes`
@@ -400,9 +402,27 @@ fn fight_to(
     cap: u32,
     done: &dyn Fn(&Run) -> bool,
 ) -> Fought {
+    fight_first(run, stops, &|_| Vec::new(), foes, watched, goal, cap, done)
+}
+
+/// [`fight_to`] with `first`'s places hit before any foe while one is near:
+/// what a kid goes for first when the fight shows it (the crystal golem's
+/// shield crystals, AS.1667).
+#[allow(clippy::too_many_arguments)]
+fn fight_first(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    first: &dyn Fn(&Run) -> Vec<Vec3>,
+    foes: &[&str],
+    watched: &[&str],
+    goal: Vec3,
+    cap: u32,
+    done: &dyn Fn(&Run) -> bool,
+) -> Fought {
     let mut fought = Fought::default();
     let hp = run.health().unwrap_or(0.0);
     fought.health = (hp, hp);
+    let mut seen_hp = hp;
     let mut last: HashMap<String, String> = HashMap::new();
     let mut seen_clones = std::collections::HashSet::new();
     let (mut pressed, start) = (0u32, run.steps);
@@ -418,6 +438,8 @@ fn fight_to(
         }
         if let Some(hp) = run.health() {
             fought.health.1 = fought.health.1.min(hp);
+            fought.hurt += u32::from(hp < seen_hp);
+            seen_hp = hp;
         }
         for h in run.world.clones() {
             let n = run.world.name(h).to_owned();
@@ -437,6 +459,7 @@ fn fight_to(
         }
         if top_up(run) {
             fought.topped += 1;
+            seen_hp = run.health().unwrap_or(seen_hp);
         }
         if cutscene_name(run).is_some() || guacamole::anchors::scene_holds(&run.vm) {
             still(run, stops, [false; 4]);
@@ -459,6 +482,11 @@ fn fight_to(
             })
             .filter(|p| (p.y - me.y).abs() < 12.0 && flat(*p, me) < 40.0)
             .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)));
+        let near = first(run)
+            .into_iter()
+            .filter(|p| (p.y - me.y).abs() < 12.0 && flat(*p, me) < 40.0)
+            .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)))
+            .or(near);
         let target = near.unwrap_or(goal);
         let far = flat(target, me);
         if near.is_none() && far < 1.0 {
@@ -2115,11 +2143,20 @@ fn level_203s_setup_009s_chompies_come_round_the_stairs_wall() {
 fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play() {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
-    let mut run = past_the_top_crushers(&mut stops);
+    to_the_top_mid(&mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// [`level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play`]'s
+/// walk, its asserts with it: from the level's start to the west ledge past
+/// `Trigger_06_top_mid`.
+fn to_the_top_mid(stops: &mut Vec<String>) -> Run {
+    let mut run = past_the_top_crushers(stops);
     // Setup_009 at the stairs' foot. He waits for the first Chompy unswung:
     // its bite has to land. Each Chompy's states and lowest height are kept
     // from here through the fight.
-    walk(&mut run, &mut stops, &[(87.3, -365.0)], &mut |_| {});
+    walk(&mut run, stops, &[(87.3, -365.0)], &mut |_| {});
     let lowest: std::cell::RefCell<HashMap<&str, f32>> = Default::default();
     let states: std::cell::RefCell<Vec<(u32, String, String)>> = Default::default();
     let note = |run: &Run| {
@@ -2148,7 +2185,7 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
         }
     };
     let before_bite = run.health().unwrap_or(0.0);
-    let bitten = hold_until(&mut run, &mut stops, (87.3, -362.0), 1500, &mut |run| {
+    let bitten = hold_until(&mut run, stops, (87.3, -362.0), 1500, &mut |run| {
         note(run);
         run.health().unwrap_or(0.0) < before_bite
     });
@@ -2161,7 +2198,7 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
     };
     let nine = fight_to(
         &mut run,
-        &mut stops,
+        stops,
         &FOES_9,
         &["Setup_009_Controller", "GasJet_Pipe(15)"],
         Vec3::new(87.5, 27.3, -358.0),
@@ -2196,12 +2233,12 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
     assert!(nine.topped <= 2, "Setup_009's top-ups: {}", nine.topped);
     assert!(!top_up(&mut run), "between fights here he stays over 90");
     // The stairs pad, the stick held north.
-    walk(&mut run, &mut stops, &[(87.5, -357.0)], &mut |_| {});
+    walk(&mut run, stops, &[(87.5, -357.0)], &mut |_| {});
     let mut top = f32::MIN;
     for _ in 0..180u32 {
         run.bench.view = 0.0;
         run.bench.hold_view = true;
-        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        step(&mut run, stops, Stick::new(0.0, 1.0), [false; 4]);
         top = top.max(run.hero().pivot.y);
         if run.hero().pivot.z > -343.5 && run.hero().footing.supported {
             break;
@@ -2224,13 +2261,13 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
     // out.
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[(84.7, -343.2), (81.1, -341.2), (78.5, -339.0)],
         &mut |_| {},
     );
     let a = SNAKE[0];
     let mut seen_out = false;
-    hold_until(&mut run, &mut stops, (78.5, -339.0), 1200, &mut |run| {
+    hold_until(&mut run, stops, (78.5, -339.0), 1200, &mut |run| {
         seen_out |= behaviour(run, a) == "move_out";
         seen_out && behaviour(run, a) == "time_delay_out"
     });
@@ -2242,7 +2279,7 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
         }
         run.bench.view = -90.0;
         run.bench.hold_view = true;
-        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        step(&mut run, stops, Stick::new(0.0, 1.0), [false; 4]);
         let me = run.hero().pivot;
         (top, low) = (top.max(me.y), low.min(me.y));
         if fired.is_none() && behaviour(&run, "Trigger_06_top_mid") == "removed" {
@@ -2277,6 +2314,505 @@ fn level_203s_past_setup_008s_gate_over_the_top_to_the_top_mid_by_his_own_play()
     ] {
         assert_eq!(behaviour(&run, f), "idle", "{f} woken by Setup_009");
     }
+    run
+}
+
+/// Holds the stick toward `view` (degrees) up to `cap` steps until `done`;
+/// returns the highest he got. Fails past `cap`.
+fn hold_toward(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    view: f32,
+    cap: u32,
+    done: &mut dyn FnMut(&Run) -> bool,
+) -> f32 {
+    let mut top = f32::MIN;
+    for _ in 0..cap {
+        if done(run) {
+            return top;
+        }
+        run.bench.view = view;
+        run.bench.hold_view = true;
+        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+        top = top.max(run.hero().pivot.y);
+    }
+    panic!(
+        "held toward {view} {cap} steps for nothing, at {}",
+        run.hero().pivot
+    );
+}
+
+/// The control room's door, up until its lock is solved.
+const ROOM_DOOR: &str = "Spike_Gate_203_control_room";
+
+/// [`to_the_top_mid`]'s run on to the control room's door, its asserts with
+/// it: west along the ledge onto its pad, the middle moving blocks' pads up
+/// to the plateau and `Trigger_07_top_high`, down to Setup_010's floor.
+fn to_the_control_rooms_door(stops: &mut Vec<String>) -> Run {
+    let mut run = to_the_top_mid(stops);
+    let blocks = ["drill_block_middle_block_a", "drill_block_middle_block_b"];
+    for b in blocks {
+        assert_eq!(behaviour(&run, b), "check_out", "{b} brought back, out");
+    }
+    for (name, state) in [
+        ("Trigger_07_top_high", "asleep"),
+        (ROOM_DOOR, "removed"),
+        ("_Jumpad_Activator_top_moving_blocks", "removed"),
+    ] {
+        assert_eq!(behaviour(&run, name), state, "{name} at the ledge");
+    }
+    // West along the ledge's corridor, north onto its pad: thrown onto the
+    // first block's pad, the second's, the plateau.
+    walk(&mut run, stops, &[(24.0, -338.8)], &mut |_| {});
+    let before = run.health().unwrap_or(0.0);
+    let top = hold_toward(&mut run, stops, 0.0, 900, &mut |run| {
+        let me = run.hero().pivot;
+        me.z > -305.0 && me.y > 37.0 && run.hero().footing.supported
+    });
+    println!("onto the plateau at {} (top {top})", run.hero().pivot);
+    assert!(top > 48.0, "the blocks' pads threw him: {top}");
+    for b in blocks {
+        assert_eq!(
+            behaviour(&run, b),
+            "wait here forever",
+            "{b} out and holding"
+        );
+    }
+    // Trigger_07_top_high, just ahead, brings the top-high sets back.
+    walk(&mut run, stops, &[(24.3, -300.0)], &mut |_| {});
+    assert_eq!(behaviour(&run, "Trigger_07_top_high"), "removed");
+    assert_eq!(behaviour(&run, ROOM_DOOR), "wait to be opened");
+    assert_eq!(behaviour(&run, "Setup_010_Controller"), "check stage");
+    // North down the ramp, its conveyor running under him, east down to the
+    // floor and the door.
+    let mut carried = false;
+    walk(
+        &mut run,
+        stops,
+        &[
+            (24.0, -283.0),
+            (26.0, -278.0),
+            (35.0, -278.0),
+            (42.0, -280.0),
+        ],
+        &mut |run| carried |= behaviour(run, "new_conveyor(22)") == "escalate",
+    );
+    assert!(carried, "new_conveyor(22) runs under him");
+    walk(
+        &mut run,
+        stops,
+        &[(45.0, -291.0), (46.7, -294.2)],
+        &mut |_| {},
+    );
+    assert!(run.hero().pivot.y < 28.0, "on Setup_010's floor");
+    assert_eq!(
+        run.health().unwrap_or(0.0),
+        before,
+        "nothing on the way hurts"
+    );
+    run
+}
+
+/// openspec AS.1660: past the top-mid trigger by his own play from the
+/// level's start: west along the ledge onto its pad, which throws him onto
+/// the first middle moving block, whose pad throws him onto the second, whose
+/// pad throws him onto the plateau; `Trigger_07_top_high` brings back the
+/// top-high sets; down the ramp and east to Setup_010's floor. There the
+/// control room's door holds (its lock, a puzzle the TV doesn't have, is
+/// off the listing, AS.1661) and Setup_010 waits on the room's button: a
+/// small hero goes no further (a Giant is taken in by the room's interior,
+/// AS.1684). Nothing stops, no put.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_past_the_top_mid_to_the_control_rooms_door_by_his_own_play() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = to_the_control_rooms_door(&mut stops);
+    // Pressing on into the door: it holds, and the fight never starts.
+    let mut far = f32::MIN;
+    for _ in 0..300u32 {
+        let me = run.hero().pivot;
+        run.bench.view = (47.3 - me.x).atan2(-299.5 - me.z).to_degrees();
+        run.bench.hold_view = true;
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        far = far.max(-run.hero().pivot.z);
+    }
+    println!("at the door {} (deepest z {})", run.hero().pivot, -far);
+    assert!(-far > -296.5, "the door holds him: {far}");
+    assert_eq!(behaviour(&run, ROOM_DOOR), "wait to be opened");
+    assert_eq!(behaviour(&run, "Setup_010_Controller"), "check stage");
+    assert_ne!(
+        behaviour(&run, "Lock_Template_control_room"),
+        "removed",
+        "the lock stands"
+    );
     assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// Setup_010's foes (`level_203::WAY_10`).
+const FOES_10: [&str; 10] = [
+    "Enemy_Crystal_Golem(1)",
+    "Enemy_Chompy_Fire(46)",
+    "Enemy_Chompy_Fire(47)",
+    "Enemy_Chompy_Fire(48)",
+    "Enemy_Chompy_Fire(49)",
+    "Enemy_Chompy_Fire(50)",
+    "Enemy_Chompy_Fire(51)",
+    "Enemy_Chompy_Fire(52)",
+    "Enemy_Chompy_Fire(53)",
+    "Enemy_Chompy_Fire(54)",
+];
+
+/// openspec AS.1662, a HOOK, not a kid's play: the control room's lock is
+/// solved by the test (the lock taken off and the door's `open` written,
+/// what the door's own open path writes; nothing on the TV does this, the
+/// lock puzzle is AS.1661), so the stretch behind it can be read. Then by his own
+/// play: into the room, up its south ramp onto the button (the final blocks
+/// slide out, Setup_010 let go); out again into Setup_010's trigger: the
+/// golem's reveal, the gate behind him, the golem and nine Fire Chompies
+/// fought; the activator wakes the final blocks' pad; back up to the plateau,
+/// the pad and the three blocks' pads up to the apex, its back trigger
+/// behind him; down onto the boss floor and in until `TEMP_trigger_boss`
+/// wakes. Nothing stops; Setup_010's hurts and top-ups counted and bounded.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = to_the_control_rooms_door(&mut stops);
+    // The hook.
+    let lock = run.placed("Lock_Template_control_room").0;
+    assert!(run.vm.remove(lock), "the lock taken off");
+    let door = run.placement(ROOM_DOOR);
+    assert!(run.vm.set_local(door, "open", guac_script::Value::Int(1)));
+    let mut lowered = false;
+    for _ in 0..60u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        lowered |= behaviour(&run, ROOM_DOOR) == "lower spikes";
+    }
+    assert!(lowered, "the door lowers");
+    // Into the room, its fade carrying him to the interior.
+    walk(&mut run, &mut stops, &[(47.3, -295.5)], &mut |_| {});
+    hold_toward(&mut run, &mut stops, 180.0, 600, &mut |run| {
+        run.hero().pivot.x < -200.0
+    });
+    println!("in the control room at {}", run.hero().pivot);
+    let finals = [
+        "drill_block_final_block_a",
+        "drill_block_final_block_b",
+        "drill_block_final_block_c",
+    ];
+    for f in finals {
+        assert_eq!(behaviour(&run, f), "removed", "{f} off until the button");
+    }
+    let mut pressed = false;
+    walk(
+        &mut run,
+        &mut stops,
+        &[
+            (-279.0, -486.0),
+            (-294.0, -486.0),
+            (-295.0, -479.0),
+            (-296.3, -476.8),
+        ],
+        &mut |run| pressed |= behaviour(run, "button_control_room") == "simple camera pan",
+    );
+    assert!(pressed, "the button pressed");
+    let stage = run.vm.local(run.placement("Setup_010_Controller"), "stage");
+    assert_eq!(stage, Some(guac_script::Value::Int(1)), "Setup_010 let go");
+    for f in finals {
+        assert_ne!(behaviour(&run, f), "removed", "{f} brought back");
+    }
+    // Out by the same door: Setup_010's trigger is by it.
+    walk(
+        &mut run,
+        &mut stops,
+        &[
+            (-295.0, -479.0),
+            (-294.0, -486.0),
+            (-279.0, -486.0),
+            (-272.0, -476.8),
+        ],
+        &mut |_| {},
+    );
+    hold_toward(&mut run, &mut stops, 90.0, 600, &mut |run| {
+        run.hero().pivot.x > 0.0
+    });
+    println!("out of the room at {}", run.hero().pivot);
+    assert!(!top_up(&mut run), "between fights here he stays over 90");
+    let gate = "Spike_Gate_203_start";
+    let watched = [
+        "Setup_010_Controller",
+        gate,
+        "GasJet_Pipe(11)",
+        "GasJet_Pipe(12)",
+        "_Jumpad_Activator_top_moving_blocks",
+    ];
+    let done = |run: &Run| behaviour(run, "Setup_010_Controller") == "removed";
+    // The golem's shield crystals first, as its reveal's hint says (AS.1667):
+    // each one broken hurts the golem and lets the next three Chompies out,
+    // and with all six gone its shield drops.
+    let golem = run.placement("Enemy_Crystal_Golem(1)");
+    let crystals = |run: &Run| -> Vec<Vec3> {
+        let Some(set) = run.vm.local(golem, "crystal shield") else {
+            return Vec::new();
+        };
+        run.vm
+            .set(set)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| match run.vm.value(*v) {
+                guac_script::Value::Entity(h) => run.world.actor(h),
+                _ => None,
+            })
+            .filter(|a| !a.removed)
+            .map(|a| a.position)
+            .collect()
+    };
+    let shield = |run: &Run| run.vm.local(golem, "shieldactive").map(|v| run.vm.value(v));
+    let shield_gone = std::cell::Cell::new(None);
+    let ten = fight_first(
+        &mut run,
+        &mut stops,
+        &|run| {
+            if shield_gone.get().is_none() && shield(run) == Some(guac_script::Value::Int(0)) {
+                shield_gone.set(Some(run.steps));
+            }
+            crystals(run)
+        },
+        &FOES_10,
+        &watched,
+        Vec3::new(52.0, 27.3, -268.0),
+        16000,
+        &done,
+    );
+    for e in &ten.log {
+        println!("  {e:?}");
+    }
+    println!(
+        "Setup_010 ended {} at step {}, health {:?}, hurt {}, topped {}",
+        ten.ended, run.steps, ten.health, ten.hurt, ten.topped
+    );
+    assert!(ten.ended, "Setup_010 done");
+    assert!(
+        first_in(&ten.log, gate, &["wait to be opened"]).is_some(),
+        "the gate raised behind him"
+    );
+    // The gate lowers once the controller's clean-up has run.
+    hold_until(&mut run, &mut stops, (50.0, -270.0), 120, &mut |run| {
+        behaviour(run, gate) == "spikes in down position - wait to be raised"
+    });
+    for f in FOES_10 {
+        assert!(fought_then_gone(&ten.log, f), "{f} fought and beaten");
+    }
+    for p in ["GasJet_Pipe(11)", "GasJet_Pipe(12)"] {
+        assert!(
+            first_in(&ten.log, p, &["wait for trigger"]).is_some(),
+            "{p} ran its script"
+        );
+    }
+    assert!(ten.hurt >= 1, "Setup_010 hurt him");
+    // Crystals first: the first set of Chompies out while the golem stands,
+    // its shield gone before it dies, the fight over in about 4,200 steps
+    // (4 hurts, 1 top-up, lowest 75 on the run that set this). Swinging at
+    // the golem alone, every hit cut to an eighth by the shield, took 6,800
+    // steps of golem before any Chompy came, 54 hurts and 8 top-ups.
+    let golem_died = first_in(&ten.log, "Enemy_Crystal_Golem(1)", &["death"]);
+    let first_set = first_in(&ten.log, "Enemy_Chompy_Fire(46)", &["idle"]);
+    let shield_gone = shield_gone.get();
+    println!(
+        "shield gone at {shield_gone:?}, golem died at {golem_died:?}, (46) out at {first_set:?}"
+    );
+    let died = golem_died.expect("the golem died");
+    assert!(
+        first_set.is_some_and(|s| s < died),
+        "the first set out with the golem standing"
+    );
+    assert!(
+        shield_gone.is_some_and(|s| s < died),
+        "his shield gone before he died"
+    );
+    assert!(ten.topped <= 2, "Setup_010's top-ups: {}", ten.topped);
+    // The activator wakes the final blocks' pad, then goes.
+    let pad = "PvP_JumpPad_ON_to_final_moving_blocks";
+    hold_until(&mut run, &mut stops, (50.0, -270.0), 600, &mut |run| {
+        behaviour(run, "_Jumpad_Activator_top_moving_blocks") == "removed"
+    });
+    assert!(
+        !["asleep", "removed"].contains(&behaviour(&run, pad).as_str()),
+        "the final pad woken: {}",
+        behaviour(&run, pad)
+    );
+    assert!(!top_up(&mut run), "between fights here he stays over 90");
+    // Back up to the plateau, onto the pad, east over the final blocks.
+    walk(
+        &mut run,
+        &mut stops,
+        &[
+            (42.0, -280.0),
+            (35.0, -278.0),
+            (26.0, -278.0),
+            (24.0, -284.0),
+            (26.0, -292.0),
+            (28.5, -292.8),
+        ],
+        &mut |_| {},
+    );
+    let before = run.health().unwrap_or(0.0);
+    let mut back = false;
+    let top = hold_toward(&mut run, &mut stops, 90.0, 900, &mut |run| {
+        // The apex's back trigger takes the middle blocks off (and wakes
+        // the back gates); it stays itself.
+        back |= behaviour(run, "drill_block_middle_block_a") == "removed";
+        let me = run.hero().pivot;
+        me.x > 75.0 && me.y > 51.5 && run.hero().footing.supported
+    });
+    println!("on the apex at {} (top {top})", run.hero().pivot);
+    assert!(top > 55.0, "the final blocks' pads threw him: {top}");
+    assert!(back, "the apex's back trigger behind him");
+    assert!(
+        run.health().unwrap_or(0.0) >= before,
+        "the blocks hurt no one"
+    );
+    // Down onto the boss floor and in to its trigger.
+    let mut woke = None;
+    walk(
+        &mut run,
+        &mut stops,
+        &[
+            (84.5, -300.0),
+            (84.5, -308.0),
+            (84.5, -313.0),
+            (80.0, -314.5),
+            (72.0, -315.0),
+            (66.0, -315.0),
+        ],
+        &mut |run| {
+            if woke.is_none() && behaviour(run, "TEMP_trigger_boss") == "wait" {
+                woke = Some(run.hero().pivot);
+            }
+        },
+    );
+    println!(
+        "on the boss floor at {}, its trigger woke at {woke:?}",
+        run.hero().pivot
+    );
+    assert!(run.hero().pivot.y > 57.0, "on the boss floor");
+    assert!(woke.is_some(), "TEMP_trigger_boss woke");
+    for _ in 0..300u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_eq!(
+        behaviour(&run, "TEMP_trigger_boss"),
+        "wait",
+        "the level waits on the boss, unlisted (AS.1663)"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// Setup_010's floor by the control room's door, put there past the intro
+/// with `character` (none: Eruptor), the stick pressed at the door for 600
+/// steps: where he ends and whether the room's interior took him in.
+fn pressed_at_the_control_rooms_door(character: Option<Character>) -> (Run, bool) {
+    let mut stops = Vec::new();
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_203,
+        Setup {
+            character,
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    for k in 0..3000u32 {
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+        if k > 200 && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    // Onto the plateau by `Trigger_07_top_high`, which brings the room's
+    // lock and door back, then by the door.
+    run.put(Vec3::new(24.3, 37.7, -302.0), 0.0);
+    for _ in 0..120u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if behaviour(&run, "Trigger_07_top_high") == "removed" {
+            break;
+        }
+    }
+    assert_eq!(behaviour(&run, "Trigger_07_top_high"), "removed");
+    for _ in 0..60u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.put(Vec3::new(46.7, 27.3, -294.2), 180.0);
+    for _ in 0..300u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if behaviour(&run, ROOM_DOOR) == "wait to be opened" {
+            break;
+        }
+    }
+    println!(
+        "door {}, lock {}",
+        behaviour(&run, ROOM_DOOR),
+        behaviour(&run, "Lock_Template_control_room")
+    );
+    assert_eq!(
+        behaviour(&run, ROOM_DOOR),
+        "wait to be opened",
+        "the door up"
+    );
+    let mut inside = false;
+    for _ in 0..600u32 {
+        let me = run.hero().pivot;
+        inside |= me.x < -200.0;
+        if inside {
+            still(&mut run, &mut stops, [false; 4]);
+            continue;
+        }
+        run.bench.view = (47.3 - me.x).atan2(-299.5 - me.z).to_degrees();
+        run.bench.hold_view = true;
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    (run, inside)
+}
+
+/// openspec AS.1684: the control room's door holds a small hero, but its
+/// interior's controller (`Interior_Controller.ai`) takes a Giant in by its
+/// facing check (within its box's length and 6 ft, facing it) whatever the
+/// door's spikes and lock, as its scripts have it: its lock-out reads the
+/// script's own `undefined` and never holds. So a Giant gets past the lock
+/// puzzle (AS.1661) into the room and on to its button.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_control_room_takes_a_giant_in_past_its_lock() {
+    println!("load at start: {}", load());
+    let (run, inside) = pressed_at_the_control_rooms_door(Some(TREE_REX));
+    println!("Tree Rex at {} inside {inside}", run.hero().pivot);
+    assert!(inside, "the interior took the Giant in");
+    assert_eq!(
+        behaviour(&run, "Interior_control_room"),
+        "3. wait for exit",
+        "in the room"
+    );
+    for name in ["Lock_Template_control_room", ROOM_DOOR] {
+        assert_ne!(behaviour(&run, name), "removed", "{name} stands");
+    }
+    let (run, inside) = pressed_at_the_control_rooms_door(None);
+    println!("Eruptor at {} inside {inside}", run.hero().pivot);
+    assert!(!inside, "the door holds a small hero");
+    assert!(
+        run.hero().pivot.z > -296.5,
+        "at the door: {}",
+        run.hero().pivot
+    );
     println!("load at end: {}", load());
 }
