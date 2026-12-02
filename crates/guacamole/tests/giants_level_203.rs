@@ -2344,9 +2344,9 @@ const FOES_10: [&str; 10] = [
 ];
 
 /// openspec AS.1662, a HOOK, not a kid's play: the control room's lock is
-/// solved by the test (STAND-IN, `lock-puzzle-203`: the lock taken off and
-/// the door's `open` written, what the door's own open path writes; the lock
-/// puzzle is AS.1661), so the stretch behind it can be read. Then by his own
+/// solved by the test (the lock taken off and the door's `open` written,
+/// what the door's own open path writes; nothing on the TV does this, the
+/// lock puzzle is AS.1661), so the stretch behind it can be read. Then by his own
 /// play: into the room, up its south ramp onto the button (the final blocks
 /// slide out, Setup_010 let go); out again into Setup_010's trigger: the
 /// golem's reveal, the gate behind him, the golem and nine Fire Chompies
