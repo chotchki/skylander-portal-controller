@@ -607,7 +607,11 @@ impl Run {
         if let Err(h) = self.with_host(guacamole::level_end::step) {
             stopped.push(h);
         }
-        if let Err(h) = self.with_host(guacamole::lock_puzzle::step) {
+        // Only on a run that plays lock puzzles: each host made takes a
+        // clone handle, and a run without them keeps the base's numbering.
+        if self.world.lock_puzzles.plays()
+            && let Err(h) = self.with_host(guacamole::lock_puzzle::step)
+        {
             stopped.push(h);
         }
         guacamole::level_switch::step(&self.vm, &mut self.world);
