@@ -329,6 +329,10 @@ pub struct Run {
     /// it until AH.68 tilts him (guacamole poses him upright, the oracle
     /// tilts his model to the ground; stand-in ledger: `upright`).
     pub lean: Option<(Vec3, Quat)>,
+    /// Whether the hero takes the solid his own scripts set each step, as
+    /// the TV does ([`Run::own_solid_step`], openspec AS.1871); off, every
+    /// hero keeps Eruptor's.
+    pub own_solid: bool,
     /// With `GUAC_SURFACE_CENSUS` set, the clones seen standing for actors
     /// (openspec AS.168, `Actor::stands_for_actors`), those the hero came
     /// within 3 m of and the people that came within a metre of one (a
@@ -639,6 +643,7 @@ impl Run {
             hero.catch_fall();
         }
         self.world.advance(dt, &mut self.bench);
+        self.own_solid_step();
         self.steps += 1;
         self.pose_hands();
         self.bench.place_bodies(&self.world);
@@ -646,6 +651,26 @@ impl Run {
         self.census_hangs();
         self.census_clips();
         Ok(stopped)
+    }
+
+    /// With [`Run::own_solid`], the hero's solid set to what his actor's
+    /// `CollisionInfo` holds at its uniform scale, as the TV's
+    /// `apply_scripted_solid` sets it after each step of his scripts
+    /// (openspec AS.1871: a Giant's capsule, where the bench otherwise keeps
+    /// Eruptor's sphere for every hero).
+    fn own_solid_step(&mut self) {
+        if !self.own_solid {
+            return;
+        }
+        let Some(a) = self.world.actor(self.hero) else {
+            return;
+        };
+        let to = guacamole::walkers::uniform_scale(a.scale).unwrap_or(1.0);
+        if let Some(solid) = a.solid.info().havok([to * 100.0; 3])
+            && solid != *self.hero().solid()
+        {
+            self.hero_mut().set_solid(solid);
+        }
     }
 
     /// `GUAC_CLIP_CENSUS`'s lines (openspec AS.442): each clip a script
@@ -1923,6 +1948,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             rig,
             idle0: 0.0,
             lean: None,
+            own_solid: false,
             surfaces: Default::default(),
             hangs: Default::default(),
             entering: None,

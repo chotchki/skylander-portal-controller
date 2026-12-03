@@ -3617,6 +3617,122 @@ fn level_203s_drill_slam_is_hidden_from_behind_the_cover() {
     println!("load at end: {}", load());
 }
 
+/// A Giant put onto the boss floor and on to the master's first slam,
+/// past the intro: puts on the plateau and the apex's ramp (the control
+/// room's lock and Setup_010 aren't this test's), then walked to the
+/// trigger. With `own`, the hero takes the solid his own scripts set
+/// ([`Run::own_solid`], as the TV does).
+fn giant_to_the_first_slam(stops: &mut Vec<String>, own: bool) -> Run {
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_203,
+        Setup {
+            character: Some(TREE_REX),
+            ..setup()
+        },
+    );
+    run.own_solid = own;
+    for _ in 0..2 {
+        still(&mut run, stops, [false; 4]);
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    for k in 0..3000u32 {
+        still(
+            &mut run,
+            stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+        if k > 200 && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    run.put(Vec3::new(24.3, 37.7, -302.0), 0.0);
+    for _ in 0..180u32 {
+        still(&mut run, stops, [false; 4]);
+    }
+    run.put(Vec3::new(84.5, 57.7, -300.0), 180.0);
+    for _ in 0..30u32 {
+        still(&mut run, stops, [false; 4]);
+    }
+    walk(
+        &mut run,
+        stops,
+        &[(84.5, -308.0), (84.5, -313.0), (80.0, -314.5)],
+        &mut |_| {},
+    );
+    hold_toward(&mut run, stops, -90.0, 900, &mut |run| {
+        behaviour(run, "TEMP_trigger_boss") == "wait"
+    });
+    for _ in 0..2600u32 {
+        if master_state(&run).is_some_and(|s| s.0 == "attack - p1 drill slam") {
+            return run;
+        }
+        still(&mut run, stops, [false; 4]);
+    }
+    panic!("no slam by step {}", run.steps);
+}
+
+/// openspec AS.1871 (split from AS.1743): the slam's rocks against a Giant
+/// at his own size. Tree Rex's scripts give him a capsule of about 2 m
+/// across the middle, where the bench gave every hero Eruptor's 0.86 m
+/// sphere; on the TV, which sets his scripts' solid, he took about 34 rocks
+/// walking onto the hole after a slam, and on the bench 5. Run out from the
+/// sphere by the kid's rule, then onto the hole as it lands; the portal
+/// manager's hurts on him counted over the 200 steps from the landing.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_slam_rocks_hit_a_giant_at_his_own_size() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = giant_to_the_first_slam(&mut stops, true);
+    assert!(
+        run.vm.watch_call("Combat - Hurt Creature"),
+        "the hurt macro"
+    );
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    let mut read_to = run.vm.steps();
+    let mut landed = None;
+    let mut rocks = 0u32;
+    let start = run.steps;
+    while run.steps < start + 2400 {
+        for c in run.vm.watched_calls() {
+            if c.step > read_to
+                && c.def.trim() == "Combat - Hurt Creature"
+                && hurt_target(c) == Some(run.hero)
+                && run.world.name(c.placement) == "Spyro_PortalManager"
+                && landed.is_some()
+            {
+                rocks += 1;
+            }
+        }
+        read_to = run.vm.steps();
+        top_up(&mut run);
+        let hole = clones_at(&run, "203_phase1_damage_dummy").first().copied();
+        match (hole, landed) {
+            (Some(_), None) => landed = Some(run.steps),
+            (_, Some(l)) if run.steps > l + 200 => break,
+            _ => {}
+        }
+        let Some(hole) = hole else {
+            let _ = fight_the_boss(&mut run, &mut stops, 1, &|_| false);
+            continue;
+        };
+        let me = run.hero().pivot;
+        run.bench.view = (hole.x - me.x).atan2(hole.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        let push = if flat(hole, me) > 0.5 { 1.0 } else { 0.0 };
+        step(&mut run, &mut stops, Stick::new(0.0, push), [false; 4]);
+    }
+    println!(
+        "landed {landed:?}, rock hurts {rocks}, solid {:?}",
+        run.hero().solid()
+    );
+    assert!(landed.is_some(), "the slam landed");
+    assert!(rocks >= 12, "rocks on a Giant his size: {rocks}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.1723: level 203's music by its own scripts: its music
 /// controller, dynamic sound controller and beat watcher listed, strict
 /// from the level's start, the explore track playing from the start and
