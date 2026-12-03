@@ -456,9 +456,9 @@ pub const BOSS_FIRST: [&str; 11] = [
 /// over them, while the lasers cross and the closets let foes out; then the
 /// other side. The fire receptacles along the arena's edge the master
 /// lights and puts out. Under 40% of its health the third phase's scene.
-/// The drill stays down through each window by the host's rule that a loop
-/// comes back after the one-shot that displaced it (AS.1720): its hit
-/// flinch is one.
+/// The drill stays down through each window: its hit flinch is a random
+/// network of additive clips, which leaves the loop laying it on the floor
+/// playing (AS.1742).
 pub const BOSS_SECOND: [&str; 19] = [
     "203_phase2_damage_dummyA",
     "203_phase2_damage_dummyB",

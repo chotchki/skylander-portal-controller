@@ -3353,20 +3353,8 @@ impl ScriptWorld {
             let s = &self.sequences[j];
             j != i && s.actor == actor && s.plays() && whole(self, s)
         });
-        // A whole clip started ends the pose a loop held; a one-shot's
-        // carries it on to its own end (openspec AS.1720,
-        // [`ScriptWorld::resume_displaced`]).
-        let held = self.held_loops.remove(&actor);
-        let one_shot = !self.sequences[i].looping;
         if let Some(j) = old {
             self.sequences[j].stopped = true;
-            // A loop a one-shot stops is held in his pose once the one-shot
-            // has played out.
-            if self.sequences[j].looping && one_shot {
-                self.displaced.insert(i as u32, j as u32);
-            }
-        } else if let (Some(j), true) = (held, one_shot) {
-            self.displaced.insert(i as u32, j);
         }
     }
 
@@ -3491,25 +3479,17 @@ impl ScriptWorld {
                         if let Some(s) = self.sequences.get_mut(i as usize) {
                             s.stopped = true;
                         }
-                        // A loop a script stops isn't held (AS.1720).
-                        self.displaced.retain(|_, old| *old != i);
-                        self.held_loops.retain(|_, old| *old != i);
                     }
                     Some(Object::Clip { .. }) => {
                         let clip = first;
                         if let Some(actor) = self.handle(call.receiver) {
-                            let mut stopped = Vec::new();
-                            for (j, s) in self
+                            for s in self
                                 .sequences
                                 .iter_mut()
-                                .enumerate()
-                                .filter(|(_, s)| s.actor == actor && Some(s.template) == clip)
+                                .filter(|s| s.actor == actor && Some(s.template) == clip)
                             {
                                 s.stopped = true;
-                                stopped.push(j as u32);
                             }
-                            self.displaced.retain(|_, old| !stopped.contains(old));
-                            self.held_loops.retain(|_, old| !stopped.contains(old));
                         }
                     }
                     // A sound info's copies on the receiver (openspec AR.9).
@@ -14224,120 +14204,79 @@ mod animation_tests {
         assert_eq!(playing(&w), [0, 1, 2, 3]);
     }
 
-    /// openspec AS.1720 (stand-in ledger `whole-clip`): a looping whole
-    /// clip a one-shot whole clip took the place of is held in the actor's
-    /// pose once the one-shot has played out (at the time it stopped), the
-    /// scripts' sequences as they were: the loop stays stopped for them and
-    /// a play of it starts it again. Not held while the one-shot plays, nor
-    /// once a script stops the loop, nor where a one-shot a script stopped
-    /// displaced it, nor a loop another loop displaced; a whole clip
-    /// started ends the hold.
+    /// openspec AS.1742: a random network's slot is its clip's kind, the
+    /// first choice's, as `clip_infos` reads a palette: a network of
+    /// additive clips (203's drill boss's flinch) started over a whole loop
+    /// leaves it playing, where a network of base clips takes its place.
     #[test]
-    fn a_loop_a_one_shot_stopped_is_held_once_it_has_played_out() {
+    fn a_networks_slot_is_its_clips_kind() {
+        use guac_ir::palette::{Choice, PaletteSlot, SlotEntry};
+        let mut palette = crate::picks::tests::palette();
+        let choice = |slot: usize, additive: bool, partial: bool| {
+            let SlotEntry::Clip { clip, .. } = &palette.entries[slot].entry else {
+                unreachable!()
+            };
+            Choice {
+                additive,
+                partial,
+                layered: false,
+                motion_extraction: 0,
+                clip: clip.clone(),
+                params: vec![1.0, 0.0, 0.0, 1.0, 1.0],
+            }
+        };
+        let net = |slot: u16, choices: Vec<Choice>| PaletteSlot {
+            slot,
+            name: None,
+            label: None,
+            entry: SlotEntry::Random { choices },
+        };
+        let (flinch, partial, hurt) = (
+            net(8, vec![choice(3, true, false), choice(1, false, false)]),
+            net(9, vec![choice(1, false, true)]),
+            net(10, vec![choice(1, false, false)]),
+        );
+        palette.entries.extend([flinch, partial, hurt]);
+        let infos = crate::scripts::clip_infos(&palette, &[0, 8]);
+        assert_eq!(infos[8].kind, ClipInfo::ADDITIVE, "the first choice's");
+        assert!(infos[8].looping, "the slot's own looping kept");
+        assert_eq!(infos[9].kind, ClipInfo::PARTIAL);
+        assert_eq!(infos[10].kind, ClipInfo::BASE);
         let (mut w, mut e) = (world(), pit());
-        let clips = palette(&mut w);
-        // Slot 0 a whole loop (1 s), slot 3 a whole one-shot (0.4 s), slot 1
-        // a whole loop too.
-        let mut infos = vec![ClipInfo::of(false, false, false); 4];
-        infos[0].looping = true;
-        infos[1].looping = true;
+        palette_clips(&mut w);
         w.set_clip_info(TEMPLATE, infos);
+        let clip = |w: &mut ScriptWorld, slot: u32| {
+            w.objs.value(Object::Clip {
+                template: TEMPLATE,
+                slot,
+            })
+        };
         let plays = |w: &ScriptWorld, slot: u32| {
             w.sequences()
                 .iter()
                 .any(|s| s.plays() && w.clip_of(s).is_some_and(|(_, c)| c == slot))
         };
-        let held = |w: &ScriptWorld| w.held_loop(C1).and_then(|s| w.clip_of(s)).map(|c| c.1);
-        let stop = |w: &mut ScriptWorld, e: &mut super::fight_tests::Pit, what: Value| {
-            let call = OpCall {
-                placement: C1,
-                receiver: Value::Entity(C1),
-                class: Class::StopSequence,
-                operands: vec![("_NP", Some(what))],
-                words: Vec::new(),
-                sets: Vec::new(),
-            };
-            w.op(&call, &mut |_| 0, e).unwrap();
-        };
-        let idle = play(&mut w, &mut e, clips[0]);
-        // A looping sequence with a length and no clip on him (a sound's,
-        // as 203's drill boss has): not a whole clip, so no bar to the hold.
-        w.sequences.push(crate::script_engine::Sequence {
-            actor: C1,
-            template: Value::Int(7),
-            length: 3.0,
-            time: 0.0,
-            rate: 100.0,
-            looping: true,
-            stopped: false,
-            done: false,
-            blend: 100.0,
-            kind: 0,
-            layered: false,
-            allow_restart: false,
-            ping_pong: false,
-            back: false,
-        });
-        w.advance(0.3, &mut e);
-        let at = w.sequences()[0].time;
-        play(&mut w, &mut e, clips[3]);
-        assert!(
-            !plays(&w, 0) && plays(&w, 3),
-            "the one-shot in the loop's place"
-        );
-        w.advance(0.2, &mut e);
-        assert_eq!(held(&w), None, "not held while the one-shot plays");
-        w.advance(0.3, &mut e);
-        assert!(!plays(&w, 3), "the one-shot played out");
-        assert_eq!(held(&w), Some(0), "the loop held");
-        assert!(!plays(&w, 0), "stopped still, for the scripts");
-        assert!(
-            (w.held_loop(C1).unwrap().time - at).abs() < 1e-4,
-            "where it was"
-        );
-        // A second one-shot over the held pose: not held while it plays,
-        // held again once it has played out.
-        play(&mut w, &mut e, clips[3]);
-        assert_eq!(held(&w), None, "not held under the second one-shot");
-        w.advance(0.5, &mut e);
-        assert_eq!(held(&w), Some(0), "held again after the second");
-        // A script's stop of the loop while it's held ends the hold.
-        stop(&mut w, &mut e, clips[0]);
-        assert_eq!(held(&w), None, "a script's stop ends the hold");
-        play(&mut w, &mut e, clips[3]);
-        w.advance(0.5, &mut e);
-        assert_eq!(held(&w), None, "no loop for a one-shot to carry");
+        let (idle, flinch, hurt) = (clip(&mut w, 0), clip(&mut w, 8), clip(&mut w, 10));
         play(&mut w, &mut e, idle);
-        play(&mut w, &mut e, clips[3]);
-        w.advance(0.5, &mut e);
-        assert_eq!(held(&w), Some(0), "held once more");
-        // A play of the loop starts it again: playing, no longer held.
-        assert_eq!(play(&mut w, &mut e, idle), idle);
-        assert!(plays(&w, 0) && held(&w).is_none(), "started again");
-        // A whole clip started ends a hold.
-        play(&mut w, &mut e, clips[3]);
-        w.advance(0.5, &mut e);
-        assert_eq!(held(&w), Some(0));
-        play(&mut w, &mut e, clips[1]);
-        assert_eq!(held(&w), None, "a whole clip started ends the hold");
-        // The loop stopped by a script while displaced: not held.
-        play(&mut w, &mut e, clips[0]);
-        play(&mut w, &mut e, clips[3]);
-        stop(&mut w, &mut e, clips[0]);
-        w.advance(0.5, &mut e);
-        assert!(!plays(&w, 3), "the one-shot played out");
-        assert_eq!(held(&w), None, "a loop a script stopped isn't held");
-        // The one-shot stopped by a script, not played out: not held.
-        play(&mut w, &mut e, clips[0]);
-        let flinch = play(&mut w, &mut e, clips[3]);
-        stop(&mut w, &mut e, flinch);
-        w.advance(0.5, &mut e);
-        assert_eq!(held(&w), None, "the one-shot stopped, not played out");
-        // A loop displaced by a loop isn't held.
-        play(&mut w, &mut e, clips[0]);
-        play(&mut w, &mut e, clips[1]);
-        w.advance(2.0, &mut e);
-        assert_eq!(held(&w), None, "a loop for a loop");
+        play(&mut w, &mut e, flinch);
+        assert!(
+            plays(&w, 0) && plays(&w, 8),
+            "an additive network leaves it"
+        );
+        play(&mut w, &mut e, hurt);
+        assert!(
+            !plays(&w, 0) && plays(&w, 10),
+            "a base network takes its place"
+        );
+    }
+
+    /// The actor [`palette`] sets up, with a palette of 11 slots' lengths
+    /// and no animation info.
+    fn palette_clips(w: &mut ScriptWorld) {
+        w.set_palette(TEMPLATE, vec![1.0; 11]);
+        let mut c = chompy(Vec3::ZERO, 0.0);
+        c.obj = Some(TEMPLATE);
+        w.actors.insert(C1, c);
     }
 
     /// openspec AS.442: a play of a clip its palette entry marks looping (a
