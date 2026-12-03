@@ -1567,6 +1567,58 @@ mod tests {
             );
         }
 
+        /// openspec AS.1860: a real pad's right stick, its sticks' clicks
+        /// and its shoulders by name reach the hero's rest (what the war
+        /// machine reads) over GameController through the router; the
+        /// second pad's never do.
+        #[test]
+        fn game_controller_pads_right_stick_clicks_and_shoulders_reach_the_heros_rest() {
+            use crate::hero::HeroRest;
+            let fake = Fake::default();
+            let mut app = app(&fake);
+            app.init_resource::<HeroRest>();
+            fake.connect(1, "DualSense Wireless Controller");
+            app.update();
+            fake.connect(2, "Xbox One");
+            app.update();
+            app.world_mut().resource_mut::<LevelPads>().show();
+            app.update();
+            let rest = |app: &App| app.world().resource::<HeroRest>().0;
+            fake.send(
+                1,
+                PadState {
+                    right: Vec2::new(0.75, -1.0),
+                    ..default()
+                }
+                .with(Element::RightThumbstickButton, true)
+                .with(Element::RightShoulder, true)
+                .with(Element::LeftTrigger, true),
+            );
+            fake.send(
+                2,
+                PadState {
+                    right: Vec2::new(-1.0, 1.0),
+                    ..default()
+                }
+                .with(Element::LeftThumbstickButton, true)
+                .with(Element::LeftShoulder, true),
+            );
+            app.update();
+            let r = rest(&app);
+            assert_eq!((r.right.x, r.right.y), (0.75, -1.0), "his right stick");
+            assert_eq!(r.clicks, [false, true], "his right click alone");
+            assert_eq!(r.shoulders, [false, true, true, false], "R1 and L2");
+            fake.send(
+                1,
+                PadState::default().with(Element::LeftThumbstickButton, true),
+            );
+            app.update();
+            let r = rest(&app);
+            assert_eq!((r.right.x, r.right.y), (0.0, 0.0), "let go");
+            assert_eq!(r.clicks, [true, false], "his left click");
+            assert_eq!(r.shoulders, [false; 4]);
+        }
+
         /// The letters reach what the TV draws and what `/api/_test/tv`
         /// reads, not only `pause::wanted`: on the TV's own app with the
         /// mirror, a Switch Pro over GameController lists as Nintendo and

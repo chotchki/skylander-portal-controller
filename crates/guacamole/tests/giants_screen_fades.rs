@@ -15,15 +15,20 @@ use common::*;
 
 /// The intros a run reaches by joining a hero: the TV's listing's
 /// (chapter 1's own `213_Intro_IGC` isn't run on the TV, which opens it on
-/// its movie), each opening on a fade of its own. Level 209's opening has
-/// none: it cuts in under the level's title, so the hold's black stands its
-/// cap over the scene's first second (openspec AS.1849).
+/// its movie).
 fn intros() -> Vec<(&'static str, &'static str, &'static [&'static str])> {
     guacamole::scripts::INTROS
         .iter()
-        .filter(|&&(l, _)| l != guacamole::level_209::LEVEL)
         .map(|&(l, p)| (l, p, &[][..]))
         .collect()
+}
+
+/// Whether `level`'s intro opens on a fade of its own. Level 209's opening
+/// has none: it cuts in under the level's title, so the hold's black stands
+/// its cap over the scene's first second (openspec AS.1849). It still has to
+/// leave the screen clear once it's over.
+fn opens_on_a_fade(level: &str) -> bool {
+    level != guacamole::level_209::LEVEL
 }
 
 /// Every grey square the interface model holds showing over 0 alpha, by
@@ -168,7 +173,7 @@ fn every_intro_played_leaves_the_screen_clear() {
         if p.last.is_some() || !p.trace.loose.is_empty() {
             faults.push(format!("{level}: {}", p.trace.summary()));
         }
-        if p.trace.spans.is_empty() {
+        if p.trace.spans.is_empty() && opens_on_a_fade(level) {
             faults.push(format!("{level}: no fade at all"));
         }
     }
@@ -190,7 +195,7 @@ fn every_intro_skipped_under_a_fade_leaves_the_screen_clear() {
     let started = std::time::Instant::now();
     println!("load at start: {}", load());
     let mut faults = Vec::new();
-    for (level, intro, scripts) in intros() {
+    for (level, intro, scripts) in intros().into_iter().filter(|i| opens_on_a_fade(i.0)) {
         let again = level.starts_with("level_hub");
         for at in [1].into_iter().chain(again.then_some(2)) {
             let p = play(level, intro, scripts, Some(at));
@@ -231,7 +236,7 @@ fn every_held_intro_opens_on_black_from_the_levels_start() {
     let started = std::time::Instant::now();
     println!("load at start: {}", load());
     let mut faults = Vec::new();
-    for (level, intro, scripts) in intros() {
+    for (level, intro, scripts) in intros().into_iter().filter(|i| opens_on_a_fade(i.0)) {
         let setup = Setup {
             interface: true,
             props: true,

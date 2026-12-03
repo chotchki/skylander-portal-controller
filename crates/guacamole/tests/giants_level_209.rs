@@ -434,3 +434,46 @@ fn level_209s_first_machine_lost_starts_its_ride_again() {
     set_down(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
 }
+
+/// openspec AS.1862: his figure taken off the portal mid-ride (the TV's
+/// deactivate) and put back 2 s later: the new actor is hung in the machine
+/// again, the ride goes on and sets him down in the first area. Nothing
+/// stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_figure_lifted_mid_ride_rides_on_to_the_first_area() {
+    let mut stops = Vec::new();
+    let mut run = joined_209(&mut stops);
+    opening(&mut run, &mut stops, true);
+    calibrate(&mut run, &mut stops);
+    for _ in 0..1500 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    // Where he rides on the torso, its own offset from it as it walks.
+    let offset = |run: &Run| {
+        let (at, _) = torso(run).expect("the machine's torso");
+        let me = run.hero().pivot;
+        Vec3::new(me.x - at.x, me.y - at.y, me.z - at.z)
+    };
+    let before = offset(&run);
+    assert!(run.hero().hung, "in the machine before");
+    run.deactivate().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let after = offset(&run);
+    println!("off the torso {before} before the lift, {after} back");
+    assert!(run.hero().hung, "hung again: {}", run.hero().pivot);
+    assert!(
+        after.length() < before.length() + 2.0,
+        "on the torso where he rode: {after} against {before}"
+    );
+    let r = ride(&mut run, &mut stops, Play::Idle);
+    println!("the ride on {} steps", r.steps);
+    set_down(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:?}");
+}
