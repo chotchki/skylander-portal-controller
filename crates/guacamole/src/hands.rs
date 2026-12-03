@@ -143,16 +143,19 @@ pub fn posing<'p>(
     palette: &'p Palette,
 ) -> Vec<(&'p Clip, f64)> {
     let mut on = playing(world, actor, palette);
+    let holds_last = camera_rig(palette) || holds_last_clip(world, actor);
     // A loop a one-shot took the place of, held under the rest once the
-    // one-shot has played out (openspec AS.1720).
-    if let Some(s) = world.held_loop(actor)
+    // one-shot has played out (openspec AS.1720), on an actor that doesn't
+    // hold its last clip (205's chain holding the galleon in).
+    if !holds_last
+        && let Some(s) = world.held_loop(actor)
         && let Some((_, slot)) = world.clip_of(s)
         && let Some(held) =
             palette.clip_at(u16::try_from(slot).unwrap_or(u16::MAX), f64::from(s.time))
     {
         on.insert(0, held);
     }
-    if on.is_empty() && (camera_rig(palette) || holds_last_clip(world, actor)) {
+    if on.is_empty() && holds_last {
         on.extend(held(world, actor, palette));
     }
     on
