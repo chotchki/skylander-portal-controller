@@ -3043,6 +3043,18 @@ struct BossFought {
     slams: Vec<(u32, f32)>,
     /// Whether `done` held before the cap.
     ended: bool,
+    /// Each music track that started playing, in order (AS.1723).
+    music: Vec<String>,
+}
+
+/// The music tracks (`mu_*`) playing with a rate past 0.
+fn music_playing(run: &Run) -> Vec<String> {
+    run.world
+        .plays()
+        .iter()
+        .filter(|p| run.world.sequences()[p.sequence as usize].rate > 0.0)
+        .filter_map(|p| p.name.clone().filter(|n| n.starts_with("mu_")))
+        .collect()
 }
 
 /// The drill boss fought by a kid's rule until `done` or `cap` steps: with
@@ -3073,6 +3085,11 @@ fn fight_the_boss(
             && out.hp.last().is_none_or(|l| l.1 != h)
         {
             out.hp.push((run.steps, h));
+        }
+        for m in music_playing(run) {
+            if !out.music.contains(&m) {
+                out.music.push(m);
+            }
         }
         let me = run.hero().pivot;
         if let Some(hp) = run.health() {
@@ -3380,7 +3397,13 @@ fn level_203s_drill_boss_fought_to_its_death_and_the_levels_end() {
     );
     // The death's scene, the final fall, the master gone, the level ended.
     let (mut scene, mut fall, mut gone, mut recorded) = (None, None, None, None);
+    let mut music = fought.music.clone();
     while run.world.level_change().is_none() {
+        for m in music_playing(&run) {
+            if !music.contains(&m) {
+                music.push(m);
+            }
+        }
         assert!(
             run.steps < died + 3000,
             "no level change by step {}",
@@ -3404,6 +3427,21 @@ fn level_203s_drill_boss_fought_to_its_death_and_the_levels_end() {
     println!(
         "scene {scene:?}, fall {fall:?}, master gone {gone:?}, recorded {recorded:?}, change at {}: {change:?}",
         run.steps
+    );
+    // AS.1723: the boss's own music, a track a phase, its outro at the
+    // death, and none left playing at the change.
+    println!("music {music:?}, at the change {:?}", music_playing(&run));
+    for track in [
+        "mu_203_drill_boss_03_stage1_156bpm",
+        "mu_203_drill_boss_05_stage2_156bpm",
+        "mu_203_drill_boss_06_stage3_176bpm",
+        "mu_203_drill_boss_07_igc_outro_bed",
+    ] {
+        assert!(music.iter().any(|m| m == track), "{track} in {music:?}");
+    }
+    assert!(
+        music_playing(&run).is_empty(),
+        "the music over at the change"
     );
     assert!(scene.is_some(), "the death's scene");
     assert!(fall.is_some(), "the final fall's effects");
@@ -3518,5 +3556,38 @@ fn level_203s_drill_slam_is_hidden_from_behind_the_cover() {
         .collect();
     assert!(by_slam.is_empty(), "the slam reached him: {by_slam:?}");
     assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1723: level 203's music by its own scripts: its music
+/// controller, dynamic sound controller and beat watcher listed, strict
+/// from the level's start, the explore track playing from the start and
+/// nothing stopped. Off the listing the level played no music at all.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_music_plays_from_its_start() {
+    println!("load at start: {}", load());
+    let (mut run, _) = run_on_level(Mode::Strict, LEVEL_203, setup());
+    for _ in 0..2 {
+        run.step().unwrap_or_else(|h| panic!("{h}"));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let mut first = None;
+    for _ in 0..600u32 {
+        run.step().unwrap_or_else(|h| panic!("{h}"));
+        if first.is_none()
+            && music_playing(&run)
+                .iter()
+                .any(|m| m == "mu_203_explore_w_sfx")
+        {
+            first = Some(run.steps);
+        }
+    }
+    println!("explore from {first:?}, playing {:?}", music_playing(&run));
+    assert!(
+        first.is_some_and(|s| s < 60),
+        "the explore track from the start"
+    );
+    assert_eq!(music_playing(&run), ["mu_203_explore_w_sfx"]);
     println!("load at end: {}", load());
 }
