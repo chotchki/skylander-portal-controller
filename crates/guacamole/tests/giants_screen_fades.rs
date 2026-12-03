@@ -15,10 +15,13 @@ use common::*;
 
 /// The intros a run reaches by joining a hero: the TV's listing's
 /// (chapter 1's own `213_Intro_IGC` isn't run on the TV, which opens it on
-/// its movie).
+/// its movie), each opening on a fade of its own. Level 209's opening has
+/// none: it cuts in under the level's title, so the hold's black stands its
+/// cap over the scene's first second (openspec AS.1849).
 fn intros() -> Vec<(&'static str, &'static str, &'static [&'static str])> {
     guacamole::scripts::INTROS
         .iter()
+        .filter(|&&(l, _)| l != guacamole::level_209::LEVEL)
         .map(|&(l, p)| (l, p, &[][..]))
         .collect()
 }

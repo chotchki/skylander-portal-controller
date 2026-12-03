@@ -1721,12 +1721,13 @@ fn members_in(
 /// openspec AS.364: every member the card game's three streams' scripts
 /// name, linked beside hub stage 2 with the interface's model on as the
 /// TV's run has it, is the VM's own (a builtin or a packed value's part the
-/// VM computes), registered, or one of the Wii U instruction page's pair
-/// (`wiicontroller.button 1`, `scriptcontroller.wii`), which stay
-/// unregistered: `viewportinfo.alternate viewport` among the registered.
+/// VM computes) or registered: `viewportinfo.alternate viewport` among the
+/// registered, and since openspec AS.1840 the Wii U instruction page's pair
+/// (`wiicontroller.button 1`, `scriptcontroller.wii`, never down on the
+/// PS3), which level 209's war machine reads too.
 #[test]
 #[ignore = "reads the Giants dump"]
-fn the_card_streams_name_no_member_the_tv_lacks_but_the_wii_pair() {
+fn the_card_streams_name_no_member_the_tv_lacks() {
     use guac_script::MemberId;
     let (run, _found) = run_on_level(Mode::Play, STAGES[1].0, setup(&[]));
     let program = run.vm.program_arc();
@@ -1781,10 +1782,15 @@ fn the_card_streams_name_no_member_the_tv_lacks_but_the_wii_pair() {
                 && !vm_own.contains(&m)
         })
         .collect();
-    let mut wii = wii.to_vec();
     lacking_ids.sort();
-    wii.sort();
-    assert_eq!(lacking_ids, wii, "{lacking:?}");
+    assert!(lacking_ids.is_empty(), "{lacking:?}");
+    for m in wii {
+        assert!(
+            seen.contains(&m) && members.get(m).is_some(),
+            "{}",
+            members.name(m)
+        );
+    }
 }
 
 /// What a played game on hub stage 2 came to ([`dreadbeards_games`]): each
