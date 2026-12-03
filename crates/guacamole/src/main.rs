@@ -12,6 +12,8 @@
 // it in the binary `cargo test --workspace` leaves behind.
 #[cfg(all(feature = "played-card-games", not(feature = "test-hooks")))]
 compile_error!("`played-card-games` is a lane's TV build: name it with `test-hooks`");
+#[cfg(all(feature = "played-lock-puzzles", not(feature = "test-hooks")))]
+compile_error!("`played-lock-puzzles` is a lane's TV build: name it with `test-hooks`");
 
 mod alert;
 mod announce;
@@ -53,6 +55,8 @@ mod intro;
 mod intro_player;
 mod level;
 mod level_choice;
+#[cfg(feature = "played-lock-puzzles")]
+mod lock_screen;
 mod look;
 mod mirror;
 mod motion;
@@ -706,6 +710,10 @@ fn run_tv(
     }
     #[cfg(feature = "dev-tools")]
     app.add_plugins(shots::Shots);
+    // AS.1690: a puzzle lock's board over the level, in a build that plays
+    // them.
+    #[cfg(feature = "played-lock-puzzles")]
+    app.add_plugins(lock_screen::LockScreenPlugin);
     if cfg!(feature = "test-hooks") {
         app.insert_resource(mirror)
             .insert_resource(star_asks)

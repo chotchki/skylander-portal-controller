@@ -512,6 +512,9 @@ fn install_from(world: &mut World, source: &ScriptSource) {
     // The card game's (openspec AS.364).
     let config =
         guacamole::card_game::with_streams(config, &source.files, &source.card_streams.unit_list());
+    // The locks whose boards the TV plays (openspec AS.1690).
+    #[cfg(feature = "played-lock-puzzles")]
+    let config = guacamole::lock_puzzle::with_locks(config, source.level());
     #[allow(unused_mut)]
     let mut config = scripts::with_walkers(config, &source.walkers);
     // A staged creature and its trigger listed (openspec AS.680, test-hooks
@@ -555,6 +558,11 @@ fn install_from(world: &mut World, source: &ScriptSource) {
     // quit.
     #[cfg(feature = "played-card-games")]
     script_world.card_streams.play_games();
+    // A build named for it plays the lock puzzles its listing names
+    // (openspec AS.1690, off by default, with `test-hooks`); one without
+    // lists no lock.
+    #[cfg(feature = "played-lock-puzzles")]
+    script_world.lock_puzzles.play();
     // The hand select's page waits for the TV's own (openspec AS.555,
     // `crate::card_screens`); on a run that plays no game it never comes up.
     script_world.card_streams.answer_hands_on_screen();
@@ -1894,6 +1902,10 @@ pub(crate) fn step_scripts(
         Ok(Some(ended)) => info!(?ended, "the level's end"),
         Ok(None) => {}
         Err(h) => stopped.push(h),
+    }
+    // A puzzle lock's board, in a build that plays them (openspec AS.1690).
+    if let Err(h) = guacamole::lock_puzzle::step(vm, &mut host) {
+        stopped.push(h);
     }
     // A script's own `Change Level` (openspec AU.6): the hub's way on.
     guacamole::level_switch::step(vm, &mut world);

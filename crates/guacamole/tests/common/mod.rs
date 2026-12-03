@@ -572,7 +572,14 @@ impl Run {
         then: &mut guac_script::Native<'_>,
     ) -> Result<Vec<Halt>, Halt> {
         let pads = self.bench.pads;
-        self.world.read_pads(pads);
+        // A lock's board takes the pads as the TV's modal does, the level
+        // none (openspec AS.1690).
+        if self.world.lock_puzzles.holds() {
+            self.world.lock_puzzles.read_pads(&pads);
+            self.world.read_pads([Pad::default(); 2]);
+        } else {
+            self.world.read_pads(pads);
+        }
         self.vm.set_activity(&self.world.activity(&mut self.bench));
         let joined = self.minion.is_some();
         let player_loop = self.player_loop.clone();
@@ -600,13 +607,25 @@ impl Run {
         if let Err(h) = self.with_host(guacamole::level_end::step) {
             stopped.push(h);
         }
+        // Only on a run that plays lock puzzles: each host made takes a
+        // clone handle, and a run without them keeps the base's numbering.
+        if self.world.lock_puzzles.plays()
+            && let Err(h) = self.with_host(guacamole::lock_puzzle::step)
+        {
+            stopped.push(h);
+        }
         guacamole::level_switch::step(&self.vm, &mut self.world);
         self.world.end_step();
         scripts::add_scripted(&mut self.vm, &mut self.world);
         self.bench.stand_props(&self.world);
         stopped.extend(r?.stopped);
         let dt = 1.0 / 60.0;
-        let push = self.bench.pads[0].stick.push(self.bench.view);
+        // A lock's board holds the pads as the TV's modal does (AS.1690).
+        let push = if self.world.lock_puzzles.holds() {
+            guac_motion::stick::Stick::new(0.0, 0.0).push(self.bench.view)
+        } else {
+            self.bench.pads[0].stick.push(self.bench.view)
+        };
         for (h, hero) in &mut self.bench.heroes {
             self.world.step_scripted(
                 *h,

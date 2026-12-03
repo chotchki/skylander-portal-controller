@@ -1,0 +1,443 @@
+//! A puzzle lock's board on the TV (openspec AS.1690), in a build with
+//! `played-lock-puzzles`: a modal over the level while
+//! [`guacamole::lock_puzzle`] plays a board, drawn in the TV's own look
+//! until AS.1693 brings the original's pieces (stand-in ledger:
+//! `lock-board`).
+//!
+//! - **The pads.** The router hands the modal the frame: left or right
+//!   (the D-pad, the arrows, the left stick, a posted `left` or `right`)
+//!   turns the board, back (B, Esc, a posted `east`) quits. A held
+//!   direction turns again only after [`HOLD_TURN`], so the router's
+//!   repeats don't spin it.
+//! - **The look.** The board is drawn turned so its down points down the
+//!   screen ([`screen_cell`]): a turn right brings what was on the right
+//!   down. Solid cells gold, orbs gold rings until taken, the gremlin a
+//!   green disc; the turns under it, and once won the rating.
+
+use std::time::Duration;
+
+use bevy::math::CompassOctant;
+use bevy::prelude::*;
+use guacamole::lock_puzzle::{Live, Phase, Press};
+use guacamole::lock_rules::{Cell, Puzzle, Turn};
+use guacamole::scripts::ScriptWorld;
+
+use crate::input::TvInput;
+use crate::theme::{Role, Step, TvTheme};
+use crate::tv_state::{Pen, Redrawn, TvAssets};
+
+/// Over the yes/no question (955), under the corner join code (960).
+pub(crate) const BOARD_Z: i32 = 956;
+
+/// The board's longest side on the TV's design pixels.
+const BOARD_PX: f32 = 760.0;
+
+/// A held direction's next turn waits this long after the last.
+pub(crate) const HOLD_TURN: Duration = Duration::from_millis(450);
+
+const SOLID: Color = Color::srgb(0.78, 0.6, 0.22);
+const EMPTY: Color = Color::srgba(0.03, 0.05, 0.16, 0.92);
+const ORB: Color = Color::srgb(1.0, 0.85, 0.3);
+const GREMLIN: Color = Color::srgb(0.35, 0.85, 0.35);
+
+/// The board is up: the router hands it the pads.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LockBoardOpen(pub(crate) bool);
+
+/// The drawn board's root.
+#[derive(Component, Debug)]
+struct LockBoardScreen;
+
+pub(crate) struct LockScreenPlugin;
+
+impl Plugin for LockScreenPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<LockBoardOpen>()
+            .add_message::<TvInput>()
+            .add_systems(Update, (open, moves, show).chain());
+    }
+}
+
+/// Whether the board is up: a board played or rated, on a level that shows
+/// and isn't standing still. Under the portal's hold (his figure taken off)
+/// or a pause the board steps aside, so the level's own prompt (put a
+/// figure on, press to play) shows and takes the pads, and it comes back as
+/// the level goes on; drawn over them, it hid them and took their press.
+pub(crate) fn board_up(shows: bool, waiting: bool, live: Option<&Live>) -> bool {
+    shows
+        && !waiting
+        && live.is_some_and(|l| {
+            l.puzzle.is_some() && matches!(l.phase, Phase::Playing | Phase::Rating(_))
+        })
+}
+
+fn open(
+    world: Option<Res<ScriptWorld>>,
+    pads: Option<Res<crate::pad::LevelPads>>,
+    mut open: ResMut<LockBoardOpen>,
+) {
+    let (shows, waiting) = pads.map_or((false, false), |p| (p.shows(), p.waiting()));
+    let up = board_up(
+        shows,
+        waiting,
+        world.as_ref().and_then(|w| w.lock_puzzles.live.as_ref()),
+    );
+    if open.0 != up {
+        open.0 = up;
+    }
+}
+
+/// The press a frame's input makes on the board, if any.
+pub(crate) fn press_of(input: TvInput) -> Option<Press> {
+    match input {
+        TvInput::Move(
+            CompassOctant::West | CompassOctant::NorthWest | CompassOctant::SouthWest,
+        ) => Some(Press::Turn(Turn::Left)),
+        TvInput::Move(
+            CompassOctant::East | CompassOctant::NorthEast | CompassOctant::SouthEast,
+        ) => Some(Press::Turn(Turn::Right)),
+        TvInput::Back => Some(Press::Back),
+        _ => None,
+    }
+}
+
+/// Whether a turn at `now` is taken, the last at `last`: [`HOLD_TURN`] apart.
+pub(crate) fn turn_due(last: Option<Duration>, now: Duration) -> bool {
+    last.is_none_or(|l| now.saturating_sub(l) >= HOLD_TURN)
+}
+
+fn moves(
+    mut inputs: MessageReader<TvInput>,
+    open: Res<LockBoardOpen>,
+    world: Option<ResMut<ScriptWorld>>,
+    time: Res<Time<Real>>,
+    mut last_turn: Local<Option<Duration>>,
+) {
+    let read: Vec<TvInput> = inputs.read().copied().collect();
+    let (true, Some(mut world)) = (open.0, world) else {
+        return;
+    };
+    for input in read {
+        match press_of(input) {
+            Some(Press::Turn(t)) if turn_due(*last_turn, time.elapsed()) => {
+                *last_turn = Some(time.elapsed());
+                info!(?t, "the lock's board turned");
+                world.lock_puzzles.press(Press::Turn(t));
+            }
+            Some(Press::Back) => {
+                info!("the lock's board quit by back");
+                world.lock_puzzles.press(Press::Back);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Where grid cell `at` draws on a `(columns, rows)` screen grid with
+/// `rotation`'s down pointing down the screen.
+pub(crate) fn screen_cell(p: &Puzzle, at: (i32, i32)) -> (i32, i32) {
+    let (w, h) = (p.board.width, p.board.height);
+    let (x, y) = at;
+    match p.rotation % 4 {
+        // Down -y: the board as its string reads.
+        3 => (x, h - 1 - y),
+        // Down +x: what was on the right is at the bottom, the bottom at
+        // the left (a quarter turn clockwise).
+        0 => (y, x),
+        // Down +y: upside down.
+        1 => (w - 1 - x, y),
+        // Down -x.
+        _ => (h - 1 - y, w - 1 - x),
+    }
+}
+
+/// The screen grid's size, `(columns, rows)`, at `p`'s rotation.
+pub(crate) fn screen_size(p: &Puzzle) -> (i32, i32) {
+    if p.rotation % 2 == 1 {
+        (p.board.width, p.board.height)
+    } else {
+        (p.board.height, p.board.width)
+    }
+}
+
+/// The line under a won board: his turns against the fewest the board
+/// allows, in our own words (the original rates a win with its own report
+/// words, which stay on the disc).
+pub(crate) fn won_line(p: &Puzzle) -> String {
+    let fewest = Puzzle::new(p.board.clone()).solve().map(|w| w.len());
+    match fewest {
+        Some(f) => format!("Solved in {} turns · fewest possible {f}", p.turns),
+        None => format!("Solved in {} turns", p.turns),
+    }
+}
+
+type Drawn = Option<(Puzzle, bool)>;
+
+fn show(
+    mut commands: Commands,
+    open: Res<LockBoardOpen>,
+    world: Option<Res<ScriptWorld>>,
+    (assets, theme): (Option<Res<TvAssets>>, Option<Res<TvTheme>>),
+    mut redrawn: MessageWriter<Redrawn>,
+    mut shown: Local<Option<(Drawn, Entity)>>,
+) {
+    let want: Drawn = world
+        .as_ref()
+        .filter(|_| open.0)
+        .and_then(|w| w.lock_puzzles.live.as_ref())
+        .and_then(|l| Some((l.puzzle.clone()?, matches!(l.phase, Phase::Rating(_)))));
+    if shown.as_ref().map(|(d, _)| d) == Some(&want) || (shown.is_none() && want.is_none()) {
+        return;
+    }
+    if let Some((_, entity)) = shown.take()
+        && let Ok(mut root) = commands.get_entity(entity)
+    {
+        root.despawn();
+        redrawn.write(Redrawn::Alert);
+    }
+    let (Some((puzzle, won)), Some(assets), Some(theme)) = (want.clone(), assets, theme) else {
+        return;
+    };
+    let pen = Pen::new(&assets, &theme);
+    let entity = spawn(&mut commands, &pen, &puzzle, won);
+    *shown = Some((want, entity));
+    redrawn.write(Redrawn::Alert);
+}
+
+fn spawn(commands: &mut Commands, pen: &Pen, p: &Puzzle, won: bool) -> Entity {
+    let theme = &pen.theme;
+    let (cols, rows) = screen_size(p);
+    let cell = (BOARD_PX / cols.max(rows) as f32).floor();
+    let mut grid = vec![(EMPTY, false); (cols * rows) as usize];
+    for y in 0..p.board.height {
+        for x in 0..p.board.width {
+            let (c, r) = screen_cell(p, (x, y));
+            let at = (r * cols + c) as usize;
+            grid[at] = match p.board.cell((x, y)) {
+                Some(Cell::Solid) => (SOLID, false),
+                Some(Cell::Orb) if !p.collected.contains(&(x, y)) => (EMPTY, true),
+                _ => (EMPTY, false),
+            };
+        }
+    }
+    let gremlin = screen_cell(p, p.at);
+    let line = if won && p.won() {
+        won_line(p)
+    } else {
+        format!("Turns: {}", p.turns)
+    };
+    commands
+        .spawn((
+            LockBoardScreen,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                top: px(0),
+                width: percent(100),
+                height: percent(100),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(theme.shadow.with_alpha(0.6)),
+            GlobalZIndex(BOARD_Z),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: px(28),
+                    padding: UiRect::all(px(40)),
+                    border: UiRect::all(px(4)),
+                    border_radius: BorderRadius::all(px(32)),
+                    ..default()
+                },
+                BackgroundColor(theme.panel[1]),
+                BorderColor::all(theme.gold),
+            ))
+            .with_children(|panel| {
+                panel
+                    .spawn(Node {
+                        width: px(cell * cols as f32),
+                        height: px(cell * rows as f32),
+                        display: Display::Grid,
+                        grid_template_columns: RepeatedGridTrack::px(cols as u16, cell),
+                        grid_template_rows: RepeatedGridTrack::px(rows as u16, cell),
+                        ..default()
+                    })
+                    .with_children(|g| {
+                        for (k, (fill, orb)) in grid.iter().enumerate() {
+                            let here = (k as i32 % cols, k as i32 / cols);
+                            g.spawn((
+                                Node {
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                                BackgroundColor(*fill),
+                            ))
+                            .with_children(|c| {
+                                if here == gremlin {
+                                    c.spawn((
+                                        Node {
+                                            width: px(cell * 0.8),
+                                            height: px(cell * 0.8),
+                                            border_radius: BorderRadius::all(percent(50)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(GREMLIN),
+                                    ));
+                                } else if *orb {
+                                    c.spawn((
+                                        Node {
+                                            width: px(cell * 0.5),
+                                            height: px(cell * 0.5),
+                                            border: UiRect::all(px((cell * 0.1).max(2.0))),
+                                            border_radius: BorderRadius::all(percent(50)),
+                                            ..default()
+                                        },
+                                        BorderColor::all(ORB),
+                                    ));
+                                }
+                            });
+                        }
+                    });
+                panel.spawn(pen.text(&line, Step::Lg, Role::Accent));
+                if !won {
+                    panel.spawn(pen.text(
+                        "Left or right turns the board · Back quits",
+                        Step::Md,
+                        Role::Muted,
+                    ));
+                }
+            });
+        })
+        .id()
+}
+
+#[cfg(test)]
+mod tests {
+    use guacamole::lock_rules::Board;
+
+    use super::*;
+
+    fn puzzle() -> Puzzle {
+        // 4 wide, 3 tall, our own: one orb in the top right.
+        Puzzle::new(Board::parse("####\n# l#\n####", (4, 3), (1, 1), None, [1, 1, 1]).unwrap())
+    }
+
+    #[test]
+    fn the_board_draws_as_its_string_reads_at_the_start() {
+        let p = puzzle();
+        assert_eq!(screen_size(&p), (4, 3));
+        assert_eq!(
+            screen_cell(&p, (0, 2)),
+            (0, 0),
+            "the first row's first cell top left"
+        );
+        assert_eq!(screen_cell(&p, (3, 0)), (3, 2));
+    }
+
+    #[test]
+    fn down_draws_down_at_every_rotation() {
+        let mut p = puzzle();
+        for _ in 0..4 {
+            let (dx, dy) = p.down();
+            let a = screen_cell(&p, (1, 1));
+            let b = screen_cell(&p, (1 + dx, 1 + dy));
+            assert_eq!((b.0 - a.0, b.1 - a.1), (0, 1), "rotation {}", p.rotation);
+            let (cols, rows) = screen_size(&p);
+            for y in 0..p.board.height {
+                for x in 0..p.board.width {
+                    let (c, r) = screen_cell(&p, (x, y));
+                    assert!((0..cols).contains(&c) && (0..rows).contains(&r));
+                }
+            }
+            p.rotation = (p.rotation + 1) % 4;
+        }
+    }
+
+    /// Each rotation is a turn of the board, never its mirror: the screen's
+    /// right is down turned a quarter.
+    #[test]
+    fn the_board_is_turned_never_mirrored() {
+        let mut p = puzzle();
+        for _ in 0..4 {
+            let (dx, dy) = p.down();
+            let a = screen_cell(&p, (1, 1));
+            let b = screen_cell(&p, (1 - dy, 1 + dx));
+            assert_eq!((b.0 - a.0, b.1 - a.1), (1, 0), "rotation {}", p.rotation);
+            p.rotation = (p.rotation + 1) % 4;
+        }
+    }
+
+    #[test]
+    fn a_turn_right_brings_the_right_side_down() {
+        let mut p = puzzle();
+        let right_before = screen_cell(&p, (3, 1));
+        assert_eq!(right_before.0, 3);
+        p.rotation = 0;
+        let (_, rows) = screen_size(&p);
+        assert_eq!(screen_cell(&p, (3, 1)).1, rows - 1);
+    }
+
+    #[test]
+    fn left_and_right_turn_and_back_quits() {
+        assert_eq!(
+            press_of(TvInput::Move(CompassOctant::West)),
+            Some(Press::Turn(Turn::Left))
+        );
+        assert_eq!(
+            press_of(TvInput::Move(CompassOctant::East)),
+            Some(Press::Turn(Turn::Right))
+        );
+        assert_eq!(press_of(TvInput::Back), Some(Press::Back));
+        assert_eq!(press_of(TvInput::Activate), None);
+        assert_eq!(press_of(TvInput::Move(CompassOctant::North)), None);
+    }
+
+    #[test]
+    fn the_board_steps_aside_while_the_level_stands_still() {
+        let live = Live {
+            puzzle: Some(puzzle()),
+            phase: Phase::Playing,
+            lock: Some(7),
+            taken: true,
+            name: None,
+        };
+        assert!(board_up(true, false, Some(&live)));
+        assert!(!board_up(true, true, Some(&live)), "held or paused");
+        assert!(!board_up(false, false, Some(&live)), "no level");
+        assert!(!board_up(true, false, None));
+        let quit = Live {
+            phase: Phase::Quit,
+            ..live
+        };
+        assert!(!board_up(true, false, Some(&quit)));
+    }
+
+    #[test]
+    fn a_win_reads_its_turns_against_the_fewest() {
+        let mut p = puzzle();
+        // Our own board: right then right takes the orb (2 turns at best).
+        p.turn(Turn::Left);
+        p.turn(Turn::Right);
+        p.turn(Turn::Right);
+        p.turn(Turn::Right);
+        assert!(p.won(), "{p:?}");
+        let fewest = Puzzle::new(p.board.clone()).solve().unwrap().len();
+        assert_eq!(
+            won_line(&p),
+            format!("Solved in {} turns · fewest possible {fewest}", p.turns)
+        );
+    }
+
+    #[test]
+    fn a_held_direction_turns_again_only_after_the_hold() {
+        let t = Duration::from_millis(1000);
+        assert!(turn_due(None, t));
+        assert!(!turn_due(Some(t), t + Duration::from_millis(150)));
+        assert!(turn_due(Some(t), t + HOLD_TURN));
+    }
+}

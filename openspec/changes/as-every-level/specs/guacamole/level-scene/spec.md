@@ -906,3 +906,14 @@ A level's boss SHALL run on its own scripts from the trigger that starts it: its
 #### Scenario: Level 203's drill boss
 - **WHEN** a level-1 hero on level 203's boss floor runs out past each slam and hits the drill's dummies in each phase
 - **THEN** the boss goes through its three phases to its death, and the level ends to the hub
+
+### Requirement: A puzzle lock's board plays by turns and gravity
+A lock puzzle SHALL play on the board its level defines, read at run time: the player turns the board a quarter turn left or right, and after each turn the gremlin falls along the new down until the cell before the first solid one, collecting every orb on his way. All orbs collected wins and rates the turns against the board's three counts; a quit leaves the lock standing. A board holding a piece the TV doesn't play SHALL quit at once.
+
+#### Scenario: The hub's lock won in its fewest turns
+- **WHEN** a kid talks to the game room's lock in a build that plays lock puzzles and turns the board the fewest times its orbs allow
+- **THEN** the last orb rates his turns perfect, the lock bursts by its own script, the door opens and he walks on
+
+#### Scenario: Quit at the board
+- **WHEN** he backs out of the board
+- **THEN** the board closes, the lock stands again with its talk back, and he walks away

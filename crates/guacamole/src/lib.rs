@@ -34,6 +34,8 @@ pub mod level_scene;
 pub mod level_scripts;
 pub mod level_switch;
 pub mod lightning;
+pub mod lock_puzzle;
+pub mod lock_rules;
 pub mod mouths;
 pub mod on_screen;
 pub mod particles;

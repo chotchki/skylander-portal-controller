@@ -644,6 +644,10 @@ pub struct ScriptWorld {
     /// The card game's streams the run links and the ones asked for
     /// (openspec AS.364, [`crate::card_game`]).
     pub card_streams: crate::card_game::CardStreams,
+    /// The lock puzzles a run plays, off unless a build with
+    /// `played-lock-puzzles` turns them on (openspec AS.1690,
+    /// [`crate::lock_puzzle`]).
+    pub lock_puzzles: crate::lock_puzzle::LockPuzzles,
     /// Whether [`crate::level_end`] skips any cutscene in play as it skips a
     /// listed one: a dev entry's settle on a level with an intro, so its
     /// anchor sets him down past the intro as before AS.81 played it.
@@ -1127,6 +1131,7 @@ impl ScriptWorld {
             hat_reports_passed: true,
             ship_parts: Default::default(),
             card_streams: Default::default(),
+            lock_puzzles: Default::default(),
             skip_cutscenes: false,
             level_end_asked: false,
             level_end_movie: None,
@@ -2970,6 +2975,15 @@ impl ScriptWorld {
             // op reads as it on a path (`<OpControl>.placement.scale`: AH.54,
             // the eruption grows and moves each blob so; read as nothing, the
             // writes went nowhere and the lava sat still at his feet).
+            // A lock's board the TV plays hands the lock the control it
+            // waits on (openspec AS.1690): no actor streams in to take.
+            Class::Control if crate::lock_puzzle::hands_control(self, call.placement, first) => {
+                crate::lock_puzzle::taken(self);
+                Ok(Answer::Run {
+                    receiver: None,
+                    result: None,
+                })
+            }
             Class::Control => Ok({
                 // What a pause's maker takes control of runs on through the
                 // pause (openspec AS.205: a report's own actor, controlled
@@ -3360,6 +3374,7 @@ impl Host for WorldHost<'_, '_> {
         crate::collected::note_prompt(self.world, name, args);
         crate::prompt::answer_screen(self.world, name)
             || crate::interiors::answer(self.world, name, args)
+            || crate::lock_puzzle::answer(self.world, name, args)
     }
 }
 
@@ -3522,6 +3537,9 @@ pub fn hero_config(mode: Mode) -> Config {
     c.answered.push(crate::collected::PROMPT.to_owned());
     c.answered
         .extend(crate::prompt::SCREENS.iter().map(|s| (*s).to_owned()));
+    // A lock's start, taken by a run that plays lock puzzles and run as the
+    // original's by any other (openspec AS.1690).
+    c.answered.push(crate::lock_puzzle::START.to_owned());
     c
 }
 

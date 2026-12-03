@@ -224,6 +224,11 @@ card-game-seams = []
 # default and needs `test-hooks`, named on its own cargo line: the landing
 # script's build for chotchki's playtests names it; no dependency turns it on.
 played-card-games = ["card-game-seams"]
+# openspec AS.1690: the TV plays the lock puzzles whose boards its rules
+# take (the hub's game room) and lists their locks; a build without it lists
+# none. Off by default and needs `test-hooks`, named on its own cargo line,
+# as `played-card-games`; no dependency turns it on.
+played-lock-puzzles = []
 
 [[example]]
 name = "video_spike"
