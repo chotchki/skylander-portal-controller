@@ -3620,9 +3620,9 @@ fn level_203s_drill_slam_is_hidden_from_behind_the_cover() {
 /// A Giant put onto the boss floor and on to the master's first slam,
 /// past the intro: puts on the plateau and the apex's ramp (the control
 /// room's lock and Setup_010 aren't this test's), then walked to the
-/// trigger. With `own`, the hero takes the solid his own scripts set
-/// ([`Run::own_solid`], as the TV does).
-fn giant_to_the_first_slam(stops: &mut Vec<String>, own: bool) -> Run {
+/// trigger. He stands on the solid his own scripts set, as every bench hero
+/// does since AS.1872.
+fn giant_to_the_first_slam(stops: &mut Vec<String>) -> Run {
     let (mut run, _) = run_on_level(
         Mode::Play,
         LEVEL_203,
@@ -3631,7 +3631,6 @@ fn giant_to_the_first_slam(stops: &mut Vec<String>, own: bool) -> Run {
             ..setup()
         },
     );
-    run.own_solid = own;
     for _ in 0..2 {
         still(&mut run, stops, [false; 4]);
     }
@@ -3684,7 +3683,7 @@ fn giant_to_the_first_slam(stops: &mut Vec<String>, own: bool) -> Run {
 fn level_203s_slam_rocks_hit_a_giant_at_his_own_size() {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
-    let mut run = giant_to_the_first_slam(&mut stops, true);
+    let mut run = giant_to_the_first_slam(&mut stops);
     assert!(
         run.vm.watch_call("Combat - Hurt Creature"),
         "the hurt macro"

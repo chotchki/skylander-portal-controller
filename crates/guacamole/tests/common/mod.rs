@@ -1,8 +1,9 @@
 //! What the headless disc tests over level 213 share (openspec AH.18-AH.21):
 //! the script part linked off `GUAC_GIANTS_DUMP` (process env, else
-//! `.env.dev`), the VM over guacamole's host, Eruptor's controller on the
-//! parry side of the seam over the level's own collision, and the step the
-//! TV's order runs. Each test binary uses what it needs of it.
+//! `.env.dev`), the VM over guacamole's host, the hero's controller on the
+//! parry side of the seam over the level's own collision (on the solid his
+//! scripts set, as the TV's, openspec AS.1872), and the step the TV's order
+//! runs. Each test binary uses what it needs of it.
 
 #![allow(dead_code)]
 
@@ -97,7 +98,7 @@ pub const HERO: Handle = 0x7000_0000;
 /// The hero's body in the seam; each creature's counts up from past it.
 pub const HERO_BODY: BodyId = BodyId(9_000);
 
-/// The engine a headless run owns: Eruptor's controller and the creatures'
+/// The engine a headless run owns: the hero's controller and the creatures'
 /// bodies on the parry side of the seam over the level's collision, and
 /// with [`Setup::props`] the level's props standing by AG.25's rule.
 pub struct Bench {
@@ -329,10 +330,10 @@ pub struct Run {
     /// it until AH.68 tilts him (guacamole poses him upright, the oracle
     /// tilts his model to the ground; stand-in ledger: `upright`).
     pub lean: Option<(Vec3, Quat)>,
-    /// Whether the hero takes the solid his own scripts set each step, as
-    /// the TV does ([`Run::own_solid_step`], openspec AS.1871); off, every
-    /// hero keeps Eruptor's.
-    pub own_solid: bool,
+    /// What his solid is built from since his join, as the TV's `HeroRun`
+    /// holds it ([`Run::take_solid`], openspec AS.1872): `None` before a
+    /// join, and the bench's first hero stands on Eruptor's until his.
+    pub solid: Option<guacamole::walkers::HeroSolid>,
     /// With `GUAC_SURFACE_CENSUS` set, the clones seen standing for actors
     /// (openspec AS.168, `Actor::stands_for_actors`), those the hero came
     /// within 3 m of and the people that came within a metre of one (a
@@ -539,6 +540,7 @@ impl Run {
         self.bench.stand_props(&self.world);
         let report = r?;
         assert!(report.stopped.is_empty(), "strict mode stops by halting");
+        self.take_solid();
         let dt = 1.0 / 60.0;
         let push = self.bench.pads[0].stick.push(self.bench.view);
         for (h, hero) in &mut self.bench.heroes {
@@ -623,6 +625,7 @@ impl Run {
         scripts::add_scripted(&mut self.vm, &mut self.world);
         self.bench.stand_props(&self.world);
         stopped.extend(r?.stopped);
+        self.take_solid();
         let dt = 1.0 / 60.0;
         // A lock's board holds the pads as the TV's modal does (AS.1690).
         let push = if self.world.lock_puzzles.holds() {
@@ -643,7 +646,6 @@ impl Run {
             hero.catch_fall();
         }
         self.world.advance(dt, &mut self.bench);
-        self.own_solid_step();
         self.steps += 1;
         self.pose_hands();
         self.bench.place_bodies(&self.world);
@@ -653,24 +655,74 @@ impl Run {
         Ok(stopped)
     }
 
-    /// With [`Run::own_solid`], the hero's solid set to what his actor's
-    /// `CollisionInfo` holds at its uniform scale, as the TV's
-    /// `apply_scripted_solid` sets it after each step of his scripts
-    /// (openspec AS.1871: a Giant's capsule, where the bench otherwise keeps
-    /// Eruptor's sphere for every hero).
-    fn own_solid_step(&mut self) {
-        if !self.own_solid {
+    /// His solid as the TV takes it after his scripts' step and before he
+    /// moves (`walkers::take_scripts_solid`, openspec AS.1872), in every
+    /// step of every run: a Giant headless stands on the capsule his scripts
+    /// write, as on the TV, where the bench once kept Eruptor's sphere for
+    /// every hero. Not joined yet (or entering), nothing.
+    fn take_solid(&mut self) {
+        let Some(m) = self.minion else {
             return;
+        };
+        if self.solid.is_none() {
+            self.seed_solid();
         }
+        let held = match self.vm.set_up(m) {
+            true => guacamole::walkers::Held::SetUp,
+            false => guacamole::walkers::Held::BeforeSetup,
+        };
         let Some(a) = self.world.actor(self.hero) else {
             return;
         };
-        let to = guacamole::walkers::uniform_scale(a.scale).unwrap_or(1.0);
-        if let Some(solid) = a.solid.info().havok([to * 100.0; 3])
-            && solid != *self.hero().solid()
+        let Some(solid) = self.solid.as_mut() else {
+            return;
+        };
+        let hero = self
+            .bench
+            .heroes
+            .get_mut(&self.hero)
+            .expect("his controller");
+        guacamole::walkers::take_scripts_solid(
+            solid,
+            hero,
+            a,
+            held,
+            &self.bench.world,
+            &[HERO_BODY],
+        );
+    }
+
+    /// What he joins on, as the TV's join builds his walk: Eruptor's
+    /// measured solid, anyone else's his file's `CollisionInfo` at 100 %
+    /// (the TV reads it off his model's actor, the same file's), his
+    /// controller given it and taken out of any wall it starts in.
+    fn seed_solid(&mut self) {
+        use guacamole::walkers::{HeroSolid, Origin, Walk};
+        let joins = match guacamole::walkers::walker(self.load_file) {
+            Some(w) => HeroSolid::of(&Walk::measured(w)),
+            None => {
+                let Some(a) = self.world.actor(self.hero) else {
+                    return;
+                };
+                HeroSolid {
+                    origin: Origin::Scripts,
+                    shape: a.solid.info(),
+                    scale: 1.0,
+                }
+            }
+        };
+        let hero = self
+            .bench
+            .heroes
+            .get_mut(&self.hero)
+            .expect("his controller");
+        if let Some(solid) = joins.shape.havok([joins.scale * 100.0; 3])
+            && solid != *hero.solid()
         {
-            self.hero_mut().set_solid(solid);
+            hero.set_solid(solid);
+            hero.push_out(&self.bench.world, &[HERO_BODY]);
         }
+        self.solid = Some(joins);
     }
 
     /// `GUAC_CLIP_CENSUS`'s lines (openspec AS.442): each clip a script
@@ -871,6 +923,8 @@ impl Run {
         let layout = self.layout.clone();
         let data = self.with_host(|vm, host| figure::put_on_portal(vm, host, &layout, &tag))?;
         self.figure = Some(data);
+        // A join builds his walk afresh, as the TV's does.
+        self.solid = None;
         let unit = self.unit;
         self.with_host(|vm, host| scripts::join_request(vm, host, &files, unit, &handles))?;
         Ok(())
@@ -899,6 +953,8 @@ impl Run {
         let layout = self.layout.clone();
         let data = self.with_host(|vm, host| figure::put_on_portal(vm, host, &layout, &tag))?;
         self.figure = Some(data);
+        // A join builds his walk afresh, as the TV's does.
+        self.solid = None;
         let unit = self.unit;
         self.with_host(|vm, host| scripts::join_request(vm, host, &files, unit, &handles))?;
         self.step()?;
@@ -943,8 +999,8 @@ impl Run {
     /// the TV's swap brings the next figure: this one taken off
     /// ([`Run::deactivate`]), the spare's palette on his minion's template
     /// and his rig posing his hands, his toy on the portal and the join on
-    /// his unit. His body in the seam stays Eruptor's controller's, as
-    /// [`Setup::character`]'s does.
+    /// his unit. His body in the seam is his own from the join on
+    /// ([`Run::take_solid`]).
     pub fn swap_to(&mut self) -> Result<(), Halt> {
         let (c, unit, template, rig) = self.spare.clone().expect("a spare linked");
         if self.minion.is_some() {
@@ -1340,7 +1396,9 @@ pub struct Setup {
     /// earth Giant whose attacks break a super hard rock): his file linked
     /// as Eruptor's unit, his scripts listed as the TV lists a walker's
     /// (`scripts::with_walkers`), his figure's toy on the portal. His body
-    /// in the seam stays Eruptor's controller's.
+    /// in the seam is the solid his scripts set, as the TV's
+    /// ([`Run::take_solid`], openspec AS.1872); his walk's numbers stay
+    /// Eruptor's, which a scripted hero's step doesn't read.
     pub character: Option<Character>,
     /// The wake rule in the TV's place (openspec AS.246: a probe's way to
     /// run a level on the original's).
@@ -1948,7 +2006,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             rig,
             idle0: 0.0,
             lean: None,
-            own_solid: false,
+            solid: None,
             surfaces: Default::default(),
             hangs: Default::default(),
             entering: None,

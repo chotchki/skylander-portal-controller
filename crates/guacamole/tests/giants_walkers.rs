@@ -786,10 +786,10 @@ impl W {
     }
 
     /// A scripted walker's solid and scale are his scripts' alone while they
-    /// run, as the TV's `hero_scripts::apply_scripted_solid` takes them: his
-    /// solid built from the `CollisionInfo` his actor holds once his setup
-    /// has run, at the scale it holds ([`walkers::rebuilt`]); nothing
-    /// rebuilds them once he's fallen back.
+    /// run, as the TV's `hero_scripts::apply_scripted_solid` takes them
+    /// ([`walkers::take_scripts_solid`], the one function): his solid built
+    /// from the `CollisionInfo` his actor holds once his setup has run, at
+    /// the scale it holds; nothing rebuilds them once he's fallen back.
     fn apply_scale(&mut self) {
         if self.walk.origin != walkers::Origin::Scripts {
             return;
@@ -805,14 +805,19 @@ impl W {
         let Some(a) = self.world.actor(self.hero) else {
             return;
         };
-        if let Some(next) = walkers::rebuilt(&self.walk.shape, self.scale, a, held) {
-            self.bench
-                .heroes
-                .get_mut(&self.hero)
-                .unwrap()
-                .set_solid(next.solid);
-            self.walk.shape = next.shape;
-            self.scale = next.scale;
+        // The TV's own function (openspec AS.1872), its push out of a wall
+        // a new solid starts in included.
+        let mut solid = walkers::HeroSolid {
+            origin: self.walk.origin,
+            shape: self.walk.shape,
+            scale: self.scale,
+        };
+        let hero = self.bench.heroes.get_mut(&self.hero).unwrap();
+        if let Some(t) =
+            walkers::take_scripts_solid(&mut solid, hero, a, held, &self.bench.world, &[HERO_BODY])
+        {
+            self.walk.shape = t.rebuilt.shape;
+            self.scale = t.rebuilt.scale;
         }
     }
 

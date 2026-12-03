@@ -1200,10 +1200,19 @@ pub(crate) fn apply_scripted_solid(
                 t.scale = want;
             }
         }
-        let Some(next) = walkers::rebuilt(&run.shape, run.scale, a, held) else {
+        // The bench's rule too (openspec AS.1872): the one function.
+        let mut solid = walkers::HeroSolid {
+            origin: run.origin,
+            shape: run.shape,
+            scale: run.scale,
+        };
+        let HeroBody { hero, exclude, .. } = &mut *body;
+        let Some(taken) = walkers::take_scripts_solid(&mut solid, hero, a, held, &seam, exclude)
+        else {
             continue;
         };
-        if next.shape != run.shape {
+        let next = taken.rebuilt;
+        if next.shape != taken.from.shape {
             info!(
                 load_file = %run.load_file,
                 width = next.shape.width,
@@ -1213,17 +1222,13 @@ pub(crate) fn apply_scripted_solid(
                 "his scripts set his solid"
             );
         }
-        let grew = next.solid != *body.hero.solid();
-        body.hero.set_solid(next.solid);
         run.shape = next.shape;
-        if grew {
+        if let Some(out) = taken.out
+            && out != guac_motion::hero::PushOut::Clear
+        {
             // A new solid can start inside a wall the last one only touched
-            // (AG.289; stand-in ledger: `set-down`): out before his next step.
-            let HeroBody { hero, exclude, .. } = &mut *body;
-            let out = hero.push_out(&seam, exclude);
-            if out != guac_motion::hero::PushOut::Clear {
-                info!(load_file = %run.load_file, ?out, "his solid set in a wall: taken out of it");
-            }
+            // (AG.289; stand-in ledger: `set-down`).
+            info!(load_file = %run.load_file, ?out, "his solid set in a wall: taken out of it");
         }
         if (next.scale - run.scale).abs() < 1e-6 {
             continue;
