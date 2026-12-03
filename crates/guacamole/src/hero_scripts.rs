@@ -2904,18 +2904,41 @@ mod tests {
         let still = guac_motion::stick::Stick::new(0.0, 0.0);
         let south = [true, false, false, false];
         feed_pads(&mut w, still, Default::default(), [false; 4], false, true);
-        feed_pads(&mut w, still, south, false, true);
+        feed_pads(&mut w, still, Default::default(), south, false, true);
         assert_eq!(
             w.pads_read(),
             ([false; 4], [true, false], [false, false]),
             "no attack for a hero not joined, the accept the player's"
         );
-        feed_pads(&mut w, still, south, true, true);
+        feed_pads(&mut w, still, Default::default(), south, true, true);
         assert_eq!(
             w.pads_read(),
             (south, [true, false], [true, false]),
             "his once joined"
         );
+    }
+
+    /// openspec AS.1840: the walking pad's rest (its right stick, shoulders
+    /// and clicks) reaches the scripts' first pad as its attacks do, his
+    /// alone once joined; the second pad reads none.
+    #[test]
+    fn the_pads_rest_is_his_once_joined() {
+        use guacamole::script_engine::PadRest;
+        let mut w = ScriptWorld::new(&Files::default(), &HashMap::new(), [0; 7]);
+        let still = guac_motion::stick::Stick::new(0.0, 0.0);
+        let rest = PadRest {
+            right: guac_motion::stick::Stick::new(1.0, -0.5),
+            shoulders: [true, false, false, true],
+            clicks: [false, true],
+        };
+        feed_pads(&mut w, still, rest, [false; 4], false, true);
+        assert_eq!(
+            w.rest_read(),
+            [PadRest::default(); 2],
+            "none before he joins"
+        );
+        feed_pads(&mut w, still, rest, [false; 4], true, true);
+        assert_eq!(w.rest_read(), [rest, PadRest::default()], "his once joined");
     }
 
     /// openspec AS.1320: a join asked or requested goes on only while no
@@ -2940,9 +2963,9 @@ mod tests {
         use guacamole::script_engine::Button;
         let mut w = ScriptWorld::new(&Files::default(), &HashMap::new(), [0; 7]);
         let still = guac_motion::stick::Stick::new(0.0, 0.0);
-        feed_pads(&mut w, still, [true; 4], false, true);
+        feed_pads(&mut w, still, Default::default(), [true; 4], false, true);
         assert!(!w.holds_named(0, Button::Accept), "not joined");
-        feed_pads(&mut w, still, [true; 4], true, true);
+        feed_pads(&mut w, still, Default::default(), [true; 4], true, true);
         assert!(w.holds_named(0, Button::Accept), "joined");
         assert!(!w.holds_named(1, Button::Accept), "the second pad");
         for b in [

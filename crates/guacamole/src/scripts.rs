@@ -69,8 +69,8 @@ use tracing::{info, warn};
 use crate::frame::Frame;
 use crate::player_loop::PlayerLoop;
 use crate::script_engine::{
-    Actor, Angles, Engine, Light, NoEngine, NodePose, Object, Objects, Pad, PadRest, Physics, Sequence,
-    Solid,
+    Actor, Angles, Engine, Light, NoEngine, NodePose, Object, Objects, Pad, PadRest, Physics,
+    Sequence, Solid,
 };
 use crate::script_members::Member;
 
@@ -2112,6 +2112,11 @@ impl ScriptWorld {
         (self.pads[0].actions, self.accept, self.accept_before)
     }
 
+    /// The rest of the pads this step reads (openspec AS.1840).
+    pub fn rest_read(&self) -> [PadRest; 2] {
+        self.rest
+    }
+
     /// Each palette slot's clip length for `template`'s clones and itself.
     pub fn set_palette(&mut self, template: Obj, lengths: Vec<f32>) {
         self.palettes.insert(template, lengths);
@@ -3698,13 +3703,17 @@ pub const THIRD_ISLAND: Encounter = Encounter {
 /// AS.703) lands him by pod at the start area and walks him in along
 /// `203_Intro_P1_WP` ([`crate::level_scene::INTRO_P1_PATH`]); on a restart
 /// at the boss (`Level Restart Point` 1) it spawns `_init_Boss` instead and
-/// plays nothing.
-pub const INTROS: [(&str, &str); 9] = [
+/// plays nothing. Level 209's (openspec AS.1801), woken by the level's
+/// controller at its start, flies the first players in on a war machine and
+/// hangs them on it, then hands them to the first ride's machine
+/// ([`crate::level_209`]).
+pub const INTROS: [(&str, &str); 10] = [
     ("level_214_tutotial_2", "214_Intro_IGC"),
     ("level_201", "_Level_201_Intro_CS"),
     ("level_205_piratecards", "205_Intro_IGC"),
     ("level_208_ice", "208_Intro_IGC"),
     ("level_203_the_machine", "203_Intro_IGC"),
+    ("level_209_giantrobot", "OpeningIGC_Controller"),
     ("level_hub_2_stage_1", "CS_Intro_Controller"),
     ("level_hub_2_stage_2", "CS_Hub_Intro_Stage2"),
     ("level_hub_2_stage_3", "CS_Hub_Intro_Stage3"),
@@ -5160,6 +5169,10 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_208::teleporters(name).map(str::to_owned));
         // Level 203's start area (openspec AS.704).
         placements.extend(crate::level_203::start(name).map(str::to_owned));
+        // Level 209's opening and its first war machine ride (openspec
+        // AS.1801, AS.1802).
+        placements.extend(crate::level_209::opening(name).map(str::to_owned));
+        placements.extend(crate::level_209::ride_1(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).

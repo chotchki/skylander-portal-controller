@@ -659,6 +659,30 @@ mod tests {
         }
     }
 
+    /// openspec AS.1840: the walking pad's right stick, shoulders and
+    /// clicks are what the hero's rest reads; the other pad's aren't, and
+    /// the level waiting reads none.
+    #[test]
+    fn the_walking_pads_right_stick_and_clicks_are_the_heros_rest() {
+        let mut seat = Seat::new();
+        // The seat taken first: what's held as it's taken is swallowed.
+        seat.step(&[pad(A), pad(B)]);
+        let mut a = pad(A);
+        a.right = Vec2::new(0.75, -1.0);
+        a.clicks = [true, false];
+        a.shoulders = [false, true, false, true];
+        let mut b = pad(B);
+        b.right = Vec2::new(-1.0, 1.0);
+        b.clicks = [false, true];
+        let out = seat.step(&[a.clone(), b.clone()]);
+        let rest = out.rest();
+        assert_eq!((rest.right.x, rest.right.y), (0.75, -1.0));
+        assert_eq!(rest.clicks, [true, false]);
+        assert_eq!(rest.shoulders, [false, true, false, true]);
+        seat.step(&[pressing(a.clone(), GamepadButton::Start), b]);
+        assert_eq!(seat.step(&[a]).rest(), HeroPad::STILL.rest(), "paused");
+    }
+
     fn pressing(mut frame: PadFrame<u8>, button: GamepadButton) -> PadFrame<u8> {
         frame.pressed.push(button);
         if let Some(i) = Face::ALL.iter().position(|f| f.button() == button) {

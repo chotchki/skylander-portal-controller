@@ -2571,7 +2571,15 @@ pub const WAR_MACHINE: &[Registered] = &[
         0.0,
         Host,
     ),
-    m("scriptcontroller", "wii", "WiiController", "", 0.0, 0.0, Host),
+    m(
+        "scriptcontroller",
+        "wii",
+        "WiiController",
+        "",
+        0.0,
+        0.0,
+        Host,
+    ),
     m(
         "standardcontroller",
         "l1 button",

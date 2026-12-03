@@ -29,6 +29,7 @@ pub mod level_201;
 pub mod level_203;
 pub mod level_205;
 pub mod level_208;
+pub mod level_209;
 pub mod level_end;
 pub mod level_scene;
 pub mod level_scripts;

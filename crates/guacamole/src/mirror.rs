@@ -2037,6 +2037,9 @@ mod tests {
             // never connected, so the run below never sees them).
             (r#"{"pad":3,"hold":"south"}"#, 202),
             (r#"{"pad":3,"release":"r2"}"#, 202),
+            // AS.1840's: the sticks' clicks.
+            (r#"{"pad":3,"hold":"l3"}"#, 202),
+            (r#"{"pad":3,"release":"r3"}"#, 202),
             (r#"{"pad":3,"hold":"jump"}"#, 400),
             (r#"{"pad":3,"hold":"west","release":"west"}"#, 400),
             (r#"{"pad":3,"pulse":{"button":"south","presses":60}}"#, 202),
