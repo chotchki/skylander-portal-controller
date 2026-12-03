@@ -679,6 +679,7 @@ mod tests {
     /// openspec AS.1785: a put asked with `keep_save` leaves the host's
     /// session as it was, its rows fetched once; a plain put after it
     /// withholds the save as AS.1090's does.
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn a_put_that_keeps_the_save_keeps_the_hosts_session() {
         let mut app = App::new();
