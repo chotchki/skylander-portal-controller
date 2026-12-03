@@ -783,8 +783,8 @@ mod tests {
         use crate::script_engine::{Actor, Solid};
         use guac_motion::hero::{Hero, PushOut};
         use guac_motion::parry::ParryWorld;
-        use guac_motion::seam::Vec3;
         use guac_motion::scenarios::{bodies, eruptor_solid, open_ground};
+        use guac_motion::seam::Vec3;
         let mut soup = open_ground();
         soup.wall_x(3.0, [-40.0, 40.0], [-1.0, 12.0], Vec3::NEG_X);
         let world = ParryWorld::new(&bodies(&soup, &[])).unwrap();
@@ -829,8 +829,18 @@ mod tests {
             shape: disc,
             scale: 1.0,
         };
-        let held = take_scripts_solid(&mut solid, &mut giant, &actor, Held::BeforeSetup, &world, &[]);
-        assert_eq!(held, None, "before his setup: the disc's, at the same scale");
+        let held = take_scripts_solid(
+            &mut solid,
+            &mut giant,
+            &actor,
+            Held::BeforeSetup,
+            &world,
+            &[],
+        );
+        assert_eq!(
+            held, None,
+            "before his setup: the disc's, at the same scale"
+        );
         let taken = take_scripts_solid(&mut solid, &mut giant, &actor, Held::SetUp, &world, &[])
             .expect("his scripts' solid");
         assert_eq!((solid.shape, solid.scale), (capsule, 1.0));

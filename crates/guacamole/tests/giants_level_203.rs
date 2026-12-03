@@ -4232,7 +4232,11 @@ fn level_203s_from_its_start_through_its_lock_to_the_boss_death_and_the_hub() {
 fn on_to_the_hub_whole(run: &mut Run, stops: &mut Vec<String>, label: &str) -> u32 {
     let died = run.steps;
     while run.world.level_change().is_none() {
-        assert!(run.steps < died + 4000, "{label}: no change by step {}", run.steps);
+        assert!(
+            run.steps < died + 4000,
+            "{label}: no change by step {}",
+            run.steps
+        );
         still(run, stops, [false; 4]);
     }
     println!(
@@ -4251,8 +4255,14 @@ fn on_to_the_hub_whole(run: &mut Run, stops: &mut Vec<String>, label: &str) -> u
     assert!(run.minion.is_some(), "{label}: joined");
     assert!(run.hero().footing.supported, "{label}: on his feet");
     assert!(run.health().is_some_and(|h| h > 0.0), "{label}: alive");
-    assert!(!guacamole::scripts::player_hud_hidden(&run.vm), "{label}: the HUD up");
-    assert!(!guacamole::anchors::scene_holds(&run.vm), "{label}: not held");
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "{label}: the HUD up"
+    );
+    assert!(
+        !guacamole::anchors::scene_holds(&run.vm),
+        "{label}: not held"
+    );
     run.steps
 }
 
@@ -4377,7 +4387,10 @@ fn level_203s_fresh_figure_mid_fight_after_the_played_lock() {
     println!("off at {before}, back at {back}, the gate at x {}", gate.x);
     assert!(back.distance(before) < 1.0, "back where he stood: {back}");
     assert!(back.x < gate.x, "inside the boss's gate");
-    assert!(!guacamole::scripts::player_hud_hidden(&run.vm), "the HUD up");
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "the HUD up"
+    );
     let hp0 = master_hp(&run);
     let _ = fight_the_boss(&mut run, &mut stops, 3000, &|_| false);
     println!("the boss {hp0:?} -> {:?} in 3,000 steps", master_hp(&run));

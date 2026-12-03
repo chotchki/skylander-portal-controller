@@ -48,7 +48,13 @@ mod tests {
         ] {
             assert!(plays(level), "{level}");
         }
-        for level in ["level_200", "level_212", "level_202_arkeyancopter", "level_x", ""] {
+        for level in [
+            "level_200",
+            "level_212",
+            "level_202_arkeyancopter",
+            "level_x",
+            "",
+        ] {
             assert!(!plays(level), "{level}");
         }
     }

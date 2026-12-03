@@ -378,7 +378,11 @@ mod tests {
         assert_eq!(r.end_step(&disc), None, "no level change");
         assert!(r.world.requests.is_empty(), "no request");
         assert_eq!(step(&mut r.vm, &mut r.world), None);
-        assert_eq!(r.world.refused_level(), Some(("level_200", 1)), "asked once");
+        assert_eq!(
+            r.world.refused_level(),
+            Some(("level_200", 1)),
+            "asked once"
+        );
         // His next talk sets it again: refused again.
         let g = r.vm.program().global_named("Change Level").unwrap();
         assert!(r.vm.set_global_reference(g, marker));
@@ -408,7 +412,11 @@ mod tests {
             let mut r = ran(None, true, done);
             let village = r.marker(VILLAGE);
             r.world.ask_level_end(village, Some(VILLAGE.to_owned()));
-            assert_eq!(step(&mut r.vm, &mut r.world), None, "the level end's to ask");
+            assert_eq!(
+                step(&mut r.vm, &mut r.world),
+                None,
+                "the level end's to ask"
+            );
             assert_eq!(
                 r.world.level_end().and_then(|e| e.resolved.as_deref()),
                 Some(stage.as_str())

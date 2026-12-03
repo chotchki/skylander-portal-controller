@@ -3295,7 +3295,10 @@ fn flynn_past_203(stage: &str) {
     run.join().unwrap_or_else(|h| panic!("{h}"));
     let joined = run.steps;
     while !run.vm.removed(intro) || cutscene_name(&run).is_some() {
-        assert!(run.steps < joined + 18000, "{stage}: the arrival never let him go");
+        assert!(
+            run.steps < joined + 18000,
+            "{stage}: the arrival never let him go"
+        );
         stops.extend(run.step_play().unwrap());
     }
     let v = guac_motion::seam::Vec3::from_array;
