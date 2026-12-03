@@ -3114,9 +3114,12 @@ fn level_203s_control_rooms_lock_quit_figure_off_then_won_from_a_put() {
     println!("load at end: {}", load());
 }
 
-/// openspec AS.1684 with the lock listed and played: a Giant walked at the
-/// door without solving it is still taken into the room, the lock standing,
-/// and a small hero is still held.
+/// openspec AS.1684 with the lock listed and played: Tree Rex's scripts on
+/// Eruptor's body in the seam (as [`Setup::character`] gives them) are still
+/// taken into the room by the interior's facing check, the lock standing,
+/// and a small hero is still held. A Giant's own body on the TV is held by
+/// the lock's sphere about 6.6 m out and doesn't get in (the as-lock-pieces
+/// review's Mac run): this pins the interior's check, not the TV.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_203s_control_room_takes_a_giant_past_its_played_lock() {

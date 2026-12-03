@@ -912,14 +912,14 @@ A lock puzzle SHALL play on the board its level defines, read at run time: the p
 - **THEN** the board closes, the lock stands again with its talk back, and he walks away
 
 ### Requirement: A puzzle lock's teleporters carry the gremlin
-A teleporter on a lock's board SHALL act as a piece he lands against: landing against one sends him into the other tile of its digit, and he falls on from there along the same down, so teleporters chain within one turn's fall. Orbs between the two are not collected. A fall that comes back to a cell it already rested in stops there.
+A teleporter on a lock's board SHALL act as a piece he lands against: landing against one sends him into the other tile of its digit, and he falls on from there along the same down, so teleporters chain within one turn's fall. Orbs between the two are not collected. A fall that comes back to a cell it already rested in stops there. With it 14 of the disc's 26 boards play, 8 in exactly their own perfect count and none over it.
 
 #### Scenario: Level 203's control-room lock won
 - **WHEN** a kid at level 203's control-room door solves its board in a build that plays lock puzzles
 - **THEN** the lock bursts, the spikes lower by their own scripts and he walks in to the room's button
 
 ### Requirement: A standing puzzle lock holds its doorway
-A listed puzzle lock SHALL keep a hero out of what it guards until its board is won: its own volume, which its startup leaves meeting no actors but standing as a surface, is solid to a hero. A quit leaves it standing; a win's burst takes it away.
+A listed puzzle lock SHALL keep a hero out of what it guards until its board is won: its own volume, which its startup leaves meeting no actors but standing as a surface, is solid to a hero. A small hero stops about 5.2 to 5.4 m from the lock, a Giant about 6.6 m, both inside its talk's reach. A quit leaves it standing; a win's burst takes it away.
 
 #### Scenario: The hub's game room
 - **WHEN** a hero walks at the game room's door with its lock untouched or quit
