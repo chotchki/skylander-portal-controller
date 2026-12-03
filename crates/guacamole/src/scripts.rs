@@ -516,6 +516,14 @@ pub struct ScriptWorld {
     /// Whether a scene held the game as the last step ended
     /// ([`crate::anchors::scene_holds`], [`add_scripted`]).
     pub(crate) in_scene: bool,
+    /// The running cutscene's objects ([`crate::anchors::scene_objects`]),
+    /// read each step: a played-out one-shot holds its last frame on them
+    /// ([`crate::hands::posing`], openspec AS.1742).
+    pub scene_objects: Vec<Handle>,
+    /// Each of [`ScriptWorld::scene_objects`] holding a played-out
+    /// one-shot: its sequence's index and the steps it has been held
+    /// ([`crate::hands::note_scene_holds`], openspec AS.1820).
+    pub scene_held: HashMap<Handle, (usize, u32)>,
     /// The placements that reset themselves this step: what a player was
     /// carrying among them he's carrying no more ([`add_scripted`]).
     pub(crate) went_round: Vec<Handle>,
@@ -992,6 +1000,19 @@ pub fn clip_infos(palette: &guac_ir::palette::Palette, loops: &[u16]) -> Vec<Cli
                 ..ClipInfo::of(*additive, *partial, *layered)
             };
         }
+        // A random network's slot is its clip's kind, the first choice's (the
+        // one `Palette::clip_at` plays, openspec AS.1742): 203's drill boss
+        // flinches by a network of additive hits, which read as a base clip
+        // took the place of the loop laying its drill on the floor.
+        if let SlotEntry::Random { choices } = &e.entry
+            && let Some(c) = choices.first()
+            && let Some(i) = out.get_mut(usize::from(e.slot))
+        {
+            *i = ClipInfo {
+                looping: i.looping,
+                ..ClipInfo::of(c.additive, c.partial, c.layered)
+            };
+        }
     }
     out
 }
@@ -1081,6 +1102,8 @@ impl ScriptWorld {
             restarts: Vec::new(),
             palettes: HashMap::new(),
             in_scene: false,
+            scene_objects: Vec::new(),
+            scene_held: HashMap::new(),
             went_round: Vec::new(),
             rigs: Default::default(),
             rig_held: Vec::new(),
@@ -4302,7 +4325,7 @@ pub const ELEMENTAL_SCRIPTS: [&str; 22] = [
 /// timer, the mute mix and the jukebox controller run on 36 other levels
 /// too (the story levels' beat timer, the hub stages' jukeboxes and radios,
 /// the arena challenges'; the as-214-alive review's whole-disc listing).
-pub const MUSIC_SCRIPTS: [&str; 33] = [
+pub const MUSIC_SCRIPTS: [&str; 36] = [
     "Music_Level_Controller.ai",
     "snd_combat_watcher_213.ai",
     "snd_interior_watcher_213.ai",
@@ -4337,6 +4360,13 @@ pub const MUSIC_SCRIPTS: [&str; 33] = [
     "Level_201/Scripts/snd_life_switcher_201.ai",
     "Level_201/Scripts/snd_puzzle_switcher_201.ai",
     "Level_201/Scripts/snd_undead_switcher_201.ai",
+    // Level 203's (openspec AS.1723): its music controller (explore, inside,
+    // combat, the minigame's and the boss's tracks by its events), its
+    // dynamic sound controller and the beat watcher timing its steam and
+    // sparks to the music.
+    "Level_203/Scripts/snd_music_level_controller_boss_battle_203.ai",
+    "Level_203/Scripts/snd_dynamic_sound_controller_203.ai",
+    "Level_203/scripts/snd_particle_watcher.ai",
 ];
 
 /// Chapter 1's end (openspec AS.15), every tick: `Temp_Level_Ender`, asleep
@@ -6271,6 +6301,8 @@ pub fn set_loot_index(vm: &mut Vm, world: &ScriptWorld, rarity: Rarity, index: f
 pub fn add_scripted(vm: &mut Vm, world: &mut ScriptWorld) -> Vec<PlacementId> {
     let program = vm.program_arc();
     world.in_scene = crate::anchors::scene_holds(vm);
+    world.scene_objects = crate::anchors::scene_objects(vm);
+    crate::hands::note_scene_holds(world);
     let_go_of_tools(vm, world);
     let mut added: Vec<PlacementId> = world
         .adopt(&program)

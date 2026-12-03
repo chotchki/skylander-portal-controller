@@ -40,7 +40,10 @@
 //! room's door is [`TOP_MID`] (AS.1660); behind the control room's lock (a
 //! lock puzzle the TV doesn't have, AS.1661) the room's button, Setup_010's
 //! fight [`WAY_10`] with [`TOP_FIGHT_PARTS`], the final moving blocks up to
-//! the apex and the boss floor's trigger are [`TOP_HIGH`] (AS.1662).
+//! the apex and the boss floor's trigger are [`TOP_HIGH`] (AS.1662); the
+//! drill boss that trigger starts is [`BOSS`] (AS.1663), its first phase's
+//! parts [`BOSS_FIRST`] (AS.1664), its second's [`BOSS_SECOND`] (AS.1665),
+//! its third's and its end [`BOSS_THIRD`] (AS.1666).
 
 /// The archive the story reaches after 202.
 pub const LEVEL: &str = "level_203_the_machine";
@@ -70,8 +73,9 @@ pub const START: [&str; 16] = [
 
 /// [`START`] on 203 alone, with [`FIRST_FIGHT_PARTS`], [`WALKWAY`],
 /// [`SECOND_FIGHT_PARTS`], [`LOWER`], [`THIRD_FIGHT_PARTS`], [`MID`],
-/// [`MID_FIGHT_PARTS`], [`TOP`], [`TOP_MID`], [`TOP_HIGH`] and
-/// [`TOP_FIGHT_PARTS`].
+/// [`MID_FIGHT_PARTS`], [`TOP`], [`TOP_MID`], [`TOP_HIGH`],
+/// [`TOP_FIGHT_PARTS`], [`BOSS`], [`BOSS_FIRST`], [`BOSS_SECOND`] and
+/// [`BOSS_THIRD`].
 pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     START
@@ -87,6 +91,10 @@ pub fn start(level: &str) -> impl Iterator<Item = &'static str> {
         .chain(&TOP_MID)
         .chain(&TOP_HIGH)
         .chain(&TOP_FIGHT_PARTS)
+        .chain(&BOSS)
+        .chain(&BOSS_FIRST)
+        .chain(&BOSS_SECOND)
+        .chain(&BOSS_THIRD)
         .copied()
         .filter(move |_| on)
 }
@@ -402,6 +410,97 @@ pub const TOP_HIGH: [&str; 17] = [
     "TEMP_trigger_boss",
 ];
 
+/// The drill boss's start (openspec AS.1663), what runs a script: the
+/// master (`203_drill_boss_master.ai`, a template `TEMP_trigger_boss`'s
+/// start clones), its intro scene and the intro's effects controller.
+/// The trigger's start puts both players on the arena's centre as it clones
+/// the master, whose first tick brings up the intro, so the move lands
+/// under the scene; the master raises its own gate behind him, takes the
+/// top's sets off (the alcove's gate and teleporters with them, AS.1542)
+/// and, the scene over, starts its first phase. Its health is the save's
+/// difficulty's; each phase ends at a share of it.
+pub const BOSS: [&str; 3] = [
+    "boss_drill_master",
+    "203_cs_p1_deffrom",
+    "203_IntroFXs_Controller",
+];
+
+/// The drill boss's first phase and its change (openspec AS.1664), what
+/// runs a script, each a clone the master makes. Each slam lands where its
+/// reticle followed the nearer hero, 23.7 m out from the master, and the
+/// drill sticks there: its damage dummy (with the attack-here icons over
+/// it) hurts every foe within 20 ft as it lands, then passes a hero's hits
+/// on it to the boss. While it's stuck the master's spawners let three Fire
+/// Chompies out of the closets (`Enemy_Chompy_Fire`, the template's clones)
+/// and a laser crosses the arena. Under 70% of its health the change's
+/// scene, then the jump pads where the two covers stood. The throwable
+/// dummy waits for a Giant's throw.
+pub const BOSS_FIRST: [&str; 11] = [
+    "203_phase1_damage_dummy",
+    "203_attack_here_icon",
+    "203_damage_dummy_throwable",
+    "203_boss_enemy_spawner",
+    "Enemy_Chompy_Fire",
+    "boss_monster_closet_L",
+    "boss_monster_closet_R",
+    "203_laser_controller",
+    "203_cs_p2_deffrom",
+    "203_boss_jumppad_L",
+    "203_boss_jumppad_R",
+];
+
+/// The drill boss's second phase (openspec AS.1665), what runs a script,
+/// each a clone the master makes: the drill sweeps across the arena
+/// (hurting a hero within 21 ft of it) and lies along one side, its three
+/// damage dummies hung on its nodes 3-6 m up with the attack-here icons
+/// over them, while the lasers cross and the closets let foes out; then the
+/// other side. The fire receptacles along the arena's edge the master
+/// lights and puts out. Under 40% of its health the third phase's scene.
+/// The drill stays down through each window: its hit flinch is a random
+/// network of additive clips, which leaves the loop laying it on the floor
+/// playing (AS.1742).
+pub const BOSS_SECOND: [&str; 19] = [
+    "203_phase2_damage_dummyA",
+    "203_phase2_damage_dummyB",
+    "203_phase2_damage_dummyC",
+    "203_fire_edge(0)",
+    "203_fire_edge(1)",
+    "203_fire_edge(2)",
+    "203_fire_edge(3)",
+    "203_fire_edge(4)",
+    "203_fire_edge(5)",
+    "203_fire_edge(6)",
+    "203_fire_edge(7)",
+    "203_fire_edge(8)",
+    "203_fire_edge(9)",
+    "203_fire_edge(10)",
+    "203_fire_edge(11)",
+    "203_fire_edge(12)",
+    "203_fire_edge(13)",
+    "203_fire_edge(14)",
+    "203_cs_p3_deffrom",
+];
+
+/// The drill boss's third phase, its death and the level's end (openspec
+/// AS.1666), what runs a script, each a clone the master makes: the whip
+/// slams three places at once, each leaving a damage dummy on the floor
+/// whose hits go to the boss, and the closets let Fire Chompies and a
+/// shield swarmer out (`Enemy_Shield_Swarmer`, the template's clone). At
+/// none of its health the death: its scene and the final fall's effects.
+/// The boss's voice player (`203_karaoke_machine`) plays each phase's lines;
+/// the master takes itself off only once the player's clones are gone, and
+/// its going is what `TEMP_trigger_boss` waits on to end the level (to the
+/// hub). Unlisted, the player stood and the level never ended.
+pub const BOSS_THIRD: [&str; 7] = [
+    "203_phase3_damage_dummyA",
+    "203_phase3_damage_dummyB",
+    "203_phase3_damage_dummyC",
+    "Enemy_Shield_Swarmer",
+    "203_cs_p4_deffrom",
+    "203_FinalFallFXs_Controller",
+    "203_karaoke_machine",
+];
+
 /// What [`WAY_10`] runs that isn't a creature (openspec AS.1662): the
 /// Chompy pipes (11) and (12) its controller launches through, and the
 /// crystal golem's shield crystals, a clone with a script of its own.
@@ -617,6 +716,10 @@ mod tests {
             .chain(&TOP_MID)
             .chain(&TOP_HIGH)
             .chain(&TOP_FIGHT_PARTS)
+            .chain(&BOSS)
+            .chain(&BOSS_FIRST)
+            .chain(&BOSS_SECOND)
+            .chain(&BOSS_THIRD)
             .copied()
             .collect();
         assert_eq!(start(LEVEL).collect::<Vec<_>>(), all);
@@ -722,22 +825,26 @@ mod tests {
         }
     }
 
-    /// openspec AS.1661, AS.1662: the control room's lock and the drill boss
-    /// stay off 203's listing (the lock's talk starts a puzzle the TV
-    /// doesn't have; the boss's fight isn't built), with the trigger that
-    /// calls the boss's start on it.
+    /// openspec AS.1661, AS.1663: the control room's lock stays off 203's
+    /// listing (its talk starts a puzzle the TV doesn't have), and so does
+    /// Auric's shop; the drill boss is on it, with the trigger that calls
+    /// its start.
     #[test]
-    fn level_203s_lock_and_boss_stay_off_its_listing() {
+    fn level_203s_lock_stays_off_its_listing_and_the_boss_is_on() {
         let files = Files::default();
         let on = level_config(Mode::Play, &files, 5, LEVEL);
         assert!(on.whitelist.lists("TEMP_trigger_boss", "C:/l/Unlisted.ai"));
-        for name in [
-            "Lock_Template_control_room",
-            "boss_drill_master",
-            "Auric_203",
-        ] {
+        for name in ["Lock_Template_control_room", "Auric_203"] {
             assert!(!start(LEVEL).any(|n| n == name), "{name}");
             assert!(!on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        for name in BOSS
+            .iter()
+            .chain(&BOSS_FIRST)
+            .chain(&BOSS_SECOND)
+            .chain(&BOSS_THIRD)
+        {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
     }
 }

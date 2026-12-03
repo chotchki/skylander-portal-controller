@@ -32,6 +32,11 @@ thread_local! {
     /// This test's run lists the control room's lock and plays its board, as
     /// a build with `played-lock-puzzles` does.
     static LOCK_PLAYED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The story save session a host's run serves after each step, as the
+    /// TV's save system does, with the store's rows: none where a test
+    /// doesn't ask for it (openspec AS.1821).
+    static SAVES: std::cell::RefCell<Option<(guacamole::story_save::Session, Vec<guac_server::saves::SaveValues>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The TV's listing with the props, sounds and interface, and the rigs posed
@@ -56,6 +61,31 @@ fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, actions: [bool; 4]
         connected: true,
     };
     stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    serve_saves(run);
+}
+
+/// The save system's requests answered after a step as the TV's system
+/// answers them, each write stored at once, where [`SAVES`] holds a session.
+fn serve_saves(run: &mut Run) {
+    SAVES.with_borrow_mut(|saves| {
+        let Some((session, rows)) = saves.as_mut() else {
+            return;
+        };
+        let mut spawn = guacamole::scripts::headless_spawner(1 << 50);
+        let mut engine = guacamole::script_engine::NoEngine;
+        let mut host = guacamole::scripts::WorldHost {
+            world: &mut run.world,
+            engine: &mut engine,
+            generator: &mut run.generator,
+            spawn: &mut spawn,
+        };
+        guacamole::story_save::serve(&mut run.vm, &mut host, session, LEVEL_203)
+            .unwrap_or_else(|h| panic!("{h}"));
+        if let Some((_, _, values)) = session.take_write() {
+            rows.push(values);
+            session.written(&mut run.world.save, Ok(()));
+        }
+    });
 }
 
 fn still(run: &mut Run, stops: &mut Vec<String>, actions: [bool; 4]) {
@@ -2497,21 +2527,47 @@ const FOES_10: [&str; 10] = [
 fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor() {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
-    let mut run = to_the_control_rooms_door(&mut stops);
-    // The hook.
-    let lock = run.placed("Lock_Template_control_room").0;
-    assert!(run.vm.remove(lock), "the lock taken off");
-    let door = run.placement(ROOM_DOOR);
-    assert!(run.vm.set_local(door, "open", guac_script::Value::Int(1)));
-    let mut lowered = false;
-    for _ in 0..60u32 {
+    let (mut run, _) = to_the_boss_floor(&mut stops);
+    for _ in 0..300u32 {
         still(&mut run, &mut stops, [false; 4]);
-        lowered |= behaviour(&run, ROOM_DOOR) == "lower spikes";
     }
-    assert!(lowered, "the door lowers");
+    assert_eq!(
+        behaviour(&run, "TEMP_trigger_boss"),
+        "wait",
+        "the level waits on the boss's end"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// [`level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor`]'s
+/// walk, its asserts with it, to the step `TEMP_trigger_boss` wakes on the
+/// boss floor (a HOOK solves the control room's lock, AS.1661), with where
+/// he stood the step before it woke.
+fn to_the_boss_floor(stops: &mut Vec<String>) -> (Run, Vec3) {
+    let mut run = to_the_control_rooms_door(stops);
+    if LOCK_PLAYED.get() {
+        // Its board played by posted turns, the door its own script's
+        // (openspec AS.1821): no hook.
+        talk_to_the_lock(&mut run, stops);
+        solve_the_board(&mut run, stops);
+        won_and_the_door_lowers(&mut run, stops);
+    } else {
+        // The hook.
+        let lock = run.placed("Lock_Template_control_room").0;
+        assert!(run.vm.remove(lock), "the lock taken off");
+        let door = run.placement(ROOM_DOOR);
+        assert!(run.vm.set_local(door, "open", guac_script::Value::Int(1)));
+        let mut lowered = false;
+        for _ in 0..60u32 {
+            still(&mut run, stops, [false; 4]);
+            lowered |= behaviour(&run, ROOM_DOOR) == "lower spikes";
+        }
+        assert!(lowered, "the door lowers");
+    }
     // Into the room, its fade carrying him to the interior.
-    walk(&mut run, &mut stops, &[(47.3, -295.5)], &mut |_| {});
-    hold_toward(&mut run, &mut stops, 180.0, 600, &mut |run| {
+    walk(&mut run, stops, &[(47.3, -295.5)], &mut |_| {});
+    hold_toward(&mut run, stops, 180.0, 600, &mut |run| {
         run.hero().pivot.x < -200.0
     });
     println!("in the control room at {}", run.hero().pivot);
@@ -2526,7 +2582,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     let mut pressed = false;
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[
             (-279.0, -486.0),
             (-294.0, -486.0),
@@ -2544,7 +2600,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     // Out by the same door: Setup_010's trigger is by it.
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[
             (-295.0, -479.0),
             (-294.0, -486.0),
@@ -2553,7 +2609,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
         ],
         &mut |_| {},
     );
-    hold_toward(&mut run, &mut stops, 90.0, 600, &mut |run| {
+    hold_toward(&mut run, stops, 90.0, 600, &mut |run| {
         run.hero().pivot.x > 0.0
     });
     println!("out of the room at {}", run.hero().pivot);
@@ -2591,7 +2647,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     let shield_gone = std::cell::Cell::new(None);
     let ten = fight_first(
         &mut run,
-        &mut stops,
+        stops,
         &|run| {
             if shield_gone.get().is_none() && shield(run) == Some(guac_script::Value::Int(0)) {
                 shield_gone.set(Some(run.steps));
@@ -2617,7 +2673,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
         "the gate raised behind him"
     );
     // The gate lowers once the controller's clean-up has run.
-    hold_until(&mut run, &mut stops, (50.0, -270.0), 120, &mut |run| {
+    hold_until(&mut run, stops, (50.0, -270.0), 120, &mut |run| {
         behaviour(run, gate) == "spikes in down position - wait to be raised"
     });
     for f in FOES_10 {
@@ -2653,7 +2709,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     assert!(ten.topped <= 2, "Setup_010's top-ups: {}", ten.topped);
     // The activator wakes the final blocks' pad, then goes.
     let pad = "PvP_JumpPad_ON_to_final_moving_blocks";
-    hold_until(&mut run, &mut stops, (50.0, -270.0), 600, &mut |run| {
+    hold_until(&mut run, stops, (50.0, -270.0), 600, &mut |run| {
         behaviour(run, "_Jumpad_Activator_top_moving_blocks") == "removed"
     });
     assert!(
@@ -2665,7 +2721,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     // Back up to the plateau, onto the pad, east over the final blocks.
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[
             (42.0, -280.0),
             (35.0, -278.0),
@@ -2678,7 +2734,7 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     );
     let before = run.health().unwrap_or(0.0);
     let mut back = false;
-    let top = hold_toward(&mut run, &mut stops, 90.0, 900, &mut |run| {
+    let top = hold_toward(&mut run, stops, 90.0, 900, &mut |run| {
         // The apex's back trigger takes the middle blocks off (and wakes
         // the back gates); it stays itself.
         back |= behaviour(run, "drill_block_middle_block_a") == "removed";
@@ -2692,41 +2748,35 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
         run.health().unwrap_or(0.0) >= before,
         "the blocks hurt no one"
     );
-    // Down onto the boss floor and in to its trigger.
-    let mut woke = None;
+    // Down onto the boss floor and west until its trigger wakes.
+    let woke = |run: &Run| behaviour(run, "TEMP_trigger_boss") == "wait";
     walk(
         &mut run,
-        &mut stops,
+        stops,
         &[
             (84.5, -300.0),
             (84.5, -308.0),
             (84.5, -313.0),
             (80.0, -314.5),
-            (72.0, -315.0),
-            (66.0, -315.0),
         ],
-        &mut |run| {
-            if woke.is_none() && behaviour(run, "TEMP_trigger_boss") == "wait" {
-                woke = Some(run.hero().pivot);
-            }
-        },
+        &mut |_| {},
     );
+    let mut before = run.hero().pivot;
+    hold_toward(&mut run, stops, -90.0, 600, &mut |run| {
+        let done = woke(run);
+        if !done {
+            before = run.hero().pivot;
+        }
+        done
+    });
     println!(
-        "on the boss floor at {}, its trigger woke at {woke:?}",
-        run.hero().pivot
+        "on the boss floor at {}, its trigger woke at step {}",
+        run.hero().pivot,
+        run.steps
     );
     assert!(run.hero().pivot.y > 57.0, "on the boss floor");
-    assert!(woke.is_some(), "TEMP_trigger_boss woke");
-    for _ in 0..300u32 {
-        still(&mut run, &mut stops, [false; 4]);
-    }
-    assert_eq!(
-        behaviour(&run, "TEMP_trigger_boss"),
-        "wait",
-        "the level waits on the boss, unlisted (AS.1663)"
-    );
     assert!(stops.is_empty(), "{stops:#?}");
-    println!("load at end: {}", load());
+    (run, before)
 }
 
 /// Setup_010's floor by the control room's door, put there past the intro
@@ -2834,6 +2884,786 @@ fn level_203s_control_room_takes_a_giant_in_past_its_lock() {
         "at the door: {}",
         run.hero().pivot
     );
+    println!("load at end: {}", load());
+}
+
+/// The drill boss's master (`boss_drill_master`, a clone of the template
+/// `TEMP_trigger_boss`'s start makes), with its placement, while it stands.
+fn master(run: &Run) -> Option<(guac_script::Handle, guac_script::PlacementId)> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == "boss_drill_master")
+        .filter(|h| run.world.actor(*h).is_some_and(|a| !a.removed))
+        .find_map(|h| run.vm.placement_of(h).map(|id| (h, id)))
+}
+
+/// The master's behaviour now, its `current phase` and `attack stage`.
+fn master_state(run: &Run) -> Option<(String, String, String)> {
+    let (_, id) = master(run)?;
+    let local = |n: &str| {
+        run.vm
+            .local(id, n)
+            .map(|v| format!("{:?}", run.vm.value(v)))
+            .unwrap_or_default()
+    };
+    Some((
+        run.vm.behaviour(id).unwrap_or("?").to_owned(),
+        local("current phase"),
+        local("attack stage"),
+    ))
+}
+
+/// The master's health (`boss creature info`'s `hp`).
+fn master_hp(run: &Run) -> Option<i64> {
+    let (_, id) = master(run)?;
+    let info = run
+        .vm
+        .local(id, "boss creature info")
+        .map(|v| run.vm.value(v))?;
+    match run.vm.field(info, "hp").map(|v| run.vm.value(v))? {
+        guac_script::Value::Int(i) => Some(i64::from(i)),
+        guac_script::Value::Float(f) => Some(f as i64),
+        _ => None,
+    }
+}
+
+/// The live clones of `template`, by place.
+fn clones_at(run: &Run, template: &str) -> Vec<Vec3> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == template)
+        .filter_map(|h| {
+            run.world
+                .actor(h)
+                .filter(|a| !a.removed)
+                .map(|a| a.position)
+        })
+        .collect()
+}
+
+/// openspec AS.1663: the drill boss started from the boss floor's trigger.
+/// The trigger's start clones the master and puts him on the arena's
+/// centre (15.9 m in one step), and the master's first tick brings its
+/// intro scene up the same step, so the move lands under the scene; its own
+/// gate rises behind him, the top's sets go (the alcove's gate and its
+/// teleporters with them, AS.1542), the intro's effects controller plays
+/// the drill's landing, the boss's health bar is made, and with the scene
+/// over the master goes to its first phase's slam. Nothing hurts him in the
+/// intro; nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_starts_under_its_intro() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let (mut run, before) = to_the_boss_floor(&mut stops);
+    // The step the trigger woke: the master cloned, the intro up, him on
+    // the arena's centre.
+    let moved = run.hero().pivot.distance(before);
+    println!(
+        "woke at {}: moved {moved:.2} m from {before} to {}, scene {:?}, HUD hidden {}",
+        run.steps,
+        run.hero().pivot,
+        cutscene_name(&run),
+        guacamole::scripts::player_hud_hidden(&run.vm)
+    );
+    assert!(
+        moved > 10.0 && moved < 20.0,
+        "the arena centre's move: {moved}"
+    );
+    assert_eq!(
+        cutscene_name(&run).as_deref(),
+        Some("203 drill boss - P1 CS"),
+        "the move under the intro"
+    );
+    assert!(guacamole::anchors::scene_holds(&run.vm));
+    assert!(master(&run).is_some(), "the master cloned");
+    let hp = run.health();
+    let mut states = Vec::new();
+    let mut fx = Vec::new();
+    for _ in 0..2400u32 {
+        if let Some(s) = master_state(&run)
+            && states.last() != Some(&s)
+        {
+            println!("  {} master {s:?}", run.steps);
+            states.push(s);
+        }
+        for h in run.world.clones() {
+            if run.world.name(h) == "203_IntroFXs_Controller"
+                && let Some(id) = run.vm.placement_of(h)
+                && let Some(b) = run.vm.behaviour(id)
+                && fx.last().map(String::as_str) != Some(b)
+            {
+                fx.push(b.to_owned());
+            }
+        }
+        if states
+            .last()
+            .is_some_and(|s| s.0 == "attack - p1 drill slam")
+        {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!("fx {fx:?}");
+    let names: Vec<&str> = states.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "weak ai",
+            "delay before starting anything",
+            "weak ai",
+            "attack - p1 drill slam"
+        ],
+        "{states:?}"
+    );
+    assert_eq!(states.last().unwrap().1, "Int(1)", "the first phase");
+    for b in ["right claw lands", "drill lands", "drill pullout"] {
+        assert!(
+            fx.iter().any(|f| f == b),
+            "the intro's effects: {b} in {fx:?}"
+        );
+    }
+    assert_eq!(
+        behaviour(&run, "enemy_gate_BOSS_Drill"),
+        "wait to be opened"
+    );
+    for gone in [
+        "enemy_gate_BOSS",
+        "enemy_gate_aux_alcove",
+        "TeleporterStart(1)",
+        "TeleporterEnd(1)",
+    ] {
+        assert_eq!(behaviour(&run, gone), "removed", "{gone}");
+    }
+    let (_, id) = master(&run).expect("the master");
+    let meter = run.vm.local(id, "health meter").map(|v| run.vm.value(v));
+    assert!(
+        !matches!(meter, None | Some(guac_script::Value::Null)),
+        "the boss's health bar made: {meter:?}"
+    );
+    assert_eq!(master_hp(&run), Some(3500), "the boss's health");
+    assert!(cutscene_name(&run).is_none(), "the scene over");
+    assert_eq!(run.health(), hp, "nothing hurt him in the intro");
+    // The slam's first stage marks where it will land.
+    for _ in 0..5u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_eq!(
+        clones_at(&run, "boss_reticle").len(),
+        1,
+        "the slam's reticle"
+    );
+    // The HUD back after the scene.
+    let slam = run.steps;
+    let mut back = None;
+    for _ in 0..1200u32 {
+        if !guacamole::scripts::player_hud_hidden(&run.vm) {
+            back = Some(run.steps);
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!("HUD back at {back:?}, the slam's reticle at {slam}");
+    assert!(back.is_some(), "the HUD back");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// The drill boss's dummies a hero's hits pass to it, each phase's (the
+/// third's are on its listing from AS.1666).
+const BOSS_DUMMIES: [&str; 7] = [
+    "203_phase1_damage_dummy",
+    "203_phase2_damage_dummyA",
+    "203_phase2_damage_dummyB",
+    "203_phase2_damage_dummyC",
+    "203_phase3_damage_dummyA",
+    "203_phase3_damage_dummyB",
+    "203_phase3_damage_dummyC",
+];
+
+/// What a fight with the drill boss did ([`fight_the_boss`]).
+#[derive(Debug, Default)]
+struct BossFought {
+    /// The master's behaviour and phase as they changed: step, behaviour,
+    /// `current phase`.
+    states: Vec<(u32, String, String)>,
+    /// Each hurt he took: step and how much.
+    hurts: Vec<(u32, f32)>,
+    /// The test's write-backs of his health to 270 below 90 (the arena
+    /// gives no food: a kid swaps figures instead).
+    topped: u32,
+    /// The boss's health after each change: step, health.
+    hp: Vec<(u32, i64)>,
+    /// Each slam's landing (its damage dummy made): step and his distance
+    /// from it across the floor then.
+    slams: Vec<(u32, f32)>,
+    /// Whether `done` held before the cap.
+    ended: bool,
+    /// Each music track that started playing, in order (AS.1723).
+    music: Vec<String>,
+}
+
+/// The music tracks (`mu_*`) playing with a rate past 0.
+fn music_playing(run: &Run) -> Vec<String> {
+    run.world
+        .plays()
+        .iter()
+        .filter(|p| run.world.sequences()[p.sequence as usize].rate > 0.0)
+        .filter_map(|p| p.name.clone().filter(|n| n.starts_with("mu_")))
+        .collect()
+}
+
+/// The drill boss fought by a kid's rule until `done` or `cap` steps: with
+/// a slam's warning sphere up he runs out from the master along his line
+/// to 31 m (the slam lands 23.7 m out and hurts within 20 ft of it); else
+/// to the nearest of the boss's dummies standing, hitting it (from 7 m off
+/// one hung high, his lob arcing up to it), else the nearest Fire Chompy
+/// near; his health written back to 270 by the test below 90, each
+/// counted (not food: the arena drops none, so a kid swaps figures).
+fn fight_the_boss(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    cap: u32,
+    done: &dyn Fn(&Run) -> bool,
+) -> BossFought {
+    let mut out = BossFought::default();
+    let start = run.steps;
+    let mut seen_hp = run.health().unwrap_or(0.0);
+    let mut landed = false;
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    loop {
+        if let Some((b, phase, _)) = master_state(run)
+            && out.states.last().is_none_or(|s| s.1 != b || s.2 != phase)
+        {
+            out.states.push((run.steps, b, phase));
+        }
+        if let Some(h) = master_hp(run)
+            && out.hp.last().is_none_or(|l| l.1 != h)
+        {
+            out.hp.push((run.steps, h));
+        }
+        for m in music_playing(run) {
+            if !out.music.contains(&m) {
+                out.music.push(m);
+            }
+        }
+        let me = run.hero().pivot;
+        if let Some(hp) = run.health() {
+            if hp < seen_hp {
+                out.hurts.push((run.steps, seen_hp - hp));
+            }
+            seen_hp = hp;
+        }
+        if done(run) {
+            out.ended = true;
+            return out;
+        }
+        if run.steps >= start + cap {
+            return out;
+        }
+        if top_up(run) {
+            out.topped += 1;
+            seen_hp = run.health().unwrap_or(seen_hp);
+        }
+        if cutscene_name(run).is_some() || guacamole::anchors::scene_holds(&run.vm) {
+            still(run, stops, [false; 4]);
+            continue;
+        }
+        let master_at = master(run).and_then(|(h, _)| run.world.actor(h).map(|a| a.position));
+        let sphere = clones_at(run, "boss_warning_sphere");
+        match clones_at(run, "203_phase1_damage_dummy").first() {
+            Some(d) if !landed => {
+                landed = true;
+                out.slams.push((run.steps, flat(*d, me)));
+            }
+            None => landed = false,
+            _ => {}
+        }
+        let aim = |run: &mut Run, to: Vec3| {
+            let me = run.hero().pivot;
+            run.bench.view = (to.x - me.x).atan2(to.z - me.z).to_degrees();
+            run.bench.hold_view = true;
+        };
+        if let (false, Some(m)) = (sphere.is_empty(), master_at) {
+            let out_to = m + Vec3::new(me.x - m.x, 0.0, me.z - m.z).normalize_or_zero() * 31.0;
+            aim(run, out_to);
+            let push = if flat(out_to, me) > 0.8 { 1.0 } else { 0.0 };
+            step(run, stops, Stick::new(0.0, push), [false; 4]);
+            continue;
+        }
+        let nearest = |run: &Run, names: &[&str]| {
+            names
+                .iter()
+                .flat_map(|n| clones_at(run, n))
+                .filter(|p| (p.y - me.y).abs() < 8.0 && flat(*p, me) < 60.0)
+                .min_by(|a, b| flat(*a, me).total_cmp(&flat(*b, me)))
+        };
+        let swing = run.steps.is_multiple_of(20);
+        if let Some(d) = nearest(run, &BOSS_DUMMIES) {
+            let far = flat(d, me);
+            if d.y - me.y > 2.5 {
+                // One hung high: stood 7 m off it, lobbing.
+                let back = Vec3::new(me.x - d.x, 0.0, me.z - d.z).normalize_or_zero();
+                let back = if back.length() < 0.5 {
+                    Vec3::new(0.0, 0.0, 1.0)
+                } else {
+                    back
+                };
+                let spot = d + back * 7.0;
+                if (far - 7.0).abs() > 0.7 && flat(spot, me) > 0.7 {
+                    aim(run, spot);
+                    step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+                } else {
+                    aim(run, d);
+                    step(
+                        run,
+                        stops,
+                        Stick::new(0.0, 0.15),
+                        [swing, false, false, false],
+                    );
+                }
+            } else {
+                aim(run, d);
+                let push = if far > 2.5 { 1.0 } else { 0.3 };
+                step(
+                    run,
+                    stops,
+                    Stick::new(0.0, push),
+                    [far <= 5.0 && swing, false, false, false],
+                );
+            }
+            continue;
+        }
+        if let Some(c) = nearest(run, &["Enemy_Chompy_Fire"]) {
+            let far = flat(c, me);
+            aim(run, c);
+            let push = if far > 2.5 { 1.0 } else { 0.3 };
+            step(
+                run,
+                stops,
+                Stick::new(0.0, push),
+                [far <= 5.0 && swing, false, false, false],
+            );
+            continue;
+        }
+        still(run, stops, [false; 4]);
+    }
+}
+
+/// [`to_the_boss_floor`]'s run on through the drill boss's intro to its
+/// first slam.
+fn to_the_first_slam(stops: &mut Vec<String>) -> Run {
+    let (mut run, _) = to_the_boss_floor(stops);
+    for _ in 0..2400u32 {
+        if master_state(&run).is_some_and(|s| s.0 == "attack - p1 drill slam") {
+            return run;
+        }
+        still(&mut run, stops, [false; 4]);
+    }
+    panic!("no slam by step {}", run.steps);
+}
+
+/// openspec AS.1664: the drill boss's first phase fought by a kid's rule
+/// from its first slam. Each slam's reticle follows him along his line from
+/// the master, 23.7 m out, under a warning sphere that grows 3 s; run out
+/// past it, he isn't caught. The drill sticks in the floor with its damage
+/// dummy and a hero's hits on the dummy go to the boss; while it's stuck
+/// rocks fly out of the hole, the closets let three Fire Chompies out and a
+/// laser crosses the arena. Under 70% the master plays the change: its
+/// scene, then the jump pads where the two covers stood. Hurts and the
+/// test's health write-backs counted.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_first_phase_fought_to_its_pads() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    let mut scene = None;
+    let fought = fight_the_boss(&mut run, &mut stops, 9000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "transition delay")
+    });
+    for _ in 0..1200u32 {
+        if scene.is_none() && cutscene_name(&run).as_deref() == Some("203 drill boss - P2 CS") {
+            scene = Some(run.steps);
+        }
+        if clones_at(&run, "203_boss_jumppad_L").len() == 1 {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!("states {:?}", fought.states);
+    println!("hp {:?}", fought.hp.iter().step_by(10).collect::<Vec<_>>());
+    println!("slams {:?}", fought.slams);
+    println!("hurts {:?} topped {}", fought.hurts, fought.topped);
+    assert!(fought.ended, "phase 1 over");
+    let slams = fought
+        .states
+        .iter()
+        .filter(|s| s.1 == "attack - p1 drill slam")
+        .count();
+    assert!(slams >= 2, "slams: {slams}");
+    assert!(
+        fought.slams.len() == slams && fought.slams.iter().all(|s| s.1 > 6.1),
+        "run out past each slam's 20 ft: {:?}",
+        fought.slams
+    );
+    assert!(
+        fought.hurts.iter().all(|h| h.1 < 60.0),
+        "rocks and bites only: {:?}",
+        fought.hurts
+    );
+    let hp = fought.hp.last().map(|h| h.1).unwrap_or(i64::MAX);
+    assert!(hp <= 2450 && hp > 2000, "under 70% of 3500: {hp}");
+    assert!(
+        fought.topped <= 3,
+        "the test's health write-backs: {}",
+        fought.topped
+    );
+    // The change: its scene, the pads where the covers stood.
+    assert!(scene.is_some(), "the change's scene");
+    for (pad, at) in [
+        ("203_boss_jumppad_L", Vec3::new(42.95, 57.68, -305.16)),
+        ("203_boss_jumppad_R", Vec3::new(58.53, 57.76, -310.02)),
+    ] {
+        let p = clones_at(&run, pad);
+        assert!(p.len() == 1 && p[0].distance(at) < 1.0, "{pad} at {p:?}");
+        // Its own script running (a pad's has no named behaviour), not an
+        // inert clone.
+        let inert = run.vm.inert();
+        let runs = run.world.clones().into_iter().any(|h| {
+            run.world.name(h) == pad && run.vm.placement_of(h).is_some() && !inert.contains(&h)
+        });
+        assert!(runs, "{pad} runs its script");
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1665: the drill boss's second phase fought by a kid's rule,
+/// on from the first (AS.1664's fight). Each sweep lays the drill along one
+/// side with its three damage dummies on it 3-6 m up; from 7 m off he lobs
+/// at them and the hits go to the boss, the drill staying down through the
+/// window though the boss flinches (its flinch additive, AS.1742); the lasers and the closets'
+/// foes come between. Under 40% of its health the third phase's scene, then
+/// the whip. Hurts and the test's health write-backs counted.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_second_phase_fought_to_its_whip() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    let first = fight_the_boss(&mut run, &mut stops, 9000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "transition delay")
+    });
+    assert!(first.ended, "phase 1 over");
+    let second = fight_the_boss(&mut run, &mut stops, 30000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "attack - p3 drill whip")
+    });
+    let sweeps = second
+        .states
+        .iter()
+        .filter(|s| s.1 == "attack - p2 drill sweep")
+        .count();
+    let hp_at = |at: u32| second.hp.iter().rev().find(|h| h.0 <= at).map(|h| h.1);
+    let p3 = second.states.iter().find(|s| s.2 == "Int(3)").map(|s| s.0);
+    println!("states {:?}", second.states);
+    println!("hp {:?}", second.hp.iter().step_by(10).collect::<Vec<_>>());
+    println!(
+        "hurts {} (max {:?}) topped {}",
+        second.hurts.len(),
+        second.hurts.iter().map(|h| h.1 as i32).max(),
+        second.topped
+    );
+    assert!(second.ended, "the whip reached");
+    assert!(sweeps >= 2, "sweeps: {sweeps}");
+    let low = second.hp.iter().map(|h| h.1).min().unwrap_or(i64::MAX);
+    assert!(low <= 1400 && low > 900, "under 40% of 3500: {low}");
+    // Each window's hits stood: the boss fought down a sweep at a time.
+    let mut down = 0;
+    for w in second.states.windows(2) {
+        if w[0].1 == "attack - p2 drill sweep"
+            && let (Some(a), Some(b)) = (hp_at(w[0].0), hp_at(w[1].0))
+        {
+            down = down.max(a - b);
+        }
+    }
+    assert!(down >= 150, "a sweep's window fought down: {down}");
+    assert!(
+        second.states.iter().any(|s| s.1 == "transition delay"),
+        "the change to the third phase"
+    );
+    assert!(p3.is_some(), "the third phase");
+    assert!(
+        second.topped <= 8,
+        "the test's health write-backs: {}",
+        second.topped
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1666: the drill boss fought by a kid's rule from its first
+/// slam to its death and the level's end. The third phase's whip slams
+/// three places, each leaving a damage dummy on the floor; the closets let
+/// Fire Chompies and a shield swarmer out. At none of its health its death
+/// scene and the final fall; the master, its voice player done, takes
+/// itself off, and `TEMP_trigger_boss`, which waits on that, takes itself
+/// off, records the level's end and the switch goes to the hub. Hurts and
+/// the test's health write-backs (no food: a kid swaps figures) counted
+/// over the whole fight.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_fought_to_its_death_and_the_levels_end() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    let start = run.steps;
+    let fought = fight_the_boss(&mut run, &mut stops, 45000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "new death")
+    });
+    let died = run.steps;
+    println!(
+        "states {:?}",
+        fought
+            .states
+            .iter()
+            .filter(|s| s.1 != "weak ai")
+            .collect::<Vec<_>>()
+    );
+    println!(
+        "hurts {} (max {:?}) topped {}, the death at {died} ({} steps of fight)",
+        fought.hurts.len(),
+        fought.hurts.iter().map(|h| h.1 as i32).max(),
+        fought.topped,
+        died - start
+    );
+    assert!(fought.ended, "the boss died");
+    assert_eq!(master_hp(&run), Some(0), "at none of its health");
+    for phase in [
+        "attack - p1 drill slam",
+        "attack - p2 drill sweep",
+        "attack - p3 drill whip",
+    ] {
+        assert!(fought.states.iter().any(|s| s.1 == phase), "{phase}");
+    }
+    assert!(
+        fought.topped <= 20,
+        "the test's health write-backs: {}",
+        fought.topped
+    );
+    // The death's scene, the final fall, the master gone, the level ended.
+    let (mut scene, mut fall, mut gone, mut recorded) = (None, None, None, None);
+    let mut music = fought.music.clone();
+    while run.world.level_change().is_none() {
+        for m in music_playing(&run) {
+            if !music.contains(&m) {
+                music.push(m);
+            }
+        }
+        assert!(
+            run.steps < died + 3000,
+            "no level change by step {}",
+            run.steps
+        );
+        if scene.is_none() && cutscene_name(&run).as_deref() == Some("203 drill boss - P4 CS") {
+            scene = Some(run.steps);
+        }
+        if fall.is_none() && !clones_at(&run, "203_FinalFallFXs_Controller").is_empty() {
+            fall = Some(run.steps);
+        }
+        if gone.is_none() && master(&run).is_none() {
+            gone = Some(run.steps);
+        }
+        if recorded.is_none() && guacamole::level_end::recorded(&run.vm).is_some() {
+            recorded = Some(run.steps);
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let change = run.world.level_change().cloned().unwrap();
+    println!(
+        "scene {scene:?}, fall {fall:?}, master gone {gone:?}, recorded {recorded:?}, change at {}: {change:?}",
+        run.steps
+    );
+    // AS.1723: the boss's own music, a track a phase, its outro at the
+    // death, and none left playing at the change.
+    println!("music {music:?}, at the change {:?}", music_playing(&run));
+    for track in [
+        "mu_203_drill_boss_03_stage1_156bpm",
+        "mu_203_drill_boss_05_stage2_156bpm",
+        "mu_203_drill_boss_06_stage3_176bpm",
+        "mu_203_drill_boss_07_igc_outro_bed",
+    ] {
+        assert!(music.iter().any(|m| m == track), "{track} in {music:?}");
+    }
+    assert!(
+        music_playing(&run).is_empty(),
+        "the music over at the change"
+    );
+    assert!(scene.is_some(), "the death's scene");
+    assert!(fall.is_some(), "the final fall's effects");
+    assert!(gone.is_some(), "the master took itself off");
+    assert_eq!(behaviour(&run, "TEMP_trigger_boss"), "removed");
+    assert!(recorded.is_some(), "the level end recorded");
+    assert_eq!(change.name, "level_hub_2_stage_1", "back to the hub");
+    let to = guacamole::level_end::recorded(&run.vm).expect("the level end");
+    assert_eq!(change.value, to, "the level end's own string");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// The hero a `Combat - Hurt Creature` call names as its target.
+fn hurt_target(call: &guac_script::CallRecord) -> Option<guac_script::Handle> {
+    match call.var("target")? {
+        guac_script::Recorded::Value(guac_script::Value::Entity(h)) => Some(*h),
+        guac_script::Recorded::Fields(f) => f.iter().find_map(|(k, v)| match v {
+            guac_script::Value::Entity(h) if k == "creature" => Some(*h),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+/// openspec AS.1740: the drill slam's go-here arrows point at the two
+/// covers, and a hero behind the nearer one, on its side away from where
+/// the slam lands, is reached by neither its shockwave (the master's hurt
+/// as its units cross the floor) nor its rocks (each a projectile that
+/// detonates on walls, about 140 a slam, run by the portal manager): both
+/// stop at the cover. Two slams, from the first; the hurts counted by the
+/// script that called the hurt.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_slam_is_hidden_from_behind_the_cover() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    assert!(
+        run.vm.watch_call("Combat - Hurt Creature"),
+        "the hurt macro"
+    );
+    // 2.5 m past the cover's middle.
+    let behind = 2.5f32;
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    let covers = [at(&run, "boss_pipe_ML"), at(&run, "boss_pipe_MR")];
+    let mut read_to = run.vm.steps();
+    let mut rocks = std::collections::HashSet::new();
+    let mut hurts: Vec<(u32, String)> = Vec::new();
+    let (mut slams, mut landed, mut stuck) = (0u32, false, None);
+    let start = run.steps;
+    while run.steps < start + 4000 {
+        for c in run.vm.watched_calls() {
+            if c.step > read_to
+                && c.def.trim() == "Combat - Hurt Creature"
+                && hurt_target(c) == Some(run.hero)
+            {
+                hurts.push((run.steps, run.world.name(c.placement).to_string()));
+            }
+        }
+        read_to = run.vm.steps();
+        for h in run.world.clones() {
+            if run.world.name(h) == "boss_drill_rock" {
+                rocks.insert(h);
+            }
+        }
+        match clones_at(&run, "203_phase1_damage_dummy").first() {
+            Some(_) if !landed => {
+                landed = true;
+                slams += 1;
+            }
+            None => landed = false,
+            _ => {}
+        }
+        let stage = master_state(&run).map(|s| s.2).unwrap_or_default();
+        if slams == 2 && stage == "Int(31)" {
+            stuck = Some(run.steps);
+            break;
+        }
+        // Behind the nearer cover, away from where it lands (the reticle,
+        // then the stuck drill's dummy; before either, the master).
+        let me = run.hero().pivot;
+        let hole = clones_at(&run, "boss_reticle")
+            .first()
+            .copied()
+            .or_else(|| clones_at(&run, "203_phase1_damage_dummy").first().copied())
+            .or_else(|| master(&run).and_then(|(h, _)| run.world.actor(h).map(|a| a.position)));
+        let Some(hole) = hole else {
+            still(&mut run, &mut stops, [false; 4]);
+            continue;
+        };
+        let c = if flat(covers[0], me) < flat(covers[1], me) {
+            covers[0]
+        } else {
+            covers[1]
+        };
+        let spot = c + Vec3::new(c.x - hole.x, 0.0, c.z - hole.z).normalize_or_zero() * behind;
+        run.bench.view = (spot.x - me.x).atan2(spot.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        let push = if flat(spot, me) > 0.6 { 1.0 } else { 0.0 };
+        step(&mut run, &mut stops, Stick::new(0.0, push), [false; 4]);
+    }
+    println!(
+        "slams {slams}, rocks {}, stuck at {stuck:?}, hurts {hurts:?}",
+        rocks.len()
+    );
+    assert!(stuck.is_some(), "two slams landed and stuck");
+    assert!(rocks.len() >= 200, "the rocks flew: {}", rocks.len());
+    let by_slam: Vec<_> = hurts
+        .iter()
+        .filter(|h| h.1 == "boss_drill_master" || h.1 == "Spyro_PortalManager")
+        .collect();
+    assert!(by_slam.is_empty(), "the slam reached him: {by_slam:?}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1723: level 203's music by its own scripts: its music
+/// controller, dynamic sound controller and beat watcher listed, strict
+/// from the level's start, the explore track playing from the start and
+/// nothing stopped. Off the listing the level played no music at all.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_music_plays_from_its_start() {
+    println!("load at start: {}", load());
+    let (mut run, _) = run_on_level(Mode::Strict, LEVEL_203, setup());
+    for _ in 0..2 {
+        run.step().unwrap_or_else(|h| panic!("{h}"));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let mut first = None;
+    for _ in 0..600u32 {
+        run.step().unwrap_or_else(|h| panic!("{h}"));
+        if first.is_none()
+            && music_playing(&run)
+                .iter()
+                .any(|m| m == "mu_203_explore_w_sfx")
+        {
+            first = Some(run.steps);
+        }
+    }
+    println!("explore from {first:?}, playing {:?}", music_playing(&run));
+    assert!(
+        first.is_some_and(|s| s < 60),
+        "the explore track from the start"
+    );
+    assert_eq!(music_playing(&run), ["mu_203_explore_w_sfx"]);
+    // Each of the three running its own script (openspec AS.1822): the
+    // dynamic controller starts the explore track too, so the track alone
+    // doesn't say the music controller is listed.
+    let inert = run.vm.inert();
+    for name in [
+        "Music_Level_Controller",
+        "dynamic_sound_controller",
+        "particle_beat watcher",
+    ] {
+        let (h, _) = run.placed(name);
+        assert!(!inert.contains(&h), "{name} inert");
+        assert!(
+            !["asleep", "removed"].contains(&behaviour(&run, name).as_str()),
+            "{name}: {}",
+            behaviour(&run, name)
+        );
+    }
     println!("load at end: {}", load());
 }
 
@@ -3132,5 +3962,103 @@ fn level_203s_control_room_takes_a_giant_past_its_played_lock() {
     let (run, inside) = pressed_at_the_control_rooms_door(None);
     println!("Eruptor at {} inside {inside}", run.hero().pivot);
     assert!(!inside, "the door holds a small hero");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1821: level 203 from its start to the hub with no put and no
+/// hook, for a host profile whose save session is served each step as the
+/// TV serves it: a level-1 Eruptor by his own play to the control room's
+/// door, its lock listed and played (the talk, the board solved by posted
+/// turns, its own burst and door), the room, the golem's fight, the pads
+/// onto the boss floor, and the drill boss fought by
+/// [`fight_the_boss`]'s rule to its death and the level's change to the hub.
+/// The test's health write-backs (below 90 back to 270 on the walk and in
+/// the fight) are its only writes, the fight's counted. A phone's quit at
+/// the change makes the pause menu's save off the run: 203's adventure done
+/// in it.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_from_its_start_through_its_lock_to_the_boss_death_and_the_hub() {
+    println!("load at start: {}", load());
+    LOCK_PLAYED.set(true);
+    SAVES.set(Some((
+        guacamole::story_save::Session::new(Some("01HOSTPROFILE".into())),
+        Vec::new(),
+    )));
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    assert!(
+        run.world
+            .lock_puzzles
+            .ends
+            .contains(&guacamole::lock_puzzle::WON),
+        "the lock won on its board"
+    );
+    let adventure = match run.vm.global_peek(
+        run.vm
+            .program()
+            .global_named("Current Adventure Title")
+            .unwrap(),
+    ) {
+        Some(guac_script::Value::Object(o)) => run.vm.program().name_of(o).map(str::to_owned),
+        _ => None,
+    }
+    .expect("203's adventure");
+    let fought = fight_the_boss(&mut run, &mut stops, 45000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "new death")
+    });
+    let died = run.steps;
+    println!(
+        "the death at {died}: hurts {} topped {}",
+        fought.hurts.len(),
+        fought.topped
+    );
+    assert!(fought.ended, "the boss died");
+    assert_eq!(master_hp(&run), Some(0));
+    assert!(
+        fought.topped <= 20,
+        "the test's health write-backs: {}",
+        fought.topped
+    );
+    while run.world.level_change().is_none() {
+        assert!(run.steps < died + 3000, "no change by step {}", run.steps);
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let change = run.world.level_change().cloned().unwrap();
+    assert_eq!(change.name, "level_hub_2_stage_1", "back to the hub");
+    let rows = SAVES.with_borrow(|s| s.as_ref().map_or(0, |s| s.1.len()));
+    println!(
+        "{adventure}: {rows} saves written by the change at {}",
+        run.steps
+    );
+    assert!(rows >= 1, "the start's save");
+    // The pause menu's quit at the hub's door, off the run.
+    let mut quitting = SAVES.with_borrow(|s| s.as_ref().unwrap().0.clone());
+    let quit = {
+        let mut spawn = guacamole::scripts::headless_spawner(1 << 50);
+        let mut engine = guacamole::script_engine::NoEngine;
+        let mut host = guacamole::scripts::WorldHost {
+            world: &mut run.world,
+            engine: &mut engine,
+            generator: &mut run.generator,
+            spawn: &mut spawn,
+        };
+        assert!(guacamole::story_save::quit_save_run(
+            &mut run.vm,
+            &mut host,
+            &mut quitting
+        ));
+        quitting.take_write().expect("the quit's save").2
+    };
+    assert!(
+        guacamole::story_save::done(&quit, &adventure),
+        "{adventure} done in the quit's save"
+    );
+    println!(
+        "the quit's save: {adventure} done, resume {:?}",
+        guacamole::story_save::resume(Some(&quit))
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    SAVES.set(None);
     println!("load at end: {}", load());
 }

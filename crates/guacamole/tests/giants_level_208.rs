@@ -3838,3 +3838,44 @@ fn level_208s_pushers_see_a_hero_facing_their_way() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// openspec AS.1820: 208's intro plays an axe wind-up (`AxeThrowWindUp`, a
+/// one-shot) on its Heavy Biclops, scene objects, and waits on with nothing
+/// played on them: each holds the wind-up's last frame
+/// `hands::SCENE_HOLD_STEPS` steps at most (stand-in `scene-hold`), the
+/// count the run notes each step going past it, and back at his idle after
+/// (2.0's pose); held to the scene's next step it stood frozen 5.3 s.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn its_intros_heavy_biclops_hold_a_wind_up_only_a_moment() {
+    println!("load at start: {}", load());
+    let (mut run, _) = run_on_level(Mode::Play, LEVEL_208, setup());
+    let mut most: HashMap<String, u32> = HashMap::new();
+    for k in 0..2200u32 {
+        run.bench.pads[0] = Pad {
+            stick: Stick::new(0.0, 0.0),
+            actions: [false; 4],
+            connected: true,
+        };
+        if k == 2 {
+            run.join().unwrap_or_else(|h| panic!("{h}"));
+        }
+        let stops = run.step_play().unwrap();
+        assert!(stops.is_empty(), "{stops:?}");
+        for (a, (_, n)) in &run.world.scene_held {
+            let name = run.world.name(*a);
+            if name.starts_with("Enemy_Biclops_Heavy") {
+                let m = most.entry(name).or_default();
+                *m = (*m).max(*n);
+            }
+        }
+    }
+    println!("held steps by name {most:?}");
+    assert_eq!(most.len(), 2, "both wind-ups noted: {most:?}");
+    assert!(
+        most.values()
+            .all(|n| *n > guacamole::hands::SCENE_HOLD_STEPS),
+        "counted past the bound: {most:?}"
+    );
+    println!("load at end: {}", load());
+}

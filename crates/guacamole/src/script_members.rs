@@ -14527,6 +14527,81 @@ mod animation_tests {
         assert_eq!(playing(&w), [0, 1, 2, 3]);
     }
 
+    /// openspec AS.1742: a random network's slot is its clip's kind, the
+    /// first choice's, as `clip_infos` reads a palette: a network of
+    /// additive clips (203's drill boss's flinch) started over a whole loop
+    /// leaves it playing, where a network of base clips takes its place.
+    #[test]
+    fn a_networks_slot_is_its_clips_kind() {
+        use guac_ir::palette::{Choice, PaletteSlot, SlotEntry};
+        let mut palette = crate::picks::tests::palette();
+        let choice = |slot: usize, additive: bool, partial: bool| {
+            let SlotEntry::Clip { clip, .. } = &palette.entries[slot].entry else {
+                unreachable!()
+            };
+            Choice {
+                additive,
+                partial,
+                layered: false,
+                motion_extraction: 0,
+                clip: clip.clone(),
+                params: vec![1.0, 0.0, 0.0, 1.0, 1.0],
+            }
+        };
+        let net = |slot: u16, choices: Vec<Choice>| PaletteSlot {
+            slot,
+            name: None,
+            label: None,
+            entry: SlotEntry::Random { choices },
+        };
+        let (flinch, partial, hurt) = (
+            net(8, vec![choice(3, true, false), choice(1, false, false)]),
+            net(9, vec![choice(1, false, true)]),
+            net(10, vec![choice(1, false, false)]),
+        );
+        palette.entries.extend([flinch, partial, hurt]);
+        let infos = crate::scripts::clip_infos(&palette, &[0, 8]);
+        assert_eq!(infos[8].kind, ClipInfo::ADDITIVE, "the first choice's");
+        assert!(infos[8].looping, "the slot's own looping kept");
+        assert_eq!(infos[9].kind, ClipInfo::PARTIAL);
+        assert_eq!(infos[10].kind, ClipInfo::BASE);
+        let (mut w, mut e) = (world(), pit());
+        palette_clips(&mut w);
+        w.set_clip_info(TEMPLATE, infos);
+        let clip = |w: &mut ScriptWorld, slot: u32| {
+            w.objs.value(Object::Clip {
+                template: TEMPLATE,
+                slot,
+            })
+        };
+        let plays = |w: &ScriptWorld, slot: u32| {
+            w.sequences()
+                .iter()
+                .any(|s| s.plays() && w.clip_of(s).is_some_and(|(_, c)| c == slot))
+        };
+        let (idle, flinch, hurt) = (clip(&mut w, 0), clip(&mut w, 8), clip(&mut w, 10));
+        play(&mut w, &mut e, idle);
+        play(&mut w, &mut e, flinch);
+        assert!(
+            plays(&w, 0) && plays(&w, 8),
+            "an additive network leaves it"
+        );
+        play(&mut w, &mut e, hurt);
+        assert!(
+            !plays(&w, 0) && plays(&w, 10),
+            "a base network takes its place"
+        );
+    }
+
+    /// The actor [`palette`] sets up, with a palette of 11 slots' lengths
+    /// and no animation info.
+    fn palette_clips(w: &mut ScriptWorld) {
+        w.set_palette(TEMPLATE, vec![1.0; 11]);
+        let mut c = chompy(Vec3::ZERO, 0.0);
+        c.obj = Some(TEMPLATE);
+        w.actors.insert(C1, c);
+    }
+
     /// openspec AS.442: a play of a clip its palette entry marks looping (a
     /// person's idle, talk or flight) starts a looping sequence, which goes
     /// round again past its end where an unmarked clip's plays once; a

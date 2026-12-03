@@ -124,6 +124,41 @@ pub const ANCHOR_B: [(&str, [f32; 3], f32); 5] = [
 /// creatures set there again at it.
 pub const OPENING: u32 = 480;
 
+/// The actors the running cutscene holds as its objects (the cutscene
+/// system's `cs control data`'s current cutscene's `cutscene objects`,
+/// each its `actor`, or its `obj data`'s), none with no cutscene up: what
+/// its steps play their clips on (openspec AS.1742).
+pub fn scene_objects(vm: &Vm) -> Vec<guac_script::Handle> {
+    let Some(cs) = vm
+        .program()
+        .global_named("cs control data")
+        .and_then(|g| vm.global_peek(g))
+        .and_then(|d| vm.field(d, "current cs"))
+        .filter(|v| *v != Value::Null)
+    else {
+        return Vec::new();
+    };
+    let objects = vm
+        .field(cs, "cutscene objects")
+        .and_then(|set| vm.set(set).map(<[Value]>::to_vec))
+        .unwrap_or_default();
+    let mut out: Vec<guac_script::Handle> = objects
+        .into_iter()
+        .filter_map(|o| {
+            let actor = vm
+                .field(o, "actor")
+                .or_else(|| vm.field(o, "obj data").and_then(|d| vm.field(d, "actor")));
+            match actor.map(|a| vm.value(a)) {
+                Some(Value::Entity(h)) => Some(h),
+                _ => None,
+            }
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Whether a scene holds the game: the cutscene system's `Cutscene State`
 /// past 0, as the run holds it (none made yet: no scene). The route waits
 /// on it before setting him down at anchor B (openspec AR.17,
