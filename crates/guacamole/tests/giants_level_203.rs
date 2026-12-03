@@ -3401,3 +3401,107 @@ fn level_203s_drill_boss_fought_to_its_death_and_the_levels_end() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// The hero a `Combat - Hurt Creature` call names as its target.
+fn hurt_target(call: &guac_script::CallRecord) -> Option<guac_script::Handle> {
+    match call.var("target")? {
+        guac_script::Recorded::Value(guac_script::Value::Entity(h)) => Some(*h),
+        guac_script::Recorded::Fields(f) => f.iter().find_map(|(k, v)| match v {
+            guac_script::Value::Entity(h) if k == "creature" => Some(*h),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+/// openspec AS.1740: the drill slam's go-here arrows point at the two
+/// covers, and a hero behind the nearer one, on its side away from where
+/// the slam lands, is reached by neither its shockwave (the master's hurt
+/// as its units cross the floor) nor its rocks (each a projectile that
+/// detonates on walls, about 140 a slam, run by the portal manager): both
+/// stop at the cover. Two slams, from the first; the hurts counted by the
+/// script that called the hurt.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_slam_is_hidden_from_behind_the_cover() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    assert!(
+        run.vm.watch_call("Combat - Hurt Creature"),
+        "the hurt macro"
+    );
+    // 2.5 m past the cover's middle.
+    let behind = 2.5f32;
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    let covers = [at(&run, "boss_pipe_ML"), at(&run, "boss_pipe_MR")];
+    let mut read_to = run.vm.steps();
+    let mut rocks = std::collections::HashSet::new();
+    let mut hurts: Vec<(u32, String)> = Vec::new();
+    let (mut slams, mut landed, mut stuck) = (0u32, false, None);
+    let start = run.steps;
+    while run.steps < start + 4000 {
+        for c in run.vm.watched_calls() {
+            if c.step > read_to
+                && c.def.trim() == "Combat - Hurt Creature"
+                && hurt_target(c) == Some(run.hero)
+            {
+                hurts.push((run.steps, run.world.name(c.placement).to_string()));
+            }
+        }
+        read_to = run.vm.steps();
+        for h in run.world.clones() {
+            if run.world.name(h) == "boss_drill_rock" {
+                rocks.insert(h);
+            }
+        }
+        match clones_at(&run, "203_phase1_damage_dummy").first() {
+            Some(_) if !landed => {
+                landed = true;
+                slams += 1;
+            }
+            None => landed = false,
+            _ => {}
+        }
+        let stage = master_state(&run).map(|s| s.2).unwrap_or_default();
+        if slams == 2 && stage == "Int(31)" {
+            stuck = Some(run.steps);
+            break;
+        }
+        // Behind the nearer cover, away from where it lands (the reticle,
+        // then the stuck drill's dummy; before either, the master).
+        let me = run.hero().pivot;
+        let hole = clones_at(&run, "boss_reticle")
+            .first()
+            .copied()
+            .or_else(|| clones_at(&run, "203_phase1_damage_dummy").first().copied())
+            .or_else(|| master(&run).and_then(|(h, _)| run.world.actor(h).map(|a| a.position)));
+        let Some(hole) = hole else {
+            still(&mut run, &mut stops, [false; 4]);
+            continue;
+        };
+        let c = if flat(covers[0], me) < flat(covers[1], me) {
+            covers[0]
+        } else {
+            covers[1]
+        };
+        let spot = c + Vec3::new(c.x - hole.x, 0.0, c.z - hole.z).normalize_or_zero() * behind;
+        run.bench.view = (spot.x - me.x).atan2(spot.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        let push = if flat(spot, me) > 0.6 { 1.0 } else { 0.0 };
+        step(&mut run, &mut stops, Stick::new(0.0, push), [false; 4]);
+    }
+    println!(
+        "slams {slams}, rocks {}, stuck at {stuck:?}, hurts {hurts:?}",
+        rocks.len()
+    );
+    assert!(stuck.is_some(), "two slams landed and stuck");
+    assert!(rocks.len() >= 200, "the rocks flew: {}", rocks.len());
+    let by_slam: Vec<_> = hurts
+        .iter()
+        .filter(|h| h.1 == "boss_drill_master" || h.1 == "Spyro_PortalManager")
+        .collect();
+    assert!(by_slam.is_empty(), "the slam reached him: {by_slam:?}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
