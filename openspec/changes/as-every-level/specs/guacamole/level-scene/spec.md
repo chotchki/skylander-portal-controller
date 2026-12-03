@@ -904,8 +904,12 @@ Each HUD bar's fill SHALL draw inside its gold border's rounded inside at every 
 A level's boss SHALL run on its own scripts from the trigger that starts it: its intro over the hero's move onto its arena, each phase's attacks and the place a hero's hits reach it, each change's scene, its death and the level's end its trigger waits on. A clip a boss holds through a phase SHALL come back after a flinch, so what hangs on it stays where the phase put it.
 
 #### Scenario: Level 203's drill boss
-- **WHEN** a level-1 hero on level 203's boss floor runs out past each slam and hits the drill's dummies in each phase
+- **WHEN** a level-1 hero on level 203's boss floor runs out past each slam and hits the drill's dummies in each phase, his health written back to 270 below 90 by the test (12 times; the arena gives no food)
 - **THEN** the boss goes through its three phases to its death, and the level ends to the hub
+
+#### Scenario: Level 203's slam hidden behind a cover
+- **WHEN** a hero stands behind the cover the slam's arrows point at, on its side away from where it lands, through two slams
+- **THEN** neither the slam's shockwave nor any of its 279 rocks hurts him
 
 ### Requirement: A puzzle lock's board plays by turns and gravity
 A lock puzzle SHALL play on the board its level defines, read at run time: the player turns the board a quarter turn left or right, and after each turn the gremlin falls along the new down until the cell before the first solid one, collecting every orb on his way. All orbs collected wins and rates the turns against the board's three counts; a quit leaves the lock standing. A board holding a piece the TV doesn't play SHALL quit at once.
