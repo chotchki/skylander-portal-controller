@@ -16,13 +16,14 @@
 //!   green disc; the turns under it, and once won the rating. The panel
 //!   keeps one width, so its lines changing don't shift it sideways.
 //! - **A board that can't be played** (a piece the rules don't take yet)
-//!   quits at once; a line says so for [`NOTICE_STEPS`] (AS.1714).
+//!   quits at once; a line says so for
+//!   [`guacamole::lock_puzzle::NOTICE_STEPS`] (AS.1714).
 
 use std::time::Duration;
 
 use bevy::math::CompassOctant;
 use bevy::prelude::*;
-use guacamole::lock_puzzle::{Live, NOTICE_STEPS, Phase, Press};
+use guacamole::lock_puzzle::{Live, Phase, Press};
 use guacamole::lock_rules::{Cell, Puzzle, Turn};
 use guacamole::scripts::ScriptWorld;
 
@@ -425,6 +426,7 @@ fn show_notice(
 
 #[cfg(test)]
 mod tests {
+    use guacamole::lock_puzzle::NOTICE_STEPS;
     use guacamole::lock_rules::Board;
 
     use super::*;
