@@ -109,6 +109,9 @@ pub struct Bench {
     /// camera's view, every run but those judging the scripts' camera.
     pub hold_view: bool,
     pub pads: [Pad; 2],
+    /// The rest of each pad (openspec AS.1840): the right stick, the
+    /// shoulders by name and the clicks the war machine reads.
+    pub rest: [guacamole::script_engine::PadRest; 2],
     /// The bodies in the seam now, by actor: the heroes and the awake
     /// creatures, as the TV keeps them (openspec AS.85: an actor asleep or
     /// taken off has none, so the scripts' engine knows it by none).
@@ -498,6 +501,7 @@ impl Run {
     pub fn step_with(&mut self, then: &mut guac_script::Native<'_>) -> Result<(), Halt> {
         let pads = self.bench.pads;
         self.world.read_pads(pads);
+        self.world.read_pad_rest(self.bench.rest);
         self.vm.set_activity(&self.world.activity(&mut self.bench));
         // The frame's slides and the walk in the original's order, the
         // player loop's slices in their places (openspec AH.59).
@@ -577,8 +581,10 @@ impl Run {
         if self.world.lock_puzzles.holds() {
             self.world.lock_puzzles.read_pads(&pads);
             self.world.read_pads([Pad::default(); 2]);
+            self.world.read_pad_rest(Default::default());
         } else {
             self.world.read_pads(pads);
+            self.world.read_pad_rest(self.bench.rest);
         }
         self.vm.set_activity(&self.world.activity(&mut self.bench));
         let joined = self.minion.is_some();
@@ -1896,6 +1902,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
         view: 15.0,
         hold_view: true,
         pads: [Pad::default(); 2],
+        rest: Default::default(),
         bodies: HashMap::new(),
         ids: HashMap::new(),
         props,

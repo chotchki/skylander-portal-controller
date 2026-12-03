@@ -317,6 +317,8 @@ mod tests {
             pressed,
             held: [false; 4],
             shoulders: [false; 4],
+            right: Vec2::ZERO,
+            clicks: [false; 2],
         };
         let seat = level.seat_mut().unwrap();
         seat.step(

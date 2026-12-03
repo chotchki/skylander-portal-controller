@@ -69,7 +69,7 @@ use tracing::{info, warn};
 use crate::frame::Frame;
 use crate::player_loop::PlayerLoop;
 use crate::script_engine::{
-    Actor, Angles, Engine, Light, NoEngine, NodePose, Object, Objects, Pad, Physics, Sequence,
+    Actor, Angles, Engine, Light, NoEngine, NodePose, Object, Objects, Pad, PadRest, Physics, Sequence,
     Solid,
 };
 use crate::script_members::Member;
@@ -564,6 +564,10 @@ pub struct ScriptWorld {
     /// The pads as this step reads them, and as the step before did.
     pub(crate) pads: [Pad; 2],
     pub(crate) pads_before: [Pad; 2],
+    /// The rest of each pad the war machine reads (openspec AS.1840), and
+    /// the step before's.
+    pub(crate) rest: [PadRest; 2],
+    pub(crate) rest_before: [PadRest; 2],
     /// Each pad's accept (its bottom face button) as the player holds it,
     /// whoever the pad walks, and the step before's (openspec AS.368: the
     /// card loot's reports read the controller's accept, which the TV's
@@ -1094,6 +1098,8 @@ impl ScriptWorld {
             nodes: HashMap::new(),
             pads: [Pad::default(); 2],
             pads_before: [Pad::default(); 2],
+            rest: [PadRest::default(); 2],
+            rest_before: [PadRest::default(); 2],
             accept: [false; 2],
             accept_before: [false; 2],
             cancel: [false; 2],
@@ -2063,6 +2069,14 @@ impl ScriptWorld {
         self.accept = [pads[0].actions[0], pads[1].actions[0]];
         self.cancel_before = self.cancel;
         self.cancel = [pads[0].actions[2], pads[1].actions[2]];
+    }
+
+    /// The rest of the pads the next step reads (openspec AS.1840), after
+    /// [`Self::read_pads`]: the step before's become the ones a press is
+    /// told from.
+    pub fn read_pad_rest(&mut self, rest: [PadRest; 2]) {
+        self.rest_before = self.rest;
+        self.rest = rest;
     }
 
     /// Each pad's accept as the player holds it, after [`Self::read_pads`]:
@@ -4645,6 +4659,8 @@ pub fn smash_config(mode: Mode) -> Config {
     // What AS.11's every-level run reaches past those (openspec AS.37): a
     // table the VM lane grows reaches the TV only once it's named here.
     members::register(&mut c.members, members::LEVELS);
+    // The war machine's controls (openspec AS.1840).
+    members::register(&mut c.members, members::WAR_MACHINE);
     // `animationinfo.ambient` on the host, over the creatures' cell
     // (openspec AS.1339): kept as a cell it read nothing whatever the host
     // answered, so a turn's `with anim` of it played no idle on the disc.

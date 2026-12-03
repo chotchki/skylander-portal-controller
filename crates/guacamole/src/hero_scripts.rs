@@ -121,7 +121,8 @@ use serde::Serialize;
 use tracing::{info, warn};
 
 use crate::hero::{
-    CameraScripts, FollowCamera, HeroActions, HeroBody, HeroGaits, HeroInput, ScriptedHero,
+    CameraScripts, FollowCamera, HeroActions, HeroBody, HeroGaits, HeroInput, HeroRest,
+    ScriptedHero,
 };
 use crate::level::{LEVEL_LAYER, Level};
 use crate::pad::LevelPads;
@@ -1542,6 +1543,7 @@ fn attack_buttons(joined: bool, held: [bool; 4]) -> [bool; 4] {
 pub(crate) fn feed_pads(
     world: &mut ScriptWorld,
     stick: guac_motion::stick::Stick,
+    rest: guacamole::script_engine::PadRest,
     held: [bool; 4],
     joined: bool,
     walking: bool,
@@ -1553,6 +1555,12 @@ pub(crate) fn feed_pads(
             connected: walking,
         },
         Pad::default(),
+    ]);
+    // The rest of the walking pad as its attacks: his alone (openspec
+    // AS.1840, the war machine's aim, punch and shockwave).
+    world.read_pad_rest([
+        if joined { rest } else { Default::default() },
+        Default::default(),
     ]);
     world.hold_accept([held[0], false]);
     world.hold_cancel([held[2], false]);
@@ -1574,12 +1582,13 @@ pub(crate) fn step_scripts(
     mut steps: Option<ResMut<ScriptSteps>>,
     log: Res<ScriptLog>,
     mut earning: Option<ResMut<Earning>>,
-    (level, real, mut camera, camera_placements, play): (
+    (level, real, mut camera, camera_placements, play, pad_rest): (
         Res<Level>,
         Res<Time<Real>>,
         ResMut<CameraScripts>,
         Option<Res<CameraPlacements>>,
         Option<Res<crate::play::Play>>,
+        Option<Res<HeroRest>>,
     ),
     (mut story, choice, mut waited, mut asked_at): (
         Option<ResMut<crate::story::Story>>,
@@ -1856,7 +1865,8 @@ pub(crate) fn step_scripts(
     // joined yet, or whose join failed or whose script stopped, reads none,
     // so nothing of his file the VM still ticks throws for him.
     let his = joined.is_some() && run.is_some();
-    feed_pads(&mut world, input.0.stick, held, his, walking);
+    let rest = pad_rest.map(|r| r.0).unwrap_or_default();
+    feed_pads(&mut world, input.0.stick, rest, held, his, walking);
     // What the run's log shows of the step: his attacks, as the run reads them.
     let held = attack_buttons(his, held);
     // The walk in the original's order (openspec AH.59, [`guacamole::frame`]):
@@ -2893,7 +2903,7 @@ mod tests {
         let mut w = ScriptWorld::new(&Files::default(), &HashMap::new(), [0; 7]);
         let still = guac_motion::stick::Stick::new(0.0, 0.0);
         let south = [true, false, false, false];
-        feed_pads(&mut w, still, [false; 4], false, true);
+        feed_pads(&mut w, still, Default::default(), [false; 4], false, true);
         feed_pads(&mut w, still, south, false, true);
         assert_eq!(
             w.pads_read(),

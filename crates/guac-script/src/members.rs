@@ -2546,6 +2546,88 @@ pub const LEVELS: &[Registered] = &[
     ),
 ];
 
+/// The war machine's controls (openspec AS.1840), the host's: level 209's
+/// machine aims on the right stick (`alt stick`, the PS3's pick by `system.
+/// hardware platform`), punches and sends its shockwave on the shoulders
+/// read by name through the pad as a standard controller (`360 / ps`), and
+/// reads the Wii remote's two buttons (`wii`) and the sticks' clicks only
+/// under its debug switch. As aj-vm's live table registers them.
+pub const WAR_MACHINE: &[Registered] = &[
+    m(
+        "scriptcontroller",
+        "alt stick",
+        "JoystickMeasurement",
+        "",
+        0.0,
+        0.0,
+        Host,
+    ),
+    m(
+        "scriptcontroller",
+        "360 / ps",
+        "StandardController",
+        "",
+        0.0,
+        0.0,
+        Host,
+    ),
+    m("scriptcontroller", "wii", "WiiController", "", 0.0, 0.0, Host),
+    m(
+        "standardcontroller",
+        "l1 button",
+        "ButtonMeasurement",
+        "",
+        0.0,
+        0.0,
+        Host,
+    ),
+    m(
+        "standardcontroller",
+        "r1 button",
+        "ButtonMeasurement",
+        "",
+        0.0,
+        0.0,
+        Host,
+    ),
+    m(
+        "standardcontroller",
+        "l2 button",
+        "ButtonMeasurement",
+        "",
+        0.0,
+        0.0,
+        Host,
+    ),
+    m(
+        "standardcontroller",
+        "r2 button",
+        "ButtonMeasurement",
+        "",
+        0.0,
+        0.0,
+        Host,
+    ),
+    m(
+        "wiicontroller",
+        "button 1",
+        "ButtonMeasurement",
+        "",
+        0.0,
+        0.0,
+        Host,
+    ),
+    m(
+        "wiicontroller",
+        "button 2",
+        "ButtonMeasurement",
+        "",
+        0.0,
+        0.0,
+        Host,
+    ),
+];
+
 /// The sounds' members on the host (openspec AR.10), as aj-vm's live table
 /// registers them: every `soundinfo` member of a sound (its settings, read
 /// as the sounds part holds them and written for later plays and the ones

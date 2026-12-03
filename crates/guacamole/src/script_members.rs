@@ -240,6 +240,16 @@ pub(crate) enum Member {
     InactiveController,
     Pad(Button),
     MainStick,
+    /// `scriptcontroller.alt stick`, `360 / ps` and `wii` (openspec
+    /// AS.1840): the right stick, the pad as a standard controller and as
+    /// the Wii's remote.
+    AltStick,
+    StandardPad,
+    WiiPad,
+    /// `standardcontroller.l1 button` and the like, by [`Button::Shoulder`]'s
+    /// index; `wiicontroller.button 1` and `2` by [`Button::Wii`]'s.
+    Shoulder(u8),
+    WiiButton(u8),
     PressureState,
     PressureValue,
     StickX,
@@ -583,6 +593,23 @@ impl Member {
             add("scriptcontroller", name, Member::Pad(b));
         }
         add("scriptcontroller", "main stick", Member::MainStick);
+        // The war machine's controls (openspec AS.1840).
+        add("scriptcontroller", "alt stick", Member::AltStick);
+        add("scriptcontroller", "360 / ps", Member::StandardPad);
+        add("scriptcontroller", "wii", Member::WiiPad);
+        for (i, name) in ["l1 button", "r1 button", "l2 button", "r2 button"]
+            .into_iter()
+            .enumerate()
+        {
+            add("standardcontroller", name, Member::Shoulder(i as u8));
+        }
+        for n in 1..=2u8 {
+            add(
+                "wiicontroller",
+                &format!("button {n}"),
+                Member::WiiButton(n),
+            );
+        }
         add("buttonmeasurement", "pressure state", Member::PressureState);
         add("buttonmeasurement", "pressure value", Member::PressureValue);
         add("joystickmeasurement", "x", Member::StickX);
@@ -629,8 +656,26 @@ pub(crate) fn served(pad: &crate::script_engine::Pad, b: Button) -> bool {
         | Button::DpadLeft
         | Button::DpadRight
         | Button::DpadUp
-        | Button::DpadDown => false,
+        | Button::DpadDown
+        | Button::Shoulder(_)
+        | Button::Wii(_) => false,
     }
+}
+
+/// What a pad's rest holds for `object` (openspec AS.1840): a stick's
+/// click (its `pressure state`) or a shoulder read by name, by its pad;
+/// none for any other object. The Wii remote's buttons are never down.
+fn rest_held(object: Object) -> Option<(u8, fn(&crate::script_engine::PadRest) -> bool)> {
+    Some(match object {
+        Object::Stick(pad) => (pad, |r| r.clicks[0]),
+        Object::AltStick(pad) => (pad, |r| r.clicks[1]),
+        Object::Button(pad, Button::Shoulder(0)) => (pad, |r| r.shoulders[0]),
+        Object::Button(pad, Button::Shoulder(1)) => (pad, |r| r.shoulders[1]),
+        Object::Button(pad, Button::Shoulder(2)) => (pad, |r| r.shoulders[2]),
+        Object::Button(pad, Button::Shoulder(3)) => (pad, |r| r.shoulders[3]),
+        Object::Button(pad, Button::Wii(_)) => (pad, |_| false),
+        _ => return None,
+    })
 }
 
 /// `pressure state`'s labels: just released, released, pressed, just
@@ -2198,6 +2243,52 @@ impl ScriptWorld {
                 let pad = self.pad_of(recv).ok_or(HostFault::Nothing)?;
                 self.objs.value(Object::Stick(pad))
             }
+            Member::AltStick => {
+                let pad = self.pad_of(recv).ok_or(HostFault::Nothing)?;
+                self.objs.value(Object::AltStick(pad))
+            }
+            Member::StandardPad => {
+                let pad = self.pad_of(recv).ok_or(HostFault::Nothing)?;
+                self.objs.value(Object::Standard(pad))
+            }
+            Member::WiiPad => {
+                let pad = self.pad_of(recv).ok_or(HostFault::Nothing)?;
+                self.objs.value(Object::Wii(pad))
+            }
+            Member::Shoulder(i) => {
+                let Some(Object::Standard(pad)) = object else {
+                    return Err(HostFault::Nothing);
+                };
+                self.objs.value(Object::Button(pad, Button::Shoulder(i)))
+            }
+            Member::WiiButton(n) => {
+                let Some(Object::Wii(pad)) = object else {
+                    return Err(HostFault::Nothing);
+                };
+                self.objs.value(Object::Button(pad, Button::Wii(n)))
+            }
+            // A stick's click, or a shoulder read by name (openspec
+            // AS.1840): off the pad's rest.
+            Member::PressureState | Member::PressureValue
+                if object.and_then(rest_held).is_some() =>
+            {
+                let Some((pad, held)) = object.and_then(rest_held) else {
+                    return Err(HostFault::Nothing);
+                };
+                let i = usize::from(pad);
+                let (was, now) = if pad == u8::MAX {
+                    (false, false)
+                } else {
+                    (
+                        self.rest_before.get(i).is_some_and(held),
+                        self.rest.get(i).is_some_and(held),
+                    )
+                };
+                match m {
+                    Member::PressureState => Value::Int(pressure(was, now)),
+                    _ => Value::Float(if now { 1.0 } else { 0.0 }),
+                }
+            }
             Member::PressureState | Member::PressureValue => {
                 let Some(Object::Button(pad, b)) = object else {
                     return Err(HostFault::Nothing);
@@ -2239,18 +2330,27 @@ impl ScriptWorld {
             | Member::StickHeading
             | Member::StickMagnitude
             | Member::StickConnection => {
-                let Some(Object::Stick(pad)) = object else {
-                    return Err(HostFault::Nothing);
+                let (pad, right) = match object {
+                    Some(Object::Stick(pad)) => (pad, false),
+                    Some(Object::AltStick(pad)) => (pad, true),
+                    _ => return Err(HostFault::Nothing),
                 };
                 let p = if pad == u8::MAX {
                     crate::script_engine::Pad::default()
                 } else {
                     self.pads.get(usize::from(pad)).copied().unwrap_or_default()
                 };
-                let push = p.stick.push(0.0);
+                let stick = if right {
+                    self.rest
+                        .get(usize::from(pad))
+                        .map_or(guac_motion::stick::Stick::CENTRED, |r| r.right)
+                } else {
+                    p.stick
+                };
+                let push = stick.push(0.0);
                 match m {
-                    Member::StickX => Value::Float(p.stick.x),
-                    Member::StickY => Value::Float(p.stick.y),
+                    Member::StickX => Value::Float(stick.x),
+                    Member::StickY => Value::Float(stick.y),
                     Member::StickHeading => {
                         Value::Float(if push.held() { push.heading } else { 0.0 })
                     }

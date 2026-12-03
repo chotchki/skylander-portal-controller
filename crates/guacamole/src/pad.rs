@@ -152,6 +152,10 @@ pub(crate) struct PadFrame<Id> {
     pub(crate) held: [bool; 4],
     /// The shoulders held, in [`SHOULDERS`]' order.
     pub(crate) shoulders: [bool; 4],
+    /// The right stick, raw, and the two sticks' clicks held (openspec
+    /// AS.1840: the war machine aims on the right stick).
+    pub(crate) right: Vec2,
+    pub(crate) clicks: [bool; 2],
 }
 
 impl PadFrame<Entity> {
@@ -162,6 +166,8 @@ impl PadFrame<Entity> {
             pressed: pad.get_just_pressed().copied().collect(),
             held: Face::ALL.map(|f| pad.pressed(f.button())),
             shoulders: SHOULDERS.map(|b| pad.pressed(b)),
+            right: pad.right_stick(),
+            clicks: [GamepadButton::LeftThumb, GamepadButton::RightThumb].map(|b| pad.pressed(b)),
         }
     }
 }
@@ -197,6 +203,9 @@ pub(crate) struct HeroPad {
     /// a press and its release inside one frame shows here and nowhere else
     /// (pad-input's Every press counts).
     pub(crate) taps: [bool; 8],
+    /// The right stick and the sticks' clicks (openspec AS.1840).
+    pub(crate) right: Stick,
+    pub(crate) clicks: [bool; 2],
 }
 
 impl HeroPad {
@@ -205,7 +214,19 @@ impl HeroPad {
         buttons: [false; 4],
         shoulders: [false; 4],
         taps: [false; 8],
+        right: Stick::CENTRED,
+        clicks: [false; 2],
     };
+
+    /// What the scripts' war machine reads past the attacks (openspec
+    /// AS.1840): the right stick, the shoulders by name, the clicks.
+    pub(crate) fn rest(&self) -> guacamole::script_engine::PadRest {
+        guacamole::script_engine::PadRest {
+            right: self.right,
+            shoulders: self.shoulders,
+            clicks: self.clicks,
+        }
+    }
 
     /// The attacks held ([`actions`]).
     pub(crate) fn actions(&self) -> [bool; 4] {
@@ -352,6 +373,8 @@ impl<Id: Copy + Eq + std::fmt::Debug> Seat<Id> {
                     taps: std::array::from_fn(|i| {
                         !took && !self.swallowed[i] && walking.pressed(HERO_BUTTONS[i])
                     }),
+                    right: Stick::new(walking.right.x, walking.right.y),
+                    clicks: walking.clicks,
                 }
             }
         };
@@ -624,6 +647,8 @@ mod tests {
             pressed: Vec::new(),
             held: [false; 4],
             shoulders: [false; 4],
+            right: Vec2::ZERO,
+            clicks: [false; 2],
         }
     }
 
