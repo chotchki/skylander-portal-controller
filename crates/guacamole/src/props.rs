@@ -688,8 +688,7 @@ pub fn solid_kind(shape: Shape) -> SolidKind {
 /// original's shape for its `CollisionInfo` at its scale, turned by its own
 /// angles then the placement's and set on the placement's pivot, 0.05 m
 /// smaller for the world (the hero's query shape takes it); a kinematic body
-/// when solid or an actor surface ([`actor_body`]'s rule), a sensor when
-/// neither, nothing for a shapeless or mesh-typed one.
+/// when solid, a sensor when not, nothing for a shapeless or mesh-typed one.
 pub fn solid(placement: &Placement, solid: &Solid) -> Option<Body> {
     let havok = SolidInfo {
         kind: solid_kind(solid.shape),
@@ -706,7 +705,7 @@ pub fn solid(placement: &Placement, solid: &Solid) -> Option<Body> {
     );
     Some(Body {
         id: BodyId(PROP_BODIES + placement.object),
-        kind: if solid.solid || solid.actor_surface {
+        kind: if solid.solid {
             BodyKind::Kinematic
         } else {
             BodyKind::Sensor
