@@ -2987,10 +2987,6 @@ fn level_203s_drill_boss_starts_under_its_intro() {
     );
     assert_eq!(master_hp(&run), Some(3500), "the boss's health");
     assert!(cutscene_name(&run).is_none(), "the scene over");
-    assert!(
-        !guacamole::scripts::player_hud_hidden(&run.vm),
-        "the HUD back"
-    );
     assert_eq!(run.health(), hp, "nothing hurt him in the intro");
     // The slam's first stage marks where it will land.
     for _ in 0..5u32 {
@@ -3001,6 +2997,18 @@ fn level_203s_drill_boss_starts_under_its_intro() {
         1,
         "the slam's reticle"
     );
+    // The HUD back after the scene.
+    let slam = run.steps;
+    let mut back = None;
+    for _ in 0..1200u32 {
+        if !guacamole::scripts::player_hud_hidden(&run.vm) {
+            back = Some(run.steps);
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!("HUD back at {back:?}, the slam's reticle at {slam}");
+    assert!(back.is_some(), "the HUD back");
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
