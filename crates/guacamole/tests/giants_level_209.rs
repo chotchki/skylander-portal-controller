@@ -30,6 +30,10 @@ const AREA_1: Vec3 = Vec3::new(126.588, 19.855, 748.710);
 /// The two copters that hover and fight the machine until shot down.
 const FIGHTERS: [&str; 2] = ["Enemy_Copter(13)", "Enemy_Copter(15)"];
 
+/// The machine's shot: the common turret's fire projectile, its game's
+/// attack (`New Turret - Attack`).
+const SHOT: &str = "New_Turret_Projectile_Fire";
+
 /// Steps a ride may stand with the machine unmoved before it counts as a
 /// stall (10 s), once its turret is active.
 const STALL: u32 = 600;
@@ -178,7 +182,9 @@ fn aim(run: &Run) -> Option<Stick> {
 #[derive(Clone, Copy, PartialEq)]
 enum Play {
     /// The right stick on the nearest fighter, the bottom face held down
-    /// (the machine fires while it's held).
+    /// (the machine fires while it's held), the left face pressed every
+    /// 1.5 s (its punch) and the right face every 5 s (its shockwave, once
+    /// its power is up).
     Fight,
     /// Nothing at all.
     Idle,
@@ -192,6 +198,13 @@ struct Ride {
     killed: i32,
     /// The furthest the torso turned off the machine's own facing, degrees.
     turned: f32,
+    /// The furthest the machine's own turn buffer went, the script's sum of
+    /// the right stick's pushes.
+    buffer: f32,
+    /// The furthest a shot flew from the torso, metres.
+    flew: f32,
+    /// Steps a shockwave (`SmartBombActor` clone) stood.
+    bombs: usize,
 }
 
 /// The ride from an active turret to the set-down at the first area, the
@@ -200,13 +213,27 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
     let c = Stick::new(0.0, 0.0);
     let id = run.placement(MACHINE);
     let (mut last, mut unmoved, mut turned) = (Vec3::ZERO, 0u32, 0.0f32);
+    let (mut buffer, mut flew) = (0.0f32, 0.0f32);
+    let template = |name: &str| {
+        run.files
+            .placed
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.obj)
+    };
+    let (bullet, bomb) = (template(SHOT), template("SmartBombActor"));
+    let mut bombs = 0usize;
+    let mut power = 0i32;
     let started = run.steps;
-    for _ in 0..12_000u32 {
+    for k in 0..12_000u32 {
         if run.vm.removed(id) && !run.hero().hung {
             break;
         }
         let (stick, actions) = match play {
-            Play::Fight => (aim(run).unwrap_or(c), [true, false, false, false]),
+            Play::Fight => (
+                aim(run).unwrap_or(c),
+                [true, k % 90 == 45, k % 300 == 150, false],
+            ),
             Play::Idle => (c, [false; 4]),
         };
         step(run, stops, c, stick, actions);
@@ -216,6 +243,22 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
                 .actor(run.placed(MACHINE).0)
                 .map_or(facing, |a| a.angles.facing);
             turned = turned.max(((facing - base + 540.0).rem_euclid(360.0) - 180.0).abs());
+            for (_, a) in run.world.actors() {
+                if a.template.is_some() && a.template == bullet && !a.removed {
+                    flew = flew.max(a.position.distance(at));
+                }
+                if a.template.is_some() && a.template == bomb && !a.removed {
+                    bombs += 1;
+                }
+            }
+            if let Some(Value::Int(p)) = run.vm.local(id, "powervalue").map(|v| run.vm.value(v)) {
+                power = power.max(p);
+            }
+            match run.vm.local(id, "turnbuffer").map(|v| run.vm.value(v)) {
+                Some(Value::Float(b)) => buffer = buffer.max(b.abs()),
+                Some(Value::Int(b)) => buffer = buffer.max(b.unsigned_abs() as f32),
+                _ => {}
+            }
             unmoved = if at.distance(last) < 0.01 {
                 unmoved + 1
             } else {
@@ -229,6 +272,7 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
             );
         }
     }
+    println!("power {power} at most");
     for f in FIGHTERS {
         println!(
             "{f}: {} at {}",
@@ -246,6 +290,9 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
         steps: run.steps - started,
         killed,
         turned,
+        buffer,
+        flew,
+        bombs,
     }
 }
 
@@ -283,8 +330,8 @@ fn level_209s_opening_and_first_ride_by_his_pad() {
     calibrate(&mut run, &mut stops);
     let r = ride(&mut run, &mut stops, Play::Fight);
     println!(
-        "opening over at {ended}; ride {} steps, {} copters shot down, torso turned {:.1} deg at most",
-        r.steps, r.killed, r.turned
+        "opening over at {ended}; ride {} steps, {} copters shot down, torso turned {:.1} deg, turn buffer {:.1}, a shot {:.1} m out at most, a shockwave {} steps",
+        r.steps, r.killed, r.turned, r.buffer, r.flew, r.bombs
     );
     // The first fighter hovers over the canyon as the machine comes and is
     // shot down; the second wakes late, by the first area, and this
@@ -296,7 +343,15 @@ fn level_209s_opening_and_first_ride_by_his_pad() {
         "removed",
         "the first shot down"
     );
-    assert!(r.turned > 10.0, "his right stick turned the torso");
+    assert!(
+        r.buffer >= 20.0,
+        "his right stick in the machine's turn: {}",
+        r.buffer
+    );
+    assert!(r.flew > 30.0, "its shots flew: {} m", r.flew);
+    // Its power charges off the ledges' generators, which AS.1842 lists:
+    // no shockwave yet.
+    assert_eq!(r.bombs, 0, "no shockwave without its power");
     set_down(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
@@ -327,8 +382,18 @@ fn level_209s_first_ride_carries_an_idle_player_to_the_first_area() {
     opening(&mut run, &mut stops, true);
     calibrate(&mut run, &mut stops);
     let r = ride(&mut run, &mut stops, Play::Idle);
-    println!("idle ride {} steps, {} copters killed", r.steps, r.killed);
+    println!(
+        "idle ride {} steps, {} copters killed, turn buffer {:.1}",
+        r.steps, r.killed, r.buffer
+    );
     assert_eq!(r.killed, 0, "nothing shot");
+    assert_eq!(r.flew, 0.0, "no shot");
+    assert_eq!(r.bombs, 0, "no shockwave");
+    assert!(
+        r.buffer < 1.0,
+        "the torso turned by nobody's stick: {}",
+        r.buffer
+    );
     set_down(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
 }

@@ -24,10 +24,12 @@
 //!   pointer on the circle (the left stick, as level 214's turrets'); then
 //!   it walks its 13 waypoints by itself, the right stick turning (x) and
 //!   tilting (y) its torso and the camera behind it, the bottom face
-//!   firing, the left face or R2 punching, the right face, L2 or R1 its
-//!   shockwave once its power is up. Losing its health resets it to its own
-//!   start with the players still in it. At its path's end it takes itself
-//!   off and its shutdown sets each player down on foot at the exit point
+//!   firing the common turret's shots, the left face or R2 punching, the
+//!   right face, L2 or R1 its shockwave once its power is up (which the
+//!   ledges' generators charge, unlisted: openspec AS.1842). Losing its
+//!   health resets it to its own start with the players still in it. At
+//!   its path's end it takes itself off and its shutdown sets each player
+//!   down on foot at the exit point
 //!   nearest, `_Init_Temp(1)` in the first area.
 //! - **Its foes** ([`RIDE_1_FOES`]): the copters over the canyon, two that
 //!   hover and shoot at the machine until shot down and two that fly past.
@@ -46,15 +48,12 @@ pub fn opening(level: &str) -> impl Iterator<Item = &'static str> {
 }
 
 /// The first war machine, and the templates it and its foes clone (a clone
-/// runs under its template's name): its bullet (`Projectile_Turret`), its
-/// shockwave (`SmartBombActor`), the copters' shot (`Projectile_Automaton`),
+/// runs under its template's name): the copters' shot (`Projectile_Automaton`),
 /// the small copters one launches (`Pandoran_Copter_Spawn`) and their
 /// rotors (`Enemy_CopterRotor`), and the AI's prop the level's controller
 /// spawns at its start (`AI_Prop`).
-pub const RIDE_1: [&str; 7] = [
+pub const RIDE_1: [&str; 5] = [
     "PandoranWarMachine_Base(1)",
-    "Projectile_Turret",
-    "SmartBombActor",
     "Projectile_Automaton",
     "Pandoran_Copter_Spawn",
     "Enemy_CopterRotor",
