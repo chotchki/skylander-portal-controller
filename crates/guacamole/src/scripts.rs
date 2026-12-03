@@ -4297,7 +4297,7 @@ pub const ELEMENTAL_SCRIPTS: [&str; 22] = [
 /// timer, the mute mix and the jukebox controller run on 36 other levels
 /// too (the story levels' beat timer, the hub stages' jukeboxes and radios,
 /// the arena challenges'; the as-214-alive review's whole-disc listing).
-pub const MUSIC_SCRIPTS: [&str; 33] = [
+pub const MUSIC_SCRIPTS: [&str; 36] = [
     "Music_Level_Controller.ai",
     "snd_combat_watcher_213.ai",
     "snd_interior_watcher_213.ai",
@@ -4332,6 +4332,13 @@ pub const MUSIC_SCRIPTS: [&str; 33] = [
     "Level_201/Scripts/snd_life_switcher_201.ai",
     "Level_201/Scripts/snd_puzzle_switcher_201.ai",
     "Level_201/Scripts/snd_undead_switcher_201.ai",
+    // Level 203's (openspec AS.1723): its music controller (explore, inside,
+    // combat, the minigame's and the boss's tracks by its events), its
+    // dynamic sound controller and the beat watcher timing its steam and
+    // sparks to the music.
+    "Level_203/Scripts/snd_music_level_controller_boss_battle_203.ai",
+    "Level_203/Scripts/snd_dynamic_sound_controller_203.ai",
+    "Level_203/scripts/snd_particle_watcher.ai",
 ];
 
 /// Chapter 1's end (openspec AS.15), every tick: `Temp_Level_Ender`, asleep
