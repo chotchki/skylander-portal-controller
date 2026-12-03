@@ -558,6 +558,7 @@ impl W {
             view: 15.0,
             hold_view: true,
             pads: [Pad::default(); 2],
+            rest: Default::default(),
             bodies: HashMap::new(),
             ids: HashMap::new(),
             props,

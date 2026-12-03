@@ -662,10 +662,13 @@ pub(crate) fn served(pad: &crate::script_engine::Pad, b: Button) -> bool {
     }
 }
 
+/// A test of one part of a pad's rest.
+type RestHeld = fn(&crate::script_engine::PadRest) -> bool;
+
 /// What a pad's rest holds for `object` (openspec AS.1840): a stick's
 /// click (its `pressure state`) or a shoulder read by name, by its pad;
 /// none for any other object. The Wii remote's buttons are never down.
-fn rest_held(object: Object) -> Option<(u8, fn(&crate::script_engine::PadRest) -> bool)> {
+fn rest_held(object: Object) -> Option<(u8, RestHeld)> {
     Some(match object {
         Object::Stick(pad) => (pad, |r| r.clicks[0]),
         Object::AltStick(pad) => (pad, |r| r.clicks[1]),
