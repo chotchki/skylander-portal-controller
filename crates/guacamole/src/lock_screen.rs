@@ -11,14 +11,18 @@
 //!   repeats don't spin it.
 //! - **The look.** The board is drawn turned so its down points down the
 //!   screen ([`screen_cell`]): a turn right brings what was on the right
-//!   down. Solid cells gold, orbs gold rings until taken, the gremlin a
-//!   green disc; the turns under it, and once won the rating.
+//!   down. Solid cells gold, orbs gold rings until taken, teleporters a
+//!   diamond in their digit's colour (a pair shares one), the gremlin a
+//!   green disc; the turns under it, and once won the rating. The panel
+//!   keeps one width, so its lines changing don't shift it sideways.
+//! - **A board that can't be played** (a piece the rules don't take yet)
+//!   quits at once; a line says so for [`NOTICE_STEPS`] (AS.1714).
 
 use std::time::Duration;
 
 use bevy::math::CompassOctant;
 use bevy::prelude::*;
-use guacamole::lock_puzzle::{Live, Phase, Press};
+use guacamole::lock_puzzle::{Live, NOTICE_STEPS, Phase, Press};
 use guacamole::lock_rules::{Cell, Puzzle, Turn};
 use guacamole::scripts::ScriptWorld;
 
@@ -39,6 +43,40 @@ const SOLID: Color = Color::srgb(0.78, 0.6, 0.22);
 const EMPTY: Color = Color::srgba(0.03, 0.05, 0.16, 0.92);
 const ORB: Color = Color::srgb(1.0, 0.85, 0.3);
 const GREMLIN: Color = Color::srgb(0.35, 0.85, 0.35);
+/// A teleporter pair's colour, by its digit (1 to 3).
+const TELEPORTER: [Color; 3] = [
+    Color::srgb(0.75, 0.35, 0.95),
+    Color::srgb(0.2, 0.75, 0.95),
+    Color::srgb(0.95, 0.35, 0.55),
+];
+
+/// The line a refused board's quit shows, in our own words.
+pub(crate) const REFUSED_LINE: &str = "This lock's puzzle can't be played here yet";
+
+/// What a cell draws on top of its fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mark {
+    None,
+    Orb,
+    /// A teleporter, by its digit.
+    Teleporter(u8),
+}
+
+/// A board cell's fill and mark; an orb taken draws as empty.
+pub(crate) fn look_of(cell: Option<Cell>, taken: bool) -> (Color, Mark) {
+    match cell {
+        Some(Cell::Solid) => (SOLID, Mark::None),
+        Some(Cell::Orb) if !taken => (EMPTY, Mark::Orb),
+        Some(Cell::Teleporter(d)) => (EMPTY, Mark::Teleporter(d)),
+        _ => (EMPTY, Mark::None),
+    }
+}
+
+/// Whether the refused board's line shows: its steps not run out, no board
+/// up over it.
+pub(crate) fn notice_up(board_open: bool, notice: u32) -> bool {
+    !board_open && notice > 0
+}
 
 /// The board is up: the router hands it the pads.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +92,7 @@ impl Plugin for LockScreenPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<LockBoardOpen>()
             .add_message::<TvInput>()
-            .add_systems(Update, (open, moves, show).chain());
+            .add_systems(Update, (open, moves, show, show_notice).chain());
     }
 }
 
@@ -208,16 +246,12 @@ fn spawn(commands: &mut Commands, pen: &Pen, p: &Puzzle, won: bool) -> Entity {
     let theme = &pen.theme;
     let (cols, rows) = screen_size(p);
     let cell = (BOARD_PX / cols.max(rows) as f32).floor();
-    let mut grid = vec![(EMPTY, false); (cols * rows) as usize];
+    let mut grid = vec![(EMPTY, Mark::None); (cols * rows) as usize];
     for y in 0..p.board.height {
         for x in 0..p.board.width {
             let (c, r) = screen_cell(p, (x, y));
             let at = (r * cols + c) as usize;
-            grid[at] = match p.board.cell((x, y)) {
-                Some(Cell::Solid) => (SOLID, false),
-                Some(Cell::Orb) if !p.collected.contains(&(x, y)) => (EMPTY, true),
-                _ => (EMPTY, false),
-            };
+            grid[at] = look_of(p.board.cell((x, y)), p.collected.contains(&(x, y)));
         }
     }
     let gremlin = screen_cell(p, p.at);
@@ -247,6 +281,7 @@ fn spawn(commands: &mut Commands, pen: &Pen, p: &Puzzle, won: bool) -> Entity {
                 Node {
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
+                    width: px(BOARD_PX + 88.0),
                     row_gap: px(28),
                     padding: UiRect::all(px(40)),
                     border: UiRect::all(px(4)),
@@ -267,7 +302,7 @@ fn spawn(commands: &mut Commands, pen: &Pen, p: &Puzzle, won: bool) -> Entity {
                         ..default()
                     })
                     .with_children(|g| {
-                        for (k, (fill, orb)) in grid.iter().enumerate() {
+                        for (k, (fill, mark)) in grid.iter().enumerate() {
                             let here = (k as i32 % cols, k as i32 / cols);
                             g.spawn((
                                 Node {
@@ -288,7 +323,18 @@ fn spawn(commands: &mut Commands, pen: &Pen, p: &Puzzle, won: bool) -> Entity {
                                         },
                                         BackgroundColor(GREMLIN),
                                     ));
-                                } else if *orb {
+                                } else if let Mark::Teleporter(d) = *mark {
+                                    let colour = TELEPORTER[usize::from(d.clamp(1, 3) - 1)];
+                                    c.spawn((
+                                        Node {
+                                            width: px(cell * 0.5),
+                                            height: px(cell * 0.5),
+                                            ..default()
+                                        },
+                                        BackgroundColor(colour),
+                                        UiTransform::from_rotation(Rot2::degrees(45.0)),
+                                    ));
+                                } else if *mark == Mark::Orb {
                                     c.spawn((
                                         Node {
                                             width: px(cell * 0.5),
@@ -314,6 +360,67 @@ fn spawn(commands: &mut Commands, pen: &Pen, p: &Puzzle, won: bool) -> Entity {
             });
         })
         .id()
+}
+
+/// The notice's root.
+#[derive(Component, Debug)]
+struct LockNotice;
+
+fn show_notice(
+    mut commands: Commands,
+    open: Res<LockBoardOpen>,
+    world: Option<Res<ScriptWorld>>,
+    (assets, theme): (Option<Res<TvAssets>>, Option<Res<TvTheme>>),
+    mut redrawn: MessageWriter<Redrawn>,
+    mut shown: Local<Option<Entity>>,
+) {
+    let up = notice_up(open.0, world.as_ref().map_or(0, |w| w.lock_puzzles.notice));
+    if up == shown.is_some() {
+        return;
+    }
+    if let Some(entity) = shown.take() {
+        if let Ok(mut root) = commands.get_entity(entity) {
+            root.despawn();
+        }
+        redrawn.write(Redrawn::Alert);
+        return;
+    }
+    let (Some(assets), Some(theme)) = (assets, theme) else {
+        return;
+    };
+    let pen = Pen::new(&assets, &theme);
+    let theme = &pen.theme;
+    let entity = commands
+        .spawn((
+            LockNotice,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                bottom: percent(18),
+                width: percent(100),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            GlobalZIndex(BOARD_Z),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    padding: UiRect::axes(px(40), px(20)),
+                    border: UiRect::all(px(4)),
+                    border_radius: BorderRadius::all(px(24)),
+                    ..default()
+                },
+                BackgroundColor(theme.panel[1]),
+                BorderColor::all(theme.gold),
+            ))
+            .with_children(|panel| {
+                panel.spawn(pen.text(REFUSED_LINE, Step::Lg, Role::Accent));
+            });
+        })
+        .id();
+    *shown = Some(entity);
+    redrawn.write(Redrawn::Alert);
 }
 
 #[cfg(test)]
@@ -431,6 +538,27 @@ mod tests {
             won_line(&p),
             format!("Solved in {} turns · fewest possible {fewest}", p.turns)
         );
+    }
+
+    #[test]
+    fn a_teleporter_draws_its_digits_mark_an_orb_its_ring_until_taken() {
+        assert_eq!(look_of(Some(Cell::Solid), false), (SOLID, Mark::None));
+        assert_eq!(look_of(Some(Cell::Orb), false), (EMPTY, Mark::Orb));
+        assert_eq!(look_of(Some(Cell::Orb), true), (EMPTY, Mark::None));
+        assert_eq!(
+            look_of(Some(Cell::Teleporter(2)), false),
+            (EMPTY, Mark::Teleporter(2))
+        );
+        assert_eq!(look_of(Some(Cell::Empty), false), (EMPTY, Mark::None));
+        assert_ne!(TELEPORTER[0], ORB);
+        assert_ne!(TELEPORTER[0], SOLID);
+    }
+
+    #[test]
+    fn the_refused_line_shows_only_without_a_board_and_while_it_lasts() {
+        assert!(notice_up(false, NOTICE_STEPS));
+        assert!(!notice_up(true, NOTICE_STEPS), "a board over it");
+        assert!(!notice_up(false, 0), "run out");
     }
 
     #[test]

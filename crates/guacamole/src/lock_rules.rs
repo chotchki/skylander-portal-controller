@@ -8,8 +8,9 @@
 //!   rows top first, so the first row is `y = height - 1`; a newline ends a
 //!   row. `#` is the edge wall, `w` a block and `b` a bracket (all three
 //!   solid, either case for the letters), `l` an orb, a space nothing,
-//!   `1` `2` `3` teleporters (the tiles sharing a digit a pair), `<` `>`
-//!   `^` `v` pusher belts. A danger ball (AS.1691) or any other character
+//!   `1` `2` `3` teleporters (the tiles sharing a digit a pair). Pusher
+//!   belts (`<` `>` `^` `v`, AS.1750: their read doesn't yet match the
+//!   disc's own counts), a danger ball (AS.1691) or any other character
 //!   refuses the board, so a lock whose board this module can't play is
 //!   never played half.
 //! - **A turn.** Left or right turns the board a quarter: the rotation state
@@ -21,17 +22,11 @@
 //!   stands on or passes is collected. Each turn counts one.
 //! - **What he lands against.** A wall, block or bracket holds him. A
 //!   teleporter sends him to its partner's own cell (the other tile of its
-//!   digit; with more than two, the last other in string order), and he
-//!   falls on from there along the same down. A belt tile carries him into
-//!   its exit's cell (the belt tile whose id is one more than this one's,
-//!   if exactly one has it, else this one), taking orbs within 0.6 of a
-//!   cell of that slide, and he falls on from there. These chain; a settle
-//!   that comes back to a cell it already rested in stops there (the
-//!   original would go round for good; no board on the disc needs it).
-//! - **Belt ids** are the original's ([`belt_ids`]): a belt's end is the
-//!   tile its arrows point at, and its id comes out one past its tracks'
-//!   when the parse meets the run end first or toward it; vertical runs,
-//!   read top first, come out as the script's own lookups leave them.
+//!   digit; with more than two, the last other in string order; a lone one
+//!   holds him as a wall), and he falls on from there along the same down,
+//!   so teleporters chain. A settle that comes back to a cell it already
+//!   rested in stops there (the original would go round for good; no board
+//!   on the disc needs it).
 //! - **The end.** Every orb collected wins, rated by the turns against the
 //!   board's three counts: at most `perfect`, at most `excellent`, at most
 //!   `good`, otherwise solved. There is no limit and no loss on a board
@@ -46,19 +41,6 @@ pub const START_ROTATION: u8 = 3;
 /// Down at each rotation state, as a step on the grid.
 const DOWN: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
-/// How far from a belt's slide an orb is taken, in cells (the original's 3
-/// units on its 5-unit cells).
-pub const SLIDE_REACH: f32 = 0.6;
-
-/// A belt tile: the way its arrows carry, whether it is its run's end, and
-/// its id as the original numbers it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Belt {
-    pub way: (i32, i32),
-    pub end: bool,
-    pub id: i32,
-}
-
 /// One cell of a board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cell {
@@ -67,7 +49,6 @@ pub enum Cell {
     Orb,
     /// A teleporter, by its digit.
     Teleporter(u8),
-    Belt(Belt),
 }
 
 impl Cell {
@@ -94,64 +75,6 @@ pub enum Refused {
     NoOrbs,
     /// The puzzle data's size, start or string didn't read.
     Unread,
-}
-
-/// A belt character's way and its orientation's place in the original's
-/// numbering order (0, 90, 180, 270).
-fn belt_of(c: char) -> Option<((i32, i32), usize)> {
-    match c {
-        '<' => Some(((-1, 0), 0)),
-        'v' | 'V' => Some(((0, -1), 1)),
-        '>' => Some(((1, 0), 2)),
-        '^' => Some(((0, 1), 3)),
-        _ => None,
-    }
-}
-
-/// The original's belt ids (`Lockmaster - Parse Puzzle String`'s second
-/// half), for belt tiles given as `(x, y, orientation index, end)` in string
-/// order: per orientation, each tile reads its neighbour one cell toward -x
-/// (orientations 0 and 180) or -y (90 and 270) among that orientation's
-/// tiles. At 0 and 90: a neighbour that is an end gives its id - 1, a track
-/// its id. At 180 and 270: the tile itself an end gives the neighbour's id
-/// + 1, else the neighbour's id. No neighbour: a counter's value (from 2,
-/// then + 3). A neighbour not numbered yet reads 0, as the original's
-/// unset field does.
-pub fn belt_ids(tiles: &[(i32, i32, usize, bool)]) -> Vec<i32> {
-    let mut ids = vec![0; tiles.len()];
-    let mut counter = 2;
-    for o in 0..4 {
-        let group: Vec<usize> = (0..tiles.len()).filter(|&i| tiles[i].2 == o).collect();
-        for &i in &group {
-            let (x, y, _, end) = tiles[i];
-            let at = if o % 2 == 0 { (x - 1, y) } else { (x, y - 1) };
-            let n = group
-                .iter()
-                .copied()
-                .find(|&j| (tiles[j].0, tiles[j].1) == at);
-            ids[i] = match n {
-                None => {
-                    counter += 3;
-                    counter - 3
-                }
-                Some(j) if o < 2 => {
-                    if tiles[j].3 {
-                        ids[j] - 1
-                    } else {
-                        ids[j]
-                    }
-                }
-                Some(j) => {
-                    if end {
-                        ids[j] + 1
-                    } else {
-                        ids[j]
-                    }
-                }
-            };
-        }
-    }
-    ids
 }
 
 /// A board as its level defines it.
@@ -188,51 +111,22 @@ impl Board {
         {
             return Err(Refused::Overflows);
         }
-        let mut chars = vec![' '; (width * height) as usize];
+        let mut cells = vec![Cell::Empty; (width * height) as usize];
         for (i, row) in rows.iter().enumerate() {
             let y = height - 1 - i as i32;
             for (x, c) in row.chars().enumerate() {
-                if x as i32 >= width || y < 0 {
-                    return Err(Refused::Overflows);
-                }
-                chars[(y * width + x as i32) as usize] = c;
-            }
-        }
-        let at = |x: i32, y: i32| -> char {
-            if x >= 0 && y >= 0 && x < width && y < height {
-                chars[(y * width + x) as usize]
-            } else {
-                '\0'
-            }
-        };
-        let mut cells = vec![Cell::Empty; (width * height) as usize];
-        // Belt tiles in string order: top row first, left to right.
-        let mut belts: Vec<(i32, i32, usize, bool)> = Vec::new();
-        for y in (0..height).rev() {
-            for x in 0..width {
-                let c = at(x, y);
-                cells[(y * width + x) as usize] = match c {
+                let cell = match c {
                     ' ' => Cell::Empty,
                     '#' | 'w' | 'W' | 'b' | 'B' => Cell::Solid,
                     'l' | 'L' => Cell::Orb,
                     '1' | '2' | '3' => Cell::Teleporter(c as u8 - b'0'),
-                    other => match belt_of(other) {
-                        Some((way, o)) => {
-                            // The run's end: the tile its arrows point at.
-                            let next = at(x + way.0, y + way.1);
-                            let same = belt_of(next).is_some_and(|(w, _)| w == way);
-                            belts.push((x, y, o, !same));
-                            Cell::Empty
-                        }
-                        None => return Err(Refused::Piece(other)),
-                    },
+                    other => return Err(Refused::Piece(other)),
                 };
+                if x as i32 >= width || y < 0 {
+                    return Err(Refused::Overflows);
+                }
+                cells[(y * width + x as i32) as usize] = cell;
             }
-        }
-        let ids = belt_ids(&belts);
-        for (&(x, y, o, end), id) in belts.iter().zip(ids) {
-            let way = [(-1, 0), (0, -1), (1, 0), (0, 1)][o];
-            cells[(y * width + x) as usize] = Cell::Belt(Belt { way, end, id });
         }
         let board = Self {
             width,
@@ -287,15 +181,6 @@ impl Board {
         same.into_iter().rev().find(|&p| p != from)
     }
 
-    /// Where a belt tile at `from` carries him: the belt tile whose id is
-    /// one more, if exactly one has it, else `from` itself.
-    pub fn belt_exit(&self, from: (i32, i32)) -> Option<(i32, i32)> {
-        let Some(Cell::Belt(b)) = self.cell(from) else {
-            return None;
-        };
-        let next = self.all(|c| matches!(c, Cell::Belt(o) if o.id == b.id + 1));
-        Some(if next.len() == 1 { next[0] } else { from })
-    }
 }
 
 /// A quarter turn.
@@ -381,7 +266,7 @@ impl Puzzle {
     }
 
     /// He moves down until the next cell is a piece, taking each orb; a
-    /// teleporter or a belt he lands against moves him on and he falls
+    /// teleporter he lands against moves him to its partner and he falls
     /// again from there, until a wall holds him or he comes back to a cell
     /// he rested in this settle.
     fn fall(&mut self) -> Vec<(i32, i32)> {
@@ -401,13 +286,6 @@ impl Puzzle {
             let against = (self.at.0 + dx, self.at.1 + dy);
             let to = match self.board.cell(against) {
                 Some(Cell::Teleporter(_)) => self.board.partner(against),
-                Some(Cell::Belt(_)) => {
-                    let exit = self.board.belt_exit(against);
-                    if let Some(e) = exit {
-                        self.slide_take(self.at, e);
-                    }
-                    exit
-                }
                 _ => None,
             };
             let Some(to) = to else { break };
@@ -415,25 +293,6 @@ impl Puzzle {
             path.push(to);
         }
         path
-    }
-
-    /// Every orb within [`SLIDE_REACH`] of the straight slide `from` `to`.
-    fn slide_take(&mut self, from: (i32, i32), to: (i32, i32)) {
-        let (ax, ay) = (from.0 as f32, from.1 as f32);
-        let (vx, vy) = ((to.0 - from.0) as f32, (to.1 - from.1) as f32);
-        let len2 = vx * vx + vy * vy;
-        for o in self.board.orbs() {
-            let (px, py) = (o.0 as f32 - ax, o.1 as f32 - ay);
-            let t = if len2 > 0.0 {
-                ((px * vx + py * vy) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let (cx, cy) = (px - t * vx, py - t * vy);
-            if (cx * cx + cy * cy).sqrt() <= SLIDE_REACH {
-                self.take(o);
-            }
-        }
     }
 
     fn take(&mut self, at: (i32, i32)) {
@@ -516,7 +375,7 @@ mod tests {
 
     #[test]
     fn a_piece_it_doesnt_play_refuses_the_board() {
-        for c in ['x', '4', '@', '*'] {
+        for c in ['<', '>', '^', 'v', 'V', 'x', '4', '@'] {
             let text = format!("##########\n#  {c}  l  #\n##########");
             assert_eq!(
                 Board::parse(&text, (10, 3), (1, 1), None, [1, 2, 3]),
@@ -628,118 +487,34 @@ mod tests {
     }
 
     #[test]
-    fn a_belt_carries_him_to_its_end_and_he_falls_on_from_there() {
-        // A `>` run at y 1, x 1-3: he falls in against its first track and
-        // is carried into its end's cell.
+    fn teleporters_chain_in_one_fall() {
+        // Down -y from (1, 3): against the 2 at (1, 2), out at the other 2
+        // (4, 3), down to (4, 2) against the 1 at (4, 1), out at the other 1
+        // (1, 1), the wall under it. The orbs in column 3 aren't on his way.
         let b = Board::parse(
-            "#######\n#     #\n#>>> l#\n#######",
-            (7, 4),
-            (1, 2),
-            None,
-            [1, 1, 1],
-        )
-        .unwrap();
-        assert_eq!(
-            [(1, 1), (2, 1), (3, 1)].map(|c| match b.cell(c) {
-                Some(Cell::Belt(x)) => (x.id, x.end, x.way),
-                other => panic!("{other:?}"),
-            }),
-            [(2, false, (1, 0)), (2, false, (1, 0)), (3, true, (1, 0))]
-        );
-        assert_eq!(b.belt_exit((1, 1)), Some((3, 1)));
-        assert_eq!(b.belt_exit((3, 1)), Some((3, 1)), "an end carries nowhere");
-        let mut p = Puzzle::new(b);
-        assert_eq!(p.at, (3, 1));
-        // A turn right: down +x, out of the end onto the orb.
-        p.turn(Turn::Right);
-        assert_eq!(p.at, (5, 1));
-        assert!(p.won());
-    }
-
-    #[test]
-    fn a_left_belt_ends_at_its_left() {
-        let b = Board::parse(
-            "#######\n#   l #\n#<<<  #\n#######",
-            (7, 4),
-            (3, 2),
-            None,
-            [1, 1, 1],
-        )
-        .unwrap();
-        let ids = [(1, 1), (2, 1), (3, 1)].map(|c| match b.cell(c) {
-            Some(Cell::Belt(x)) => (x.id, x.end),
-            other => panic!("{other:?}"),
-        });
-        assert_eq!(ids, [(2, true), (1, false), (1, false)]);
-        assert_eq!(Puzzle::new(b).at, (1, 1));
-    }
-
-    #[test]
-    fn a_slide_takes_the_orbs_beside_its_line() {
-        // He lands against the `>` run's first track from above and slides
-        // straight from (1, 2) into its end (4, 1): the orb at (2, 2) lies
-        // 0.32 of a cell off that line and is taken; (3, 2), 0.63 off, and
-        // (4, 3) aren't.
-        let b = Board::parse(
-            "########\n#   l  #\n# l l  #\n#>>>>  #\n########",
-            (8, 5),
-            (1, 2),
-            None,
-            [1, 1, 1],
-        )
-        .unwrap();
-        let p = Puzzle::new(b);
-        assert_eq!(p.at, (4, 1));
-        assert_eq!(p.collected, vec![(2, 2)]);
-    }
-
-    #[test]
-    fn vertical_belts_keep_the_originals_ids() {
-        // A `v` run at x 2, y 3 to 1 (end at the bottom), given top first:
-        // the tracks read their lower neighbour before it is numbered.
-        assert_eq!(
-            belt_ids(&[(2, 3, 1, false), (2, 2, 1, false), (2, 1, 1, true)]),
-            vec![0, -1, 2]
-        );
-        // A `^` run at x 1, y 2 and 1 (end on top): the end reads 0 + 1.
-        assert_eq!(belt_ids(&[(1, 2, 3, true), (1, 1, 3, false)]), vec![1, 2]);
-        // Two runs: the counter goes on by 3.
-        assert_eq!(
-            belt_ids(&[(1, 1, 2, false), (2, 1, 2, true), (5, 4, 0, true)]),
-            vec![5, 6, 2]
-        );
-    }
-
-    #[test]
-    fn a_belt_into_a_teleporter_chains() {
-        let b = Board::parse(
-            "#######\n#    l#\n#>>  1#\n#  1  #\n#######",
-            (7, 5),
+            "######\n#   2#\n#2 l #\n#1 l1#\n######",
+            (6, 5),
             (1, 3),
             None,
             [1, 1, 1],
         )
         .unwrap();
-        // Down -y from (1, 3): against the `>` track at (1, 2), carried into
-        // its end (2, 2), then on down to the wall at (2, 1).
-        let mut p = Puzzle::new(b);
-        assert_eq!(p.at, (2, 1));
-        // Down +x from (2, 1): against the 1 at (3, 1), out at the other 1
-        // (5, 2), the wall beyond it: he rests in its cell.
-        p.turn(Turn::Right);
-        assert_eq!(p.at, (5, 2));
+        let p = Puzzle::new(b);
+        assert_eq!(p.at, (1, 1));
+        assert!(p.collected.is_empty());
     }
 
     #[test]
     fn a_settle_that_comes_back_to_a_cell_stops_there() {
-        // Down +x into a `<` run's end from its far side: the end carries
-        // him into itself, and from there its own track carries him back.
-        let b = Board::parse("#######\n#   l #\n# <<< #\n#######", (7, 4), (1, 1), None, [1, 1, 1])
+        // Down +x from (2, 1): against the 1 at (3, 1), out at the other 1
+        // (1, 1) behind him, on +x to (2, 1) again: he rests there.
+        let b = Board::parse("#####\n#  l#\n#1 1#\n#####", (5, 4), (2, 1), None, [1, 1, 1])
             .unwrap();
         let mut p = Puzzle::new(b);
-        assert_eq!(p.at, (1, 1));
+        assert_eq!(p.at, (2, 1));
         p.turn(Turn::Right);
-        assert_eq!(p.at, (2, 1), "in the end's cell, not round for good");
+        assert_eq!(p.at, (2, 1), "not round for good");
+        assert_eq!(p.turns, 1);
     }
 
     #[test]

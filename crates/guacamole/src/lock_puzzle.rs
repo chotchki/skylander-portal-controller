@@ -45,10 +45,17 @@ pub const QUIT: i32 = 99;
 pub const RATING_STEPS: u32 = 120;
 /// A stick past this, left or right, turns the board (the original's 0.25).
 pub const STICK_TURN: f32 = 0.25;
+/// How long the TV says a refused board can't be played, steps (AS.1714).
+pub const NOTICE_STEPS: u32 = 240;
 
 /// The locks a run that plays lock puzzles lists, by level and placement:
-/// each one's board is one the rules play whole (the hub's game room).
-pub const LISTED: [(&str, &str); 1] = [("level_hub_2_stage_1", "PuzzleLock")];
+/// each one's board is one the rules play whole (the hub's game room; level
+/// 203's control room, on the story's way, whose board holds teleporters,
+/// AS.1692).
+pub const LISTED: [(&str, &str); 2] = [
+    ("level_hub_2_stage_1", "PuzzleLock"),
+    ("level_203_the_machine", "Lock_Template_control_room"),
+];
 
 /// The placements [`LISTED`] for `level`.
 pub fn listed(level: &str) -> impl Iterator<Item = &'static str> + '_ {
@@ -116,6 +123,9 @@ pub struct LockPuzzles {
     held: (i8, bool),
     /// Every end written, in order (for the tests and the log).
     pub ends: Vec<i32>,
+    /// Steps left of the TV's line that a lock's board can't be played yet
+    /// (AS.1714): set as a refused board's quit is told.
+    pub notice: u32,
 }
 
 impl LockPuzzles {
@@ -174,6 +184,15 @@ impl LockPuzzles {
         }
         if back && !was_back {
             self.press(Press::Back);
+        }
+    }
+
+    /// An end the lock has been told: kept, and a refused board's quit said
+    /// on the TV for [`NOTICE_STEPS`].
+    pub fn told(&mut self, end: i32, refused: bool) {
+        self.ends.push(end);
+        if refused {
+            self.notice = NOTICE_STEPS;
         }
     }
 
@@ -312,6 +331,7 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
     if !world.lock_puzzles.plays {
         return Ok(());
     }
+    world.lock_puzzles.notice = world.lock_puzzles.notice.saturating_sub(1);
     if let Some(data) = world.lock_puzzles.asked.take() {
         let (board, name) = board_of(vm, world, data);
         // The original's start clears the end first.
@@ -380,8 +400,9 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
             "a lock's board ends: {}",
             if end == WON { "won" } else { "quit" }
         );
+        let refused = matches!(live.phase, Phase::Refused(_));
         write_end(vm, end);
-        world.lock_puzzles.ends.push(end);
+        world.lock_puzzles.told(end, refused);
         world.lock_puzzles.live = None;
         if let Some(gs) = running(vm, world, GAME_SYSTEMS_SCRIPT) {
             let args: Vec<(&str, Value)> = SHOW_AGAIN
@@ -503,6 +524,16 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_boards_quit_is_said_and_a_players_isnt() {
+        let mut l = LockPuzzles::default();
+        l.told(QUIT, false);
+        assert_eq!(l.notice, 0, "his own back says nothing");
+        l.told(QUIT, true);
+        assert_eq!(l.notice, NOTICE_STEPS);
+        assert_eq!(l.ends, vec![QUIT, QUIT]);
+    }
+
+    #[test]
     fn a_screen_pair_reads_as_cells_x_high() {
         assert_eq!(cells_of(Value::Screen(0x0010_0060)), Some((1, 6)));
         assert_eq!(cells_of(Value::Screen(0x0080_00C0)), Some((8, 12)));
@@ -511,13 +542,17 @@ mod tests {
     }
 
     #[test]
-    fn only_the_hubs_lock_is_listed() {
+    fn the_hubs_lock_and_203s_control_room_are_listed() {
         assert_eq!(
             listed("level_hub_2_stage_1").collect::<Vec<_>>(),
             vec!["PuzzleLock"]
         );
-        assert_eq!(listed("level_203_the_machine").count(), 0);
+        assert_eq!(
+            listed("level_203_the_machine").collect::<Vec<_>>(),
+            vec!["Lock_Template_control_room"]
+        );
         assert_eq!(listed("level_hub_2_stage_2").count(), 0);
+        assert_eq!(listed("level_201").count(), 0);
     }
 
     #[test]
