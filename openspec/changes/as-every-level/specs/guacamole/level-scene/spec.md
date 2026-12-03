@@ -901,7 +901,7 @@ Each HUD bar's fill SHALL draw inside its gold border's rounded inside at every 
 - **THEN** the health bar's fill is a small dot at its left end and none of it draws over the gold border
 
 ### Requirement: A level's boss is fought to the level's end
-A level's boss SHALL run on its own scripts from the trigger that starts it: its intro over the hero's move onto its arena, each phase's attacks and the place a hero's hits reach it, each change's scene, its death and the level's end its trigger waits on. A clip a boss holds through a phase SHALL come back after a flinch, so what hangs on it stays where the phase put it.
+A level's boss SHALL run on its own scripts from the trigger that starts it: its intro over the hero's move onto its arena, each phase's attacks and the place a hero's hits reach it, each change's scene, its death and the level's end its trigger waits on. An additive flinch SHALL leave the clip a boss holds through a phase playing, so what hangs on it stays where the phase put it.
 
 #### Scenario: Level 203's drill boss
 - **WHEN** a level-1 hero on level 203's boss floor runs out past each slam and hits the drill's dummies in each phase, his health written back to 270 below 90 by the test (12 times; the arena gives no food)
