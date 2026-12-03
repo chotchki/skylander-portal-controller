@@ -145,28 +145,50 @@ pub fn posing<'p>(
     if on.is_empty() && holds_last {
         on.extend(held(world, actor, palette));
     } else if !holds_last
-        && world.scene_objects.binary_search(&actor).is_ok()
-        && let Some(end) = played_out_end(world, actor, palette)
+        && let Some(&(i, steps)) = world.scene_held.get(&actor)
+        && steps <= SCENE_HOLD_STEPS
+        && played_out(world, actor) == Some(i)
+        && let Some(end) = played_out_end(world, i, palette)
     {
         on.insert(0, end);
     }
     on
 }
 
-/// The last frame of the one-shot whole clip last played on `actor`, while
-/// it has played out and no whole clip has started on him since (openspec
-/// AS.1742; stand-in ledger: `scene-hold`): what a running cutscene's
-/// object holds under the rest until its next step plays the next. A
-/// scene's clips chain end to start (201's landing pod's landing ends on
-/// its grounded loop's first frame, which the next scene plays six steps
-/// later), and back at his idle between them the pod's sail rose and fell.
-/// None for a loop, a clip a script or a whole clip stopped, or one with
-/// no length.
-fn played_out_end<'p>(
-    world: &ScriptWorld,
-    actor: Handle,
-    palette: &'p Palette,
-) -> Option<(&'p Clip, f64)> {
+/// The most steps a running cutscene's object holds a played-out one-shot's
+/// last frame ([`note_scene_holds`], openspec AS.1742, AS.1820; stand-in
+/// ledger: `scene-hold`): past them he goes back to his idle as off a
+/// scene. Enough for a scene's hand-over to its next step (201's landing
+/// pod: six steps from its landing's end to its grounded loop), short of a
+/// pose standing frozen through a scene's lines (214's dock Mabu held his
+/// sigh's end 26 s, Cali and Flynn theirs 5.6 s and 3 s, 208's Heavy
+/// Biclops an axe wind-up's 5.3 s).
+pub const SCENE_HOLD_STEPS: u32 = 12;
+
+/// Each running cutscene object's played-out one-shot ([`played_out`]) and
+/// how many steps running it has been his last, counted from `world`'s last
+/// note: once a step, as the scripts' objects are read
+/// ([`crate::scripts::add_scripted`]).
+pub fn note_scene_holds(world: &mut ScriptWorld) {
+    let mut next = std::collections::HashMap::new();
+    for &a in &world.scene_objects {
+        if let Some(i) = played_out(world, a) {
+            let steps = world
+                .scene_held
+                .get(&a)
+                .filter(|h| h.0 == i)
+                .map_or(1, |h| h.1 + 1);
+            next.insert(a, (i, steps));
+        }
+    }
+    world.scene_held = next;
+}
+
+/// The one-shot whole clip last played on `actor`, by its sequence's index,
+/// while it has played out and no whole clip has started on him since: none
+/// for a loop, a clip a script or a whole clip stopped, or one with no
+/// length.
+fn played_out(world: &ScriptWorld, actor: Handle) -> Option<usize> {
     let whole = |s: &&Sequence| {
         s.actor == actor
             && s.kind == crate::scripts::ClipInfo::BASE
@@ -177,10 +199,28 @@ fn played_out_end<'p>(
     if world.sequences().iter().filter(whole).any(|s| s.plays()) {
         return None;
     }
-    let s = world.sequences().iter().rev().find(whole)?;
-    if !s.done || s.stopped || s.looping {
-        return None;
-    }
+    let (i, s) = world
+        .sequences()
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, s)| whole(s))?;
+    (s.done && !s.stopped && !s.looping).then_some(i)
+}
+
+/// The last frame of the played-out one-shot `i` ([`played_out`], openspec
+/// AS.1742; stand-in ledger: `scene-hold`): what a running cutscene's
+/// object holds under the rest until its next step plays the next, for at
+/// most [`SCENE_HOLD_STEPS`]. A
+/// scene's clips chain end to start (201's landing pod's landing ends on
+/// its grounded loop's first frame, which the next scene plays six steps
+/// later), and back at his idle between them the pod's sail rose and fell.
+fn played_out_end<'p>(
+    world: &ScriptWorld,
+    i: usize,
+    palette: &'p Palette,
+) -> Option<(&'p Clip, f64)> {
+    let s = world.sequences().get(i)?;
     let (_, slot) = world.clip_of(s)?;
     let end = f64::from(s.length) - 1e-3;
     palette.clip_at(u16::try_from(slot).ok()?, end)
@@ -596,6 +636,11 @@ mod tests {
             "off the scene: idle"
         );
         world.scene_objects = vec![p];
+        assert!(
+            posing(&world, p, &palette).is_empty(),
+            "not held before a step notes it"
+        );
+        note_scene_holds(&mut world);
         let held = posing(&world, p, &palette);
         assert_eq!(held.len(), 1, "the scene's object holds it");
         assert_eq!(held[0].0.name, "clip1.ma");
@@ -604,6 +649,19 @@ mod tests {
             "its last frame: {}",
             held[0].1
         );
+        // openspec AS.1820: for at most SCENE_HOLD_STEPS steps, then his idle.
+        for _ in 1..SCENE_HOLD_STEPS {
+            note_scene_holds(&mut world);
+        }
+        assert_eq!(posing(&world, p, &palette).len(), 1, "held to the bound");
+        note_scene_holds(&mut world);
+        assert!(
+            posing(&world, p, &palette).is_empty(),
+            "back to his idle past the bound"
+        );
+        world.scene_held.clear();
+        note_scene_holds(&mut world);
+        assert_eq!(posing(&world, p, &palette).len(), 1, "a fresh hold");
         // Its next step's loop plays: that alone.
         let grounded = push(&mut world, 2, true, false);
         let on = posing(&world, p, &palette);
