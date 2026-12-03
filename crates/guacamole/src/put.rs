@@ -416,6 +416,11 @@ mod tests {
         let ask = r#"{"hero":{"at":[1,2,3],"facing":90},"hold":{"name":"Enemy_Chompy(1)","at":[4,5,6],"facing":270,"hp":1000}}"#;
         assert_eq!(post(&routes, ask).await, 202);
         assert!(withholds_saves(Some(&puts)));
+        assert_eq!(post(&routes, keep).await, 202);
+        assert!(
+            withholds_saves(Some(&puts)),
+            "a put that keeps the save doesn't take back one withheld"
+        );
         assert!(!withholds_saves(None));
         let got = routes
             .clone()
