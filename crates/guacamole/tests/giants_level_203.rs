@@ -4225,3 +4225,168 @@ fn level_203s_from_its_start_through_its_lock_to_the_boss_death_and_the_hub() {
     SAVES.set(None);
     println!("load at end: {}", load());
 }
+
+/// What AS.1782's edges check after the boss's death: the level's change to
+/// the hub within 4,000 steps, the hero joined on his feet with health, the
+/// HUD up and no scene holding him. Returns the change's step.
+fn on_to_the_hub_whole(run: &mut Run, stops: &mut Vec<String>, label: &str) -> u32 {
+    let died = run.steps;
+    while run.world.level_change().is_none() {
+        assert!(run.steps < died + 4000, "{label}: no change by step {}", run.steps);
+        still(run, stops, [false; 4]);
+    }
+    println!(
+        "{label}: died {died}, change at {} to {:?}, him at {} supported {} health {:?}",
+        run.steps,
+        run.world.level_change().map(|c| c.name.clone()),
+        run.hero().pivot,
+        run.hero().footing.supported,
+        run.health()
+    );
+    assert_eq!(
+        run.world.level_change().map(|c| c.name.as_str()),
+        Some("level_hub_2_stage_1"),
+        "{label}"
+    );
+    assert!(run.minion.is_some(), "{label}: joined");
+    assert!(run.hero().footing.supported, "{label}: on his feet");
+    assert!(run.health().is_some_and(|h| h > 0.0), "{label}: alive");
+    assert!(!guacamole::scripts::player_hud_hidden(&run.vm), "{label}: the HUD up");
+    assert!(!guacamole::anchors::scene_holds(&run.vm), "{label}: not held");
+    run.steps
+}
+
+/// The drill boss in its third phase, its health set to 5 by the test so
+/// the hero's next hits kill it ([`fight_the_boss`] to its death): where an
+/// edge's timing is the death's step.
+fn boss_dead_by_the_next_hit(run: &mut Run, stops: &mut Vec<String>) {
+    let _ = fight_the_boss(run, stops, 70000, &|run| {
+        master_state(run).is_some_and(|s| s.1 == "Int(3)")
+    });
+    let (_, id) = master(run).expect("the master");
+    let info = run
+        .vm
+        .local(id, "boss creature info")
+        .map(|v| run.vm.value(v))
+        .expect("its info");
+    assert!(run.vm.set_field(info, "hp", guac_script::Value::Int(5)));
+    let f = fight_the_boss(run, stops, 20000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "new death")
+    });
+    assert!(f.ended, "the boss died");
+}
+
+/// openspec AS.1782: the boss dying while the hero is in the air (lifted
+/// 6 m and thrown up as its death begins, where a jump pad's throw leaves
+/// him) and while his figure is mid-swap (off as its death begins, the
+/// spare, Tree Rex, on 120 steps later): each lands or comes in, and the
+/// level goes on to the hub with him on his feet, health, the HUD up and no
+/// scene holding him. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_dies_with_him_in_the_air_or_mid_swap() {
+    println!("load at start: {}", load());
+    for edge in ["air", "swap"] {
+        let mut stops = Vec::new();
+        let (mut run, _) = run_on_level(
+            Mode::Play,
+            LEVEL_203,
+            Setup {
+                spare: Some(TREE_REX),
+                ..setup()
+            },
+        );
+        for _ in 0..2 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        run.join().unwrap_or_else(|h| panic!("{h}"));
+        for k in 0..3000u32 {
+            still(
+                &mut run,
+                &mut stops,
+                [false, false, false, k > 120 && k % 20 == 10],
+            );
+            if k > 200 && !guacamole::anchors::scene_holds(&run.vm) {
+                break;
+            }
+        }
+        run.put(Vec3::new(24.3, 37.7, -302.0), 0.0);
+        for _ in 0..180u32 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        run.put(Vec3::new(84.5, 57.7, -300.0), 180.0);
+        for _ in 0..30u32 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        walk(
+            &mut run,
+            &mut stops,
+            &[(84.5, -308.0), (84.5, -313.0), (80.0, -314.5)],
+            &mut |_| {},
+        );
+        hold_toward(&mut run, &mut stops, -90.0, 900, &mut |run| {
+            behaviour(run, "TEMP_trigger_boss") == "wait"
+        });
+        boss_dead_by_the_next_hit(&mut run, &mut stops);
+        if edge == "air" {
+            let up = run.hero().pivot + Vec3::new(0.0, 6.0, 0.0);
+            run.hero_mut().pivot = up;
+            run.hero_mut().walk.velocity = Vec3::new(0.0, 8.0, 0.0);
+            still(&mut run, &mut stops, [false; 4]);
+            assert!(!run.hero().footing.supported, "up in the air");
+        } else {
+            let _ = run.deactivate();
+            for _ in 0..120u32 {
+                still(&mut run, &mut stops, [false; 4]);
+            }
+            run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        }
+        on_to_the_hub_whole(&mut run, &mut stops, edge);
+        assert!(stops.is_empty(), "{edge}: {stops:#?}");
+    }
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1782: a fresh figure put on mid-fight in a run that played
+/// the control room's lock on its board: in the second phase his figure
+/// comes off and back on, and he comes back where he stood, inside the
+/// boss's gate, his HUD up; the boss is hurt again within 3,000 steps of
+/// the kid's rule, fought to its death, and the level goes on to the hub.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_fresh_figure_mid_fight_after_the_played_lock() {
+    println!("load at start: {}", load());
+    LOCK_PLAYED.set(true);
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    let _ = fight_the_boss(&mut run, &mut stops, 60000, &|run| {
+        master_state(run).is_some_and(|s| s.1 == "Int(2)")
+    });
+    let _ = fight_the_boss(&mut run, &mut stops, 300, &|_| false);
+    let before = run.hero().pivot;
+    let _ = run.deactivate();
+    for _ in 0..90u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..60u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let back = run.hero().pivot;
+    let gate = at(&run, "enemy_gate_BOSS_Drill");
+    println!("off at {before}, back at {back}, the gate at x {}", gate.x);
+    assert!(back.distance(before) < 1.0, "back where he stood: {back}");
+    assert!(back.x < gate.x, "inside the boss's gate");
+    assert!(!guacamole::scripts::player_hud_hidden(&run.vm), "the HUD up");
+    let hp0 = master_hp(&run);
+    let _ = fight_the_boss(&mut run, &mut stops, 3000, &|_| false);
+    println!("the boss {hp0:?} -> {:?} in 3,000 steps", master_hp(&run));
+    assert!(master_hp(&run) < hp0, "the boss hurt again");
+    let f = fight_the_boss(&mut run, &mut stops, 60000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "new death")
+    });
+    assert!(f.ended, "the boss died");
+    on_to_the_hub_whole(&mut run, &mut stops, "fresh");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
