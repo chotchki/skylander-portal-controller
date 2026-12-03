@@ -141,10 +141,49 @@ pub fn posing<'p>(
     palette: &'p Palette,
 ) -> Vec<(&'p Clip, f64)> {
     let mut on = playing(world, actor, palette);
-    if on.is_empty() && (camera_rig(palette) || holds_last_clip(world, actor)) {
+    let holds_last = camera_rig(palette) || holds_last_clip(world, actor);
+    if on.is_empty() && holds_last {
         on.extend(held(world, actor, palette));
+    } else if !holds_last
+        && world.scene_objects.binary_search(&actor).is_ok()
+        && let Some(end) = played_out_end(world, actor, palette)
+    {
+        on.insert(0, end);
     }
     on
+}
+
+/// The last frame of the one-shot whole clip last played on `actor`, while
+/// it has played out and no whole clip has started on him since (openspec
+/// AS.1742; stand-in ledger: `scene-hold`): what a running cutscene's
+/// object holds under the rest until its next step plays the next. A
+/// scene's clips chain end to start (201's landing pod's landing ends on
+/// its grounded loop's first frame, which the next scene plays six steps
+/// later), and back at his idle between them the pod's sail rose and fell.
+/// None for a loop, a clip a script or a whole clip stopped, or one with
+/// no length.
+fn played_out_end<'p>(
+    world: &ScriptWorld,
+    actor: Handle,
+    palette: &'p Palette,
+) -> Option<(&'p Clip, f64)> {
+    let whole = |s: &&Sequence| {
+        s.actor == actor
+            && s.kind == crate::scripts::ClipInfo::BASE
+            && !s.layered
+            && s.length > 0.0
+            && world.clip_of(s).is_some()
+    };
+    if world.sequences().iter().filter(whole).any(|s| s.plays()) {
+        return None;
+    }
+    let s = world.sequences().iter().rev().find(whole)?;
+    if !s.done || s.stopped || s.looping {
+        return None;
+    }
+    let (_, slot) = world.clip_of(s)?;
+    let end = f64::from(s.length) - 1e-3;
+    palette.clip_at(u16::try_from(slot).ok()?, end)
 }
 
 /// Whether `actor`, with no clip playing on it, holds the last one's end
@@ -483,6 +522,105 @@ mod tests {
         assert_eq!(world.scriptless_hung_on(), [c]);
         world.actors.get_mut(&c).unwrap().removed = true;
         assert!(world.scriptless_hung_on().is_empty(), "taken off");
+    }
+
+    /// openspec AS.1742: a running cutscene's object holds the last frame
+    /// of a one-shot whole clip it played out until a whole clip plays on
+    /// it again (201's landing pod between its landing and the next scene's
+    /// grounded loop); off the cutscene's objects he goes back to his idle,
+    /// and so does one whose one-shot a script or a whole clip stopped.
+    #[test]
+    fn a_scenes_object_holds_its_played_out_one_shot() {
+        use crate::script_engine::{Object, Sequence};
+        use crate::scripts::{Files, Placed, headless_handles, headless_objects};
+        let pod = guac_script::Obj { unit: 5, index: 1 };
+        let files = Files {
+            placed: vec![Placed::named(pod, "Pod", Some("C:/x/Pod.ai"), 4)],
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let mut world = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        let p = handles[&pod];
+        let palette = Palette {
+            identity: identity(),
+            owner: "C:/x/Pod.mdl".into(),
+            slots: 3,
+            entries: (0..3u16)
+                .map(|slot| guac_ir::palette::PaletteSlot {
+                    slot,
+                    name: None,
+                    label: None,
+                    entry: guac_ir::palette::SlotEntry::Clip {
+                        additive: false,
+                        partial: false,
+                        layered: false,
+                        motion_extraction: 0,
+                        clip: Clip {
+                            name: format!("clip{slot}.ma"),
+                            ..swing()
+                        },
+                    },
+                })
+                .collect(),
+            refused: Vec::new(),
+        };
+        let push = |world: &mut ScriptWorld, slot: u32, looping: bool, done: bool| {
+            let template = world.objs.value(Object::Clip {
+                template: pod,
+                slot,
+            });
+            world.sequences.push(Sequence {
+                actor: p,
+                template,
+                length: 1.0,
+                time: if done { 1.0 } else { 0.25 },
+                rate: 100.0,
+                looping,
+                stopped: false,
+                done,
+                blend: 100.0,
+                kind: 0,
+                layered: false,
+                allow_restart: false,
+                ping_pong: false,
+                back: false,
+            });
+            world.sequences.len() - 1
+        };
+        // His glide (a loop a whole clip stopped), then his landing played out.
+        let glide = push(&mut world, 0, true, false);
+        world.sequences[glide].stopped = true;
+        let landing = push(&mut world, 1, false, true);
+        assert!(
+            posing(&world, p, &palette).is_empty(),
+            "off the scene: idle"
+        );
+        world.scene_objects = vec![p];
+        let held = posing(&world, p, &palette);
+        assert_eq!(held.len(), 1, "the scene's object holds it");
+        assert_eq!(held[0].0.name, "clip1.ma");
+        assert!(
+            (held[0].1 - 0.999).abs() < 1e-6,
+            "its last frame: {}",
+            held[0].1
+        );
+        // Its next step's loop plays: that alone.
+        let grounded = push(&mut world, 2, true, false);
+        let on = posing(&world, p, &palette);
+        assert_eq!(on.len(), 1);
+        assert_eq!(on[0].0.name, "clip2.ma", "the next whole clip");
+        // The landing stopped rather than played out: no hold.
+        world.sequences[grounded].stopped = true;
+        world.sequences[landing].stopped = true;
+        assert!(posing(&world, p, &palette).is_empty(), "a stopped one-shot");
+        // A loop last, stopped: no hold either.
+        world.sequences[landing].stopped = false;
+        let looped = push(&mut world, 0, true, false);
+        world.sequences[looped].stopped = true;
+        assert!(
+            posing(&world, p, &palette).is_empty(),
+            "a stopped loop last"
+        );
     }
 
     #[test]

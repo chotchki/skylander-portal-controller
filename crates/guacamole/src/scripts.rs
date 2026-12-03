@@ -516,6 +516,10 @@ pub struct ScriptWorld {
     /// Whether a scene held the game as the last step ended
     /// ([`crate::anchors::scene_holds`], [`add_scripted`]).
     pub(crate) in_scene: bool,
+    /// The running cutscene's objects ([`crate::anchors::scene_objects`]),
+    /// read each step: a played-out one-shot holds its last frame on them
+    /// ([`crate::hands::posing`], openspec AS.1742).
+    pub scene_objects: Vec<Handle>,
     /// The placements that reset themselves this step: what a player was
     /// carrying among them he's carrying no more ([`add_scripted`]).
     pub(crate) went_round: Vec<Handle>,
@@ -1090,6 +1094,7 @@ impl ScriptWorld {
             restarts: Vec::new(),
             palettes: HashMap::new(),
             in_scene: false,
+            scene_objects: Vec::new(),
             went_round: Vec::new(),
             rigs: Default::default(),
             rig_held: Vec::new(),
@@ -6255,6 +6260,7 @@ pub fn set_loot_index(vm: &mut Vm, world: &ScriptWorld, rarity: Rarity, index: f
 pub fn add_scripted(vm: &mut Vm, world: &mut ScriptWorld) -> Vec<PlacementId> {
     let program = vm.program_arc();
     world.in_scene = crate::anchors::scene_holds(vm);
+    world.scene_objects = crate::anchors::scene_objects(vm);
     let_go_of_tools(vm, world);
     let mut added: Vec<PlacementId> = world
         .adopt(&program)
