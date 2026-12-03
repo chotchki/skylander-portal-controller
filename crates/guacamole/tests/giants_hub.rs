@@ -3254,3 +3254,87 @@ fn a_long_sitting_ends_every_game() {
     assert!(p.stops.is_empty(), "{:#?}", p.stops);
     println!("load at end: {}", load());
 }
+
+/// openspec AS.1874: past 203 (eleven story adventures done, 203 just)
+/// Flynn's talk sends a kid to level 200, which the TV doesn't play
+/// (`guacamole::played_levels`): the ask is refused, no level change and no
+/// level end, and the kid walks on the hub afterwards, a full stick on each
+/// of four headings; talked to again, Flynn sends him again and it's
+/// refused again. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn flynns_send_past_203_to_an_unbuilt_level_is_refused_and_he_walks_on() {
+    println!("load at start: {}", load());
+    let (mut run, _found) = run_on_level(Mode::Play, HUB_1, setup(&[]));
+    let intro = run.placement("CS_Intro_Controller");
+    let definition = guacamole::story_save::definition(&run.vm, &run.world).expect("a definition");
+    run.vm.native_first(definition);
+    let mut stops: Vec<_> = run
+        .step_play_with(&mut |vm, id, _| {
+            if id == definition {
+                mark(vm, 11, true);
+            }
+            Ok(())
+        })
+        .unwrap();
+    stops.extend(run.step_play().unwrap());
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let joined = run.steps;
+    while !run.vm.removed(intro) {
+        assert!(run.steps < joined + 18000, "the arrival never let him go");
+        stops.extend(run.step_play().unwrap());
+    }
+    let v = guac_motion::seam::Vec3::from_array;
+    let mut sent = Vec::new();
+    for k in 1..=2u32 {
+        let flynn = talk(&mut run, &mut stops, v(BY_FLYNN), |_| true);
+        // His talk's scene played out, the run as it was: no level asked.
+        let after = run.steps;
+        while cutscene_name(&run).is_some() || guacamole::anchors::scene_holds(&run.vm) {
+            assert!(run.steps < after + 3000, "held after the refusal");
+            stops.extend(run.step_play().unwrap());
+        }
+        println!(
+            "talk {k}: {flynn:?}; refused {:?}; Change Level {:?}; change {:?}; end {:?}; at {}",
+            run.world.refused_level(),
+            global(&run, "Change Level"),
+            run.world.level_change(),
+            run.world.level_end(),
+            run.steps
+        );
+        sent.push(flynn.cutscene.and_then(|c| c.1));
+        assert_eq!(run.world.refused_level(), Some(("level_200", k)), "talk {k}");
+        assert_eq!(run.world.level_change(), None, "talk {k}");
+        assert!(run.world.level_end().is_none(), "talk {k}");
+        // He walks: a full stick on each of four headings.
+        let mut moved = Vec::new();
+        for heading in [0.0f32, 90.0, 180.0, 270.0] {
+            run.put(v(BY_CALI), 0.0);
+            run.bench.view = heading;
+            run.bench.hold_view = true;
+            let from = run.hero().pivot;
+            run.bench.pads[0] = guacamole::script_engine::Pad {
+                stick: guac_motion::stick::Stick::new(0.0, 1.0),
+                actions: [false; 4],
+                connected: true,
+            };
+            for _ in 0..120 {
+                stops.extend(run.step_play().unwrap());
+            }
+            run.bench.pads[0].stick = guac_motion::stick::Stick::new(0.0, 0.0);
+            moved.push(from.distance(run.hero().pivot));
+        }
+        println!("talk {k}: moved {moved:?}");
+        assert!(
+            moved.iter().filter(|m| **m > 3.0).count() >= 3,
+            "he walks after talk {k}: {moved:?}"
+        );
+    }
+    println!("Flynn's scenes: {sent:?}");
+    assert!(
+        stops.is_empty(),
+        "{:#?}",
+        stops.iter().map(ToString::to_string).collect::<Vec<_>>()
+    );
+    println!("load at end: {}", load());
+}

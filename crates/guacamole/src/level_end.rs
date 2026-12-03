@@ -1133,7 +1133,7 @@ mod tests {
             };
             let ended = step(&mut vm, &mut host).unwrap();
             // The switch after it, as the TV's step runs them.
-            let switched = crate::level_switch::step(&vm, &mut world);
+            let switched = crate::level_switch::step(&mut vm, &mut world);
             out.push(ended.or(switched.map(Ended::Asked)));
             between(k, &mut vm, &mut world);
         }

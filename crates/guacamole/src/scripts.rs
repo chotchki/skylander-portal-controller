@@ -654,6 +654,10 @@ pub struct ScriptWorld {
     pub skip_cutscenes: bool,
     /// Whether [`crate::level_end`] has asked for the level end's level.
     pub(crate) level_end_asked: bool,
+    /// The last level a script's `Change Level` asked for that the TV
+    /// doesn't play, and how many asks it has refused
+    /// ([`crate::level_switch`], openspec AS.1874).
+    pub(crate) refused: Option<(String, u32)>,
     /// The movie the level end queued and how far its play has got
     /// (openspec AS.19, [`crate::level_end`]); none queued, or none yet.
     pub(crate) level_end_movie: Option<LevelEndMovie>,
@@ -1147,6 +1151,7 @@ impl ScriptWorld {
             lock_puzzles: Default::default(),
             skip_cutscenes: false,
             level_end_asked: false,
+            refused: None,
             level_end_movie: None,
             plays_movies: false,
             sequence: Default::default(),
@@ -1899,7 +1904,7 @@ impl ScriptWorld {
     }
 
     /// The level on the disc a request's `text` names, or why none.
-    fn level_named(&self, text: Option<&str>) -> Result<String, Unread> {
+    pub(crate) fn level_named(&self, text: Option<&str>) -> Result<String, Unread> {
         let text = text.ok_or(Unread::NoText)?;
         let name = level_name(text).ok_or_else(|| Unread::NotALevel(String::new()))?;
         self.on_disc(name)
@@ -1992,6 +1997,12 @@ impl ScriptWorld {
     /// The level change a script asked for, held while it loads.
     pub fn level_change(&self) -> Option<&LevelChange> {
         self.level_change.as_ref()
+    }
+
+    /// The last level a script asked for that the TV doesn't play, and how
+    /// many asks have been refused (openspec AS.1874, [`crate::level_switch`]).
+    pub fn refused_level(&self) -> Option<(&str, u32)> {
+        self.refused.as_ref().map(|(n, k)| (n.as_str(), *k))
     }
 
     /// `v` written to `system.load level`, as a script's write is: what the

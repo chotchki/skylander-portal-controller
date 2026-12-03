@@ -33,6 +33,7 @@ pub mod level_end;
 pub mod level_scene;
 pub mod level_scripts;
 pub mod level_switch;
+pub mod played_levels;
 pub mod lightning;
 pub mod lock_puzzle;
 pub mod lock_rules;

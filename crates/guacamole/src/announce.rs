@@ -37,6 +37,26 @@ pub struct AnnounceReport {
     /// How many cards and hints have come up since the run began.
     pub cards_shown: u32,
     pub hints_shown: u32,
+    /// The not-playable notice while it's up (openspec AS.1874), and how
+    /// many times it has come up.
+    pub unplayed: Option<String>,
+    pub unplayed_shown: u32,
+}
+
+/// What the TV says when a script asks for a level it doesn't play
+/// (openspec AS.1874; stand-in ledger: `unbuilt-door`): our words, not the
+/// game's.
+pub(crate) const UNPLAYED_NOTICE: &str =
+    "That way isn't ready to play yet. Your adventure carries on here for now!";
+
+/// How long the notice stays up after each refused ask, seconds.
+const UNPLAYED_SECS: f64 = 5.0;
+
+/// Whether the notice shows at `now`: up for [`UNPLAYED_SECS`] from the
+/// last refused ask (`since`), while the level shows and no portal alert
+/// covers it.
+pub(crate) fn unplayed_up(level_shows: bool, alert: bool, since: Option<f64>, now: f64) -> bool {
+    level_shows && !alert && since.is_some_and(|t| now >= t && now - t < UNPLAYED_SECS)
 }
 
 pub(crate) struct AnnouncePlugin;
@@ -44,7 +64,7 @@ pub(crate) struct AnnouncePlugin;
 impl Plugin for AnnouncePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AnnounceReport>()
-            .add_systems(Update, show.after(PlaySystems));
+            .add_systems(Update, (show, show_unplayed).chain().after(PlaySystems));
     }
 }
 
@@ -121,6 +141,54 @@ fn show(
         entities.push(spawn_hints(&mut commands, &pen, &want.1));
     }
     *shown = Some((want, entities));
+}
+
+/// The not-playable notice (openspec AS.1874): up for a few seconds each
+/// time a script's ask for a level the TV doesn't play is refused
+/// ([`guacamole::level_switch`]), the hero playable under it.
+#[allow(clippy::too_many_arguments)]
+fn show_unplayed(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    pads: Res<LevelPads>,
+    play: Option<Res<Play>>,
+    world: Option<Res<ScriptWorld>>,
+    pen: (Option<Res<TvAssets>>, Option<Res<crate::theme::TvTheme>>),
+    mut report: ResMut<AnnounceReport>,
+    mut seen: Local<(u32, Option<f64>, Option<Entity>)>,
+) {
+    let now = time.elapsed_secs_f64();
+    let count = world
+        .as_deref()
+        .and_then(|w| w.refused_level())
+        .map_or(0, |(_, k)| k);
+    if count > seen.0 {
+        seen.0 = count;
+        seen.1 = Some(now);
+    }
+    let up = unplayed_up(
+        pads.shows(),
+        play.as_deref().and_then(Play::alert).is_some(),
+        seen.1,
+        now,
+    );
+    if up == seen.2.is_some() {
+        return;
+    }
+    if let Some(e) = seen.2.take() {
+        if let Ok(mut root) = commands.get_entity(e) {
+            root.despawn();
+        }
+        report.unplayed = None;
+        return;
+    }
+    let (Some(assets), Some(theme)) = pen else {
+        return;
+    };
+    let pen = Pen::new(&assets, &theme);
+    seen.2 = Some(spawn_card(&mut commands, &pen, UNPLAYED_NOTICE));
+    report.unplayed = Some(UNPLAYED_NOTICE.to_owned());
+    report.unplayed_shown += 1;
 }
 
 /// The enemy's name, centred in a band low on the screen.
@@ -204,6 +272,20 @@ mod tests {
         ] {
             assert!(ANNOUNCE_Z < over, "{over}");
         }
+    }
+
+    /// openspec AS.1874: the not-playable notice is up for its seconds
+    /// from each refused ask, and not under a portal alert or with the level
+    /// hidden.
+    #[test]
+    fn the_unplayed_notice_is_up_a_few_seconds_from_each_refusal() {
+        assert!(!unplayed_up(true, false, None, 10.0), "nothing refused");
+        assert!(unplayed_up(true, false, Some(10.0), 10.0));
+        assert!(unplayed_up(true, false, Some(10.0), 14.9));
+        assert!(!unplayed_up(true, false, Some(10.0), 15.0), "gone");
+        assert!(!unplayed_up(true, true, Some(10.0), 11.0), "under an alert");
+        assert!(!unplayed_up(false, false, Some(10.0), 11.0), "level hidden");
+        assert!(!UNPLAYED_NOTICE.is_empty());
     }
 
     /// openspec AS.131: over the level the card and hints that read; a line
