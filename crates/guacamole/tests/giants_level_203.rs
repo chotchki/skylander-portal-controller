@@ -3033,7 +3033,8 @@ struct BossFought {
     states: Vec<(u32, String, String)>,
     /// Each hurt he took: step and how much.
     hurts: Vec<(u32, f32)>,
-    /// His top-ups below 90.
+    /// The test's write-backs of his health to 270 below 90 (the arena
+    /// gives no food: a kid swaps figures instead).
     topped: u32,
     /// The boss's health after each change: step, health.
     hp: Vec<(u32, i64)>,
@@ -3049,7 +3050,8 @@ struct BossFought {
 /// to 31 m (the slam lands 23.7 m out and hurts within 20 ft of it); else
 /// to the nearest of the boss's dummies standing, hitting it (from 7 m off
 /// one hung high, his lob arcing up to it), else the nearest Fire Chompy
-/// near; his health topped up below 90 (a kid's food), each counted.
+/// near; his health written back to 270 by the test below 90, each
+/// counted (not food: the arena drops none, so a kid swaps figures).
 fn fight_the_boss(
     run: &mut Run,
     stops: &mut Vec<String>,
@@ -3195,8 +3197,8 @@ fn to_the_first_slam(stops: &mut Vec<String>) -> Run {
 /// dummy and a hero's hits on the dummy go to the boss; while it's stuck
 /// rocks fly out of the hole, the closets let three Fire Chompies out and a
 /// laser crosses the arena. Under 70% the master plays the change: its
-/// scene, then the jump pads where the two covers stood. Hurts and top-ups
-/// counted.
+/// scene, then the jump pads where the two covers stood. Hurts and the
+/// test's health write-backs counted.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_203s_drill_boss_first_phase_fought_to_its_pads() {
@@ -3239,7 +3241,11 @@ fn level_203s_drill_boss_first_phase_fought_to_its_pads() {
     );
     let hp = fought.hp.last().map(|h| h.1).unwrap_or(i64::MAX);
     assert!(hp <= 2450 && hp > 2000, "under 70% of 3500: {hp}");
-    assert!(fought.topped <= 3, "top-ups: {}", fought.topped);
+    assert!(
+        fought.topped <= 3,
+        "the test's health write-backs: {}",
+        fought.topped
+    );
     // The change: its scene, the pads where the covers stood.
     assert!(scene.is_some(), "the change's scene");
     for (pad, at) in [
@@ -3264,9 +3270,9 @@ fn level_203s_drill_boss_first_phase_fought_to_its_pads() {
 /// on from the first (AS.1664's fight). Each sweep lays the drill along one
 /// side with its three damage dummies on it 3-6 m up; from 7 m off he lobs
 /// at them and the hits go to the boss, the drill staying down through the
-/// window though the boss flinches (AS.1720); the lasers and the closets'
+/// window though the boss flinches (its flinch additive, AS.1742); the lasers and the closets'
 /// foes come between. Under 40% of its health the third phase's scene, then
-/// the whip. Hurts and top-ups counted.
+/// the whip. Hurts and the test's health write-backs counted.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_203s_drill_boss_second_phase_fought_to_its_whip() {
@@ -3314,7 +3320,11 @@ fn level_203s_drill_boss_second_phase_fought_to_its_whip() {
         "the change to the third phase"
     );
     assert!(p3.is_some(), "the third phase");
-    assert!(second.topped <= 8, "top-ups: {}", second.topped);
+    assert!(
+        second.topped <= 8,
+        "the test's health write-backs: {}",
+        second.topped
+    );
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
@@ -3326,7 +3336,8 @@ fn level_203s_drill_boss_second_phase_fought_to_its_whip() {
 /// scene and the final fall; the master, its voice player done, takes
 /// itself off, and `TEMP_trigger_boss`, which waits on that, takes itself
 /// off, records the level's end and the switch goes to the hub. Hurts and
-/// top-ups counted over the whole fight.
+/// the test's health write-backs (no food: a kid swaps figures) counted
+/// over the whole fight.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_203s_drill_boss_fought_to_its_death_and_the_levels_end() {
@@ -3362,7 +3373,11 @@ fn level_203s_drill_boss_fought_to_its_death_and_the_levels_end() {
     ] {
         assert!(fought.states.iter().any(|s| s.1 == phase), "{phase}");
     }
-    assert!(fought.topped <= 20, "top-ups: {}", fought.topped);
+    assert!(
+        fought.topped <= 20,
+        "the test's health write-backs: {}",
+        fought.topped
+    );
     // The death's scene, the final fall, the master gone, the level ended.
     let (mut scene, mut fall, mut gone, mut recorded) = (None, None, None, None);
     while run.world.level_change().is_none() {
