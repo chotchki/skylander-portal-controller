@@ -7,7 +7,7 @@
 //! `cargo test -p guacamole --profile disc --test giants_lock_puzzle -- --ignored --nocapture --test-threads=2`
 
 use guac_motion::seam::Vec3;
-use guac_motion::stick::Stick;
+use guac_motion::stick::{DEAD_ZONE, Stick};
 use guac_script::{Handle, Mode};
 use guacamole::lock_puzzle::{QUIT, WON};
 use guacamole::lock_rules::Turn;
@@ -338,6 +338,133 @@ fn the_hubs_lock_quit_at_once_stands_again() {
     );
     let walked = walks(&mut run, &mut stops);
     assert!(walked > 1.0, "he walks away: {walked:.2} m");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!(
+        "{:.1} s, {} steps, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        run.steps,
+        load()
+    );
+}
+
+/// The stick that pushes him along `heading` against the view (full past
+/// the dead zone on each axis it uses).
+fn stick_for(view: f32, heading: f32) -> Stick {
+    let d = (heading - view).to_radians();
+    let raw = |a: f32| {
+        if a.abs() < 1e-4 {
+            0.0
+        } else {
+            a.signum() * (DEAD_ZONE + (1.0 - DEAD_ZONE) * a.abs())
+        }
+    };
+    Stick::new(raw(-d.sin()), raw(d.cos()))
+}
+
+/// Him walked straight north (into the game room's doorway) for `steps`:
+/// whether the room's interior took him in (its teleport carries him far
+/// off the deck) and the furthest north he got on the deck.
+fn walk_north(run: &mut Run, stops: &mut Vec<String>, steps: u32) -> (bool, f32) {
+    let mut north = f32::MAX;
+    let mut inside = false;
+    for _ in 0..steps {
+        let stick = stick_for(run.bench.view, 180.0);
+        run.bench.pads[0] = Pad {
+            stick,
+            actions: [false; 4],
+            connected: true,
+        };
+        step(run, stops);
+        let me = run.hero().pivot;
+        inside |= me.x < -200.0;
+        if !inside {
+            north = north.min(me.z);
+        }
+    }
+    pad(run, 0.0, [false; 4]);
+    (inside, north)
+}
+
+/// The game room's doorway: z of `Door_Game_Room`'s place.
+const DOORWAY_Z: f32 = -163.84;
+
+/// openspec AS.1697: with the lock listed (its startup making its own
+/// collision a sphere that meets no actors but stays a surface) a hero
+/// walked north at the doorway for 600 steps is held short of it, the
+/// lock untouched and again after a quit; after a win he walks in.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn the_hubs_doorway_holds_at_a_standing_and_a_quit_lock_and_opens_on_a_win() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = by_the_lock(&mut stops);
+    let (lock, door) = (run.placed(LOCK).0, run.placed(DOOR).0);
+    let from = run.hero().pivot;
+    let (inside, north) = walk_north(&mut run, &mut stops, 600);
+    println!("standing lock: held at z {north:.2}, inside {inside}");
+    assert!(
+        !inside && north > DOORWAY_Z + 1.0,
+        "held at the standing lock: {north}"
+    );
+    // Back to the talk's place, the board quit after a turn.
+    run.put(from, 0.0);
+    for _ in 0..10 {
+        step(&mut run, &mut stops);
+    }
+    talk_to_the_board(&mut run, &mut stops);
+    for x in [1.0, 0.0] {
+        for _ in 0..8 {
+            pad(&mut run, x, [false; 4]);
+            step(&mut run, &mut stops);
+        }
+    }
+    for _ in 0..4 {
+        pad(&mut run, 0.0, [false, false, true, false]);
+        step(&mut run, &mut stops);
+    }
+    until(&mut run, &mut stops, "the lock standing again", |r| {
+        r.world.lock_puzzles.ends == [QUIT] && behaviour(r, lock).as_deref() == Some(STANDS)
+    });
+    let (inside, north) = walk_north(&mut run, &mut stops, 600);
+    println!("quit lock: held at z {north:.2}, inside {inside}");
+    assert!(
+        !inside && north > DOORWAY_Z + 1.0,
+        "held at the quit lock: {north}"
+    );
+    assert_eq!(behaviour(&run, door).as_deref(), Some(WAITS));
+    // Won: the lock gone, in he walks.
+    run.put(from, 0.0);
+    for _ in 0..10 {
+        step(&mut run, &mut stops);
+    }
+    talk_to_the_board(&mut run, &mut stops);
+    let way = run
+        .world
+        .lock_puzzles
+        .live
+        .as_ref()
+        .unwrap()
+        .puzzle
+        .as_ref()
+        .unwrap()
+        .solve()
+        .unwrap();
+    for t in &way {
+        let x = if *t == Turn::Right { 1.0 } else { -1.0 };
+        for x in [x, 0.0] {
+            for _ in 0..8 {
+                pad(&mut run, x, [false; 4]);
+                step(&mut run, &mut stops);
+            }
+        }
+    }
+    until(&mut run, &mut stops, "the door off its wait", |r| {
+        behaviour(r, door).as_deref() != Some(WAITS) && r.vm.removed(r.placement(LOCK))
+    });
+    let (inside, _) = walk_north(&mut run, &mut stops, 600);
+    println!("won: inside {inside}");
+    assert!(inside, "in he walks once the lock is gone");
     assert!(stops.is_empty(), "{stops:#?}");
     println!(
         "{:.1} s, {} steps, load at end: {}",
