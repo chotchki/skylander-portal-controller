@@ -32,6 +32,11 @@ thread_local! {
     /// This test's run lists the control room's lock and plays its board, as
     /// a build with `played-lock-puzzles` does.
     static LOCK_PLAYED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The story save session a host's run serves after each step, as the
+    /// TV's save system does, with the store's rows: none where a test
+    /// doesn't ask for it (openspec AS.1821).
+    static SAVES: std::cell::RefCell<Option<(guacamole::story_save::Session, Vec<guac_server::saves::SaveValues>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The TV's listing with the props, sounds and interface, and the rigs posed
@@ -56,6 +61,31 @@ fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, actions: [bool; 4]
         connected: true,
     };
     stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    serve_saves(run);
+}
+
+/// The save system's requests answered after a step as the TV's system
+/// answers them, each write stored at once, where [`SAVES`] holds a session.
+fn serve_saves(run: &mut Run) {
+    SAVES.with_borrow_mut(|saves| {
+        let Some((session, rows)) = saves.as_mut() else {
+            return;
+        };
+        let mut spawn = guacamole::scripts::headless_spawner(1 << 50);
+        let mut engine = guacamole::script_engine::NoEngine;
+        let mut host = guacamole::scripts::WorldHost {
+            world: &mut run.world,
+            engine: &mut engine,
+            generator: &mut run.generator,
+            spawn: &mut spawn,
+        };
+        guacamole::story_save::serve(&mut run.vm, &mut host, session, LEVEL_203)
+            .unwrap_or_else(|h| panic!("{h}"));
+        if let Some((_, _, values)) = session.take_write() {
+            rows.push(values);
+            session.written(&mut run.world.save, Ok(()));
+        }
+    });
 }
 
 fn still(run: &mut Run, stops: &mut Vec<String>, actions: [bool; 4]) {
@@ -2516,17 +2546,25 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
 /// he stood the step before it woke.
 fn to_the_boss_floor(stops: &mut Vec<String>) -> (Run, Vec3) {
     let mut run = to_the_control_rooms_door(stops);
-    // The hook.
-    let lock = run.placed("Lock_Template_control_room").0;
-    assert!(run.vm.remove(lock), "the lock taken off");
-    let door = run.placement(ROOM_DOOR);
-    assert!(run.vm.set_local(door, "open", guac_script::Value::Int(1)));
-    let mut lowered = false;
-    for _ in 0..60u32 {
-        still(&mut run, stops, [false; 4]);
-        lowered |= behaviour(&run, ROOM_DOOR) == "lower spikes";
+    if LOCK_PLAYED.get() {
+        // Its board played by posted turns, the door its own script's
+        // (openspec AS.1821): no hook.
+        talk_to_the_lock(&mut run, stops);
+        solve_the_board(&mut run, stops);
+        won_and_the_door_lowers(&mut run, stops);
+    } else {
+        // The hook.
+        let lock = run.placed("Lock_Template_control_room").0;
+        assert!(run.vm.remove(lock), "the lock taken off");
+        let door = run.placement(ROOM_DOOR);
+        assert!(run.vm.set_local(door, "open", guac_script::Value::Int(1)));
+        let mut lowered = false;
+        for _ in 0..60u32 {
+            still(&mut run, stops, [false; 4]);
+            lowered |= behaviour(&run, ROOM_DOOR) == "lower spikes";
+        }
+        assert!(lowered, "the door lowers");
     }
-    assert!(lowered, "the door lowers");
     // Into the room, its fade carrying him to the interior.
     walk(&mut run, stops, &[(47.3, -295.5)], &mut |_| {});
     hold_toward(&mut run, stops, 180.0, 600, &mut |run| {
@@ -3609,6 +3647,23 @@ fn level_203s_music_plays_from_its_start() {
         "the explore track from the start"
     );
     assert_eq!(music_playing(&run), ["mu_203_explore_w_sfx"]);
+    // Each of the three running its own script (openspec AS.1822): the
+    // dynamic controller starts the explore track too, so the track alone
+    // doesn't say the music controller is listed.
+    let inert = run.vm.inert();
+    for name in [
+        "Music_Level_Controller",
+        "dynamic_sound_controller",
+        "particle_beat watcher",
+    ] {
+        let (h, _) = run.placed(name);
+        assert!(!inert.contains(&h), "{name} inert");
+        assert!(
+            !["asleep", "removed"].contains(&behaviour(&run, name).as_str()),
+            "{name}: {}",
+            behaviour(&run, name)
+        );
+    }
     println!("load at end: {}", load());
 }
 
@@ -3907,5 +3962,103 @@ fn level_203s_control_room_takes_a_giant_past_its_played_lock() {
     let (run, inside) = pressed_at_the_control_rooms_door(None);
     println!("Eruptor at {} inside {inside}", run.hero().pivot);
     assert!(!inside, "the door holds a small hero");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1821: level 203 from its start to the hub with no put and no
+/// hook, for a host profile whose save session is served each step as the
+/// TV serves it: a level-1 Eruptor by his own play to the control room's
+/// door, its lock listed and played (the talk, the board solved by posted
+/// turns, its own burst and door), the room, the golem's fight, the pads
+/// onto the boss floor, and the drill boss fought by
+/// [`fight_the_boss`]'s rule to its death and the level's change to the hub.
+/// The test's health write-backs (below 90 back to 270 on the walk and in
+/// the fight) are its only writes, the fight's counted. A phone's quit at
+/// the change makes the pause menu's save off the run: 203's adventure done
+/// in it.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_from_its_start_through_its_lock_to_the_boss_death_and_the_hub() {
+    println!("load at start: {}", load());
+    LOCK_PLAYED.set(true);
+    SAVES.set(Some((
+        guacamole::story_save::Session::new(Some("01HOSTPROFILE".into())),
+        Vec::new(),
+    )));
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    assert!(
+        run.world
+            .lock_puzzles
+            .ends
+            .contains(&guacamole::lock_puzzle::WON),
+        "the lock won on its board"
+    );
+    let adventure = match run.vm.global_peek(
+        run.vm
+            .program()
+            .global_named("Current Adventure Title")
+            .unwrap(),
+    ) {
+        Some(guac_script::Value::Object(o)) => run.vm.program().name_of(o).map(str::to_owned),
+        _ => None,
+    }
+    .expect("203's adventure");
+    let fought = fight_the_boss(&mut run, &mut stops, 45000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "new death")
+    });
+    let died = run.steps;
+    println!(
+        "the death at {died}: hurts {} topped {}",
+        fought.hurts.len(),
+        fought.topped
+    );
+    assert!(fought.ended, "the boss died");
+    assert_eq!(master_hp(&run), Some(0));
+    assert!(
+        fought.topped <= 20,
+        "the test's health write-backs: {}",
+        fought.topped
+    );
+    while run.world.level_change().is_none() {
+        assert!(run.steps < died + 3000, "no change by step {}", run.steps);
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let change = run.world.level_change().cloned().unwrap();
+    assert_eq!(change.name, "level_hub_2_stage_1", "back to the hub");
+    let rows = SAVES.with_borrow(|s| s.as_ref().map_or(0, |s| s.1.len()));
+    println!(
+        "{adventure}: {rows} saves written by the change at {}",
+        run.steps
+    );
+    assert!(rows >= 1, "the start's save");
+    // The pause menu's quit at the hub's door, off the run.
+    let mut quitting = SAVES.with_borrow(|s| s.as_ref().unwrap().0.clone());
+    let quit = {
+        let mut spawn = guacamole::scripts::headless_spawner(1 << 50);
+        let mut engine = guacamole::script_engine::NoEngine;
+        let mut host = guacamole::scripts::WorldHost {
+            world: &mut run.world,
+            engine: &mut engine,
+            generator: &mut run.generator,
+            spawn: &mut spawn,
+        };
+        assert!(guacamole::story_save::quit_save_run(
+            &mut run.vm,
+            &mut host,
+            &mut quitting
+        ));
+        quitting.take_write().expect("the quit's save").2
+    };
+    assert!(
+        guacamole::story_save::done(&quit, &adventure),
+        "{adventure} done in the quit's save"
+    );
+    println!(
+        "the quit's save: {adventure} done, resume {:?}",
+        guacamole::story_save::resume(Some(&quit))
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    SAVES.set(None);
     println!("load at end: {}", load());
 }
