@@ -473,3 +473,130 @@ fn the_hubs_doorway_holds_at_a_standing_and_a_quit_lock_and_opens_on_a_win() {
         load()
     );
 }
+
+fn global_of(run: &Run, name: &str) -> Option<guac_script::Value> {
+    let g = run.vm.program().global_named(name)?;
+    run.vm.global_peek(g).map(|v| run.vm.value(v))
+}
+
+/// openspec AS.1692, AS.1714: every lock board the disc's levels define,
+/// read at run time (its text never kept): a board holding belts or a
+/// danger ball is refused for them; every other one the rules solve, in no
+/// more turns than its own perfect count; and every listed lock's level
+/// holds only boards that play. Names and counts printed, nothing else.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn every_board_on_the_disc_is_refused_for_its_pieces_or_solved_within_its_count() {
+    use guacamole::lock_puzzle::{LISTED, cells_of};
+    use guacamole::lock_rules::{Board, Puzzle, Refused};
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let levels = [
+        "level_hub_2_stage_1",
+        "level_201",
+        "level_203_the_machine",
+        "level_204_choices",
+        "level_206",
+        "level_209_giantrobot",
+        "level_210_thevillage",
+        "level_036_haunted_expansion",
+    ];
+    let (mut played, mut refused) = (0, 0);
+    for level in levels {
+        let setup = Setup {
+            interface: true,
+            ..Setup::default()
+        };
+        let (mut run, _) = run_on_level(Mode::Play, level, setup);
+        for _ in 0..2 {
+            let _ = run.step_play();
+        }
+        let _ = run.join();
+        let count = |run: &Run| {
+            global_of(run, "PuzzleSetupData")
+                .and_then(|s| run.vm.set(s).map(|s| s.len()))
+                .unwrap_or(0)
+        };
+        for _ in 0..600 {
+            if count(&run) > 0 {
+                break;
+            }
+            let _ = run.step_play();
+        }
+        let set = global_of(&run, "PuzzleSetupData").expect("the level's boards");
+        let boards: Vec<guac_script::Value> =
+            run.vm.set(set).map(|s| s.to_vec()).unwrap_or_default();
+        assert!(!boards.is_empty(), "{level}: no boards");
+        for it in boards {
+            let f = |n: &str| run.vm.field(it, n).map(|v| run.vm.value(v));
+            let int = |n: &str| f(n).and_then(|v| v.as_i32()).unwrap_or(0).max(0) as u32;
+            let s = f("puzzle string");
+            let name = match s {
+                Some(guac_script::Value::Object(o)) => {
+                    run.vm.program().name_of(o).map(str::to_owned)
+                }
+                _ => None,
+            }
+            .unwrap_or_default();
+            let text = s
+                .and_then(|s| run.world.text_of(s))
+                .expect("the board's text");
+            let danger = f("danger ball start loc").and_then(cells_of);
+            let counts = [
+                int("perfect score"),
+                int("excellent score"),
+                int("good score"),
+            ];
+            let board = Board::parse(
+                &text,
+                f("size").and_then(cells_of).expect("size"),
+                f("start location").and_then(cells_of).expect("start"),
+                danger,
+                counts,
+            );
+            let belts = text
+                .chars()
+                .any(|c| matches!(c, '<' | '>' | '^' | 'v' | 'V'));
+            let has_danger = danger.is_some_and(|d| d != (-1, -1));
+            match board {
+                Err(Refused::DangerBall) => {
+                    assert!(has_danger, "{level} {name}");
+                    refused += 1;
+                    println!("{level} {name}: refused, a danger ball");
+                }
+                Err(Refused::Piece(c)) => {
+                    assert!(
+                        belts && matches!(c, '<' | '>' | '^' | 'v' | 'V'),
+                        "{level} {name}: {c:?}"
+                    );
+                    refused += 1;
+                    println!("{level} {name}: refused, belts");
+                }
+                Err(e) => panic!("{level} {name}: {e:?}"),
+                Ok(b) => {
+                    assert!(!belts && !has_danger, "{level} {name}");
+                    let fewest = Puzzle::new(b).solve().expect("it wins").len() as u32;
+                    println!("{level} {name}: fewest {fewest}, perfect {}", counts[0]);
+                    assert!(
+                        fewest <= counts[0],
+                        "{level} {name}: {fewest} over {}",
+                        counts[0]
+                    );
+                    played += 1;
+                }
+            }
+            if LISTED.iter().any(|(l, _)| *l == level) {
+                assert!(
+                    !belts && !has_danger,
+                    "a listed lock's level holds a board that plays: {name}"
+                );
+            }
+        }
+    }
+    println!(
+        "{played} played, {refused} refused; {:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+    assert_eq!((played, refused), (14, 12));
+}
