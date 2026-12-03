@@ -24,8 +24,19 @@ const LEVEL_203: &str = "level_203_the_machine";
 /// waypoint, by the start area's Molekin.
 const HAND_OVER: Vec3 = Vec3::new(-165.180, 17.136, -225.177);
 
+/// The control room's lock (`PuzzleLock_Template.ai`): off the TV's
+/// listing, on it in a build with `played-lock-puzzles` (AS.1692).
+const LOCK: &str = "Lock_Template_control_room";
+
+thread_local! {
+    /// This test's run lists the control room's lock and plays its board, as
+    /// a build with `played-lock-puzzles` does.
+    static LOCK_PLAYED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The TV's listing with the props, sounds and interface, and the rigs posed
-/// as the TV poses them (the landing pod's riders hang on its rig).
+/// as the TV poses them (the landing pod's riders hang on its rig); the
+/// control room's lock too where this test plays it ([`LOCK_PLAYED`]).
 fn setup() -> Setup {
     Setup {
         interface: true,
@@ -33,6 +44,7 @@ fn setup() -> Setup {
         sounds: true,
         posed_rigs: true,
         static_nodes: true,
+        placements: if LOCK_PLAYED.get() { &[LOCK] } else { &[] },
         ..Setup::default()
     }
 }
@@ -53,6 +65,9 @@ fn still(run: &mut Run, stops: &mut Vec<String>, actions: [bool; 4]) {
 /// The run joined at its start, its intro held until the join lets it go.
 fn joined_203(stops: &mut Vec<String>) -> Run {
     let (mut run, _) = run_on_level(Mode::Play, LEVEL_203, setup());
+    if LOCK_PLAYED.get() {
+        run.world.lock_puzzles.play();
+    }
     for _ in 0..2 {
         stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
     }
@@ -2398,12 +2413,14 @@ fn to_the_control_rooms_door(stops: &mut Vec<String>) -> Run {
         &mut |run| carried |= behaviour(run, "new_conveyor(22)") == "escalate",
     );
     assert!(carried, "new_conveyor(22) runs under him");
-    walk(
-        &mut run,
-        stops,
-        &[(45.0, -291.0), (46.7, -294.2)],
-        &mut |_| {},
-    );
+    // With the lock played its sphere holds him at about 5 m from it, short
+    // of the door, inside its talk's reach (AS.1697).
+    let by_the_door: &[(f32, f32)] = if LOCK_PLAYED.get() {
+        &[(45.0, -291.0)]
+    } else {
+        &[(45.0, -291.0), (46.7, -294.2)]
+    };
+    walk(&mut run, stops, by_the_door, &mut |_| {});
     assert!(run.hero().pivot.y < 28.0, "on Setup_010's floor");
     assert_eq!(
         run.health().unwrap_or(0.0),
@@ -2737,6 +2754,9 @@ fn pressed_at_the_control_rooms_door(character: Option<Character>) -> (Run, bool
             ..setup()
         },
     );
+    if LOCK_PLAYED.get() {
+        run.world.lock_puzzles.play();
+    }
     for _ in 0..2 {
         still(&mut run, &mut stops, [false; 4]);
     }
@@ -3589,5 +3609,303 @@ fn level_203s_music_plays_from_its_start() {
         "the explore track from the start"
     );
     assert_eq!(music_playing(&run), ["mu_203_explore_w_sfx"]);
+    println!("load at end: {}", load());
+}
+
+/// The lock's standing behaviour, its talk's, and its last.
+const LOCK_STANDS: &str = "1. manage external lock ";
+const LOCK_GONE: &str = "5. destroy_lock";
+
+/// Whether the board this run plays is up, the lock found for it.
+fn board_up(run: &Run) -> bool {
+    let lock = run.placed(LOCK).0;
+    run.world
+        .lock_puzzles
+        .live
+        .as_ref()
+        .is_some_and(|l| l.puzzle.is_some() && l.lock == Some(lock))
+}
+
+/// The talk button and the first action pressed in turn every 20 steps
+/// (the lock's yes-or-no answered yes) until the board is up.
+fn talk_to_the_lock(run: &mut Run, stops: &mut Vec<String>) {
+    assert_eq!(behaviour(run, LOCK), LOCK_STANDS, "the lock standing");
+    for k in 0..900u32 {
+        let press = match k % 40 {
+            0 => [false, false, false, true],
+            20 => [true, false, false, false],
+            _ => [false; 4],
+        };
+        still(run, stops, press);
+        if board_up(run) {
+            still(run, stops, [false; 4]);
+            return;
+        }
+    }
+    panic!(
+        "no board in 900 steps of talk: the lock {}, the board {:?}, him at {}",
+        behaviour(run, LOCK),
+        run.world
+            .lock_puzzles
+            .live
+            .as_ref()
+            .map(|l| l.phase.clone()),
+        run.hero().pivot
+    );
+}
+
+/// Steps with the pads at rest until `done`, failing on 600 steps of
+/// nothing.
+fn until_203(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    what: &str,
+    done: impl Fn(&Run) -> bool,
+) -> u32 {
+    let from = run.steps;
+    while !done(run) {
+        assert!(run.steps - from < 600, "{what}: nothing in 600 steps");
+        still(run, stops, [false; 4]);
+    }
+    run.steps - from
+}
+
+/// The board solved by its fewest turns, each a full stick pushed 8 steps
+/// and let go 8, as a pad posts it: the turns against the board's own
+/// perfect count, and him held while it's up.
+fn solve_the_board(run: &mut Run, stops: &mut Vec<String>) {
+    let (way, counts) = {
+        let p = run
+            .world
+            .lock_puzzles
+            .live
+            .as_ref()
+            .unwrap()
+            .puzzle
+            .as_ref()
+            .unwrap();
+        (p.solve().expect("the board wins"), p.board.counts)
+    };
+    println!(
+        "the board's fewest turns {} against perfect {}",
+        way.len(),
+        counts[0]
+    );
+    assert!(way.len() as u32 <= counts[0], "the fewest rate perfect");
+    let at = run.hero().pivot;
+    let health = run.health();
+    for t in &way {
+        let x = if *t == guacamole::lock_rules::Turn::Right {
+            1.0
+        } else {
+            -1.0
+        };
+        for _ in 0..8 {
+            step(run, stops, Stick::new(x, 0.0), [false; 4]);
+        }
+        for _ in 0..8 {
+            still(run, stops, [false; 4]);
+        }
+    }
+    let turns = run
+        .world
+        .lock_puzzles
+        .live
+        .as_ref()
+        .unwrap()
+        .puzzle
+        .as_ref()
+        .unwrap()
+        .turns;
+    assert_eq!(turns as usize, way.len(), "one turn a push");
+    assert!(run.hero().pivot.distance(at) < 0.05, "the board holds him");
+    assert_eq!(run.health(), health, "nothing reaches him at the board");
+}
+
+/// The quit by back, after a turn or `at_once`: told 99, the lock standing
+/// again with its talk, the door still up, him walking.
+fn quit_the_board(run: &mut Run, stops: &mut Vec<String>, at_once: bool) {
+    if !at_once {
+        for _ in 0..8 {
+            step(run, stops, Stick::new(1.0, 0.0), [false; 4]);
+        }
+        for _ in 0..8 {
+            still(run, stops, [false; 4]);
+        }
+    }
+    let ends = run.world.lock_puzzles.ends.len();
+    for _ in 0..4 {
+        still(run, stops, [false, false, true, false]);
+    }
+    until_203(run, stops, "the quit told", |r| {
+        r.world.lock_puzzles.ends.len() > ends
+    });
+    assert_eq!(
+        run.world.lock_puzzles.ends.last(),
+        Some(&guacamole::lock_puzzle::QUIT)
+    );
+    let back = until_203(run, stops, "the lock standing again", |r| {
+        behaviour(r, LOCK) == LOCK_STANDS
+    });
+    println!("quit (at once {at_once}): the lock standing {back} steps on");
+    assert_eq!(behaviour(run, ROOM_DOOR), "wait to be opened");
+    assert!(!run.world.lock_puzzles.holds());
+    assert!(run.health().is_some(), "his health read");
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "the HUD back"
+    );
+}
+
+/// The win told 1, the lock's own script bursting it and its door's own
+/// open path lowering the spikes.
+fn won_and_the_door_lowers(run: &mut Run, stops: &mut Vec<String>) {
+    let told = until_203(run, stops, "the win told", |r| {
+        r.world.lock_puzzles.ends.last() == Some(&guacamole::lock_puzzle::WON)
+    });
+    let burst = until_203(run, stops, "the lock's burst", |r| {
+        behaviour(r, LOCK) == LOCK_GONE || behaviour(r, LOCK) == "removed"
+    });
+    let lowered = until_203(run, stops, "the door off its wait", |r| {
+        behaviour(r, ROOM_DOOR) != "wait to be opened"
+    });
+    println!(
+        "won: told {told} steps after the last turn, the lock bursting {burst} on, the door {} {lowered} after",
+        behaviour(run, ROOM_DOOR)
+    );
+    for _ in 0..120 {
+        still(run, stops, [false; 4]);
+    }
+    assert!(run.health().is_some(), "his health read");
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "the HUD back"
+    );
+}
+
+/// openspec AS.1683, AS.1692: a level-1 Eruptor by his own play from the
+/// level's start to the control room's door, its lock listed and played as
+/// a build with `played-lock-puzzles` does: the talk, the board solved by
+/// posted turns, the lock bursting and the door lowering by their own
+/// scripts (no hook), into the room and onto its button.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_control_rooms_lock_won_on_its_board_and_into_the_room() {
+    println!("load at start: {}", load());
+    LOCK_PLAYED.set(true);
+    let mut stops = Vec::new();
+    let mut run = to_the_control_rooms_door(&mut stops);
+    let (_, lock_at) = run.placed(LOCK);
+    println!("the lock at {} (him at {})", run.at(LOCK), run.hero().pivot);
+    let _ = lock_at;
+    talk_to_the_lock(&mut run, &mut stops);
+    solve_the_board(&mut run, &mut stops);
+    won_and_the_door_lowers(&mut run, &mut stops);
+    walk(&mut run, &mut stops, &[(47.3, -295.5)], &mut |_| {});
+    hold_toward(&mut run, &mut stops, 180.0, 600, &mut |run| {
+        run.hero().pivot.x < -200.0
+    });
+    println!("in the control room at {}", run.hero().pivot);
+    let mut pressed = false;
+    walk(
+        &mut run,
+        &mut stops,
+        &[
+            (-279.0, -486.0),
+            (-294.0, -486.0),
+            (-295.0, -479.0),
+            (-296.3, -476.8),
+        ],
+        &mut |run| pressed |= behaviour(run, "button_control_room") == "simple camera pan",
+    );
+    assert!(pressed, "the button pressed");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1681, AS.1692: a level-1 Eruptor PUT by the control room's
+/// door (as [`pressed_at_the_control_rooms_door`] puts him) with its lock
+/// listed and played: a quit after a turn, a back the moment the board is
+/// up, his figure taken off and put back with the board up, each leaving
+/// the lock standing and him walking; then the board won and the door down.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_control_rooms_lock_quit_figure_off_then_won_from_a_put() {
+    println!("load at start: {}", load());
+    LOCK_PLAYED.set(true);
+    let mut stops = Vec::new();
+    let (mut run, _) = run_on_level(Mode::Play, LEVEL_203, setup());
+    run.world.lock_puzzles.play();
+    for _ in 0..2 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    for k in 0..3000u32 {
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+        if k > 200 && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    // The put: onto the plateau by `Trigger_07_top_high`, which brings the
+    // lock and the door back, then by the door.
+    run.put(Vec3::new(24.3, 37.7, -302.0), 0.0);
+    until_203(&mut run, &mut stops, "the top-high trigger", |r| {
+        behaviour(r, "Trigger_07_top_high") == "removed"
+    });
+    for _ in 0..60u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.put(Vec3::new(46.7, 27.3, -294.2), 180.0);
+    until_203(&mut run, &mut stops, "the door up", |r| {
+        behaviour(r, ROOM_DOOR) == "wait to be opened"
+    });
+    println!("the lock at {} (him at {})", run.at(LOCK), run.hero().pivot);
+    talk_to_the_lock(&mut run, &mut stops);
+    quit_the_board(&mut run, &mut stops, false);
+    talk_to_the_lock(&mut run, &mut stops);
+    quit_the_board(&mut run, &mut stops, true);
+    // His figure off with the board up, then back: the board stays his.
+    talk_to_the_lock(&mut run, &mut stops);
+    run.deactivate().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    until_203(&mut run, &mut stops, "him back", |r| r.health().is_some());
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(
+        board_up(&run),
+        "the board up again after his figure came back"
+    );
+    solve_the_board(&mut run, &mut stops);
+    won_and_the_door_lowers(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1684 with the lock listed and played: Tree Rex's scripts on
+/// Eruptor's body in the seam (as [`Setup::character`] gives them) are still
+/// taken into the room by the interior's facing check, the lock standing,
+/// and a small hero is still held. A Giant's own body on the TV is held by
+/// the lock's sphere about 6.6 m out and doesn't get in (the as-lock-pieces
+/// review's Mac run): this pins the interior's check, not the TV.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_control_room_takes_a_giant_past_its_played_lock() {
+    println!("load at start: {}", load());
+    LOCK_PLAYED.set(true);
+    let (run, inside) = pressed_at_the_control_rooms_door(Some(TREE_REX));
+    println!("Tree Rex at {} inside {inside}", run.hero().pivot);
+    assert!(inside, "the interior took the Giant in");
+    assert_ne!(behaviour(&run, LOCK), "removed", "the lock standing");
+    let (run, inside) = pressed_at_the_control_rooms_door(None);
+    println!("Eruptor at {} inside {inside}", run.hero().pivot);
+    assert!(!inside, "the door holds a small hero");
     println!("load at end: {}", load());
 }

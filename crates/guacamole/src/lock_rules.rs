@@ -1,23 +1,32 @@
-//! A puzzle lock's board and its rules (openspec AS.1690; the spec's `A
-//! puzzle lock's board plays by turns and gravity`), pure: no Bevy, no I/O.
-//! What the original's `Mechanics_LockPuzzle.ai` and `Gremlin_LockPuzzle.ai`
-//! do, in our own words:
+//! A puzzle lock's board and its rules (openspec AS.1690, AS.1692; the
+//! spec's `A puzzle lock's board plays by turns and gravity`), pure: no
+//! Bevy, no I/O. What the original's `Mechanics_LockPuzzle.ai` and
+//! `Gremlin_LockPuzzle.ai` do, in our own words:
 //!
 //! - **The board.** A grid `width` by `height`, read from a string the
 //!   level holds (never kept here: [`Board::parse`] takes it at run time):
 //!   rows top first, so the first row is `y = height - 1`; a newline ends a
 //!   row. `#` is the edge wall, `w` a block and `b` a bracket (all three
-//!   solid, either case for the letters), `l` an orb, a space nothing. Any
-//!   other piece (teleporters, pusher belts: AS.1692) or a danger ball
-//!   (AS.1691) refuses the board, so a lock whose board this module can't
-//!   play is never played half.
+//!   solid, either case for the letters), `l` an orb, a space nothing,
+//!   `1` `2` `3` teleporters (the tiles sharing a digit a pair). Pusher
+//!   belts (`<` `>` `^` `v`, AS.1750: their read doesn't yet match the
+//!   disc's own counts), a danger ball (AS.1691) or any other character
+//!   refuses the board, so a lock whose board this module can't play is
+//!   never played half.
 //! - **A turn.** Left or right turns the board a quarter: the rotation state
 //!   steps -1 or +1 (mod 4), the board starts at state 3. Down is +x, +y, -x
-//!   and -y at states 0 to 3.
+//!   and -y at states 0 to 3. Nothing on the board moves but the gremlin.
 //! - **Gravity.** After each turn (and once at the start, as he falls in)
-//!   the gremlin moves along down to the cell before the first solid one
-//!   (off the grid counts as solid), and every orb on a cell he stands on or
-//!   passes is collected. Each turn counts one.
+//!   the gremlin moves along down to the cell before the first piece that
+//!   isn't an orb (off the grid counts as a wall), and every orb on a cell he
+//!   stands on or passes is collected. Each turn counts one.
+//! - **What he lands against.** A wall, block or bracket holds him. A
+//!   teleporter sends him to its partner's own cell (the other tile of its
+//!   digit; with more than two, the last other in string order; a lone one
+//!   holds him as a wall), and he falls on from there along the same down,
+//!   so teleporters chain. A settle that comes back to a cell it already
+//!   rested in stops there (the original would go round for good; no board
+//!   on the disc needs it).
 //! - **The end.** Every orb collected wins, rated by the turns against the
 //!   board's three counts: at most `perfect`, at most `excellent`, at most
 //!   `good`, otherwise solved. There is no limit and no loss on a board
@@ -38,6 +47,15 @@ pub enum Cell {
     Empty,
     Solid,
     Orb,
+    /// A teleporter, by its digit.
+    Teleporter(u8),
+}
+
+impl Cell {
+    /// Whether the gremlin passes through it.
+    pub fn open(self) -> bool {
+        matches!(self, Cell::Empty | Cell::Orb)
+    }
 }
 
 /// Why a board isn't played.
@@ -51,7 +69,7 @@ pub enum Refused {
     Piece(char),
     /// The board places a danger ball (AS.1691).
     DangerBall,
-    /// The start off the board or on a solid cell.
+    /// The start off the board or on a piece.
     Start(i32, i32),
     /// No orb to collect.
     NoOrbs,
@@ -87,13 +105,13 @@ impl Board {
         if danger.is_some_and(|d| d != (-1, -1)) {
             return Err(Refused::DangerBall);
         }
-        let mut cells = vec![Cell::Empty; (width * height) as usize];
         let rows: Vec<&str> = text.split('\n').map(|r| r.trim_end_matches('\r')).collect();
         if rows.len() as i32 > height + 1
             || (rows.len() as i32 == height + 1 && !rows[height as usize].is_empty())
         {
             return Err(Refused::Overflows);
         }
+        let mut cells = vec![Cell::Empty; (width * height) as usize];
         for (i, row) in rows.iter().enumerate() {
             let y = height - 1 - i as i32;
             for (x, c) in row.chars().enumerate() {
@@ -101,6 +119,7 @@ impl Board {
                     ' ' => Cell::Empty,
                     '#' | 'w' | 'W' | 'b' | 'B' => Cell::Solid,
                     'l' | 'L' => Cell::Orb,
+                    '1' | '2' | '3' => Cell::Teleporter(c as u8 - b'0'),
                     other => return Err(Refused::Piece(other)),
                 };
                 if x as i32 >= width || y < 0 {
@@ -116,7 +135,7 @@ impl Board {
             start,
             counts,
         };
-        if board.cell(start) != Some(Cell::Empty) && board.cell(start) != Some(Cell::Orb) {
+        if !board.cell(start).is_some_and(Cell::open) {
             return Err(Refused::Start(start.0, start.1));
         }
         if board.orbs().is_empty() {
@@ -132,17 +151,34 @@ impl Board {
             .then(|| self.cells[(y * self.width + x) as usize])
     }
 
-    /// Whether the gremlin can't stand at `at`: a solid cell or off the grid.
+    /// Whether the gremlin can't pass `at`: any piece but an orb, or off
+    /// the grid.
     pub fn solid(&self, at: (i32, i32)) -> bool {
-        !matches!(self.cell(at), Some(Cell::Empty | Cell::Orb))
+        !self.cell(at).is_some_and(Cell::open)
     }
 
     /// Every orb, bottom row first.
     pub fn orbs(&self) -> Vec<(i32, i32)> {
+        self.all(|c| c == Cell::Orb)
+    }
+
+    fn all(&self, want: impl Fn(Cell) -> bool) -> Vec<(i32, i32)> {
         (0..self.height)
             .flat_map(|y| (0..self.width).map(move |x| (x, y)))
-            .filter(|&p| self.cell(p) == Some(Cell::Orb))
+            .filter(|&p| self.cell(p).is_some_and(&want))
             .collect()
+    }
+
+    /// Where a teleporter at `from` sends him: the last other tile of its
+    /// digit in string order (top row first); none for a lone one.
+    pub fn partner(&self, from: (i32, i32)) -> Option<(i32, i32)> {
+        let Some(Cell::Teleporter(d)) = self.cell(from) else {
+            return None;
+        };
+        let mut same = self.all(|c| c == Cell::Teleporter(d));
+        // String order: rows top first.
+        same.sort_by_key(|&(x, y)| (-y, x));
+        same.into_iter().rev().find(|&p| p != from)
     }
 }
 
@@ -215,7 +251,7 @@ impl Puzzle {
     }
 
     /// A quarter turn and the gremlin's fall after it; nothing once won.
-    /// The cells he passed through, his landing last.
+    /// The cells he rested in or passed through, his landing last.
     pub fn turn(&mut self, turn: Turn) -> Vec<(i32, i32)> {
         if self.won() {
             return Vec::new();
@@ -228,15 +264,32 @@ impl Puzzle {
         self.fall()
     }
 
-    /// He moves down until the next cell is solid, taking each orb.
+    /// He moves down until the next cell is a piece, taking each orb; a
+    /// teleporter he lands against moves him to its partner and he falls
+    /// again from there, until a wall holds him or he comes back to a cell
+    /// he rested in this settle.
     fn fall(&mut self) -> Vec<(i32, i32)> {
         let (dx, dy) = self.down();
         let mut path = Vec::new();
+        let mut rested = HashSet::new();
         self.take(self.at);
-        while !self.board.solid((self.at.0 + dx, self.at.1 + dy)) {
-            self.at = (self.at.0 + dx, self.at.1 + dy);
-            self.take(self.at);
-            path.push(self.at);
+        loop {
+            while !self.board.solid((self.at.0 + dx, self.at.1 + dy)) {
+                self.at = (self.at.0 + dx, self.at.1 + dy);
+                self.take(self.at);
+                path.push(self.at);
+            }
+            if !rested.insert(self.at) {
+                break;
+            }
+            let against = (self.at.0 + dx, self.at.1 + dy);
+            let to = match self.board.cell(against) {
+                Some(Cell::Teleporter(_)) => self.board.partner(against),
+                _ => None,
+            };
+            let Some(to) = to else { break };
+            self.at = to;
+            path.push(to);
         }
         path
     }
@@ -321,7 +374,7 @@ mod tests {
 
     #[test]
     fn a_piece_it_doesnt_play_refuses_the_board() {
-        for c in ['1', '2', '3', '<', '>', '^', 'v', 'V', 'x'] {
+        for c in ['<', '>', '^', 'v', 'V', 'x', '4', '@'] {
             let text = format!("##########\n#  {c}  l  #\n##########");
             assert_eq!(
                 Board::parse(&text, (10, 3), (1, 1), None, [1, 2, 3]),
@@ -363,6 +416,116 @@ mod tests {
         );
         // A trailing newline is no extra row.
         assert!(Board::parse(&format!("{OURS}\n"), (6, 5), (1, 2), None, [3, 4, 5]).is_ok());
+    }
+
+    #[test]
+    fn a_teleporter_sends_him_to_its_partner_and_he_falls_on() {
+        // He falls in against the lower 1, comes out at the upper 1 and
+        // falls on down to the orb under it; the orb between isn't taken.
+        let b = Board::parse(
+            "######\n# l 1#\n#1  l#\n######",
+            (6, 4),
+            (1, 2),
+            None,
+            [1, 1, 1],
+        )
+        .unwrap();
+        assert_eq!(b.partner((1, 1)), Some((4, 2)));
+        assert_eq!(b.partner((4, 2)), Some((1, 1)));
+        let p = Puzzle::new(b);
+        assert_eq!(p.at, (4, 1));
+        assert_eq!(p.collected, vec![(4, 1)], "not the orb he jumped past");
+        assert!(!p.won());
+    }
+
+    #[test]
+    fn a_blocked_exit_leaves_him_in_the_partners_cell() {
+        let b = Board::parse(
+            "######\n#  l #\n#1  1#\n######",
+            (6, 4),
+            (1, 2),
+            None,
+            [1, 1, 1],
+        )
+        .unwrap();
+        let p = Puzzle::new(b);
+        assert_eq!(p.at, (4, 1), "in the exit's own cell, the wall under it");
+    }
+
+    #[test]
+    fn a_lone_teleporter_holds_him_as_a_wall() {
+        let b = Board::parse(
+            "#####\n#  l#\n#1  #\n#####",
+            (5, 4),
+            (1, 2),
+            None,
+            [1, 1, 1],
+        )
+        .unwrap();
+        assert_eq!(b.partner((1, 1)), None);
+        assert_eq!(Puzzle::new(b).at, (1, 2));
+    }
+
+    #[test]
+    fn with_three_of_a_digit_the_last_other_in_string_order_is_the_exit() {
+        let b = Board::parse(
+            "#######\n#1   1#\n#  1 l#\n#######",
+            (7, 4),
+            (3, 1),
+            None,
+            [1, 1, 1],
+        );
+        // The start is on a teleporter: refused.
+        assert_eq!(b.unwrap_err(), Refused::Start(3, 1));
+        let b = Board::parse(
+            "#######\n#1   1#\n#  1 l#\n#    l#\n#######",
+            (7, 5),
+            (1, 1),
+            None,
+            [1, 1, 1],
+        )
+        .unwrap();
+        // String order: (1, 3), (5, 3), (3, 2).
+        assert_eq!(b.partner((1, 3)), Some((3, 2)));
+        assert_eq!(b.partner((3, 2)), Some((5, 3)));
+        assert_eq!(b.partner((5, 3)), Some((3, 2)));
+    }
+
+    #[test]
+    fn teleporters_chain_in_one_fall() {
+        // Down -y from (1, 3): against the 2 at (1, 2), out at the other 2
+        // (4, 3), down to (4, 2) against the 1 at (4, 1), out at the other 1
+        // (1, 1), the wall under it. The orbs in column 3 aren't on his way.
+        let b = Board::parse(
+            "######\n#   2#\n#2 l #\n#1 l1#\n######",
+            (6, 5),
+            (1, 3),
+            None,
+            [1, 1, 1],
+        )
+        .unwrap();
+        let p = Puzzle::new(b);
+        assert_eq!(p.at, (1, 1));
+        assert!(p.collected.is_empty());
+    }
+
+    #[test]
+    fn a_settle_that_comes_back_to_a_cell_stops_there() {
+        // Down +x from (2, 1): against the 1 at (3, 1), out at the other 1
+        // (1, 1) behind him, on +x to (2, 1) again: he rests there.
+        let b = Board::parse(
+            "#####\n#  l#\n#1 1#\n#####",
+            (5, 4),
+            (2, 1),
+            None,
+            [1, 1, 1],
+        )
+        .unwrap();
+        let mut p = Puzzle::new(b);
+        assert_eq!(p.at, (2, 1));
+        p.turn(Turn::Right);
+        assert_eq!(p.at, (2, 1), "not round for good");
+        assert_eq!(p.turns, 1);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! `cargo test -p guacamole --profile disc --test giants_lock_puzzle -- --ignored --nocapture --test-threads=2`
 
 use guac_motion::seam::Vec3;
-use guac_motion::stick::Stick;
+use guac_motion::stick::{DEAD_ZONE, Stick};
 use guac_script::{Handle, Mode};
 use guacamole::lock_puzzle::{QUIT, WON};
 use guacamole::lock_rules::Turn;
@@ -345,4 +345,258 @@ fn the_hubs_lock_quit_at_once_stands_again() {
         run.steps,
         load()
     );
+}
+
+/// The stick that pushes him along `heading` against the view (full past
+/// the dead zone on each axis it uses).
+fn stick_for(view: f32, heading: f32) -> Stick {
+    let d = (heading - view).to_radians();
+    let raw = |a: f32| {
+        if a.abs() < 1e-4 {
+            0.0
+        } else {
+            a.signum() * (DEAD_ZONE + (1.0 - DEAD_ZONE) * a.abs())
+        }
+    };
+    Stick::new(raw(-d.sin()), raw(d.cos()))
+}
+
+/// Him walked straight north (into the game room's doorway) for `steps`:
+/// whether the room's interior took him in (its teleport carries him far
+/// off the deck) and the furthest north he got on the deck.
+fn walk_north(run: &mut Run, stops: &mut Vec<String>, steps: u32) -> (bool, f32) {
+    let mut north = f32::MAX;
+    let mut inside = false;
+    for _ in 0..steps {
+        let stick = stick_for(run.bench.view, 180.0);
+        run.bench.pads[0] = Pad {
+            stick,
+            actions: [false; 4],
+            connected: true,
+        };
+        step(run, stops);
+        let me = run.hero().pivot;
+        inside |= me.x < -200.0;
+        if !inside {
+            north = north.min(me.z);
+        }
+    }
+    pad(run, 0.0, [false; 4]);
+    (inside, north)
+}
+
+/// The game room's doorway: z of `Door_Game_Room`'s place.
+const DOORWAY_Z: f32 = -163.84;
+
+/// openspec AS.1697: with the lock listed (its startup making its own
+/// collision a sphere that meets no actors but stays a surface) a hero
+/// walked north at the doorway for 600 steps is held short of it, the
+/// lock untouched and again after a quit; after a win he walks in.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn the_hubs_doorway_holds_at_a_standing_and_a_quit_lock_and_opens_on_a_win() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = by_the_lock(&mut stops);
+    let (lock, door) = (run.placed(LOCK).0, run.placed(DOOR).0);
+    let from = run.hero().pivot;
+    let (inside, north) = walk_north(&mut run, &mut stops, 600);
+    println!("standing lock: held at z {north:.2}, inside {inside}");
+    assert!(
+        !inside && north > DOORWAY_Z + 1.0,
+        "held at the standing lock: {north}"
+    );
+    // Back to the talk's place, the board quit after a turn.
+    run.put(from, 0.0);
+    for _ in 0..10 {
+        step(&mut run, &mut stops);
+    }
+    talk_to_the_board(&mut run, &mut stops);
+    for x in [1.0, 0.0] {
+        for _ in 0..8 {
+            pad(&mut run, x, [false; 4]);
+            step(&mut run, &mut stops);
+        }
+    }
+    for _ in 0..4 {
+        pad(&mut run, 0.0, [false, false, true, false]);
+        step(&mut run, &mut stops);
+    }
+    until(&mut run, &mut stops, "the lock standing again", |r| {
+        r.world.lock_puzzles.ends == [QUIT] && behaviour(r, lock).as_deref() == Some(STANDS)
+    });
+    let (inside, north) = walk_north(&mut run, &mut stops, 600);
+    println!("quit lock: held at z {north:.2}, inside {inside}");
+    assert!(
+        !inside && north > DOORWAY_Z + 1.0,
+        "held at the quit lock: {north}"
+    );
+    assert_eq!(behaviour(&run, door).as_deref(), Some(WAITS));
+    // Won: the lock gone, in he walks.
+    run.put(from, 0.0);
+    for _ in 0..10 {
+        step(&mut run, &mut stops);
+    }
+    talk_to_the_board(&mut run, &mut stops);
+    let way = run
+        .world
+        .lock_puzzles
+        .live
+        .as_ref()
+        .unwrap()
+        .puzzle
+        .as_ref()
+        .unwrap()
+        .solve()
+        .unwrap();
+    for t in &way {
+        let x = if *t == Turn::Right { 1.0 } else { -1.0 };
+        for x in [x, 0.0] {
+            for _ in 0..8 {
+                pad(&mut run, x, [false; 4]);
+                step(&mut run, &mut stops);
+            }
+        }
+    }
+    until(&mut run, &mut stops, "the door off its wait", |r| {
+        behaviour(r, door).as_deref() != Some(WAITS) && r.vm.removed(r.placement(LOCK))
+    });
+    let (inside, _) = walk_north(&mut run, &mut stops, 600);
+    println!("won: inside {inside}");
+    assert!(inside, "in he walks once the lock is gone");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!(
+        "{:.1} s, {} steps, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        run.steps,
+        load()
+    );
+}
+
+fn global_of(run: &Run, name: &str) -> Option<guac_script::Value> {
+    let g = run.vm.program().global_named(name)?;
+    run.vm.global_peek(g).map(|v| run.vm.value(v))
+}
+
+/// openspec AS.1692, AS.1714: every lock board the disc's levels define,
+/// read at run time (its text never kept): a board holding belts or a
+/// danger ball is refused for them; every other one the rules solve, in no
+/// more turns than its own perfect count; and every listed lock's level
+/// holds only boards that play. Names and counts printed, nothing else.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn every_board_on_the_disc_is_refused_for_its_pieces_or_solved_within_its_count() {
+    use guacamole::lock_puzzle::{LISTED, cells_of};
+    use guacamole::lock_rules::{Board, Puzzle, Refused};
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let levels = [
+        "level_hub_2_stage_1",
+        "level_201",
+        "level_203_the_machine",
+        "level_204_choices",
+        "level_206",
+        "level_209_giantrobot",
+        "level_210_thevillage",
+        "level_036_haunted_expansion",
+    ];
+    let (mut played, mut refused) = (0, 0);
+    for level in levels {
+        let setup = Setup {
+            interface: true,
+            ..Setup::default()
+        };
+        let (mut run, _) = run_on_level(Mode::Play, level, setup);
+        for _ in 0..2 {
+            let _ = run.step_play();
+        }
+        let _ = run.join();
+        let count = |run: &Run| {
+            global_of(run, "PuzzleSetupData")
+                .and_then(|s| run.vm.set(s).map(|s| s.len()))
+                .unwrap_or(0)
+        };
+        for _ in 0..600 {
+            if count(&run) > 0 {
+                break;
+            }
+            let _ = run.step_play();
+        }
+        let set = global_of(&run, "PuzzleSetupData").expect("the level's boards");
+        let boards: Vec<guac_script::Value> =
+            run.vm.set(set).map(|s| s.to_vec()).unwrap_or_default();
+        assert!(!boards.is_empty(), "{level}: no boards");
+        for it in boards {
+            let f = |n: &str| run.vm.field(it, n).map(|v| run.vm.value(v));
+            let int = |n: &str| f(n).and_then(|v| v.as_i32()).unwrap_or(0).max(0) as u32;
+            let s = f("puzzle string");
+            let name = match s {
+                Some(guac_script::Value::Object(o)) => {
+                    run.vm.program().name_of(o).map(str::to_owned)
+                }
+                _ => None,
+            }
+            .unwrap_or_default();
+            let text = s
+                .and_then(|s| run.world.text_of(s))
+                .expect("the board's text");
+            let danger = f("danger ball start loc").and_then(cells_of);
+            let counts = [
+                int("perfect score"),
+                int("excellent score"),
+                int("good score"),
+            ];
+            let board = Board::parse(
+                &text,
+                f("size").and_then(cells_of).expect("size"),
+                f("start location").and_then(cells_of).expect("start"),
+                danger,
+                counts,
+            );
+            let belts = text
+                .chars()
+                .any(|c| matches!(c, '<' | '>' | '^' | 'v' | 'V'));
+            let has_danger = danger.is_some_and(|d| d != (-1, -1));
+            match board {
+                Err(Refused::DangerBall) => {
+                    assert!(has_danger, "{level} {name}");
+                    refused += 1;
+                    println!("{level} {name}: refused, a danger ball");
+                }
+                Err(Refused::Piece(c)) => {
+                    assert!(
+                        belts && matches!(c, '<' | '>' | '^' | 'v' | 'V'),
+                        "{level} {name}: {c:?}"
+                    );
+                    refused += 1;
+                    println!("{level} {name}: refused, belts");
+                }
+                Err(e) => panic!("{level} {name}: {e:?}"),
+                Ok(b) => {
+                    assert!(!belts && !has_danger, "{level} {name}");
+                    let fewest = Puzzle::new(b).solve().expect("it wins").len() as u32;
+                    println!("{level} {name}: fewest {fewest}, perfect {}", counts[0]);
+                    assert!(
+                        fewest <= counts[0],
+                        "{level} {name}: {fewest} over {}",
+                        counts[0]
+                    );
+                    played += 1;
+                }
+            }
+            if LISTED.iter().any(|(l, _)| *l == level) {
+                assert!(
+                    !belts && !has_danger,
+                    "a listed lock's level holds a board that plays: {name}"
+                );
+            }
+        }
+    }
+    println!(
+        "{played} played, {refused} refused; {:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+    assert_eq!((played, refused), (14, 12));
 }

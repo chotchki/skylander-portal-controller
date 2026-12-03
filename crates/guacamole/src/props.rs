@@ -537,10 +537,14 @@ pub fn hero_drawn_scale(scale: [f32; 3], fallback: f32) -> Vec3 {
 /// `CollisionInfo` turn under the primitive, sizes and offset the scripts
 /// leave on the actor (a Titan boulder's cylinder, the cannon's smaller
 /// box), at the actor's scale, place and turn, solid while the actor's
-/// `interacts with actors` (the file's bit 3 until a script writes it) is
-/// on and sensing while it's off (the walkway fence's goes off as it falls
-/// down, seconds before it's removed); none for a shapeless or mesh-typed
-/// one, or a prop with no `CollisionInfo`.
+/// `interacts with actors` (the file's bit 3 until a script writes it) or
+/// its `acts as actor surface` (bit 5) is on, and sensing with both off
+/// (the walkway fence's goes off as it falls down, seconds before it's
+/// removed, its surface bit already off). A surface is something a hero
+/// stands on, so his controller meets it (openspec AS.1697: a listed puzzle
+/// lock's startup makes itself a sphere that meets no actors but stays a
+/// surface, the one thing holding the hub's game-room doorway); none for a
+/// shapeless or mesh-typed one, or a prop with no `CollisionInfo`.
 pub fn actor_body(prop: &Prop, a: &Actor) -> Option<Body> {
     let file = prop.solid.as_ref()?;
     let kind = match a.solid.shape {
@@ -566,7 +570,7 @@ pub fn actor_body(prop: &Prop, a: &Actor) -> Option<Body> {
     );
     Some(Body {
         id: BodyId(PROP_BODIES + prop.object),
-        kind: if a.solid.interacts_with_actors != 0 {
+        kind: if a.solid.interacts_with_actors != 0 || a.solid.acts_as_actor_surface != 0 {
             BodyKind::Kinematic
         } else {
             BodyKind::Sensor
@@ -1356,6 +1360,18 @@ mod tests {
         // fence falling down), the fence's senses, its shape and place kept.
         a.solid.interacts_with_actors = 1;
         assert_eq!(actor_body(trigger, &a).unwrap().kind, BodyKind::Kinematic);
+        // Off to actors but a surface still (a listed puzzle lock's sphere,
+        // AS.1697): a hero meets it.
+        a.solid.interacts_with_actors = 0;
+        a.solid.acts_as_actor_surface = 1;
+        assert_eq!(
+            actor_body(trigger, &a).unwrap().kind,
+            BodyKind::Kinematic,
+            "a surface blocks"
+        );
+        a.solid.acts_as_actor_surface = 0;
+        assert_eq!(actor_body(trigger, &a).unwrap().kind, BodyKind::Sensor);
+        a.solid.interacts_with_actors = 1;
         let (fence, mut down) = file("fence");
         down.solid.interacts_with_actors = 0;
         let sensing = actor_body(fence, &down).unwrap();
