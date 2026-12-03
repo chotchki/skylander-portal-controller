@@ -2619,6 +2619,22 @@ pub(crate) struct RunShot {
     /// The VM's sliders running, of its pool's [`guac_script::SLIDERS`]
     /// (openspec AS.920: a full pool stood a long card sitting still).
     pub sliders: usize,
+    /// The cutscene in play, its scene, and whether a scene holds the
+    /// players (openspec AS.1874's lane: a driver read none while the hub's
+    /// own scene held him, the report had no field for it).
+    pub cutscene: Option<CutsceneShot>,
+    /// The last level a script asked for that the TV doesn't play, and how
+    /// many asks it refused (openspec AS.1874).
+    pub refused_level: Option<(String, u32)>,
+}
+
+/// The cutscene in play as [`RunShot`] reports it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct CutsceneShot {
+    pub name: String,
+    pub scene: Option<usize>,
+    pub scenes: Option<usize>,
+    pub holds: bool,
 }
 
 /// The interiors as [`RunShot`] reports them.
@@ -2710,6 +2726,13 @@ impl RunShots<'_> {
             resting: w.resting_count(),
             pausers: w.pausers().into_iter().map(|h| w.name(h)).collect(),
             sliders: rt.vm.sliders_running(),
+            cutscene: guacamole::level_end::scene_up(&rt.vm).map(|u| CutsceneShot {
+                name: u.cutscene,
+                scene: u.scene,
+                scenes: u.scenes,
+                holds: guacamole::anchors::scene_holds(&rt.vm),
+            }),
+            refused_level: w.refused_level().map(|(n, k)| (n.to_owned(), k)),
         })
     }
 }

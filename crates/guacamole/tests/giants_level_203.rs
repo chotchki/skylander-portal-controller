@@ -3671,6 +3671,54 @@ fn giant_to_the_first_slam(stops: &mut Vec<String>) -> Run {
     panic!("no slam by step {}", run.steps);
 }
 
+/// openspec AS.1873: Tree Rex at his own size beats the drill boss by the
+/// rule a kid could follow ([`fight_the_boss`]: out of the slam's warning
+/// sphere, else at the nearest of the boss's dummies hitting it, one hung
+/// high from 7 m off, else the nearest Fire Chompy). His first attack
+/// reaches a dummy hung 5.6-5.9 m up from under it to 7 m off (28-42 a hit),
+/// so nothing a Giant lacks stands between him and the death. Put onto the
+/// boss floor ([`giant_to_the_first_slam`]); his health written back to 270
+/// below 90 by the test, each write counted and printed beside the fight's
+/// length, for Eruptor's on the same rule (27,406 steps, 12 write-backs).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_fought_to_its_death_by_a_giant_at_his_own_size() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = giant_to_the_first_slam(&mut stops);
+    assert!(
+        matches!(
+            run.hero().solid().shape,
+            guac_motion::seam::Shape::Capsule { radius, .. } if radius > 2.0
+        ),
+        "on his scripts' capsule: {:?}",
+        run.hero().solid()
+    );
+    let start = run.steps;
+    let fought = fight_the_boss(&mut run, &mut stops, 60000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "new death")
+    });
+    let phases: Vec<&str> = fought.states.iter().map(|s| s.2.as_str()).collect();
+    println!(
+        "the death at {}: {} steps of fight, hurts {} ({} lost), write-backs {}, slams {:?}, boss health {:?}",
+        run.steps,
+        run.steps - start,
+        fought.hurts.len(),
+        fought.hurts.iter().map(|h| h.1).sum::<f32>(),
+        fought.topped,
+        fought.slams,
+        fought.hp
+    );
+    assert!(fought.ended, "the boss died by step {}", run.steps);
+    assert_eq!(master_hp(&run), Some(0));
+    for p in ["Int(1)", "Int(2)", "Int(3)"] {
+        assert!(phases.contains(&p), "phase {p}: {phases:?}");
+    }
+    assert!(fought.topped <= 30, "write-backs {}", fought.topped);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.1871 (split from AS.1743): the slam's rocks against a Giant
 /// at his own size. Tree Rex's scripts give him a capsule of about 2 m
 /// across the middle, where the bench gave every hero Eruptor's 0.86 m
