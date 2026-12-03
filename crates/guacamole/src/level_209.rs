@@ -25,14 +25,28 @@
 //!   it walks its 13 waypoints by itself, the right stick turning (x) and
 //!   tilting (y) its torso and the camera behind it, the bottom face
 //!   firing the common turret's shots, the left face or R2 punching, the
-//!   right face, L2 or R1 its shockwave once its power is up (which the
-//!   ledges' generators charge, unlisted: openspec AS.1842). Losing its
+//!   right face, L2 or R1 its shockwave once its power is 50 or more.
+//!   Losing its
 //!   health resets it to its own start with the players still in it. At
 //!   its path's end it takes itself off and its shutdown sets each player
 //!   down on foot at the exit point
 //!   nearest, `_Init_Temp(1)` in the first area.
 //! - **Its foes** ([`RIDE_1_FOES`]): the copters over the canyon, two that
 //!   hover and shoot at the machine until shot down and two that fly past.
+//! - **Its ledges** ([`RIDE_1_LEDGES`], openspec AS.1842). The platforms
+//!   on the canyon's ledges (`PWM_Platform.ai`) each carry a turret that
+//!   shoots at the machine (800 hp) or a runner (`209_RunAround.ai`, 6 hp,
+//!   on the machine's targets); one the machine walks within 50 ft of, or
+//!   its fist or shockwave meets, collapses in pieces, shelling what stood
+//!   on it, and some launch small copters as it nears. The two generators
+//!   (`209_RobotGenerator.ai`) stand among them as platforms; one
+//!   collapsing dies in an electric burst and fills the machine's power to
+//!   100. The arches and tunnels (`209_Arch.ai`, `209_tunnel.ai`) break
+//!   where the fist meets them, throwing their pieces. Each kill, collapse
+//!   and break adds to the ride's loot count. The shockwave
+//!   (`SmartBombActor`, 50 power) is a sphere grown out of the torso that
+//!   kills the small copters, breaks the platforms, arches and tunnels,
+//!   destroys the copters' shots and shells the runners it meets.
 
 /// The archive the story reaches after 208 (openspec AS.1800).
 pub const LEVEL: &str = "level_209_giantrobot";
@@ -70,12 +84,83 @@ pub const RIDE_1_FOES: [&str; 4] = [
     "Enemy_Copter(1)",
 ];
 
-/// [`RIDE_1`] and [`RIDE_1_FOES`] on 209 alone.
+/// The first ride's ledges along the canyon (openspec AS.1842), by name:
+/// the platforms, the runners on them, the two generators, the arches and
+/// tunnels, and the copter launchers some platforms wake; then the
+/// templates they clone (a clone runs under its template's name): the
+/// shockwave, the platforms' turrets and the parts a beaten one throws,
+/// the platforms' collapsing pieces, the arches' and tunnels' pieces and
+/// supports, and the generators' parts.
+pub const RIDE_1_LEDGES: [&str; 60] = [
+    "Platform_Bridge(1)",
+    "Platform_Bridge(2)",
+    "Platform_Round(1)",
+    "Platform_Round(20)",
+    "Platform_Automaton03",
+    "Platform_Automaton03(1)",
+    "Platform_Automaton03(2)",
+    "Platform_Automaton04",
+    "PandoranGrunt_PWM",
+    "PandoranGrunt_PWM(1)",
+    "PandoranGruntSimple_PWM",
+    "Energizer(1)",
+    "Energizer(2)",
+    "Arch_template(1)",
+    "Arch_template(2)",
+    "Arch_template(3)",
+    "Arch_template(4)",
+    "Tunnel_01",
+    "Tunnel_01(1)",
+    "Tunnel_01(2)",
+    "CopterSetup_01",
+    "CopterSetup_02",
+    "CopterSetup_02a",
+    "CopterSetup_03",
+    "SmartBombActor",
+    "Automaton_Turret",
+    "Automaton_Head",
+    "Automaton_Foot",
+    "Automaton_Hand",
+    "Automaton_Shingle",
+    "Gear",
+    "Nut",
+    "Spring",
+    "Platform_Piece01",
+    "Platform_Piece02",
+    "Platform_Piece03",
+    "Platform_Piece04",
+    "Platform_Piece05",
+    "Platform_Piece06",
+    "Platform_Piece07",
+    "Platform_Piece08",
+    "Platform_Piece09",
+    "Platform_Piece10",
+    "Platform_Piece11",
+    "Platform_Piece12",
+    "Platform_Round_Piece01",
+    "Platform_Round_Piece02",
+    "Platform_Round_Piece03",
+    "Platform_Round_Piece04",
+    "Arch_gem",
+    "Arch_gemholder",
+    "Arch_shelf",
+    "Arch_top",
+    "Support_Template",
+    "Support_brace",
+    "Support_shard",
+    "Tunnel_shard",
+    "Generator_Debris",
+    "Generator_Top",
+    "Cave_Damage_Controller",
+];
+
+/// [`RIDE_1`], [`RIDE_1_FOES`] and [`RIDE_1_LEDGES`] on 209 alone.
 pub fn ride_1(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     RIDE_1
         .iter()
         .chain(&RIDE_1_FOES)
+        .chain(&RIDE_1_LEDGES)
         .copied()
         .filter(move |_| on)
 }
@@ -91,7 +176,7 @@ mod tests {
         assert_eq!(opening(LEVEL).collect::<Vec<_>>(), OPENING);
         assert_eq!(
             ride_1(LEVEL).count(),
-            RIDE_1.len() + RIDE_1_FOES.len(),
+            RIDE_1.len() + RIDE_1_FOES.len() + RIDE_1_LEDGES.len(),
             "every name"
         );
         for other in ["level_208_ice", "level_203_the_machine", "level_201"] {

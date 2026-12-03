@@ -30,6 +30,16 @@ const AREA_1: Vec3 = Vec3::new(126.588, 19.855, 748.710);
 /// The two copters that hover and fight the machine until shot down.
 const FIGHTERS: [&str; 2] = ["Enemy_Copter(13)", "Enemy_Copter(15)"];
 
+/// The ledges' two generators, whose bursts fill the machine's power.
+const GENERATORS: [&str; 2] = ["Energizer(1)", "Energizer(2)"];
+
+/// The ledges' runners, beaten by the machine's walk, fist or shockwave.
+const RUNNERS: [&str; 3] = [
+    "PandoranGrunt_PWM",
+    "PandoranGrunt_PWM(1)",
+    "PandoranGruntSimple_PWM",
+];
+
 /// The machine's shot: the common turret's fire projectile, its game's
 /// attack (`New Turret - Attack`).
 const SHOT: &str = "New_Turret_Projectile_Fire";
@@ -50,6 +60,18 @@ fn setup() -> Setup {
 }
 
 fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, right: Stick, actions: [bool; 4]) {
+    step_shoulders(run, stops, stick, right, actions, [false; 4]);
+}
+
+/// One step with the shoulders (L1, R1, L2, R2) held as given too.
+fn step_shoulders(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    stick: Stick,
+    right: Stick,
+    actions: [bool; 4],
+    shoulders: [bool; 4],
+) {
     run.bench.pads[0] = Pad {
         stick,
         actions,
@@ -57,6 +79,7 @@ fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, right: Stick, acti
     };
     run.bench.rest[0] = PadRest {
         right,
+        shoulders,
         ..PadRest::default()
     };
     stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
@@ -186,8 +209,8 @@ enum Play {
     /// 1.5 s (its punch) and the right face every 5 s (its shockwave, once
     /// its power is up).
     Fight,
-    /// Nothing at all.
-    Idle,
+    /// [`Play::Fight`] with no shockwave: its power kept.
+    Charge,
 }
 
 /// What a ride came to.
@@ -205,6 +228,14 @@ struct Ride {
     flew: f32,
     /// Steps a shockwave (`SmartBombActor` clone) stood.
     bombs: usize,
+    /// The machine's power at its highest (`powervalue`, 0-100).
+    power: i32,
+    /// The power its shockwaves spent, summed over each drop.
+    spent: i32,
+    /// The most things one shockwave met (its `hitactors`).
+    bomb_hits: usize,
+    /// The ride's loot count at its end (`Loot_Acquired`).
+    loot: i32,
 }
 
 /// The ride from an active turret to the set-down at the first area, the
@@ -223,7 +254,7 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
     };
     let (bullet, bomb) = (template(SHOT), template("SmartBombActor"));
     let mut bombs = 0usize;
-    let mut power = 0i32;
+    let (mut power, mut spent, mut was, mut bomb_hits) = (0i32, 0i32, 0i32, 0usize);
     let started = run.steps;
     for k in 0..12_000u32 {
         if run.vm.removed(id) && !run.hero().hung {
@@ -234,7 +265,7 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
                 aim(run).unwrap_or(c),
                 [true, k % 90 == 45, k % 300 == 150, false],
             ),
-            Play::Idle => (c, [false; 4]),
+            Play::Charge => (aim(run).unwrap_or(c), [true, k % 90 == 45, false, false]),
         };
         step(run, stops, c, stick, actions);
         if let Some((at, facing)) = torso(run) {
@@ -247,12 +278,22 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
                 if a.template.is_some() && a.template == bullet && !a.removed {
                     flew = flew.max(a.position.distance(at));
                 }
+            }
+            for (h, a) in run.world.actors() {
                 if a.template.is_some() && a.template == bomb && !a.removed {
                     bombs += 1;
+                    let hit = run
+                        .vm
+                        .placement_of(h)
+                        .and_then(|b| run.vm.local(b, "hitactors"))
+                        .and_then(|v| run.vm.set(run.vm.value(v)).map(|s| s.len()));
+                    bomb_hits = bomb_hits.max(hit.unwrap_or(0));
                 }
             }
             if let Some(Value::Int(p)) = run.vm.local(id, "powervalue").map(|v| run.vm.value(v)) {
                 power = power.max(p);
+                spent += (was - p).max(0);
+                was = p;
             }
             match run.vm.local(id, "turnbuffer").map(|v| run.vm.value(v)) {
                 Some(Value::Float(b)) => buffer = buffer.max(b.abs()),
@@ -282,17 +323,21 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
                 .map_or(Vec3::ZERO, |a| a.position)
         );
     }
-    let killed = match global(run, "Copters_Killed") {
+    let int = |g| match global(run, g) {
         Some(Value::Int(n)) => n,
         _ => 0,
     };
     Ride {
         steps: run.steps - started,
-        killed,
+        killed: int("Copters_Killed"),
         turned,
         buffer,
         flew,
         bombs,
+        power,
+        spent,
+        bomb_hits,
+        loot: int("Loot_Acquired"),
     }
 }
 
@@ -349,9 +394,24 @@ fn level_209s_opening_and_first_ride_by_his_pad() {
         r.buffer
     );
     assert!(r.flew > 30.0, "its shots flew: {} m", r.flew);
-    // Its power charges off the ledges' generators, which AS.1842 lists:
-    // no shockwave yet.
-    assert_eq!(r.bombs, 0, "no shockwave without its power");
+    // openspec AS.1842: the ledges' generators fill its power as it walks
+    // past them, and the right face, pressed every 5 s, spends 50 of it on
+    // a shockwave that meets what stands about the machine.
+    println!(
+        "power {} at most, {} spent, a shockwave {} steps meeting {} at most, loot {}",
+        r.power, r.spent, r.bombs, r.bomb_hits, r.loot
+    );
+    assert_eq!(r.power, 100, "the generators filled its power");
+    for g in GENERATORS {
+        assert_eq!(behaviour(&run, g), "deathsequence", "{g} burst");
+    }
+    assert!(r.bombs > 0, "a shockwave stood");
+    assert!(r.spent >= 50, "its power spent: {}", r.spent);
+    assert!(r.bomb_hits >= 1, "the shockwave met something");
+    for n in RUNNERS {
+        assert_eq!(behaviour(&run, n), "removed", "{n} beaten");
+    }
+    assert!(r.loot > 0, "the ledges' loot: {}", r.loot);
     set_down(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
@@ -371,29 +431,54 @@ fn level_209s_opening_skipped_hands_him_to_the_machine() {
     assert!(stops.is_empty(), "{stops:?}");
 }
 
-/// openspec AS.1802: a player who does nothing once his turret is on is
-/// carried the whole way and set down in the first area; his right stick
-/// left alone turns nothing.
+/// openspec AS.1802, AS.1842: a player who does nothing once his turret is
+/// on rides until the ledges' turrets have shot the machine's health away
+/// (nothing of his own turns, fires or punches); lost, it starts its ride
+/// again from its own start with him still in it, and from there his pad
+/// fights it through to the first area.
 #[test]
 #[ignore = "reads the Giants dump"]
-fn level_209s_first_ride_carries_an_idle_player_to_the_first_area() {
+fn level_209s_idle_player_is_lost_to_the_ledges_and_rides_again() {
     let mut stops = Vec::new();
     let mut run = joined_209(&mut stops);
     opening(&mut run, &mut stops, true);
     calibrate(&mut run, &mut stops);
-    let r = ride(&mut run, &mut stops, Play::Idle);
-    println!(
-        "idle ride {} steps, {} copters killed, turn buffer {:.1}",
-        r.steps, r.killed, r.buffer
-    );
-    assert_eq!(r.killed, 0, "nothing shot");
-    assert_eq!(r.flew, 0.0, "no shot");
-    assert_eq!(r.bombs, 0, "no shockwave");
-    assert!(
-        r.buffer < 1.0,
-        "the torso turned by nobody's stick: {}",
-        r.buffer
-    );
+    let start = run.at(MACHINE);
+    let id = run.placement(MACHINE);
+    let (mut lost_at, mut again) = (None, None);
+    let mut buffer = 0.0f32;
+    for _ in 0..9000 {
+        still(&mut run, &mut stops, [false; 4]);
+        match run.vm.local(id, "turnbuffer").map(|v| run.vm.value(v)) {
+            Some(Value::Float(b)) => buffer = buffer.max(b.abs()),
+            Some(Value::Int(b)) => buffer = buffer.max(b.unsigned_abs() as f32),
+            _ => {}
+        }
+        let at = run.world.actor(run.placed(MACHINE).0).unwrap().position;
+        let dead = matches!(
+            run.vm.local(id, "dead").map(|v| run.vm.value(v)),
+            Some(Value::Int(d)) if d != 0
+        );
+        if dead && lost_at.is_none() {
+            lost_at = Some((at, run.steps));
+        }
+        if lost_at.is_some() && !dead && at.distance(start) < 5.0 {
+            again = Some(run.steps);
+            break;
+        }
+        assert!(
+            !run.vm.removed(id),
+            "the idle ride ended at {at}, step {}",
+            run.steps
+        );
+    }
+    let (lost, when) = lost_at.expect("the ledges' turrets shot it down");
+    let again = again.expect("its ride again from its own start");
+    println!("idle: lost at {lost}, step {when}; again from its start at step {again}");
+    assert!(run.hero().hung, "still in it");
+    assert!(buffer < 1.0, "the torso turned by nobody's stick: {buffer}");
+    let r = ride(&mut run, &mut stops, Play::Fight);
+    println!("the ride again {} steps, fought", r.steps);
     set_down(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
 }
@@ -429,7 +514,7 @@ fn level_209s_first_machine_lost_starts_its_ride_again() {
     let reset_to = reset_to.expect("back at its start");
     assert!(run.hero().hung, "still in it");
     println!("lost at {before}, again from {reset_to}");
-    let r = ride(&mut run, &mut stops, Play::Idle);
+    let r = ride(&mut run, &mut stops, Play::Fight);
     println!("the ride again {} steps", r.steps);
     set_down(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
@@ -472,8 +557,106 @@ fn level_209s_figure_lifted_mid_ride_rides_on_to_the_first_area() {
         after.length() < before.length() + 2.0,
         "on the torso where he rode: {after} against {before}"
     );
-    let r = ride(&mut run, &mut stops, Play::Idle);
+    let r = ride(&mut run, &mut stops, Play::Charge);
     println!("the ride on {} steps", r.steps);
     set_down(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:?}");
+}
+
+/// openspec AS.1863: R1 in the machine, its power charged. The TV's attack
+/// table raises the second action (the punch) on R1, and the machine reads
+/// `r1 button` by name for its shockwave too; but its input starts the
+/// punch on the second action and ends that tick there, before the
+/// shockwave's check, so one R1 press punches alone and keeps the power.
+/// The right face then fires the shockwave and spends 50.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_r1_in_the_machine_punches_and_the_right_face_fires_its_shockwave() {
+    let mut stops = Vec::new();
+    let mut run = joined_209(&mut stops);
+    opening(&mut run, &mut stops, true);
+    calibrate(&mut run, &mut stops);
+    let id = run.placement(MACHINE);
+    let power = |run: &Run| match run.vm.local(id, "powervalue").map(|v| run.vm.value(v)) {
+        Some(Value::Int(p)) => p,
+        _ => 0,
+    };
+    let c = Stick::new(0.0, 0.0);
+    let mut charged = false;
+    for k in 0..6000u32 {
+        // Fire held and a punch every 1.5 s, as Play::Charge: the fist
+        // bursts the generators.
+        let right = aim(&run).unwrap_or(c);
+        step(
+            &mut run,
+            &mut stops,
+            c,
+            right,
+            [true, k % 90 == 45, false, false],
+        );
+        if power(&run) >= 100 {
+            charged = true;
+            break;
+        }
+    }
+    assert!(charged, "the generators filled its power");
+    // Let the burst's own beat pass, then one R1 press, as the TV's table
+    // raises it: the second action with R1 held.
+    for _ in 0..30 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let bomb = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.name == "SmartBombActor")
+        .map(|p| p.obj);
+    let bombs = |run: &Run| {
+        run.world
+            .actors()
+            .filter(|(_, a)| a.template.is_some() && a.template == bomb && !a.removed)
+            .count()
+    };
+    let punch = |run: &Run| match run.vm.local(id, "punchsequence").map(|v| run.vm.value(v)) {
+        Some(Value::Int(p)) => p,
+        _ => 0,
+    };
+    let before = power(&run);
+    assert_eq!(bombs(&run), 0, "no shockwave before the press");
+    assert_eq!(punch(&run), 0, "no punch before the press");
+    step_shoulders(
+        &mut run,
+        &mut stops,
+        c,
+        c,
+        [false, true, false, false],
+        [false, true, false, false],
+    );
+    let (mut punched, mut fired) = (false, false);
+    for _ in 0..60 {
+        punched |= punch(&run) != 0;
+        fired |= bombs(&run) > 0;
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!(
+        "power {before} before R1, {} after; punched {punched}, shockwave {fired}",
+        power(&run)
+    );
+    assert!(punched, "R1 punched");
+    assert!(!fired, "R1 fired no shockwave");
+    assert_eq!(power(&run), before, "its power kept");
+    // The punch played out, the right face: the shockwave.
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    still(&mut run, &mut stops, [false, false, true, false]);
+    let mut fired = false;
+    for _ in 0..60 {
+        fired |= bombs(&run) > 0;
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!("the right face: shockwave {fired}, power {}", power(&run));
+    assert!(fired, "the right face fired the shockwave");
+    assert_eq!(power(&run), before - 50, "the shockwave spent 50");
     assert!(stops.is_empty(), "{stops:?}");
 }
