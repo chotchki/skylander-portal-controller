@@ -145,9 +145,14 @@ pub fn posing<'p>(
     if on.is_empty() && holds_last {
         on.extend(held(world, actor, palette));
     } else if !holds_last
-        && let Some(&(i, steps)) = world.scene_held.get(&actor)
-        && steps <= SCENE_HOLD_STEPS
-        && played_out(world, actor) == Some(i)
+        && world.scene_objects.binary_search(&actor).is_ok()
+        && let Some(i) = played_out(world, actor)
+        // Counted from the next note on: the step it plays out holds too.
+        && world
+            .scene_held
+            .get(&actor)
+            .filter(|h| h.0 == i)
+            .is_none_or(|h| h.1 <= SCENE_HOLD_STEPS)
         && let Some(end) = played_out_end(world, i, palette)
     {
         on.insert(0, end);
@@ -636,10 +641,8 @@ mod tests {
             "off the scene: idle"
         );
         world.scene_objects = vec![p];
-        assert!(
-            posing(&world, p, &palette).is_empty(),
-            "not held before a step notes it"
-        );
+        // The step it plays out, before a note counts it: held.
+        assert_eq!(posing(&world, p, &palette).len(), 1, "held at once");
         note_scene_holds(&mut world);
         let held = posing(&world, p, &palette);
         assert_eq!(held.len(), 1, "the scene's object holds it");

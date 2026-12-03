@@ -3873,3 +3873,103 @@ fn level_201s_crane_blocks_land_by_pushes_and_a_hero_crosses_them() {
     }
     println!("took {:.1?}, load at end: {}", started.elapsed(), load());
 }
+
+/// openspec AS.1742, AS.1820: the landing pod stays landed through the
+/// intro's hand-over from its landing to its grounded loop. Played to its
+/// end with no input: from 10 steps before its landing
+/// (`LandingPod_Landing.ma`, slot 9, 3.75 s) plays out until 60 steps into
+/// its grounded loop (slot 10), no node
+/// the pod's rig poses moves more than 0.2 m in a step. Between the two its
+/// cutscene holds the landing's last frame (the stand-in `scene-hold`);
+/// back at the model's idle the sail rose and the plank swung metres for
+/// six steps.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn its_landing_pod_stays_landed_through_the_intros_hand_over() {
+    println!("load at start: {}", load());
+    let setup = Setup {
+        interface: true,
+        props: true,
+        sounds: true,
+        posed_rigs: true,
+        ..Setup::default()
+    };
+    let (mut run, _) = run_on_level(Mode::Play, LEVEL_201, setup);
+    // The pod the intro plays its clips on (a clone of the placement's).
+    let slot_starts = |run: &Run, slot: u32| {
+        run.world.sequences().iter().find_map(|s| {
+            (run.world.name(s.actor) == "Landing_Pod"
+                && run.world.clip_of(s).is_some_and(|c| c.1 == slot))
+            .then_some(s.actor)
+        })
+    };
+    let mut pod = None;
+    let mut landing = None;
+    let mut grounded = None;
+    let mut out = None;
+    let mut last: Option<Vec<guac_motion::seam::Vec3>> = None;
+    let mut worst = (0.0f32, 0u32);
+    for k in 0..3000u32 {
+        run.bench.pads[0] = Pad {
+            stick: Stick::new(0.0, 0.0),
+            actions: [false; 4],
+            connected: true,
+        };
+        if k == 2 {
+            run.join().unwrap_or_else(|h| panic!("{h}"));
+        }
+        let stops = run.step_play().unwrap();
+        assert!(stops.is_empty(), "{stops:?}");
+        if landing.is_none()
+            && let Some(p) = slot_starts(&run, 9)
+        {
+            landing = Some(run.steps);
+            pod = Some(p);
+        }
+        if landing.is_some() && grounded.is_none() && slot_starts(&run, 10) == pod {
+            grounded = Some(run.steps);
+        }
+        if out.is_none()
+            && landing.is_some()
+            && !run.world.sequences().iter().any(|s| {
+                Some(s.actor) == pod && s.plays() && run.world.clip_of(s).is_some_and(|c| c.1 == 9)
+            })
+        {
+            out = Some(run.steps);
+        }
+        let nodes: Option<Vec<guac_motion::seam::Vec3>> = pod
+            .and_then(|p| run.world.nodes(p))
+            .map(|n| n.iter().map(|p| p.at).collect());
+        // From 10 steps before the landing plays out.
+        if out.is_some() || landing.is_some_and(|l| run.steps + 10 >= l + 225) {
+            if let (Some(a), Some(b)) = (&last, &nodes) {
+                for (x, y) in a.iter().zip(b) {
+                    let d = x.distance(*y);
+                    if d > worst.0 {
+                        worst = (d, run.steps);
+                    }
+                }
+            }
+            last = nodes;
+        }
+        if grounded.is_some_and(|g| run.steps >= g + 60) {
+            break;
+        }
+    }
+    println!(
+        "landing from {landing:?}, played out {out:?}, grounded from {grounded:?}, the most a node moved in a step {:.3} m at {}",
+        worst.0, worst.1
+    );
+    assert!(
+        landing.is_some() && grounded.is_some(),
+        "the landing and the grounded loop"
+    );
+    assert!(last.is_some(), "the pod's nodes posed");
+    assert!(
+        worst.0 < 0.2,
+        "a pod node moved {:.3} m in a step at {}",
+        worst.0,
+        worst.1
+    );
+    println!("load at end: {}", load());
+}
