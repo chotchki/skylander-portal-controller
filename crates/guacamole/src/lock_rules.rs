@@ -180,7 +180,6 @@ impl Board {
         same.sort_by_key(|&(x, y)| (-y, x));
         same.into_iter().rev().find(|&p| p != from)
     }
-
 }
 
 /// A quarter turn.
@@ -455,8 +454,14 @@ mod tests {
 
     #[test]
     fn a_lone_teleporter_holds_him_as_a_wall() {
-        let b = Board::parse("#####\n#  l#\n#1  #\n#####", (5, 4), (1, 2), None, [1, 1, 1])
-            .unwrap();
+        let b = Board::parse(
+            "#####\n#  l#\n#1  #\n#####",
+            (5, 4),
+            (1, 2),
+            None,
+            [1, 1, 1],
+        )
+        .unwrap();
         assert_eq!(b.partner((1, 1)), None);
         assert_eq!(Puzzle::new(b).at, (1, 2));
     }
@@ -508,8 +513,14 @@ mod tests {
     fn a_settle_that_comes_back_to_a_cell_stops_there() {
         // Down +x from (2, 1): against the 1 at (3, 1), out at the other 1
         // (1, 1) behind him, on +x to (2, 1) again: he rests there.
-        let b = Board::parse("#####\n#  l#\n#1 1#\n#####", (5, 4), (2, 1), None, [1, 1, 1])
-            .unwrap();
+        let b = Board::parse(
+            "#####\n#  l#\n#1 1#\n#####",
+            (5, 4),
+            (2, 1),
+            None,
+            [1, 1, 1],
+        )
+        .unwrap();
         let mut p = Puzzle::new(b);
         assert_eq!(p.at, (2, 1));
         p.turn(Turn::Right);
