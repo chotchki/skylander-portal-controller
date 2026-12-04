@@ -263,6 +263,8 @@ pub(crate) struct LessonStick(pub(crate) char);
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
 
     /// openspec AS.1910: the lessons sit with the hints, over the HUD and
@@ -312,6 +314,85 @@ mod tests {
         );
         assert_eq!(pieces("no buttons"), vec![w("no buttons")]);
         assert_eq!(pieces("* = ^ ~"), vec![w("* = ^ ~")], "unread, kept");
+    }
+
+    /// What the box draws, row by row in order: each words run's text, a
+    /// face button by its prompt's name, a stick by its side.
+    fn drawn(world: &mut World) -> Vec<Vec<String>> {
+        fn walk(world: &World, e: Entity, out: &mut Vec<String>) {
+            if let Some(t) = world.get::<Text>(e) {
+                out.push(t.0.clone());
+            }
+            if let Some(g) = world.get::<crate::pause::PromptGlyph>(e) {
+                out.push(format!("<{}>", g.0.name()));
+                return;
+            }
+            if let Some(s) = world.get::<LessonStick>(e) {
+                out.push(format!("<stick {}>", s.0));
+                return;
+            }
+            if let Some(children) = world.get::<Children>(e) {
+                for c in children.iter().collect::<Vec<_>>() {
+                    walk(world, c, out);
+                }
+            }
+        }
+        let root = world
+            .query_filtered::<Entity, With<Lesson>>()
+            .single(world)
+            .expect("one box");
+        let rows: Vec<Entity> = world
+            .get::<Children>(root)
+            .map(|c| c.iter().collect())
+            .unwrap_or_default();
+        rows.into_iter()
+            .map(|r| {
+                let mut out = Vec::new();
+                walk(world, r, &mut out);
+                out
+            })
+            .collect()
+    }
+
+    /// openspec AS.1910 (the as-209-teach review): each line is drawn in a
+    /// row of its own with its own words, in the order given, its button
+    /// characters as the pad's own labels and the sticks by side.
+    #[test]
+    fn each_line_draws_its_own_words_in_its_own_row() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::image::ImagePlugin::default(),
+        ));
+        let stars =
+            crate::starfield::Sprites::new(&mut app.world_mut().resource_mut::<Assets<Image>>());
+        app.insert_resource(TvAssets {
+            font: Handle::default(),
+            qr: None,
+            stars,
+        })
+        .insert_resource(crate::theme::TvTheme::default());
+        let lines = vec!["one & two [ three".to_owned(), "four \\ five".to_owned()];
+        let spawn = move |mut commands: Commands,
+                          assets: Res<TvAssets>,
+                          theme: Res<crate::theme::TvTheme>| {
+            let pen = Pen::new(&assets, &theme);
+            spawn_lessons(&mut commands, &pen, &lines, Labels::Xbox);
+        };
+        app.world_mut().run_system_once(spawn).unwrap();
+        let got = drawn(app.world_mut());
+        let got: Vec<Vec<&str>> = got
+            .iter()
+            .map(|r| r.iter().map(String::as_str).collect())
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                vec!["one", "<stick L>", "two", "<A>", "three"],
+                vec!["four", "<stick R>", "five"],
+            ]
+        );
     }
 
     /// openspec AS.1910: the box goes under the hints' box where one

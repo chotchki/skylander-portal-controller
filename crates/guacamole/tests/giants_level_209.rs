@@ -1159,8 +1159,25 @@ fn level_209s_ride_lessons_come_up_at_their_moments_and_go_down() {
     let mut stops = Vec::new();
     let mut run = joined_209(&mut stops);
     let mut up: Vec<(String, u32, Option<u32>)> = Vec::new();
+    // Each lesson's words as read, by its name (its own, not another's),
+    // and the steps a line read up while a scene held the screen.
+    let words: std::cell::RefCell<HashMap<String, String>> = Default::default();
+    let under: std::cell::RefCell<Vec<u32>> = Default::default();
     let track = |run: &Run, up: &mut Vec<(String, u32, Option<u32>)>| {
         let now = lessons_up(run);
+        let scene = cutscene_name(run).is_some() || guacamole::anchors::scene_holds(&run.vm);
+        if scene && !now.is_empty() {
+            under.borrow_mut().push(run.steps);
+        }
+        for (n, l) in now
+            .iter()
+            .zip(guacamole::announcements::lessons(&run.vm, &run.world))
+        {
+            words
+                .borrow_mut()
+                .entry(n.clone())
+                .or_insert_with(|| l.text.unwrap_or_default());
+        }
         for l in &now {
             if !up.iter().any(|(n, _, end)| n == l && end.is_none()) {
                 up.push((l.clone(), run.steps, None));
@@ -1238,6 +1255,18 @@ fn level_209s_ride_lessons_come_up_at_their_moments_and_go_down() {
         "the punch's lesson at {punch}, {target} in reach at {at}"
     );
     assert!(lessons_up(&run).is_empty(), "none left up");
+    // The review's bends (as-209-teach-review): each lesson reads words of
+    // its own (a read that gave every lesson one line passed the order
+    // above), and none reads up while a scene holds the screen.
+    let words = words.into_inner();
+    let mut seen: Vec<&String> = Vec::new();
+    for n in LESSONS {
+        let w = words.get(n).unwrap_or_else(|| panic!("{n} read no words"));
+        assert!(!w.trim().is_empty(), "{n} read empty");
+        assert!(!seen.contains(&w), "{n} read another lesson's words");
+        seen.push(w);
+    }
+    assert_eq!(under.into_inner(), Vec::<u32>::new(), "up under a scene");
     assert!(stops.is_empty(), "{stops:?}");
 }
 
@@ -1264,6 +1293,24 @@ fn door_open(run: &Run) -> bool {
     run.world
         .actor(h)
         .is_some_and(|a| a.position.y < file.y - 2.0)
+}
+
+/// The door's countdown now, its time left and its whole time, seconds:
+/// the `Timer_Object` clone its `timerref` holds, its `UI - Create Timer`
+/// structure; none while no countdown runs.
+fn door_clock(run: &Run) -> Option<(f32, f32)> {
+    let d = run.placement(DOOR_1);
+    let Value::Entity(h) = run.vm.value(run.vm.local(d, "timerref")?) else {
+        return None;
+    };
+    let p = run.vm.placement_of(h).filter(|p| !run.vm.removed(*p))?;
+    let timer = run.vm.value(run.vm.local(p, "localstructure")?);
+    let left = run
+        .vm
+        .value(run.vm.field(timer, "time remaining")?)
+        .as_f32()?;
+    let init = run.vm.value(run.vm.field(timer, "init time")?).as_f32()?;
+    Some((left, init))
 }
 
 /// openspec AS.1890: from the level's real start, Setup_001 won, Eruptor's
@@ -1341,9 +1388,25 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     assert!(past(&run), "past the door: {}", run.hero().pivot);
     // Its window is one countdown: it rises again and its eyes open, the
     // way shut once more behind him.
+    // Its time in steps (the review's pin): `UI - Create Timer` counts
+    // `time remaining` down by `combat control data`'s game time a frame,
+    // 1/60 s a step on our loop, from the door's `Door_Time` (6.0 on 209,
+    // the level's own global) and 0.05 more a miss; so 6 s is 360 steps,
+    // and the door rises within its countdown and the slides' 0.75 s
+    // after the window's timer starts.
+    let door_time = match global(&run, "Door_Time") {
+        Some(Value::Float(t)) => t,
+        Some(Value::Int(t)) => t as f32,
+        other => panic!("Door_Time {other:?}"),
+    };
+    assert_eq!(door_time, 6.0, "209's Door_Time");
     let mut rose = None;
+    let mut clock: Vec<(u32, f32, f32)> = Vec::new();
     for _ in 0..900 {
         still(&mut run, &mut stops, [false; 4]);
+        if let Some((left, init)) = door_clock(&run) {
+            clock.push((run.steps, left, init));
+        }
         if !door_open(&run) && EYES_1.iter().all(|e| eye_open(&run, e)) {
             rose = Some(run.steps);
             break;
@@ -1351,6 +1414,30 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     }
     println!("the door up again, its eyes open, at {rose:?}");
     assert!(rose.is_some(), "the door rose and its eyes opened");
+    let (first, _, init) = *clock.first().expect("the door's countdown read");
+    assert!(
+        (init - (door_time + 0.05 * misses as f32)).abs() < 1e-4,
+        "its time {init} against {door_time} and {misses} misses"
+    );
+    for w in clock.windows(2) {
+        let ((a, l0, _), (b, l1, _)) = (w[0], w[1]);
+        if b == a + 1 && l1 > 0.0 {
+            assert!(
+                (l0 - l1 - 1.0 / 60.0).abs() < 1e-4,
+                "one step counts 1/60 s: {l0} to {l1} at {b}"
+            );
+        }
+    }
+    let counted = clock.iter().filter(|c| c.1 > 0.0).count() as f32;
+    assert!(
+        counted >= 60.0 && counted <= init * 60.0 + 1.0,
+        "{counted} steps counted"
+    );
+    let window = rose.unwrap() - first;
+    assert!(
+        (window as f32) <= init * 60.0 + 45.0 + 120.0,
+        "the door rose {window} steps after its window began, its time {init} s"
+    );
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
 }
