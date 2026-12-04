@@ -255,7 +255,9 @@ mod tests {
         for other in ["level_208_ice", "level_214_tutotial_2"] {
             let off = level_config(Mode::Play, &files, 5, other);
             assert!(encounters(other).all(|e| *e != WAY), "{other}");
-            for name in AREA_1 {
+            assert_eq!(area_1(other).count(), 0, "{other}");
+            // Level 214 lists a Setup_001_Controller of its own.
+            for name in AREA_1.iter().filter(|n| **n != "Setup_001_Controller") {
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
                     "{name} on {other}"
