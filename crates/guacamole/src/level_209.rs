@@ -277,10 +277,13 @@ pub fn way_on(level: &str) -> impl Iterator<Item = &'static str> {
 }
 
 /// The spike gate's fight (openspec AS.1891), walked: the grunt the scene
-/// wakes at the gate and its runner. Beaten, the gate lowers its spikes.
+/// wakes at the gate. Beaten, the gate lowers its spikes. (The runner by
+/// the gate, `PandoranGrunt_PWM(7)`, isn't the fight's, AS.1987: the
+/// opening's controller keeps it asleep with the scene's other props and
+/// gives it back its own range, 0, after; nothing else wakes it.)
 pub const WAY_2: Encounter = Encounter {
     level: LEVEL,
-    placements: &["PandoranGrunt(1)", "PandoranGrunt_PWM(7)"],
+    placements: &["PandoranGrunt(1)"],
     clones: &[],
     steered: &[],
 };
@@ -402,6 +405,11 @@ mod tests {
         for e in [WAY_2, WAY_3] {
             assert!(encounters(LEVEL).any(|x| *x == e), "{:?}", e.placements);
         }
+        // AS.1987: the runner by the gate is the opening's, not the fight's.
+        assert!(
+            !on.whitelist
+                .lists("PandoranGrunt_PWM(7)", "C:/l/Unlisted.ai")
+        );
         for name in COIL
             .iter()
             .chain(&WAY_ON)

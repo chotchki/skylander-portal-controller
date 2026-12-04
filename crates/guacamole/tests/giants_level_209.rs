@@ -1916,7 +1916,7 @@ fn coil_and_way_west(run: &mut Run, stops: &mut Vec<String>) {
 }
 
 /// The spike gate's fight ([`guacamole::level_209::WAY_2`]).
-const WAY_2_FOES: [&str; 2] = ["PandoranGrunt(1)", "PandoranGrunt_PWM(7)"];
+const WAY_2_FOES: [&str; 1] = ["PandoranGrunt(1)"];
 
 /// Setup_003's fight ([`guacamole::level_209::WAY_3`]).
 const WAY_3_FOES: [&str; 3] = [
