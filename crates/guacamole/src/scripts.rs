@@ -4002,6 +4002,8 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_203::WAY_9))
         .chain(std::iter::once(&crate::level_203::WAY_10))
         .chain(std::iter::once(&crate::level_209::WAY))
+        .chain(std::iter::once(&crate::level_209::WAY_2))
+        .chain(std::iter::once(&crate::level_209::WAY_3))
         .filter(move |e| e.level == level)
 }
 
@@ -5209,6 +5211,10 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_209::area_1(name).map(str::to_owned));
         // Its timer door on the way south (openspec AS.1890).
         placements.extend(crate::level_209::door_1(name).map(str::to_owned));
+        // Its waggle coil and the first fence it starts (openspec AS.1962).
+        placements.extend(crate::level_209::coil(name).map(str::to_owned));
+        // Its way west to Setup_003 (openspec AS.1891).
+        placements.extend(crate::level_209::way_on(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).

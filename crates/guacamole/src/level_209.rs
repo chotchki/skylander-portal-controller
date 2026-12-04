@@ -58,8 +58,12 @@
 //!   with a player within 125 ft of its lobber, plays the lobber's intro,
 //!   walks it along its path and sets it and five Chompies on him; with
 //!   all six beaten it takes itself off. Past it the way south stands
-//!   behind a timer door whose eyeballs his attacks don't yet reach
-//!   (openspec AS.1890). The controller also waits on the area's lock
+//!   behind a timer door ([`DOOR_1`], openspec AS.1890, AS.1964): its two
+//!   eyes shut to his attacks, both within one 6 s countdown sink it for
+//!   another, a kid's run from the ledge to the floor (each eye shot from
+//!   8-12 m) takes 160-265 steps of its 360. Past it the waggle coil
+//!   ([`COIL`], AS.1962) starts the first fence hopping. The controller
+//!   also waits on the area's lock
 //!   (`Lock_Template_2`): won, it opens the dam and wakes the second
 //!   machine.
 
@@ -207,6 +211,94 @@ pub fn door_1(level: &str) -> impl Iterator<Item = &'static str> {
     DOOR_1.iter().copied().filter(move |_| on)
 }
 
+/// The waggle coil past the first timer door and the fence it starts
+/// (openspec AS.1962): the coil (`Shake_Coil_Template(1)`,
+/// `Shake_Coil_Activator_209.ai`) with the parts it clones, its camera hot
+/// spot and its bolt; `FirstFenceStartup` (`209_ElectricFence_1.ai`), which
+/// waits on the coil's `done`, pans to the generator and sets the first
+/// fence's `go`; the fence (`ElectricFence`, `ElectricFence_Bouncy.ai`)
+/// with its balls, electrode bases and wall blockers; the activation
+/// controller by the coil. The coil's prompt (`UI_Controller_Prompt.ai`)
+/// is every level's already ([`crate::scripts::BOMB_SCRIPTS`]): a kid
+/// standing at the coil mashes the tap gesture (△) and it turns. Till then
+/// the fence stands as one still wall across the corridor's east end
+/// (x 129.4) that hurts on a touch; with `go` its three balls hop node to
+/// node along the corridor and its two walls follow them as a V.
+pub const COIL: [&str; 18] = [
+    "Shake_Coil_Template(1)",
+    "Ring_Template",
+    "Coil_Top",
+    "Coil_Template",
+    "Coil_Target",
+    "Coil_Top_Sphere",
+    "Coil_Top_Sphere_CloseToCamera",
+    "Lightning_Staff(2)",
+    "GeneratorStarterBolt",
+    "Hot_Spot_Camera_Waggle_1",
+    "FirstFenceStartup",
+    "ElectricFence",
+    "ElectricFence_Ball",
+    "ElectricFence_ElectrodeBase",
+    "ElectricFence_WallActor",
+    "FenceActivationController1(1)",
+    "AI_FirstGenerator",
+    "Cam_Rings",
+];
+
+/// [`COIL`] on 209 alone: the coil's parts name other levels' own.
+pub fn coil(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    COIL.iter().copied().filter(move |_| on)
+}
+
+/// The way west past the coil to Setup_003 (openspec AS.1891), by name:
+/// the scene's trigger by the spike gate (`IGC_Arkeyan_Near2_Trigger`,
+/// `209_IGC_Arkeyan_Near_2`), the second fence (`ElectricFence(1)`, which
+/// starts hopping by itself once a hero is within 40 ft of its first node),
+/// the activation controllers that move the fences' and the gate's ranges
+/// as he passes, and Setup_003's controller and trigger. The gate itself
+/// (`Gate_Spikes.ai`) is every level's ([`crate::scripts::ROUTE_SCRIPTS`]):
+/// it stands until its fight ([`WAY_2`]) is won.
+pub const WAY_ON: [&str; 8] = [
+    "IGC_Arkeyan_Near2_Trigger",
+    "FenceActivationController1",
+    "ElectricFence(1)",
+    "FenceActivationController2",
+    "FenceActivationController3",
+    "FenceActivationController3(1)",
+    "Setup_003_Controller",
+    "Setup_003_Trigger(1)",
+];
+
+/// [`WAY_ON`] on 209 alone: the controllers' names are other levels' too.
+pub fn way_on(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    WAY_ON.iter().copied().filter(move |_| on)
+}
+
+/// The spike gate's fight (openspec AS.1891), walked: the grunt the scene
+/// wakes at the gate and its runner. Beaten, the gate lowers its spikes.
+pub const WAY_2: Encounter = Encounter {
+    level: LEVEL,
+    placements: &["PandoranGrunt(1)", "PandoranGrunt_PWM(7)"],
+    clones: &[],
+    steered: &[],
+};
+
+/// Setup_003's fight (openspec AS.1891), walked: its lobber, run along its
+/// path once a hero is at the trigger, and two grunts. All beaten, the
+/// controller takes its set off and wakes the jump pad by the yard.
+pub const WAY_3: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_PandoranLobber(2)",
+        "PandoranGrunt(2)",
+        "PandoranGrunt(3)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
 /// The first area's foes, walked (openspec AS.1803): Setup_001's lobber and
 /// its five Chompies (`Setup_001_Enemies`).
 pub const WAY: Encounter = Encounter {
@@ -250,17 +342,61 @@ mod tests {
         );
         assert_eq!(area_1(LEVEL).collect::<Vec<_>>(), AREA_1);
         assert_eq!(door_1(LEVEL).collect::<Vec<_>>(), DOOR_1);
+        assert_eq!(coil(LEVEL).collect::<Vec<_>>(), COIL);
+        assert_eq!(way_on(LEVEL).collect::<Vec<_>>(), WAY_ON);
         for other in ["level_208_ice", "level_203_the_machine", "level_201"] {
             assert_eq!(opening(other).count(), 0, "{other}");
             assert_eq!(ride_1(other).count(), 0, "{other}");
             assert_eq!(area_1(other).count(), 0, "{other}");
             assert_eq!(door_1(other).count(), 0, "{other}");
+            assert_eq!(coil(other).count(), 0, "{other}");
+            assert_eq!(way_on(other).count(), 0, "{other}");
         }
     }
 
     /// openspec AS.1803: the first area's controller and Setup_001's are on
     /// 209's listing and no other's, and its six foes are walked as 209's
     /// encounter, on 209 alone.
+    /// openspec AS.1962, AS.1891: the coil, the way west and its two fights
+    /// are on 209's listing (the fights walked), and on no other's.
+    #[test]
+    fn the_coil_and_the_way_west_are_209s_alone() {
+        use crate::scripts::{Files, encounters, level_config};
+        use guac_script::Mode;
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        for e in [WAY_2, WAY_3] {
+            assert!(encounters(LEVEL).any(|x| *x == e), "{:?}", e.placements);
+        }
+        for name in COIL
+            .iter()
+            .chain(&WAY_ON)
+            .chain(WAY_2.placements)
+            .chain(WAY_3.placements)
+        {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            for e in [WAY_2, WAY_3] {
+                assert!(encounters(other).all(|x| *x != e), "{other}");
+            }
+            // Other levels list a Setup_003_Controller of their own.
+            for name in COIL
+                .iter()
+                .chain(&WAY_ON)
+                .chain(WAY_2.placements)
+                .chain(WAY_3.placements)
+                .filter(|n| **n != "Setup_003_Controller")
+            {
+                assert!(
+                    !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
+                    "{name} on {other}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_first_areas_fight_is_209s_alone() {
         use crate::scripts::{Files, encounters, level_config};

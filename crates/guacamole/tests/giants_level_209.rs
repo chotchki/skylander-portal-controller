@@ -1327,12 +1327,84 @@ fn clock_drawn(run: &mut Run) -> Vec<String> {
     names
 }
 
-/// openspec AS.1890: from the level's real start, Setup_001 won, Eruptor's
-/// own attacks shut the timer door's two eyes, the nearest open one each
-/// time; a shut eye opens again once the door's countdown runs out, so he
-/// goes round until both are shut within it. The door sinks open for its
-/// time and he walks on through it, south; if it rises before he's through
-/// he goes round again. Nothing stops.
+/// Where a kid stands for each eye (openspec AS.1964): on the ledge 8 m
+/// from its eye, `Timer_Eyeball_Template(10)` (a lob from the floor below
+/// meets the ledge's lip, and from under 3 m it flies over an eye 3.4 m up),
+/// and on the floor 12 m west of `(11)`. Eruptor's lob shuts either from up
+/// to 12 m; the two stands are 13.8 m apart, off the ledge's lip.
+const EYE_STANDS: [Vec3; 2] = [
+    Vec3::new(130.2, 22.76, 716.5),
+    Vec3::new(143.0, 20.3, 711.7),
+];
+
+/// On the ledge well in from its lip, the way up to the first stand.
+const LEDGE_IN: Vec3 = Vec3::new(121.5, 22.76, 713.0);
+
+/// A heading across the ground from `from` to `to`, degrees.
+fn heading_to(from: Vec3, to: Vec3) -> f32 {
+    (to.x - from.x).atan2(to.z - from.z).to_degrees()
+}
+
+fn flat(a: Vec3, b: Vec3) -> f32 {
+    Vec3::new(a.x - b.x, 0.0, a.z - b.z).length()
+}
+
+/// Straight at `to` with the stick full, as a kid runs at a spot he sees
+/// (off a ledge's lip if it's on the way), until within a metre or `cap`
+/// steps; whether he got there.
+fn run_at(run: &mut Run, stops: &mut Vec<String>, to: Vec3, cap: u32) -> bool {
+    for _ in 0..cap {
+        let me = run.hero().pivot;
+        if flat(me, to) < 1.0 {
+            return true;
+        }
+        run.bench.view = heading_to(me, to);
+        run.bench.hold_view = true;
+        step(
+            run,
+            stops,
+            Stick::new(0.0, 1.0),
+            Stick::new(0.0, 0.0),
+            [false; 4],
+        );
+    }
+    false
+}
+
+/// His primary at `eye` from where he stands, as a kid aims: the stick held
+/// full at it 8 steps to turn him (under a quarter of its travel turns
+/// nothing), then let go and the bottom face tapped every 20 steps; the
+/// steps until it shut, none by `cap`.
+fn shoot_eye(run: &mut Run, stops: &mut Vec<String>, eye: &str, cap: u32) -> Option<u32> {
+    let target = run.at(eye);
+    for i in 0..cap {
+        if !eye_open(run, eye) {
+            return Some(i);
+        }
+        run.bench.view = heading_to(run.hero().pivot, target);
+        run.bench.hold_view = true;
+        let push = if i < 8 { 1.0 } else { 0.0 };
+        let fire = i >= 8 && (i - 8).is_multiple_of(20);
+        step(
+            run,
+            stops,
+            Stick::new(0.0, push),
+            Stick::new(0.0, 0.0),
+            [fire, false, false, false],
+        );
+    }
+    None
+}
+
+/// openspec AS.1890, AS.1964: from the level's real start, Setup_001 won,
+/// both eyes up and the door shut, the door opened as a kid opens it: from
+/// the ledge 8 m off `Timer_Eyeball_Template(10)` his lob shuts it (its
+/// countdown starts), he runs straight off the lip to 12 m from `(11)` and
+/// shuts it before the countdown ends, all in one countdown with no miss;
+/// the door sinks open for its time and he walks on through it, south.
+/// Nothing stops. (The bench used to walk to 2.5 m of each eye, 429-480
+/// steps eye to eye against the 360 of the countdown, and passed only when
+/// Setup_001's fight had shut eye (10) by chance.)
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_209s_timer_door_opens_to_his_attacks() {
@@ -1350,7 +1422,6 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     );
     assert!(f.ended, "Setup_001 won");
     let from = run.steps;
-    let (mut shut, mut opened, mut misses) = (0u32, 0u32, 0i32);
     let mut drawn_with_clock: Vec<Vec<String>> = Vec::new();
     let past = |r: &Run| r.hero().pivot.z < 690.0;
     let through = Vec3::new(136.0, 19.9, 684.0);
@@ -1366,58 +1437,94 @@ fn level_209s_timer_door_opens_to_his_attacks() {
             sank.set(Some(r.steps));
         }
     };
-    for _ in 0..80 {
-        if past(&run) {
+    let failed = |r: &Run| match r
+        .vm
+        .local(r.placement(DOOR_1), "times_failed")
+        .map(|v| r.vm.value(v))
+    {
+        Some(Value::Int(n)) => n,
+        _ => 0,
+    };
+    // Both eyes up and no countdown running: a shot during Setup_001's
+    // fight may have shut one; its countdown runs out and it opens again.
+    for _ in 0..1200 {
+        if EYES_1.iter().all(|e| eye_open(&run, e)) && door_clock(&run).is_none() {
             break;
         }
-        if door_open(&run) {
-            opened += 1;
-            let f = fight_to(&mut run, &mut stops, &[], &[], through, 900, &|r: &Run| {
-                tick(r);
-                past(r) || !door_open(r)
-            });
-            println!("door open, walked to {} ({})", run.hero().pivot, f.ended);
-            continue;
-        }
-        let me = run.hero().pivot;
-        let Some(eye) = EYES_1
-            .iter()
-            .filter(|e| eye_open(&run, e))
-            .min_by(|a, b| run.at(a).distance(me).total_cmp(&run.at(b).distance(me)))
-        else {
-            for _ in 0..30 {
-                still(&mut run, &mut stops, [false; 4]);
-            }
-            continue;
-        };
-        let at = run.at(eye);
-        let f = fight_to(&mut run, &mut stops, &[eye], &[], at, 1500, &|r: &Run| {
-            tick(r);
-            !eye_open(r, eye) || door_open(r)
-        });
-        shut += u32::from(f.ended);
-        // openspec AS.1930: while a countdown runs the TV draws its clock.
-        if door_clock(&run).is_some() {
-            drawn_with_clock.push(clock_drawn(&mut run));
-        }
-        if let Some(Value::Int(n)) = run
-            .vm
-            .local(run.placement(DOOR_1), "times_failed")
-            .map(|v| run.vm.value(v))
-        {
-            misses = n;
-        }
-        println!(
-            "{eye} shut {} at step {}, misses {misses}",
-            f.ended, run.steps
-        );
+        still(&mut run, &mut stops, [false; 4]);
     }
-    println!(
-        "past the door at {} after {} steps: {shut} eyes shut, opened {opened} times, {misses} misses",
-        run.hero().pivot,
-        run.steps - from
+    assert!(
+        EYES_1.iter().all(|e| eye_open(&run, e)) && door_clock(&run).is_none() && !door_open(&run),
+        "both eyes up and the door shut before the round"
     );
-    assert!(opened > 0, "the door opened");
+    let misses = failed(&run);
+    let f = fight_to(
+        &mut run,
+        &mut stops,
+        &[],
+        &[],
+        LEDGE_IN,
+        1500,
+        &|r: &Run| flat(r.hero().pivot, LEDGE_IN) < 1.0,
+    );
+    assert!(f.ended, "up on the ledge: {}", run.hero().pivot);
+    assert!(
+        run_at(&mut run, &mut stops, EYE_STANDS[0], 300),
+        "at the ledge's stand"
+    );
+    let first = shoot_eye(&mut run, &mut stops, EYES_1[0], 300);
+    let started = run.steps;
+    tick(&run);
+    println!("{} shut {first:?} from {}", EYES_1[0], run.hero().pivot);
+    assert!(first.is_some(), "the ledge eye shut from 8 m");
+    // The door reads its shut eyes on its own tick and clones its countdown.
+    for _ in 0..10 {
+        if door_clock(&run).is_some() {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(
+        door_clock(&run).is_some(),
+        "the countdown started at its hit"
+    );
+    assert!(
+        run_at(&mut run, &mut stops, EYE_STANDS[1], 300),
+        "at the floor's stand"
+    );
+    tick(&run);
+    // openspec AS.1930: while a countdown runs the TV draws its clock.
+    drawn_with_clock.push(clock_drawn(&mut run));
+    let second = shoot_eye(&mut run, &mut stops, EYES_1[1], 300);
+    let eye_to_eye = run.steps - started;
+    let left = clock.borrow().last().map(|c| c.1);
+    tick(&run);
+    println!(
+        "{} shut {second:?} from {}: eye to eye {eye_to_eye} steps, the countdown at {left:?} s",
+        EYES_1[1],
+        run.hero().pivot
+    );
+    assert!(second.is_some(), "the far eye shut from 12 m");
+    assert_eq!(failed(&run), misses, "both shut within one countdown");
+    for _ in 0..60 {
+        if door_open(&run) {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+        tick(&run);
+    }
+    assert!(door_open(&run), "the door sank");
+    let f = fight_to(&mut run, &mut stops, &[], &[], through, 900, &|r: &Run| {
+        tick(r);
+        past(r) || !door_open(r)
+    });
+    println!(
+        "past the door at {} after {} steps ({} from the far eye), door down {}",
+        run.hero().pivot,
+        run.steps - from,
+        f.played,
+        door_open(&run)
+    );
     assert!(past(&run), "past the door: {}", run.hero().pivot);
     // Its window is one countdown: it rises again and its eyes open, the
     // way shut once more behind him.
@@ -1484,9 +1591,11 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     for w in clock.windows(2) {
         let ((a, l0, _), (b, l1, _)) = (w[0], w[1]);
         if b == a + 1 && l1 > 0.0 {
-            // A step counts 1/60 s or, the step it's made, nothing.
+            // A step counts 1/60 s or, the step it's made, nothing; a read
+            // at or over the last is a countdown made anew (the window's,
+            // cloned as the door sinks: 6.05 then 6.050003).
             assert!(
-                (l0 - l1 - 1.0 / 60.0).abs() < 1e-4 || l0 == l1,
+                (l0 - l1 - 1.0 / 60.0).abs() < 1e-4 || l1 >= l0,
                 "one step counts 1/60 s: {l0} to {l1} at {b}"
             );
         }
@@ -1505,3 +1614,278 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
 }
+
+/// Setup_001 won and the first timer door passed as a kid passes it (both
+/// eyes from their stands, [`EYE_STANDS`]): his place south of the door.
+fn past_the_first_door(run: &mut Run, stops: &mut Vec<String>) {
+    let f = fight_to(
+        run,
+        stops,
+        &SETUP_001_FOES,
+        &[SETUP_001],
+        Vec3::new(134.0, 19.8, 705.0),
+        6000,
+        &|r: &Run| behaviour(r, SETUP_001) == "removed",
+    );
+    assert!(f.ended, "Setup_001 won");
+    let past = |r: &Run| r.hero().pivot.z < 690.0;
+    for _ in 0..3 {
+        for _ in 0..1200 {
+            if EYES_1.iter().all(|e| eye_open(run, e)) && door_clock(run).is_none() {
+                break;
+            }
+            still(run, stops, [false; 4]);
+        }
+        fight_to(run, stops, &[], &[], LEDGE_IN, 1500, &|r: &Run| {
+            flat(r.hero().pivot, LEDGE_IN) < 1.0
+        });
+        run_at(run, stops, EYE_STANDS[0], 300);
+        shoot_eye(run, stops, EYES_1[0], 300);
+        run_at(run, stops, EYE_STANDS[1], 300);
+        shoot_eye(run, stops, EYES_1[1], 300);
+        let at = run.steps;
+        fight_to(
+            run,
+            stops,
+            &[],
+            &[],
+            Vec3::new(136.0, 19.9, 684.0),
+            900,
+            &|r: &Run| past(r) || (!door_open(r) && r.steps > at + 120),
+        );
+        if past(run) {
+            return;
+        }
+    }
+    panic!("past the first door: {}", run.hero().pivot);
+}
+
+/// The stick held full at `to` for at most `cap` steps or till within a
+/// metre: the least x he reached and every hurt (step, x, health).
+fn push_at(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    to: Vec3,
+    cap: u32,
+) -> (f32, Vec<(u32, f32, f32)>) {
+    let (mut least, mut hurts) = (f32::MAX, Vec::new());
+    let mut last = run.health();
+    for i in 0..cap {
+        let me = run.hero().pivot;
+        if flat(me, to) < 1.0 {
+            break;
+        }
+        run.bench.view = heading_to(me, to);
+        run.bench.hold_view = true;
+        step(
+            run,
+            stops,
+            Stick::new(0.0, 1.0),
+            Stick::new(0.0, 0.0),
+            [false; 4],
+        );
+        least = least.min(run.hero().pivot.x);
+        if run.health() != last {
+            last = run.health();
+            hurts.push((i, run.hero().pivot.x, last.unwrap_or(0.0)));
+        }
+    }
+    (least, hurts)
+}
+
+/// openspec AS.1962, AS.1963, AS.1891: from the level's real start, past
+/// the first timer door as a kid passes it, west along the corridor: the
+/// first fence stands still across its east end (x 129.4) till the coil is
+/// worked, holding him and hurting each touch; at the coil the prompt is
+/// up and △ mashed works it, its startup sets the fence going and the fence
+/// hops along the corridor, passed; at the spike gate the scene plays, the
+/// gate holds him while its grunt stands, the grunt walked and beaten opens
+/// it and he goes through, past the second fence; Setup_003's lobber and
+/// grunts walked and beaten, its controller takes itself off. Nothing
+/// stops; no health written, no put. (Eruptor's body for every hero.)
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_coil_starts_the_fence_and_the_way_west_reaches_setup_003() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area(None, &mut stops);
+    past_the_first_door(&mut run, &mut stops);
+    println!("past the door at {} step {}", run.hero().pivot, run.steps);
+    let east = Vec3::new(136.0, 20.0, 682.3);
+    let f = fight_to(&mut run, &mut stops, &[], &[], east, 900, &|r: &Run| {
+        flat(r.hero().pivot, east) < 1.0
+    });
+    assert!(f.ended, "at the corridor's east end");
+    assert_eq!(behaviour(&run, "ElectricFence"), "waitforactivation");
+    // The fence still: held at its wall across the corridor, hurt.
+    for z in [682.3, 677.5, 687.0] {
+        let hp = run.health().unwrap();
+        let (least, hurts) = push_at(&mut run, &mut stops, Vec3::new(100.0, 23.0, z), 70);
+        println!("into the still fence at z {z}: least x {least:.2}, hurts {hurts:?}");
+        assert!(least > 129.4, "held east of the fence at z {z}: {least}");
+        assert!(run.health().unwrap() < hp, "its touch hurt at z {z}");
+        push_at(&mut run, &mut stops, east, 200);
+    }
+    // The coil, south of the door's way out: its prompt up, △ mashed.
+    let out = Vec3::new(136.0, 19.9, 689.0);
+    fight_to(&mut run, &mut stops, &[], &[], out, 900, &|r: &Run| {
+        flat(r.hero().pivot, out) < 1.0
+    });
+    let coil = run.at("Shake_Coil_Template(1)");
+    // The coil stands solid: 3.4 m from its pivot is as near as he gets.
+    let f = fight_to(&mut run, &mut stops, &[], &[], coil, 1200, &|r: &Run| {
+        flat(r.hero().pivot, coil) < 4.0
+    });
+    assert!(f.ended, "at the coil: {}", run.hero().pivot);
+    assert_eq!(behaviour(&run, "Shake_Coil_Template(1)"), "check shake");
+    assert!(
+        !guacamole::announcements::hints(&run.vm, &run.world).is_empty(),
+        "the coil's prompt up"
+    );
+    let c = Stick::new(0.0, 0.0);
+    let from = run.steps;
+    while behaviour(&run, "Shake_Coil_Template(1)") == "check shake" {
+        assert!(run.steps < from + 600, "the coil worked by △");
+        let k = run.steps - from;
+        step(&mut run, &mut stops, c, c, [false, false, false, k % 8 < 4]);
+    }
+    println!("the coil worked in {} steps", run.steps - from);
+    for _ in 0..600 {
+        if behaviour(&run, "FirstFenceStartup") == "removed"
+            && behaviour(&run, "ElectricFence") != "waitforactivation"
+        {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_eq!(behaviour(&run, "FirstFenceStartup"), "removed");
+    assert_ne!(behaviour(&run, "ElectricFence"), "waitforactivation");
+    // Past the hopping fence, from the corridor's east end.
+    for to in [out, east] {
+        fight_to(&mut run, &mut stops, &[], &[], to, 900, &|r: &Run| {
+            flat(r.hero().pivot, to) < 1.0
+        });
+    }
+    let mut past = false;
+    for _ in 0..4 {
+        let (least, hurts) = push_at(&mut run, &mut stops, Vec3::new(92.0, 23.0, 682.3), 900);
+        println!("west past the hopping fence: least x {least:.2}, hurts {hurts:?}");
+        if run.hero().pivot.x < 93.0 {
+            past = true;
+            break;
+        }
+    }
+    assert!(past, "past the first fence: {}", run.hero().pivot);
+    // The spike gate: the scene, then held while its grunt stands.
+    const GATE: &str = "Spike_Gate_Metal_Template(3)";
+    let grunt = WAY_2_FOES[0];
+    let grunt_file = run.placed(grunt).1;
+    let near = Vec3::new(70.0, 23.7, 680.2);
+    fight_to(&mut run, &mut stops, &[], &[], near, 1800, &|r: &Run| {
+        flat(r.hero().pivot, near) < 1.0 && cutscene_name(r).is_none()
+    });
+    assert_eq!(behaviour(&run, "IGC_Arkeyan_Near2_Trigger"), "removed");
+    assert_ne!(behaviour(&run, grunt), "removed");
+    let (least, _) = push_at(&mut run, &mut stops, Vec3::new(55.0, 23.7, 680.2), 240);
+    println!(
+        "into the shut gate: least x {least:.2}, the gate {}",
+        behaviour(&run, GATE)
+    );
+    if behaviour(&run, grunt) != "removed" {
+        assert!(least > 63.0, "held by the shut gate: {least}");
+    }
+    let mut lowered = false;
+    // How far its grunt got from its file's place: walked, it chases him.
+    let strayed = std::cell::Cell::new(0f32);
+    let g = fight_to(
+        &mut run,
+        &mut stops,
+        &WAY_2_FOES,
+        &[GATE],
+        Vec3::new(50.0, 23.5, 682.0),
+        8000,
+        &|r: &Run| {
+            if let Some(a) = r.world.actor(r.placed(grunt).0).filter(|a| !a.removed) {
+                strayed.set(strayed.get().max(flat(a.position, grunt_file)));
+            }
+            r.hero().pivot.x < 52.0
+        },
+    );
+    for (s, n, b) in &g.log {
+        if n == GATE && b == "lower spikes" {
+            lowered = true;
+        }
+        println!("  {s} {n} {b}");
+    }
+    println!(
+        "the gate: past at {} step {}, health {:?}, its grunt strayed {:.1} m",
+        run.hero().pivot,
+        run.steps,
+        g.health,
+        strayed.get()
+    );
+    assert!(g.ended, "through the gate");
+    assert!(lowered, "the gate lowered its spikes for the won fight");
+    assert!(
+        g.log.iter().any(|(_, n, b)| n == grunt && b == "battle"),
+        "its grunt fought him"
+    );
+    assert!(strayed.get() > 1.0, "its grunt walked: {}", strayed.get());
+    assert_eq!(behaviour(&run, grunt), "removed", "its grunt beaten");
+    // Setup_003.
+    // How far each of its three got from its file's place.
+    let files: Vec<Vec3> = WAY_3_FOES.iter().map(|n| run.placed(n).1).collect();
+    let strayed: std::cell::RefCell<[f32; 3]> = Default::default();
+    let g = fight_to(
+        &mut run,
+        &mut stops,
+        &WAY_3_FOES,
+        &["Setup_003_Controller"],
+        Vec3::new(30.0, 20.5, 684.0),
+        8000,
+        &|r: &Run| {
+            for (i, n) in WAY_3_FOES.iter().enumerate() {
+                if let Some(a) = r.world.actor(r.placed(n).0).filter(|a| !a.removed) {
+                    let mut s = strayed.borrow_mut();
+                    s[i] = s[i].max(flat(a.position, files[i]));
+                }
+            }
+            behaviour(r, "Setup_003_Controller") == "removed"
+        },
+    );
+    for (s, n, b) in &g.log {
+        println!("  {s} {n} {b}");
+    }
+    let strayed = strayed.into_inner();
+    println!(
+        "Setup_003 over at {} step {}, health {:?}, its three strayed {strayed:?} m",
+        run.hero().pivot,
+        run.steps,
+        g.health
+    );
+    assert!(g.ended, "Setup_003 won");
+    assert!(
+        strayed.iter().any(|d| *d > 1.0),
+        "its foes walked: {strayed:?}"
+    );
+    for n in WAY_3_FOES {
+        assert!(
+            g.log.iter().any(|(_, m, b)| m == n && b == "battle"),
+            "{n} fought him"
+        );
+        assert_eq!(behaviour(&run, n), "removed", "{n} beaten");
+    }
+    assert!(g.health.1 > 0.0, "he stands: {:?}", g.health);
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}
+
+/// The spike gate's fight ([`guacamole::level_209::WAY_2`]).
+const WAY_2_FOES: [&str; 2] = ["PandoranGrunt(1)", "PandoranGrunt_PWM(7)"];
+
+/// Setup_003's fight ([`guacamole::level_209::WAY_3`]).
+const WAY_3_FOES: [&str; 3] = [
+    "Enemy_PandoranLobber(2)",
+    "PandoranGrunt(2)",
+    "PandoranGrunt(3)",
+];
