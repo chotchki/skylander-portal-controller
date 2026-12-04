@@ -7,9 +7,8 @@
 //!
 //! No recording of 208 exists: every step is the level's own scripts.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
-use guac_motion::ground;
 use guac_motion::seam::Vec3;
 use guac_motion::stick::Stick;
 use guac_script::Mode;
@@ -519,70 +518,12 @@ fn cynders_breath_breaks_the_plaza_wall_from_in_front_of_it() {
     assert!(stops.is_empty(), "{stops:?}");
 }
 
-/// How far from a wall at knee height a cell of [`way_to`]'s lies, metres.
-const CLEAR: f32 = 0.6;
-
-/// The ground a hero walks to from `from` as `giants_swap_fit`'s flood has
-/// it (giants_level_205's: cells a metre across, a step up to 0.7 m and
-/// down to 4 m, none within [`CLEAR`] of a wall at knee height), with the
-/// props and the clones standing as the run has them now; the way from
-/// `from` to the cell nearest `to`, first to last.
+/// The way from `from` to the cell nearest `to` over the common flood
+/// ([`common::way_to`]: giants_level_205's, cells a metre across, a step up
+/// to 0.7 m and down to 4 m, none within [`CLEAR`] of a wall at knee
+/// height), first to last.
 fn way_to(run: &Run, from: Vec3, to: Vec3) -> Vec<Vec3> {
-    let key = |p: Vec3| {
-        (
-            p.x.floor() as i32,
-            (p.y / 1.5).floor() as i32,
-            p.z.floor() as i32,
-        )
-    };
-    let world = &run.bench.world;
-    let mut seen = HashMap::from([(key(from), 0usize)]);
-    let (mut cells, mut parent) = (vec![from], vec![0usize]);
-    let mut queue = VecDeque::from([0usize]);
-    while let Some(at) = queue.pop_front() {
-        let p = cells[at];
-        for (dx, dz) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-            let over = p + Vec3::new(dx, 0.7, dz);
-            let Some(hit) = ground::ray(world, over, Vec3::NEG_Y, 4.7, &[HERO_BODY]) else {
-                continue;
-            };
-            if hit.normal.y < 0.65 || p.y - hit.point.y > 4.0 {
-                continue;
-            }
-            let to = hit.point;
-            let (a, b) = (
-                p + Vec3::Y * 0.8,
-                Vec3::new(to.x, to.y.max(p.y) + 0.8, to.z),
-            );
-            if ground::ray(world, a, b - a, (b - a).length(), &[HERO_BODY]).is_some() {
-                continue;
-            }
-            let knee = to + Vec3::Y * 0.8;
-            let walled = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
-                .iter()
-                .any(|d| ground::ray(world, knee, *d, CLEAR, &[HERO_BODY]).is_some());
-            if walled {
-                continue;
-            }
-            if let std::collections::hash_map::Entry::Vacant(v) = seen.entry(key(to)) {
-                v.insert(cells.len());
-                cells.push(to);
-                parent.push(at);
-                queue.push_back(cells.len() - 1);
-            }
-        }
-    }
-    let end = (0..cells.len())
-        .min_by(|a, b| cells[*a].distance(to).total_cmp(&cells[*b].distance(to)))
-        .unwrap();
-    let mut way = vec![cells[end]];
-    let mut at = end;
-    while at != 0 {
-        at = parent[at];
-        way.push(cells[at]);
-    }
-    way.reverse();
-    way
+    common::way_to(run, from, to).0
 }
 
 /// What a fight did ([`fight_to`]).
@@ -3012,15 +2953,20 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
         })
         .count();
     assert_eq!(held, 3, "three keys over him");
-    // Up against the door (its solid holds him 2.4 m from its middle).
+    // Up against the door: its solid holds a hero Eruptor's size 2.4 m
+    // from its middle, and a wider one by however far his body reaches past
+    // Eruptor's (openspec AS.1880: Ninjini's 2.08 m capsule stands 3.72 m
+    // off it, the door's depth and her radius, as the original walks her,
+    // AS.1872).
     let door = run.at(DOOR_208);
+    let stand_off = 2.4 + wider_than_eruptor(run);
     for _ in 0..12 {
         out.top_ups += u32::from(top_up(run, full));
         let f = fight_to(run, stops, &[], &[], door, 600, &|r: &Run| {
             flat(r.hero().pivot, door) < 1.5
         });
         out.scenes.extend(f.scenes);
-        if flat(run.hero().pivot, door) < 3.0 {
+        if flat(run.hero().pivot, door) < stand_off + 0.6 {
             break;
         }
     }
@@ -3039,7 +2985,11 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
                 .map(|a| a.position))
             .collect::<Vec<_>>()
     );
-    assert!(by < 3.0, "at the door: {}", run.hero().pivot);
+    assert!(
+        by < stand_off + 0.6,
+        "at the door: {} ({by:.2} m, {stand_off:.2} m his stand-off)",
+        run.hero().pivot
+    );
     // Before each lock in turn, east to west, △ tapped until it takes a
     // key: a Giant's keys float higher over him, out of a lock's reach
     // from a spot along the door the others reach from.
@@ -3064,7 +3014,7 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
             .map_or(198.0, |a| a.angles.facing),
     );
     for (i, lock) in locks.iter().enumerate() {
-        let spot = *lock + front * 2.4;
+        let spot = *lock + front * stand_off;
         let to = fight_to(run, stops, &[], &[], spot, 600, &|r: &Run| {
             flat(r.hero().pivot, spot) < 0.8
         });

@@ -2461,9 +2461,36 @@ pub fn under_pause(run: &mut Run, steps: u32, mut step: impl FnMut(&mut Run)) ->
 /// How far from a wall at knee height a cell of [`way_to`]'s lies, metres.
 pub const CLEAR: f32 = 0.6;
 
+/// How far a hero's solid reaches out across the ground from his pivot,
+/// metres: a sphere's radius, an upright capsule's or cylinder's (with its
+/// margin), a box's longer half side with its margin.
+pub fn reach_of(solid: &guac_motion::solid::HavokSolid) -> f32 {
+    use guac_motion::seam::Shape;
+    match solid.shape {
+        Shape::Sphere { radius } | Shape::Capsule { radius, .. } => radius,
+        Shape::Cylinder { radius, margin, .. } => radius + margin,
+        Shape::Box {
+            half_extents,
+            margin,
+        } => half_extents.x.max(half_extents.z) + margin,
+    }
+}
+
+/// How much farther `run`'s hero's solid reaches out across the ground
+/// than Eruptor's, metres (0 for one his size or smaller). The original
+/// walks a Giant on his scripts' capsule (openspec AS.1872's oracle read:
+/// Tree Rex keeps its 2.08 m radius off a wall, 1.22 m more than Eruptor's
+/// sphere), so a solid holds him that much farther off than the small hero
+/// the tests' ways and spots were laid for (AS.1879, AS.1880).
+pub fn wider_than_eruptor(run: &Run) -> f32 {
+    let eruptor = reach_of(&guac_motion::tuning::eruptor_solid());
+    (reach_of(run.hero().solid()) - eruptor).max(0.0)
+}
+
 /// The ground a hero walks to from `from` as `giants_swap_fit`'s flood has
 /// it (cells a metre across, a step up to 0.7 m and down to 4 m, never
-/// through a wall at knee height, here none within [`CLEAR`] of one), with the props and the clones standing
+/// through a wall at knee height, here none within [`CLEAR`] of one, a
+/// Giant more, [`wider_than_eruptor`]), with the props and the clones standing
 /// as the run has them now; the way from `from` to the cell nearest `to`,
 /// first to last, and how far that cell is from `to`. 205's walks' (moved
 /// here, openspec AS.613).
@@ -2476,6 +2503,18 @@ pub fn way_to(run: &Run, from: Vec3, to: Vec3) -> (Vec<Vec3>, f32) {
         )
     };
     let world = &run.bench.world;
+    // A Giant's cells keep half his extra reach more room (openspec
+    // AS.1879): on Eruptor's 0.6 m the way off 205's galleon runs through a
+    // gap in its rail that Tree Rex's capsule can't pass, and he stands
+    // pressed into it; with 1.0-1.2 m he walks off by the gangway and on,
+    // and 1.4 m loses the gangway itself (the rays here are a knee-high
+    // probe on a metre grid, not his body).
+    let room = CLEAR + wider_than_eruptor(run) / 2.0;
+    // And a Giant's own solid has to fit at the cell, lifted by the step the
+    // flood lets him take (openspec AS.1879): 205's lever switch and the
+    // wall south of it leave him 0.6 m of slack, finer than the knee rays
+    // see, and a way through cells his body can't stand on wedged him there.
+    let body = (wider_than_eruptor(run) > 0.0).then(|| *run.hero().solid());
     use guac_motion::ground;
     let mut seen = HashMap::from([(key(from), 0usize)]);
     let (mut cells, mut parent) = (vec![from], vec![0usize]);
@@ -2504,8 +2543,27 @@ pub fn way_to(run: &Run, from: Vec3, to: Vec3) -> (Vec<Vec3>, f32) {
             let knee = to + Vec3::Y * 0.8;
             let walled = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
                 .iter()
-                .any(|d| ground::ray(world, knee, *d, CLEAR, &[HERO_BODY]).is_some());
-            if walled {
+                .any(|d| ground::ray(world, knee, *d, room, &[HERO_BODY]).is_some());
+            // Not inside a solid (openspec AS.1879): a knee ray that starts
+            // in a convex body reports only where it leaves it, so a cell
+            // deep in a 15 ft push block read as free ground, and a Giant
+            // sent to it stood pressed on the block's face.
+            let inside = !world
+                .contacts(
+                    &guac_motion::seam::Shape::Sphere { radius: 0.05 },
+                    guac_motion::seam::Pose::at(knee),
+                    0.0,
+                    &[HERO_BODY],
+                )
+                .is_empty();
+            let fits = body.is_none_or(|solid| {
+                let pose = Pose::new(to + Vec3::Y * 0.7 + solid.centre, solid.rotation);
+                world
+                    .contacts(&solid.shape, pose, 0.0, &[HERO_BODY])
+                    .iter()
+                    .all(|c| c.normal.y > 0.65)
+            });
+            if walled || inside || !fits {
                 continue;
             }
             if let std::collections::hash_map::Entry::Vacant(v) = seen.entry(key(to)) {

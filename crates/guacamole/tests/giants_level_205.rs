@@ -536,6 +536,11 @@ fn fight_to(
     let (mut pressed, start) = (0u32, run.steps);
     let (mut route, mut routed, mut next): (Vec<Vec3>, u32, usize) = (Vec::new(), 0, 0);
     let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    // A Giant presses in and swings from his body's extra reach farther
+    // (openspec AS.1879): pivot to pivot, Tree Rex's capsule never comes
+    // within a small hero's 2.5 m of 205's heavy Biclops, and the fight
+    // stood 12,000 steps while it threw its axes.
+    let wider = wider_than_eruptor(run);
     loop {
         for n in foes.iter().chain(&[controller]) {
             let b = behaviour(run, n);
@@ -593,7 +598,7 @@ fn fight_to(
             .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)));
         let target = near.unwrap_or(goal);
         let far = flat(target, me);
-        if near.is_none() && far < 1.0 {
+        if near.is_none() && far < 1.0 + wider {
             still(run, stops, [false; 4]);
             continue;
         }
@@ -604,7 +609,7 @@ fn fight_to(
             route = way_to(run, me, target).0;
             (routed, next) = (run.steps, 0);
         }
-        let aim = if far <= 4.0 || route.is_empty() {
+        let aim = if far <= 4.0 + wider || route.is_empty() {
             target
         } else {
             next = (next..(next + 6).min(route.len()))
@@ -616,7 +621,7 @@ fn fight_to(
                 .copied()
                 .unwrap_or(target)
         };
-        pressed = if near.is_some() && far <= 2.5 {
+        pressed = if near.is_some() && far <= 2.5 + wider {
             pressed + 1
         } else {
             0
@@ -632,12 +637,12 @@ fn fight_to(
         };
         run.bench.view = (to.x - me.x).atan2(to.z - me.z).to_degrees();
         run.bench.hold_view = true;
-        let push = if far > 2.5 || pressed > 240 {
+        let push = if far > 2.5 + wider || pressed > 240 {
             1.0
         } else {
             0.35
         };
-        let swing = near.is_some() && far <= 5.0 && run.steps.is_multiple_of(20);
+        let swing = near.is_some() && far <= 5.0 + wider && run.steps.is_multiple_of(20);
         step(
             run,
             stops,
@@ -1958,14 +1963,22 @@ fn walk_until(
     stop: &dyn Fn(&Run) -> bool,
 ) {
     let (way, off) = way_to(run, run.hero().pivot, to);
+    // A Giant's nearest cell lies his body's extra reach farther off a
+    // solid (openspec AS.1879).
     assert!(
-        off < near,
+        off < near + wider_than_eruptor(run),
         "{to} is {off:.1} m off any walk from {}",
         run.hero().pivot
     );
     // The stick on the first cell 1.5 m off past the nearest of the next
     // six, as [`walk`] aims.
     let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    // There within 0.7 m of the way's last cell, and a Giant his body's
+    // extra reach farther (openspec AS.1879): the cells nearest a solid
+    // (the galleon's cannon) are a small hero's, and the original's proxy
+    // holds Tree Rex's 2.08 m capsule 1.22 m farther off it than Eruptor's
+    // sphere (AS.1872's oracle read).
+    let there = 0.7 + wider_than_eruptor(run);
     let (mut next, mut stood_in) = (0, 0);
     for _ in 0..8000 {
         trail.note(run);
@@ -1973,7 +1986,7 @@ fn walk_until(
             continue;
         }
         let at = run.hero().pivot;
-        if flat(at, *way.last().unwrap()) < 0.7 || stop(run) {
+        if flat(at, *way.last().unwrap()) < there || stop(run) {
             return;
         }
         next = (next..(next + 6).min(way.len()))
@@ -4128,7 +4141,20 @@ fn on_to_setup_003s_end(setup: Setup) -> AtCali {
     for (step, n, b) in &fought.log {
         println!("  {step} {n} {b}");
     }
-    assert!(fought.ended, "Setup_003's last three: {:?}", fought.log);
+    assert!(
+        fought.ended,
+        "Setup_003's last three: {:?}; him at {}, them at {:?}, his last trail {:?}",
+        fought.log,
+        run.hero().pivot,
+        last.iter().map(|f| run.at(f)).collect::<Vec<_>>(),
+        fought
+            .trail
+            .iter()
+            .rev()
+            .step_by(20)
+            .take(12)
+            .collect::<Vec<_>>()
+    );
     assert_eq!(behaviour(&run, "Setup_003_Controller"), "removed");
     println!("Setup_003's end at step {}", run.steps);
     trail.mark(&run, "setup-003-end");
@@ -4218,9 +4244,11 @@ fn walk_near(
     to: Vec3,
     near: f32,
 ) {
+    // A Giant his body's extra reach farther (openspec AS.1879).
+    let close = 1.6 + wider_than_eruptor(run);
     walk_until(run, stops, scenes, trail, to, near, &|r: &Run| {
         let p = r.hero().pivot;
-        (p.x - to.x).hypot(p.z - to.z) < 1.6
+        (p.x - to.x).hypot(p.z - to.z) < close
     });
 }
 
@@ -4248,6 +4276,19 @@ fn fire_at(
 ) -> u32 {
     let top = cannon_top(run).expect("the push cannon's top");
     let at = run.world.actor(top).unwrap().position;
+    // A Giant fires from behind the cannon, out of its ball's line to the
+    // wall (openspec AS.1879): where a small hero stands by its top, Tree
+    // Rex's capsule stood 3.8 m off it between it and the wall, and every
+    // shot (it fired every 20th press) hit him short of the wall.
+    let wider = wider_than_eruptor(run);
+    let at = match wider > 0.0 {
+        true => {
+            let w = run.at(wall);
+            let back = Vec3::new(at.x - w.x, 0.0, at.z - w.z).normalize_or_zero();
+            at + back * (2.5 + wider)
+        }
+        false => at,
+    };
     walk_near(run, stops, scenes, trail, at, 4.0);
     assert!(
         tap_until(run, stops, 900, &|r: &Run| behaviour(r, wall) == "removed"),
@@ -4503,14 +4544,18 @@ fn on_to_setup_004s_end(setup: Setup) -> AtCali {
     );
     trail.mark(&run, "gate-pirate");
 
-    // The cannon west and fired: the wall before the lever.
+    // The cannon west and fired: the wall before the lever. Each push spot
+    // 2.5 m off the cannon's middle, a Giant his body's extra reach farther
+    // (openspec AS.1879): Tree Rex's capsule can't stand 2.5 m off its
+    // 15 ft block, and the flood's nearest cell to it lay in the block.
+    let spot = 2.5 + wider_than_eruptor(&run);
     let b = run.at(PUSH_CANNON);
     walk_near(
         &mut run,
         &mut stops,
         &mut scenes,
         &mut trail,
-        Vec3::new(b.x + 2.5, b.y, b.z),
+        Vec3::new(b.x + spot, b.y, b.z),
         2.0,
     );
     let moves = shove(
@@ -4539,7 +4584,7 @@ fn on_to_setup_004s_end(setup: Setup) -> AtCali {
         &mut stops,
         &mut scenes,
         &mut trail,
-        Vec3::new(b.x - 2.5, b.y, b.z),
+        Vec3::new(b.x - spot, b.y, b.z),
         2.0,
     );
     let moves = shove(
@@ -4588,7 +4633,7 @@ fn on_to_setup_004s_end(setup: Setup) -> AtCali {
         &mut stops,
         &mut scenes,
         &mut trail,
-        Vec3::new(b.x - 2.5, b.y, b.z),
+        Vec3::new(b.x - spot, b.y, b.z),
         2.0,
     );
     let moves = shove(
@@ -4688,7 +4733,16 @@ fn on_to_setup_004s_end(setup: Setup) -> AtCali {
     scenes.extend(first.scenes.iter().cloned());
     topups.extend(first.topups.iter().copied());
     trail.0.extend(first.trail.iter().copied());
-    assert!(first.ended, "Setup_004's first fights: {:?}", first.log);
+    assert!(
+        first.ended,
+        "Setup_004's first fights: {:?}; him at {}, its foes at {:?}",
+        first.log,
+        run.hero().pivot,
+        SETUP_004_FOES
+            .iter()
+            .map(|f| (*f, run.at(f)))
+            .collect::<Vec<_>>()
+    );
     assert!(
         scenes.iter().any(|(_, n)| n == "IGC_Cyclops_Heavy"),
         "the Biclops' intro: {scenes:?}"
