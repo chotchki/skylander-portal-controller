@@ -2736,14 +2736,102 @@ impl RunShots<'_> {
             resting: w.resting_count(),
             pausers: w.pausers().into_iter().map(|h| w.name(h)).collect(),
             sliders: rt.vm.sliders_running(),
-            cutscene: guacamole::level_end::scene_up(&rt.vm).map(|u| CutsceneShot {
-                name: u.cutscene,
-                scene: u.scene,
-                scenes: u.scenes,
-                holds: guacamole::anchors::scene_holds(&rt.vm),
-            }),
-            refused_level: w.refused_level().map(|(n, k)| (n.to_owned(), k)),
+            cutscene: cutscene_shot(
+                guacamole::level_end::scene_up(&rt.vm),
+                guacamole::anchors::scene_holds(&rt.vm),
+            ),
+            refused_level: refused_shot(w.refused_level()),
         })
+    }
+}
+
+/// [`RunShot::cutscene`]: the cutscene up and its scene, with whether a
+/// scene holds the players; none outside a cutscene, whatever holds.
+fn cutscene_shot(up: Option<guacamole::level_end::SceneUp>, holds: bool) -> Option<CutsceneShot> {
+    up.map(|u| CutsceneShot {
+        name: u.cutscene,
+        scene: u.scene,
+        scenes: u.scenes,
+        holds,
+    })
+}
+
+/// [`RunShot::refused_level`]: the level refused last and how many asks.
+fn refused_shot(refused: Option<(&str, u32)>) -> Option<(String, u32)> {
+    refused.map(|(n, k)| (n.to_owned(), k))
+}
+
+#[cfg(test)]
+mod run_shot_tests {
+    use super::*;
+
+    fn shot(cutscene: Option<CutsceneShot>, refused_level: Option<(String, u32)>) -> RunShot {
+        RunShot {
+            level: "level_hub_2_stage_1".into(),
+            chapter_1: false,
+            stopped: Vec::new(),
+            level_change: None,
+            streams: Vec::new(),
+            level_end: None,
+            interiors: InteriorsShot {
+                darkness: 0.0,
+                controllers: Vec::new(),
+                warps: Vec::new(),
+            },
+            resting: 0,
+            pausers: Vec::new(),
+            sliders: 0,
+            cutscene,
+            refused_level,
+        }
+    }
+
+    /// openspec AS.1874's lane: the report names the cutscene up, its scene
+    /// of how many and whether a scene holds the players, under the keys a
+    /// TV driver reads (`run.cutscene.name`, `.scene`, `.scenes`, `.holds`);
+    /// `null` outside one, even while a scene holds.
+    #[test]
+    fn the_run_report_names_the_cutscene_up_and_whether_it_holds() {
+        let up = guacamole::level_end::SceneUp {
+            cutscene: "Flynn - Exit".into(),
+            scene: Some(1),
+            scenes: Some(3),
+        };
+        let c = cutscene_shot(Some(up.clone()), true).expect("a cutscene up");
+        assert_eq!(
+            (c.name.as_str(), c.scene, c.scenes, c.holds),
+            ("Flynn - Exit", Some(1), Some(3), true)
+        );
+        assert!(!cutscene_shot(Some(up), false).unwrap().holds);
+        assert_eq!(cutscene_shot(None, true), None, "none up");
+        let between = guacamole::level_end::SceneUp {
+            cutscene: "Flynn - Exit".into(),
+            scene: None,
+            scenes: None,
+        };
+        let json = serde_json::to_value(shot(cutscene_shot(Some(between), false), None)).unwrap();
+        assert_eq!(
+            json["cutscene"],
+            serde_json::json!({"name": "Flynn - Exit", "scene": null, "scenes": null, "holds": false})
+        );
+        let json = serde_json::to_value(shot(None, None)).unwrap();
+        assert!(json["cutscene"].is_null());
+    }
+
+    /// openspec AS.1874: the report names the level refused last and how
+    /// many asks it refused (`run.refused_level`, `[name, count]`); `null`
+    /// while none was.
+    #[test]
+    fn the_run_report_names_the_level_refused_and_its_count() {
+        assert_eq!(
+            refused_shot(Some(("level_200", 2))),
+            Some(("level_200".to_owned(), 2))
+        );
+        assert_eq!(refused_shot(None), None);
+        let json = serde_json::to_value(shot(None, refused_shot(Some(("level_200", 2))))).unwrap();
+        assert_eq!(json["refused_level"], serde_json::json!(["level_200", 2]));
+        let json = serde_json::to_value(shot(None, None)).unwrap();
+        assert!(json["refused_level"].is_null());
     }
 }
 
