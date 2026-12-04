@@ -8,7 +8,14 @@
 //! `level-words`). Hidden as the hints are: while the level doesn't show,
 //! under a portal alert, and while the scripts hide the announcements. The
 //! voice that goes with a lesson is the level's own play, not this box's.
+//!
+//! A line's button characters (the disc font draws them as PlayStation
+//! buttons and sticks, read off its `contemp` atlas) become the walking
+//! pad's own glyph for that position, the house rule ([`crate::pad::prompt`],
+//! ledger `button-prompt`), and the sticks a ring with their side's letter
+//! (stand-in ledger: `level-words`).
 
+use bevy::input::gamepad::Gamepad;
 use bevy::prelude::*;
 use bevy::ui::ComputedNode;
 use guacamole::announcements::lessons;
@@ -16,7 +23,7 @@ use guacamole::scripts::{ScriptRuntime, ScriptWorld};
 use serde::Serialize;
 
 use crate::announce::{Announcement, wanted};
-use crate::pad::LevelPads;
+use crate::pad::{Face, FacesPrinted, Labels, LevelPads, prompt};
 use crate::play::{Play, PlaySystems};
 use crate::theme::{Role, Step};
 use crate::tv_state::{Pen, TvAssets};
@@ -62,6 +69,52 @@ pub(crate) fn lesson_top(hints: Option<(f32, f32)>) -> f32 {
     }
 }
 
+/// A run of a line as drawn: words, a face button by position, or a stick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Piece {
+    Words(String),
+    Face(Face),
+    /// The left stick (`'L'`) or the right (`'R'`).
+    Stick(char),
+}
+
+/// What a button character of the disc font's draws (its `contemp` atlas's
+/// cells): the cross, square, circle and triangle by position, the two
+/// sticks. The font's other wide cells (`*`, `=`, `^`, `~`: select, start
+/// and the shoulders' shapes) aren't read and stay as the text has them.
+fn button_of(c: char) -> Option<Piece> {
+    Some(match c {
+        '[' | '<' => Piece::Face(Face::South),
+        ']' => Piece::Face(Face::West),
+        '{' | '>' => Piece::Face(Face::East),
+        '`' | '}' => Piece::Face(Face::North),
+        '&' => Piece::Stick('L'),
+        '\\' => Piece::Stick('R'),
+        _ => return None,
+    })
+}
+
+/// A line split into its words and its buttons, in order.
+pub(crate) fn pieces(line: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    let mut words = String::new();
+    for c in line.chars() {
+        match button_of(c) {
+            Some(b) => {
+                if !words.is_empty() {
+                    out.push(Piece::Words(std::mem::take(&mut words)));
+                }
+                out.push(b);
+            }
+            None => words.push(c),
+        }
+    }
+    if !words.is_empty() {
+        out.push(Piece::Words(words));
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show(
     mut commands: Commands,
@@ -71,6 +124,7 @@ fn show(
     world: Option<Res<ScriptWorld>>,
     pen: (Option<Res<TvAssets>>, Option<Res<crate::theme::TvTheme>>),
     mut report: ResMut<LessonReport>,
+    gamepads: Query<(&Gamepad, Option<&FacesPrinted>)>,
     mut shown: Local<Option<(Vec<String>, Entity)>>,
 ) {
     let lines = match (runtime.as_deref(), world.as_deref()) {
@@ -103,7 +157,8 @@ fn show(
         return;
     }
     let pen = Pen::new(&assets, &theme);
-    let e = spawn_lessons(&mut commands, &pen, &want);
+    let labels = crate::button_prompt::walking_labels(&pads, &gamepads);
+    let e = spawn_lessons(&mut commands, &pen, &want, labels);
     *shown = Some((want, e));
 }
 
@@ -132,7 +187,7 @@ fn place(
 
 /// The lines, one under another, in a box at the screen's top, a size up
 /// from the hints' so a kid reads them from the couch.
-fn spawn_lessons(commands: &mut Commands, pen: &Pen, lines: &[String]) -> Entity {
+fn spawn_lessons(commands: &mut Commands, pen: &Pen, lines: &[String], labels: Labels) -> Entity {
     commands
         .spawn((
             Lesson,
@@ -155,11 +210,56 @@ fn spawn_lessons(commands: &mut Commands, pen: &Pen, lines: &[String]) -> Entity
         ))
         .with_children(|b| {
             for line in lines {
-                b.spawn(pen.text(line, Step::Md, Role::Primary));
+                b.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    column_gap: px(10),
+                    ..default()
+                })
+                .with_children(|row| {
+                    for piece in pieces(line) {
+                        match piece {
+                            Piece::Words(w) => {
+                                row.spawn(pen.text(w.trim(), Step::Md, Role::Primary));
+                            }
+                            Piece::Face(face) => {
+                                crate::pause::glyph(row, pen, prompt(labels, face));
+                            }
+                            Piece::Stick(side) => stick(row, pen, side),
+                        }
+                    }
+                });
             }
         })
         .id()
 }
+
+/// A stick: a dark ring with its side's letter, apart from the face
+/// buttons' gold ones.
+fn stick(row: &mut ChildSpawnerCommands, pen: &Pen, side: char) {
+    let letter = if side == 'L' { "L" } else { "R" };
+    row.spawn((
+        LessonStick(side),
+        Node {
+            width: px(48),
+            height: px(48),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border: UiRect::all(px(3)),
+            border_radius: BorderRadius::MAX,
+            ..default()
+        },
+        BorderColor::all(pen.theme.gold_mid),
+        BackgroundColor(pen.theme.shadow),
+    ))
+    .with_child(pen.text(letter, Step::Body, Role::Primary));
+}
+
+/// A stick drawn in a line, by its side.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LessonStick(pub(crate) char);
 
 #[cfg(test)]
 mod tests {
@@ -179,6 +279,39 @@ mod tests {
         ] {
             assert!(LESSON_Z < over, "{over}");
         }
+    }
+
+    /// openspec AS.1910: a line's button characters become the pad's own
+    /// buttons by position and the sticks by side, the words between kept.
+    #[test]
+    fn a_lines_button_characters_become_the_pads_buttons() {
+        let w = |s: &str| Piece::Words(s.to_owned());
+        assert_eq!(
+            pieces("a & b [ c ] d { e } f \\ g < > ` x"),
+            vec![
+                w("a "),
+                Piece::Stick('L'),
+                w(" b "),
+                Piece::Face(Face::South),
+                w(" c "),
+                Piece::Face(Face::West),
+                w(" d "),
+                Piece::Face(Face::East),
+                w(" e "),
+                Piece::Face(Face::North),
+                w(" f "),
+                Piece::Stick('R'),
+                w(" g "),
+                Piece::Face(Face::South),
+                w(" "),
+                Piece::Face(Face::East),
+                w(" "),
+                Piece::Face(Face::North),
+                w(" x"),
+            ]
+        );
+        assert_eq!(pieces("no buttons"), vec![w("no buttons")]);
+        assert_eq!(pieces("* = ^ ~"), vec![w("* = ^ ~")], "unread, kept");
     }
 
     /// openspec AS.1910: the box goes under the hints' box where one
