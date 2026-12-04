@@ -1720,66 +1720,75 @@ fn level_209s_coil_starts_the_fence_and_the_way_west_reaches_setup_003() {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
     let mut run = in_the_first_area(None, &mut stops);
-    past_the_first_door(&mut run, &mut stops);
+    coil_and_way_west(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}
+
+/// The coil test's way ([`level_209s_coil_starts_the_fence_and_the_way_west_reaches_setup_003`]):
+/// from past the first area's set-down, through the timer door, the coil,
+/// both fences and the spike gate to Setup_003 won, each piece asserted.
+fn coil_and_way_west(run: &mut Run, stops: &mut Vec<String>) {
+    past_the_first_door(run, stops);
     println!("past the door at {} step {}", run.hero().pivot, run.steps);
     let east = Vec3::new(136.0, 20.0, 682.3);
-    let f = fight_to(&mut run, &mut stops, &[], &[], east, 900, &|r: &Run| {
+    let f = fight_to(run, stops, &[], &[], east, 900, &|r: &Run| {
         flat(r.hero().pivot, east) < 1.0
     });
     assert!(f.ended, "at the corridor's east end");
-    assert_eq!(behaviour(&run, "ElectricFence"), "waitforactivation");
+    assert_eq!(behaviour(run, "ElectricFence"), "waitforactivation");
     // The fence still: held at its wall across the corridor, hurt.
     for z in [682.3, 677.5, 687.0] {
         let hp = run.health().unwrap();
-        let (least, hurts) = push_at(&mut run, &mut stops, Vec3::new(100.0, 23.0, z), 70);
+        let (least, hurts) = push_at(run, stops, Vec3::new(100.0, 23.0, z), 70);
         println!("into the still fence at z {z}: least x {least:.2}, hurts {hurts:?}");
         assert!(least > 129.4, "held east of the fence at z {z}: {least}");
         assert!(run.health().unwrap() < hp, "its touch hurt at z {z}");
-        push_at(&mut run, &mut stops, east, 200);
+        push_at(run, stops, east, 200);
     }
     // The coil, south of the door's way out: its prompt up, △ mashed.
     let out = Vec3::new(136.0, 19.9, 689.0);
-    fight_to(&mut run, &mut stops, &[], &[], out, 900, &|r: &Run| {
+    fight_to(run, stops, &[], &[], out, 900, &|r: &Run| {
         flat(r.hero().pivot, out) < 1.0
     });
     let coil = run.at("Shake_Coil_Template(1)");
     // The coil stands solid: 3.4 m from its pivot is as near as he gets.
-    let f = fight_to(&mut run, &mut stops, &[], &[], coil, 1200, &|r: &Run| {
+    let f = fight_to(run, stops, &[], &[], coil, 1200, &|r: &Run| {
         flat(r.hero().pivot, coil) < 4.0
     });
     assert!(f.ended, "at the coil: {}", run.hero().pivot);
-    assert_eq!(behaviour(&run, "Shake_Coil_Template(1)"), "check shake");
+    assert_eq!(behaviour(run, "Shake_Coil_Template(1)"), "check shake");
     assert!(
         !guacamole::announcements::hints(&run.vm, &run.world).is_empty(),
         "the coil's prompt up"
     );
     let c = Stick::new(0.0, 0.0);
     let from = run.steps;
-    while behaviour(&run, "Shake_Coil_Template(1)") == "check shake" {
+    while behaviour(run, "Shake_Coil_Template(1)") == "check shake" {
         assert!(run.steps < from + 600, "the coil worked by △");
         let k = run.steps - from;
-        step(&mut run, &mut stops, c, c, [false, false, false, k % 8 < 4]);
+        step(run, stops, c, c, [false, false, false, k % 8 < 4]);
     }
     println!("the coil worked in {} steps", run.steps - from);
     for _ in 0..600 {
-        if behaviour(&run, "FirstFenceStartup") == "removed"
-            && behaviour(&run, "ElectricFence") != "waitforactivation"
+        if behaviour(run, "FirstFenceStartup") == "removed"
+            && behaviour(run, "ElectricFence") != "waitforactivation"
         {
             break;
         }
-        still(&mut run, &mut stops, [false; 4]);
+        still(run, stops, [false; 4]);
     }
-    assert_eq!(behaviour(&run, "FirstFenceStartup"), "removed");
-    assert_ne!(behaviour(&run, "ElectricFence"), "waitforactivation");
+    assert_eq!(behaviour(run, "FirstFenceStartup"), "removed");
+    assert_ne!(behaviour(run, "ElectricFence"), "waitforactivation");
     // Past the hopping fence, from the corridor's east end.
     for to in [out, east] {
-        fight_to(&mut run, &mut stops, &[], &[], to, 900, &|r: &Run| {
+        fight_to(run, stops, &[], &[], to, 900, &|r: &Run| {
             flat(r.hero().pivot, to) < 1.0
         });
     }
     let mut past = false;
     for _ in 0..4 {
-        let (least, hurts) = push_at(&mut run, &mut stops, Vec3::new(92.0, 23.0, 682.3), 900);
+        let (least, hurts) = push_at(run, stops, Vec3::new(92.0, 23.0, 682.3), 900);
         println!("west past the hopping fence: least x {least:.2}, hurts {hurts:?}");
         if run.hero().pivot.x < 93.0 {
             past = true;
@@ -1792,31 +1801,31 @@ fn level_209s_coil_starts_the_fence_and_the_way_west_reaches_setup_003() {
     let grunt = WAY_2_FOES[0];
     let grunt_file = run.placed(grunt).1;
     let near = Vec3::new(70.0, 23.7, 680.2);
-    fight_to(&mut run, &mut stops, &[], &[], near, 1800, &|r: &Run| {
+    fight_to(run, stops, &[], &[], near, 1800, &|r: &Run| {
         flat(r.hero().pivot, near) < 1.0 && cutscene_name(r).is_none()
     });
     // Its grunt's script runs and stands awake by the gate (WAY_2 lists
     // and walks it), before what its scene did is read.
-    let b = behaviour(&run, grunt);
+    let b = behaviour(run, grunt);
     assert!(
         !["-", "?", "asleep", "removed"].contains(&b.as_str()),
         "the gate's grunt awake by it: {b}"
     );
-    assert_eq!(behaviour(&run, "IGC_Arkeyan_Near2_Trigger"), "removed");
-    let (least, _) = push_at(&mut run, &mut stops, Vec3::new(55.0, 23.7, 680.2), 240);
+    assert_eq!(behaviour(run, "IGC_Arkeyan_Near2_Trigger"), "removed");
+    let (least, _) = push_at(run, stops, Vec3::new(55.0, 23.7, 680.2), 240);
     println!(
         "into the shut gate: least x {least:.2}, the gate {}",
-        behaviour(&run, GATE)
+        behaviour(run, GATE)
     );
     // He never fired into it: the grunt stands and the gate is shut.
-    assert_ne!(behaviour(&run, grunt), "removed", "its grunt stands");
+    assert_ne!(behaviour(run, grunt), "removed", "its grunt stands");
     assert!(least > 63.0, "held by the shut gate: {least}");
     let mut lowered = false;
     // How far its grunt got from its file's place: walked, it chases him.
     let strayed = std::cell::Cell::new(0f32);
     let g = fight_to(
-        &mut run,
-        &mut stops,
+        run,
+        stops,
         &WAY_2_FOES,
         &[GATE],
         Vec3::new(50.0, 23.5, 682.0),
@@ -1848,14 +1857,14 @@ fn level_209s_coil_starts_the_fence_and_the_way_west_reaches_setup_003() {
         "its grunt fought him"
     );
     assert!(strayed.get() > 1.0, "its grunt walked: {}", strayed.get());
-    assert_eq!(behaviour(&run, grunt), "removed", "its grunt beaten");
+    assert_eq!(behaviour(run, grunt), "removed", "its grunt beaten");
     // Setup_003.
     // How far each of its three got from its file's place.
     let files: Vec<Vec3> = WAY_3_FOES.iter().map(|n| run.placed(n).1).collect();
     let strayed: std::cell::RefCell<[f32; 3]> = Default::default();
     let g = fight_to(
-        &mut run,
-        &mut stops,
+        run,
+        stops,
         &WAY_3_FOES,
         &["Setup_003_Controller"],
         Vec3::new(30.0, 20.5, 684.0),
@@ -1890,11 +1899,9 @@ fn level_209s_coil_starts_the_fence_and_the_way_west_reaches_setup_003() {
             g.log.iter().any(|(_, m, b)| m == n && b == "battle"),
             "{n} fought him"
         );
-        assert_eq!(behaviour(&run, n), "removed", "{n} beaten");
+        assert_eq!(behaviour(run, n), "removed", "{n} beaten");
     }
     assert!(g.health.1 > 0.0, "he stands: {:?}", g.health);
-    assert!(stops.is_empty(), "{stops:?}");
-    println!("load at end: {}", load());
 }
 
 /// The spike gate's fight ([`guacamole::level_209::WAY_2`]).
@@ -1961,6 +1968,227 @@ fn level_209s_first_ride_carries_a_giant_to_the_first_area() {
         reach_of(&seated) < reach_of(&walking),
         "smaller in the seat: {seated:?} against {walking:?}"
     );
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}
+
+/// The second timer door on the key ledge ([`guacamole::level_209::KEY_LEDGE`]).
+const DOOR_2: &str = "Timer_Door_Template(1)";
+
+/// Its four eyes: on the yard floor by the pad, on the shelf north-west of
+/// it, on the slope up and on the ledge.
+const EYES_2: [&str; 4] = [
+    "Timer_Eyeball_Template(1)",
+    "Timer_Eyeball_Template(2)",
+    "Timer_Eyeball_Template(3)",
+    "Timer_Eyeball_Template(4)",
+];
+
+/// The key door the two keys open.
+const KEY_DOOR: &str = "Door_Template_Skylanders_2(1)";
+
+/// Where a kid stands for each of the second door's eyes after the first
+/// (shot from the yard floor 7 m off): the slope's foot (eye 3, 9 m) and
+/// the ledge north of eye 4 (12 m); eye 2 from where the pad sets him down.
+const SLOPE_STAND: Vec3 = Vec3::new(0.7, 23.85, 720.7);
+const LEDGE_STAND: Vec3 = Vec3::new(-5.0, 27.6, 699.0);
+
+/// The keys he holds: `Key Pickup`s following him (`grabbed by player`).
+fn keys_held(run: &Run) -> usize {
+    run.world
+        .actors()
+        .filter(|(h, a)| {
+            !a.removed
+                && run.world.name_of_value(Value::Entity(*h)).as_deref() == Some("Key Pickup")
+                && run
+                    .vm
+                    .placement_of(*h)
+                    .and_then(|p| run.vm.behaviour(p))
+                    .is_some_and(|b| b.eq_ignore_ascii_case("grabbed by player"))
+        })
+        .count()
+}
+
+/// The second door's countdown's time left, none while none runs.
+fn door_2_clock(run: &Run) -> Option<f32> {
+    let d = run.placement(DOOR_2);
+    let Value::Entity(h) = run.vm.value(run.vm.local(d, "timerref")?) else {
+        return None;
+    };
+    let p = run.vm.placement_of(h).filter(|p| !run.vm.removed(*p))?;
+    let timer = run.vm.value(run.vm.local(p, "localstructure")?);
+    run.vm
+        .value(run.vm.field(timer, "time remaining")?)
+        .as_f32()
+}
+
+/// The second door sunk open: more than 4 m under its file's place.
+fn door_2_open(run: &Run) -> bool {
+    let (h, file) = run.placed(DOOR_2);
+    run.world
+        .actor(h)
+        .is_some_and(|a| a.position.y < file.y - 4.0)
+}
+
+/// openspec AS.1981: from the level's real start, Setup_003 won, the key
+/// door's two keys as a kid gets them: the yard's key picked up; at the
+/// second timer door's first eye on the yard floor his lob shuts it, the
+/// jump pad by the yard throws him up and his stick held north-west sets
+/// him on the shelf, where eye 2 is shot, then eye 3 from the slope's foot
+/// and eye 4 from the ledge, each eye restarting the door's 6 s countdown
+/// with time to spare; the door sinks, he runs through to the ledge's key,
+/// holds both, drops off the ledge's lip to the yard floor, and with △
+/// tapped at the key door it turns both keys and opens; he walks in. No
+/// put, no health written. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_second_key_by_the_pad_and_the_ledge_door_opens_the_key_door() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area(None, &mut stops);
+    coil_and_way_west(&mut run, &mut stops);
+    // The yard's key.
+    let k2 = run.at("Key Spawner(2)");
+    fight_to(&mut run, &mut stops, &[], &[], k2, 1500, &|r: &Run| {
+        keys_held(r) == 1
+    });
+    assert_eq!(keys_held(&run), 1, "the yard's key held");
+    // The second door's first eye, from the yard floor 7 m off.
+    let e1 = run.at(EYES_2[0]);
+    let s1 = Vec3::new(e1.x + 4.0, 19.9, e1.z - 5.0);
+    let f = fight_to(&mut run, &mut stops, &[], &[], s1, 2000, &|r: &Run| {
+        flat(r.hero().pivot, s1) < 0.8
+    });
+    assert!(f.ended, "at eye 1's stand: {}", run.hero().pivot);
+    let from = run.steps;
+    while !EYES_2
+        .iter()
+        .all(|e| eye_open(&run, e) && behaviour(&run, e) == "wait")
+    {
+        assert!(run.steps < from + 600, "the door's eyes up");
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let shut = shoot_eye(&mut run, &mut stops, EYES_2[0], 300);
+    assert!(shut.is_some(), "eye 1 shut");
+    let mut legs = Vec::new();
+    let mut leg = run.steps;
+    // The pad, his stick held north-west through the throw.
+    let pad = run.at("PvP_JumpPad_NORMAL(4)");
+    run_at(
+        &mut run,
+        &mut stops,
+        Vec3::new(pad.x + 2.0, 19.9, pad.z - 2.0),
+        200,
+    );
+    let (mut thrown, mut top) = (false, 0f32);
+    for _ in 0..300 {
+        run.bench.view = 315.0;
+        run.bench.hold_view = true;
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, 1.0),
+            Stick::new(0.0, 0.0),
+            [false; 4],
+        );
+        top = top.max(run.hero().pivot.y);
+        thrown |= run.hero().pivot.y > pad.y + 3.0;
+        if thrown && run.hero().footing.supported {
+            break;
+        }
+    }
+    let shelf = run.hero().pivot;
+    println!("thrown to y {top:.1}, set down at {shelf}");
+    assert!(top > pad.y + 8.0, "the pad threw him: {top}");
+    assert!(shelf.y > 22.0, "on the shelf: {shelf}");
+    for (eye, stand) in [
+        (EYES_2[1], None),
+        (EYES_2[2], Some(SLOPE_STAND)),
+        (EYES_2[3], Some(LEDGE_STAND)),
+    ] {
+        if let Some(stand) = stand {
+            fight_to(&mut run, &mut stops, &[], &[], stand, 600, &|r: &Run| {
+                flat(r.hero().pivot, stand) < 1.0
+            });
+        }
+        let shut = shoot_eye(&mut run, &mut stops, eye, 300);
+        assert!(shut.is_some(), "{eye} shut from {}", run.hero().pivot);
+        legs.push(run.steps - leg);
+        leg = run.steps;
+        // The countdown starts again at each eye not the last.
+        if eye != EYES_2[3] {
+            for _ in 0..3 {
+                still(&mut run, &mut stops, [false; 4]);
+            }
+            assert!(
+                door_2_clock(&run).is_some_and(|t| t > 5.9),
+                "{eye} restarted the countdown: {:?}",
+                door_2_clock(&run)
+            );
+        }
+    }
+    println!("legs eye to eye {legs:?} of a 360-step countdown");
+    assert!(legs.iter().all(|l| *l < 340), "each leg inside: {legs:?}");
+    // Through the sunk door to the ledge's key.
+    let key1 = run.at("Key Spawner(1)");
+    for to in [
+        Vec3::new(-3.0, 27.3, 681.0),
+        Vec3::new(-1.0, 27.3, 668.0),
+        key1,
+    ] {
+        run_at(&mut run, &mut stops, to, 300);
+    }
+    assert!(
+        door_2_open(&run) || run.hero().pivot.z < 670.0,
+        "the door sank"
+    );
+    assert!(
+        run.hero().pivot.z < 667.0,
+        "through it: {}",
+        run.hero().pivot
+    );
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_eq!(keys_held(&run), 2, "both keys held");
+    // Off the ledge's lip to the yard floor and to the key door.
+    run_at(&mut run, &mut stops, Vec3::new(5.0, 27.2, 669.0), 300);
+    run_at(&mut run, &mut stops, Vec3::new(13.0, 19.8, 669.0), 300);
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(
+        run.hero().pivot.y < 21.0,
+        "down in the yard: {}",
+        run.hero().pivot
+    );
+    let door = run.at(KEY_DOOR);
+    let at_door = Vec3::new(door.x + 1.5, 19.9, door.z + 3.0);
+    fight_to(&mut run, &mut stops, &[], &[], at_door, 1200, &|r: &Run| {
+        flat(r.hero().pivot, at_door) < 1.0
+    });
+    let (mut turned, mut log) = (0, Vec::new());
+    let c = Stick::new(0.0, 0.0);
+    for k in 0..900u32 {
+        step(&mut run, &mut stops, c, c, [false, false, false, k % 8 < 4]);
+        let b = behaviour(&run, KEY_DOOR);
+        if log.last() != Some(&b) {
+            turned += usize::from(b == "turn the key");
+            log.push(b.clone());
+        }
+        if b == "done" {
+            break;
+        }
+    }
+    println!("the key door: {log:?}");
+    assert_eq!(turned, 2, "both keys turned");
+    assert_eq!(behaviour(&run, KEY_DOOR), "done", "the key door open");
+    let inside = Vec3::new(20.0, 20.0, 652.0);
+    let f = fight_to(&mut run, &mut stops, &[], &[], inside, 1200, &|r: &Run| {
+        flat(r.hero().pivot, inside) < 1.0
+    });
+    println!("inside at {} step {}", run.hero().pivot, run.steps);
+    assert!(f.ended, "through the key door: {}", run.hero().pivot);
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
 }
