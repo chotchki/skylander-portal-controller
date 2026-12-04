@@ -477,3 +477,59 @@ fn level_209s_figure_lifted_mid_ride_rides_on_to_the_first_area() {
     set_down(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
 }
+
+/// The run as [`joined_209`], with `character` on the portal in Eruptor's
+/// place.
+fn joined_209_as(stops: &mut Vec<String>, character: Character) -> Run {
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_209,
+        Setup {
+            character: Some(character),
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    run
+}
+
+/// openspec AS.1872's lane: a Giant in the first war machine. Tree Rex,
+/// hung in the machine by the opening, rides on his capsule at the scale
+/// the seat's script sets (65 % of his own here, against his 100 % on
+/// foot), is carried the whole first ride idle without the ride stalling on
+/// his body, and is set down on foot in the first area on his full capsule
+/// (the original's walk body, AS.1872), walking on. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_first_ride_carries_a_giant_to_the_first_area() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = joined_209_as(&mut stops, TREE_REX);
+    opening(&mut run, &mut stops, true);
+    let seated = *run.hero().solid();
+    let scale = run
+        .world
+        .actor(run.hero)
+        .map(|a| a.scale)
+        .unwrap_or_default();
+    println!("in the seat {seated:?}, scale {scale:?}");
+    calibrate(&mut run, &mut stops);
+    let r = ride(&mut run, &mut stops, Play::Idle);
+    println!("a Giant's idle ride {} steps", r.steps);
+    set_down(&mut run, &mut stops);
+    let walking = *run.hero().solid();
+    println!("set down on {walking:?}");
+    assert!(
+        (reach_of(&walking) - 2.0836).abs() < 1e-3,
+        "on foot on his own capsule: {walking:?}"
+    );
+    assert!(
+        reach_of(&seated) < reach_of(&walking),
+        "smaller in the seat: {seated:?} against {walking:?}"
+    );
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}
