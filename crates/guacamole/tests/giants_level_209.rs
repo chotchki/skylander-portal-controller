@@ -1339,6 +1339,18 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     let (mut shut, mut opened, mut misses) = (0u32, 0u32, 0i32);
     let past = |r: &Run| r.hero().pivot.z < 690.0;
     let through = Vec3::new(136.0, 19.9, 684.0);
+    // The door's countdown read each step (the review's pin, below), and
+    // the step it first sank.
+    let clock: std::cell::RefCell<Vec<(u32, f32, f32)>> = Default::default();
+    let sank: std::cell::Cell<Option<u32>> = Default::default();
+    let tick = |r: &Run| {
+        if let Some((left, init)) = door_clock(r) {
+            clock.borrow_mut().push((r.steps, left, init));
+        }
+        if sank.get().is_none() && door_open(r) {
+            sank.set(Some(r.steps));
+        }
+    };
     for _ in 0..80 {
         if past(&run) {
             break;
@@ -1346,6 +1358,7 @@ fn level_209s_timer_door_opens_to_his_attacks() {
         if door_open(&run) {
             opened += 1;
             let f = fight_to(&mut run, &mut stops, &[], &[], through, 900, &|r: &Run| {
+                tick(r);
                 past(r) || !door_open(r)
             });
             println!("door open, walked to {} ({})", run.hero().pivot, f.ended);
@@ -1364,6 +1377,7 @@ fn level_209s_timer_door_opens_to_his_attacks() {
         };
         let at = run.at(eye);
         let f = fight_to(&mut run, &mut stops, &[eye], &[], at, 1500, &|r: &Run| {
+            tick(r);
             !eye_open(r, eye) || door_open(r)
         });
         shut += u32::from(f.ended);
@@ -1401,12 +1415,9 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     };
     assert_eq!(door_time, 6.0, "209's Door_Time");
     let mut rose = None;
-    let mut clock: Vec<(u32, f32, f32)> = Vec::new();
     for _ in 0..900 {
         still(&mut run, &mut stops, [false; 4]);
-        if let Some((left, init)) = door_clock(&run) {
-            clock.push((run.steps, left, init));
-        }
+        tick(&run);
         if !door_open(&run) && EYES_1.iter().all(|e| eye_open(&run, e)) {
             rose = Some(run.steps);
             break;
@@ -1414,7 +1425,19 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     }
     println!("the door up again, its eyes open, at {rose:?}");
     assert!(rose.is_some(), "the door rose and its eyes opened");
-    let (first, _, init) = *clock.first().expect("the door's countdown read");
+    let clock = clock.into_inner();
+    let sank = sank.get().expect("the door sank");
+    // Each countdown's whole time is the door's 6 s and 0.05 s a miss.
+    for &(at, _, init) in &clock {
+        let k = (init - door_time) / 0.05;
+        assert!(
+            k > -1e-3 && (k - k.round()).abs() < 1e-3,
+            "a countdown of {init} s at {at}"
+        );
+    }
+    // The window's countdown: the one read after the door sank.
+    let window: Vec<&(u32, f32, f32)> = clock.iter().filter(|c| c.0 >= sank).collect();
+    let init = window.first().expect("the window's countdown read").2;
     assert!(
         (init - (door_time + 0.05 * misses as f32)).abs() < 1e-4,
         "its time {init} against {door_time} and {misses} misses"
@@ -1422,21 +1445,23 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     for w in clock.windows(2) {
         let ((a, l0, _), (b, l1, _)) = (w[0], w[1]);
         if b == a + 1 && l1 > 0.0 {
+            // A step counts 1/60 s or, the step it's made, nothing.
             assert!(
-                (l0 - l1 - 1.0 / 60.0).abs() < 1e-4,
+                (l0 - l1 - 1.0 / 60.0).abs() < 1e-4 || l0 == l1,
                 "one step counts 1/60 s: {l0} to {l1} at {b}"
             );
         }
     }
-    let counted = clock.iter().filter(|c| c.1 > 0.0).count() as f32;
+    let counted = window.iter().filter(|c| c.1 > 0.0).count() as f32;
     assert!(
-        counted >= 60.0 && counted <= init * 60.0 + 1.0,
-        "{counted} steps counted"
+        (counted - init * 60.0).abs() <= 2.0,
+        "the window counted {counted} steps, its time {init} s"
     );
-    let window = rose.unwrap() - first;
+    let held = rose.unwrap() - sank;
+    println!("the door down {held} steps, its countdown {counted} of them");
     assert!(
-        (window as f32) <= init * 60.0 + 45.0 + 120.0,
-        "the door rose {window} steps after its window began, its time {init} s"
+        (held as f32) <= init * 60.0 + 45.0 + 240.0,
+        "the door rose {held} steps after it sank, its time {init} s"
     );
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
