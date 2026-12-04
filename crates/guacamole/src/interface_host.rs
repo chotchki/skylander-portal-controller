@@ -85,15 +85,24 @@ fn drawn_boxes(model: &guac_interface::Model) -> Vec<guac_interface::sprite::Spr
         .collect()
 }
 
+/// Sprites a drawn box holds that the TV leaves out: the box's blur pane,
+/// a mask for the blur the original lays under it, which drawn as an image
+/// is a grey square of noise over the digits (stand-in ledger: `ui-blur`).
+pub const UNDRAWN_IN_BOXES: [&str; 1] = ["UI_Blurbox_Warp"];
+
 /// Whether sprite `id` is drawn: a [`DRAWN_SPRITES`] template's, or one of
-/// `boxes` or hung (at any depth) under one.
+/// `boxes` or hung (at any depth) under one, but [`UNDRAWN_IN_BOXES`].
 fn drawn(
     model: &guac_interface::Model,
     boxes: &[guac_interface::sprite::SpriteId],
     id: guac_interface::sprite::SpriteId,
 ) -> bool {
-    if DRAWN_SPRITES.contains(&model.sprite(id).name.as_str()) {
+    let name = model.sprite(id).name.as_str();
+    if DRAWN_SPRITES.contains(&name) {
         return true;
+    }
+    if UNDRAWN_IN_BOXES.contains(&name) {
+        return false;
     }
     let mut at = Some(id);
     // A hang is a tree; the bound only guards a loop the model shouldn't hold.

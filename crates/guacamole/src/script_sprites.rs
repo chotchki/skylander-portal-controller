@@ -448,7 +448,8 @@ mod tests {
 
     /// openspec AS.1930: a timer's clock face draws its whole box (the box
     /// it hangs on, its hands and digits, all hung under it at any depth);
-    /// a sprite hung elsewhere doesn't; with the face taken off, nothing.
+    /// a sprite hung elsewhere doesn't, nor the box's blur pane; with the
+    /// face taken off, nothing.
     #[test]
     fn a_clocks_whole_box_draws_and_nothing_else() {
         let mut ids = Vec::new();
@@ -463,13 +464,15 @@ mod tests {
                 m.set(c, point, Value::Int(82)).unwrap();
                 c
             };
-            let (boxed, frame, hand, digits, outside) = (
+            let (boxed, frame, hand, digits, outside, blur) = (
                 make("UI_Box"),
                 make(guacamole::interface_host::DRAWN_BOXES[0]),
                 make("ClockHand"),
                 make("Digits"),
                 make("Elsewhere"),
+                make(guacamole::interface_host::UNDRAWN_IN_BOXES[0]),
             );
+            m.attach(blur, Some(boxed));
             m.attach(frame, Some(boxed));
             m.attach(hand, Some(frame));
             m.attach(digits, Some(boxed));
