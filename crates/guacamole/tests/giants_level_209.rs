@@ -1313,6 +1313,20 @@ fn door_clock(run: &Run) -> Option<(f32, f32)> {
     Some((left, init))
 }
 
+/// The sprites the TV draws over the level now, by template name, once each
+/// (openspec AS.1930: a timer's clock box among them).
+fn clock_drawn(run: &mut Run) -> Vec<String> {
+    let mut names: Vec<String> = run
+        .world
+        .drawn_sprites()
+        .into_iter()
+        .map(|q| q.sprite)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// openspec AS.1890: from the level's real start, Setup_001 won, Eruptor's
 /// own attacks shut the timer door's two eyes, the nearest open one each
 /// time; a shut eye opens again once the door's countdown runs out, so he
@@ -1337,6 +1351,7 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     assert!(f.ended, "Setup_001 won");
     let from = run.steps;
     let (mut shut, mut opened, mut misses) = (0u32, 0u32, 0i32);
+    let mut drawn_with_clock: Vec<Vec<String>> = Vec::new();
     let past = |r: &Run| r.hero().pivot.z < 690.0;
     let through = Vec3::new(136.0, 19.9, 684.0);
     // The door's countdown read each step (the review's pin, below), and
@@ -1381,6 +1396,10 @@ fn level_209s_timer_door_opens_to_his_attacks() {
             !eye_open(r, eye) || door_open(r)
         });
         shut += u32::from(f.ended);
+        // openspec AS.1930: while a countdown runs the TV draws its clock.
+        if door_clock(&run).is_some() {
+            drawn_with_clock.push(clock_drawn(&mut run));
+        }
         if let Some(Value::Int(n)) = run
             .vm
             .local(run.placement(DOOR_1), "times_failed")
@@ -1425,6 +1444,26 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     }
     println!("the door up again, its eyes open, at {rose:?}");
     assert!(rose.is_some(), "the door rose and its eyes opened");
+    println!("drawn with a countdown running: {drawn_with_clock:?}");
+    assert!(
+        !drawn_with_clock.is_empty(),
+        "a countdown read between the eyes"
+    );
+    for names in &drawn_with_clock {
+        for want in ["ClockFrame", "ClockHand"] {
+            assert!(names.iter().any(|n| n == want), "{want} drawn: {names:?}");
+        }
+        assert!(
+            names.len() > 4,
+            "the clock's box and digits drawn: {names:?}"
+        );
+    }
+    assert_eq!(door_clock(&run), None, "no countdown once it rose");
+    let after = clock_drawn(&mut run);
+    assert!(
+        !after.iter().any(|n| n.starts_with("Clock")),
+        "the clock gone with its countdown: {after:?}"
+    );
     let clock = clock.into_inner();
     let sank = sank.get().expect("the door sank");
     // Each countdown's whole time is the door's 6 s and 0.05 s a miss.
