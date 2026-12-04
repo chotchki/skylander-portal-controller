@@ -535,6 +535,8 @@ fn fight_to(
     let mut last: HashMap<String, String> = HashMap::new();
     let (mut pressed, start) = (0u32, run.steps);
     let (mut route, mut routed, mut next): (Vec<Vec3>, u32, usize) = (Vec::new(), 0, 0);
+    // Whether the route was stale as it was made (openspec AS.1940).
+    let mut short = false;
     let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
     // A Giant presses in and swings from his body's extra reach farther
     // (openspec AS.1879): pivot to pivot, Tree Rex's capsule never comes
@@ -602,17 +604,18 @@ fn fight_to(
             still(run, stops, [false; 4]);
             continue;
         }
-        // Over the flood's cells to it, the route made again each 1.5 s, or
-        // as its end falls 3 m off what it chases, then at most each quarter
-        // second (openspec AS.1940): where no cell lies within 3 m of it (a
-        // Giant's body fits none by 205's first heavy Biclops, 4.4 m short)
-        // the route was stale as it was made and made again every step from
-        // where he stood, its cells anchored at him, and its way turned east
-        // and west on alternate steps: Tree Rex stood 12,000 steps at a full
-        // stick, moving 0.1 m each way.
+        // Over the flood's cells to it, the route made again each 1.5 s or
+        // as its end falls 3 m off what it chases; one that was that far off
+        // as it was made, at most each quarter second (openspec AS.1940):
+        // where no cell lies within 3 m of it (a Giant's body fits none by
+        // 205's first heavy Biclops, 4.4 m short) it was made again every
+        // step from where he stood, its cells anchored at him, and its way
+        // turned east and west on alternate steps: Tree Rex stood 12,000
+        // steps at a full stick, moving 0.1 m each way.
         let stale = route.last().is_none_or(|e: &Vec3| e.distance(target) > 3.0);
-        if routed + 90 <= run.steps || stale && routed + 15 <= run.steps {
+        if routed + 90 <= run.steps || stale && (!short || routed + 15 <= run.steps) {
             route = way_to(run, me, target).0;
+            short = route.last().is_none_or(|e: &Vec3| e.distance(target) > 3.0);
             (routed, next) = (run.steps, 0);
         }
         let aim = if far <= 4.0 + wider || route.is_empty() {
