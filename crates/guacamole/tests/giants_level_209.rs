@@ -1102,9 +1102,12 @@ fn level_209s_setup_001_won_by_eruptor() {
 }
 
 /// openspec AS.1803: Setup_001 won by Tree Rex's scripts and attacks, on
-/// this bench's hero body, which is Eruptor's for every hero (a ball 0.86 m
-/// across): his own Giant's body in the seat, the arrival's jump, the yard's
-/// edges and the lobber's ledge is the TV's word, not this test's.
+/// his own capsule from the set-down on (AS.1872: the bench takes his
+/// scripts' solid as the TV does). On Eruptor's sphere, the bench's body
+/// for every hero when this was written, the lobber and its Chompies never
+/// touched him (430 of 430 left, 1,886 steps); on his capsule they do
+/// (358 left, 1,751 steps, the as-giant-holds review), a bigger target.
+/// What the TV shows of him there is not this test's.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_209s_setup_001_won_by_tree_rex() {

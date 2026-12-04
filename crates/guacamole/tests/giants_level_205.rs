@@ -602,10 +602,16 @@ fn fight_to(
             still(run, stops, [false; 4]);
             continue;
         }
-        // Over the flood's cells to it, the route made again each 1.5 s or
-        // as its end falls 3 m off what it chases.
+        // Over the flood's cells to it, the route made again each 1.5 s, or
+        // as its end falls 3 m off what it chases, then at most each quarter
+        // second (openspec AS.1940): where no cell lies within 3 m of it (a
+        // Giant's body fits none by 205's first heavy Biclops, 4.4 m short)
+        // the route was stale as it was made and made again every step from
+        // where he stood, its cells anchored at him, and its way turned east
+        // and west on alternate steps: Tree Rex stood 12,000 steps at a full
+        // stick, moving 0.1 m each way.
         let stale = route.last().is_none_or(|e: &Vec3| e.distance(target) > 3.0);
-        if routed + 90 <= run.steps || stale {
+        if routed + 90 <= run.steps || stale && routed + 15 <= run.steps {
             route = way_to(run, me, target).0;
             (routed, next) = (run.steps, 0);
         }
@@ -4298,8 +4304,50 @@ fn fire_at(
     run.steps
 }
 
+/// openspec AS.1940: Tree Rex on his own capsule (AS.1872) from the
+/// galleon's chain, no swap, through Setup_003's end, the push cannon (its
+/// push spots his body's extra reach farther off), the lever, the jailed
+/// pirate, the gate's pirate's gate and Setup_004's first fights: the
+/// Biclops' intro plays and its three foes fall. On the base `fight_to`
+/// made its route again every step where the flood's nearest cell lay
+/// over 3 m from the first heavy Biclops (4.4 m for his body), its way
+/// turning east and west on alternate steps, and he stood 12,000 steps at
+/// full stick 19 m off it.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_tree_rex_on_his_own_capsule_through_setup_004s_first_fights() {
+    let AtCali {
+        at: AtSetup002sEnd { run, stops, .. },
+        lowest,
+        started,
+    } = on_to_setup_004(
+        Setup {
+            spare: Some(TREE_REX),
+            ..setup()
+        },
+        true,
+    );
+    println!(
+        "Setup_004's first fights at step {}; lowest health {lowest:?}; {:.1} s",
+        run.steps,
+        started.elapsed().as_secs_f64()
+    );
+    assert_eq!(run.toy, TREE_REX.toy, "Tree Rex throughout");
+    assert!(
+        (reach_of(run.hero().solid()) - 2.0836).abs() < 1e-3,
+        "on his own capsule: {:?}",
+        run.hero().solid()
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.327: level 205 on from Setup_003's end (AS.372's walk,
-/// Tree Rex still in) to Setup_004's end, each thing by its own trigger.
+/// Tree Rex swapped off there for Eruptor, AS.1940: it says nothing of a
+/// Giant past Setup_003, which
+/// [`level_205s_tree_rex_on_his_own_capsule_through_setup_004s_first_fights`]
+/// carries on to Setup_004's first fights) to Setup_004's end, each thing
+/// by its own trigger.
 /// Past the blown gate the gate's pirate laughs at him and wakes the push
 /// cannon; pushed west and fired, it breaks the wall before the
 /// turntable's lever; pulled, the lever turns the turntable, and the cannon
@@ -4490,8 +4538,15 @@ impl People {
 
 /// AS.327's walk on from AS.372's ([`on_to_setup_003s_end`]) on `setup`
 /// to Setup_004's controller gone; `lowest` is his lowest health in
-/// Setup_004's fights.
+/// Setup_004's fights. With `giant`, Tree Rex kept on past Setup_003's end
+/// and the walk over once Setup_004's first fights are won.
 fn on_to_setup_004s_end(setup: Setup) -> AtCali {
+    on_to_setup_004(setup, false)
+}
+
+/// [`on_to_setup_004s_end`], or with `giant` as far as Setup_004's first
+/// fights on Tree Rex.
+fn on_to_setup_004(setup: Setup, giant: bool) -> AtCali {
     let AtCali {
         at:
             AtSetup002sEnd {
@@ -4511,17 +4566,22 @@ fn on_to_setup_004s_end(setup: Setup) -> AtCali {
     );
     assert!(!scenes.iter().any(|(_, n)| n == "Gate Pirate Intro"));
     assert_eq!(behaviour(&run, "Setup_004_Controller"), "asleep");
-    // Eruptor back on in Tree Rex's place, as a kid swaps his figure after
-    // the Giant's pull (openspec AS.1940): Tree Rex on his own capsule
-    // (AS.1872) comes this far and on through the push cannon, the lever,
-    // the jailed pirate and the gate's pirate's gate, but the bench's fight
-    // stands him 19 m off Setup_004's first heavy Biclops, driven at full
-    // speed and not moving, for 12,000 steps; these tests passed with him
-    // only while the bench gave him Eruptor's sphere. They guard 205's way
-    // on to its end, on Eruptor; a Giant's way on is AS.1940's.
-    run.swap_back()
-        .unwrap_or_else(|h| panic!("the swap back: {h}"));
-    assert_eq!(run.toy, 9, "Eruptor back on");
+    // With `giant` Tree Rex stays on his own capsule (AS.1872) through the
+    // push cannon, the lever, the jailed pirate, the gate's pirate's gate
+    // and Setup_004's first fights, where the walk ends
+    // ([`level_205s_tree_rex_on_his_own_capsule_through_setup_004s_first_fights`]).
+    // Without it Eruptor is put back on in his place, as a kid swaps his
+    // figure after the Giant's pull (openspec AS.1940, AS.1950): past the
+    // left door's fights the town's ramp leg holds Tree Rex and Eruptor
+    // alike from where those fights leave him (AS.1950), so the walks on to
+    // 205's end are Eruptor's from here and say nothing of a Giant.
+    if giant {
+        assert_eq!(run.toy, TREE_REX.toy, "Tree Rex still in");
+    } else {
+        run.swap_back()
+            .unwrap_or_else(|h| panic!("the swap back: {h}"));
+        assert_eq!(run.toy, 9, "Eruptor back on");
+    }
 
     // Past the blown gate the gate's pirate's intro: he walks to his gate
     // and wakes the push cannon.
@@ -4763,6 +4823,19 @@ fn on_to_setup_004s_end(setup: Setup) -> AtCali {
     }
     println!("Setup_004 on the town's block at step {}", run.steps);
     trail.mark(&run, "setup-004-block");
+    if giant {
+        return AtCali {
+            at: AtSetup002sEnd {
+                run,
+                stops,
+                scenes,
+                trail,
+                topups,
+            },
+            lowest: first.lowest,
+            started,
+        };
+    }
 
     // The block off the east ledge: a bridge up onto the upper town.
     for _ in 0..600 {
@@ -7544,7 +7617,8 @@ fn on_to_the_far_yard(setup: Setup) -> AtCali {
 
 /// openspec AS.328: level 205 from Setup_004's end through the triple door
 /// into the far yard, by the pad as a kid plays it. Nothing stops and
-/// nothing is put (AS.1425).
+/// nothing is put (AS.1425). On Eruptor from Setup_003's end (AS.1940,
+/// AS.1950): it says nothing of a Giant past there.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_205s_way_on_from_setup_004s_end_reaches_the_far_yard() {
@@ -7595,7 +7669,8 @@ const SETUP_005_FOES: [&str; 26] = [
 ];
 
 /// openspec AS.328, AS.287: level 205 from Setup_004's end to its level
-/// end, by the pad wherever a kid plays it: the key and the triple door,
+/// end, by the pad wherever a kid plays it, on Eruptor from Setup_003's end
+/// (AS.1940, AS.1950: it says nothing of a Giant past there): the key and the triple door,
 /// Setup_005's waves fought by their own triggers out of the far yard's
 /// two houses, Dreadbeard's scenes, his question answered yes and his card
 /// game played on the VM by the harness until won (a loss replays it), his
