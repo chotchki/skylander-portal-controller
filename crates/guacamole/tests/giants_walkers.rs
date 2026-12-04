@@ -1448,6 +1448,58 @@ fn tree_rex_walks_on_ag12s_numbers() {
     println!("{:.2?}; load after: {:.2}", started.elapsed(), load1());
 }
 
+/// The as-giant-holds lane's O5 rings (2026-12-03, AS.1872): AG.9's
+/// `ag9_wall_00` pads with the push held to flip 330, into 213's back wall
+/// head-on, Tree Rex from AG.12's anchor T and Eruptor from AF.8's fresh
+/// state, one replay each; `(label, records)`.
+fn wall_rings() -> Vec<(&'static str, &'static str, Vec<serde_json::Value>)> {
+    let dir = capture_dir().join("BLUS30968/as-giant-holds-wall-1796440832");
+    [("tree_rex", TREE_REX), ("eruptor", "009_Eruptor")]
+        .into_iter()
+        .map(|(label, load)| {
+            let text = std::fs::read_to_string(dir.join(label).join("recording.json"))
+                .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+            let records: serde_json::Value = serde_json::from_str(&text).unwrap();
+            (label, load, records.as_array().unwrap().clone())
+        })
+        .collect()
+}
+
+/// openspec AS.1872: a Giant's walk body is his scripts' solid, as the
+/// original's proxy walks it. In the oracle Tree Rex pushed into 213's back
+/// wall stops with his pivot 2.0836 m (his capsule's radius) and the
+/// proxy's 5 mm off it, Eruptor 0.8644 m and 5 mm; both replayed here on
+/// the oracle's pads stop where the oracle's did, within 2 cm. Tree Rex on
+/// Eruptor's sphere would stand 1.2 m nearer the wall.
+#[test]
+#[ignore = "reads GUAC_GIANTS_DUMP and the as-giant-holds wall rings under GUAC_CAPTURE_DIR; run on the Mac"]
+fn a_giant_keeps_his_capsules_radius_off_a_wall_as_the_oracles_does() {
+    println!("load before: {:.2}", load1());
+    let started = Instant::now();
+    let l = Level::open();
+    for (label, load, records) in wall_rings() {
+        let o = if load == TREE_REX {
+            TREE_REX_CELLS
+        } else {
+            STRICT
+        };
+        let r = replay(&l, load, o, &records, true);
+        let end = json_vec3(&records.last().unwrap()["hero"]["position"]);
+        println!(
+            "{label}: {} steps; start {:.4} m off; the oracle's end {end}; ours {:.4} m from it at the end (most {:.4})",
+            r.steps, r.start, r.drift_last, r.drift
+        );
+        // Anchor T stands him 2 mm off the level's spawn, where ours does.
+        assert!(r.start < 0.01, "{label}: start {}", r.start);
+        assert!(
+            r.drift_last < 0.02,
+            "{label}: stopped {:.4} m from the oracle's place",
+            r.drift_last
+        );
+    }
+    println!("{:.2?}; load after: {:.2}", started.elapsed(), load1());
+}
+
 /// Prints `v`'s fields down to `depth`, floats and ints as they are.
 fn dump_fields(vm: &Vm, v: Value, depth: usize, indent: usize, only: &dyn Fn(&str) -> bool) {
     for (name, f) in vm.fields(v) {
