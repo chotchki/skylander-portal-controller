@@ -733,6 +733,105 @@ fn level_209s_idle_player_is_lost_to_the_ledges_and_rides_again() {
     assert!(stops.is_empty(), "{stops:?}");
 }
 
+/// The machine's health as its combat info holds it (`Combat - Get
+/// Creature Info ` on `Active_Robot`); none once it's off.
+fn machine_health(run: &mut Run) -> Option<f32> {
+    let robot = global(run, "Active_Robot").filter(|v| *v != Value::Null)?;
+    let (_, back) = run
+        .with_host(|vm, host| {
+            vm.call_with(
+                None,
+                "Combat - Get Creature Info ",
+                &[("creature", robot)],
+                &["creature info"],
+                host,
+            )
+        })
+        .ok()?;
+    let info = run.vm.value(back.first().copied().flatten()?);
+    run.vm.field(info, "hp").map(|v| run.vm.value(v))?.as_f32()
+}
+
+/// The ledges' turrets standing (`Automaton_Turret` clones), where each is.
+fn turrets(run: &Run) -> Vec<Vec3> {
+    let t = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.name == "Automaton_Turret")
+        .map(|p| p.obj);
+    run.world
+        .actors()
+        .filter(|(_, a)| a.template.is_some() && a.template == t && !a.removed)
+        .map(|(_, a)| a.position)
+        .collect()
+}
+
+/// openspec AS.1842 (the as-209-area1 review): a kid who holds fire and
+/// turns the torso onto whatever shoots at him, never punching and never
+/// firing the shockwave, keeps the machine to the set-down. The aim: the
+/// nearest standing turret or fighter within 60 degrees of the torso's
+/// facing and 200 m, else the nearest within 160 m. The turrets hurt the
+/// machine on the way (300 a shot at the save's default difficulty).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_ride_fire_held_and_aimed_reaches_the_first_area() {
+    let mut stops = Vec::new();
+    let mut run = joined_209(&mut stops);
+    opening(&mut run, &mut stops, true);
+    calibrate(&mut run, &mut stops);
+    let id = run.placement(MACHINE);
+    let c = Stick::new(0.0, 0.0);
+    let (mut full, mut low, mut lost, mut read) = (None, f32::MAX, false, 0u32);
+    for _ in 0..9000 {
+        if run.vm.removed(id) && !run.hero().hung {
+            break;
+        }
+        let mut seen = turrets(&run);
+        seen.extend(
+            FIGHTERS
+                .iter()
+                .filter(|n| !matches!(behaviour(&run, n).as_str(), "asleep" | "removed" | "-"))
+                .filter_map(|n| run.world.actor(run.placed(n).0).map(|a| a.position)),
+        );
+        let right = torso(&run)
+            .and_then(|(from, facing)| {
+                let bearing = |p: &Vec3| {
+                    let want = (p.x - from.x).atan2(p.z - from.z).to_degrees();
+                    let off = (want - facing + 540.0).rem_euclid(360.0) - 180.0;
+                    (off, Vec3::new(p.x - from.x, 0.0, p.z - from.z).length())
+                };
+                let near = |ok: &dyn Fn(f32, f32) -> bool| {
+                    seen.iter()
+                        .map(bearing)
+                        .filter(|(o, d)| ok(*o, *d))
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                };
+                near(&|o, d| o.abs() < 60.0 && d < 200.0).or_else(|| near(&|_, d| d < 160.0))
+            })
+            .map_or(c, |(off, _)| Stick::new((-off / 5.0).clamp(-1.0, 1.0), 0.0));
+        step(&mut run, &mut stops, c, right, [true, false, false, false]);
+        lost |= matches!(
+            run.vm.local(id, "dead").map(|v| run.vm.value(v)),
+            Some(Value::Int(d)) if d != 0
+        );
+        if let Some(h) = machine_health(&mut run) {
+            full.get_or_insert(h);
+            low = low.min(h);
+            read += 1;
+        }
+    }
+    let full = full.expect("the machine's health read");
+    println!(
+        "fire held and aimed: health {full} down to {low} at its lowest, read {read} steps, lost {lost}"
+    );
+    assert!(read > 1000, "its health read along the ride: {read}");
+    assert!(!lost, "the machine kept");
+    assert!(low <= full - 1500.0, "the turrets hurt it: {full} to {low}");
+    set_down(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:?}");
+}
+
 /// openspec AS.1802: the machine losing its health starts its ride again
 /// from its own start with him in it, and the ride still ends in the first
 /// area.
@@ -987,7 +1086,10 @@ fn level_209s_setup_001_won_by_eruptor() {
     setup_001_won(None);
 }
 
-/// openspec AS.1803: Setup_001 won by Tree Rex, a Giant.
+/// openspec AS.1803: Setup_001 won by Tree Rex's scripts and attacks, on
+/// this bench's hero body, which is Eruptor's for every hero (a ball 0.86 m
+/// across): his own Giant's body in the seat, the arrival's jump, the yard's
+/// edges and the lobber's ledge is the TV's word, not this test's.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_209s_setup_001_won_by_tree_rex() {
