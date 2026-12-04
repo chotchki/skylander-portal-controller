@@ -1110,3 +1110,133 @@ fn level_209s_setup_001_won_by_eruptor() {
 fn level_209s_setup_001_won_by_tree_rex() {
     setup_001_won(Some(TREE_REX));
 }
+
+/// The player notifications up now (openspec AS.1910), each by its
+/// string's name.
+fn lessons_up(run: &Run) -> Vec<String> {
+    guacamole::announcements::lessons(&run.vm, &run.world)
+        .into_iter()
+        .map(|l| match l.string {
+            Value::Object(o) => run.vm.program().name_of(o).unwrap_or("?").to_owned(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// What stands in the machine's way for its fist: the arches, the tunnels
+/// and the bridges, the first ride's punch targets on its path.
+const PUNCH_TARGETS: [&str; 9] = [
+    "Platform_Bridge(1)",
+    "Platform_Bridge(2)",
+    "Arch_template(1)",
+    "Arch_template(2)",
+    "Arch_template(3)",
+    "Arch_template(4)",
+    "Tunnel_01",
+    "Tunnel_01(1)",
+    "Tunnel_01(2)",
+];
+
+/// The first ride's lessons in the order the level's controller teaches
+/// them (`LavaWalk_Controller.ai`'s walkthrough): fire, punch, turn, then
+/// once its power is up the shockwave and the generators.
+const LESSONS: [&str; 5] = [
+    "Hint_01_FireButton_PS3",
+    "Hint_02_PunchButton_PS3",
+    "Hint_03_Turn_360",
+    "Hint_04_Shockwave_PS3",
+    "Hint_05_Generators",
+];
+
+/// openspec AS.1910: the opening skipped, its skip line comes up and goes;
+/// along the first ride fought as [`Play::Fight`] fights it, each lesson
+/// comes up once, in its order, stays a few seconds and goes down, the
+/// punch's before the machine comes within reach of the first thing on its
+/// path a punch breaks, and nothing is up as it sets him down.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_ride_lessons_come_up_at_their_moments_and_go_down() {
+    let mut stops = Vec::new();
+    let mut run = joined_209(&mut stops);
+    let mut up: Vec<(String, u32, Option<u32>)> = Vec::new();
+    let track = |run: &Run, up: &mut Vec<(String, u32, Option<u32>)>| {
+        let now = lessons_up(run);
+        for l in &now {
+            if !up.iter().any(|(n, _, end)| n == l && end.is_none()) {
+                up.push((l.clone(), run.steps, None));
+            }
+        }
+        for (n, _, end) in up.iter_mut() {
+            if end.is_none() && !now.contains(n) {
+                *end = Some(run.steps);
+            }
+        }
+    };
+    let c = Stick::new(0.0, 0.0);
+    for k in 0..1500u32 {
+        still(&mut run, &mut stops, [false, false, false, k % 20 == 10]);
+        track(&run, &mut up);
+        if run.hero().hung
+            && cutscene_name(&run).is_none()
+            && turret::view(&run.vm, &run.world).is_some()
+        {
+            break;
+        }
+    }
+    calibrate(&mut run, &mut stops);
+    track(&run, &mut up);
+    let id = run.placement(MACHINE);
+    let mut reached: HashMap<&str, u32> = HashMap::new();
+    for k in 0..12_000u32 {
+        if run.vm.removed(id) && !run.hero().hung {
+            break;
+        }
+        let actions = [true, k % 90 == 45, k % 300 == 150, false];
+        let right = aim(&run).unwrap_or(c);
+        step(&mut run, &mut stops, c, right, actions);
+        track(&run, &mut up);
+        if let Some((at, _)) = torso(&run) {
+            for t in PUNCH_TARGETS {
+                if run.at(t).distance(at) < 40.0 {
+                    reached.entry(t).or_insert(run.steps);
+                }
+            }
+        }
+    }
+    let down = run.steps;
+    for _ in 0..240 {
+        still(&mut run, &mut stops, [false; 4]);
+        track(&run, &mut up);
+    }
+    println!("lessons {up:?}");
+    let mut first = reached.iter().collect::<Vec<_>>();
+    first.sort_by_key(|(_, s)| **s);
+    println!("in reach of a punch: {first:?}; set down at {down}");
+    assert_eq!(
+        up.first().map(|u| u.0.as_str()),
+        Some("Hint_Dam1"),
+        "the skip's line"
+    );
+    let ride: Vec<&(String, u32, Option<u32>)> = up.iter().skip(1).collect();
+    assert_eq!(
+        ride.iter().map(|u| u.0.as_str()).collect::<Vec<_>>(),
+        LESSONS,
+        "each once, in order"
+    );
+    for (n, from, to) in &up {
+        let to = to.unwrap_or_else(|| panic!("{n} never went down"));
+        assert!(
+            (120..=400).contains(&(to - from)),
+            "{n} up {} steps",
+            to - from
+        );
+    }
+    let punch = ride[1].1;
+    let (target, at) = first.first().expect("something on its path in reach");
+    assert!(
+        punch < **at,
+        "the punch's lesson at {punch}, {target} in reach at {at}"
+    );
+    assert!(lessons_up(&run).is_empty(), "none left up");
+    assert!(stops.is_empty(), "{stops:?}");
+}
