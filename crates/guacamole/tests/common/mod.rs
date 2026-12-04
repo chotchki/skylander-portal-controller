@@ -2545,9 +2545,10 @@ pub fn way_to(run: &Run, from: Vec3, to: Vec3) -> (Vec<Vec3>, f32) {
     // probe on a metre grid, not his body).
     let room = CLEAR + wider_than_eruptor(run) / 2.0;
     // And a Giant's own solid has to fit at the cell, lifted by the step the
-    // flood lets him take (openspec AS.1879): 205's lever switch and the
-    // wall south of it leave him 0.6 m of slack, finer than the knee rays
-    // see, and a way through cells his body can't stand on wedged him there.
+    // flood lets him take (openspec AS.1879, AS.1940): a knee ray starting
+    // inside a convex body reports only where it leaves it, so a cell deep in
+    // 205's push block read as free, and 205's lever switch and the wall
+    // south of it leave him 0.6 m of slack, finer than the knee rays see.
     let body = (wider_than_eruptor(run) > 0.0).then(|| *run.hero().solid());
     use guac_motion::ground;
     let mut seen = HashMap::from([(key(from), 0usize)]);
@@ -2578,18 +2579,6 @@ pub fn way_to(run: &Run, from: Vec3, to: Vec3) -> (Vec<Vec3>, f32) {
             let walled = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
                 .iter()
                 .any(|d| ground::ray(world, knee, *d, room, &[HERO_BODY]).is_some());
-            // Not inside a solid (openspec AS.1879): a knee ray that starts
-            // in a convex body reports only where it leaves it, so a cell
-            // deep in a 15 ft push block read as free ground, and a Giant
-            // sent to it stood pressed on the block's face.
-            let inside = !world
-                .contacts(
-                    &guac_motion::seam::Shape::Sphere { radius: 0.05 },
-                    guac_motion::seam::Pose::at(knee),
-                    0.0,
-                    &[HERO_BODY],
-                )
-                .is_empty();
             let fits = body.is_none_or(|solid| {
                 let pose = Pose::new(to + Vec3::Y * 0.7 + solid.centre, solid.rotation);
                 world
@@ -2597,7 +2586,7 @@ pub fn way_to(run: &Run, from: Vec3, to: Vec3) -> (Vec<Vec3>, f32) {
                     .iter()
                     .all(|c| c.normal.y > 0.65)
             });
-            if walled || inside || !fits {
+            if walled || !fits {
                 continue;
             }
             if let std::collections::hash_map::Entry::Vacant(v) = seen.entry(key(to)) {
