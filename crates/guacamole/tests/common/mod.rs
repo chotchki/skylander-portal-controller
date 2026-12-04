@@ -364,6 +364,12 @@ pub struct Run {
     /// [`Setup::spare`] as linked: who he is, his unit, his minion's
     /// template and what poses his hands.
     pub spare: Option<(Character, u16, Obj, guacamole::hands::Rig)>,
+    /// His minion's template now: Eruptor's (or [`Setup::character`]'s)
+    /// until [`Run::swap_to`].
+    pub template: Obj,
+    /// Who [`Run::swap_to`] took off, for [`Run::swap_back`]: his toy, load
+    /// file, unit, template and hands.
+    pub swapped_from: Option<(u16, &'static str, u16, Obj, guacamole::hands::Rig)>,
 }
 
 /// His model's turn off his facing alone for a recorded `[tilt, heading,
@@ -1012,11 +1018,37 @@ impl Run {
         if self.minion.is_some() {
             self.deactivate()?;
         }
+        self.swapped_from = Some((
+            self.toy,
+            self.load_file,
+            self.unit,
+            self.template,
+            self.rig.clone(),
+        ));
         self.world.set_palette_of(template, &rig.palette);
         self.rig = rig;
         self.unit = unit;
+        self.template = template;
         self.toy = c.toy;
         self.load_file = c.load_file;
+        self.join()
+    }
+
+    /// The hero [`Run::swap_to`] took off put back on in the spare's place,
+    /// as a kid swaps his figure back (openspec AS.1940: 205's tests past
+    /// the galleon put Eruptor back after a Giant's pull).
+    pub fn swap_back(&mut self) -> Result<(), Halt> {
+        let (toy, load_file, unit, template, rig) =
+            self.swapped_from.take().expect("a hero swapped off");
+        if self.minion.is_some() {
+            self.deactivate()?;
+        }
+        self.world.set_palette_of(template, &rig.palette);
+        self.rig = rig;
+        self.unit = unit;
+        self.template = template;
+        self.toy = toy;
+        self.load_file = load_file;
         self.join()
     }
 
@@ -2022,6 +2054,8 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             posed_rigs,
             unit: ERUPTOR,
             spare,
+            template,
+            swapped_from: None,
         },
         found,
     )

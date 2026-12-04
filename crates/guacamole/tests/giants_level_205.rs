@@ -4511,6 +4511,17 @@ fn on_to_setup_004s_end(setup: Setup) -> AtCali {
     );
     assert!(!scenes.iter().any(|(_, n)| n == "Gate Pirate Intro"));
     assert_eq!(behaviour(&run, "Setup_004_Controller"), "asleep");
+    // Eruptor back on in Tree Rex's place, as a kid swaps his figure after
+    // the Giant's pull (openspec AS.1940): Tree Rex on his own capsule
+    // (AS.1872) comes this far and on through the push cannon, the lever,
+    // the jailed pirate and the gate's pirate's gate, but the bench's fight
+    // stands him 19 m off Setup_004's first heavy Biclops, driven at full
+    // speed and not moving, for 12,000 steps; these tests passed with him
+    // only while the bench gave him Eruptor's sphere. They guard 205's way
+    // on to its end, on Eruptor; a Giant's way on is AS.1940's.
+    run.swap_back()
+        .unwrap_or_else(|h| panic!("the swap back: {h}"));
+    assert_eq!(run.toy, 9, "Eruptor back on");
 
     // Past the blown gate the gate's pirate's intro: he walks to his gate
     // and wakes the push cannon.
@@ -7201,6 +7212,10 @@ const SETUP_005: &str = "Setup_005_Controller";
 const TOWN_BLOCK: &str = "Push_Block_Template(14)";
 const TOP_STREET_GATE: &str = "Spike_Gate_Wooden_Template(4)";
 const NORTH_WEST_RAMP_FOOT: Vec3 = Vec3::new(-30.5, 33.4, -13.0);
+
+/// The lobbers' ledge's south-west corner, where the way down by the clown
+/// barrels starts (`as-205-doors/logs/ledge2.log`'s put).
+const LEDGE_CORNER: Vec3 = Vec3::new(-30.02, 38.85, -51.66);
 const UP_TO_THE_TOP_KEY: [(f32, f32); 12] = [
     (-31.5, -10.0),
     (-32.5, -4.5),
@@ -7318,25 +7333,33 @@ fn on_to_the_far_yard(setup: Setup) -> AtCali {
         );
     }
     // Off the lobbers' ledge where Setup_004 ended, down into the town as
-    // a kid goes: the stick held at 225 to the ledge's south-west corner,
-    // then at 315 down by the clown barrels (eight headings from a put at
-    // each, `as-205-doors/logs/ledge2.log`).
-    for (heading, there) in [
-        (
-            225.0,
-            &(|p: Vec3| p.x < -29.9 && p.z < -51.4) as &dyn Fn(Vec3) -> bool,
-        ),
-        (315.0, &|p: Vec3| p.y < 34.0),
-    ] {
-        for _ in 0..240 {
-            if there(run.hero().pivot) && run.hero().footing.supported {
-                break;
-            }
-            run.bench.view = heading;
-            run.bench.hold_view = true;
-            trail.note(&run);
-            step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+    // a kid goes: the stick held along the ledge straight at its south-west
+    // corner, then held at 315 down by the clown barrels (eight headings
+    // from a put at the corner, `as-205-doors/logs/ledge2.log`). A stick
+    // held at 225 took Tree Rex's scripts to the corner from where his walk
+    // ended Setup_004; Eruptor, back on from Setup_003's end (openspec
+    // AS.1940), ends it elsewhere, where 225 leaves him on the ledge and the
+    // flood's way down drops into a pocket 40 m off any walk to the town.
+    for _ in 0..600 {
+        let me = run.hero().pivot;
+        if me.x < -29.9 && me.z < -51.4 {
+            break;
         }
+        run.bench.view = (LEDGE_CORNER.x - me.x)
+            .atan2(LEDGE_CORNER.z - me.z)
+            .to_degrees();
+        run.bench.hold_view = true;
+        trail.note(&run);
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    for _ in 0..240 {
+        if run.hero().pivot.y < 34.0 && run.hero().footing.supported {
+            break;
+        }
+        run.bench.view = 315.0;
+        run.bench.hold_view = true;
+        trail.note(&run);
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
     }
     let down = run.hero().pivot;
     assert!(down.y < 34.0, "down off the lobbers' ledge: {down}");
