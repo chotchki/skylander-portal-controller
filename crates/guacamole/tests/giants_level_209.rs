@@ -371,7 +371,10 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
 fn set_down(run: &mut Run, stops: &mut Vec<String>) {
     assert!(run.vm.removed(run.placement(MACHINE)), "the machine off");
     let down = run.hero().pivot;
-    assert!(down.distance(AREA_1) < 1.0, "set down at the first area: {down}");
+    assert!(
+        down.distance(AREA_1) < 1.0,
+        "set down at the first area: {down}"
+    );
     let mut arrived = false;
     for _ in 0..3000 {
         still(run, stops, [false; 4]);
