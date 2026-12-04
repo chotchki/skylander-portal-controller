@@ -2047,46 +2047,47 @@ fn level_209s_second_key_by_the_pad_and_the_ledge_door_opens_the_key_door() {
     let mut stops = Vec::new();
     let mut run = in_the_first_area(None, &mut stops);
     coil_and_way_west(&mut run, &mut stops);
+    through_the_key_door(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}
+
+/// [`level_209s_second_key_by_the_pad_and_the_ledge_door_opens_the_key_door`]'s
+/// line from Setup_003 won to inside the key door, each piece asserted.
+fn through_the_key_door(run: &mut Run, stops: &mut Vec<String>) {
     // The yard's key.
     let k2 = run.at("Key Spawner(2)");
-    fight_to(&mut run, &mut stops, &[], &[], k2, 1500, &|r: &Run| {
-        keys_held(r) == 1
-    });
-    assert_eq!(keys_held(&run), 1, "the yard's key held");
+    fight_to(run, stops, &[], &[], k2, 1500, &|r: &Run| keys_held(r) == 1);
+    assert_eq!(keys_held(run), 1, "the yard's key held");
     // The second door's first eye, from the yard floor 7 m off.
     let e1 = run.at(EYES_2[0]);
     let s1 = Vec3::new(e1.x + 4.0, 19.9, e1.z - 5.0);
-    let f = fight_to(&mut run, &mut stops, &[], &[], s1, 2000, &|r: &Run| {
+    let f = fight_to(run, stops, &[], &[], s1, 2000, &|r: &Run| {
         flat(r.hero().pivot, s1) < 0.8
     });
     assert!(f.ended, "at eye 1's stand: {}", run.hero().pivot);
     let from = run.steps;
     while !EYES_2
         .iter()
-        .all(|e| eye_open(&run, e) && behaviour(&run, e) == "wait")
+        .all(|e| eye_open(run, e) && behaviour(run, e) == "wait")
     {
         assert!(run.steps < from + 600, "the door's eyes up");
-        still(&mut run, &mut stops, [false; 4]);
+        still(run, stops, [false; 4]);
     }
-    let shut = shoot_eye(&mut run, &mut stops, EYES_2[0], 300);
+    let shut = shoot_eye(run, stops, EYES_2[0], 300);
     assert!(shut.is_some(), "eye 1 shut");
     let mut legs = Vec::new();
     let mut leg = run.steps;
     // The pad, his stick held north-west through the throw.
     let pad = run.at("PvP_JumpPad_NORMAL(4)");
-    run_at(
-        &mut run,
-        &mut stops,
-        Vec3::new(pad.x + 2.0, 19.9, pad.z - 2.0),
-        200,
-    );
+    run_at(run, stops, Vec3::new(pad.x + 2.0, 19.9, pad.z - 2.0), 200);
     let (mut thrown, mut top) = (false, 0f32);
     for _ in 0..300 {
         run.bench.view = 315.0;
         run.bench.hold_view = true;
         step(
-            &mut run,
-            &mut stops,
+            run,
+            stops,
             Stick::new(0.0, 1.0),
             Stick::new(0.0, 0.0),
             [false; 4],
@@ -2107,23 +2108,23 @@ fn level_209s_second_key_by_the_pad_and_the_ledge_door_opens_the_key_door() {
         (EYES_2[3], Some(LEDGE_STAND)),
     ] {
         if let Some(stand) = stand {
-            fight_to(&mut run, &mut stops, &[], &[], stand, 600, &|r: &Run| {
+            fight_to(run, stops, &[], &[], stand, 600, &|r: &Run| {
                 flat(r.hero().pivot, stand) < 1.0
             });
         }
-        let shut = shoot_eye(&mut run, &mut stops, eye, 300);
+        let shut = shoot_eye(run, stops, eye, 300);
         assert!(shut.is_some(), "{eye} shut from {}", run.hero().pivot);
         legs.push(run.steps - leg);
         leg = run.steps;
         // The countdown starts again at each eye not the last.
         if eye != EYES_2[3] {
             for _ in 0..3 {
-                still(&mut run, &mut stops, [false; 4]);
+                still(run, stops, [false; 4]);
             }
             assert!(
-                door_2_clock(&run).is_some_and(|t| t > 5.9),
+                door_2_clock(run).is_some_and(|t| t > 5.9),
                 "{eye} restarted the countdown: {:?}",
-                door_2_clock(&run)
+                door_2_clock(run)
             );
         }
     }
@@ -2136,10 +2137,10 @@ fn level_209s_second_key_by_the_pad_and_the_ledge_door_opens_the_key_door() {
         Vec3::new(-1.0, 27.3, 668.0),
         key1,
     ] {
-        run_at(&mut run, &mut stops, to, 300);
+        run_at(run, stops, to, 300);
     }
     assert!(
-        door_2_open(&run) || run.hero().pivot.z < 670.0,
+        door_2_open(run) || run.hero().pivot.z < 670.0,
         "the door sank"
     );
     assert!(
@@ -2148,14 +2149,14 @@ fn level_209s_second_key_by_the_pad_and_the_ledge_door_opens_the_key_door() {
         run.hero().pivot
     );
     for _ in 0..60 {
-        still(&mut run, &mut stops, [false; 4]);
+        still(run, stops, [false; 4]);
     }
-    assert_eq!(keys_held(&run), 2, "both keys held");
+    assert_eq!(keys_held(run), 2, "both keys held");
     // Off the ledge's lip to the yard floor and to the key door.
-    run_at(&mut run, &mut stops, Vec3::new(5.0, 27.2, 669.0), 300);
-    run_at(&mut run, &mut stops, Vec3::new(13.0, 19.8, 669.0), 300);
+    run_at(run, stops, Vec3::new(5.0, 27.2, 669.0), 300);
+    run_at(run, stops, Vec3::new(13.0, 19.8, 669.0), 300);
     for _ in 0..60 {
-        still(&mut run, &mut stops, [false; 4]);
+        still(run, stops, [false; 4]);
     }
     assert!(
         run.hero().pivot.y < 21.0,
@@ -2164,14 +2165,14 @@ fn level_209s_second_key_by_the_pad_and_the_ledge_door_opens_the_key_door() {
     );
     let door = run.at(KEY_DOOR);
     let at_door = Vec3::new(door.x + 1.5, 19.9, door.z + 3.0);
-    fight_to(&mut run, &mut stops, &[], &[], at_door, 1200, &|r: &Run| {
+    fight_to(run, stops, &[], &[], at_door, 1200, &|r: &Run| {
         flat(r.hero().pivot, at_door) < 1.0
     });
     let (mut turned, mut log) = (0, Vec::new());
     let c = Stick::new(0.0, 0.0);
     for k in 0..900u32 {
-        step(&mut run, &mut stops, c, c, [false, false, false, k % 8 < 4]);
-        let b = behaviour(&run, KEY_DOOR);
+        step(run, stops, c, c, [false, false, false, k % 8 < 4]);
+        let b = behaviour(run, KEY_DOOR);
         if log.last() != Some(&b) {
             turned += usize::from(b == "turn the key");
             log.push(b.clone());
@@ -2182,13 +2183,178 @@ fn level_209s_second_key_by_the_pad_and_the_ledge_door_opens_the_key_door() {
     }
     println!("the key door: {log:?}");
     assert_eq!(turned, 2, "both keys turned");
-    assert_eq!(behaviour(&run, KEY_DOOR), "done", "the key door open");
+    assert_eq!(behaviour(run, KEY_DOOR), "done", "the key door open");
     let inside = Vec3::new(20.0, 20.0, 652.0);
-    let f = fight_to(&mut run, &mut stops, &[], &[], inside, 1200, &|r: &Run| {
+    let f = fight_to(run, stops, &[], &[], inside, 1200, &|r: &Run| {
         flat(r.hero().pivot, inside) < 1.0
     });
     println!("inside at {} step {}", run.hero().pivot, run.steps);
     assert!(f.ended, "through the key door: {}", run.hero().pivot);
+}
+
+/// The first lock (openspec AS.1982) and the second war machine its win
+/// wakes.
+const LOCK_1: &str = "Lock_Template_2";
+const MACHINE_2: &str = "PandoranWarMachine_Base(2)";
+
+/// The run as [`in_the_first_area`], playing lock puzzles as a
+/// `played-lock-puzzles` build does, with the placements that build lists
+/// for 209 ([`guacamole::lock_puzzle::listed`]).
+fn in_the_first_area_playing_locks(stops: &mut Vec<String>) -> Run {
+    let locks: &'static [&'static str] = Box::leak(
+        guacamole::lock_puzzle::listed(LEVEL_209)
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    );
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_209,
+        Setup {
+            placements: locks,
+            ..setup()
+        },
+    );
+    run.world.lock_puzzles.play();
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    opening(&mut run, stops, true);
+    calibrate(&mut run, stops);
+    ride(&mut run, stops, Play::Fight);
+    set_down(&mut run, stops);
+    run
+}
+
+/// openspec AS.1982: from the level's real start, through the key door as
+/// a kid goes, the first lock on its plateau talked to by △: its board is
+/// `LP_209_Easy`, solved by its fewest turns posted as a pad posts them
+/// (within its perfect count); the lock reads the win and bursts, the area's
+/// controller plays `209_FirstDamOpened`, takes both fences and the spike
+/// gate off, and the second war machine wakes. No put, no health written.
+/// Nothing stops. (With ride 2 unlisted, AS.1844, the scene's end lets him
+/// go over the canyon: not asserted here.)
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_first_lock_won_on_its_board_plays_the_dam_and_wakes_the_second_machine() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area_playing_locks(&mut stops);
+    coil_and_way_west(&mut run, &mut stops);
+    through_the_key_door(&mut run, &mut stops);
+    // Up the slope to the lock on its plateau.
+    let by = Vec3::new(29.4, 21.6, 650.1);
+    let f = fight_to(&mut run, &mut stops, &[], &[], by, 1500, &|r: &Run| {
+        flat(r.hero().pivot, by) < 2.5
+    });
+    // The lock's pedestal stands solid: about 2 m off is as near as he gets.
+    assert!(f.ended, "by the lock: {}", run.hero().pivot);
+    let lock_at = run.at(LOCK_1);
+    let lock = run.placed(LOCK_1).0;
+    assert_eq!(behaviour(&run, MACHINE_2), "asleep");
+    let mut up = false;
+    for k in 0..900u32 {
+        run.bench.view = heading_to(run.hero().pivot, lock_at);
+        run.bench.hold_view = true;
+        let press = match k % 40 {
+            0 => [false, false, false, true],
+            20 => [true, false, false, false],
+            _ => [false; 4],
+        };
+        let push = if k < 8 { 1.0 } else { 0.0 };
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, push),
+            Stick::new(0.0, 0.0),
+            press,
+        );
+        if run
+            .world
+            .lock_puzzles
+            .live
+            .as_ref()
+            .is_some_and(|l| l.puzzle.is_some() && l.lock == Some(lock))
+        {
+            up = true;
+            break;
+        }
+    }
+    assert!(
+        up,
+        "the board up by talk: the lock {}",
+        behaviour(&run, LOCK_1)
+    );
+    let (name, way, perfect) = {
+        let live = run.world.lock_puzzles.live.as_ref().unwrap();
+        let p = live.puzzle.as_ref().unwrap();
+        (
+            live.name.clone(),
+            p.solve().expect("the board wins"),
+            p.board.counts[0],
+        )
+    };
+    println!(
+        "the board {name:?}: fewest {} against perfect {perfect}",
+        way.len()
+    );
+    assert_eq!(name.as_deref(), Some("LP_209_Easy"), "the lock's own board");
+    assert!(way.len() as u32 <= perfect, "the fewest rate perfect");
+    for t in &way {
+        let x = if *t == guacamole::lock_rules::Turn::Right {
+            1.0
+        } else {
+            -1.0
+        };
+        for _ in 0..8 {
+            step(
+                &mut run,
+                &mut stops,
+                Stick::new(x, 0.0),
+                Stick::new(0.0, 0.0),
+                [false; 4],
+            );
+        }
+        for _ in 0..8 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    let (mut scene, mut woke, from) = (None, false, run.steps);
+    let gates = [
+        "ElectricFence",
+        "ElectricFence(1)",
+        "Spike_Gate_Metal_Template(3)",
+    ];
+    let mut gates_off = false;
+    while !woke {
+        assert!(
+            run.steps < from + 3000,
+            "the second machine woke: {} after {:?}",
+            behaviour(&run, MACHINE_2),
+            scene
+        );
+        still(&mut run, &mut stops, [false; 4]);
+        if scene.is_none() {
+            scene = cutscene_name(&run).map(|s| (run.steps, s));
+        }
+        gates_off |= gates.iter().all(|g| behaviour(&run, g) == "removed");
+        woke = behaviour(&run, MACHINE_2) != "asleep";
+    }
+    println!(
+        "won: ends {:?}, the scene {scene:?}, the machine awake at step {}",
+        run.world.lock_puzzles.ends, run.steps
+    );
+    assert_eq!(
+        run.world.lock_puzzles.ends.last(),
+        Some(&guacamole::lock_puzzle::WON)
+    );
+    assert_eq!(behaviour(&run, LOCK_1), "removed", "the lock burst");
+    assert_eq!(
+        scene.map(|(_, s)| s).as_deref(),
+        Some("209_FirstDamOpened"),
+        "the dam's scene"
+    );
+    assert!(gates_off, "the fences and the gate taken off");
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
 }
