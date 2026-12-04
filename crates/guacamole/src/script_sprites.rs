@@ -95,9 +95,38 @@ fn read_image(
     .map_err(|e| e.to_string())
 }
 
-/// `quad`'s node: where the model puts it, its cut of the image and its tint.
-fn node(quad: &SpriteQuad, size: Vec2, image: Handle<Image>) -> (Node, ImageNode) {
-    let [left, top, width, height] = place(quad.rect);
+/// `quad`'s unturned box in the model's frame (left, top, right, bottom)
+/// and its turn, radians clockwise on the screen: off its corners, which
+/// the model turns about the sprite's own axes (openspec AS.1930: a clock's
+/// hands). An unturned one is its rect as laid out.
+pub(crate) fn unturned(quad: &SpriteQuad) -> ([f32; 4], f32) {
+    let [a, b, _, d] = quad.corners;
+    let (across, down) = ([b[0] - a[0], b[1] - a[1]], [d[0] - a[0], d[1] - a[1]]);
+    let turn = across[1].atan2(across[0]);
+    if turn.abs() < 1e-4 {
+        return (quad.rect, 0.0);
+    }
+    let (w, h) = (across[0].hypot(across[1]), down[0].hypot(down[1]));
+    let c = [
+        (quad.rect[0] + quad.rect[2]) / 2.0,
+        (quad.rect[1] + quad.rect[3]) / 2.0,
+    ];
+    (
+        [
+            c[0] - w / 2.0,
+            c[1] - h / 2.0,
+            c[0] + w / 2.0,
+            c[1] + h / 2.0,
+        ],
+        turn,
+    )
+}
+
+/// `quad`'s node: where the model puts it, its cut of the image, its tint
+/// and its turn.
+fn node(quad: &SpriteQuad, size: Vec2, image: Handle<Image>) -> (Node, ImageNode, UiTransform) {
+    let (rect, turn) = unturned(quad);
+    let [left, top, width, height] = place(rect);
     let [r, g, b, a] = quad.colour;
     (
         Node {
@@ -118,6 +147,7 @@ fn node(quad: &SpriteQuad, size: Vec2, image: Handle<Image>) -> (Node, ImageNode
             )),
             ..ImageNode::new(image)
         },
+        UiTransform::from_rotation(Rot2::radians(turn)),
     )
 }
 
@@ -345,11 +375,18 @@ mod tests {
             sprite: "Bomb_Counter".into(),
             image: "x".into(),
             rect: [640.0, 360.0, 704.0, 432.0],
+            corners: [
+                [640.0, 360.0],
+                [704.0, 360.0],
+                [704.0, 432.0],
+                [640.0, 432.0],
+            ],
             uv: [0.25, 0.5, 0.5, 1.0],
             colour: [255, 255, 255, 127],
             value: 7.0,
         };
-        let (node, image) = node(&quad, Vec2::new(1024.0, 512.0), Handle::default());
+        let (node, image, turn) = node(&quad, Vec2::new(1024.0, 512.0), Handle::default());
+        assert_eq!(turn, UiTransform::from_rotation(Rot2::radians(0.0)));
         assert_eq!(node.left, percent(50.0));
         assert_eq!(node.height, percent(10.0));
         assert_eq!(
@@ -358,6 +395,98 @@ mod tests {
             "the glyph's cut"
         );
         assert!((image.color.alpha() - 127.0 / 255.0).abs() < 1e-3);
+    }
+
+    /// openspec AS.1930: a clock's hand, turned 30 degrees clockwise about
+    /// its middle, lands unturned at its own width and height round the
+    /// middle of the box its corners span, turned by the same 30 degrees.
+    #[test]
+    fn a_turned_quad_lands_at_its_own_size_turned() {
+        let (w, h, t) = (40.0f32, 10.0f32, 30f32.to_radians());
+        let c = [200.0f32, 100.0f32];
+        let at = |x: f32, y: f32| {
+            [
+                c[0] + x * t.cos() - y * t.sin(),
+                c[1] + x * t.sin() + y * t.cos(),
+            ]
+        };
+        let corners = [
+            at(-w / 2.0, -h / 2.0),
+            at(w / 2.0, -h / 2.0),
+            at(w / 2.0, h / 2.0),
+            at(-w / 2.0, h / 2.0),
+        ];
+        let xs = corners.map(|p| p[0]);
+        let ys = corners.map(|p| p[1]);
+        let fold = |v: [f32; 4], f: fn(f32, f32) -> f32| v.into_iter().reduce(f).unwrap();
+        let quad = SpriteQuad {
+            sprite: "ClockHand".into(),
+            image: "x".into(),
+            rect: [
+                fold(xs, f32::min),
+                fold(ys, f32::min),
+                fold(xs, f32::max),
+                fold(ys, f32::max),
+            ],
+            corners,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            colour: [255; 4],
+            value: 0.0,
+        };
+        let (rect, turn) = unturned(&quad);
+        let want = [
+            c[0] - w / 2.0,
+            c[1] - h / 2.0,
+            c[0] + w / 2.0,
+            c[1] + h / 2.0,
+        ];
+        for (got, want) in rect.iter().zip(want) {
+            assert!((got - want).abs() < 1e-3, "{rect:?} against {want:?}");
+        }
+        assert!((turn - t).abs() < 1e-5, "turned {turn}");
+    }
+
+    /// openspec AS.1930: a timer's clock face draws its whole box (the box
+    /// it hangs on, its hands and digits, all hung under it at any depth);
+    /// a sprite hung elsewhere doesn't; with the face taken off, nothing.
+    #[test]
+    fn a_clocks_whole_box_draws_and_nothing_else() {
+        let mut ids = Vec::new();
+        let (mut w, _) = world_with(|m, counter| {
+            let point = guac_interface::find("spriteinfo", "point size").unwrap();
+            let s = m.add_file_string(Obj { unit: 0, index: 4 }, "7", Str::default());
+            let font = m.sprite(counter).font;
+            let mut make = |name: &str| {
+                let t = m.add_template(None, &template(name), s);
+                m.set_font(t, font);
+                let c = m.spawn(t);
+                m.set(c, point, Value::Int(82)).unwrap();
+                c
+            };
+            let (boxed, frame, hand, digits, outside) = (
+                make("UI_Box"),
+                make(guacamole::interface_host::DRAWN_BOXES[0]),
+                make("ClockHand"),
+                make("Digits"),
+                make("Elsewhere"),
+            );
+            m.attach(frame, Some(boxed));
+            m.attach(hand, Some(frame));
+            m.attach(digits, Some(boxed));
+            m.remove(counter);
+            ids.extend([frame]);
+            let _ = outside;
+        });
+        assert!(w.draws_sprites());
+        let mut names: Vec<String> = w.drawn_sprites().into_iter().map(|q| q.sprite).collect();
+        names.dedup();
+        names.sort();
+        assert_eq!(names, ["ClockFrame", "ClockHand", "Digits", "UI_Box"]);
+        let mut k = w.interface().unwrap().clone();
+        k.model_mut().remove(ids[0]);
+        w.set_interface(k);
+        assert!(!w.draws_sprites(), "the face gone");
+        assert!(w.drawn_sprites().is_empty());
     }
 
     fn app(world: ScriptWorld) -> App {

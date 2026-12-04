@@ -66,6 +66,47 @@ impl guac_interface::World for Names<'_> {
 /// AS.99), by name: a carried bomb's countdown numbers.
 pub const DRAWN_SPRITES: [&str; 1] = ["Bomb_Counter"];
 
+/// The sprite templates whose whole box the TV draws as the model lays it
+/// out (openspec AS.1930): a timer's clock face (`UI - Create Timer` hangs
+/// it, its two hands and the time's digits on a titled box), so the box it
+/// hangs on and all hung under that are drawn with it.
+pub const DRAWN_BOXES: [&str; 1] = ["ClockFrame"];
+
+/// The boxes [`DRAWN_BOXES`]' awake sprites hang on, in `model`.
+fn drawn_boxes(model: &guac_interface::Model) -> Vec<guac_interface::sprite::SpriteId> {
+    (0..model.len() as u32)
+        .map(guac_interface::sprite::SpriteId)
+        .filter_map(|id| {
+            let s = model.sprite(id);
+            (s.state == State::Awake && DRAWN_BOXES.contains(&s.name.as_str()))
+                .then_some(s.parent)
+                .flatten()
+        })
+        .collect()
+}
+
+/// Whether sprite `id` is drawn: a [`DRAWN_SPRITES`] template's, or one of
+/// `boxes` or hung (at any depth) under one.
+fn drawn(
+    model: &guac_interface::Model,
+    boxes: &[guac_interface::sprite::SpriteId],
+    id: guac_interface::sprite::SpriteId,
+) -> bool {
+    if DRAWN_SPRITES.contains(&model.sprite(id).name.as_str()) {
+        return true;
+    }
+    let mut at = Some(id);
+    // A hang is a tree; the bound only guards a loop the model shouldn't hold.
+    for _ in 0..64 {
+        match at {
+            Some(a) if boxes.contains(&a) => return true,
+            Some(a) => at = model.sprite(a).parent,
+            None => return false,
+        }
+    }
+    false
+}
+
 /// One image of a listed sprite this frame, in frame pixels (1280 by 720,
 /// the model's frame): a glyph off its font's atlas or a piece of art.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,6 +119,9 @@ pub struct SpriteQuad {
     pub rect: [f32; 4],
     /// The image's corner at the rectangle's top-left, then bottom-right.
     pub uv: [f32; 4],
+    /// Its corners, top-left, top-right, bottom-right, bottom-left, along
+    /// the sprite's turned axes: a clock's hand turns (openspec AS.1930).
+    pub corners: [[f32; 2]; 4],
     /// Its colour: a glyph's its sprite's as the letter's tints it, 0x80 a
     /// channel at full in the letter's bytes.
     pub colour: [u8; 4],
@@ -354,7 +398,9 @@ impl ScriptWorld {
         self.interface.as_ref().is_some_and(|k| {
             k.instances().into_iter().any(|id| {
                 let s = k.model().sprite(id);
-                s.state == State::Awake && DRAWN_SPRITES.contains(&s.name.as_str())
+                s.state == State::Awake
+                    && (DRAWN_SPRITES.contains(&s.name.as_str())
+                        || DRAWN_BOXES.contains(&s.name.as_str()))
             })
         })
     }
@@ -372,36 +418,44 @@ impl ScriptWorld {
         let model = keeper.model_mut();
         let frame = model.lay_out(&guac_interface::NoWorld);
         let list = model.draw_list(&frame);
+        let boxes = drawn_boxes(model);
         let quad = |e: &Entry| {
             let s = model.sprite(e.sprite());
-            let (image, rect, uv, colour) = match e {
+            let (image, rect, corners, uv, colour) = match e {
                 Entry::Glyph {
                     atlas,
                     rect,
+                    corners,
                     uv,
                     letter,
                     paint,
                     ..
-                } => (atlas.clone(), *rect, *uv, tinted(paint.color, *letter)),
+                } => (
+                    atlas.clone(),
+                    *rect,
+                    *corners,
+                    *uv,
+                    tinted(paint.color, *letter),
+                ),
                 Entry::Art {
                     texture: Some(texture),
                     rect,
+                    corners,
                     uv,
                     paint,
                     ..
-                } => (texture.clone(), *rect, *uv, paint.color),
+                } => (texture.clone(), *rect, *corners, *uv, paint.color),
                 _ => return None,
             };
-            DRAWN_SPRITES
-                .contains(&s.name.as_str())
-                .then(|| SpriteQuad {
-                    sprite: s.name.clone(),
-                    image,
-                    rect,
-                    uv,
-                    colour,
-                    value: s.numeric_value,
-                })
+            drawn(model, &boxes, e.sprite()).then(|| SpriteQuad {
+                sprite: s.name.clone(),
+                image,
+                rect,
+                corners,
+                uv,
+                colour,
+                value: s.numeric_value,
+            })
         };
         list.iter().filter_map(quad).collect()
     }
