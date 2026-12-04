@@ -615,13 +615,25 @@ fn each_areas_own_placements_wake_for_a_hero_inside() {
 
 /// Level 214's earth area (openspec AS.156): its rocks, its tools, its key.
 impl Walk {
-    /// On the stick to each point in turn, within 1 m, at most 900 steps a
-    /// point.
+    /// On the stick to each point in turn, within 1 m of it past what his
+    /// body is wider than Eruptor's, at most 900 steps a point: a Giant on
+    /// his own capsule (openspec AS.1872) meets a rock standing by a point
+    /// that Eruptor's sphere slips past (Crusher 1.25 m short of 214's
+    /// corridor point before its rocks are broken).
     fn walk_on(&mut self, points: &[[f32; 2]]) {
+        let radius = |s: &guac_motion::solid::HavokSolid| match s.shape {
+            guac_motion::seam::Shape::Sphere { radius }
+            | guac_motion::seam::Shape::Capsule { radius, .. } => radius,
+            _ => 0.0,
+        };
+        let wider = (radius(self.run.hero().solid())
+            - radius(&guac_motion::tuning::eruptor_solid()))
+        .max(0.0);
+        let near = 1.0 + wider;
         for &to in points {
             for _ in 0..900 {
                 let at = self.run.hero().pivot;
-                if (to[0] - at.x).hypot(to[1] - at.z) <= 1.0 {
+                if (to[0] - at.x).hypot(to[1] - at.z) <= near {
                     break;
                 }
                 let heading = (to[0] - at.x).atan2(to[1] - at.z).to_degrees();
@@ -630,8 +642,8 @@ impl Walk {
             }
             let at = self.run.hero().pivot;
             assert!(
-                (to[0] - at.x).hypot(to[1] - at.z) <= 1.0,
-                "walking to {to:?}: stopped at {at}"
+                (to[0] - at.x).hypot(to[1] - at.z) <= near,
+                "walking to {to:?}: stopped at {at} (within {near:.2} m)"
             );
         }
     }
