@@ -5207,6 +5207,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // Level 209's first area: its arrival and Setup_001 (openspec
         // AS.1803).
         placements.extend(crate::level_209::area_1(name).map(str::to_owned));
+        // Its timer door on the way south (openspec AS.1890).
+        placements.extend(crate::level_209::door_1(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).

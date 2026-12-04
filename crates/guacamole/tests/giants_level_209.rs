@@ -1240,3 +1240,117 @@ fn level_209s_ride_lessons_come_up_at_their_moments_and_go_down() {
     assert!(lessons_up(&run).is_empty(), "none left up");
     assert!(stops.is_empty(), "{stops:?}");
 }
+
+/// The first area's timer door and its two eyes (openspec AS.1890).
+const DOOR_1: &str = "Timer_Door_Template(3)";
+const EYES_1: [&str; 2] = ["Timer_Eyeball_Template(10)", "Timer_Eyeball_Template(11)"];
+
+/// An eye open to a hit: up and its hurt check waiting (`damagestate` 0).
+fn eye_open(run: &Run, eye: &str) -> bool {
+    matches!(
+        run.vm
+            .local(run.placement(eye), "damagestate")
+            .map(|v| run.vm.value(v)),
+        Some(Value::Int(0))
+    )
+}
+
+/// The door open by its script: both eyes shut within its countdown sink
+/// it its own height and take its body off for one more countdown, then it
+/// rises again. Read off the door itself: more than 2 m under its file's
+/// place.
+fn door_open(run: &Run) -> bool {
+    let (h, file) = run.placed(DOOR_1);
+    run.world
+        .actor(h)
+        .is_some_and(|a| a.position.y < file.y - 2.0)
+}
+
+/// openspec AS.1890: from the level's real start, Setup_001 won, Eruptor's
+/// own attacks shut the timer door's two eyes, the nearest open one each
+/// time; a shut eye opens again once the door's countdown runs out, so he
+/// goes round until both are shut within it. The door sinks open for its
+/// time and he walks on through it, south; if it rises before he's through
+/// he goes round again. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_timer_door_opens_to_his_attacks() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area(None, &mut stops);
+    let f = fight_to(
+        &mut run,
+        &mut stops,
+        &SETUP_001_FOES,
+        &[SETUP_001],
+        Vec3::new(134.0, 19.8, 705.0),
+        6000,
+        &|r: &Run| behaviour(r, SETUP_001) == "removed",
+    );
+    assert!(f.ended, "Setup_001 won");
+    let from = run.steps;
+    let (mut shut, mut opened, mut misses) = (0u32, 0u32, 0i32);
+    let past = |r: &Run| r.hero().pivot.z < 690.0;
+    let through = Vec3::new(136.0, 19.9, 684.0);
+    for _ in 0..80 {
+        if past(&run) {
+            break;
+        }
+        if door_open(&run) {
+            opened += 1;
+            let f = fight_to(&mut run, &mut stops, &[], &[], through, 900, &|r: &Run| {
+                past(r) || !door_open(r)
+            });
+            println!("door open, walked to {} ({})", run.hero().pivot, f.ended);
+            continue;
+        }
+        let me = run.hero().pivot;
+        let Some(eye) = EYES_1
+            .iter()
+            .filter(|e| eye_open(&run, e))
+            .min_by(|a, b| run.at(a).distance(me).total_cmp(&run.at(b).distance(me)))
+        else {
+            for _ in 0..30 {
+                still(&mut run, &mut stops, [false; 4]);
+            }
+            continue;
+        };
+        let at = run.at(eye);
+        let f = fight_to(&mut run, &mut stops, &[eye], &[], at, 1500, &|r: &Run| {
+            !eye_open(r, eye) || door_open(r)
+        });
+        shut += u32::from(f.ended);
+        if let Some(Value::Int(n)) = run
+            .vm
+            .local(run.placement(DOOR_1), "times_failed")
+            .map(|v| run.vm.value(v))
+        {
+            misses = n;
+        }
+        println!(
+            "{eye} shut {} at step {}, misses {misses}",
+            f.ended, run.steps
+        );
+    }
+    println!(
+        "past the door at {} after {} steps: {shut} eyes shut, opened {opened} times, {misses} misses",
+        run.hero().pivot,
+        run.steps - from
+    );
+    assert!(opened > 0, "the door opened");
+    assert!(past(&run), "past the door: {}", run.hero().pivot);
+    // Its window is one countdown: it rises again and its eyes open, the
+    // way shut once more behind him.
+    let mut rose = None;
+    for _ in 0..900 {
+        still(&mut run, &mut stops, [false; 4]);
+        if !door_open(&run) && EYES_1.iter().all(|e| eye_open(&run, e)) {
+            rose = Some(run.steps);
+            break;
+        }
+    }
+    println!("the door up again, its eyes open, at {rose:?}");
+    assert!(rose.is_some(), "the door rose and its eyes opened");
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}

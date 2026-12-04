@@ -190,6 +190,23 @@ pub fn area_1(level: &str) -> impl Iterator<Item = &'static str> {
     AREA_1.iter().copied().filter(move |_| on)
 }
 
+/// The first area's timer door on its way south (openspec AS.1890): the
+/// door, its two eyes and the template its countdown clones. Hurt, an eye
+/// shuts; both shut within the door's time (6 s, 0.05 s more a miss) open
+/// it; the countdown run out, the shut eye opens again.
+pub const DOOR_1: [&str; 4] = [
+    "Timer_Door_Template(3)",
+    "Timer_Eyeball_Template(10)",
+    "Timer_Eyeball_Template(11)",
+    "Timer_Object",
+];
+
+/// [`DOOR_1`] on 209 alone: `Timer_Object` names other levels' own.
+pub fn door_1(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    DOOR_1.iter().copied().filter(move |_| on)
+}
+
 /// The first area's foes, walked (openspec AS.1803): Setup_001's lobber and
 /// its five Chompies (`Setup_001_Enemies`).
 pub const WAY: Encounter = Encounter {
@@ -232,10 +249,12 @@ mod tests {
             "every name"
         );
         assert_eq!(area_1(LEVEL).collect::<Vec<_>>(), AREA_1);
+        assert_eq!(door_1(LEVEL).collect::<Vec<_>>(), DOOR_1);
         for other in ["level_208_ice", "level_203_the_machine", "level_201"] {
             assert_eq!(opening(other).count(), 0, "{other}");
             assert_eq!(ride_1(other).count(), 0, "{other}");
             assert_eq!(area_1(other).count(), 0, "{other}");
+            assert_eq!(door_1(other).count(), 0, "{other}");
         }
     }
 

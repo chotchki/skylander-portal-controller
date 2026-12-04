@@ -126,9 +126,12 @@ impl Places {
 /// container until this has run its 2.4 s, so with it off the level's first
 /// area hid every hint after it for good) and the sprites following actors
 /// (openspec AS.99: each one laid over its actor's place on the screen, the
-/// bomb's countdown numbers). The set's other update macros
+/// bomb's countdown numbers) and the UI timers' countdown (openspec AS.1890:
+/// `UI - Create Timer` puts `Timer - Control Timers` on the set; off it, a
+/// timer door's countdown never ran out, so an eye shut once never opened
+/// again). The set's other update macros
 /// (the encounter's camera pans, the HUD's) stay off.
-pub const UPDATES: [&str; 14] = [
+pub const UPDATES: [&str; 15] = [
     "Destructibles - System Update",
     "Destructibles - Bounce",
     "Destructibles - Delayed Particle",
@@ -145,6 +148,8 @@ pub const UPDATES: [&str; 14] = [
     "New Turret - Update Turret",
     // Sprites over actors (openspec AS.99).
     "UI - Follow Actor Sprites System Update",
+    // The UI timers' countdown (openspec AS.1890): a timer door's.
+    "Timer - Control Timers",
 ];
 
 /// The portal manager's tick as the loop runs it: each stretch's positions
@@ -1565,6 +1570,13 @@ mod tests {
         assert_eq!(update_macros(&mut vm), ["Destructibles - System Update"]);
         let clock = vm.active_seconds(gs).unwrap();
         assert!((clock - 11.0 / 60.0).abs() < 1e-5, "{clock}");
+    }
+
+    /// openspec AS.1890: the UI timers' countdown is one the loop runs, so a
+    /// timer door's time runs out and a shut eye opens again.
+    #[test]
+    fn the_ui_timers_count_down_on_the_loop() {
+        assert!(UPDATES.contains(&"Timer - Control Timers"));
     }
 
     /// One the set loses before its turn doesn't run (the set read again
