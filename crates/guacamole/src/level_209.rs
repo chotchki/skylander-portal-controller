@@ -366,6 +366,97 @@ pub fn ride_1(level: &str) -> impl Iterator<Item = &'static str> {
         .filter(move |_| on)
 }
 
+/// The second war machine (openspec AS.1844), woken by the first lock's
+/// win: the dam's scene (`209_FirstDamOpened`) ends hanging him on it, and
+/// it runs the first ride's script, its own name picking its canyon set
+/// (`Segment_2`). Calibrated by the left stick, it walks its 20 points from
+/// the first dam east, south and west to the second area, where its
+/// shutdown sets him down at the exit point nearest, `_Init_Temp(2)`. Lost,
+/// it rides again from its own start with him in it and its set reset.
+pub const RIDE_2: [&str; 1] = ["PandoranWarMachine_Base(2)"];
+
+/// The second ride's copters (`209_EnemyCopter.ai`), in `Segment_2`: four
+/// hover or fly past and shoot at the machine. (`Enemy_Copter(4)` is in the
+/// set too but never placed, its activity state 5.)
+pub const RIDE_2_FOES: [&str; 4] = [
+    "Enemy_Copter(3)",
+    "Enemy_Copter(5)",
+    "Enemy_Copter(6)",
+    "Enemy_Copter(7)",
+];
+
+/// The second ride's ledges, the rest of `Segment_2` with a script: the
+/// platforms with their turrets or runners, the runners, the two
+/// generators, the arches and the tunnels (`Timer_Door_Template(5)` is a
+/// tunnel by its script). The templates they clone are [`RIDE_1_LEDGES`]'.
+pub const RIDE_2_LEDGES: [&str; 38] = [
+    "Platform_Bridge",
+    "Platform_Bridge(3)",
+    "Platform_Bridge(4)",
+    "Platform_Round",
+    "Platform_Round(2)",
+    "Platform_Round(3)",
+    "Platform_Round(4)",
+    "Platform_Round(5)",
+    "Platform_Round(8)",
+    "Platform_Round(9)",
+    "Platform_Round(21)",
+    "Platform_Automaton01(1)",
+    "Platform_Automaton01(2)",
+    "Platform_Automaton01(3)",
+    "Platform_Automaton01(4)",
+    "Platform_Automaton01(5)",
+    "Platform_Automaton01(6)",
+    "Platform_Automaton01(7)",
+    "Platform_Automaton01(8)",
+    "PandoranGrunt_PWM(2)",
+    "PandoranGrunt_PWM(3)",
+    "PandoranGrunt_PWM(4)",
+    "PandoranGrunt_PWM(5)",
+    "Energizer(3)",
+    "Energizer(6)",
+    "Arch_template(5)",
+    "Arch_template(6)",
+    "Arch_template(7)",
+    "Arch_template(8)",
+    "Arch_template(9)",
+    "Arch_template(10)",
+    "Arch_template(11)",
+    "Arch_template(12)",
+    "Tunnel_01(3)",
+    "Tunnel_01(4)",
+    "Tunnel_01(5)",
+    "Tunnel_01(6)",
+    "Timer_Door_Template(5)",
+];
+
+/// [`RIDE_2`], [`RIDE_2_FOES`] and [`RIDE_2_LEDGES`] on 209 alone.
+pub fn ride_2(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    RIDE_2
+        .iter()
+        .chain(&RIDE_2_FOES)
+        .chain(&RIDE_2_LEDGES)
+        .copied()
+        .filter(move |_| on)
+}
+
+/// The second area's controller and its arrival's war machine prop
+/// (openspec AS.1844), listed and never walked. The controller
+/// (`AreaSetup_2_Dam`, `209_AreaSetup_2.ai`) stands at the set-down and wakes
+/// as he lands: seeing the second machine gone it plays the arrival
+/// (`209_SecondDamArrival`: the prop, `209_DamRobot.ai`, carries both
+/// players to the second dam and back), then sets the area's lock, key door
+/// and a fence asleep and waits on the area's lock (`Lock_Template_4`); won,
+/// it opens the second dam, takes the fences off and wakes the third machine.
+pub const AREA_2: [&str; 2] = ["AreaSetup_2_Dam", "Prop_CS_WarMachine_SecondDam"];
+
+/// [`AREA_2`] on 209 alone.
+pub fn area_2(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    AREA_2.iter().copied().filter(move |_| on)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,6 +579,35 @@ mod tests {
             assert_eq!(area_1(other).count(), 0, "{other}");
             // Level 214 lists a Setup_001_Controller of its own.
             for name in AREA_1.iter().filter(|n| **n != "Setup_001_Controller") {
+                assert!(
+                    !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
+                    "{name} on {other}"
+                );
+            }
+        }
+    }
+
+    /// openspec AS.1844: the second machine, its copters and ledges and the
+    /// second area's controller are on 209's listing and on no other's.
+    #[test]
+    fn the_second_ride_and_area_are_209s_alone() {
+        use crate::scripts::{Files, level_config};
+        use guac_script::Mode;
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert_eq!(
+            ride_2(LEVEL).count(),
+            RIDE_2.len() + RIDE_2_FOES.len() + RIDE_2_LEDGES.len()
+        );
+        assert_eq!(area_2(LEVEL).collect::<Vec<_>>(), AREA_2);
+        for name in ride_2(LEVEL).chain(area_2(LEVEL)) {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert_eq!(ride_2(other).count(), 0, "{other}");
+            assert_eq!(area_2(other).count(), 0, "{other}");
+            for name in RIDE_2.iter().chain(&AREA_2) {
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
                     "{name} on {other}"
