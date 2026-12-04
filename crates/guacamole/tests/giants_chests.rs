@@ -487,13 +487,12 @@ fn past_the_intro(s: &mut Story) {
         return;
     }
     // The arrival the first area's controller plays as the ride sets him
-    // down (openspec AS.1803), waited out.
-    for _ in 0..60 {
-        s.step([false; 4]);
-    }
+    // down (openspec AS.1803), waited out: after its scene the controller
+    // moves a player more than 10 ft off his landing spot back onto it,
+    // then settles to wait on the area's lock.
+    let area = s.run.placed("AreaSetup_1_First").0;
     for _ in 0..3600 {
-        let v = s.run.vm.global_peek(cutscene).map(|v| s.run.vm.value(v));
-        if v.and_then(|v| v.as_i32()) == Some(0) {
+        if s.behaviour(area).as_deref() == Some("wait") {
             break;
         }
         s.step([false; 4]);
