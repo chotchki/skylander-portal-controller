@@ -445,15 +445,34 @@ fn beside(s: &mut Story, at: Vec3) -> Vec3 {
 }
 
 /// Steps until the level's intro is over: it takes the hero where its own
-/// scene ends (level 201's landing), whatever set him down before it.
+/// scene ends (level 201's landing), whatever set him down before it. One
+/// that hands him into a turret (level 209's war machine, openspec AS.1802)
+/// is over once that turret sets him down: its calibration taken on the
+/// left stick, its ride left to run.
 fn past_the_intro(s: &mut Story) {
     let cutscene = s.run.vm.program().global_named("Cutscene State").unwrap();
     for _ in 0..3600 {
         let v = s.run.vm.global_peek(cutscene).map(|v| s.run.vm.value(v));
         if v.and_then(|v| v.as_i32()) == Some(0) {
-            return;
+            break;
         }
         s.step([false; 4]);
+    }
+    for _ in 0..60 {
+        s.step([false; 4]);
+    }
+    for _ in 0..12_000 {
+        let Some(v) = guacamole::turret::view(&s.run.vm, &s.run.world) else {
+            return;
+        };
+        let stick = match (v.calibration, v.pointer) {
+            (Some(at), Some(p)) => Stick::new(
+                ((at[0] - p[0]) / 40.0).clamp(-1.0, 1.0),
+                (-(at[1] - p[1]) / 40.0).clamp(-1.0, 1.0),
+            ),
+            _ => Stick::new(0.0, 0.0),
+        };
+        s.act(stick, [false; 4]);
     }
 }
 

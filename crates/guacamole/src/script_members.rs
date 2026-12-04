@@ -240,6 +240,16 @@ pub(crate) enum Member {
     InactiveController,
     Pad(Button),
     MainStick,
+    /// `scriptcontroller.alt stick`, `360 / ps` and `wii` (openspec
+    /// AS.1840): the right stick, the pad as a standard controller and as
+    /// the Wii's remote.
+    AltStick,
+    StandardPad,
+    WiiPad,
+    /// `standardcontroller.l1 button` and the like, by [`Button::Shoulder`]'s
+    /// index; `wiicontroller.button 1` and `2` by [`Button::Wii`]'s.
+    Shoulder(u8),
+    WiiButton(u8),
     PressureState,
     PressureValue,
     StickX,
@@ -583,6 +593,23 @@ impl Member {
             add("scriptcontroller", name, Member::Pad(b));
         }
         add("scriptcontroller", "main stick", Member::MainStick);
+        // The war machine's controls (openspec AS.1840).
+        add("scriptcontroller", "alt stick", Member::AltStick);
+        add("scriptcontroller", "360 / ps", Member::StandardPad);
+        add("scriptcontroller", "wii", Member::WiiPad);
+        for (i, name) in ["l1 button", "r1 button", "l2 button", "r2 button"]
+            .into_iter()
+            .enumerate()
+        {
+            add("standardcontroller", name, Member::Shoulder(i as u8));
+        }
+        for n in 1..=2u8 {
+            add(
+                "wiicontroller",
+                &format!("button {n}"),
+                Member::WiiButton(n),
+            );
+        }
         add("buttonmeasurement", "pressure state", Member::PressureState);
         add("buttonmeasurement", "pressure value", Member::PressureValue);
         add("joystickmeasurement", "x", Member::StickX);
@@ -629,8 +656,29 @@ pub(crate) fn served(pad: &crate::script_engine::Pad, b: Button) -> bool {
         | Button::DpadLeft
         | Button::DpadRight
         | Button::DpadUp
-        | Button::DpadDown => false,
+        | Button::DpadDown
+        | Button::Shoulder(_)
+        | Button::Wii(_) => false,
     }
+}
+
+/// A test of one part of a pad's rest.
+type RestHeld = fn(&crate::script_engine::PadRest) -> bool;
+
+/// What a pad's rest holds for `object` (openspec AS.1840): a stick's
+/// click (its `pressure state`) or a shoulder read by name, by its pad;
+/// none for any other object. The Wii remote's buttons are never down.
+fn rest_held(object: Object) -> Option<(u8, RestHeld)> {
+    Some(match object {
+        Object::Stick(pad) => (pad, |r| r.clicks[0]),
+        Object::AltStick(pad) => (pad, |r| r.clicks[1]),
+        Object::Button(pad, Button::Shoulder(0)) => (pad, |r| r.shoulders[0]),
+        Object::Button(pad, Button::Shoulder(1)) => (pad, |r| r.shoulders[1]),
+        Object::Button(pad, Button::Shoulder(2)) => (pad, |r| r.shoulders[2]),
+        Object::Button(pad, Button::Shoulder(3)) => (pad, |r| r.shoulders[3]),
+        Object::Button(pad, Button::Wii(_)) => (pad, |_| false),
+        _ => return None,
+    })
 }
 
 /// `pressure state`'s labels: just released, released, pressed, just
@@ -2198,6 +2246,52 @@ impl ScriptWorld {
                 let pad = self.pad_of(recv).ok_or(HostFault::Nothing)?;
                 self.objs.value(Object::Stick(pad))
             }
+            Member::AltStick => {
+                let pad = self.pad_of(recv).ok_or(HostFault::Nothing)?;
+                self.objs.value(Object::AltStick(pad))
+            }
+            Member::StandardPad => {
+                let pad = self.pad_of(recv).ok_or(HostFault::Nothing)?;
+                self.objs.value(Object::Standard(pad))
+            }
+            Member::WiiPad => {
+                let pad = self.pad_of(recv).ok_or(HostFault::Nothing)?;
+                self.objs.value(Object::Wii(pad))
+            }
+            Member::Shoulder(i) => {
+                let Some(Object::Standard(pad)) = object else {
+                    return Err(HostFault::Nothing);
+                };
+                self.objs.value(Object::Button(pad, Button::Shoulder(i)))
+            }
+            Member::WiiButton(n) => {
+                let Some(Object::Wii(pad)) = object else {
+                    return Err(HostFault::Nothing);
+                };
+                self.objs.value(Object::Button(pad, Button::Wii(n)))
+            }
+            // A stick's click, or a shoulder read by name (openspec
+            // AS.1840): off the pad's rest.
+            Member::PressureState | Member::PressureValue
+                if object.and_then(rest_held).is_some() =>
+            {
+                let Some((pad, held)) = object.and_then(rest_held) else {
+                    return Err(HostFault::Nothing);
+                };
+                let i = usize::from(pad);
+                let (was, now) = if pad == u8::MAX {
+                    (false, false)
+                } else {
+                    (
+                        self.rest_before.get(i).is_some_and(held),
+                        self.rest.get(i).is_some_and(held),
+                    )
+                };
+                match m {
+                    Member::PressureState => Value::Int(pressure(was, now)),
+                    _ => Value::Float(if now { 1.0 } else { 0.0 }),
+                }
+            }
             Member::PressureState | Member::PressureValue => {
                 let Some(Object::Button(pad, b)) = object else {
                     return Err(HostFault::Nothing);
@@ -2239,18 +2333,27 @@ impl ScriptWorld {
             | Member::StickHeading
             | Member::StickMagnitude
             | Member::StickConnection => {
-                let Some(Object::Stick(pad)) = object else {
-                    return Err(HostFault::Nothing);
+                let (pad, right) = match object {
+                    Some(Object::Stick(pad)) => (pad, false),
+                    Some(Object::AltStick(pad)) => (pad, true),
+                    _ => return Err(HostFault::Nothing),
                 };
                 let p = if pad == u8::MAX {
                     crate::script_engine::Pad::default()
                 } else {
                     self.pads.get(usize::from(pad)).copied().unwrap_or_default()
                 };
-                let push = p.stick.push(0.0);
+                let stick = if right {
+                    self.rest
+                        .get(usize::from(pad))
+                        .map_or(guac_motion::stick::Stick::CENTRED, |r| r.right)
+                } else {
+                    p.stick
+                };
+                let push = stick.push(0.0);
                 match m {
-                    Member::StickX => Value::Float(p.stick.x),
-                    Member::StickY => Value::Float(p.stick.y),
+                    Member::StickX => Value::Float(stick.x),
+                    Member::StickY => Value::Float(stick.y),
                     Member::StickHeading => {
                         Value::Float(if push.held() { push.heading } else { 0.0 })
                     }
@@ -8842,6 +8945,226 @@ mod tests {
         assert!(served(&pad([true, false, false, false]), Button::Accept));
         assert!(!served(&pad([false; 4]), Button::Accept));
         assert!(served(&pad([false, false, true, false]), Button::Action(3)));
+    }
+
+    /// openspec AS.1840: the war machine's controls, each pad's own. The
+    /// right stick (`alt stick`) reads the pad's rest, not its left stick;
+    /// the shoulders read by name through `360 / ps` go pressed (3), held
+    /// (2), let go (0), released (1); the sticks' clicks are their sticks'
+    /// `pressure state`; the Wii remote's buttons read released whatever's
+    /// held, and the inactive controller's right stick reads centred.
+    #[test]
+    fn the_war_machines_controls_read_each_pads_own_rest() {
+        use crate::script_engine::PadRest;
+        use guac_motion::stick::Stick;
+        let mut e = bench();
+        let mut w = world();
+        let get = |w: &mut ScriptWorld, e: &mut Bench, ns: &str, name: &str, recv: Value, m| {
+            w.get_member(&at(ns, name, Some(recv), None), m, e)
+                .unwrap_or_else(|f| panic!("{ns}.{name}: {f:?}"))
+        };
+        let pads = [w.controllers[0], w.controllers[1]].map(Value::Entity);
+        let rest = |right: (f32, f32), shoulders, clicks| PadRest {
+            right: Stick::new(right.0, right.1),
+            shoulders,
+            clicks,
+        };
+        w.read_pads([
+            Pad {
+                stick: Stick::new(0.3, 0.0),
+                connected: true,
+                ..Pad::default()
+            },
+            Pad::default(),
+        ]);
+        let held = [
+            rest((0.5, -1.0), [false, true, false, true], [true, false]),
+            rest((-1.0, 0.25), [false; 4], [false, true]),
+        ];
+        let mut states = Vec::new();
+        for now in [held, held, [PadRest::default(); 2], [PadRest::default(); 2]] {
+            w.read_pad_rest(now);
+            let standard = get(
+                &mut w,
+                &mut e,
+                "scriptcontroller",
+                "360 / ps",
+                pads[0],
+                Member::StandardPad,
+            );
+            let r1 = get(
+                &mut w,
+                &mut e,
+                "standardcontroller",
+                "r1 button",
+                standard,
+                Member::Shoulder(1),
+            );
+            states.push(get(
+                &mut w,
+                &mut e,
+                "buttonmeasurement",
+                "pressure state",
+                r1,
+                Member::PressureState,
+            ));
+        }
+        assert_eq!(
+            states,
+            [3, 2, 0, 1].map(Value::Int),
+            "pressed, held, let go, released"
+        );
+        w.read_pad_rest(held);
+        let read = |w: &mut ScriptWorld, e: &mut Bench, pad: Value, stick: &str, m| {
+            let s = get(
+                w,
+                e,
+                "scriptcontroller",
+                stick,
+                pad,
+                if stick == "alt stick" {
+                    Member::AltStick
+                } else {
+                    Member::MainStick
+                },
+            );
+            get(w, e, "joystickmeasurement", "x", s, m)
+        };
+        let x =
+            |w: &mut ScriptWorld, e: &mut Bench, pad, stick| read(w, e, pad, stick, Member::StickX);
+        assert_eq!(x(&mut w, &mut e, pads[0], "alt stick"), Value::Float(0.5));
+        assert_eq!(x(&mut w, &mut e, pads[1], "alt stick"), Value::Float(-1.0));
+        assert_eq!(
+            x(&mut w, &mut e, pads[0], "main stick"),
+            Value::Float(0.3),
+            "the left stick its own"
+        );
+        let alt = get(
+            &mut w,
+            &mut e,
+            "scriptcontroller",
+            "alt stick",
+            pads[1],
+            Member::AltStick,
+        );
+        assert_eq!(
+            get(
+                &mut w,
+                &mut e,
+                "joystickmeasurement",
+                "y",
+                alt,
+                Member::StickY
+            ),
+            Value::Float(0.25)
+        );
+        // Each shoulder by its name, each pad its own.
+        for (pad, name, i, want) in [
+            (0, "l1 button", 0, false),
+            (0, "r1 button", 1, true),
+            (0, "l2 button", 2, false),
+            (0, "r2 button", 3, true),
+            (1, "r2 button", 3, false),
+        ] {
+            let standard = get(
+                &mut w,
+                &mut e,
+                "scriptcontroller",
+                "360 / ps",
+                pads[pad],
+                Member::StandardPad,
+            );
+            let b = get(
+                &mut w,
+                &mut e,
+                "standardcontroller",
+                name,
+                standard,
+                Member::Shoulder(i),
+            );
+            let v = get(
+                &mut w,
+                &mut e,
+                "buttonmeasurement",
+                "pressure value",
+                b,
+                Member::PressureValue,
+            );
+            assert_eq!(
+                v,
+                Value::Float(if want { 1.0 } else { 0.0 }),
+                "pad {pad} {name}"
+            );
+        }
+        // The clicks: pad 0's left, pad 1's right, each held from the step
+        // before (2).
+        let click = |w: &mut ScriptWorld, e: &mut Bench, pad, stick: &str| {
+            let s = get(
+                w,
+                e,
+                "scriptcontroller",
+                stick,
+                pad,
+                if stick == "alt stick" {
+                    Member::AltStick
+                } else {
+                    Member::MainStick
+                },
+            );
+            get(
+                w,
+                e,
+                "buttonmeasurement",
+                "pressure state",
+                s,
+                Member::PressureState,
+            )
+        };
+        assert_eq!(
+            click(&mut w, &mut e, pads[0], "main stick"),
+            Value::Int(3),
+            "pressed now"
+        );
+        assert_eq!(click(&mut w, &mut e, pads[0], "alt stick"), Value::Int(1));
+        assert_eq!(click(&mut w, &mut e, pads[1], "alt stick"), Value::Int(3));
+        // The Wii remote: never down.
+        for n in 1..=2u8 {
+            let wii = get(
+                &mut w,
+                &mut e,
+                "scriptcontroller",
+                "wii",
+                pads[0],
+                Member::WiiPad,
+            );
+            let b = get(
+                &mut w,
+                &mut e,
+                "wiicontroller",
+                &format!("button {n}"),
+                wii,
+                Member::WiiButton(n),
+            );
+            let v = get(
+                &mut w,
+                &mut e,
+                "buttonmeasurement",
+                "pressure state",
+                b,
+                Member::PressureState,
+            );
+            assert_eq!(v, Value::Int(1), "button {n}");
+        }
+        // The inactive controller reads centred.
+        let inactive = get(
+            &mut w,
+            &mut e,
+            "scriptcontroller",
+            "inactive controller",
+            Value::Null,
+            Member::InactiveController,
+        );
+        assert_eq!(x(&mut w, &mut e, inactive, "alt stick"), Value::Float(0.0));
     }
 
     /// openspec AS.875: `cancel button` is served to a theatrical report

@@ -542,7 +542,17 @@ pub enum Object {
     Inactive,
     /// A pad's button by its action number (1-4) or a named one.
     Button(u8, Button),
+    /// A pad's left stick (`main stick`).
     Stick(u8),
+    /// A pad's right stick (`scriptcontroller.alt stick`, openspec AS.1840):
+    /// the war machine's aim on the PS3.
+    AltStick(u8),
+    /// A pad as a standard controller (`scriptcontroller.360 / ps`): where
+    /// its shoulders are read by name.
+    Standard(u8),
+    /// A pad as the Wii's remote (`scriptcontroller.wii`): the PS3 has
+    /// none, so its buttons are never down.
+    Wii(u8),
     /// `system.ray cast`, its start point and its end point.
     RayCast,
     RayStart,
@@ -600,6 +610,11 @@ pub enum Button {
     DpadRight,
     DpadUp,
     DpadDown,
+    /// The standard controller's shoulders by name (openspec AS.1840),
+    /// [`PadRest::shoulders`]' order: L1, R1, L2, R2.
+    Shoulder(u8),
+    /// The Wii remote's `button 1` and `button 2`: never down on the PS3.
+    Wii(u8),
 }
 
 /// The tag in a handle's top bits that marks a host object: Bevy's entity
@@ -847,6 +862,19 @@ pub struct Pad {
     /// Actions 1-4 held.
     pub actions: [bool; 4],
     pub connected: bool,
+}
+
+/// The rest of a pad as a step reads it (openspec AS.1840), apart from
+/// [`Pad`] since only the war machine's scripts read it: the right stick,
+/// the shoulders held by name and the sticks' clicks.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PadRest {
+    /// The right stick, raw: x right, y forward, each -1 to 1.
+    pub right: Stick,
+    /// L1, R1, L2, R2 held (`crate::pad::SHOULDERS`' order).
+    pub shoulders: [bool; 4],
+    /// The left and the right stick clicked down.
+    pub clicks: [bool; 2],
 }
 
 /// What the scripts reach that the TV's entities own (design decision 21:

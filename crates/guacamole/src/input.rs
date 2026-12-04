@@ -36,7 +36,7 @@ use bevy::ui_widgets::{Activate, Button};
 use serde::Serialize;
 use tracing::{debug, info};
 
-use crate::hero::{HeroActions, HeroInput};
+use crate::hero::{HeroActions, HeroInput, HeroRest};
 use crate::intro::{IntroEvent, IntroQueue};
 use crate::intro_player::{self, IntroOverlay};
 use crate::pad::{self, FacesPrinted, HeroPad, LevelPads, Pause, labels};
@@ -430,7 +430,7 @@ fn route_input(
     mut queue: Option<ResMut<IntroQueue>>,
     mut visible: Option<ResMut<InputFocusVisible>>,
     mut level: ResMut<LevelPads>,
-    hero: Option<ResMut<HeroInput>>,
+    (hero, rest): (Option<ResMut<HeroInput>>, Option<ResMut<HeroRest>>),
     actions: Option<ResMut<HeroActions>>,
     modals: Modals,
     ending: Option<Res<crate::completion::LevelEnding>>,
@@ -516,6 +516,11 @@ fn route_input(
     {
         hero.0.stick = walked.stick;
         hero.0.buttons = walked.buttons;
+    }
+    if let (Some(walked), Some(mut rest)) = (walked, rest)
+        && rest.0 != walked.rest()
+    {
+        rest.0 = walked.rest();
     }
     let taken = if noting {
         Taken::Nothing

@@ -152,6 +152,10 @@ pub(crate) struct PadFrame<Id> {
     pub(crate) held: [bool; 4],
     /// The shoulders held, in [`SHOULDERS`]' order.
     pub(crate) shoulders: [bool; 4],
+    /// The right stick, raw, and the two sticks' clicks held (openspec
+    /// AS.1840: the war machine aims on the right stick).
+    pub(crate) right: Vec2,
+    pub(crate) clicks: [bool; 2],
 }
 
 impl PadFrame<Entity> {
@@ -162,6 +166,8 @@ impl PadFrame<Entity> {
             pressed: pad.get_just_pressed().copied().collect(),
             held: Face::ALL.map(|f| pad.pressed(f.button())),
             shoulders: SHOULDERS.map(|b| pad.pressed(b)),
+            right: pad.right_stick(),
+            clicks: [GamepadButton::LeftThumb, GamepadButton::RightThumb].map(|b| pad.pressed(b)),
         }
     }
 }
@@ -197,6 +203,9 @@ pub(crate) struct HeroPad {
     /// a press and its release inside one frame shows here and nowhere else
     /// (pad-input's Every press counts).
     pub(crate) taps: [bool; 8],
+    /// The right stick and the sticks' clicks (openspec AS.1840).
+    pub(crate) right: Stick,
+    pub(crate) clicks: [bool; 2],
 }
 
 impl HeroPad {
@@ -205,7 +214,19 @@ impl HeroPad {
         buttons: [false; 4],
         shoulders: [false; 4],
         taps: [false; 8],
+        right: Stick::CENTRED,
+        clicks: [false; 2],
     };
+
+    /// What the scripts' war machine reads past the attacks (openspec
+    /// AS.1840): the right stick, the shoulders by name, the clicks.
+    pub(crate) fn rest(&self) -> guacamole::script_engine::PadRest {
+        guacamole::script_engine::PadRest {
+            right: self.right,
+            shoulders: self.shoulders,
+            clicks: self.clicks,
+        }
+    }
 
     /// The attacks held ([`actions`]).
     pub(crate) fn actions(&self) -> [bool; 4] {
@@ -352,6 +373,8 @@ impl<Id: Copy + Eq + std::fmt::Debug> Seat<Id> {
                     taps: std::array::from_fn(|i| {
                         !took && !self.swallowed[i] && walking.pressed(HERO_BUTTONS[i])
                     }),
+                    right: Stick::new(walking.right.x, walking.right.y),
+                    clicks: walking.clicks,
                 }
             }
         };
@@ -624,6 +647,8 @@ mod tests {
             pressed: Vec::new(),
             held: [false; 4],
             shoulders: [false; 4],
+            right: Vec2::ZERO,
+            clicks: [false; 2],
         }
     }
 
@@ -632,6 +657,30 @@ mod tests {
             stick: Vec2::new(x, y),
             ..pad(id)
         }
+    }
+
+    /// openspec AS.1840: the walking pad's right stick, shoulders and
+    /// clicks are what the hero's rest reads; the other pad's aren't, and
+    /// the level waiting reads none.
+    #[test]
+    fn the_walking_pads_right_stick_and_clicks_are_the_heros_rest() {
+        let mut seat = Seat::new();
+        // The seat taken first: what's held as it's taken is swallowed.
+        seat.step(&[pad(A), pad(B)]);
+        let mut a = pad(A);
+        a.right = Vec2::new(0.75, -1.0);
+        a.clicks = [true, false];
+        a.shoulders = [false, true, false, true];
+        let mut b = pad(B);
+        b.right = Vec2::new(-1.0, 1.0);
+        b.clicks = [false, true];
+        let out = seat.step(&[a.clone(), b.clone()]);
+        let rest = out.rest();
+        assert_eq!((rest.right.x, rest.right.y), (0.75, -1.0));
+        assert_eq!(rest.clicks, [true, false]);
+        assert_eq!(rest.shoulders, [false, true, false, true]);
+        seat.step(&[pressing(a.clone(), GamepadButton::Start), b]);
+        assert_eq!(seat.step(&[a]).rest(), HeroPad::STILL.rest(), "paused");
     }
 
     fn pressing(mut frame: PadFrame<u8>, button: GamepadButton) -> PadFrame<u8> {
@@ -1516,6 +1565,58 @@ mod tests {
                 pause::wanted(level, &of),
                 Some(pause::LevelOverlay::Paused(Prompt::Letter("B")))
             );
+        }
+
+        /// openspec AS.1860: a real pad's right stick, its sticks' clicks
+        /// and its shoulders by name reach the hero's rest (what the war
+        /// machine reads) over GameController through the router; the
+        /// second pad's never do.
+        #[test]
+        fn game_controller_pads_right_stick_clicks_and_shoulders_reach_the_heros_rest() {
+            use crate::hero::HeroRest;
+            let fake = Fake::default();
+            let mut app = app(&fake);
+            app.init_resource::<HeroRest>();
+            fake.connect(1, "DualSense Wireless Controller");
+            app.update();
+            fake.connect(2, "Xbox One");
+            app.update();
+            app.world_mut().resource_mut::<LevelPads>().show();
+            app.update();
+            let rest = |app: &App| app.world().resource::<HeroRest>().0;
+            fake.send(
+                1,
+                PadState {
+                    right: Vec2::new(0.75, -1.0),
+                    ..default()
+                }
+                .with(Element::RightThumbstickButton, true)
+                .with(Element::RightShoulder, true)
+                .with(Element::LeftTrigger, true),
+            );
+            fake.send(
+                2,
+                PadState {
+                    right: Vec2::new(-1.0, 1.0),
+                    ..default()
+                }
+                .with(Element::LeftThumbstickButton, true)
+                .with(Element::LeftShoulder, true),
+            );
+            app.update();
+            let r = rest(&app);
+            assert_eq!((r.right.x, r.right.y), (0.75, -1.0), "his right stick");
+            assert_eq!(r.clicks, [false, true], "his right click alone");
+            assert_eq!(r.shoulders, [false, true, true, false], "R1 and L2");
+            fake.send(
+                1,
+                PadState::default().with(Element::LeftThumbstickButton, true),
+            );
+            app.update();
+            let r = rest(&app);
+            assert_eq!((r.right.x, r.right.y), (0.0, 0.0), "let go");
+            assert_eq!(r.clicks, [true, false], "his left click");
+            assert_eq!(r.shoulders, [false; 4]);
         }
 
         /// The letters reach what the TV draws and what `/api/_test/tv`

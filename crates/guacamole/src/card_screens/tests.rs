@@ -336,6 +336,8 @@ fn the_quit_confirm_takes_the_board_players_b_as_no() {
             pressed: Vec::new(),
             held: [false; 4],
             shoulders: [false; 4],
+            right: Vec2::ZERO,
+            clicks: [false; 2],
         };
         pads.seat_mut()
             .unwrap()

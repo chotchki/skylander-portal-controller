@@ -69,8 +69,8 @@ use tracing::{info, warn};
 use crate::frame::Frame;
 use crate::player_loop::PlayerLoop;
 use crate::script_engine::{
-    Actor, Angles, Engine, Light, NoEngine, NodePose, Object, Objects, Pad, Physics, Sequence,
-    Solid,
+    Actor, Angles, Engine, Light, NoEngine, NodePose, Object, Objects, Pad, PadRest, Physics,
+    Sequence, Solid,
 };
 use crate::script_members::Member;
 
@@ -572,6 +572,10 @@ pub struct ScriptWorld {
     /// The pads as this step reads them, and as the step before did.
     pub(crate) pads: [Pad; 2],
     pub(crate) pads_before: [Pad; 2],
+    /// The rest of each pad the war machine reads (openspec AS.1840), and
+    /// the step before's.
+    pub(crate) rest: [PadRest; 2],
+    pub(crate) rest_before: [PadRest; 2],
     /// Each pad's accept (its bottom face button) as the player holds it,
     /// whoever the pad walks, and the step before's (openspec AS.368: the
     /// card loot's reports read the controller's accept, which the TV's
@@ -1121,6 +1125,8 @@ impl ScriptWorld {
             nodes: HashMap::new(),
             pads: [Pad::default(); 2],
             pads_before: [Pad::default(); 2],
+            rest: [PadRest::default(); 2],
+            rest_before: [PadRest::default(); 2],
             accept: [false; 2],
             accept_before: [false; 2],
             cancel: [false; 2],
@@ -2099,6 +2105,14 @@ impl ScriptWorld {
         self.cancel = [pads[0].actions[2], pads[1].actions[2]];
     }
 
+    /// The rest of the pads the next step reads (openspec AS.1840), after
+    /// [`Self::read_pads`]: the step before's become the ones a press is
+    /// told from.
+    pub fn read_pad_rest(&mut self, rest: [PadRest; 2]) {
+        self.rest_before = self.rest;
+        self.rest = rest;
+    }
+
     /// Each pad's accept as the player holds it, after [`Self::read_pads`]:
     /// the TV's, whose pads read no attack for a hero not joined.
     pub fn hold_accept(&mut self, accept: [bool; 2]) {
@@ -2130,6 +2144,11 @@ impl ScriptWorld {
     /// step before's, as the run reads them.
     pub fn pads_read(&self) -> ([bool; 4], [bool; 2], [bool; 2]) {
         (self.pads[0].actions, self.accept, self.accept_before)
+    }
+
+    /// The rest of the pads this step reads (openspec AS.1840).
+    pub fn rest_read(&self) -> [PadRest; 2] {
+        self.rest
     }
 
     /// Each palette slot's clip length for `template`'s clones and itself.
@@ -3718,13 +3737,17 @@ pub const THIRD_ISLAND: Encounter = Encounter {
 /// AS.703) lands him by pod at the start area and walks him in along
 /// `203_Intro_P1_WP` ([`crate::level_scene::INTRO_P1_PATH`]); on a restart
 /// at the boss (`Level Restart Point` 1) it spawns `_init_Boss` instead and
-/// plays nothing.
-pub const INTROS: [(&str, &str); 9] = [
+/// plays nothing. Level 209's (openspec AS.1801), woken by the level's
+/// controller at its start, flies the first players in on a war machine and
+/// hangs them on it, then hands them to the first ride's machine
+/// ([`crate::level_209`]).
+pub const INTROS: [(&str, &str); 10] = [
     ("level_214_tutotial_2", "214_Intro_IGC"),
     ("level_201", "_Level_201_Intro_CS"),
     ("level_205_piratecards", "205_Intro_IGC"),
     ("level_208_ice", "208_Intro_IGC"),
     ("level_203_the_machine", "203_Intro_IGC"),
+    ("level_209_giantrobot", "OpeningIGC_Controller"),
     ("level_hub_2_stage_1", "CS_Intro_Controller"),
     ("level_hub_2_stage_2", "CS_Hub_Intro_Stage2"),
     ("level_hub_2_stage_3", "CS_Hub_Intro_Stage3"),
@@ -4686,6 +4709,8 @@ pub fn smash_config(mode: Mode) -> Config {
     // What AS.11's every-level run reaches past those (openspec AS.37): a
     // table the VM lane grows reaches the TV only once it's named here.
     members::register(&mut c.members, members::LEVELS);
+    // The war machine's controls (openspec AS.1840).
+    members::register(&mut c.members, members::WAR_MACHINE);
     // `animationinfo.ambient` on the host, over the creatures' cell
     // (openspec AS.1339): kept as a cell it read nothing whatever the host
     // answered, so a turn's `with anim` of it played no idle on the disc.
@@ -5185,6 +5210,10 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_208::teleporters(name).map(str::to_owned));
         // Level 203's start area (openspec AS.704).
         placements.extend(crate::level_203::start(name).map(str::to_owned));
+        // Level 209's opening and its first war machine ride (openspec
+        // AS.1801, AS.1802).
+        placements.extend(crate::level_209::opening(name).map(str::to_owned));
+        placements.extend(crate::level_209::ride_1(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).

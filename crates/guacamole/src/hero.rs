@@ -69,6 +69,7 @@ impl Plugin for HeroPlugin {
         app.insert_resource(Time::<Fixed>::from_hz(STEP_HZ))
             .add_plugins(TransformInterpolationPlugin::default())
             .init_resource::<HeroInput>()
+            .init_resource::<HeroRest>()
             .init_resource::<HeroActions>()
             .init_resource::<MovingSolids>()
             .init_resource::<CameraScripts>()
@@ -93,6 +94,12 @@ impl Default for HeroInput {
         Self(Input::stick(Stick::CENTRED, 0.0))
     }
 }
+
+/// What the next step's scripts read of the walking pad past the stick and
+/// the attacks (openspec AS.1840): the right stick, the shoulders by name
+/// and the clicks, for the war machine.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct HeroRest(pub(crate) guacamole::script_engine::PadRest);
 
 /// The attacks the walking pad holds (AH.24, [`crate::pad::actions`]), and
 /// those pressed since a game step last read them, so a press shorter than

@@ -399,6 +399,9 @@ fn pad_button(name: &str) -> Option<GamepadButton> {
         "r1" => GamepadButton::RightTrigger,
         "l2" => GamepadButton::LeftTrigger2,
         "r2" => GamepadButton::RightTrigger2,
+        // The sticks' clicks (openspec AS.1840: the war machine reads them).
+        "l3" => GamepadButton::LeftThumb,
+        "r3" => GamepadButton::RightThumb,
         // The capture button (openspec AS.440): Apple's Share element.
         "capture" => crate::flags::FLAG_BUTTON,
         _ => return None,
@@ -1163,7 +1166,9 @@ struct PressBody {
 /// 0, "hold": "west"}` (down until released), `{"pad": 0, "release":
 /// "west"}` and `{"pad": 0, "pulse": {"button": "south", "presses": 60}}`
 /// (down a game step, up a game step, that many times, 1 to 1,800), and the
-/// buttons l1, r1, l2 and r2 besides; `GET /api/_test/tv/scripts?since=<step>`
+/// buttons l1, r1, l2 and r2 besides (and l3 and r3, the sticks' clicks,
+/// openspec AS.1840; `{"pad": 0, "rstick": [x, y]}` holds the right stick
+/// as `stick` does the left); `GET /api/_test/tv/scripts?since=<step>`
 /// hands out the scripts' run step by step after step `since` (all of the
 /// run's without one) and the last step's number: the attacks read, the
 /// hero's join, the clips started on him, the clones made and taken off.
@@ -2032,6 +2037,9 @@ mod tests {
             // never connected, so the run below never sees them).
             (r#"{"pad":3,"hold":"south"}"#, 202),
             (r#"{"pad":3,"release":"r2"}"#, 202),
+            // AS.1840's: the sticks' clicks.
+            (r#"{"pad":3,"hold":"l3"}"#, 202),
+            (r#"{"pad":3,"release":"r3"}"#, 202),
             (r#"{"pad":3,"hold":"jump"}"#, 400),
             (r#"{"pad":3,"hold":"west","release":"west"}"#, 400),
             (r#"{"pad":3,"pulse":{"button":"south","presses":60}}"#, 202),
