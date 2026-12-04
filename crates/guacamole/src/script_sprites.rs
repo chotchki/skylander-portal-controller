@@ -20,7 +20,7 @@ use guacamole::scripts::ScriptWorld;
 use serde::Serialize;
 use tracing::warn;
 
-use crate::button_prompt::{icon_face, prompt_image, walking_labels};
+use crate::button_prompt::{self, icon_face, prompt_image, walking_labels};
 use crate::completion::glyph_tint;
 use crate::hero_scripts::ScriptSource;
 use crate::pad::{self, FacesPrinted, LevelPads, Prompt};
@@ -176,6 +176,32 @@ fn icon_node(icon: &IconQuad) -> Node {
     }
 }
 
+/// `prompt`'s image for the screen (openspec AS.1984): `button_prompt`'s,
+/// whose rows run up the disc as a model's map does, turned so its rows run
+/// down the screen, and clear outside the disc (on a model the mesh cuts the
+/// corners away; on the screen nothing does).
+fn icon_image(prompt: Prompt) -> Image {
+    let mut image = prompt_image(prompt);
+    let size = button_prompt::SIZE as usize;
+    if let Some(data) = image.data.as_mut() {
+        let rows: Vec<Vec<u8>> = data.chunks(size * 4).map(<[u8]>::to_vec).collect();
+        for (y, row) in rows.iter().rev().enumerate() {
+            for x in 0..size {
+                let i = (y * size + x) * 4;
+                data[i..i + 4].copy_from_slice(&row[x * 4..x * 4 + 4]);
+                let (u, v) = (
+                    (x as f32 + 0.5) / size as f32 - 0.5,
+                    (y as f32 + 0.5) / size as f32 - 0.5,
+                );
+                if u.hypot(v) > 0.5 {
+                    data[i + 3] = 0;
+                }
+            }
+        }
+    }
+    image
+}
+
 /// The prompt `icon` draws for the walking pad's `labels`: its model's face
 /// (`button_prompt`'s table) by the pad's own letter there.
 fn icon_prompt(icon: &IconQuad, labels: pad::Labels) -> Option<Prompt> {
@@ -260,7 +286,7 @@ fn show(
         };
         let image = prompts
             .entry(prompt)
-            .or_insert_with(|| images.add(prompt_image(prompt)))
+            .or_insert_with(|| images.add(icon_image(prompt)))
             .clone();
         drawn_icons.push((icon_node(icon), ImageNode::new(image)));
         shots.push(SpriteShot {
@@ -610,6 +636,26 @@ mod tests {
         w.set_interface(k);
         assert!(!w.draws_icons(), "the prompt gone");
         assert!(w.drawn_icons().is_empty());
+    }
+
+    /// openspec AS.1984: the icon's image stands upright on the screen: the
+    /// top button's mark at the top (the model's map runs up; a screen's
+    /// rows run down), the corners outside the disc clear.
+    #[test]
+    fn a_gesture_icons_image_marks_the_top_at_the_top_and_clears_its_corners() {
+        let image = icon_image(pad::prompt(pad::Labels::Position, pad::Face::North));
+        let size = button_prompt::SIZE as usize;
+        let data = image.data.unwrap();
+        let at = |x: f32, y: f32| {
+            let (x, y) = ((x * size as f32) as usize, (y * size as f32) as usize);
+            let i = (y * size + x) * 4;
+            [data[i], data[i + 1], data[i + 2], data[i + 3]]
+        };
+        let green = |c: [u8; 4]| c[1] > c[0] + 80;
+        assert!(green(at(0.5, 0.24)), "the top's mark at the top");
+        assert!(!green(at(0.5, 0.76)), "none at the bottom");
+        assert_eq!(at(0.02, 0.02)[3], 0, "a corner clear");
+        assert_eq!(at(0.5, 0.5)[3], 255, "the disc whole");
     }
 
     /// openspec AS.1984: on the TV the icon draws the TV's own prompt for
