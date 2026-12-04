@@ -175,8 +175,6 @@ mod tests {
         assert!((top / 100.0 * 720.0 - (360.0 + 90.0)).abs() < 1e-3);
     }
 
-    /// AS.608's review: no ring while the scripts hide the pointer (the
-    /// attack disabled), where they hold it once it's enabled.
     /// AS.1960: the rings draw over the level alone, never over a portal
     /// alert's box nor with the level hidden.
     #[test]
@@ -186,6 +184,8 @@ mod tests {
         assert!(!rings_shown(false, false), "the level hidden");
     }
 
+    /// AS.608's review: no ring while the scripts hide the pointer (the
+    /// attack disabled), where they hold it once it's enabled.
     #[test]
     fn the_ring_hides_while_the_attack_is_disabled() {
         let mut view = TurretView {

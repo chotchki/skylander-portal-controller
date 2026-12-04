@@ -354,9 +354,6 @@ mod tests {
         }
     }
 
-    /// openspec AS.1803: the first area's controller and Setup_001's are on
-    /// 209's listing and no other's, and its six foes are walked as 209's
-    /// encounter, on 209 alone.
     /// openspec AS.1962, AS.1891: the coil, the way west and its two fights
     /// are on 209's listing (the fights walked), and on no other's.
     #[test]
@@ -397,6 +394,9 @@ mod tests {
         }
     }
 
+    /// openspec AS.1803: the first area's controller and Setup_001's are on
+    /// 209's listing and no other's, and its six foes are walked as 209's
+    /// encounter, on 209 alone.
     #[test]
     fn the_first_areas_fight_is_209s_alone() {
         use crate::scripts::{Files, encounters, level_config};
