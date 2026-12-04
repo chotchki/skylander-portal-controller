@@ -16,6 +16,15 @@
 //!   holds are the HUD's (stand-in ledger: `hud`). A scene that hides the
 //!   interface hides them with it, as `UI - Adjust UI Visibility` leaves
 //!   the announce container's `hide state` over 0, and their stay waits.
+//! - **The player notifications** (openspec AS.1910: `UI - Player
+//!   Notification`, and `UI - Announcement` of type 3 calls it): the same
+//!   queue keeps one notification whose `player poke messages queue` holds
+//!   them, each a `message` (with an icon and a sound), and `Manage Queue`
+//!   shows the first for its stay, then the next. A level's lessons (209's
+//!   war machine), a skipped scene's line (its `show hint if skipped`), a
+//!   turret game lost. Read here as [`lessons`]; drawn apart from the
+//!   hints, under them as the original stacks them (stand-in ledger:
+//!   `level-words`), hidden with them.
 //! - **A gesture's prompt** (openspec AU.39: `UI_Controller_Prompt.ai`, what
 //!   tells a player to mash at a chest): each manager on `GestureData` holds
 //!   its words in `wiimote prompt text ref` and shows them while its `show
@@ -99,6 +108,30 @@ pub fn hints(vm: &Vm, world: &ScriptWorld) -> Vec<Line> {
         .collect()
 }
 
+/// The player notifications that show now (openspec AS.1910): the first
+/// message of each notification's `player poke messages queue`, oldest
+/// first, while its queue holds one; none while the announcements hide.
+pub fn lessons(vm: &Vm, world: &ScriptWorld) -> Vec<Line> {
+    if hidden(vm) {
+        return Vec::new();
+    }
+    let Some(all) = global(vm, "all notifications").and_then(|n| field(vm, n, "all notifications"))
+    else {
+        return Vec::new();
+    };
+    elements(vm, all)
+        .into_iter()
+        .filter_map(|n| field(vm, n, "player poke messages queue"))
+        .filter_map(|q| elements(vm, q).into_iter().next())
+        .filter_map(|p| field(vm, p, "message"))
+        .filter(|s| *s != Value::Null)
+        .map(|string| Line {
+            string,
+            text: world.text_of(string),
+        })
+        .collect()
+}
+
 /// The hats a box is reporting (openspec AU.39), each by its name, in place
 /// of the report's bar ([`crate::treasure::hats_shown`]).
 pub fn hat_reports(vm: &Vm, world: &ScriptWorld) -> Vec<Line> {
@@ -170,8 +203,9 @@ mod tests {
     /// A file in the original's shape, our ops: the current scene's `extra
     /// data` holding a card's structure (its sprite made when `sprite`), and
     /// `all notifications` holding a hint, then a counter (`is a hint?` 0),
-    /// and `UI Containers`' announce container at `hide state`.
-    fn up(sprite: bool, hide_state: i32) -> Arc<Program> {
+    /// and `UI Containers`' announce container at `hide state`; with
+    /// `poke`, a third notification whose poke queue holds two messages.
+    fn up(sprite: bool, hide_state: i32, poke: bool) -> Arc<Program> {
         let mut b = IgzBuilder::new();
         {
             let mut w = Writer::new(&mut b);
@@ -196,9 +230,13 @@ mod tests {
             let control = w.b.object(0, "ScriptStructure", 0x20);
             w.text(control, 0x08, "cs control data");
             w.refer(control, 0x1C, control_ty);
+            let poke_ty = w.op(Class::DefineStructure, "Notification - Poke");
+            let message = w.variable("message", "ScriptReference", None);
             let note_ty = w.op(Class::DefineStructure, "Notification - Notification Data");
             let is_hint = w.variable("is a hint?", "ValueInfo", Some("IntMeasurement"));
             let text = w.variable("associated text", "ScriptReference", None);
+            let pokes = w.variable("player poke messages queue", "ScriptSet", None);
+            w.refer(pokes, 0x24, poke_ty);
             let queue_ty = w.op(Class::DefineStructure, "Notification Queue");
             let notes = w.variable("all notifications", "ScriptSet", None);
             w.refer(notes, 0x24, note_ty);
@@ -206,6 +244,12 @@ mod tests {
             w.refer(hint, 0x24, note_ty);
             let counter = w.variable("the counter", "ScriptStructure", None);
             w.refer(counter, 0x24, note_ty);
+            let poked = w.variable("the poked", "ScriptStructure", None);
+            w.refer(poked, 0x24, note_ty);
+            let first = w.variable("the first poke", "ScriptStructure", None);
+            w.refer(first, 0x24, poke_ty);
+            let second = w.variable("the second poke", "ScriptStructure", None);
+            w.refer(second, 0x24, poke_ty);
             let queue = w.b.object(0, "ScriptStructure", 0x20);
             w.text(queue, 0x08, "all notifications");
             w.refer(queue, 0x1C, queue_ty);
@@ -220,6 +264,8 @@ mod tests {
             let name = w.op(Class::DefineMacro, "the name");
             let line = w.op(Class::DefineMacro, "the line");
             let count = w.op(Class::DefineMacro, "the count");
+            let lesson = w.op(Class::DefineMacro, "the lesson");
+            let next = w.op(Class::DefineMacro, "the next lesson");
             let at = [El::Local(control), El::Local(current), El::Local(cur)];
             let (pre, _) = w.open(Class::PreScript, "PRESCRIPT");
             let (start, _) = w.open(Class::StartUp, "STARTUP");
@@ -291,11 +337,35 @@ mod tests {
                 &[El::Local(queue), El::Local(notes)],
                 &[El::Local(queue), El::Local(counter)],
             );
+            if poke {
+                refer(
+                    w,
+                    &[El::Local(queue), El::Local(first), El::Local(message)],
+                    lesson,
+                );
+                refer(
+                    w,
+                    &[El::Local(queue), El::Local(second), El::Local(message)],
+                    next,
+                );
+                for p in [first, second] {
+                    join(
+                        w,
+                        &[El::Local(queue), El::Local(poked), El::Local(pokes)],
+                        &[El::Local(queue), El::Local(p)],
+                    );
+                }
+                join(
+                    w,
+                    &[El::Local(queue), El::Local(notes)],
+                    &[El::Local(queue), El::Local(poked)],
+                );
+            }
             w.end_block(start);
             let (shut, _) = w.open(Class::ShutDown, "SHUTDOWN");
             w.end_block(shut);
             let (section, _) = w.open(Class::MacroSection, "MACROS");
-            for d in [name, line, count] {
+            for d in [name, line, count, lesson, next] {
                 let p = w.open_macro(d, &[]);
                 w.end_block(p);
             }
@@ -307,8 +377,9 @@ mod tests {
                 (scene_ty, vec![extra, held]),
                 (cs_ty, vec![cur]),
                 (control_ty, vec![current]),
-                (note_ty, vec![is_hint, text]),
-                (queue_ty, vec![notes, hint, counter]),
+                (poke_ty, vec![message]),
+                (note_ty, vec![is_hint, text, pokes]),
+                (queue_ty, vec![notes, hint, counter, poked, first, second]),
                 (box_ty, vec![hide]),
                 (containers_ty, vec![announce]),
             ] {
@@ -335,7 +406,17 @@ mod tests {
     }
 
     fn read(sprite: bool, hide_state: i32) -> (Option<String>, Vec<String>) {
-        let program = up(sprite, hide_state);
+        let (card, hints, _) = read_all(sprite, hide_state, false);
+        (card, hints)
+    }
+
+    /// The card, the hints and the player notifications that read.
+    fn read_all(
+        sprite: bool,
+        hide_state: i32,
+        poke: bool,
+    ) -> (Option<String>, Vec<String>, Vec<String>) {
+        let program = up(sprite, hide_state, poke);
         let files = Files {
             placed: vec![Placed::named(FILE, "Macros_GameSystems", Some(PATH), 4)],
             ..Files::default()
@@ -368,9 +449,25 @@ mod tests {
         let card = enemy_card(&vm, host.world).map(|l| name(&vm, l));
         let hints = hints(&vm, host.world)
             .into_iter()
+            .map(|l| name(&vm, l.clone()))
+            .collect();
+        let lessons = lessons(&vm, host.world)
+            .into_iter()
             .map(|l| name(&vm, l))
             .collect();
-        (card, hints)
+        (card, hints, lessons)
+    }
+
+    /// openspec AS.1910: a player notification reads its poke queue's
+    /// first message alone, apart from the hints, and hides with them;
+    /// a queue with none gives nothing.
+    #[test]
+    fn a_player_notification_reads_its_first_poke_and_hides_with_the_hints() {
+        let (_, hints, lessons) = read_all(true, 0, true);
+        assert_eq!(hints, vec!["the line".to_owned()], "the hint alone");
+        assert_eq!(lessons, vec!["the lesson".to_owned()]);
+        assert_eq!(read_all(true, 0, false).2, Vec::<String>::new());
+        assert_eq!(read_all(true, 1, true).2, Vec::<String>::new(), "hidden");
     }
 
     /// openspec AS.131: the card reads its string while its sprite stands,

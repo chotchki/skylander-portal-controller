@@ -8,6 +8,9 @@
 //!
 //! No recording of 209 exists: every step is the level's own scripts.
 
+use std::collections::{HashMap, VecDeque};
+
+use guac_motion::ground;
 use guac_motion::seam::Vec3;
 use guac_motion::stick::Stick;
 use guac_script::{Mode, Value};
@@ -23,12 +26,42 @@ const LEVEL_209: &str = "level_209_giantrobot";
 /// The first ride's war machine.
 const MACHINE: &str = "PandoranWarMachine_Base(1)";
 
-/// Where the first ride sets him down: `_Init_Temp(1)`'s first waypoint,
-/// the first area's restart point.
+/// Where the first ride sets him down: `_Init_Temp(1)`, the first area's
+/// restart point.
 const AREA_1: Vec3 = Vec3::new(126.588, 19.855, 748.710);
+
+/// Where the arrival's jump puts him down after it (openspec AS.1803):
+/// `_Init_Temp(1)`'s first waypoint, 3.7 m from the set-down.
+const ARRIVED: Vec3 = Vec3::new(127.819, 19.850, 752.162);
+
+/// The scene the first area's controller plays as he lands there.
+const ARRIVAL: &str = "209_FirstDamArrival";
+
+/// Setup_001's six (`Setup_001_Enemies`): its lobber and five Chompies.
+const SETUP_001_FOES: [&str; 6] = [
+    "Enemy_PandoranLobber(1)",
+    "Enemy_Chompy(1)",
+    "Enemy_Chompy(2)",
+    "Enemy_Chompy(3)",
+    "Enemy_Chompy(4)",
+    "Enemy_Chompy(5)",
+];
+
+/// Setup_001's controller.
+const SETUP_001: &str = "Setup_001_Controller";
 
 /// The two copters that hover and fight the machine until shot down.
 const FIGHTERS: [&str; 2] = ["Enemy_Copter(13)", "Enemy_Copter(15)"];
+
+/// The ledges' two generators, whose bursts fill the machine's power.
+const GENERATORS: [&str; 2] = ["Energizer(1)", "Energizer(2)"];
+
+/// The ledges' runners, beaten by the machine's walk, fist or shockwave.
+const RUNNERS: [&str; 3] = [
+    "PandoranGrunt_PWM",
+    "PandoranGrunt_PWM(1)",
+    "PandoranGruntSimple_PWM",
+];
 
 /// The machine's shot: the common turret's fire projectile, its game's
 /// attack (`New Turret - Attack`).
@@ -50,6 +83,18 @@ fn setup() -> Setup {
 }
 
 fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, right: Stick, actions: [bool; 4]) {
+    step_shoulders(run, stops, stick, right, actions, [false; 4]);
+}
+
+/// One step with the shoulders (L1, R1, L2, R2) held as given too.
+fn step_shoulders(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    stick: Stick,
+    right: Stick,
+    actions: [bool; 4],
+    shoulders: [bool; 4],
+) {
     run.bench.pads[0] = Pad {
         stick,
         actions,
@@ -57,6 +102,7 @@ fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, right: Stick, acti
     };
     run.bench.rest[0] = PadRest {
         right,
+        shoulders,
         ..PadRest::default()
     };
     stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
@@ -186,8 +232,8 @@ enum Play {
     /// 1.5 s (its punch) and the right face every 5 s (its shockwave, once
     /// its power is up).
     Fight,
-    /// Nothing at all.
-    Idle,
+    /// [`Play::Fight`] with no shockwave: its power kept.
+    Charge,
 }
 
 /// What a ride came to.
@@ -205,6 +251,14 @@ struct Ride {
     flew: f32,
     /// Steps a shockwave (`SmartBombActor` clone) stood.
     bombs: usize,
+    /// The machine's power at its highest (`powervalue`, 0-100).
+    power: i32,
+    /// The power its shockwaves spent, summed over each drop.
+    spent: i32,
+    /// The most things one shockwave met (its `hitactors`).
+    bomb_hits: usize,
+    /// The ride's loot count at its end (`Loot_Acquired`).
+    loot: i32,
 }
 
 /// The ride from an active turret to the set-down at the first area, the
@@ -223,7 +277,7 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
     };
     let (bullet, bomb) = (template(SHOT), template("SmartBombActor"));
     let mut bombs = 0usize;
-    let mut power = 0i32;
+    let (mut power, mut spent, mut was, mut bomb_hits) = (0i32, 0i32, 0i32, 0usize);
     let started = run.steps;
     for k in 0..12_000u32 {
         if run.vm.removed(id) && !run.hero().hung {
@@ -234,7 +288,7 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
                 aim(run).unwrap_or(c),
                 [true, k % 90 == 45, k % 300 == 150, false],
             ),
-            Play::Idle => (c, [false; 4]),
+            Play::Charge => (aim(run).unwrap_or(c), [true, k % 90 == 45, false, false]),
         };
         step(run, stops, c, stick, actions);
         if let Some((at, facing)) = torso(run) {
@@ -247,12 +301,22 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
                 if a.template.is_some() && a.template == bullet && !a.removed {
                     flew = flew.max(a.position.distance(at));
                 }
+            }
+            for (h, a) in run.world.actors() {
                 if a.template.is_some() && a.template == bomb && !a.removed {
                     bombs += 1;
+                    let hit = run
+                        .vm
+                        .placement_of(h)
+                        .and_then(|b| run.vm.local(b, "hitactors"))
+                        .and_then(|v| run.vm.set(run.vm.value(v)).map(|s| s.len()));
+                    bomb_hits = bomb_hits.max(hit.unwrap_or(0));
                 }
             }
             if let Some(Value::Int(p)) = run.vm.local(id, "powervalue").map(|v| run.vm.value(v)) {
                 power = power.max(p);
+                spent += (was - p).max(0);
+                was = p;
             }
             match run.vm.local(id, "turnbuffer").map(|v| run.vm.value(v)) {
                 Some(Value::Float(b)) => buffer = buffer.max(b.abs()),
@@ -282,30 +346,52 @@ fn ride(run: &mut Run, stops: &mut Vec<String>, play: Play) -> Ride {
                 .map_or(Vec3::ZERO, |a| a.position)
         );
     }
-    let killed = match global(run, "Copters_Killed") {
+    let int = |g| match global(run, g) {
         Some(Value::Int(n)) => n,
         _ => 0,
     };
     Ride {
         steps: run.steps - started,
-        killed,
+        killed: int("Copters_Killed"),
         turned,
         buffer,
         flew,
         bombs,
+        power,
+        spent,
+        bomb_hits,
+        loot: int("Loot_Acquired"),
     }
 }
 
-/// Set down on foot at the first area, and walking on from there.
+/// Set down on foot at the first area, the arrival played (openspec
+/// AS.1803: the area's controller plays it as he lands, a war machine prop
+/// carrying him to the dam and back down to the set-down), and walking on
+/// from there.
 fn set_down(run: &mut Run, stops: &mut Vec<String>) {
     assert!(run.vm.removed(run.placement(MACHINE)), "the machine off");
+    let down = run.hero().pivot;
+    assert!(
+        down.distance(AREA_1) < 1.0,
+        "set down at the first area: {down}"
+    );
+    let mut arrived = false;
+    for _ in 0..3000 {
+        still(run, stops, [false; 4]);
+        let scene = cutscene_name(run);
+        arrived |= scene.as_deref() == Some(ARRIVAL);
+        if arrived && scene.is_none() && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    assert!(arrived, "the arrival played");
     for _ in 0..60 {
         still(run, stops, [false; 4]);
     }
     let me = run.hero().pivot;
     assert!(!run.hero().hung, "off the machine");
     assert!(run.hero().footing.supported, "on the ground at {me}");
-    assert!(me.distance(AREA_1) < 1.0, "at the first area: {me}");
+    assert!(me.distance(ARRIVED) < 2.0, "at the first area: {me}");
     let c = Stick::new(0.0, 0.0);
     for _ in 0..120 {
         step(run, stops, Stick::new(0.0, 1.0), c, [false; 4]);
@@ -313,6 +399,215 @@ fn set_down(run: &mut Run, stops: &mut Vec<String>) {
     let moved = run.hero().pivot.distance(me);
     println!("walked {moved:.2} m from {me}");
     assert!(moved > 3.0, "{moved}");
+}
+
+/// How far from a wall at knee height a cell of [`way_to`]'s lies, metres.
+const CLEAR: f32 = 0.6;
+
+/// The ground a hero walks to from `from` as `giants_swap_fit`'s flood has
+/// it (giants_level_205's: cells a metre across, a step up to 0.7 m and
+/// down to 4 m, none within [`CLEAR`] of a wall at knee height), with the
+/// props and the clones standing as the run has them now; the way from
+/// `from` to the cell nearest `to`, first to last.
+fn way_to(run: &Run, from: Vec3, to: Vec3) -> Vec<Vec3> {
+    let key = |p: Vec3| {
+        (
+            p.x.floor() as i32,
+            (p.y / 1.5).floor() as i32,
+            p.z.floor() as i32,
+        )
+    };
+    let world = &run.bench.world;
+    let mut seen = HashMap::from([(key(from), 0usize)]);
+    let (mut cells, mut parent) = (vec![from], vec![0usize]);
+    let mut queue = VecDeque::from([0usize]);
+    while let Some(at) = queue.pop_front() {
+        let p = cells[at];
+        for (dx, dz) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let over = p + Vec3::new(dx, 0.7, dz);
+            let Some(hit) = ground::ray(world, over, Vec3::NEG_Y, 4.7, &[HERO_BODY]) else {
+                continue;
+            };
+            if hit.normal.y < 0.65 || p.y - hit.point.y > 4.0 {
+                continue;
+            }
+            let to = hit.point;
+            let (a, b) = (
+                p + Vec3::Y * 0.8,
+                Vec3::new(to.x, to.y.max(p.y) + 0.8, to.z),
+            );
+            if ground::ray(world, a, b - a, (b - a).length(), &[HERO_BODY]).is_some() {
+                continue;
+            }
+            let knee = to + Vec3::Y * 0.8;
+            let walled = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+                .iter()
+                .any(|d| ground::ray(world, knee, *d, CLEAR, &[HERO_BODY]).is_some());
+            if walled {
+                continue;
+            }
+            if let std::collections::hash_map::Entry::Vacant(v) = seen.entry(key(to)) {
+                v.insert(cells.len());
+                cells.push(to);
+                parent.push(at);
+                queue.push_back(cells.len() - 1);
+            }
+        }
+    }
+    let end = (0..cells.len())
+        .min_by(|a, b| cells[*a].distance(to).total_cmp(&cells[*b].distance(to)))
+        .unwrap();
+    let mut way = vec![cells[end]];
+    let mut at = end;
+    while at != 0 {
+        at = parent[at];
+        way.push(cells[at]);
+    }
+    way.reverse();
+    way
+}
+
+/// What a fight did ([`fight_to`]).
+#[derive(Debug, Default)]
+struct Fought {
+    /// Each watched placement's behaviour as it changed: step, name, state.
+    log: Vec<(u32, String, String)>,
+    /// Each cutscene and its first step.
+    scenes: Vec<(u32, String)>,
+    /// The hero's health at the fight's start and his lowest in it.
+    health: (f32, f32),
+    /// Steps the stick was his (cutscenes not counted).
+    played: u32,
+    /// Whether `done` held before the cap.
+    ended: bool,
+    /// Where he stood every quarter second: what the Mac's driver follows.
+    trail: Vec<Vec3>,
+}
+
+/// A fight as a kid fights it (giants_level_205's, with no top-up): the
+/// nearest of `foes` awake within 40 m and 12 m of his height chased over
+/// the flood's cells and hit, stepping back out after 4 s pressed into
+/// one; with none awake near, on to `goal`. Cutscenes wait out with the
+/// stick let go. `watch` and the foes logged as their behaviours change;
+/// over once `done` holds or after `cap` steps.
+fn fight_to(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    foes: &[&str],
+    watch: &[&str],
+    goal: Vec3,
+    cap: u32,
+    done: &dyn Fn(&Run) -> bool,
+) -> Fought {
+    let mut fought = Fought::default();
+    let hp = run.health().unwrap_or(0.0);
+    fought.health = (hp, hp);
+    let mut last: HashMap<String, String> = HashMap::new();
+    let (mut pressed, start) = (0u32, run.steps);
+    let (mut route, mut routed, mut next): (Vec<Vec3>, u32, usize) = (Vec::new(), 0, 0);
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    loop {
+        for n in foes.iter().chain(watch) {
+            let b = behaviour(run, n);
+            if last.get(*n) != Some(&b) {
+                fought.log.push((run.steps, (*n).to_owned(), b.clone()));
+                last.insert((*n).to_owned(), b);
+            }
+        }
+        if let Some(hp) = run.health() {
+            fought.health.1 = fought.health.1.min(hp);
+        }
+        if (run.steps - start).is_multiple_of(15) {
+            fought.trail.push(run.hero().pivot);
+        }
+        if done(run) {
+            fought.ended = true;
+            return fought;
+        }
+        if run.steps >= start + cap {
+            return fought;
+        }
+        if let Some(cs) = cutscene_name(run) {
+            if fought.scenes.last().is_none_or(|(_, n)| *n != cs) {
+                fought.scenes.push((run.steps, cs));
+            }
+            still(run, stops, [false; 4]);
+            continue;
+        }
+        if guacamole::anchors::scene_holds(&run.vm) {
+            still(run, stops, [false; 4]);
+            continue;
+        }
+        fought.played += 1;
+        let me = run.hero().pivot;
+        let near = foes
+            .iter()
+            .map(|n| run.placed(n).0)
+            .filter(|h| {
+                run.vm
+                    .placement_of(*h)
+                    .is_some_and(|i| !run.vm.removed(i) && !run.vm.asleep(i))
+            })
+            .filter_map(|h| {
+                run.world
+                    .actor(h)
+                    .filter(|a| !a.removed)
+                    .map(|a| a.position)
+            })
+            .filter(|p| (p.y - me.y).abs() < 12.0 && flat(*p, me) < 40.0)
+            .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)));
+        let target = near.unwrap_or(goal);
+        let far = flat(target, me);
+        if near.is_none() && far < 1.0 {
+            still(run, stops, [false; 4]);
+            continue;
+        }
+        let stale = route.last().is_none_or(|e: &Vec3| e.distance(target) > 3.0);
+        if routed + 90 <= run.steps || stale {
+            route = way_to(run, me, target);
+            (routed, next) = (run.steps, 0);
+        }
+        let aim = if far <= 4.0 || route.is_empty() {
+            target
+        } else {
+            next = (next..(next + 6).min(route.len()))
+                .min_by(|a, b| flat(me, route[*a]).total_cmp(&flat(me, route[*b])))
+                .unwrap_or(next);
+            route[next..]
+                .iter()
+                .find(|c| flat(me, **c) > 1.5)
+                .copied()
+                .unwrap_or(target)
+        };
+        pressed = if near.is_some() && far <= 2.5 {
+            pressed + 1
+        } else {
+            0
+        };
+        let to = if pressed > 240 {
+            if pressed > 270 {
+                pressed = 0;
+            }
+            Vec3::new(me.x * 2.0 - aim.x, me.y, me.z * 2.0 - aim.z)
+        } else {
+            aim
+        };
+        run.bench.view = (to.x - me.x).atan2(to.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        let push = if far > 2.5 || pressed > 240 {
+            1.0
+        } else {
+            0.35
+        };
+        let swing = near.is_some() && far <= 5.0 && run.steps.is_multiple_of(20);
+        step(
+            run,
+            stops,
+            Stick::new(0.0, push),
+            Stick::new(0.0, 0.0),
+            [swing, false, false, false],
+        );
+    }
 }
 
 /// openspec AS.1801, AS.1802: the opening played to its end hands him to
@@ -349,9 +644,24 @@ fn level_209s_opening_and_first_ride_by_his_pad() {
         r.buffer
     );
     assert!(r.flew > 30.0, "its shots flew: {} m", r.flew);
-    // Its power charges off the ledges' generators, which AS.1842 lists:
-    // no shockwave yet.
-    assert_eq!(r.bombs, 0, "no shockwave without its power");
+    // openspec AS.1842: the ledges' generators fill its power as it walks
+    // past them, and the right face, pressed every 5 s, spends 50 of it on
+    // a shockwave that meets what stands about the machine.
+    println!(
+        "power {} at most, {} spent, a shockwave {} steps meeting {} at most, loot {}",
+        r.power, r.spent, r.bombs, r.bomb_hits, r.loot
+    );
+    assert_eq!(r.power, 100, "the generators filled its power");
+    for g in GENERATORS {
+        assert_eq!(behaviour(&run, g), "deathsequence", "{g} burst");
+    }
+    assert!(r.bombs > 0, "a shockwave stood");
+    assert!(r.spent >= 50, "its power spent: {}", r.spent);
+    assert!(r.bomb_hits >= 1, "the shockwave met something");
+    for n in RUNNERS {
+        assert_eq!(behaviour(&run, n), "removed", "{n} beaten");
+    }
+    assert!(r.loot > 0, "the ledges' loot: {}", r.loot);
     set_down(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
@@ -371,29 +681,168 @@ fn level_209s_opening_skipped_hands_him_to_the_machine() {
     assert!(stops.is_empty(), "{stops:?}");
 }
 
-/// openspec AS.1802: a player who does nothing once his turret is on is
-/// carried the whole way and set down in the first area; his right stick
-/// left alone turns nothing.
+/// openspec AS.1802, AS.1842: a player who does nothing once his turret is
+/// on rides until the ledges' turrets have shot the machine's health away
+/// (nothing of his own turns, fires or punches); lost, it starts its ride
+/// again from its own start with him still in it, and from there his pad
+/// fights it through to the first area.
 #[test]
 #[ignore = "reads the Giants dump"]
-fn level_209s_first_ride_carries_an_idle_player_to_the_first_area() {
+fn level_209s_idle_player_is_lost_to_the_ledges_and_rides_again() {
     let mut stops = Vec::new();
     let mut run = joined_209(&mut stops);
     opening(&mut run, &mut stops, true);
     calibrate(&mut run, &mut stops);
-    let r = ride(&mut run, &mut stops, Play::Idle);
+    let start = run.at(MACHINE);
+    let id = run.placement(MACHINE);
+    let (mut lost_at, mut again) = (None, None);
+    let mut buffer = 0.0f32;
+    for _ in 0..9000 {
+        still(&mut run, &mut stops, [false; 4]);
+        match run.vm.local(id, "turnbuffer").map(|v| run.vm.value(v)) {
+            Some(Value::Float(b)) => buffer = buffer.max(b.abs()),
+            Some(Value::Int(b)) => buffer = buffer.max(b.unsigned_abs() as f32),
+            _ => {}
+        }
+        let at = run.world.actor(run.placed(MACHINE).0).unwrap().position;
+        let dead = matches!(
+            run.vm.local(id, "dead").map(|v| run.vm.value(v)),
+            Some(Value::Int(d)) if d != 0
+        );
+        if dead && lost_at.is_none() {
+            lost_at = Some((at, run.steps));
+        }
+        if lost_at.is_some() && !dead && at.distance(start) < 5.0 {
+            again = Some(run.steps);
+            break;
+        }
+        assert!(
+            !run.vm.removed(id),
+            "the idle ride ended at {at}, step {}",
+            run.steps
+        );
+    }
+    let (lost, when) = lost_at.expect("the ledges' turrets shot it down");
+    let again = again.expect("its ride again from its own start");
+    println!("idle: lost at {lost}, step {when}; again from its start at step {again}");
+    assert!(run.hero().hung, "still in it");
+    assert!(buffer < 1.0, "the torso turned by nobody's stick: {buffer}");
+    let r = ride(&mut run, &mut stops, Play::Fight);
+    println!("the ride again {} steps, fought", r.steps);
+    set_down(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:?}");
+}
+
+/// The machine's health as its combat info holds it (`Combat - Get
+/// Creature Info ` on `Active_Robot`); none once it's off.
+fn machine_health(run: &mut Run) -> Option<f32> {
+    let robot = global(run, "Active_Robot").filter(|v| *v != Value::Null)?;
+    let (_, back) = run
+        .with_host(|vm, host| {
+            vm.call_with(
+                None,
+                "Combat - Get Creature Info ",
+                &[("creature", robot)],
+                &["creature info"],
+                host,
+            )
+        })
+        .ok()?;
+    let info = run.vm.value(back.first().copied().flatten()?);
+    run.vm.field(info, "hp").map(|v| run.vm.value(v))?.as_f32()
+}
+
+/// The ledges' turrets standing (`Automaton_Turret` clones), where each is.
+fn turrets(run: &Run) -> Vec<Vec3> {
+    let t = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.name == "Automaton_Turret")
+        .map(|p| p.obj);
+    run.world
+        .actors()
+        .filter(|(_, a)| a.template.is_some() && a.template == t && !a.removed)
+        .map(|(_, a)| a.position)
+        .collect()
+}
+
+/// openspec AS.1842 (the as-209-area1 review): a kid who holds fire and
+/// turns the torso onto whatever shoots at him, never punching and never
+/// firing the shockwave, keeps the machine to the set-down. The aim: the
+/// nearest standing turret or fighter within 60 degrees of the torso's
+/// facing and 200 m, else the nearest within 160 m. The turrets hurt the
+/// machine on the way (300 a shot at the save's default difficulty).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_ride_fire_held_and_aimed_reaches_the_first_area() {
+    let mut stops = Vec::new();
+    let mut run = joined_209(&mut stops);
+    opening(&mut run, &mut stops, true);
+    calibrate(&mut run, &mut stops);
+    let id = run.placement(MACHINE);
+    let c = Stick::new(0.0, 0.0);
+    let (mut full, mut low, mut lost, mut read) = (None, f32::MAX, false, 0u32);
+    let shot = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.name == "Projectile_Automaton")
+        .map(|p| p.obj);
+    let mut shots = std::collections::HashSet::new();
+    for _ in 0..9000 {
+        if run.vm.removed(id) && !run.hero().hung {
+            break;
+        }
+        let mut seen = turrets(&run);
+        seen.extend(
+            FIGHTERS
+                .iter()
+                .filter(|n| !matches!(behaviour(&run, n).as_str(), "asleep" | "removed" | "-"))
+                .filter_map(|n| run.world.actor(run.placed(n).0).map(|a| a.position)),
+        );
+        let right = torso(&run)
+            .and_then(|(from, facing)| {
+                let bearing = |p: &Vec3| {
+                    let want = (p.x - from.x).atan2(p.z - from.z).to_degrees();
+                    let off = (want - facing + 540.0).rem_euclid(360.0) - 180.0;
+                    (off, Vec3::new(p.x - from.x, 0.0, p.z - from.z).length())
+                };
+                let near = |ok: &dyn Fn(f32, f32) -> bool| {
+                    seen.iter()
+                        .map(bearing)
+                        .filter(|(o, d)| ok(*o, *d))
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                };
+                near(&|o, d| o.abs() < 60.0 && d < 200.0).or_else(|| near(&|_, d| d < 160.0))
+            })
+            .map_or(c, |(off, _)| Stick::new((-off / 5.0).clamp(-1.0, 1.0), 0.0));
+        step(&mut run, &mut stops, c, right, [true, false, false, false]);
+        lost |= matches!(
+            run.vm.local(id, "dead").map(|v| run.vm.value(v)),
+            Some(Value::Int(d)) if d != 0
+        );
+        shots.extend(
+            run.world
+                .actors()
+                .filter(|(_, a)| a.template.is_some() && a.template == shot)
+                .map(|(h, _)| h),
+        );
+        if let Some(h) = machine_health(&mut run) {
+            full.get_or_insert(h);
+            low = low.min(h);
+            read += 1;
+        }
+    }
+    let full = full.expect("the machine's health read");
     println!(
-        "idle ride {} steps, {} copters killed, turn buffer {:.1}",
-        r.steps, r.killed, r.buffer
+        "fire held and aimed: health {full} down to {low} at its lowest, read {read} steps, {} turret shots, lost {lost}",
+        shots.len()
     );
-    assert_eq!(r.killed, 0, "nothing shot");
-    assert_eq!(r.flew, 0.0, "no shot");
-    assert_eq!(r.bombs, 0, "no shockwave");
-    assert!(
-        r.buffer < 1.0,
-        "the torso turned by nobody's stick: {}",
-        r.buffer
-    );
+    assert!(shots.len() >= 10, "the turrets shot at it: {}", shots.len());
+    assert!(read > 1000, "its health read along the ride: {read}");
+    assert!(!lost, "the machine kept");
+    assert!(low <= full - 1500.0, "the turrets hurt it: {full} to {low}");
     set_down(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
 }
@@ -429,7 +878,7 @@ fn level_209s_first_machine_lost_starts_its_ride_again() {
     let reset_to = reset_to.expect("back at its start");
     assert!(run.hero().hung, "still in it");
     println!("lost at {before}, again from {reset_to}");
-    let r = ride(&mut run, &mut stops, Play::Idle);
+    let r = ride(&mut run, &mut stops, Play::Fight);
     println!("the ride again {} steps", r.steps);
     set_down(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
@@ -472,10 +921,550 @@ fn level_209s_figure_lifted_mid_ride_rides_on_to_the_first_area() {
         after.length() < before.length() + 2.0,
         "on the torso where he rode: {after} against {before}"
     );
-    let r = ride(&mut run, &mut stops, Play::Idle);
+    let r = ride(&mut run, &mut stops, Play::Charge);
     println!("the ride on {} steps", r.steps);
     set_down(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
+}
+
+/// openspec AS.1863: R1 in the machine, its power charged. The TV's attack
+/// table raises the second action (the punch) on R1, and the machine reads
+/// `r1 button` by name for its shockwave too; but its input starts the
+/// punch on the second action and ends that tick there, before the
+/// shockwave's check, so one R1 press punches alone and keeps the power.
+/// The right face then fires the shockwave and spends 50.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_r1_in_the_machine_punches_and_the_right_face_fires_its_shockwave() {
+    let mut stops = Vec::new();
+    let mut run = joined_209(&mut stops);
+    opening(&mut run, &mut stops, true);
+    calibrate(&mut run, &mut stops);
+    let id = run.placement(MACHINE);
+    let power = |run: &Run| match run.vm.local(id, "powervalue").map(|v| run.vm.value(v)) {
+        Some(Value::Int(p)) => p,
+        _ => 0,
+    };
+    let c = Stick::new(0.0, 0.0);
+    let mut charged = false;
+    for k in 0..6000u32 {
+        // Fire held and a punch every 1.5 s, as Play::Charge: the fist
+        // bursts the generators.
+        let right = aim(&run).unwrap_or(c);
+        step(
+            &mut run,
+            &mut stops,
+            c,
+            right,
+            [true, k % 90 == 45, false, false],
+        );
+        if power(&run) >= 100 {
+            charged = true;
+            break;
+        }
+    }
+    assert!(charged, "the generators filled its power");
+    // Let the burst's own beat pass, then one R1 press, as the TV's table
+    // raises it: the second action with R1 held.
+    for _ in 0..30 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let bomb = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.name == "SmartBombActor")
+        .map(|p| p.obj);
+    let bombs = |run: &Run| {
+        run.world
+            .actors()
+            .filter(|(_, a)| a.template.is_some() && a.template == bomb && !a.removed)
+            .count()
+    };
+    let punch = |run: &Run| match run.vm.local(id, "punchsequence").map(|v| run.vm.value(v)) {
+        Some(Value::Int(p)) => p,
+        _ => 0,
+    };
+    let before = power(&run);
+    assert_eq!(bombs(&run), 0, "no shockwave before the press");
+    assert_eq!(punch(&run), 0, "no punch before the press");
+    step_shoulders(
+        &mut run,
+        &mut stops,
+        c,
+        c,
+        [false, true, false, false],
+        [false, true, false, false],
+    );
+    let (mut punched, mut fired) = (false, false);
+    for _ in 0..60 {
+        punched |= punch(&run) != 0;
+        fired |= bombs(&run) > 0;
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!(
+        "power {before} before R1, {} after; punched {punched}, shockwave {fired}",
+        power(&run)
+    );
+    assert!(punched, "R1 punched");
+    assert!(!fired, "R1 fired no shockwave");
+    assert_eq!(power(&run), before, "its power kept");
+    // The punch played out, the right face: the shockwave.
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    still(&mut run, &mut stops, [false, false, true, false]);
+    let mut fired = false;
+    for _ in 0..60 {
+        fired |= bombs(&run) > 0;
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!("the right face: shockwave {fired}, power {}", power(&run));
+    assert!(fired, "the right face fired the shockwave");
+    assert_eq!(power(&run), before - 50, "the shockwave spent 50");
+    assert!(stops.is_empty(), "{stops:?}");
+}
+
+/// The opening skipped, the ride fought through and the arrival played:
+/// on foot in the first area as `character` (Eruptor by default).
+fn in_the_first_area(character: Option<Character>, stops: &mut Vec<String>) -> Run {
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_209,
+        Setup {
+            character,
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    opening(&mut run, stops, true);
+    calibrate(&mut run, stops);
+    ride(&mut run, stops, Play::Fight);
+    set_down(&mut run, stops);
+    run
+}
+
+/// openspec AS.1803: Setup_001 from the level's real start, no put. Set
+/// down in the first area, the arrival played, his own attacks take on
+/// the lobber and its five Chompies as its controller wakes them (the
+/// lobber's intro first); all six beaten, the controller takes itself off.
+/// Nothing stops. What it cost him printed.
+fn setup_001_won(character: Option<Character>) {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area(character, &mut stops);
+    let start = run.steps;
+    let f = fight_to(
+        &mut run,
+        &mut stops,
+        &SETUP_001_FOES,
+        &[SETUP_001],
+        Vec3::new(134.0, 19.8, 705.0),
+        6000,
+        &|r: &Run| behaviour(r, SETUP_001) == "removed",
+    );
+    for (s, n, b) in &f.log {
+        println!("  {s} {n} {b}");
+    }
+    println!(
+        "Setup_001 over {} steps on (played {}), scenes {:?}, health {:?}",
+        run.steps - start,
+        f.played,
+        f.scenes,
+        f.health
+    );
+    assert!(f.ended, "Setup_001 won");
+    assert!(
+        f.scenes.iter().any(|(_, n)| n == "209_IGC_Arkeyan_Lobber"),
+        "the lobber's intro: {:?}",
+        f.scenes
+    );
+    for n in SETUP_001_FOES {
+        assert!(
+            f.log.iter().any(|(_, m, b)| m == n && b == "battle"),
+            "{n} fought him"
+        );
+        assert_eq!(behaviour(&run, n), "removed", "{n} beaten");
+    }
+    assert!(f.health.1 > 0.0, "he stands: {:?}", f.health);
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1803: Setup_001 won by a level-1 Eruptor.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_setup_001_won_by_eruptor() {
+    setup_001_won(None);
+}
+
+/// openspec AS.1803: Setup_001 won by Tree Rex's scripts and attacks, on
+/// this bench's hero body, which is Eruptor's for every hero (a ball 0.86 m
+/// across): his own Giant's body in the seat, the arrival's jump, the yard's
+/// edges and the lobber's ledge is the TV's word, not this test's.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_setup_001_won_by_tree_rex() {
+    setup_001_won(Some(TREE_REX));
+}
+
+/// The player notifications up now (openspec AS.1910), each by its
+/// string's name.
+fn lessons_up(run: &Run) -> Vec<String> {
+    guacamole::announcements::lessons(&run.vm, &run.world)
+        .into_iter()
+        .map(|l| match l.string {
+            Value::Object(o) => run.vm.program().name_of(o).unwrap_or("?").to_owned(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// What stands in the machine's way for its fist: the arches, the tunnels
+/// and the bridges, the first ride's punch targets on its path.
+const PUNCH_TARGETS: [&str; 9] = [
+    "Platform_Bridge(1)",
+    "Platform_Bridge(2)",
+    "Arch_template(1)",
+    "Arch_template(2)",
+    "Arch_template(3)",
+    "Arch_template(4)",
+    "Tunnel_01",
+    "Tunnel_01(1)",
+    "Tunnel_01(2)",
+];
+
+/// The first ride's lessons in the order the level's controller teaches
+/// them (`LavaWalk_Controller.ai`'s walkthrough): fire, punch, turn, then
+/// once its power is up the shockwave and the generators.
+const LESSONS: [&str; 5] = [
+    "Hint_01_FireButton_PS3",
+    "Hint_02_PunchButton_PS3",
+    "Hint_03_Turn_360",
+    "Hint_04_Shockwave_PS3",
+    "Hint_05_Generators",
+];
+
+/// openspec AS.1910: the opening skipped, its skip line comes up and goes;
+/// along the first ride fought as [`Play::Fight`] fights it, each lesson
+/// comes up once, in its order, stays a few seconds and goes down, the
+/// punch's before the machine comes within reach of the first thing on its
+/// path a punch breaks, and nothing is up as it sets him down.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_ride_lessons_come_up_at_their_moments_and_go_down() {
+    let mut stops = Vec::new();
+    let mut run = joined_209(&mut stops);
+    let mut up: Vec<(String, u32, Option<u32>)> = Vec::new();
+    // Each lesson's words as read, by its name (its own, not another's),
+    // and the steps a line read up while a scene held the screen.
+    let words: std::cell::RefCell<HashMap<String, String>> = Default::default();
+    let under: std::cell::RefCell<Vec<u32>> = Default::default();
+    let track = |run: &Run, up: &mut Vec<(String, u32, Option<u32>)>| {
+        let now = lessons_up(run);
+        let scene = cutscene_name(run).is_some() || guacamole::anchors::scene_holds(&run.vm);
+        if scene && !now.is_empty() {
+            under.borrow_mut().push(run.steps);
+        }
+        for (n, l) in now
+            .iter()
+            .zip(guacamole::announcements::lessons(&run.vm, &run.world))
+        {
+            words
+                .borrow_mut()
+                .entry(n.clone())
+                .or_insert_with(|| l.text.unwrap_or_default());
+        }
+        for l in &now {
+            if !up.iter().any(|(n, _, end)| n == l && end.is_none()) {
+                up.push((l.clone(), run.steps, None));
+            }
+        }
+        for (n, _, end) in up.iter_mut() {
+            if end.is_none() && !now.contains(n) {
+                *end = Some(run.steps);
+            }
+        }
+    };
+    let c = Stick::new(0.0, 0.0);
+    for k in 0..1500u32 {
+        still(&mut run, &mut stops, [false, false, false, k % 20 == 10]);
+        track(&run, &mut up);
+        if run.hero().hung
+            && cutscene_name(&run).is_none()
+            && turret::view(&run.vm, &run.world).is_some()
+        {
+            break;
+        }
+    }
+    calibrate(&mut run, &mut stops);
+    track(&run, &mut up);
+    let id = run.placement(MACHINE);
+    let mut reached: HashMap<&str, u32> = HashMap::new();
+    for k in 0..12_000u32 {
+        if run.vm.removed(id) && !run.hero().hung {
+            break;
+        }
+        let actions = [true, k % 90 == 45, k % 300 == 150, false];
+        let right = aim(&run).unwrap_or(c);
+        step(&mut run, &mut stops, c, right, actions);
+        track(&run, &mut up);
+        if let Some((at, _)) = torso(&run) {
+            for t in PUNCH_TARGETS {
+                if run.at(t).distance(at) < 40.0 {
+                    reached.entry(t).or_insert(run.steps);
+                }
+            }
+        }
+    }
+    let down = run.steps;
+    for _ in 0..240 {
+        still(&mut run, &mut stops, [false; 4]);
+        track(&run, &mut up);
+    }
+    println!("lessons {up:?}");
+    let mut first = reached.iter().collect::<Vec<_>>();
+    first.sort_by_key(|(_, s)| **s);
+    println!("in reach of a punch: {first:?}; set down at {down}");
+    assert_eq!(
+        up.first().map(|u| u.0.as_str()),
+        Some("Hint_Dam1"),
+        "the skip's line"
+    );
+    let ride: Vec<&(String, u32, Option<u32>)> = up.iter().skip(1).collect();
+    assert_eq!(
+        ride.iter().map(|u| u.0.as_str()).collect::<Vec<_>>(),
+        LESSONS,
+        "each once, in order"
+    );
+    for (n, from, to) in &up {
+        let to = to.unwrap_or_else(|| panic!("{n} never went down"));
+        assert!(
+            (120..=400).contains(&(to - from)),
+            "{n} up {} steps",
+            to - from
+        );
+    }
+    let punch = ride[1].1;
+    let (target, at) = first.first().expect("something on its path in reach");
+    assert!(
+        punch < **at,
+        "the punch's lesson at {punch}, {target} in reach at {at}"
+    );
+    assert!(lessons_up(&run).is_empty(), "none left up");
+    // The review's bends (as-209-teach-review): each lesson reads words of
+    // its own (a read that gave every lesson one line passed the order
+    // above), and none reads up while a scene holds the screen.
+    let words = words.into_inner();
+    let mut seen: Vec<&String> = Vec::new();
+    for n in LESSONS {
+        let w = words.get(n).unwrap_or_else(|| panic!("{n} read no words"));
+        assert!(!w.trim().is_empty(), "{n} read empty");
+        assert!(!seen.contains(&w), "{n} read another lesson's words");
+        seen.push(w);
+    }
+    assert_eq!(under.into_inner(), Vec::<u32>::new(), "up under a scene");
+    assert!(stops.is_empty(), "{stops:?}");
+}
+
+/// The first area's timer door and its two eyes (openspec AS.1890).
+const DOOR_1: &str = "Timer_Door_Template(3)";
+const EYES_1: [&str; 2] = ["Timer_Eyeball_Template(10)", "Timer_Eyeball_Template(11)"];
+
+/// An eye open to a hit: up and its hurt check waiting (`damagestate` 0).
+fn eye_open(run: &Run, eye: &str) -> bool {
+    matches!(
+        run.vm
+            .local(run.placement(eye), "damagestate")
+            .map(|v| run.vm.value(v)),
+        Some(Value::Int(0))
+    )
+}
+
+/// The door open by its script: both eyes shut within its countdown sink
+/// it its own height and take its body off for one more countdown, then it
+/// rises again. Read off the door itself: more than 2 m under its file's
+/// place.
+fn door_open(run: &Run) -> bool {
+    let (h, file) = run.placed(DOOR_1);
+    run.world
+        .actor(h)
+        .is_some_and(|a| a.position.y < file.y - 2.0)
+}
+
+/// The door's countdown now, its time left and its whole time, seconds:
+/// the `Timer_Object` clone its `timerref` holds, its `UI - Create Timer`
+/// structure; none while no countdown runs.
+fn door_clock(run: &Run) -> Option<(f32, f32)> {
+    let d = run.placement(DOOR_1);
+    let Value::Entity(h) = run.vm.value(run.vm.local(d, "timerref")?) else {
+        return None;
+    };
+    let p = run.vm.placement_of(h).filter(|p| !run.vm.removed(*p))?;
+    let timer = run.vm.value(run.vm.local(p, "localstructure")?);
+    let left = run
+        .vm
+        .value(run.vm.field(timer, "time remaining")?)
+        .as_f32()?;
+    let init = run.vm.value(run.vm.field(timer, "init time")?).as_f32()?;
+    Some((left, init))
+}
+
+/// openspec AS.1890: from the level's real start, Setup_001 won, Eruptor's
+/// own attacks shut the timer door's two eyes, the nearest open one each
+/// time; a shut eye opens again once the door's countdown runs out, so he
+/// goes round until both are shut within it. The door sinks open for its
+/// time and he walks on through it, south; if it rises before he's through
+/// he goes round again. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_timer_door_opens_to_his_attacks() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area(None, &mut stops);
+    let f = fight_to(
+        &mut run,
+        &mut stops,
+        &SETUP_001_FOES,
+        &[SETUP_001],
+        Vec3::new(134.0, 19.8, 705.0),
+        6000,
+        &|r: &Run| behaviour(r, SETUP_001) == "removed",
+    );
+    assert!(f.ended, "Setup_001 won");
+    let from = run.steps;
+    let (mut shut, mut opened, mut misses) = (0u32, 0u32, 0i32);
+    let past = |r: &Run| r.hero().pivot.z < 690.0;
+    let through = Vec3::new(136.0, 19.9, 684.0);
+    // The door's countdown read each step (the review's pin, below), and
+    // the step it first sank.
+    let clock: std::cell::RefCell<Vec<(u32, f32, f32)>> = Default::default();
+    let sank: std::cell::Cell<Option<u32>> = Default::default();
+    let tick = |r: &Run| {
+        if let Some((left, init)) = door_clock(r) {
+            clock.borrow_mut().push((r.steps, left, init));
+        }
+        if sank.get().is_none() && door_open(r) {
+            sank.set(Some(r.steps));
+        }
+    };
+    for _ in 0..80 {
+        if past(&run) {
+            break;
+        }
+        if door_open(&run) {
+            opened += 1;
+            let f = fight_to(&mut run, &mut stops, &[], &[], through, 900, &|r: &Run| {
+                tick(r);
+                past(r) || !door_open(r)
+            });
+            println!("door open, walked to {} ({})", run.hero().pivot, f.ended);
+            continue;
+        }
+        let me = run.hero().pivot;
+        let Some(eye) = EYES_1
+            .iter()
+            .filter(|e| eye_open(&run, e))
+            .min_by(|a, b| run.at(a).distance(me).total_cmp(&run.at(b).distance(me)))
+        else {
+            for _ in 0..30 {
+                still(&mut run, &mut stops, [false; 4]);
+            }
+            continue;
+        };
+        let at = run.at(eye);
+        let f = fight_to(&mut run, &mut stops, &[eye], &[], at, 1500, &|r: &Run| {
+            tick(r);
+            !eye_open(r, eye) || door_open(r)
+        });
+        shut += u32::from(f.ended);
+        if let Some(Value::Int(n)) = run
+            .vm
+            .local(run.placement(DOOR_1), "times_failed")
+            .map(|v| run.vm.value(v))
+        {
+            misses = n;
+        }
+        println!(
+            "{eye} shut {} at step {}, misses {misses}",
+            f.ended, run.steps
+        );
+    }
+    println!(
+        "past the door at {} after {} steps: {shut} eyes shut, opened {opened} times, {misses} misses",
+        run.hero().pivot,
+        run.steps - from
+    );
+    assert!(opened > 0, "the door opened");
+    assert!(past(&run), "past the door: {}", run.hero().pivot);
+    // Its window is one countdown: it rises again and its eyes open, the
+    // way shut once more behind him.
+    // Its time in steps (the review's pin): `UI - Create Timer` counts
+    // `time remaining` down by `combat control data`'s game time a frame,
+    // 1/60 s a step on our loop, from the door's `Door_Time` (6.0 on 209,
+    // the level's own global) and 0.05 more a miss; so 6 s is 360 steps,
+    // and the door rises within its countdown and the slides' 0.75 s
+    // after the window's timer starts.
+    let door_time = match global(&run, "Door_Time") {
+        Some(Value::Float(t)) => t,
+        Some(Value::Int(t)) => t as f32,
+        other => panic!("Door_Time {other:?}"),
+    };
+    assert_eq!(door_time, 6.0, "209's Door_Time");
+    let mut rose = None;
+    for _ in 0..900 {
+        still(&mut run, &mut stops, [false; 4]);
+        tick(&run);
+        if !door_open(&run) && EYES_1.iter().all(|e| eye_open(&run, e)) {
+            rose = Some(run.steps);
+            break;
+        }
+    }
+    println!("the door up again, its eyes open, at {rose:?}");
+    assert!(rose.is_some(), "the door rose and its eyes opened");
+    let clock = clock.into_inner();
+    let sank = sank.get().expect("the door sank");
+    // Each countdown's whole time is the door's 6 s and 0.05 s a miss.
+    for &(at, _, init) in &clock {
+        let k = (init - door_time) / 0.05;
+        assert!(
+            k > -1e-3 && (k - k.round()).abs() < 1e-3,
+            "a countdown of {init} s at {at}"
+        );
+    }
+    // The window's countdown: the one read after the door sank.
+    let window: Vec<&(u32, f32, f32)> = clock.iter().filter(|c| c.0 >= sank).collect();
+    let init = window.first().expect("the window's countdown read").2;
+    assert!(
+        (init - (door_time + 0.05 * misses as f32)).abs() < 1e-4,
+        "its time {init} against {door_time} and {misses} misses"
+    );
+    for w in clock.windows(2) {
+        let ((a, l0, _), (b, l1, _)) = (w[0], w[1]);
+        if b == a + 1 && l1 > 0.0 {
+            // A step counts 1/60 s or, the step it's made, nothing.
+            assert!(
+                (l0 - l1 - 1.0 / 60.0).abs() < 1e-4 || l0 == l1,
+                "one step counts 1/60 s: {l0} to {l1} at {b}"
+            );
+        }
+    }
+    let counted = window.iter().filter(|c| c.1 > 0.0).count() as f32;
+    assert!(
+        (counted - init * 60.0).abs() <= 2.0,
+        "the window counted {counted} steps, its time {init} s"
+    );
+    let held = rose.unwrap() - sank;
+    println!("the door down {held} steps, its countdown {counted} of them");
+    assert!(
+        (held as f32) <= init * 60.0 + 45.0 + 240.0,
+        "the door rose {held} steps after it sank, its time {init} s"
+    );
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
 }
 
 /// The run as [`joined_209`], with `character` on the portal in Eruptor's
@@ -499,9 +1488,11 @@ fn joined_209_as(stops: &mut Vec<String>, character: Character) -> Run {
 /// openspec AS.1872's lane: a Giant in the first war machine. Tree Rex,
 /// hung in the machine by the opening, rides on his capsule at the scale
 /// the seat's script sets (65 % of his own here, against his 100 % on
-/// foot), is carried the whole first ride idle without the ride stalling on
-/// his body, and is set down on foot in the first area on his full capsule
-/// (the original's walk body, AS.1872), walking on. Nothing stops.
+/// foot), is carried the whole first ride without the ride stalling on his
+/// body, and is set down on foot in the first area on his full capsule (the
+/// original's walk body, AS.1872), walking on. Nothing stops. The pad fights
+/// the ride by the bench's rule: with the ledges listed (AS.1842) an idle
+/// ride loses the machine to its turrets, whoever sits in it.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_209s_first_ride_carries_a_giant_to_the_first_area() {
@@ -517,8 +1508,8 @@ fn level_209s_first_ride_carries_a_giant_to_the_first_area() {
         .unwrap_or_default();
     println!("in the seat {seated:?}, scale {scale:?}");
     calibrate(&mut run, &mut stops);
-    let r = ride(&mut run, &mut stops, Play::Idle);
-    println!("a Giant's idle ride {} steps", r.steps);
+    let r = ride(&mut run, &mut stops, Play::Fight);
+    println!("a Giant's ride {} steps", r.steps);
     set_down(&mut run, &mut stops);
     let walking = *run.hero().solid();
     println!("set down on {walking:?}");

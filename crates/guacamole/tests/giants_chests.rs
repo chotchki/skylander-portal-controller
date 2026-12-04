@@ -448,7 +448,8 @@ fn beside(s: &mut Story, at: Vec3) -> Vec3 {
 /// scene ends (level 201's landing), whatever set him down before it. One
 /// that hands him into a turret (level 209's war machine, openspec AS.1802)
 /// is over once that turret sets him down: its calibration taken on the
-/// left stick, its ride left to run.
+/// left stick, its ride fought as a kid rides it, and the first area's
+/// arrival played (openspec AS.1842, AS.1803).
 fn past_the_intro(s: &mut Story) {
     let cutscene = s.run.vm.program().global_named("Cutscene State").unwrap();
     for _ in 0..3600 {
@@ -461,18 +462,40 @@ fn past_the_intro(s: &mut Story) {
     for _ in 0..60 {
         s.step([false; 4]);
     }
-    for _ in 0..12_000 {
+    let mut rode = false;
+    for k in 0..12_000u32 {
         let Some(v) = guacamole::turret::view(&s.run.vm, &s.run.world) else {
-            return;
+            break;
         };
-        let stick = match (v.calibration, v.pointer) {
-            (Some(at), Some(p)) => Stick::new(
-                ((at[0] - p[0]) / 40.0).clamp(-1.0, 1.0),
-                (-(at[1] - p[1]) / 40.0).clamp(-1.0, 1.0),
+        rode = true;
+        // Calibrated by the left stick, then fire held and a punch every
+        // 1.5 s, as a kid rides it: since AS.1842 the ledges' turrets take
+        // an idle machine back to its start.
+        let (stick, actions) = match (v.calibration, v.pointer) {
+            (Some(at), Some(p)) => (
+                Stick::new(
+                    ((at[0] - p[0]) / 40.0).clamp(-1.0, 1.0),
+                    (-(at[1] - p[1]) / 40.0).clamp(-1.0, 1.0),
+                ),
+                [false; 4],
             ),
-            _ => Stick::new(0.0, 0.0),
+            _ => (Stick::new(0.0, 0.0), [true, k % 90 == 45, false, false]),
         };
-        s.act(stick, [false; 4]);
+        s.act(stick, actions);
+    }
+    if !rode {
+        return;
+    }
+    // The arrival the first area's controller plays as the ride sets him
+    // down (openspec AS.1803), waited out: after its scene the controller
+    // moves a player more than 10 ft off his landing spot back onto it,
+    // then settles to wait on the area's lock.
+    let area = s.run.placed("AreaSetup_1_First").0;
+    for _ in 0..3600 {
+        if s.behaviour(area).as_deref() == Some("wait") {
+            break;
+        }
+        s.step([false; 4]);
     }
 }
 

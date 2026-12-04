@@ -176,6 +176,9 @@ pub struct TvSnapshot {
     pub held_band: Option<crate::held_band::HeldBandReport>,
     /// The words the scripts put up over a level (openspec AS.131).
     pub announce: Option<crate::announce::AnnounceReport>,
+    /// The player notifications drawn (openspec AS.1910): a level's
+    /// lessons, a skipped scene's line.
+    pub lessons: Option<crate::lessons::LessonReport>,
     /// The turret the scripts run (openspec AS.76): its state, pointer,
     /// calibration and the padlocks hit; none with none active.
     pub turret: Option<guacamole::turret::TurretView>,
@@ -1373,6 +1376,7 @@ fn mirror_tv(
             Option<Res<crate::script_sprites::SpriteReport>>,
             Option<Res<guacamole::scripts::ScriptRuntime>>,
             Option<Res<crate::cutscene_fade::Fade>>,
+            Option<Res<crate::lessons::LessonReport>>,
         ),
     ),
     #[cfg(any(feature = "test-hooks", test))] flag_near: Option<Res<crate::flag_near::NearShot>>,
@@ -1437,6 +1441,7 @@ fn mirror_tv(
             .cloned(),
         held_band: story.3.as_deref().filter(|b| b.title.is_some()).cloned(),
         announce: story.4.as_deref().cloned(),
+        lessons: story.9.as_deref().cloned(),
         turret: story.5.as_deref().and_then(|t| t.0.clone()),
         sprites: story.6.as_deref().cloned(),
         ship_parts: story

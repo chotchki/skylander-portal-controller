@@ -53,6 +53,7 @@ mod hud;
 mod input;
 mod intro;
 mod intro_player;
+mod lessons;
 mod level;
 mod level_choice;
 #[cfg(feature = "played-lock-puzzles")]
@@ -679,6 +680,8 @@ fn run_tv(
             // AS.88: the header's band over a held level.
             held_band::HeldBandPlugin,
             announce::AnnouncePlugin,
+            // AS.1910: the player notifications, a level's lessons among them.
+            lessons::LessonsPlugin,
             // AS.76: a turret's pointer over the level.
             turret_hud::TurretHudPlugin,
             // AS.99: the scripts' own sprites over the level.
