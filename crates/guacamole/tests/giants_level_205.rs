@@ -520,6 +520,17 @@ fn fight(
     })
 }
 
+thread_local! {
+    /// Whether [`fight_to`] holds a route stale as it was made for a quarter
+    /// second rather than making it again every step (openspec AS.1940).
+    /// Off by default: the walks laid on the old rule are path-sensitive
+    /// past it (with it on from the galleon, Tree Rex ends Setup_003 73
+    /// steps sooner elsewhere and Eruptor, put back on there, can't fire the
+    /// push cannon), so it's on only where a Giant walks on past Setup_003
+    /// ([`on_to_setup_004`] with `giant`), until AS.1950 lays them again.
+    static HOLD_STALE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// [`fight`], over once `done` holds rather than once the controller goes
 /// (`controller` still logged).
 fn fight_to(
@@ -605,8 +616,9 @@ fn fight_to(
             continue;
         }
         // Over the flood's cells to it, the route made again each 1.5 s or
-        // as its end falls 3 m off what it chases; one that was that far off
-        // as it was made, at most each quarter second (openspec AS.1940):
+        // as its end falls 3 m off what it chases; under [`HOLD_STALE`], for
+        // a hero wider than Eruptor, one that was that far off as it was
+        // made at most each quarter second (openspec AS.1940):
         // where no cell lies within 3 m of it (a Giant's body fits none by
         // 205's first heavy Biclops, 4.4 m short) it was made again every
         // step from where he stood, its cells anchored at him, and its way
@@ -615,7 +627,9 @@ fn fight_to(
         let stale = route.last().is_none_or(|e: &Vec3| e.distance(target) > 3.0);
         if routed + 90 <= run.steps || stale && (!short || routed + 15 <= run.steps) {
             route = way_to(run, me, target).0;
-            short = route.last().is_none_or(|e: &Vec3| e.distance(target) > 3.0);
+            short = HOLD_STALE.get()
+                && wider > 0.0
+                && route.last().is_none_or(|e: &Vec3| e.distance(target) > 3.0);
             (routed, next) = (run.steps, 0);
         }
         let aim = if far <= 4.0 + wider || route.is_empty() {
@@ -4580,6 +4594,7 @@ fn on_to_setup_004(setup: Setup, giant: bool) -> AtCali {
     // 205's end are Eruptor's from here and say nothing of a Giant.
     if giant {
         assert_eq!(run.toy, TREE_REX.toy, "Tree Rex still in");
+        HOLD_STALE.set(true);
     } else {
         run.swap_back()
             .unwrap_or_else(|h| panic!("the swap back: {h}"));
