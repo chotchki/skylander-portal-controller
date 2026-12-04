@@ -1,4 +1,4 @@
-//! Level 209 (openspec AS.1801, AS.1802), as [`crate::level_208`] lists
+//! Level 209 (openspec AS.1801, AS.1802, AS.1842, AS.1803), as [`crate::level_208`] lists
 //! 208's: what of the level's own scripts it needs, by placement name.
 //!
 //! The level opens in a war machine and rides it up a dry canyon to its
@@ -47,6 +47,23 @@
 //!   (`SmartBombActor`, 50 power) is a sphere grown out of the torso that
 //!   kills the small copters, breaks the platforms, arches and tunnels,
 //!   destroys the copters' shots and shells the runners it meets.
+
+//! - **The first area on foot** ([`AREA_1`], [`WAY`], openspec AS.1803).
+//!   The area's controller (`AreaSetup_1_First`, `209_AreaSetup_1.ai`) stands
+//!   at the set-down and wakes as he lands: seeing the first machine gone it
+//!   sets the area's gates asleep, sets his restart spot there and plays the
+//!   arrival (`209_FirstDamArrival`: a war machine prop lands by the dam,
+//!   both players ride it and jump down to `_Init_Temp(1)`'s waypoints),
+//!   then lets the gates be and opens Setup_001. Setup_001's controller,
+//!   with a player within 125 ft of its lobber, plays the lobber's intro,
+//!   walks it along its path and sets it and five Chompies on him; with
+//!   all six beaten it takes itself off. Past it the way south stands
+//!   behind a timer door whose eyeballs his attacks don't yet reach
+//!   (openspec AS.1890). The controller also waits on the area's lock
+//!   (`Lock_Template_2`): won, it opens the dam and wakes the second
+//!   machine.
+
+use crate::scripts::Encounter;
 
 /// The archive the story reaches after 208 (openspec AS.1800).
 pub const LEVEL: &str = "level_209_giantrobot";
@@ -154,6 +171,41 @@ pub const RIDE_1_LEDGES: [&str; 60] = [
     "Cave_Damage_Controller",
 ];
 
+/// The first area's controller, Setup_001's controller and the arrival's
+/// props by name (openspec AS.1803), listed and never walked: the dam's
+/// war machine prop (`209_DamRobot.ai`) and the templates the arrival
+/// clones, its flying machine and the machine's body props.
+pub const AREA_1: [&str; 6] = [
+    "AreaSetup_1_First",
+    "Setup_001_Controller",
+    "Prop_CS_WarMachine_FirstDam",
+    "PandoranWarMachine_DamArrivalIGC",
+    "PandoranWarMachine_BodyProp",
+    "PandoranWarMachine_BodyProp2",
+];
+
+/// [`AREA_1`] on 209 alone.
+pub fn area_1(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    AREA_1.iter().copied().filter(move |_| on)
+}
+
+/// The first area's foes, walked (openspec AS.1803): Setup_001's lobber and
+/// its five Chompies (`Setup_001_Enemies`).
+pub const WAY: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_PandoranLobber(1)",
+        "Enemy_Chompy(1)",
+        "Enemy_Chompy(2)",
+        "Enemy_Chompy(3)",
+        "Enemy_Chompy(4)",
+        "Enemy_Chompy(5)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
 /// [`RIDE_1`], [`RIDE_1_FOES`] and [`RIDE_1_LEDGES`] on 209 alone.
 pub fn ride_1(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
@@ -179,9 +231,36 @@ mod tests {
             RIDE_1.len() + RIDE_1_FOES.len() + RIDE_1_LEDGES.len(),
             "every name"
         );
+        assert_eq!(area_1(LEVEL).collect::<Vec<_>>(), AREA_1);
         for other in ["level_208_ice", "level_203_the_machine", "level_201"] {
             assert_eq!(opening(other).count(), 0, "{other}");
             assert_eq!(ride_1(other).count(), 0, "{other}");
+            assert_eq!(area_1(other).count(), 0, "{other}");
+        }
+    }
+
+    /// openspec AS.1803: the first area's controller and Setup_001's are on
+    /// 209's listing and no other's, and its six foes are walked as 209's
+    /// encounter, on 209 alone.
+    #[test]
+    fn the_first_areas_fight_is_209s_alone() {
+        use crate::scripts::{Files, encounters, level_config};
+        use guac_script::Mode;
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert!(encounters(LEVEL).any(|e| *e == WAY));
+        for name in AREA_1.iter().chain(WAY.placements) {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        for other in ["level_208_ice", "level_214_tutotial_2"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert!(encounters(other).all(|e| *e != WAY), "{other}");
+            for name in AREA_1 {
+                assert!(
+                    !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
+                    "{name} on {other}"
+                );
+            }
         }
     }
 }
