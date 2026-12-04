@@ -3409,3 +3409,102 @@ fn flynn_past_203(stage: &str) {
         stops.iter().map(ToString::to_string).collect::<Vec<_>>()
     );
 }
+
+/// openspec AS.1877: what read as a fall off the hub's deck (a hero 365 m
+/// from where a walk west from Cali began, `flynns_send_past_203_...`'s
+/// fourth heading) is her room's door. Walking south from her spot he goes
+/// through her door (`Transition_controller_Calis` fades out and in) and its
+/// warp lands him in her room, far above the deck, on its floor, the
+/// controller waiting for his way out; the test's next put raced the warp.
+/// Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_walk_south_from_calis_spot_takes_her_door_not_a_fall() {
+    println!("load at start: {}", load());
+    let (mut run, _found) = run_on_level(Mode::Play, HUB_1, setup(&[]));
+    let intro = run.placement(
+        STAGES
+            .iter()
+            .find(|(s, _)| *s == HUB_1)
+            .map(|(_, i)| *i)
+            .expect("the stage's intro"),
+    );
+    let definition = guacamole::story_save::definition(&run.vm, &run.world).expect("a definition");
+    run.vm.native_first(definition);
+    let mut stops: Vec<_> = run
+        .step_play_with(&mut |vm, id, _| {
+            if id == definition {
+                mark(vm, 11, true);
+            }
+            Ok(())
+        })
+        .unwrap();
+    stops.extend(run.step_play().unwrap());
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let joined = run.steps;
+    while !run.vm.removed(intro) || cutscene_name(&run).is_some() {
+        assert!(run.steps < joined + 18000, "the arrival never let him go");
+        stops.extend(run.step_play().unwrap());
+    }
+    let calis = |run: &Run| {
+        guacamole::interiors::states(&run.vm, &run.world)
+            .into_iter()
+            .find(|(n, _)| n == "Transition_controller_Calis")
+            .and_then(|(_, b)| b)
+    };
+    run.put(guac_motion::seam::Vec3::from_array(BY_CALI), 0.0);
+    run.bench.view = 180.0;
+    run.bench.hold_view = true;
+    run.bench.pads[0] = guacamole::script_engine::Pad {
+        stick: guac_motion::stick::Stick::new(0.0, 1.0),
+        actions: [false; 4],
+        connected: true,
+    };
+    let (mut faded, mut lowest) = (None, f32::MAX);
+    for _ in 0..600 {
+        stops.extend(run.step_play().unwrap());
+        lowest = lowest.min(run.hero().pivot.y);
+        if faded.is_none() && calis(&run).is_some_and(|b| b.starts_with("2.")) {
+            faded = Some(run.steps);
+            run.bench.pads[0].stick = guac_motion::stick::Stick::new(0.0, 0.0);
+        }
+        if !run.world.landed.is_empty() {
+            break;
+        }
+    }
+    for _ in 0..120 {
+        if calis(&run).is_some_and(|b| b.starts_with("3.")) {
+            break;
+        }
+        stops.extend(run.step_play().unwrap());
+    }
+    let at = run.hero().pivot;
+    let below = guac_motion::ground::ray(
+        &run.bench.world,
+        at + guac_motion::seam::Vec3::Y,
+        guac_motion::seam::Vec3::NEG_Y,
+        3.0,
+        &[HERO_BODY],
+    );
+    println!(
+        "her door from step {faded:?}; landed {:?}; him at {at}, ground {:?}, lowest before {lowest:.2}; controller {:?}",
+        run.world
+            .landed
+            .iter()
+            .map(|l| (l.at, l.facing))
+            .collect::<Vec<_>>(),
+        below.map(|b| b.point.y),
+        calis(&run)
+    );
+    assert!(faded.is_some(), "her door never faded");
+    assert_eq!(run.world.landed.len(), 1, "her room's warp");
+    assert!(lowest > -16.0, "fell off the deck on the way: {lowest}");
+    assert!(at.y > 300.0, "in her room, above the deck: {at}");
+    assert!(
+        below.is_some_and(|b| (at.y - b.point.y).abs() < 0.1),
+        "on her room's floor: {at}, {below:?}"
+    );
+    assert_eq!(calis(&run).as_deref(), Some("3. wait for exit"));
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
