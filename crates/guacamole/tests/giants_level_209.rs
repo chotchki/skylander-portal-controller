@@ -1497,7 +1497,9 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     drawn_with_clock.push(clock_drawn(&mut run));
     let second = shoot_eye(&mut run, &mut stops, EYES_1[1], 300);
     let eye_to_eye = run.steps - started;
-    let left = clock.borrow().last().map(|c| c.1);
+    // The countdown's time left as the far eye shut (the door reads it on
+    // its next tick).
+    let left = door_clock(&run).map(|c| c.0);
     tick(&run);
     println!(
         "{} shut {second:?} from {}: eye to eye {eye_to_eye} steps, the countdown at {left:?} s",
@@ -1506,6 +1508,12 @@ fn level_209s_timer_door_opens_to_his_attacks() {
     );
     assert!(second.is_some(), "the far eye shut from 12 m");
     assert_eq!(failed(&run), misses, "both shut within one countdown");
+    // A kid's line leaves seconds of it (Eruptor's about 2.8 s); walking
+    // up to each eye from the ledge leaves under one.
+    assert!(
+        left.is_some_and(|l| l >= 2.0),
+        "two seconds or more to spare: {left:?}"
+    );
     for _ in 0..60 {
         if door_open(&run) {
             break;
