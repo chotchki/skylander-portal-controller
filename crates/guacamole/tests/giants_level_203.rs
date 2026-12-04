@@ -3617,6 +3617,169 @@ fn level_203s_drill_slam_is_hidden_from_behind_the_cover() {
     println!("load at end: {}", load());
 }
 
+/// A Giant put onto the boss floor and on to the master's first slam,
+/// past the intro: puts on the plateau and the apex's ramp (the control
+/// room's lock and Setup_010 aren't this test's), then walked to the
+/// trigger. He stands on the solid his own scripts set, as every bench hero
+/// does since AS.1872.
+fn giant_to_the_first_slam(stops: &mut Vec<String>) -> Run {
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_203,
+        Setup {
+            character: Some(TREE_REX),
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        still(&mut run, stops, [false; 4]);
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    for k in 0..3000u32 {
+        still(
+            &mut run,
+            stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+        if k > 200 && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    run.put(Vec3::new(24.3, 37.7, -302.0), 0.0);
+    for _ in 0..180u32 {
+        still(&mut run, stops, [false; 4]);
+    }
+    run.put(Vec3::new(84.5, 57.7, -300.0), 180.0);
+    for _ in 0..30u32 {
+        still(&mut run, stops, [false; 4]);
+    }
+    walk(
+        &mut run,
+        stops,
+        &[(84.5, -308.0), (84.5, -313.0), (80.0, -314.5)],
+        &mut |_| {},
+    );
+    hold_toward(&mut run, stops, -90.0, 900, &mut |run| {
+        behaviour(run, "TEMP_trigger_boss") == "wait"
+    });
+    for _ in 0..2600u32 {
+        if master_state(&run).is_some_and(|s| s.0 == "attack - p1 drill slam") {
+            return run;
+        }
+        still(&mut run, stops, [false; 4]);
+    }
+    panic!("no slam by step {}", run.steps);
+}
+
+/// openspec AS.1873: Tree Rex at his own size beats the drill boss by the
+/// rule a kid could follow ([`fight_the_boss`]: out of the slam's warning
+/// sphere, else at the nearest of the boss's dummies hitting it, one hung
+/// high from 7 m off, else the nearest Fire Chompy). His first attack
+/// reaches a dummy hung 5.6-5.9 m up from under it to 7 m off (28-42 a hit),
+/// so nothing a Giant lacks stands between him and the death. Put onto the
+/// boss floor ([`giant_to_the_first_slam`]); his health written back to 270
+/// below 90 by the test, each write counted and printed beside the fight's
+/// length, for Eruptor's on the same rule (27,406 steps, 12 write-backs).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_fought_to_its_death_by_a_giant_at_his_own_size() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = giant_to_the_first_slam(&mut stops);
+    assert!(
+        matches!(
+            run.hero().solid().shape,
+            guac_motion::seam::Shape::Capsule { radius, .. } if radius > 2.0
+        ),
+        "on his scripts' capsule: {:?}",
+        run.hero().solid()
+    );
+    let start = run.steps;
+    let fought = fight_the_boss(&mut run, &mut stops, 60000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "new death")
+    });
+    let phases: Vec<&str> = fought.states.iter().map(|s| s.2.as_str()).collect();
+    println!(
+        "the death at {}: {} steps of fight, hurts {} ({} lost), write-backs {}, slams {:?}, boss health {:?}",
+        run.steps,
+        run.steps - start,
+        fought.hurts.len(),
+        fought.hurts.iter().map(|h| h.1).sum::<f32>(),
+        fought.topped,
+        fought.slams,
+        fought.hp
+    );
+    assert!(fought.ended, "the boss died by step {}", run.steps);
+    assert_eq!(master_hp(&run), Some(0));
+    for p in ["Int(1)", "Int(2)", "Int(3)"] {
+        assert!(phases.contains(&p), "phase {p}: {phases:?}");
+    }
+    assert!(fought.topped <= 30, "write-backs {}", fought.topped);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1871 (split from AS.1743): the slam's rocks against a Giant
+/// at his own size. Tree Rex's scripts give him a capsule of about 2 m
+/// across the middle, where the bench gave every hero Eruptor's 0.86 m
+/// sphere; on the TV, which sets his scripts' solid, he took about 34 rocks
+/// walking onto the hole after a slam, and on the bench 5. Run out from the
+/// sphere by the kid's rule, then onto the hole as it lands; the portal
+/// manager's hurts on him counted over the 200 steps from the landing.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_slam_rocks_hit_a_giant_at_his_own_size() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = giant_to_the_first_slam(&mut stops);
+    assert!(
+        run.vm.watch_call("Combat - Hurt Creature"),
+        "the hurt macro"
+    );
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    let mut read_to = run.vm.steps();
+    let mut landed = None;
+    let mut rocks = 0u32;
+    let start = run.steps;
+    while run.steps < start + 2400 {
+        for c in run.vm.watched_calls() {
+            if c.step > read_to
+                && c.def.trim() == "Combat - Hurt Creature"
+                && hurt_target(c) == Some(run.hero)
+                && run.world.name(c.placement) == "Spyro_PortalManager"
+                && landed.is_some()
+            {
+                rocks += 1;
+            }
+        }
+        read_to = run.vm.steps();
+        top_up(&mut run);
+        let hole = clones_at(&run, "203_phase1_damage_dummy").first().copied();
+        match (hole, landed) {
+            (Some(_), None) => landed = Some(run.steps),
+            (_, Some(l)) if run.steps > l + 200 => break,
+            _ => {}
+        }
+        let Some(hole) = hole else {
+            let _ = fight_the_boss(&mut run, &mut stops, 1, &|_| false);
+            continue;
+        };
+        let me = run.hero().pivot;
+        run.bench.view = (hole.x - me.x).atan2(hole.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        let push = if flat(hole, me) > 0.5 { 1.0 } else { 0.0 };
+        step(&mut run, &mut stops, Stick::new(0.0, push), [false; 4]);
+    }
+    println!(
+        "landed {landed:?}, rock hurts {rocks}, solid {:?}",
+        run.hero().solid()
+    );
+    assert!(landed.is_some(), "the slam landed");
+    assert!(rocks >= 12, "rocks on a Giant his size: {rocks}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.1723: level 203's music by its own scripts: its music
 /// controller, dynamic sound controller and beat watcher listed, strict
 /// from the level's start, the explore track playing from the start and
@@ -4060,5 +4223,183 @@ fn level_203s_from_its_start_through_its_lock_to_the_boss_death_and_the_hub() {
     );
     assert!(stops.is_empty(), "{stops:#?}");
     SAVES.set(None);
+    println!("load at end: {}", load());
+}
+
+/// What AS.1782's edges check after the boss's death: the level's change to
+/// the hub within 4,000 steps, the hero joined on his feet with health, the
+/// HUD up and no scene holding him. Returns the change's step.
+fn on_to_the_hub_whole(run: &mut Run, stops: &mut Vec<String>, label: &str) -> u32 {
+    let died = run.steps;
+    while run.world.level_change().is_none() {
+        assert!(
+            run.steps < died + 4000,
+            "{label}: no change by step {}",
+            run.steps
+        );
+        still(run, stops, [false; 4]);
+    }
+    println!(
+        "{label}: died {died}, change at {} to {:?}, him at {} supported {} health {:?}",
+        run.steps,
+        run.world.level_change().map(|c| c.name.clone()),
+        run.hero().pivot,
+        run.hero().footing.supported,
+        run.health()
+    );
+    assert_eq!(
+        run.world.level_change().map(|c| c.name.as_str()),
+        Some("level_hub_2_stage_1"),
+        "{label}"
+    );
+    assert!(run.minion.is_some(), "{label}: joined");
+    assert!(run.hero().footing.supported, "{label}: on his feet");
+    assert!(run.health().is_some_and(|h| h > 0.0), "{label}: alive");
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "{label}: the HUD up"
+    );
+    assert!(
+        !guacamole::anchors::scene_holds(&run.vm),
+        "{label}: not held"
+    );
+    run.steps
+}
+
+/// The drill boss in its third phase, its health set to 5 by the test so
+/// the hero's next hits kill it ([`fight_the_boss`] to its death): where an
+/// edge's timing is the death's step.
+fn boss_dead_by_the_next_hit(run: &mut Run, stops: &mut Vec<String>) {
+    let _ = fight_the_boss(run, stops, 70000, &|run| {
+        master_state(run).is_some_and(|s| s.1 == "Int(3)")
+    });
+    let (_, id) = master(run).expect("the master");
+    let info = run
+        .vm
+        .local(id, "boss creature info")
+        .map(|v| run.vm.value(v))
+        .expect("its info");
+    assert!(run.vm.set_field(info, "hp", guac_script::Value::Int(5)));
+    let f = fight_the_boss(run, stops, 20000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "new death")
+    });
+    assert!(f.ended, "the boss died");
+}
+
+/// openspec AS.1782: the boss dying while the hero is in the air (lifted
+/// 6 m and thrown up as its death begins, where a jump pad's throw leaves
+/// him) and while his figure is mid-swap (off as its death begins, the
+/// spare, Tree Rex, on 120 steps later): each lands or comes in, and the
+/// level goes on to the hub with him on his feet, health, the HUD up and no
+/// scene holding him. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_drill_boss_dies_with_him_in_the_air_or_mid_swap() {
+    println!("load at start: {}", load());
+    for edge in ["air", "swap"] {
+        let mut stops = Vec::new();
+        let (mut run, _) = run_on_level(
+            Mode::Play,
+            LEVEL_203,
+            Setup {
+                spare: Some(TREE_REX),
+                ..setup()
+            },
+        );
+        for _ in 0..2 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        run.join().unwrap_or_else(|h| panic!("{h}"));
+        for k in 0..3000u32 {
+            still(
+                &mut run,
+                &mut stops,
+                [false, false, false, k > 120 && k % 20 == 10],
+            );
+            if k > 200 && !guacamole::anchors::scene_holds(&run.vm) {
+                break;
+            }
+        }
+        run.put(Vec3::new(24.3, 37.7, -302.0), 0.0);
+        for _ in 0..180u32 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        run.put(Vec3::new(84.5, 57.7, -300.0), 180.0);
+        for _ in 0..30u32 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        walk(
+            &mut run,
+            &mut stops,
+            &[(84.5, -308.0), (84.5, -313.0), (80.0, -314.5)],
+            &mut |_| {},
+        );
+        hold_toward(&mut run, &mut stops, -90.0, 900, &mut |run| {
+            behaviour(run, "TEMP_trigger_boss") == "wait"
+        });
+        boss_dead_by_the_next_hit(&mut run, &mut stops);
+        if edge == "air" {
+            let up = run.hero().pivot + Vec3::new(0.0, 6.0, 0.0);
+            run.hero_mut().pivot = up;
+            run.hero_mut().walk.velocity = Vec3::new(0.0, 8.0, 0.0);
+            still(&mut run, &mut stops, [false; 4]);
+            assert!(!run.hero().footing.supported, "up in the air");
+        } else {
+            let _ = run.deactivate();
+            for _ in 0..120u32 {
+                still(&mut run, &mut stops, [false; 4]);
+            }
+            run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        }
+        on_to_the_hub_whole(&mut run, &mut stops, edge);
+        assert!(stops.is_empty(), "{edge}: {stops:#?}");
+    }
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.1782: a fresh figure put on mid-fight in a run that played
+/// the control room's lock on its board: in the second phase his figure
+/// comes off and back on, and he comes back where he stood, inside the
+/// boss's gate, his HUD up; the boss is hurt again within 3,000 steps of
+/// the kid's rule, fought to its death, and the level goes on to the hub.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_fresh_figure_mid_fight_after_the_played_lock() {
+    println!("load at start: {}", load());
+    LOCK_PLAYED.set(true);
+    let mut stops = Vec::new();
+    let mut run = to_the_first_slam(&mut stops);
+    let _ = fight_the_boss(&mut run, &mut stops, 60000, &|run| {
+        master_state(run).is_some_and(|s| s.1 == "Int(2)")
+    });
+    let _ = fight_the_boss(&mut run, &mut stops, 300, &|_| false);
+    let before = run.hero().pivot;
+    let _ = run.deactivate();
+    for _ in 0..90u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..60u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let back = run.hero().pivot;
+    let gate = at(&run, "enemy_gate_BOSS_Drill");
+    println!("off at {before}, back at {back}, the gate at x {}", gate.x);
+    assert!(back.distance(before) < 1.0, "back where he stood: {back}");
+    assert!(back.x < gate.x, "inside the boss's gate");
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "the HUD up"
+    );
+    let hp0 = master_hp(&run);
+    let _ = fight_the_boss(&mut run, &mut stops, 3000, &|_| false);
+    println!("the boss {hp0:?} -> {:?} in 3,000 steps", master_hp(&run));
+    assert!(master_hp(&run) < hp0, "the boss hurt again");
+    let f = fight_the_boss(&mut run, &mut stops, 60000, &|run| {
+        master_state(run).is_some_and(|s| s.0 == "new death")
+    });
+    assert!(f.ended, "the boss died");
+    on_to_the_hub_whole(&mut run, &mut stops, "fresh");
+    assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }

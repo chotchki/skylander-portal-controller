@@ -42,11 +42,53 @@ pub fn change_level(vm: &Vm) -> Option<Value> {
 
 /// One step's switch (the module docs): the level asked, once, when a
 /// script set `Change Level`, a level end recorded or not; then a level end
-/// naming the village resolved, whichever way it was asked.
-pub fn step(vm: &Vm, world: &mut ScriptWorld) -> Option<Value> {
-    let asked = change_level(vm).and_then(|to| ask(vm, world, to));
+/// naming the village resolved, whichever way it was asked. A `Change Level`
+/// naming a level on the disc the TV doesn't play is refused instead
+/// ([`refuse_unplayed`]).
+pub fn step(vm: &mut Vm, world: &mut ScriptWorld) -> Option<Value> {
+    let asked = match change_level(vm) {
+        Some(to) if refuse_unplayed(vm, world, to) => None,
+        Some(to) => ask(vm, world, to),
+        None => None,
+    };
     resolve_village(vm, world);
     asked
+}
+
+/// A `Change Level` asking for a level on the disc that isn't on
+/// [`crate::played_levels::PLAYED`] (openspec AS.1874; stand-in ledger:
+/// `unbuilt-door`): nothing written to `system.load level` and no level end,
+/// so the run goes on where it is; the global emptied, so the next ask (his
+/// next talk) is a fresh one; the refusal kept on the world for the TV's
+/// notice. One naming no level on the disc goes on to [`ask`] as before.
+fn refuse_unplayed(vm: &mut Vm, world: &mut ScriptWorld, to: Value) -> bool {
+    // Its text as the interface reads it, else the string's own name
+    // (`Level_200`), as end_step would read the level.
+    let named = match to {
+        Value::Object(o) => vm.program().name_of(o).map(str::to_owned),
+        _ => None,
+    };
+    let Ok(level) = world
+        .level_named(world.text_of(to).as_deref())
+        .or_else(|_| world.level_named(named.as_deref()))
+    else {
+        return false;
+    };
+    if crate::played_levels::plays(&level) {
+        return false;
+    }
+    if let Some(g) = vm.program().global_named("Change Level")
+        && !vm.set_global(g, Value::Null)
+    {
+        vm.set_global_reference(g, Value::Null);
+    }
+    let count = match world.refused.take() {
+        Some((_, k)) => k + 1,
+        None => 1,
+    };
+    warn!(%level, count, "a script asked for a level the TV doesn't play: refused, the run goes on");
+    world.refused = Some((level, count));
+    true
 }
 
 /// `to` written to `system.load level` as the switch writes it and kept as
@@ -108,6 +150,8 @@ mod tests {
     const HANDLE: u64 = 0x30;
     const PATH: &str = "C:/tfb/Content/Levels/Level_Hub_2/Scripts/Flynn.ai";
     const LEVEL_201: &str = "Level_201";
+    /// The level Flynn sends a kid to after 203, which the TV doesn't play.
+    const LEVEL_200: &str = "Level_200";
 
     /// A file in the original's shape, our ops: `Change Level` a file
     /// reference its STARTUP sets to the marker named `change` (Flynn's
@@ -143,7 +187,12 @@ mod tests {
             w.text(change_level, 0x08, "Change Level");
             let level_201 = w.op(Class::DefineMacro, LEVEL_201);
             let village = w.op(Class::DefineMacro, VILLAGE);
-            let marker = |name: &str| if name == VILLAGE { village } else { level_201 };
+            let level_200 = w.op(Class::DefineMacro, LEVEL_200);
+            let marker = |name: &str| match name {
+                VILLAGE => village,
+                LEVEL_200 => level_200,
+                _ => level_201,
+            };
             let setref = |w: &mut Writer<'_>, lhs: &[El<'_>], what| {
                 let l = w.value(lhs);
                 let r = w.reference(&[El::Local(what)], None);
@@ -186,7 +235,7 @@ mod tests {
             let (shut, _) = w.open(Class::ShutDown, "SHUTDOWN");
             w.end_block(shut);
             let (section, _) = w.open(Class::MacroSection, "MACROS");
-            for def in [level_201, village] {
+            for def in [level_201, village, level_200] {
                 let p = w.push(def);
                 let (iface, _) = w.open(Class::MacroInterface, "INTERFACE");
                 let enter = w.flow(Class::FlowMacro);
@@ -283,7 +332,7 @@ mod tests {
     fn a_scripts_change_level_is_asked_once_as_the_switch_would() {
         let mut r = ran(Some(LEVEL_201), false, 0);
         let marker = r.marker(LEVEL_201);
-        let out: Vec<_> = (0..3).map(|_| step(&r.vm, &mut r.world)).collect();
+        let out: Vec<_> = (0..3).map(|_| step(&mut r.vm, &mut r.world)).collect();
         assert_eq!(out, [Some(marker), None, None]);
         assert_eq!(
             r.world
@@ -297,7 +346,7 @@ mod tests {
         assert_eq!(r.world.requests, [marker], "the request the host takes");
         let mut r = ran(Some(LEVEL_201), true, 0);
         let marker = r.marker(LEVEL_201);
-        let out: Vec<_> = (0..3).map(|_| step(&r.vm, &mut r.world)).collect();
+        let out: Vec<_> = (0..3).map(|_| step(&mut r.vm, &mut r.world)).collect();
         assert_eq!(
             out,
             [Some(marker), None, None],
@@ -305,9 +354,47 @@ mod tests {
         );
         assert_eq!(r.world.level_end().map(|e| e.value), Some(marker));
         let mut r = ran(None, false, 0);
-        let out: Vec<_> = (0..3).map(|_| step(&r.vm, &mut r.world)).collect();
+        let out: Vec<_> = (0..3).map(|_| step(&mut r.vm, &mut r.world)).collect();
         assert_eq!(out, [None, None, None]);
         assert!(r.world.level_end().is_none());
+    }
+
+    /// openspec AS.1874: a `Change Level` naming a level on the disc the TV
+    /// doesn't play (Flynn's after 203) is refused: nothing asked, no level
+    /// end and no request, the global emptied and the refusal counted; the
+    /// next ask (his next talk) refused again; one the TV plays asked as
+    /// before.
+    #[test]
+    fn a_change_to_a_level_the_tv_doesnt_play_is_refused_and_the_run_goes_on() {
+        let disc = ["level_200", "level_201"];
+        let mut r = ran(Some(LEVEL_200), false, 0);
+        let marker = r.marker(LEVEL_200);
+        let levels: HashSet<String> = disc.iter().map(|l| (*l).to_owned()).collect();
+        r.world.set_levels(Arc::new(levels));
+        assert_eq!(step(&mut r.vm, &mut r.world), None, "nothing asked");
+        assert_eq!(r.world.refused_level(), Some(("level_200", 1)));
+        assert_eq!(change_level(&r.vm), None, "the global emptied");
+        assert!(r.world.level_end().is_none());
+        assert_eq!(r.end_step(&disc), None, "no level change");
+        assert!(r.world.requests.is_empty(), "no request");
+        assert_eq!(step(&mut r.vm, &mut r.world), None);
+        assert_eq!(
+            r.world.refused_level(),
+            Some(("level_200", 1)),
+            "asked once"
+        );
+        // His next talk sets it again: refused again.
+        let g = r.vm.program().global_named("Change Level").unwrap();
+        assert!(r.vm.set_global_reference(g, marker));
+        assert_eq!(step(&mut r.vm, &mut r.world), None);
+        assert_eq!(r.world.refused_level(), Some(("level_200", 2)));
+        // One the TV plays goes on as before.
+        let mut r = ran(Some(LEVEL_201), false, 0);
+        let marker = r.marker(LEVEL_201);
+        let levels: HashSet<String> = disc.iter().map(|l| (*l).to_owned()).collect();
+        r.world.set_levels(Arc::new(levels));
+        assert_eq!(step(&mut r.vm, &mut r.world), Some(marker));
+        assert_eq!(r.world.refused_level(), None);
     }
 
     /// openspec AU.27: a level end naming the village (214's, asked by the
@@ -325,7 +412,11 @@ mod tests {
             let mut r = ran(None, true, done);
             let village = r.marker(VILLAGE);
             r.world.ask_level_end(village, Some(VILLAGE.to_owned()));
-            assert_eq!(step(&r.vm, &mut r.world), None, "the level end's to ask");
+            assert_eq!(
+                step(&mut r.vm, &mut r.world),
+                None,
+                "the level end's to ask"
+            );
             assert_eq!(
                 r.world.level_end().and_then(|e| e.resolved.as_deref()),
                 Some(stage.as_str())
@@ -339,12 +430,12 @@ mod tests {
             assert_eq!(r.end_step(&all).as_deref(), Some(stage.as_str()), "{done}");
             // A script's own, the switch's to ask and resolve.
             let mut r = ran(Some(VILLAGE), false, done);
-            assert_eq!(step(&r.vm, &mut r.world), Some(r.marker(VILLAGE)));
+            assert_eq!(step(&mut r.vm, &mut r.world), Some(r.marker(VILLAGE)));
             assert_eq!(r.end_step(&all).as_deref(), Some(stage.as_str()), "{done}");
         }
         // The stage not on the disc's list: held, said why.
         let mut r = ran(Some(VILLAGE), false, 1);
-        step(&r.vm, &mut r.world);
+        step(&mut r.vm, &mut r.world);
         assert_eq!(r.end_step(&["level_hub_2_stage_1"]), None);
         assert_eq!(
             r.world.level_end().and_then(|e| e.unread.clone()),
@@ -354,7 +445,7 @@ mod tests {
         );
         // A level end naming a level is its text's, never the village's.
         let mut r = ran(Some(LEVEL_201), false, 2);
-        step(&r.vm, &mut r.world);
+        step(&mut r.vm, &mut r.world);
         assert_eq!(r.world.level_end().and_then(|e| e.resolved.clone()), None);
     }
 }

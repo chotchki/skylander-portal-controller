@@ -1,8 +1,9 @@
 //! What the headless disc tests over level 213 share (openspec AH.18-AH.21):
 //! the script part linked off `GUAC_GIANTS_DUMP` (process env, else
-//! `.env.dev`), the VM over guacamole's host, Eruptor's controller on the
-//! parry side of the seam over the level's own collision, and the step the
-//! TV's order runs. Each test binary uses what it needs of it.
+//! `.env.dev`), the VM over guacamole's host, the hero's controller on the
+//! parry side of the seam over the level's own collision (on the solid his
+//! scripts set, as the TV's, openspec AS.1872), and the step the TV's order
+//! runs. Each test binary uses what it needs of it.
 
 #![allow(dead_code)]
 
@@ -97,7 +98,7 @@ pub const HERO: Handle = 0x7000_0000;
 /// The hero's body in the seam; each creature's counts up from past it.
 pub const HERO_BODY: BodyId = BodyId(9_000);
 
-/// The engine a headless run owns: Eruptor's controller and the creatures'
+/// The engine a headless run owns: the hero's controller and the creatures'
 /// bodies on the parry side of the seam over the level's collision, and
 /// with [`Setup::props`] the level's props standing by AG.25's rule.
 pub struct Bench {
@@ -332,6 +333,10 @@ pub struct Run {
     /// it until AH.68 tilts him (guacamole poses him upright, the oracle
     /// tilts his model to the ground; stand-in ledger: `upright`).
     pub lean: Option<(Vec3, Quat)>,
+    /// What his solid is built from since his join, as the TV's `HeroRun`
+    /// holds it ([`Run::take_solid`], openspec AS.1872): `None` before a
+    /// join, and the bench's first hero stands on Eruptor's until his.
+    pub solid: Option<guacamole::walkers::HeroSolid>,
     /// With `GUAC_SURFACE_CENSUS` set, the clones seen standing for actors
     /// (openspec AS.168, `Actor::stands_for_actors`), those the hero came
     /// within 3 m of and the people that came within a metre of one (a
@@ -359,6 +364,12 @@ pub struct Run {
     /// [`Setup::spare`] as linked: who he is, his unit, his minion's
     /// template and what poses his hands.
     pub spare: Option<(Character, u16, Obj, guacamole::hands::Rig)>,
+    /// His minion's template now: Eruptor's (or [`Setup::character`]'s)
+    /// until [`Run::swap_to`].
+    pub template: Obj,
+    /// Who [`Run::swap_to`] took off, for [`Run::swap_back`]: his toy, load
+    /// file, unit, template and hands.
+    pub swapped_from: Option<(u16, &'static str, u16, Obj, guacamole::hands::Rig)>,
 }
 
 /// His model's turn off his facing alone for a recorded `[tilt, heading,
@@ -530,7 +541,7 @@ impl Run {
         // The level's end where the host doesn't run the original's, as the
         // TV's step makes it (openspec AS.15).
         self.with_host(guacamole::level_end::step)?;
-        guacamole::level_switch::step(&self.vm, &mut self.world);
+        guacamole::level_switch::step(&mut self.vm, &mut self.world);
         self.world.end_step();
         scripts::add_scripted(&mut self.vm, &mut self.world);
         // The props stand by where he is as the step began, after the
@@ -539,6 +550,7 @@ impl Run {
         self.bench.stand_props(&self.world);
         let report = r?;
         assert!(report.stopped.is_empty(), "strict mode stops by halting");
+        self.take_solid();
         let dt = 1.0 / 60.0;
         let push = self.bench.pads[0].stick.push(self.bench.view);
         for (h, hero) in &mut self.bench.heroes {
@@ -620,11 +632,12 @@ impl Run {
         {
             stopped.push(h);
         }
-        guacamole::level_switch::step(&self.vm, &mut self.world);
+        guacamole::level_switch::step(&mut self.vm, &mut self.world);
         self.world.end_step();
         scripts::add_scripted(&mut self.vm, &mut self.world);
         self.bench.stand_props(&self.world);
         stopped.extend(r?.stopped);
+        self.take_solid();
         let dt = 1.0 / 60.0;
         // A lock's board holds the pads as the TV's modal does (AS.1690).
         let push = if self.world.lock_puzzles.holds() {
@@ -652,6 +665,76 @@ impl Run {
         self.census_hangs();
         self.census_clips();
         Ok(stopped)
+    }
+
+    /// His solid as the TV takes it after his scripts' step and before he
+    /// moves (`walkers::take_scripts_solid`, openspec AS.1872), in every
+    /// step of every run: a Giant headless stands on the capsule his scripts
+    /// write, as on the TV, where the bench once kept Eruptor's sphere for
+    /// every hero. Not joined yet (or entering), nothing.
+    fn take_solid(&mut self) {
+        let Some(m) = self.minion else {
+            return;
+        };
+        if self.solid.is_none() {
+            self.seed_solid();
+        }
+        let held = match self.vm.set_up(m) {
+            true => guacamole::walkers::Held::SetUp,
+            false => guacamole::walkers::Held::BeforeSetup,
+        };
+        let Some(a) = self.world.actor(self.hero) else {
+            return;
+        };
+        let Some(solid) = self.solid.as_mut() else {
+            return;
+        };
+        let hero = self
+            .bench
+            .heroes
+            .get_mut(&self.hero)
+            .expect("his controller");
+        guacamole::walkers::take_scripts_solid(
+            solid,
+            hero,
+            a,
+            held,
+            &self.bench.world,
+            &[HERO_BODY],
+        );
+    }
+
+    /// What he joins on, as the TV's join builds his walk: Eruptor's
+    /// measured solid, anyone else's his file's `CollisionInfo` at 100 %
+    /// (the TV reads it off his model's actor, the same file's), his
+    /// controller given it and taken out of any wall it starts in.
+    fn seed_solid(&mut self) {
+        use guacamole::walkers::{HeroSolid, Origin, Walk};
+        let joins = match guacamole::walkers::walker(self.load_file) {
+            Some(w) => HeroSolid::of(&Walk::measured(w)),
+            None => {
+                let Some(a) = self.world.actor(self.hero) else {
+                    return;
+                };
+                HeroSolid {
+                    origin: Origin::Scripts,
+                    shape: a.solid.info(),
+                    scale: 1.0,
+                }
+            }
+        };
+        let hero = self
+            .bench
+            .heroes
+            .get_mut(&self.hero)
+            .expect("his controller");
+        if let Some(solid) = joins.shape.havok([joins.scale * 100.0; 3])
+            && solid != *hero.solid()
+        {
+            hero.set_solid(solid);
+            hero.push_out(&self.bench.world, &[HERO_BODY]);
+        }
+        self.solid = Some(joins);
     }
 
     /// `GUAC_CLIP_CENSUS`'s lines (openspec AS.442): each clip a script
@@ -852,6 +935,8 @@ impl Run {
         let layout = self.layout.clone();
         let data = self.with_host(|vm, host| figure::put_on_portal(vm, host, &layout, &tag))?;
         self.figure = Some(data);
+        // A join builds his walk afresh, as the TV's does.
+        self.solid = None;
         let unit = self.unit;
         self.with_host(|vm, host| scripts::join_request(vm, host, &files, unit, &handles))?;
         Ok(())
@@ -880,6 +965,8 @@ impl Run {
         let layout = self.layout.clone();
         let data = self.with_host(|vm, host| figure::put_on_portal(vm, host, &layout, &tag))?;
         self.figure = Some(data);
+        // A join builds his walk afresh, as the TV's does.
+        self.solid = None;
         let unit = self.unit;
         self.with_host(|vm, host| scripts::join_request(vm, host, &files, unit, &handles))?;
         self.step()?;
@@ -924,18 +1011,44 @@ impl Run {
     /// the TV's swap brings the next figure: this one taken off
     /// ([`Run::deactivate`]), the spare's palette on his minion's template
     /// and his rig posing his hands, his toy on the portal and the join on
-    /// his unit. His body in the seam stays Eruptor's controller's, as
-    /// [`Setup::character`]'s does.
+    /// his unit. His body in the seam is his own from the join on
+    /// ([`Run::take_solid`]).
     pub fn swap_to(&mut self) -> Result<(), Halt> {
         let (c, unit, template, rig) = self.spare.clone().expect("a spare linked");
+        if self.minion.is_some() {
+            self.deactivate()?;
+        }
+        self.swapped_from = Some((
+            self.toy,
+            self.load_file,
+            self.unit,
+            self.template,
+            self.rig.clone(),
+        ));
+        self.world.set_palette_of(template, &rig.palette);
+        self.rig = rig;
+        self.unit = unit;
+        self.template = template;
+        self.toy = c.toy;
+        self.load_file = c.load_file;
+        self.join()
+    }
+
+    /// The hero [`Run::swap_to`] took off put back on in the spare's place,
+    /// as a kid swaps his figure back (openspec AS.1940: 205's tests past
+    /// the galleon put Eruptor back after a Giant's pull).
+    pub fn swap_back(&mut self) -> Result<(), Halt> {
+        let (toy, load_file, unit, template, rig) =
+            self.swapped_from.take().expect("a hero swapped off");
         if self.minion.is_some() {
             self.deactivate()?;
         }
         self.world.set_palette_of(template, &rig.palette);
         self.rig = rig;
         self.unit = unit;
-        self.toy = c.toy;
-        self.load_file = c.load_file;
+        self.template = template;
+        self.toy = toy;
+        self.load_file = load_file;
         self.join()
     }
 
@@ -1321,7 +1434,9 @@ pub struct Setup {
     /// earth Giant whose attacks break a super hard rock): his file linked
     /// as Eruptor's unit, his scripts listed as the TV lists a walker's
     /// (`scripts::with_walkers`), his figure's toy on the portal. His body
-    /// in the seam stays Eruptor's controller's.
+    /// in the seam is the solid his scripts set, as the TV's
+    /// ([`Run::take_solid`], openspec AS.1872); his walk's numbers stay
+    /// Eruptor's, which a scripted hero's step doesn't read.
     pub character: Option<Character>,
     /// The wake rule in the TV's place (openspec AS.246: a probe's way to
     /// run a level on the original's).
@@ -1930,6 +2045,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             rig,
             idle0: 0.0,
             lean: None,
+            solid: None,
             surfaces: Default::default(),
             hangs: Default::default(),
             entering: None,
@@ -1938,6 +2054,8 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             posed_rigs,
             unit: ERUPTOR,
             spare,
+            template,
+            swapped_from: None,
         },
         found,
     )
@@ -2377,9 +2495,36 @@ pub fn under_pause(run: &mut Run, steps: u32, mut step: impl FnMut(&mut Run)) ->
 /// How far from a wall at knee height a cell of [`way_to`]'s lies, metres.
 pub const CLEAR: f32 = 0.6;
 
+/// How far a hero's solid reaches out across the ground from his pivot,
+/// metres: a sphere's radius, an upright capsule's or cylinder's (with its
+/// margin), a box's longer half side with its margin.
+pub fn reach_of(solid: &guac_motion::solid::HavokSolid) -> f32 {
+    use guac_motion::seam::Shape;
+    match solid.shape {
+        Shape::Sphere { radius } | Shape::Capsule { radius, .. } => radius,
+        Shape::Cylinder { radius, margin, .. } => radius + margin,
+        Shape::Box {
+            half_extents,
+            margin,
+        } => half_extents.x.max(half_extents.z) + margin,
+    }
+}
+
+/// How much farther `run`'s hero's solid reaches out across the ground
+/// than Eruptor's, metres (0 for one his size or smaller). The original
+/// walks a Giant on his scripts' capsule (openspec AS.1872's oracle read:
+/// Tree Rex keeps its 2.08 m radius off a wall, 1.22 m more than Eruptor's
+/// sphere), so a solid holds him that much farther off than the small hero
+/// the tests' ways and spots were laid for (AS.1879, AS.1880).
+pub fn wider_than_eruptor(run: &Run) -> f32 {
+    let eruptor = reach_of(&guac_motion::tuning::eruptor_solid());
+    (reach_of(run.hero().solid()) - eruptor).max(0.0)
+}
+
 /// The ground a hero walks to from `from` as `giants_swap_fit`'s flood has
 /// it (cells a metre across, a step up to 0.7 m and down to 4 m, never
-/// through a wall at knee height, here none within [`CLEAR`] of one), with the props and the clones standing
+/// through a wall at knee height, here none within [`CLEAR`] of one, and a
+/// hero wider than Eruptor's only where his own solid fits), with the props and the clones standing
 /// as the run has them now; the way from `from` to the cell nearest `to`,
 /// first to last, and how far that cell is from `to`. 205's walks' (moved
 /// here, openspec AS.613).
@@ -2392,6 +2537,14 @@ pub fn way_to(run: &Run, from: Vec3, to: Vec3) -> (Vec<Vec3>, f32) {
         )
     };
     let world = &run.bench.world;
+    // A Giant's own solid has to fit at the cell, lifted by the step the
+    // flood lets him take (openspec AS.1879, AS.1940): the knee rays' room
+    // is a small hero's, so a way off 205's galleon ran through a gap in
+    // its rail his capsule stood pressed into; a knee ray starting inside a
+    // convex body reports only where it leaves it, so a cell deep in 205's
+    // push block read as free; and its lever switch and the wall south of
+    // it leave him 0.6 m of slack, finer than the rays see.
+    let body = (wider_than_eruptor(run) > 0.0).then(|| *run.hero().solid());
     use guac_motion::ground;
     let mut seen = HashMap::from([(key(from), 0usize)]);
     let (mut cells, mut parent) = (vec![from], vec![0usize]);
@@ -2421,7 +2574,14 @@ pub fn way_to(run: &Run, from: Vec3, to: Vec3) -> (Vec<Vec3>, f32) {
             let walled = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
                 .iter()
                 .any(|d| ground::ray(world, knee, *d, CLEAR, &[HERO_BODY]).is_some());
-            if walled {
+            let fits = body.is_none_or(|solid| {
+                let pose = Pose::new(to + Vec3::Y * 0.7 + solid.centre, solid.rotation);
+                world
+                    .contacts(&solid.shape, pose, 0.0, &[HERO_BODY])
+                    .iter()
+                    .all(|c| c.normal.y > 0.65)
+            });
+            if walled || !fits {
                 continue;
             }
             if let std::collections::hash_map::Entry::Vacant(v) = seen.entry(key(to)) {

@@ -41,6 +41,7 @@ pub mod mouths;
 pub mod on_screen;
 pub mod particles;
 pub mod picks;
+pub mod played_levels;
 pub mod player_loop;
 pub mod prompt;
 pub mod props;

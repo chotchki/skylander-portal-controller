@@ -1102,9 +1102,12 @@ fn level_209s_setup_001_won_by_eruptor() {
 }
 
 /// openspec AS.1803: Setup_001 won by Tree Rex's scripts and attacks, on
-/// this bench's hero body, which is Eruptor's for every hero (a ball 0.86 m
-/// across): his own Giant's body in the seat, the arrival's jump, the yard's
-/// edges and the lobber's ledge is the TV's word, not this test's.
+/// his own capsule from the set-down on (AS.1872: the bench takes his
+/// scripts' solid as the TV does). On Eruptor's sphere, the bench's body
+/// for every hero when this was written, the lobber and its Chompies never
+/// touched him (430 of 430 left, 1,886 steps); on his capsule they do
+/// (358 left, 1,751 steps, the as-giant-holds review), a bigger target.
+/// What the TV shows of him there is not this test's.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_209s_setup_001_won_by_tree_rex() {
@@ -1897,3 +1900,61 @@ const WAY_3_FOES: [&str; 3] = [
     "PandoranGrunt(2)",
     "PandoranGrunt(3)",
 ];
+
+/// The run as [`joined_209`], with `character` on the portal in Eruptor's
+/// place.
+fn joined_209_as(stops: &mut Vec<String>, character: Character) -> Run {
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_209,
+        Setup {
+            character: Some(character),
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    run
+}
+
+/// openspec AS.1872's lane: a Giant in the first war machine. Tree Rex,
+/// hung in the machine by the opening, rides on his capsule at the scale
+/// the seat's script sets (65 % of his own here, against his 100 % on
+/// foot), is carried the whole first ride without the ride stalling on his
+/// body, and is set down on foot in the first area on his full capsule (the
+/// original's walk body, AS.1872), walking on. Nothing stops. The pad fights
+/// the ride by the bench's rule: with the ledges listed (AS.1842) an idle
+/// ride loses the machine to its turrets, whoever sits in it.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_first_ride_carries_a_giant_to_the_first_area() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = joined_209_as(&mut stops, TREE_REX);
+    opening(&mut run, &mut stops, true);
+    let seated = *run.hero().solid();
+    let scale = run
+        .world
+        .actor(run.hero)
+        .map(|a| a.scale)
+        .unwrap_or_default();
+    println!("in the seat {seated:?}, scale {scale:?}");
+    calibrate(&mut run, &mut stops);
+    let r = ride(&mut run, &mut stops, Play::Fight);
+    println!("a Giant's ride {} steps", r.steps);
+    set_down(&mut run, &mut stops);
+    let walking = *run.hero().solid();
+    println!("set down on {walking:?}");
+    assert!(
+        (reach_of(&walking) - 2.0836).abs() < 1e-3,
+        "on foot on his own capsule: {walking:?}"
+    );
+    assert!(
+        reach_of(&seated) < reach_of(&walking),
+        "smaller in the seat: {seated:?} against {walking:?}"
+    );
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}

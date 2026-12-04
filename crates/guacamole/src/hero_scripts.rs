@@ -1201,10 +1201,19 @@ pub(crate) fn apply_scripted_solid(
                 t.scale = want;
             }
         }
-        let Some(next) = walkers::rebuilt(&run.shape, run.scale, a, held) else {
+        // The bench's rule too (openspec AS.1872): the one function.
+        let mut solid = walkers::HeroSolid {
+            origin: run.origin,
+            shape: run.shape,
+            scale: run.scale,
+        };
+        let HeroBody { hero, exclude, .. } = &mut *body;
+        let Some(taken) = walkers::take_scripts_solid(&mut solid, hero, a, held, &seam, exclude)
+        else {
             continue;
         };
-        if next.shape != run.shape {
+        let next = taken.rebuilt;
+        if next.shape != taken.from.shape {
             info!(
                 load_file = %run.load_file,
                 width = next.shape.width,
@@ -1214,17 +1223,13 @@ pub(crate) fn apply_scripted_solid(
                 "his scripts set his solid"
             );
         }
-        let grew = next.solid != *body.hero.solid();
-        body.hero.set_solid(next.solid);
         run.shape = next.shape;
-        if grew {
+        if let Some(out) = taken.out
+            && out != guac_motion::hero::PushOut::Clear
+        {
             // A new solid can start inside a wall the last one only touched
-            // (AG.289; stand-in ledger: `set-down`): out before his next step.
-            let HeroBody { hero, exclude, .. } = &mut *body;
-            let out = hero.push_out(&seam, exclude);
-            if out != guac_motion::hero::PushOut::Clear {
-                info!(load_file = %run.load_file, ?out, "his solid set in a wall: taken out of it");
-            }
+            // (AG.289; stand-in ledger: `set-down`).
+            info!(load_file = %run.load_file, ?out, "his solid set in a wall: taken out of it");
         }
         if (next.scale - run.scale).abs() < 1e-6 {
             continue;
@@ -2624,6 +2629,22 @@ pub(crate) struct RunShot {
     /// The VM's sliders running, of its pool's [`guac_script::SLIDERS`]
     /// (openspec AS.920: a full pool stood a long card sitting still).
     pub sliders: usize,
+    /// The cutscene in play, its scene, and whether a scene holds the
+    /// players (openspec AS.1874's lane: a driver read none while the hub's
+    /// own scene held him, the report had no field for it).
+    pub cutscene: Option<CutsceneShot>,
+    /// The last level a script asked for that the TV doesn't play, and how
+    /// many asks it refused (openspec AS.1874).
+    pub refused_level: Option<(String, u32)>,
+}
+
+/// The cutscene in play as [`RunShot`] reports it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct CutsceneShot {
+    pub name: String,
+    pub scene: Option<usize>,
+    pub scenes: Option<usize>,
+    pub holds: bool,
 }
 
 /// The interiors as [`RunShot`] reports them.
@@ -2715,7 +2736,102 @@ impl RunShots<'_> {
             resting: w.resting_count(),
             pausers: w.pausers().into_iter().map(|h| w.name(h)).collect(),
             sliders: rt.vm.sliders_running(),
+            cutscene: cutscene_shot(
+                guacamole::level_end::scene_up(&rt.vm),
+                guacamole::anchors::scene_holds(&rt.vm),
+            ),
+            refused_level: refused_shot(w.refused_level()),
         })
+    }
+}
+
+/// [`RunShot::cutscene`]: the cutscene up and its scene, with whether a
+/// scene holds the players; none outside a cutscene, whatever holds.
+fn cutscene_shot(up: Option<guacamole::level_end::SceneUp>, holds: bool) -> Option<CutsceneShot> {
+    up.map(|u| CutsceneShot {
+        name: u.cutscene,
+        scene: u.scene,
+        scenes: u.scenes,
+        holds,
+    })
+}
+
+/// [`RunShot::refused_level`]: the level refused last and how many asks.
+fn refused_shot(refused: Option<(&str, u32)>) -> Option<(String, u32)> {
+    refused.map(|(n, k)| (n.to_owned(), k))
+}
+
+#[cfg(test)]
+mod run_shot_tests {
+    use super::*;
+
+    fn shot(cutscene: Option<CutsceneShot>, refused_level: Option<(String, u32)>) -> RunShot {
+        RunShot {
+            level: "level_hub_2_stage_1".into(),
+            chapter_1: false,
+            stopped: Vec::new(),
+            level_change: None,
+            streams: Vec::new(),
+            level_end: None,
+            interiors: InteriorsShot {
+                darkness: 0.0,
+                controllers: Vec::new(),
+                warps: Vec::new(),
+            },
+            resting: 0,
+            pausers: Vec::new(),
+            sliders: 0,
+            cutscene,
+            refused_level,
+        }
+    }
+
+    /// openspec AS.1874's lane: the report names the cutscene up, its scene
+    /// of how many and whether a scene holds the players, under the keys a
+    /// TV driver reads (`run.cutscene.name`, `.scene`, `.scenes`, `.holds`);
+    /// `null` outside one, even while a scene holds.
+    #[test]
+    fn the_run_report_names_the_cutscene_up_and_whether_it_holds() {
+        let up = guacamole::level_end::SceneUp {
+            cutscene: "Flynn - Exit".into(),
+            scene: Some(1),
+            scenes: Some(3),
+        };
+        let c = cutscene_shot(Some(up.clone()), true).expect("a cutscene up");
+        assert_eq!(
+            (c.name.as_str(), c.scene, c.scenes, c.holds),
+            ("Flynn - Exit", Some(1), Some(3), true)
+        );
+        assert!(!cutscene_shot(Some(up), false).unwrap().holds);
+        assert_eq!(cutscene_shot(None, true), None, "none up");
+        let between = guacamole::level_end::SceneUp {
+            cutscene: "Flynn - Exit".into(),
+            scene: None,
+            scenes: None,
+        };
+        let json = serde_json::to_value(shot(cutscene_shot(Some(between), false), None)).unwrap();
+        assert_eq!(
+            json["cutscene"],
+            serde_json::json!({"name": "Flynn - Exit", "scene": null, "scenes": null, "holds": false})
+        );
+        let json = serde_json::to_value(shot(None, None)).unwrap();
+        assert!(json["cutscene"].is_null());
+    }
+
+    /// openspec AS.1874: the report names the level refused last and how
+    /// many asks it refused (`run.refused_level`, `[name, count]`); `null`
+    /// while none was.
+    #[test]
+    fn the_run_report_names_the_level_refused_and_its_count() {
+        assert_eq!(
+            refused_shot(Some(("level_200", 2))),
+            Some(("level_200".to_owned(), 2))
+        );
+        assert_eq!(refused_shot(None), None);
+        let json = serde_json::to_value(shot(None, refused_shot(Some(("level_200", 2))))).unwrap();
+        assert_eq!(json["refused_level"], serde_json::json!(["level_200", 2]));
+        let json = serde_json::to_value(shot(None, None)).unwrap();
+        assert!(json["refused_level"].is_null());
     }
 }
 

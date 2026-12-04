@@ -3012,15 +3012,20 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
         })
         .count();
     assert_eq!(held, 3, "three keys over him");
-    // Up against the door (its solid holds him 2.4 m from its middle).
+    // Up against the door: its solid holds a hero Eruptor's size 2.4 m
+    // from its middle, and a wider one by however far his body reaches past
+    // Eruptor's (openspec AS.1880: Ninjini's 2.08 m capsule stands 3.72 m
+    // off it, the door's depth and her radius, as the original walks her,
+    // AS.1872).
     let door = run.at(DOOR_208);
+    let stand_off = 2.4 + wider_than_eruptor(run);
     for _ in 0..12 {
         out.top_ups += u32::from(top_up(run, full));
         let f = fight_to(run, stops, &[], &[], door, 600, &|r: &Run| {
             flat(r.hero().pivot, door) < 1.5
         });
         out.scenes.extend(f.scenes);
-        if flat(run.hero().pivot, door) < 3.0 {
+        if flat(run.hero().pivot, door) < stand_off + 0.6 {
             break;
         }
     }
@@ -3039,7 +3044,11 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
                 .map(|a| a.position))
             .collect::<Vec<_>>()
     );
-    assert!(by < 3.0, "at the door: {}", run.hero().pivot);
+    assert!(
+        by < stand_off + 0.6,
+        "at the door: {} ({by:.2} m, {stand_off:.2} m his stand-off)",
+        run.hero().pivot
+    );
     // Before each lock in turn, east to west, △ tapped until it takes a
     // key: a Giant's keys float higher over him, out of a lock's reach
     // from a spot along the door the others reach from.
@@ -3064,7 +3073,7 @@ fn keys_to_the_door(run: &mut Run, stops: &mut Vec<String>) -> Keys {
             .map_or(198.0, |a| a.angles.facing),
     );
     for (i, lock) in locks.iter().enumerate() {
-        let spot = *lock + front * 2.4;
+        let spot = *lock + front * stand_off;
         let to = fight_to(run, stops, &[], &[], spot, 600, &|r: &Run| {
             flat(r.hero().pivot, spot) < 0.8
         });

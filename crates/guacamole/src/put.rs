@@ -16,7 +16,8 @@
 //!
 //! The first ask withholds the story save for the rest of the process: the
 //! session begins again with no host, so nothing a put run does is written
-//! ([`withholds_saves`]).
+//! ([`withholds_saves`]); an ask with `"keep_save": true` doesn't (openspec
+//! AS.1785), so the host's session goes on.
 
 use std::sync::{Arc, Mutex};
 
@@ -63,6 +64,11 @@ pub(crate) struct PutAsk {
     pub(crate) hold: Option<Hold>,
     #[serde(default)]
     pub(crate) release: bool,
+    /// Keep the host's story save (openspec AS.1785): a put carrying it
+    /// doesn't withhold the save, so a driver can put a hero on a level's
+    /// late floor and still see what the run saves after.
+    #[serde(default)]
+    pub(crate) keep_save: bool,
 }
 
 impl PutAsk {
@@ -116,7 +122,8 @@ pub(crate) struct HeldShot {
 /// What's asked and what's been done, as `GET /api/_test/tv/put` reads it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub(crate) struct PutShot {
-    /// An ask has been taken: the story save is withheld from then on.
+    /// An ask without `keep_save` has been taken: the story save is
+    /// withheld from then on.
     pub(crate) asked: bool,
     /// The hero's set-down asked and not yet done.
     pub(crate) hero_asked: Option<Place>,
@@ -135,7 +142,7 @@ pub(crate) struct PutShot {
 impl PutShot {
     /// `ask` taken: what it asks replaces what was asked.
     pub(crate) fn take(&mut self, ask: PutAsk) {
-        self.asked = true;
+        self.asked |= !ask.keep_save;
         if let Some(p) = ask.hero {
             self.hero_asked = Some(p);
         }
@@ -397,9 +404,23 @@ mod tests {
             assert_eq!(post(&routes, bad).await, 400, "{bad}");
         }
         assert!(!withholds_saves(Some(&puts)), "a refused ask marks nothing");
+        assert_eq!(
+            post(&routes, r#"{"keep_save":true}"#).await,
+            400,
+            "nothing asked"
+        );
+        // openspec AS.1785: a put that keeps the save doesn't withhold it.
+        let keep = r#"{"hero":{"at":[1,2,3],"facing":90},"keep_save":true}"#;
+        assert_eq!(post(&routes, keep).await, 202);
+        assert!(!withholds_saves(Some(&puts)), "kept");
         let ask = r#"{"hero":{"at":[1,2,3],"facing":90},"hold":{"name":"Enemy_Chompy(1)","at":[4,5,6],"facing":270,"hp":1000}}"#;
         assert_eq!(post(&routes, ask).await, 202);
         assert!(withholds_saves(Some(&puts)));
+        assert_eq!(post(&routes, keep).await, 202);
+        assert!(
+            withholds_saves(Some(&puts)),
+            "a put that keeps the save doesn't take back one withheld"
+        );
         assert!(!withholds_saves(None));
         let got = routes
             .clone()
@@ -487,6 +508,7 @@ mod tests {
                     hp: Some(1000.0),
                 }),
                 release: false,
+                keep_save: false,
             })
         });
         until(&mut app, "him set down", |_| {

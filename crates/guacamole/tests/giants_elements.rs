@@ -615,13 +615,25 @@ fn each_areas_own_placements_wake_for_a_hero_inside() {
 
 /// Level 214's earth area (openspec AS.156): its rocks, its tools, its key.
 impl Walk {
-    /// On the stick to each point in turn, within 1 m, at most 900 steps a
-    /// point.
+    /// On the stick to each point in turn, within 1 m of it past what his
+    /// body is wider than Eruptor's, at most 900 steps a point: a Giant on
+    /// his own capsule (openspec AS.1872) meets a rock standing by a point
+    /// that Eruptor's sphere slips past (Crusher 1.25 m short of 214's
+    /// corridor point before its rocks are broken).
     fn walk_on(&mut self, points: &[[f32; 2]]) {
+        let radius = |s: &guac_motion::solid::HavokSolid| match s.shape {
+            guac_motion::seam::Shape::Sphere { radius }
+            | guac_motion::seam::Shape::Capsule { radius, .. } => radius,
+            _ => 0.0,
+        };
+        let wider = (radius(self.run.hero().solid())
+            - radius(&guac_motion::tuning::eruptor_solid()))
+        .max(0.0);
+        let near = 1.0 + wider;
         for &to in points {
             for _ in 0..900 {
                 let at = self.run.hero().pivot;
-                if (to[0] - at.x).hypot(to[1] - at.z) <= 1.0 {
+                if (to[0] - at.x).hypot(to[1] - at.z) <= near {
                     break;
                 }
                 let heading = (to[0] - at.x).atan2(to[1] - at.z).to_degrees();
@@ -630,8 +642,8 @@ impl Walk {
             }
             let at = self.run.hero().pivot;
             assert!(
-                (to[0] - at.x).hypot(to[1] - at.z) <= 1.0,
-                "walking to {to:?}: stopped at {at}"
+                (to[0] - at.x).hypot(to[1] - at.z) <= near,
+                "walking to {to:?}: stopped at {at} (within {near:.2} m)"
             );
         }
     }
@@ -697,6 +709,55 @@ impl Walk {
         self.still(60);
         let after = self.rocks();
         before.into_iter().filter(|n| !after.contains(n)).collect()
+    }
+
+    /// The broken rocks' halves and quarters still standing within `r` m
+    /// of `around`, each hit as [`Walk::smash`] hits a rock until it goes
+    /// (openspec AS.1878): a piece Eruptor's sphere slips past narrows a
+    /// corridor past a Giant's capsule. The pieces it broke.
+    fn smash_pieces(&mut self, around: [f32; 2], r: f32) -> usize {
+        let pieces = |w: &Walk| -> Vec<Handle> {
+            w.run
+                .world
+                .clones()
+                .into_iter()
+                .filter(|h| {
+                    let n = w.run.world.name(*h);
+                    n == "Rock_Breakable_Half" || n == "Rock_Breakable_Quarter"
+                })
+                .filter(|h| {
+                    w.run.world.actor(*h).is_some_and(|a| {
+                        !a.removed && (a.position.x - around[0]).hypot(a.position.z - around[1]) < r
+                    })
+                })
+                .collect()
+        };
+        let mut broke = 0;
+        while let Some(h) = pieces(self).first().copied() {
+            let at = self.run.world.actor(h).unwrap().position;
+            for k in 0..900 {
+                if self.run.world.actor(h).is_none_or(|a| a.removed) {
+                    break;
+                }
+                let me = self.run.hero().pivot;
+                let heading = (at.x - me.x).atan2(at.z - me.z).to_degrees();
+                let s = self.stick_along(heading);
+                let s = match (at.x - me.x).hypot(at.z - me.z) > 2.0 {
+                    true => s,
+                    false => Stick::new(s.x * 0.3, s.y * 0.3),
+                };
+                self.act(s, [k % 12 == 0, false, false, false]);
+            }
+            assert!(
+                self.run.world.actor(h).is_none_or(|a| a.removed),
+                "{} at {at} stands, he at {}",
+                self.run.world.name(h),
+                self.run.hero().pivot
+            );
+            broke += 1;
+        }
+        self.still(60);
+        broke
     }
 
     /// Facing `to`, △ tapped, then `steps` at rest.
@@ -786,6 +847,12 @@ fn level_214s_earth_area_opens_to_crusher_on_to_its_hat_box() {
     if w.rocks().iter().any(|n| n == "Rock_Breakable_Full(11)") {
         w.smash("Rock_Breakable_Full(11)");
     }
+    // What's left of the broken rocks by the corridor's turn for the stairs
+    // (openspec AS.1878): a quarter standing at its north side leaves 4.03 m
+    // to the wall, narrowing west, and Crusher's 3.95 m capsule wedged there
+    // 6.7 m short where Eruptor's sphere slips past; he breaks it.
+    let pieces = w.smash_pieces([-836.5, -549.5], 4.0);
+    println!("pieces broken by the stairs' corridor: {pieces}");
     w.walk_on(&[
         [-840.0, -549.0],
         [-846.0, -549.0],

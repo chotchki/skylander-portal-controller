@@ -227,6 +227,73 @@ pub fn rebuilt(
     })
 }
 
+/// What a hero stands on between steps of his scripts: where his numbers
+/// come from, and the `CollisionInfo` and scale his solid is built from
+/// now. The TV keeps one in its `HeroRun`, the disc tests' bench one a join.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeroSolid {
+    pub origin: Origin,
+    pub shape: SolidInfo,
+    pub scale: f32,
+}
+
+impl HeroSolid {
+    /// At his join, before his scripts write anything: the TV builds his
+    /// controller on this same walk.
+    pub fn of(walk: &Walk) -> HeroSolid {
+        HeroSolid {
+            origin: walk.origin,
+            shape: walk.shape,
+            scale: walk.scale,
+        }
+    }
+}
+
+/// What [`take_scripts_solid`] changed this step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Taken {
+    /// The `CollisionInfo` and scale before, and the solid built now.
+    pub from: HeroSolid,
+    pub rebuilt: Rebuilt,
+    /// Whether the controller's solid changed, and if it did, what taking
+    /// him out of a wall it started in did.
+    pub out: Option<guac_motion::hero::PushOut>,
+}
+
+/// A hero's solid taken from his scripts after a step of them, before he
+/// moves (openspec AG.170, AS.1872): the one rule the TV's
+/// `apply_scripted_solid` and the disc tests' bench both run, so a Giant
+/// headless stands on the body he stands on on the TV. A measured walker
+/// (Eruptor) keeps his measured solid; any other is [`rebuilt`] from his
+/// actor at `held`, and a solid that changed takes him out of any wall it
+/// starts in (AG.289; stand-in ledger: `set-down`). `None` where nothing
+/// changed.
+pub fn take_scripts_solid(
+    solid: &mut HeroSolid,
+    hero: &mut guac_motion::hero::Hero,
+    actor: &crate::script_engine::Actor,
+    held: Held,
+    seam: &dyn guac_motion::seam::PhysicsSeam,
+    exclude: &[guac_motion::seam::BodyId],
+) -> Option<Taken> {
+    if solid.origin != Origin::Scripts {
+        return None;
+    }
+    let next = rebuilt(&solid.shape, solid.scale, actor, held)?;
+    let from = *solid;
+    solid.shape = next.shape;
+    solid.scale = next.scale;
+    let out = (next.solid != *hero.solid()).then(|| {
+        hero.set_solid(next.solid);
+        hero.push_out(seam, exclude)
+    });
+    Some(Taken {
+        from,
+        rebuilt: next,
+        out,
+    })
+}
+
 /// What a scripted walker's setup wrote into his description's `movement
 /// parameters` (AG.27), each member's `value` in the scripts' own units
 /// (ft/s, ft/s², °/s): what the mover update reads, and what the fall-back
@@ -705,6 +772,96 @@ mod tests {
         assert!(rebuilt(&held, 1.5, &actor, Held::SetUp).is_some());
         assert_eq!(rebuilt(&held, 1.5, &actor, Held::Off), None);
         assert_eq!(rebuilt(&disc, 1.0, &actor, Held::Off), None);
+    }
+
+    /// openspec AS.1872: the one rule the TV and the bench take a hero's
+    /// solid by. A measured walker keeps his whatever his actor holds; a
+    /// scripted one takes his set-up scripts' capsule (a Giant's, 14 ft by
+    /// 21.25), once; and a capsule that starts in a wall takes him out of it.
+    #[test]
+    fn a_heroes_solid_is_his_scripts_on_the_tv_and_the_bench_alike() {
+        use crate::script_engine::{Actor, Solid};
+        use guac_motion::hero::{Hero, PushOut};
+        use guac_motion::parry::ParryWorld;
+        use guac_motion::scenarios::{bodies, eruptor_solid, open_ground};
+        use guac_motion::seam::Vec3;
+        let mut soup = open_ground();
+        soup.wall_x(3.0, [-40.0, 40.0], [-1.0, 12.0], Vec3::NEG_X);
+        let world = ParryWorld::new(&bodies(&soup, &[])).unwrap();
+        let mut actor = Actor::blank();
+        actor.scale = [100.0; 3];
+        actor.solid = Solid {
+            shape: 2,
+            width: 14.0,
+            height: 21.25,
+            length: 14.0,
+            offset: [0.0, 3.24, 0.0],
+            ..Solid::default()
+        };
+        let capsule = actor.solid.info();
+        // Eruptor, measured: nothing his actor holds changes his.
+        let at = Vec3::new(1.5, 1.0, 0.0);
+        let mut eruptor = Hero::new(eruptor_solid(), Tuning::ERUPTOR, at, 0.0);
+        eruptor.settle(&world, &[]);
+        let mut measured = HeroSolid::of(&Walk::measured(walker("009_Eruptor").unwrap()));
+        let was = measured;
+        let taken = take_scripts_solid(
+            &mut measured,
+            &mut eruptor,
+            &actor,
+            Held::SetUp,
+            &world,
+            &[],
+        );
+        assert_eq!(taken, None, "a measured walker keeps his");
+        assert_eq!((measured, *eruptor.solid()), (was, eruptor_solid()));
+        // A Giant on his scripts, 1.5 m off the wall on Eruptor's sphere:
+        // before his setup the disc's, then his scripts' capsule, which
+        // starts 0.6 m into the wall and takes him out of it.
+        let disc = SolidInfo {
+            kind: guac_motion::solid::SolidKind::Sphere,
+            ..tuning::ERUPTOR_SHAPE
+        };
+        let mut giant = Hero::new(eruptor_solid(), Tuning::ERUPTOR, at, 0.0);
+        giant.settle(&world, &[]);
+        let mut solid = HeroSolid {
+            origin: Origin::Scripts,
+            shape: disc,
+            scale: 1.0,
+        };
+        let held = take_scripts_solid(
+            &mut solid,
+            &mut giant,
+            &actor,
+            Held::BeforeSetup,
+            &world,
+            &[],
+        );
+        assert_eq!(
+            held, None,
+            "before his setup: the disc's, at the same scale"
+        );
+        let taken = take_scripts_solid(&mut solid, &mut giant, &actor, Held::SetUp, &world, &[])
+            .expect("his scripts' solid");
+        assert_eq!((solid.shape, solid.scale), (capsule, 1.0));
+        assert_eq!(Some(*giant.solid()), capsule.havok([100.0; 3]));
+        assert_eq!(taken.from.shape, disc);
+        let Some(PushOut::Pushed(by)) = taken.out else {
+            panic!("out of the wall: {:?}", taken.out);
+        };
+        assert!(by.x < -0.5, "pushed off the wall: {by}");
+        assert!(giant.pivot.x < 1.0, "out of it: {}", giant.pivot);
+        assert_eq!(
+            take_scripts_solid(&mut solid, &mut giant, &actor, Held::SetUp, &world, &[]),
+            None,
+            "taken once"
+        );
+        // Off his scripts: what they last set.
+        actor.scale = [150.0; 3];
+        assert_eq!(
+            take_scripts_solid(&mut solid, &mut giant, &actor, Held::Off, &world, &[]),
+            None
+        );
     }
 
     /// AG.27: a scripted walker before his scripts run is his authored solid
