@@ -10,7 +10,7 @@ use guacamole::scripts::{ScriptRuntime, ScriptWorld};
 use guacamole::turret::{self, TurretView};
 
 use crate::pad::LevelPads;
-use crate::play::PlaySystems;
+use crate::play::{Play, PlaySystems};
 use crate::theme::{Role, Step, TvTheme};
 use crate::tv_state::{Pen, TvAssets};
 
@@ -43,6 +43,14 @@ pub(crate) fn place(at: [f32; 2]) -> [f32; 2] {
 /// the ring followed the stick to a corner the barrel didn't aim at).
 pub(crate) fn pointer_ring(view: &TurretView) -> Option<[f32; 2]> {
     view.pointer.filter(|_| !view.attack_disabled)
+}
+
+/// Whether the turret's rings draw: while the level shows and no portal
+/// alert stands over it (openspec AS.1960: level 209's aim ring drew over
+/// the "too many on the portal" box), as the hints and lessons go under an
+/// alert.
+pub(crate) fn rings_shown(level_shows: bool, alert: bool) -> bool {
+    level_shows && !alert
 }
 
 /// The turret's view as the TV last read it, its part of `/api/_test/tv`.
@@ -84,19 +92,22 @@ fn ring(size: f32, at: [f32; 2], color: Color) -> impl Bundle {
 fn show_turret(
     mut commands: Commands,
     pads: Res<LevelPads>,
+    play: Option<Res<Play>>,
     runtime: Option<Res<ScriptRuntime>>,
     world: Option<Res<ScriptWorld>>,
     (assets, theme): (Option<Res<TvAssets>>, Option<Res<TvTheme>>),
     mut report: ResMut<TurretReport>,
     mut shown: Local<Option<(TurretView, Entity)>>,
 ) {
-    let view = match (runtime.as_deref(), world.as_deref()) {
+    let read = match (runtime.as_deref(), world.as_deref()) {
         (Some(r), Some(w)) if pads.shows() => turret::view(&r.vm, w),
         _ => None,
     };
-    if report.0 != view {
-        report.0 = view.clone();
+    if report.0 != read {
+        report.0 = read.clone();
     }
+    let alert = play.as_deref().and_then(Play::alert).is_some();
+    let view = read.filter(|_| rings_shown(pads.shows(), alert));
     if shown.as_ref().map(|(v, _)| v) == view.as_ref() {
         return;
     }
@@ -166,6 +177,15 @@ mod tests {
 
     /// AS.608's review: no ring while the scripts hide the pointer (the
     /// attack disabled), where they hold it once it's enabled.
+    /// AS.1960: the rings draw over the level alone, never over a portal
+    /// alert's box nor with the level hidden.
+    #[test]
+    fn the_rings_go_under_a_portal_alert() {
+        assert!(rings_shown(true, false));
+        assert!(!rings_shown(true, true), "under an alert");
+        assert!(!rings_shown(false, false), "the level hidden");
+    }
+
     #[test]
     fn the_ring_hides_while_the_attack_is_disabled() {
         let mut view = TurretView {
