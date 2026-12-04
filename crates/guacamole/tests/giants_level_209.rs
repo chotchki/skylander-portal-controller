@@ -1795,16 +1795,22 @@ fn level_209s_coil_starts_the_fence_and_the_way_west_reaches_setup_003() {
     fight_to(&mut run, &mut stops, &[], &[], near, 1800, &|r: &Run| {
         flat(r.hero().pivot, near) < 1.0 && cutscene_name(r).is_none()
     });
+    // Its grunt's script runs and stands awake by the gate (WAY_2 lists
+    // and walks it), before what its scene did is read.
+    let b = behaviour(&run, grunt);
+    assert!(
+        !["-", "?", "asleep", "removed"].contains(&b.as_str()),
+        "the gate's grunt awake by it: {b}"
+    );
     assert_eq!(behaviour(&run, "IGC_Arkeyan_Near2_Trigger"), "removed");
-    assert_ne!(behaviour(&run, grunt), "removed");
     let (least, _) = push_at(&mut run, &mut stops, Vec3::new(55.0, 23.7, 680.2), 240);
     println!(
         "into the shut gate: least x {least:.2}, the gate {}",
         behaviour(&run, GATE)
     );
-    if behaviour(&run, grunt) != "removed" {
-        assert!(least > 63.0, "held by the shut gate: {least}");
-    }
+    // He never fired into it: the grunt stands and the gate is shut.
+    assert_ne!(behaviour(&run, grunt), "removed", "its grunt stands");
+    assert!(least > 63.0, "held by the shut gate: {least}");
     let mut lowered = false;
     // How far its grunt got from its file's place: walked, it chases him.
     let strayed = std::cell::Cell::new(0f32);
