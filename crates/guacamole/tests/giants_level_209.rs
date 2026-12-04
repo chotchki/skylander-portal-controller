@@ -1762,6 +1762,13 @@ fn coil_and_way_west(run: &mut Run, stops: &mut Vec<String>) {
         !guacamole::announcements::hints(&run.vm, &run.world).is_empty(),
         "the coil's prompt up"
     );
+    // Its pad icon laid out where the TV draws its prompt (openspec AS.1984).
+    let icons = run.world.drawn_icons();
+    println!("the coil's pad icon: {icons:?}");
+    assert!(
+        icons.iter().any(|i| i.sprite == "PS3Controller"),
+        "the gesture's pad icon laid out: {icons:?}"
+    );
     let c = Stick::new(0.0, 0.0);
     let from = run.steps;
     while behaviour(run, "Shake_Coil_Template(1)") == "check shake" {
@@ -1779,6 +1786,10 @@ fn coil_and_way_west(run: &mut Run, stops: &mut Vec<String>) {
         still(run, stops, [false; 4]);
     }
     assert_eq!(behaviour(run, "FirstFenceStartup"), "removed");
+    assert!(
+        run.world.drawn_icons().is_empty(),
+        "the pad icon down with the gesture"
+    );
     assert_ne!(behaviour(run, "ElectricFence"), "waitforactivation");
     // Past the hopping fence, from the corridor's east end.
     for to in [out, east] {

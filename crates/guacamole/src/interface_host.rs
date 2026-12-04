@@ -90,6 +90,32 @@ fn drawn_boxes(model: &guac_interface::Model) -> Vec<guac_interface::sprite::Spr
 /// is a grey square of noise over the digits (stand-in ledger: `ui-blur`).
 pub const UNDRAWN_IN_BOXES: [&str; 1] = ["UI_Blurbox_Warp"];
 
+/// The button-icon models the TV draws where the model lays them out, by
+/// file name (openspec AS.1984): a gesture's prompt (`UI_Controller_Prompt`'s
+/// `PS3Controller`) hangs the disc's pad icon on it. The model holds no image
+/// for it and the disc's icon names a PlayStation button, so the TV draws
+/// its own button prompt over the rect instead (stand-in ledger:
+/// `button-prompt`).
+pub const DRAWN_ICONS: [&str; 1] = ["ButtonIcons_HD_ps3.mdl"];
+
+/// Whether `path` (a model's build path) is one of [`DRAWN_ICONS`].
+pub fn is_drawn_icon(path: &str) -> bool {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    DRAWN_ICONS.iter().any(|i| i.eq_ignore_ascii_case(file))
+}
+
+/// One button icon the model lays out this frame ([`DRAWN_ICONS`]), in frame
+/// pixels (1280 by 720).
+#[derive(Debug, Clone, PartialEq)]
+pub struct IconQuad {
+    /// The sprite's name (its template's).
+    pub sprite: String,
+    /// The model's file name.
+    pub model: String,
+    /// Left, top, right, bottom.
+    pub rect: [f32; 4],
+}
+
 /// Whether sprite `id` is drawn: a [`DRAWN_SPRITES`] template's, or one of
 /// `boxes` or hung (at any depth) under one, but [`UNDRAWN_IN_BOXES`].
 fn drawn(
@@ -412,6 +438,46 @@ impl ScriptWorld {
                         || DRAWN_BOXES.contains(&s.name.as_str()))
             })
         })
+    }
+
+    /// An awake sprite on a [`DRAWN_ICONS`] model stands in the model.
+    pub fn draws_icons(&self) -> bool {
+        self.interface.as_ref().is_some_and(|k| {
+            k.instances().into_iter().any(|id| {
+                let s = k.model().sprite(id);
+                s.state == State::Awake
+                    && matches!(&s.content, guac_ir::interface::Content::Model(Some(p)) if is_drawn_icon(p))
+            })
+        })
+    }
+
+    /// One frame of the model's layout and the [`DRAWN_ICONS`] models in it,
+    /// each the rect the model puts it over, in the order the model draws.
+    pub fn drawn_icons(&mut self) -> Vec<IconQuad> {
+        if !self.draws_icons() {
+            return Vec::new();
+        }
+        let Some(keeper) = &mut self.interface else {
+            return Vec::new();
+        };
+        let model = keeper.model_mut();
+        let frame = model.lay_out(&guac_interface::NoWorld);
+        model
+            .draw_list(&frame)
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Model {
+                    sprite,
+                    path: Some(path),
+                    rect,
+                } if is_drawn_icon(path) => Some(IconQuad {
+                    sprite: model.sprite(*sprite).name.clone(),
+                    model: path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned(),
+                    rect: *rect,
+                }),
+                _ => None,
+            })
+            .collect()
     }
 
     /// One frame of the model's layout and the listed sprites' images in it
