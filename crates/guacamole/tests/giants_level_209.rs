@@ -783,6 +783,13 @@ fn level_209s_ride_fire_held_and_aimed_reaches_the_first_area() {
     let id = run.placement(MACHINE);
     let c = Stick::new(0.0, 0.0);
     let (mut full, mut low, mut lost, mut read) = (None, f32::MAX, false, 0u32);
+    let shot = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.name == "Projectile_Automaton")
+        .map(|p| p.obj);
+    let mut shots = std::collections::HashSet::new();
     for _ in 0..9000 {
         if run.vm.removed(id) && !run.hero().hung {
             break;
@@ -815,6 +822,12 @@ fn level_209s_ride_fire_held_and_aimed_reaches_the_first_area() {
             run.vm.local(id, "dead").map(|v| run.vm.value(v)),
             Some(Value::Int(d)) if d != 0
         );
+        shots.extend(
+            run.world
+                .actors()
+                .filter(|(_, a)| a.template.is_some() && a.template == shot)
+                .map(|(h, _)| h),
+        );
         if let Some(h) = machine_health(&mut run) {
             full.get_or_insert(h);
             low = low.min(h);
@@ -823,8 +836,10 @@ fn level_209s_ride_fire_held_and_aimed_reaches_the_first_area() {
     }
     let full = full.expect("the machine's health read");
     println!(
-        "fire held and aimed: health {full} down to {low} at its lowest, read {read} steps, lost {lost}"
+        "fire held and aimed: health {full} down to {low} at its lowest, read {read} steps, {} turret shots, lost {lost}",
+        shots.len()
     );
+    assert!(shots.len() >= 10, "the turrets shot at it: {}", shots.len());
     assert!(read > 1000, "its health read along the ride: {read}");
     assert!(!lost, "the machine kept");
     assert!(low <= full - 1500.0, "the turrets hurt it: {full} to {low}");
