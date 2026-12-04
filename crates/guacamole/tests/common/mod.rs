@@ -2523,8 +2523,8 @@ pub fn wider_than_eruptor(run: &Run) -> f32 {
 
 /// The ground a hero walks to from `from` as `giants_swap_fit`'s flood has
 /// it (cells a metre across, a step up to 0.7 m and down to 4 m, never
-/// through a wall at knee height, here none within [`CLEAR`] of one, a
-/// Giant more, [`wider_than_eruptor`]), with the props and the clones standing
+/// through a wall at knee height, here none within [`CLEAR`] of one, and a
+/// hero wider than Eruptor's only where his own solid fits), with the props and the clones standing
 /// as the run has them now; the way from `from` to the cell nearest `to`,
 /// first to last, and how far that cell is from `to`. 205's walks' (moved
 /// here, openspec AS.613).
@@ -2537,18 +2537,13 @@ pub fn way_to(run: &Run, from: Vec3, to: Vec3) -> (Vec<Vec3>, f32) {
         )
     };
     let world = &run.bench.world;
-    // A Giant's cells keep half his extra reach more room (openspec
-    // AS.1879): on Eruptor's 0.6 m the way off 205's galleon runs through a
-    // gap in its rail that Tree Rex's capsule can't pass, and he stands
-    // pressed into it; with 1.0-1.2 m he walks off by the gangway and on,
-    // and 1.4 m loses the gangway itself (the rays here are a knee-high
-    // probe on a metre grid, not his body).
-    let room = CLEAR + wider_than_eruptor(run) / 2.0;
-    // And a Giant's own solid has to fit at the cell, lifted by the step the
-    // flood lets him take (openspec AS.1879, AS.1940): a knee ray starting
-    // inside a convex body reports only where it leaves it, so a cell deep in
-    // 205's push block read as free, and 205's lever switch and the wall
-    // south of it leave him 0.6 m of slack, finer than the knee rays see.
+    // A Giant's own solid has to fit at the cell, lifted by the step the
+    // flood lets him take (openspec AS.1879, AS.1940): the knee rays' room
+    // is a small hero's, so a way off 205's galleon ran through a gap in
+    // its rail his capsule stood pressed into; a knee ray starting inside a
+    // convex body reports only where it leaves it, so a cell deep in 205's
+    // push block read as free; and its lever switch and the wall south of
+    // it leave him 0.6 m of slack, finer than the rays see.
     let body = (wider_than_eruptor(run) > 0.0).then(|| *run.hero().solid());
     use guac_motion::ground;
     let mut seen = HashMap::from([(key(from), 0usize)]);
@@ -2578,7 +2573,7 @@ pub fn way_to(run: &Run, from: Vec3, to: Vec3) -> (Vec<Vec3>, f32) {
             let knee = to + Vec3::Y * 0.8;
             let walled = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
                 .iter()
-                .any(|d| ground::ray(world, knee, *d, room, &[HERO_BODY]).is_some());
+                .any(|d| ground::ray(world, knee, *d, CLEAR, &[HERO_BODY]).is_some());
             let fits = body.is_none_or(|solid| {
                 let pose = Pose::new(to + Vec3::Y * 0.7 + solid.centre, solid.rotation);
                 world
