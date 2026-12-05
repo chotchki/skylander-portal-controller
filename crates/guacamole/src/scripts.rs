@@ -1506,11 +1506,19 @@ impl ScriptWorld {
             facing: p.rotation[1],
             roll: p.rotation[2],
         };
-        // And its file's collision sizes (openspec AS.2081): a spike gate's
-        // STARTUP builds its row from its width and then narrows the width
-        // and length by half a spike's spacing; kept over its sleep, each wake
-        // built a row a spike shorter, until 205's key door had one post.
-        if let Some(s) = p.solid {
+        // And its file's collision sizes, for a script that sizes itself
+        // from its own (openspec AS.2081; stand-in ledger: `made-anew`): a
+        // spike gate's STARTUP builds its row from its width and then
+        // narrows its width and length by half a spike's spacing, so kept
+        // over a sleep each wake built a row a spike shorter, until 205's
+        // key door had one post. Every other sleeper keeps its sizes: a
+        // creature's STARTUP sets its own afresh, and given its file's for
+        // the steps before, 208's Ice Chompies hopped elsewhere.
+        if p.script
+            .as_deref()
+            .is_some_and(|s| SIZED_FROM_THEMSELVES.iter().any(|e| s.ends_with(e)))
+            && let Some(s) = p.solid
+        {
             a.solid.width = s.width;
             a.solid.length = s.length;
             a.solid.height = s.height;
@@ -3374,6 +3382,11 @@ impl Host for WorldHost<'_, '_> {
             || crate::lock_puzzle::answer(self.world, name, args)
     }
 }
+
+/// The scripts whose STARTUP sizes their placement from its own collision
+/// sizes, which a woken placement of them takes back from its file
+/// ([`ScriptWorld::made_anew`], openspec AS.2081).
+pub const SIZED_FROM_THEMSELVES: [&str; 1] = ["Gate_Spikes.ai"];
 
 /// `global.bld`'s running placements' scripts: their first tick only.
 pub const GLOBAL_FIRST_TICKS: [&str; 17] = [

@@ -1126,18 +1126,31 @@ mod tests {
             [a.angles.tilt, a.angles.facing, a.angles.roll],
             file.rotation
         );
-        // Its file's collision sizes too (openspec AS.2081: a spike gate
-        // narrows its own each STARTUP), the rest of its solid as written.
-        w.templates.get_mut(&GRUNT).unwrap().solid = Some(crate::script_engine::Solid {
+        // A script that sizes itself from its own sizes takes its file's
+        // back too (openspec AS.2081: a spike gate narrows its own each
+        // STARTUP), the rest of its solid as written; any other keeps its
+        // own (a creature's STARTUP sets them afresh).
+        let file_solid = crate::script_engine::Solid {
             width: 30.0,
             length: 5.0,
             height: 15.0,
             ..Default::default()
-        });
-        {
+        };
+        w.templates.get_mut(&GRUNT).unwrap().solid = Some(file_solid);
+        let narrowed = |w: &mut ScriptWorld| {
             let s = &mut w.actors.get_mut(&grunt).unwrap().solid;
             (s.width, s.length, s.height, s.weight) = (26.25, 1.25, 9.0, 7.0);
-        }
+        };
+        narrowed(&mut w);
+        w.made_anew(grunt);
+        let s = &w.actor(grunt).unwrap().solid;
+        assert_eq!(
+            [s.width, s.length, s.height],
+            [26.25, 1.25, 9.0],
+            "not a spike gate"
+        );
+        w.templates.get_mut(&GRUNT).unwrap().script =
+            Some("C:/tfb/Content/Levels/Includes/Gate_Spikes/scripts/Gate_Spikes.ai".into());
         w.made_anew(grunt);
         let s = &w.actor(grunt).unwrap().solid;
         assert_eq!([s.width, s.length, s.height], [30.0, 5.0, 15.0]);
