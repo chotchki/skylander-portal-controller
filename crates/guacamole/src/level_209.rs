@@ -449,6 +449,23 @@ mod tests {
         let files = Files::default();
         let on = level_config(Mode::Play, &files, 5, LEVEL);
         assert_eq!(key_ledge(LEVEL).collect::<Vec<_>>(), KEY_LEDGE);
+        // By name, so a placement dropped from either list fails here (the
+        // ledge's Chompies aren't asserted by the disc test).
+        for eye in 1..=4 {
+            let name = format!("Timer_Eyeball_Template({eye})");
+            assert!(KEY_LEDGE.contains(&name.as_str()), "{name}");
+        }
+        for name in [
+            "PvP_JumpPad_Activator",
+            "PvP_JumpPad_NORMAL(4)",
+            "Timer_Door_Template(1)",
+        ] {
+            assert!(KEY_LEDGE.contains(&name), "{name}");
+        }
+        assert_eq!(
+            KEY_LEDGE_FOES.placements,
+            ["Enemy_Chompy(17)", "Enemy_Chompy(18)", "Enemy_Chompy(19)"]
+        );
         assert!(encounters(LEVEL).any(|e| *e == KEY_LEDGE_FOES));
         for name in KEY_LEDGE.iter().chain(KEY_LEDGE_FOES.placements) {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
