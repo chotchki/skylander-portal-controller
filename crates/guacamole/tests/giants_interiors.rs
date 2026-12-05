@@ -503,7 +503,7 @@ fn the_caves_zones_switch_under_its_darkness_and_the_part_holds_them() {
     let mut under_way = Vec::new();
     let mut seen = |run: &Run| {
         let now = atmospherics::read(&run.vm).expect("the manager's zone");
-        atmospherics::lit(&part, &now).unwrap_or_else(|e| panic!("{e}"));
+        atmospherics::lit(&part, &[], &now).unwrap_or_else(|e| panic!("{e}"));
         let dark = guacamole::interiors::darkness(&run.vm, &run.world);
         if zones.last().is_none_or(|z| z.0 != now.to) {
             zones.push((now.to, dark));
