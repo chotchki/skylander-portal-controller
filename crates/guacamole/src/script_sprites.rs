@@ -178,6 +178,13 @@ fn node(quad: &SpriteQuad, size: Vec2, image: Handle<Image>) -> (Node, ImageNode
             // default fits it inside by aspect, which left a frame tile
             // narrower than its quad and the clock's box open (AS.2061).
             image_mode: NodeImageMode::Stretch,
+            // `Rect::new` sorts its corners, so the model's texture flip (a
+            // uv's ends swapped: the box's right cap is its left one's image
+            // mirrored) goes in as Bevy's flips, and an art image, stored
+            // bottom row first, is turned upright as `completion`'s
+            // `upright_image` turns one (openspec AS.2135).
+            flip_x: quad.uv[0] > quad.uv[2],
+            flip_y: (quad.uv[1] > quad.uv[3]) != quad.art,
             rect: Some(Rect::new(
                 quad.uv[0] * size.x,
                 quad.uv[1] * size.y,
@@ -501,6 +508,7 @@ mod tests {
             uv: [0.25, 0.5, 0.5, 1.0],
             colour: [255, 255, 255, 127],
             value: 7.0,
+            art: false,
         };
         let (node, image, turn) = node(&quad, Vec2::new(1024.0, 512.0), Handle::default());
         assert_eq!(turn, UiTransform::from_rotation(Rot2::radians(0.0)));
@@ -549,6 +557,7 @@ mod tests {
             uv: [0.0, 0.0, 1.0, 1.0],
             colour: [255; 4],
             value: 0.0,
+            art: true,
         };
         let (rect, turn) = unturned(&quad);
         let want = [
@@ -810,10 +819,66 @@ mod tests {
             uv: [0.0, 0.0, 0.25, 1.0],
             colour: [255; 4],
             value: 0.0,
+            art: true,
         };
         let (_, image, _) = node(&quad, Vec2::new(64.0, 64.0), Handle::default());
         assert_eq!(image.image_mode, NodeImageMode::Stretch);
         assert_eq!(ImageNode::default().image_mode, NodeImageMode::Auto);
+    }
+
+    /// openspec AS.2135: the model's texture flip reaches the image (209's
+    /// clock box: its right cap and fill are the left ones' images with the
+    /// uv's u ends swapped, and `Rect::new` sorts them back), and an art
+    /// quad's image, stored bottom row first, is drawn upright (the box's
+    /// top fade bright along the screen's top, not in a hard edge across the
+    /// clock); a glyph's uv addresses its atlas's rows as stored.
+    #[test]
+    fn a_quads_flips_reach_its_image_and_art_is_drawn_upright() {
+        let at = |uv: [f32; 4], art: bool| {
+            let quad = SpriteQuad {
+                sprite: "UI_ZoneTItle_Cap_(2)".into(),
+                image: "x".into(),
+                rect: [252.25, -13.5, 300.25, 133.5],
+                corners: [
+                    [252.25, -13.5],
+                    [300.25, -13.5],
+                    [300.25, 133.5],
+                    [252.25, 133.5],
+                ],
+                uv,
+                colour: [128, 128, 128, 255],
+                value: 0.0,
+                art,
+            };
+            let (_, image, _) = node(&quad, Vec2::new(32.0, 98.0), Handle::default());
+            (image.flip_x, image.flip_y, image.rect)
+        };
+        let whole = Some(Rect::new(0.0, 0.0, 32.0, 98.0));
+        assert_eq!(
+            at([0.0, 0.0, 1.0, 1.0], true),
+            (false, true, whole),
+            "the left cap"
+        );
+        assert_eq!(
+            at([1.0, 0.0, 0.0, 1.0], true),
+            (true, true, whole),
+            "the right cap"
+        );
+        assert_eq!(
+            at([0.0, 1.0, 1.0, 0.0], true),
+            (false, false, whole),
+            "art flipped in v"
+        );
+        assert_eq!(
+            at([0.0, 0.0, 1.0, 1.0], false),
+            (false, false, whole),
+            "a glyph"
+        );
+        assert_eq!(
+            at([1.0, 0.0, 0.0, 1.0], false),
+            (true, false, whole),
+            "a glyph flipped in u"
+        );
     }
 
     /// The overlay laid out by Bevy's UI on a `physical` target at
@@ -874,6 +939,7 @@ mod tests {
                 uv: [0.0, 0.0, 1.0, 1.0],
                 colour: [255; 4],
                 value: 0.0,
+                art: true,
             };
             let parts = node(&quad, Vec2::splat(8.0), image.clone());
             spawned.push(app.world_mut().spawn((parts, ChildOf(frame))).id());
