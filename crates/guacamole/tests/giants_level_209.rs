@@ -2664,6 +2664,12 @@ fn handed_to_the_second_machine(run: &mut Run, stops: &mut Vec<String>) -> u32 {
     );
     let ended = ended.unwrap();
     println!("the scene ended at {ended}, hung at {hung_at:?}");
+    // The machine wakes on the scene's last step and hangs him on the next:
+    // never long enough to fall.
+    assert!(
+        hung_at.is_some_and(|h| h <= ended + 2),
+        "hung within 2 steps of the scene's end ({ended}): {hung_at:?}"
+    );
     assert!(run.hero().hung, "hung at the scene's end + 60");
     let (at, _) = torso_2(run).expect("the second machine's torso");
     let me = run.hero().pivot;

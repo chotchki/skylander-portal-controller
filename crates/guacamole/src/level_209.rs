@@ -617,6 +617,24 @@ mod tests {
             RIDE_2.len() + RIDE_2_FOES.len() + RIDE_2_LEDGES.len()
         );
         assert_eq!(area_2(LEVEL).collect::<Vec<_>>(), AREA_2);
+        // By name and kind, so a placement dropped from a list fails here:
+        // `Segment_2`'s 52 less its eight copter paths, the never-placed
+        // `Enemy_Copter(4)` and ride 3's `EndWarMachine(4)`.
+        assert_eq!(RIDE_2, ["PandoranWarMachine_Base(2)"]);
+        for n in [3, 5, 6, 7] {
+            let name = format!("Enemy_Copter({n})");
+            assert!(RIDE_2_FOES.contains(&name.as_str()), "{name}");
+        }
+        assert_eq!(AREA_2, ["AreaSetup_2_Dam", "Prop_CS_WarMachine_SecondDam"]);
+        let kind = |p: &str| RIDE_2_LEDGES.iter().filter(|n| n.starts_with(p)).count();
+        assert_eq!(kind("Platform_Bridge"), 3);
+        assert_eq!(kind("Platform_Round"), 8);
+        assert_eq!(kind("Platform_Automaton01("), 8);
+        assert_eq!(kind("PandoranGrunt_PWM("), 4);
+        assert_eq!(kind("Energizer("), 2);
+        assert_eq!(kind("Arch_template("), 8);
+        assert_eq!(kind("Tunnel_01("), 4);
+        assert!(RIDE_2_LEDGES.contains(&"Timer_Door_Template(5)"));
         for name in ride_2(LEVEL).chain(area_2(LEVEL)) {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
