@@ -509,7 +509,8 @@ fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
     use guac_server::config::WindowMode;
     // openspec AS.1321: his TV's window was 2560 by 1440 at scale factor 2
     // (UiScale 2/3), where the caps stood 2 px short of the tile top and
-    // bottom; the offscreen shots are scale factor 1.
+    // bottom; the offscreen shots are scale factor 1. AS.2050: his window of
+    // 2026-12-04, 1561 by 939 at 2, and the same pixels at 1.
     for (w, h, sf) in [
         (2560, 1440, 1.0),
         (1920, 1080, 1.0),
@@ -518,6 +519,9 @@ fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
         (3840, 2160, 2.0),
         (1920, 1080, 2.0),
         (2880, 1620, 1.5),
+        (1561, 939, 2.0),
+        (3122, 1878, 1.0),
+        (1561, 939, 1.0),
     ] {
         let mut app = portal_app_scaled(w, h, sf, WindowMode::Tv, Default::default());
         let piece = |x: f32, y: f32| crate::completion::Piece {
@@ -549,6 +553,19 @@ fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
             app.update();
         }
         let world = app.world_mut();
+        // openspec AS.2050 (point 23 of the 2026-12-04 playtest): every
+        // piece's image fills its node; `Auto` fits a cap's 32 by 87 texture
+        // inside its 32 by 88 node, drawn short of the tile top and bottom.
+        let mut modes = world.query::<(&ScorePiece, &ImageNode)>();
+        let drawn: Vec<_> = modes.iter(world).map(|(p, i)| (p.cap, i.image_mode.clone())).collect();
+        assert_eq!(drawn.len(), 6, "every piece an image at {w} x{sf}");
+        for (cap, mode) in drawn {
+            assert!(
+                matches!(mode, NodeImageMode::Stretch),
+                "a {} drawn {mode:?}, not stretched to its node, at {w} x{sf}",
+                if cap { "cap" } else { "tile" }
+            );
+        }
         let mut q = world.query::<(&ScorePiece, &ComputedNode, &UiGlobalTransform)>();
         // Left, right, top, bottom in physical px.
         let mut pieces: Vec<(bool, [f32; 4])> = q
@@ -1067,4 +1084,94 @@ fn the_drawn_reports_pieces_carry_their_slides() {
             (ReportPiece::Box, Some("report box")),
         ]
     );
+}
+
+/// openspec AS.2051 (point 7 of chotchki's 2026-12-04 playtest, capture
+/// `2026-12-05T03-49-07.677Z-pad`: the hand select's second button a white
+/// bar with its word cut through, under it an empty gold box twice its
+/// height): laid out at his window and at the TV's 1080, each button's ring
+/// hugs its own button (Custom's half-height bar no longer in a ring of
+/// Play's height), focused or not, and each title carries its drop shadow,
+/// down and right of it.
+#[test]
+fn the_hand_selects_buttons_each_sit_in_a_ring_of_their_own_size() {
+    use crate::test_support::tv::portal_app_scaled;
+    use guac_server::config::WindowMode;
+    for (w, h, sf) in [(1561, 939, 2.0), (1920, 1080, 1.0), (3840, 2160, 1.0)] {
+        for focus in [HandFocus::Begin, HandFocus::Custom] {
+            let mut app = portal_app_scaled(w, h, sf, WindowMode::Tv, Default::default());
+            let piece = |x: f32, y: f32| crate::completion::Piece {
+                image: Handle::default(),
+                size: Vec2::new(x, y),
+            };
+            // The record's two templates' sizes, in its units.
+            let art = CardArt {
+                hand: Some(crate::completion::Art::for_tests_with_glyphs(
+                    [(BEGIN, piece(397.0, 102.0)), (CUSTOM, piece(370.0, 50.0))]
+                        .into_iter()
+                        .collect(),
+                    "PlayCustom",
+                )),
+                score: None,
+                prompt: None,
+                report: None,
+            };
+            let pen = {
+                let world = app.world();
+                Pen::new(world.resource::<TvAssets>(), world.resource::<TvTheme>())
+            };
+            {
+                let mut commands = app.world_mut().commands();
+                spawn_hand(
+                    &mut commands,
+                    &pen,
+                    &art,
+                    (&[1, 2, 3, 4, 5], &[None, None, None, None, None]),
+                    focus,
+                    (true, None),
+                );
+            }
+            for _ in 0..3 {
+                app.update();
+            }
+            let world = app.world_mut();
+            let k = world
+                .query::<&ComputedNode>()
+                .iter(world)
+                .next()
+                .map_or(1.0, |n| 1.0 / n.inverse_scale_factor());
+            let row = world
+                .query_filtered::<&Children, With<HandButtons>>()
+                .single(world)
+                .expect("one row of buttons")
+                .to_vec();
+            assert_eq!(row.len(), 2, "Play and Custom at {w} x{sf}");
+            let mut heights = Vec::new();
+            for ring in row {
+                let ring_h = world.get::<ComputedNode>(ring).unwrap().size().y;
+                let art_e = world.get::<Children>(ring).unwrap()[0];
+                let art_h = world.get::<ComputedNode>(art_e).unwrap().size().y;
+                // The ring's border and padding, 6 and 4 a side.
+                assert!(
+                    (ring_h - art_h - 20.0 * k).abs() <= 1.0,
+                    "a ring {ring_h} round a button {art_h} at {w} x{sf}, {focus:?}"
+                );
+                heights.push(art_h);
+            }
+            assert!(
+                (heights[0] / heights[1] - 102.0 / 50.0).abs() < 0.05,
+                "each button its template's height: {heights:?} at {w} x{sf}"
+            );
+            // Each title over a shadow of itself, down and right.
+            let shadows: Vec<_> = world
+                .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<LabelShadow>>()
+                .iter(world)
+                .map(|(n, t)| (n.size(), t.translation))
+                .collect();
+            assert_eq!(shadows.len(), 2, "a shadow a title at {w} x{sf}: {shadows:?}");
+            for (size, _) in &shadows {
+                assert!(size.x > 1.0 && size.y > 1.0, "a shadow laid out: {shadows:?}");
+            }
+        }
+    }
 }

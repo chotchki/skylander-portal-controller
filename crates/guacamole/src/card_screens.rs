@@ -937,6 +937,49 @@ fn label(parent: &mut ChildSpawnerCommands, pen: &Pen, art: Option<&Art>, text: 
     }
 }
 
+/// How far a button's label's drop shadow sits down and right, design px
+/// (ours: the menu's layout puts one under every button title, `UI - Create
+/// Drop Shadow Sprite`, at an offset we don't decode).
+const LABEL_SHADOW: f32 = 4.0;
+const LABEL_SHADOW_COLOR: Color = Color::srgba(0.0, 0.0, 0.0, 0.85);
+
+/// [`label`] with a dark copy under it, down and right (openspec AS.2051):
+/// a button's title as the menu's item layout draws it, so it reads on a
+/// white bar (the hand select's Custom) as on a green one. The TV's own type
+/// (no art) is drawn plain.
+fn shadowed_label(
+    parent: &mut ChildSpawnerCommands,
+    pen: &Pen,
+    art: Option<&Art>,
+    text: &str,
+    size: f32,
+) {
+    let Some(a) = art else {
+        return label(parent, pen, art, text, size);
+    };
+    parent.spawn(Node::default()).with_children(|w| {
+        w.spawn((
+            LabelShadow,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(LABEL_SHADOW),
+                top: px(LABEL_SHADOW),
+                ..default()
+            },
+        ))
+        .with_children(|s| bitmap_text(s, a, text, size, LABEL_SHADOW_COLOR));
+        bitmap_text(w, a, text, size, LABEL_COLOR);
+    });
+}
+
+/// A button label's drop shadow, for the layout tests.
+#[derive(Component)]
+pub(crate) struct LabelShadow;
+
+/// The hand select's row of buttons, for the layout tests.
+#[derive(Component)]
+pub(crate) struct HandButtons;
+
 /// A line named `root` for the shots: in the disc's bitmap font at `size`
 /// where `art` holds it, else the TV's type at `step` and `role`. The name
 /// goes on a `Node` the line sits in (openspec AS.1410): a bitmap line under
@@ -1044,18 +1087,26 @@ fn spawn_hand(
                     ));
                 }
                 panel
-                    .spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: px(48),
-                        ..default()
-                    })
+                    .spawn((
+                        HandButtons,
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            // Each ring hugs its own button (openspec AS.2051):
+                            // stretched, Custom's ring took Play's height, an
+                            // empty box under its half-height bar.
+                            align_items: AlignItems::Center,
+                            column_gap: px(48),
+                            ..default()
+                        },
+                    ))
                     .with_children(|buttons| {
                         let mut button = |name: &'static str, text: &str, focused: bool| {
                             buttons.spawn(ring(focused)).with_children(|b| {
                                 match a.and_then(|a| a.pieces.get(name)) {
                                     Some(p) => {
-                                        b.spawn(button_art(p))
-                                            .with_children(|t| label(t, pen, a, text, LABEL_SIZE));
+                                        b.spawn(button_art(p)).with_children(|t| {
+                                            shadowed_label(t, pen, a, text, LABEL_SIZE)
+                                        });
                                     }
                                     None => label(b, pen, a, text, LABEL_SIZE),
                                 }
@@ -1877,9 +1928,14 @@ fn score_cap(
             height: px(h),
             ..default()
         },
+        // Stretched as the tile is (openspec AS.2050): `Auto` fits the
+        // 32 by 87 texture inside its 32 by 88 node by aspect, about a pixel
+        // short top and bottom at his window's scale, a step at each end of
+        // the tile.
         ImageNode {
             flip_x: mirrored,
             color: tint,
+            image_mode: NodeImageMode::Stretch,
             ..upright_image(c.image.clone())
         },
     )
