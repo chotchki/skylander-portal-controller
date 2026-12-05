@@ -33,6 +33,20 @@ const SPRITE_Z: i32 = 850;
 /// The model's frame, pixels.
 const FRAME: [f32; 2] = [1280.0, 720.0];
 
+/// The overlay's root: the whole window, [`frame_node`] centred in it.
+fn root_node() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: px(0),
+        top: px(0),
+        width: percent(100),
+        height: percent(100),
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        ..default()
+    }
+}
+
 /// The model's frame on the screen (openspec AS.2061): 16:9 at the most
 /// the window holds, centred, so a window of another shape (his desk's 5:3,
 /// a 21:9) draws a sprite at its own shape and not stretched across. The
@@ -327,20 +341,7 @@ fn show(
     }
     if !drawn.is_empty() || !drawn_icons.is_empty() {
         let root = commands
-            .spawn((
-                ScriptSprites,
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: px(0),
-                    top: px(0),
-                    width: percent(100),
-                    height: percent(100),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-                GlobalZIndex(SPRITE_Z),
-            ))
+            .spawn((ScriptSprites, root_node(), GlobalZIndex(SPRITE_Z)))
             .with_children(|b| {
                 b.spawn((ScriptFrame, frame_node())).with_children(|f| {
                     for quad in drawn {
@@ -859,20 +860,7 @@ mod tests {
             .resource_mut::<Assets<Image>>()
             .add(Image::default());
         let mut spawned = Vec::new();
-        let root = app
-            .world_mut()
-            .spawn((
-                ScriptSprites,
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: percent(100),
-                    height: percent(100),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-            ))
-            .id();
+        let root = app.world_mut().spawn((ScriptSprites, root_node())).id();
         let frame = app
             .world_mut()
             .spawn((ScriptFrame, frame_node(), ChildOf(root)))
