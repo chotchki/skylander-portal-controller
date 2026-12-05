@@ -7014,7 +7014,10 @@ fn level_205s_undead_push_block_shows_its_corner_arrow_the_ways_it_goes() {
     for _ in 0..60 {
         still(&mut run, &mut stops, [false; 4]);
     }
-    assert!(corner_arrows(&run, start, 6.0).is_empty(), "no corner arrow on its leg");
+    assert!(
+        corner_arrows(&run, start, 6.0).is_empty(),
+        "no corner arrow on its leg"
+    );
     let at = shove_until(&mut run, &mut stops, BLOCK, 270.0, 4000, &|at| at.x < 52.8);
     let arrows = corner_arrows(&run, at, 6.0);
     println!("at its corner {at}: corner arrows facing {arrows:?}");
@@ -7159,14 +7162,27 @@ fn level_205s_post_before_the_key_door_stays_till_the_shops_button_in_his_order(
         still(&mut run, &mut stops, [false; 4]);
     }
     let standing = spikes(&run);
-    println!("after his barrels: the post {}, {standing} spikes", behaviour(&run, POST));
+    println!(
+        "after his barrels: the post {}, {standing} spikes",
+        behaviour(&run, POST)
+    );
     assert_eq!(behaviour(&run, POST), "wait to be opened", "the post stays");
     assert_eq!(standing, 5, "its five spikes across the doorway");
     // Into the shop through its door, round the bench before it.
     let door = run.at("Interior_Door(5)");
-    run.put(run.at("Interior_Controller_5") + Vec3::new(4.0, 0.2, 0.0), 270.0);
+    run.put(
+        run.at("Interior_Controller_5") + Vec3::new(4.0, 0.2, 0.0),
+        270.0,
+    );
     let inside = |r: &Run| r.hero().pivot.y < -250.0;
-    head_for(&mut run, &mut stops, Vec3::new(-49.8, 33.0, -31.6), 600, false, &inside);
+    head_for(
+        &mut run,
+        &mut stops,
+        Vec3::new(-49.8, 33.0, -31.6),
+        600,
+        false,
+        &inside,
+    );
     head_for(&mut run, &mut stops, door, 600, false, &inside);
     assert!(inside(&run), "into the shop: {}", run.hero().pivot);
     for _ in 0..90 {
@@ -7190,7 +7206,9 @@ fn level_205s_post_before_the_key_door_stays_till_the_shops_button_in_his_order(
         behaviour(&run, POST),
         run.steps,
         crowd.map(|c| taken(&run, c)),
-        run.world.actor(run.placed("Interior_Controller_6").0).map(|a| a.range)
+        run.world
+            .actor(run.placed("Interior_Controller_6").0)
+            .map(|a| a.range)
     );
     assert!(off, "the button takes the post off");
     assert_eq!(spikes(&run), 0, "no spike left in the doorway");
@@ -7259,7 +7277,11 @@ fn level_205s_bone_blade_hurts_a_giant_and_a_small_hero_in_its_sweep() {
             run.toy,
             run.hero().pivot
         );
-        assert!(hits.len() >= 2, "toy {}: the blade hurt him: {hits:?}", run.toy);
+        assert!(
+            hits.len() >= 2,
+            "toy {}: the blade hurt him: {hits:?}",
+            run.toy
+        );
         assert!(stops.is_empty(), "{stops:#?}");
     }
     println!("load at end: {}", load());
