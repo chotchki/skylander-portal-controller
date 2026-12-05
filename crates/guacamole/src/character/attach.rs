@@ -25,6 +25,23 @@ use guac_ir::model::{self, Attachment, Model};
 use super::mesh::{MeshError, inverse_bindposes, joint_transform, pose, spawn_character};
 use crate::level_scene::drawn_material;
 
+/// Parts the extract hangs on a fresh figure that his own scripts make
+/// see-through in the block that hangs them, so nothing of them shows on a
+/// figure standing (openspec AS.2100, chotchki's playtest of 2026-12-04):
+/// Eye-Brawl's optic nerve, its alpha and its length written 0 as it's
+/// cloned, stretched at its reference pose out to where his eye flies. The
+/// turntable runs no script, so it drew the nerve whole and framed the card
+/// round its far end. Roster-wide, `giants_hero_parts`'
+/// `every_fresh_part_is_one_his_scripts_hang` pins this list against every
+/// figure's scripts. Stand-in ledger: `see-through-parts`.
+pub const SEE_THROUGH_STANDING: &[&str] = &["114_Optic_Nerve"];
+
+/// Whether `a` shows on a figure standing: not one of
+/// [`SEE_THROUGH_STANDING`].
+pub fn shows_standing(a: &Attachment) -> bool {
+    !SEE_THROUGH_STANDING.contains(&a.placement.as_str())
+}
+
 /// The materials a model draws: its own, then each attachment's drawn
 /// ones in attachment order.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,13 +76,17 @@ pub fn drawn(model: &Model) -> Drawn {
 }
 
 /// Each attachment's segments on the drawn materials (`drawn`'s indexes),
-/// those on a material that isn't drawn left out.
+/// those on a material that isn't drawn left out, and none of one that
+/// doesn't show standing ([`shows_standing`]).
 pub fn segments(model: &Model, drawn: &Drawn) -> Vec<Vec<model::Segment>> {
     model
         .attachments
         .iter()
         .zip(&drawn.of)
         .map(|(a, of)| {
+            if !shows_standing(a) {
+                return Vec::new();
+            }
             a.model
                 .segments
                 .iter()
@@ -137,11 +158,15 @@ pub fn frames(model: &Model, seconds: f64) -> Vec<Mat4> {
 }
 
 /// Every vertex the attachments draw, in the model's space, `seconds` into
-/// the idle: what the turntable's framing sweeps beside the body.
+/// the idle: what the turntable's framing sweeps beside the body. One that
+/// doesn't show standing ([`shows_standing`]) draws none.
 pub fn points(model: &Model, seconds: f64) -> Vec<Vec3> {
     let frames = frames(model, seconds);
     let mut out = Vec::new();
     for (a, frame) in model.attachments.iter().zip(frames) {
+        if !shows_standing(a) {
+            continue;
+        }
         let joints: Vec<Mat4> = match &a.model.skeleton {
             Some(skeleton) => attachment_pose(a, seconds)
                 .iter()
@@ -525,6 +550,28 @@ mod tests {
         let at = |t| frames(&m, t)[0].w_axis.truncate();
         assert!((at(1.0) - at(0.0) - Vec3::X).length() < 1e-5, "{}", at(1.0));
         assert!((at(2.0) - at(0.0)).length() < 1e-5);
+    }
+
+    /// A part his scripts make see-through as they hang it draws nothing
+    /// and isn't swept for the card's framing (openspec AS.2100: Eye-Brawl's
+    /// optic nerve, drawn whole on his card, shrank him to a corner of it).
+    #[test]
+    fn a_part_see_through_standing_draws_and_sweeps_nothing() {
+        let mut m = carrier();
+        let shown = points(&m, 0.0);
+        let segs = segments(&m, &drawn(&m));
+        assert!(!segs[1].is_empty(), "the jewel draws as it hangs");
+        // The jewel, renamed to the roster's see-through part, far out.
+        m.attachments[1].placement = SEE_THROUGH_STANDING[0].into();
+        m.attachments[1].offset = offset([0.0, 0.0, 40.0], Quat::IDENTITY);
+        let segs = segments(&m, &drawn(&m));
+        assert!(segs[1].is_empty(), "the nerve draws nothing");
+        assert!(!segs[0].is_empty(), "the knife still draws");
+        let swept = points(&m, 0.0);
+        assert_eq!(swept.len(), shown.len() - 4, "the jewel's four corners left out");
+        assert!(swept.iter().all(|p| p.z < 1.0), "nothing swept out at the nerve's end");
+        assert!(!shows_standing(&m.attachments[1]));
+        assert!(shows_standing(&m.attachments[0]));
     }
 
     #[test]

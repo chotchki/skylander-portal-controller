@@ -428,8 +428,10 @@ fn warnados_spin_and_tornado_keep_his_body() {
 /// Parts the extract hangs on a fresh figure that his own scripts keep
 /// see-through while he stands, so they draw nowhere once he's joined:
 /// Eye-Brawl's optic nerve (alpha 0 standing, stretched to his eye). Every
-/// other named part on the roster draws as a clone of his scripts.
-const SEE_THROUGH_STANDING: &[&str] = &["114_Optic_Nerve"];
+/// other named part on the roster draws as a clone of his scripts. The
+/// lib's list, which the turntable and a hero before his join leave out
+/// (openspec AS.2100), so this test pins it against every figure.
+use guacamole::character::attach::SEE_THROUGH_STANDING;
 
 /// The roster check under AS.444's rule: every named part the extract
 /// hangs on a fresh figure is a clone his own scripts made once he's
