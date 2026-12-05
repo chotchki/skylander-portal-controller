@@ -7204,6 +7204,67 @@ fn level_205s_post_before_the_key_door_stays_till_the_shops_button_in_his_order(
     println!("load at end: {}", load());
 }
 
+/// openspec AS.2072 (chotchki's playtest of build-e91c79c, capture
+/// `2026-12-05T04-05-13.069Z-pad`, "the giant passes through the blades and
+/// there is no damage"): at his place in the undead area's first bone
+/// blade's sweep (`Spinner(8)`, `205_Spinner.ai`), standing, his Giant (Eye
+/// Brawl) and a small hero (Eruptor) are each hurt as the blade passes. Its
+/// touch took the blade's capsule upright at its arm's offset, not laid
+/// along the arm as its own angles lay it, and hurt neither.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_bone_blade_hurts_a_giant_and_a_small_hero_in_its_sweep() {
+    println!("load at start: {}", load());
+    let eye_brawl = Character {
+        archive: "character/114_mummy.bld",
+        load_file: "114_Mummy",
+        toy: 114,
+    };
+    for who in [Some(eye_brawl), None] {
+        let mut stops = Vec::new();
+        let mut run = joined_205_with(
+            &mut stops,
+            Setup {
+                character: who,
+                ..setup()
+            },
+        );
+        for k in 0..400u32 {
+            still(
+                &mut run,
+                &mut stops,
+                [false, false, false, k > 120 && k % 20 == 10],
+            );
+        }
+        let his = Vec3::new(70.49, 39.8, -83.31);
+        run.put(his, 180.0);
+        let full = run.health().unwrap();
+        let mut hits = Vec::new();
+        let mut last = full;
+        // Two of the blade's turns (about 295 steps each), put back on his
+        // place whenever a hit knocks him off it.
+        for _ in 0..650u32 {
+            still(&mut run, &mut stops, [false; 4]);
+            let hp = run.health().unwrap();
+            if hp < last {
+                hits.push((run.steps, last - hp));
+            }
+            last = hp;
+            if run.hero().pivot.distance(his) > 1.0 {
+                run.put(his, 180.0);
+            }
+        }
+        println!(
+            "toy {}: from {full}, hits {hits:?}, at {}",
+            run.toy,
+            run.hero().pivot
+        );
+        assert!(hits.len() >= 2, "toy {}: the blade hurt him: {hits:?}", run.toy);
+        assert!(stops.is_empty(), "{stops:#?}");
+    }
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.1340 (chotchki's playtest of build-1f6a0d3, captures
 /// `2026-11-29T20-13-45.246Z-pad`, `2026-11-29T20-14-35.668Z-pad`): Setup_004's
 /// two ledge Biclopes, alerted from below their ledge, teleport down by a

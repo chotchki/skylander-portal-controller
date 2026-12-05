@@ -4451,6 +4451,28 @@ impl ScriptWorld {
         ))
     }
 
+    /// Its solid for the scripts' touch (`positionmeasurement.collision`)
+    /// between two actors: [`Self::query`]'s, a non-hero's turned by its
+    /// own angles too (openspec AS.2072; stand-in ledger: `touch-turn`):
+    /// 205's bone blades lay a 50 ft capsule along their arm by its own
+    /// tilt and heading, and stood upright at its offset it touched nobody,
+    /// so the blades hurt no hero at all. AG.244 asks the same of the other
+    /// tests between two actors (the separation, the gap to a shapeless
+    /// one), which keep the solid upright.
+    fn touch_shape(&self, h: Handle, engine: &mut dyn Engine) -> Option<(Shape, Pose)> {
+        if engine.hero(h).is_some() {
+            return self.query(h, engine);
+        }
+        let a = self.actors.get(&h)?;
+        let solid = a.solid.info().havok(a.scale)?;
+        let rotation = a.carried.unwrap_or(Quat::IDENTITY)
+            * guac_motion::solid::euler([a.angles.tilt, a.angles.facing, a.angles.roll]);
+        Some((
+            solid.grown(0.0),
+            solid.pose(Pose::new(a.position, rotation)),
+        ))
+    }
+
     /// The gap between actors `h` and `b` when one has a solid and the
     /// other's `CollisionInfo` has no shape (openspec AS.217: a lobber's
     /// arrow): metres from the solid to the shapeless one's pivot, every
@@ -4505,7 +4527,7 @@ impl ScriptWorld {
         // Two solids within a centimetre of each other touch (AH.18:
         // AH.10's 68 bites read at 5.54-6.01 ft between the middles of two
         // 3 ft spheres, gaps of -0.14 to +0.003 m).
-        let near = match (self.query(a, engine), self.query(b, engine)) {
+        let near = match (self.touch_shape(a, engine), self.touch_shape(b, engine)) {
             (Some((sa, pa)), Some((sb, pb))) => {
                 guac_motion::parry::gap(&sa, pa, &sb, pb) <= CONTACT_REACH
             }
@@ -4524,7 +4546,7 @@ impl ScriptWorld {
                 return Ok(true);
             }
             let own: Vec<BodyId> = engine.body(me).into_iter().collect();
-            if let Some((shape, pose)) = self.query(me, engine)
+            if let Some((shape, pose)) = self.touch_shape(me, engine)
                 && engine
                     .seam()
                     .contacts(&shape, pose, TOUCH, &own)
@@ -7780,6 +7802,46 @@ mod tests {
             Ok(Value::Int(0)),
             "unturned, along z"
         );
+    }
+
+    /// openspec AS.2072: a solid laid down by its own angles touches as it
+    /// lies: a 50 ft capsule (it rises from its pivot) tilted 90 and headed
+    /// 90, 205's bone blade's arm, lies along -x and reaches a hero-sized
+    /// ball 6 m that way, not one 6 m across it nor one 6 m above, where
+    /// stood upright it reached the one above and not the one along x.
+    #[test]
+    fn a_solid_laid_down_by_its_own_angles_touches_as_it_lies() {
+        let mut e = bench();
+        let mut w = world();
+        let (blade, ball_h) = (0x6000_0051, 0x6000_0052);
+        let mut z = Actor::blank();
+        z.solid = Solid {
+            width: 4.0,
+            length: 3.0,
+            height: 50.0,
+            shape: 2,
+            angles: [90.0, 90.0, 0.0],
+            ..Solid::default()
+        };
+        w.actors.insert(blade, z);
+        let mut b = ball(Vec3::new(-6.0, 0.0, 0.0), 0.0);
+        b.solid.width = 1.0;
+        b.solid.offset = [0.0; 3];
+        w.actors.insert(ball_h, b);
+        let touch = |w: &mut ScriptWorld, e: &mut Bench| {
+            let a = at(
+                "positionmeasurement",
+                "collision",
+                Some(Value::Entity(ball_h)),
+                Some(Value::Entity(blade)),
+            );
+            w.get_member(&a, Member::Collision, e)
+        };
+        assert_eq!(touch(&mut w, &mut e), Ok(Value::Int(1)), "along its arm");
+        w.actors.get_mut(&ball_h).unwrap().position = Vec3::new(0.0, 0.0, -6.0);
+        assert_eq!(touch(&mut w, &mut e), Ok(Value::Int(0)), "clear across it");
+        w.actors.get_mut(&ball_h).unwrap().position = Vec3::new(0.0, 6.0, 0.0);
+        assert_eq!(touch(&mut w, &mut e), Ok(Value::Int(0)), "clear above it");
     }
 
     /// openspec AS.76: the ray caster's collision picks what the ray passes
