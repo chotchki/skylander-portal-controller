@@ -791,6 +791,11 @@ pub struct ScriptWorld {
     /// The body a scene walk steps an actor on whose solid meets the level
     /// (openspec AS.79), as a creature's: kept while it's walked.
     pub(crate) scene_bodies: HashMap<Handle, guac_motion::hero::Hero>,
+    /// The bodies the engine walks an actor on whose `actorinfo.controller`
+    /// a script made a pad, the hero aside (openspec AS.2101: Eye-Brawl's
+    /// eye's movement dummy), kept while a pad drives it
+    /// ([`ScriptWorld::move_pad_walked`]).
+    pub(crate) pad_walked: HashMap<Handle, guac_motion::hero::Hero>,
     /// The heroes whose walk a script set this step (openspec AU.37): the
     /// engine's own model leaves it as written ([`ScriptWorld::engine_walk`]).
     pub(crate) walk_written: std::collections::HashSet<Handle>,
@@ -1197,6 +1202,7 @@ impl ScriptWorld {
             intro_held: None,
             scene_walks: HashMap::new(),
             scene_bodies: HashMap::new(),
+            pad_walked: HashMap::new(),
             walk_written: std::collections::HashSet::new(),
             knocks_read: None,
             told: Value::Null,

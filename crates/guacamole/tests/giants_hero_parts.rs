@@ -31,6 +31,13 @@ use guacamole::props::{actor_shows, hero_drawn, hero_drawn_scale};
 use guacamole::script_engine::Pad;
 
 const LEVEL_201: &str = "level_201";
+const LEVEL_205: &str = "level_205_piratecards";
+
+const EYE_BRAWL: Character = Character {
+    archive: "character/114_mummy.bld",
+    load_file: "114_Mummy",
+    toy: 114,
+};
 
 const NINJINI: Character = Character {
     archive: "character/109_djini.bld",
@@ -222,6 +229,11 @@ fn play(run: &mut Run, actions: [bool; 4]) {
 /// `who` joined on level 201, its intro skipped as the swap tests skip it,
 /// then a second of standing.
 fn joined_on_201(who: Character) -> Run {
+    joined_on(LEVEL_201, who)
+}
+
+/// [`joined_on_201`] on `level`.
+fn joined_on(level: &str, who: Character) -> Run {
     let setup = Setup {
         interface: true,
         props: true,
@@ -229,7 +241,7 @@ fn joined_on_201(who: Character) -> Run {
         character: Some(who),
         ..Setup::default()
     };
-    let (mut run, _) = run_on_level(Mode::Play, LEVEL_201, setup);
+    let (mut run, _) = run_on_level(Mode::Play, level, setup);
     run.step().unwrap();
     run.step().unwrap();
     run.join().unwrap_or_else(|h| panic!("{h}"));
@@ -727,5 +739,100 @@ fn what_hangs_on_a_hero_stays_on_him_leaned() {
     );
     if !all {
         assert!(with_props >= 1, "Chill hangs her props on her nodes");
+    }
+}
+
+/// Where Eye-Brawl's eye flies, by its movement dummy: the live clone
+/// his second attack makes, if it's out.
+fn eye_dummy(run: &Run) -> Option<Vec3> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|&c| !run.world.removed(c))
+        .find(|&c| run.world.name(c) == "114_Eyeball_Movement_Dummy")
+        .and_then(|c| run.world.actor(c).map(|a| a.position))
+}
+
+/// The flying eye as it's drawn: the live winged eye clone.
+fn flying_eye(run: &Run) -> Option<Vec3> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|&c| !run.world.removed(c))
+        .find(|&c| run.world.name(c) == "114_EyeBall_With_Wings")
+        .and_then(|c| run.world.actor(c).map(|a| a.position))
+}
+
+/// Eye-Brawl's second attack on `level`: his eye pops out, flies under a
+/// full stick held 80 steps (his attack hands his pad to its movement
+/// dummy, openspec AS.2101) and comes back to him at the attack's end. The
+/// popped eye, then how far it flew and where it ended, and the step it
+/// came back on. A stall ends it: no eye 60 steps after the press, or not
+/// back 600 steps after it.
+fn eye_flies(level: &str) -> (f32, Vec3, u32) {
+    let mut run = joined_on(level, EYE_BRAWL);
+    let me = run.hero().pivot;
+    let mut popped = None;
+    for k in 0..60u32 {
+        play(&mut run, [false, k < 20, false, false]);
+        if let Some(at) = eye_dummy(&run) {
+            popped = Some(at);
+            break;
+        }
+    }
+    let popped = popped.expect("his eye out within 60 steps of the press");
+    let mut far: f32 = 0.0;
+    let mut eye_far: f32 = 0.0;
+    for _ in 0..80 {
+        run.bench.pads[0] = Pad {
+            stick: Stick::new(0.0, 1.0),
+            actions: [false; 4],
+            connected: true,
+        };
+        let stops = run.step_play().unwrap_or_else(|h| panic!("{h}"));
+        assert!(stops.is_empty(), "{stops:?}");
+        if let Some(at) = eye_dummy(&run) {
+            far = far.max(Vec3::new(at.x - popped.x, 0.0, at.z - popped.z).length());
+        }
+        if let Some(at) = flying_eye(&run) {
+            eye_far = eye_far.max(Vec3::new(at.x - popped.x, 0.0, at.z - popped.z).length());
+        }
+    }
+    let ended = eye_dummy(&run).unwrap_or(popped);
+    println!(
+        "{level}: popped at {popped}, him at {me}, the dummy {far:.2} m out, the eye {eye_far:.2} m, ended at {ended}"
+    );
+    assert!(
+        (eye_far - far).abs() < 0.5,
+        "the eye flew with its dummy: {eye_far} against {far}"
+    );
+    let still = run.hero().pivot;
+    assert!(
+        still.distance(me) < 0.5,
+        "he stood while his eye flew: {still}"
+    );
+    let mut back = None;
+    for _ in 0..600u32 {
+        play(&mut run, [false; 4]);
+        if eye_dummy(&run).is_none() && flying_eye(&run).is_none() {
+            back = Some(run.steps);
+            break;
+        }
+    }
+    (far, ended, back.expect("his eye back within 600 steps"))
+}
+
+/// openspec AS.2101 (chotchki's playtest of 2026-12-04, his point 20):
+/// Eye-Brawl's flying eye goes where the stick sends it, on 201's dock and
+/// on 205's ground, and comes back to him. Before the fix it sat where it
+/// popped out (0 m) until the attack's timer called it back.
+#[test]
+#[ignore = "reads GUAC_GIANTS_DUMP; run on the Mac"]
+fn eye_brawls_eye_flies_on_the_stick_and_comes_back() {
+    println!("load at start: {}", load());
+    for level in [LEVEL_201, LEVEL_205] {
+        let (far, _, back) = eye_flies(level);
+        assert!(far > 4.0, "{level}: the eye flew {far} m in 80 steps");
+        println!("{level}: back at step {back}");
     }
 }

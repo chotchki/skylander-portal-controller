@@ -568,8 +568,15 @@ mod tests {
         assert!(segs[1].is_empty(), "the nerve draws nothing");
         assert!(!segs[0].is_empty(), "the knife still draws");
         let swept = points(&m, 0.0);
-        assert_eq!(swept.len(), shown.len() - 4, "the jewel's four corners left out");
-        assert!(swept.iter().all(|p| p.z < 1.0), "nothing swept out at the nerve's end");
+        assert_eq!(
+            swept.len(),
+            shown.len() - 4,
+            "the jewel's four corners left out"
+        );
+        assert!(
+            swept.iter().all(|p| p.z < 1.0),
+            "nothing swept out at the nerve's end"
+        );
         assert!(!shows_standing(&m.attachments[1]));
         assert!(shows_standing(&m.attachments[0]));
     }
