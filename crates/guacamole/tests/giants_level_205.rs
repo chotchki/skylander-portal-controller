@@ -7214,7 +7214,11 @@ fn head_for(
 /// game's own: a secret's lock); into the shop
 /// through its door on the stick, the button's crowd broken by his attacks
 /// and onto the button, the post goes and the house's controller gets its
-/// range back (it takes him in from then).
+/// range back (it takes him in from then). After his barrels he goes out
+/// of the post's range and back three times, and each wake builds its row
+/// of five again (openspec AS.2081: kept over a sleep, its STARTUP's own
+/// narrowed width built a row a spike shorter at each wake, down to the one
+/// post in his capture).
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_205s_post_before_the_key_door_stays_till_the_shops_button_in_his_order() {
@@ -7275,6 +7279,27 @@ fn level_205s_post_before_the_key_door_stays_till_the_shops_button_in_his_order(
     );
     assert_eq!(behaviour(&run, POST), "wait to be opened", "the post stays");
     assert_eq!(standing, 5, "its five spikes across the doorway");
+    // Away out of the post's range and back three times, as his play took
+    // him round the level past it: it sleeps and wakes, and builds its row
+    // again each time.
+    for far in [
+        Vec3::new(56.0, 37.1, -20.0),
+        Vec3::new(-40.2, 30.9, 72.56),
+        Vec3::new(56.0, 37.1, -20.0),
+    ] {
+        run.put(far, 0.0);
+        for _ in 0..200 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        assert_eq!(behaviour(&run, POST), "asleep", "out of the post's range");
+        run.put(post + Vec3::new(6.0, 0.3, 3.0), 225.0);
+        for _ in 0..200 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        println!("back by the post: {} spikes", spikes(&run));
+        // openspec AS.2081: whole at each wake; it went 4, 4, 4 before.
+        assert_eq!(spikes(&run), 5, "the row whole after a wake");
+    }
     // Into the shop through its door, round the bench before it.
     let door = run.at("Interior_Door(5)");
     run.put(
