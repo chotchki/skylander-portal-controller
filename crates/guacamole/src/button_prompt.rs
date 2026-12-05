@@ -33,6 +33,11 @@ use crate::pad::{self, Face, FacesPrinted, Labels, LevelPads, Prompt};
 pub(crate) const BUTTON_ICONS: &[(&str, Face)] = &[
     // The PS3's △: the top button.
     ("ButtonIcons_wii_c.mdl", Face::North),
+    // A gesture's prompt (openspec AS.1984, `UI_Controller_Prompt`'s
+    // `PS3Controller`, drawn in the screen by `script_sprites`): every
+    // gesture the TV answers (the mash, the key's turn, the throw) is the
+    // fourth action, the top button.
+    ("ButtonIcons_HD_ps3.mdl", Face::North),
 ];
 
 /// The position a model's icon stands for, by its file name (any case);

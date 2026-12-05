@@ -277,10 +277,13 @@ pub fn way_on(level: &str) -> impl Iterator<Item = &'static str> {
 }
 
 /// The spike gate's fight (openspec AS.1891), walked: the grunt the scene
-/// wakes at the gate and its runner. Beaten, the gate lowers its spikes.
+/// wakes at the gate. Beaten, the gate lowers its spikes. (The runner by
+/// the gate, `PandoranGrunt_PWM(7)`, isn't the fight's, AS.1987: the
+/// opening's controller keeps it asleep with the scene's other props and
+/// gives it back its own range, 0, after; nothing else wakes it.)
 pub const WAY_2: Encounter = Encounter {
     level: LEVEL,
-    placements: &["PandoranGrunt(1)", "PandoranGrunt_PWM(7)"],
+    placements: &["PandoranGrunt(1)"],
     clones: &[],
     steered: &[],
 };
@@ -295,6 +298,43 @@ pub const WAY_3: Encounter = Encounter {
         "PandoranGrunt(2)",
         "PandoranGrunt(3)",
     ],
+    clones: &[],
+    steered: &[],
+};
+
+/// The way to the key door's second key (openspec AS.1981), by name: the
+/// jump pad Setup_003's end wakes by the yard (`PvP_JumpPad_Activator`,
+/// `JumpPad_Activator.ai`, and `PvP_JumpPad_NORMAL(4)`, `PR_PvP_jumpPad.ai`:
+/// id 3 throws 70° up at 100 along the way the hero faces, and he steers
+/// onto the shelf north-west of it), and the second timer door on the
+/// ledge the shelf's slope climbs to (`Timer_Door_Template(1)`) with its
+/// four eyes: (1) on the yard floor by the pad, (2) on the shelf, (3) on
+/// the slope, (4) on the ledge. Each eye shut restarts the door's 6 s
+/// countdown, so a kid has 6 s a leg; all four shut sink it, and behind it
+/// stand `Key Spawner(1)` and `Chest(2)` (listed on every level already).
+/// The ledge's lip drops back to the yard floor beside the key door.
+pub const KEY_LEDGE: [&str; 7] = [
+    "PvP_JumpPad_Activator",
+    "PvP_JumpPad_NORMAL(4)",
+    "Timer_Door_Template(1)",
+    "Timer_Eyeball_Template(1)",
+    "Timer_Eyeball_Template(2)",
+    "Timer_Eyeball_Template(3)",
+    "Timer_Eyeball_Template(4)",
+];
+
+/// [`KEY_LEDGE`] on 209 alone: the pad's and the eyes' names are other
+/// levels' own placements too.
+pub fn key_ledge(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    KEY_LEDGE.iter().copied().filter(move |_| on)
+}
+
+/// The second key's ledge's Chompies (openspec AS.1981), walked: they stand
+/// on the ledge before the second timer door and set on him as he climbs.
+pub const KEY_LEDGE_FOES: Encounter = Encounter {
+    level: LEVEL,
+    placements: &["Enemy_Chompy(17)", "Enemy_Chompy(18)", "Enemy_Chompy(19)"],
     clones: &[],
     steered: &[],
 };
@@ -365,6 +405,11 @@ mod tests {
         for e in [WAY_2, WAY_3] {
             assert!(encounters(LEVEL).any(|x| *x == e), "{:?}", e.placements);
         }
+        // AS.1987: the runner by the gate is the opening's, not the fight's.
+        assert!(
+            !on.whitelist
+                .lists("PandoranGrunt_PWM(7)", "C:/l/Unlisted.ai")
+        );
         for name in COIL
             .iter()
             .chain(&WAY_ON)
@@ -386,6 +431,53 @@ mod tests {
                 .chain(WAY_3.placements)
                 .filter(|n| **n != "Setup_003_Controller")
             {
+                assert!(
+                    !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
+                    "{name} on {other}"
+                );
+            }
+        }
+    }
+
+    /// openspec AS.1981: the pad, the second timer door and its eyes are on
+    /// 209's listing and its ledge's Chompies walked as 209's encounter, on
+    /// 209 alone.
+    #[test]
+    fn the_key_ledge_is_209s_alone() {
+        use crate::scripts::{Files, encounters, level_config};
+        use guac_script::Mode;
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert_eq!(key_ledge(LEVEL).collect::<Vec<_>>(), KEY_LEDGE);
+        // By name, so a placement dropped from either list fails here (the
+        // ledge's Chompies aren't asserted by the disc test).
+        for eye in 1..=4 {
+            let name = format!("Timer_Eyeball_Template({eye})");
+            assert!(KEY_LEDGE.contains(&name.as_str()), "{name}");
+        }
+        for name in [
+            "PvP_JumpPad_Activator",
+            "PvP_JumpPad_NORMAL(4)",
+            "Timer_Door_Template(1)",
+        ] {
+            assert!(KEY_LEDGE.contains(&name), "{name}");
+        }
+        assert_eq!(
+            KEY_LEDGE_FOES.placements,
+            ["Enemy_Chompy(17)", "Enemy_Chompy(18)", "Enemy_Chompy(19)"]
+        );
+        assert!(encounters(LEVEL).any(|e| *e == KEY_LEDGE_FOES));
+        for name in KEY_LEDGE.iter().chain(KEY_LEDGE_FOES.placements) {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert_eq!(key_ledge(other).count(), 0, "{other}");
+            assert!(encounters(other).all(|e| *e != KEY_LEDGE_FOES), "{other}");
+            // The pad's, the eyes' and the Chompies' names are other
+            // levels' own placements (208's pad (4), 201's eyes, 214's
+            // Chompies); the door and the activator are 209's alone.
+            for name in ["Timer_Door_Template(1)", "PvP_JumpPad_Activator"] {
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
                     "{name} on {other}"

@@ -8,7 +8,8 @@
 //!   face, F2, a click) answer the report shown: a line of `reviews.jsonl`
 //!   at once, then the next one asking. One made on this build asks
 //!   nothing and takes no answer.
-//! - The shoulders (and PageUp, PageDown) page, nearest first.
+//! - The d-pad and the shoulders (and PageUp, PageDown) page, nearest
+//!   first.
 //! - Every report asking answered cleared and nothing typed: the prompt
 //!   closes by itself ([`Card::done`]) and the fresh capture goes, as on
 //!   Cancel. Any answered still keeps it up, the box still taking the
@@ -62,7 +63,7 @@ pub(crate) struct CardEnts {
     meta: Entity,
     claim: Entity,
     status: Entity,
-    /// The line under the buttons, saying how.
+    /// The panel's last line, saying how.
     hint: Entity,
 }
 
@@ -378,7 +379,9 @@ pub(crate) fn claim_words(item: &NearItem) -> String {
     }
 }
 
-/// Whether it's answered, and how to page.
+/// Whether it's answered, and how to page. The paging words name the
+/// d-pad first (AS.2040: the shoulders alone went unseen on chotchki's TV)
+/// and stay under the old line's length, which fit the card.
 pub(crate) fn status(item: &NearItem, answer: Option<Verdict>, of: usize) -> String {
     let said = match (answer, answerable(item)) {
         (Some(Verdict::Cleared), _) => "Your answer: cleared",
@@ -387,19 +390,39 @@ pub(crate) fn status(item: &NearItem, answer: Option<Verdict>, of: usize) -> Str
         (None, true) => "Not answered yet",
     };
     if of > 1 {
-        format!("{said}. The shoulders or PgUp and PgDn page.")
+        format!("{said}. D-pad or shoulders: the other reports.")
     } else {
         format!("{said}.")
     }
 }
 
-/// The line under the buttons: the keys, and once a report is answered
-/// still, that he can add what he sees now or save.
+/// The last line: which keys answer the earlier report and which save or
+/// drop the new one; once a report is answered still, that Save files a
+/// new report linked to those and Cancel keeps the answers alone. Each
+/// fits one line of the panel (136 characters ran onto a second).
 pub(crate) fn hint(still: bool) -> &'static str {
     if still {
-        "You said still an issue: type what it looks like now, or just save. Enter saves, Esc throws the capture away."
+        "Marked still: Enter saves a new report linked to those, with what you type. Esc files nothing new; your answers stay."
     } else {
-        "F1 cleared, F2 still an issue, Enter saves your note, Esc throws the capture away. The game waits."
+        "F1 cleared and F2 still an issue answer the earlier report. Enter saves the new one with your note, Esc throws it away."
+    }
+}
+
+/// Over the fresh frame, its box and Save and Cancel: what he types and
+/// saves there is a report of its own (AS.2041).
+pub(crate) const NEW_HEAD: &str = "New report";
+
+/// Over the card and its two answers.
+pub(crate) const EARLIER_HEAD: &str = "Earlier report here";
+
+/// A centred row of buttons under a column.
+fn answer_row() -> Node {
+    Node {
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        column_gap: px(40),
+        ..default()
     }
 }
 
@@ -407,10 +430,13 @@ pub(crate) fn hint(still: bool) -> &'static str {
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct CardButton(pub(crate) Verdict);
 
-/// The prompt with a card: the title; the frame just taken over the text
-/// box, beside the card; a row of the two answers, Save and Cancel; a line
-/// saying how. The root, the text box, the fresh frame's slot and the
-/// card's entities; `answers` are spawned with `click` on each.
+/// The prompt with a card, in two columns so what acts on which is plain
+/// (AS.2041: chotchki couldn't always tell whether he was recording a new
+/// report or the old one). Left, under [`NEW_HEAD`]: the frame just taken,
+/// the text box, Save and Cancel (`buttons` spawns those two). Right, under
+/// [`EARLIER_HEAD`]: the card and its two answers. Then a line saying how.
+/// The root, the text box, the fresh frame's slot and the card's entities;
+/// the answers are spawned with `click` on each.
 pub(crate) fn spawn_with_card(
     commands: &mut Commands,
     pen: &Pen,
@@ -436,10 +462,6 @@ pub(crate) fn spawn_with_card(
             ChildOf(root),
         ))
         .id();
-    commands.spawn((
-        pen.text("What did you see?", Step::Md, Role::Accent),
-        ChildOf(panel),
-    ));
     let row = commands
         .spawn((
             Node {
@@ -462,6 +484,7 @@ pub(crate) fn spawn_with_card(
             ChildOf(row),
         ))
         .id();
+    commands.spawn((pen.text(NEW_HEAD, Step::Md, Role::Accent), ChildOf(left)));
     let slot = commands
         .spawn((
             Node {
@@ -514,6 +537,24 @@ pub(crate) fn spawn_with_card(
             ChildOf(field),
         ))
         .id();
+    // Save and Cancel under the new report's box: they act on it alone.
+    let news = commands.spawn((answer_row(), ChildOf(left))).id();
+    buttons(commands, news, pen, labels);
+    let right = commands
+        .spawn((
+            Node {
+                width: px(CARD_W),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(16),
+                ..default()
+            },
+            ChildOf(row),
+        ))
+        .id();
+    commands.spawn((
+        pen.text(EARLIER_HEAD, Step::Md, Role::Accent),
+        ChildOf(right),
+    ));
     let card = commands
         .spawn((
             Node {
@@ -528,7 +569,7 @@ pub(crate) fn spawn_with_card(
             },
             BackgroundColor(theme.panel[0]),
             BorderColor::all(theme.gold),
-            ChildOf(row),
+            ChildOf(right),
         ))
         .id();
     let head = commands
@@ -579,17 +620,8 @@ pub(crate) fn spawn_with_card(
     let meta = line(commands, card, Step::Caption, Role::Muted);
     let claim = line(commands, card, Step::Body, Role::Accent);
     let status = line(commands, card, Step::Caption, Role::Primary);
-    let answers = commands
-        .spawn((
-            Node {
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                column_gap: px(40),
-                ..default()
-            },
-            ChildOf(panel),
-        ))
-        .id();
+    // The two answers under the card: they act on the report it shows.
+    let answers = commands.spawn((answer_row(), ChildOf(right))).id();
     for (verdict, face, label) in [
         (Verdict::Cleared, Face::North, "Cleared"),
         (Verdict::Still, Face::West, "Still an issue"),
@@ -618,7 +650,6 @@ pub(crate) fn spawn_with_card(
             b.spawn(pen.text(label, Step::Md, Role::Accent));
         });
     }
-    buttons(commands, answers, pen, labels);
     let hint = commands
         .spawn((
             pen.text(hint(false), Step::Caption, Role::Muted),
@@ -741,6 +772,14 @@ mod tests {
         assert_eq!(note_words(&i), "(no note)");
         assert_eq!(status(&i, None, 1), "Not answered yet.");
         assert!(status(&i, Some(Verdict::Still), 2).starts_with("Your answer: still an issue."));
+        assert!(status(&i, None, 2).ends_with("D-pad or shoulders: the other reports."));
+        assert!(
+            !status(&i, None, 1).contains("D-pad"),
+            "one report: no paging words"
+        );
+        for still in [false, true] {
+            assert!(hint(still).chars().count() <= 120, "one line of the panel");
+        }
         let own = item("b", Standing::Shows(Look::ReportedAlready));
         assert!(status(&own, None, 1).contains("nothing to answer"));
     }

@@ -994,17 +994,28 @@ fn answer(
 
 /// The card's keys and pads this frame (openspec AS.1310): F1, the pad's
 /// top face or a click answers the report shown cleared, F2 or the left face
-/// still, a line of `reviews.jsonl` written at once; PageUp and PageDown or
-/// the shoulders page.
+/// still, a line of `reviews.jsonl` written at once; PageUp and PageDown,
+/// the shoulders or the d-pad page (AS.2040: right and down on, left and up
+/// back; the prompt holds every pad, so the d-pad moves nothing else).
 fn card_input(
     card: &mut Card,
     key: &dyn Fn(KeyCode) -> bool,
     pad: &dyn Fn(GamepadButton) -> bool,
     reports: Option<&Reports>,
 ) {
-    if key(KeyCode::PageDown) || pad(GamepadButton::RightTrigger) {
+    let on = [
+        GamepadButton::RightTrigger,
+        GamepadButton::DPadRight,
+        GamepadButton::DPadDown,
+    ];
+    let back = [
+        GamepadButton::LeftTrigger,
+        GamepadButton::DPadLeft,
+        GamepadButton::DPadUp,
+    ];
+    if key(KeyCode::PageDown) || on.into_iter().any(pad) {
         card.turn(1);
-    } else if key(KeyCode::PageUp) || pad(GamepadButton::LeftTrigger) {
+    } else if key(KeyCode::PageUp) || back.into_iter().any(pad) {
         card.turn(-1);
     }
     let given = if key(KeyCode::F1) {
@@ -2094,6 +2105,58 @@ mod tests {
         assert!(heard.is_empty(), "the screen heard {heard:?}");
     }
 
+    /// The d-pad pages as the shoulders do (openspec AS.2040): right and
+    /// down to the next report, left and up to the one before, round the
+    /// ends, answering nothing and none of it reaching the screen.
+    #[test]
+    fn the_d_pad_pages_the_card() {
+        const C: &str = "2026-11-27T20-02-38.622Z-pad";
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, dir, _) = tv_near(
+            tmp.path(),
+            &[
+                (A, [1.0, 0.0, 0.0], "build-old"),
+                (B, [3.0, 0.0, 0.0], "build-old"),
+                (C, [5.0, 0.0, 0.0], "build-old"),
+            ],
+            None,
+            None,
+        );
+        let pad = crate::test_support::tv::pad(&mut app);
+        capture_press(&mut app);
+        app.world_mut()
+            .resource_mut::<Messages<crate::input::TvInput>>()
+            .clear();
+        let shown = |app: &mut App, b| {
+            crate::test_support::tv::tap(app, pad, b);
+            app.update();
+            let c = card(app).unwrap();
+            (c.report, c.page, c.of)
+        };
+        assert_eq!(card(&app).unwrap().report, A, "the nearest first");
+        for (button, report, page) in [
+            (GamepadButton::DPadRight, B, 2),
+            (GamepadButton::DPadDown, C, 3),
+            (GamepadButton::DPadRight, A, 1),
+            (GamepadButton::DPadLeft, C, 3),
+            (GamepadButton::DPadUp, B, 2),
+            (GamepadButton::DPadLeft, A, 1),
+        ] {
+            assert_eq!(
+                shown(&mut app, button),
+                (report.to_owned(), page, 3),
+                "after {button:?}"
+            );
+        }
+        assert!(open(&app) && reviews(&dir).is_empty(), "nothing answered");
+        let heard: Vec<_> = app
+            .world_mut()
+            .resource_mut::<Messages<crate::input::TvInput>>()
+            .drain()
+            .collect();
+        assert!(heard.is_empty(), "the screen heard {heard:?}");
+    }
+
     /// A click on an answer does as its key does.
     #[test]
     fn a_click_answers() {
@@ -2230,9 +2293,10 @@ mod tests {
 
     /// With no report near the prompt is AS.805's, to the text and the key:
     /// no card in the mirror, the same words drawn as with no flag folder's
-    /// reports at all, and the pad's top and left faces, its shoulders,
-    /// F1, F2, PageUp and PageDown do nothing (no answer, no character, no
-    /// screen input); with a card F1, F2 and the paging keys type nothing.
+    /// reports at all, and the pad's top and left faces, its shoulders and
+    /// d-pad, F1, F2, PageUp and PageDown do nothing (no answer, no
+    /// character, no screen input); with a card F1, F2 and the paging keys
+    /// type nothing.
     #[test]
     fn with_none_near_the_prompt_is_as_805s() {
         let words = |app: &mut App| {
@@ -2281,6 +2345,10 @@ mod tests {
             GamepadButton::West,
             GamepadButton::LeftTrigger,
             GamepadButton::RightTrigger,
+            GamepadButton::DPadLeft,
+            GamepadButton::DPadRight,
+            GamepadButton::DPadUp,
+            GamepadButton::DPadDown,
         ] {
             crate::test_support::tv::tap(&mut app, pad, b);
         }
