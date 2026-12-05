@@ -2197,11 +2197,13 @@ fn dreadbeards_games_with(
         // What the TV lights by: the run's ask and the zones it reads off the
         // run beside the stage's part, as `level::read_zone` hands them to
         // `follow_zone` (openspec AS.2057).
-        if let (Some(now), extra) = guacamole::atmospherics::asked(&run.vm, Some(&part))
-            && zones.last().map(|(id, _)| *id) != Some(now.to)
-        {
+        // The last read while a zone holds, so a switch's blend has run out.
+        if let (Some(now), extra) = guacamole::atmospherics::asked(&run.vm, Some(&part)) {
             let lit = guacamole::atmospherics::lit(&part, &extra, &now).ok();
-            zones.push((now.to, lit));
+            match zones.last_mut() {
+                Some((id, last)) if *id == now.to => *last = lit,
+                _ => zones.push((now.to, lit)),
+            }
         }
         picks.note(&run);
         stays.note(&run);
