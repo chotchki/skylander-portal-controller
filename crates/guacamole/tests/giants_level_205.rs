@@ -7038,6 +7038,84 @@ fn shove_until(
     run.world.actor(h).unwrap().position
 }
 
+/// openspec AS.2082 (chotchki's playtest of build-e91c79c, captures
+/// `2026-12-05T03-54-52.536Z-pad`, "pushing into the barrels didn't break
+/// them", and `2026-12-05T03-55-35.474Z-pad`): the rail cannon by the gate
+/// (`Push_Block_Template(9)`) pushed west on the stick to its track's end
+/// smashes the barrels in its way as it runs onto them (its move's aim, a
+/// 7 ft strip 21 ft ahead along its leg, hurts each for 1000): (18) and
+/// (21); his Stealth Elf's attacks then break (17), (20) and (22). The aim
+/// wrote its facing onto its own remembered point, which our host refused,
+/// so it aimed along the cannon's own facing, east, behind it: it smashed
+/// nothing and left (17), (18) and (21) inside its solid, where no hit
+/// reached them.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_rail_cannon_pushed_onto_its_barrels_smashes_them() {
+    println!("load at start: {}", load());
+    let elf = Character {
+        archive: "character/026_stealthelf.bld",
+        load_file: "026_StealthElf",
+        toy: 26,
+    };
+    let mut stops = Vec::new();
+    let mut run = joined_205_with(
+        &mut stops,
+        Setup {
+            character: Some(elf),
+            ..setup()
+        },
+    );
+    for k in 0..400u32 {
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+    }
+    let barrels = [
+        "barrel_clown_intact(17)",
+        "barrel_clown_intact(18)",
+        "barrel_clown_intact(20)",
+        "barrel_clown_intact(21)",
+        "barrel_clown_intact(22)",
+    ];
+    // By the cannon's east side, out of the barrels' way: it wakes there.
+    let start = run.at(PUSH_CANNON);
+    run.put(start + Vec3::new(3.2, 0.2, 0.0), 270.0);
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(
+        behaviour(&run, PUSH_CANNON).starts_with("1."),
+        "the cannon waits for a push: {}",
+        behaviour(&run, PUSH_CANNON)
+    );
+    let end = shove_until(&mut run, &mut stops, PUSH_CANNON, 270.0, 6000, &|at| {
+        at.x < -45.0
+    });
+    let smashed: Vec<bool> = barrels.iter().map(|b| taken(&run, b)).collect();
+    println!("the cannon pushed to {end}; smashed {smashed:?}");
+    assert!(end.x < -45.0, "pushed to its track's end: {end}");
+    assert_eq!(
+        smashed,
+        [false, true, false, true, false],
+        "the two in its way smashed by its push"
+    );
+    // The rest by his attacks.
+    for b in barrels {
+        if taken(&run, b) {
+            continue;
+        }
+        let at = run.at(b);
+        let broke = head_for(&mut run, &mut stops, at, 900, true, &|r| taken(r, b));
+        println!("{b} at {at}: broken {}", taken(&run, b));
+        assert!(broke && taken(&run, b), "{b} broken by his attacks");
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.2070 (chotchki's playtests: `2026-11-29T20-18-14.539Z-pad`,
 /// "the wrong push icon shows up", and `2026-12-05T04-02-45.045Z-pad`, "left
 /// plus down instead of right plus down"): the undead area's push block

@@ -6986,6 +6986,75 @@ mod tests {
         assert_eq!(w.point(kept, &mut e), Some(p));
     }
 
+    /// openspec AS.2082: a turn a script writes to a remembered point is
+    /// kept on the point, its actor left as it is (`Calc - Autoaim At
+    /// Actors` writes its `facing override` there and aims along it; refused,
+    /// 205's rail cannon aimed behind it). One never written turns as its
+    /// actor; one whose reference is set again turns as its actor again.
+    #[test]
+    fn a_remembered_point_keeps_the_turn_a_script_writes_to_it() {
+        let mut e = bench();
+        let mut w = world();
+        let mut a = ball(Vec3::new(1.0, 2.0, 3.0), 0.0);
+        a.angles.facing = 90.0;
+        w.actors.insert(BALL, a);
+        let kept = w
+            .get_member(
+                &at(
+                    "placementreference",
+                    "remembered",
+                    Some(Value::Entity(BALL)),
+                    None,
+                ),
+                Member::Remembered,
+                &mut e,
+            )
+            .unwrap();
+        let h = w.handle(kept).expect("the point's handle");
+        assert_eq!(
+            w.angles(h, &mut e).map(|g| g.facing),
+            Some(90.0),
+            "its actor's"
+        );
+        let turn = w
+            .get_member(
+                &at("matrixmeasurement", "orientation", Some(kept), None),
+                Member::Orientation,
+                &mut e,
+            )
+            .unwrap();
+        w.set_member(
+            &at("orientationmeasurement", "facing", Some(turn), None),
+            Member::Facing,
+            Value::Float(-90.0),
+            &mut e,
+        )
+        .unwrap();
+        let read = w
+            .get_member(
+                &at("orientationmeasurement", "facing", Some(turn), None),
+                Member::Facing,
+                &mut e,
+            )
+            .unwrap();
+        assert_eq!(read, Value::Float(-90.0), "the point's own");
+        assert_eq!(
+            w.angles(BALL, &mut e).map(|g| g.facing),
+            Some(90.0),
+            "the actor's kept"
+        );
+        // A reference's own point, set again to its actor: its actor's turn.
+        w.kept_turns.insert(
+            (BALL, Some(7)),
+            crate::script_engine::Angles {
+                facing: 12.0,
+                ..Default::default()
+            },
+        );
+        w.referenced(7, Value::Entity(BALL), &mut e);
+        assert!(!w.kept_turns.contains_key(&(BALL, Some(7))));
+    }
+
     /// AH.20's points: a reference naming nothing keeps a point of its own,
     /// asked on its cell and put from the other point the first time; a
     /// waypoint a script makes is a point of its own, nowhere until put;
