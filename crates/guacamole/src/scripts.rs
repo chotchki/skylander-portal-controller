@@ -1506,6 +1506,15 @@ impl ScriptWorld {
             facing: p.rotation[1],
             roll: p.rotation[2],
         };
+        // And its file's collision sizes (openspec AS.2071): a spike gate's
+        // STARTUP builds its row from its width and then narrows the width
+        // and length by half a spike's spacing; kept over its sleep, each wake
+        // built a row a spike shorter, until 205's key door had one post.
+        if let Some(s) = p.solid {
+            a.solid.width = s.width;
+            a.solid.length = s.length;
+            a.solid.height = s.height;
+        }
     }
 
     /// The asleep placements' checks after the walk (openspec AS.83,

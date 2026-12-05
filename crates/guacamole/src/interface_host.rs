@@ -1060,6 +1060,22 @@ mod tests {
             [a.angles.tilt, a.angles.facing, a.angles.roll],
             file.rotation
         );
+        // Its file's collision sizes too (openspec AS.2071: a spike gate
+        // narrows its own each STARTUP), the rest of its solid as written.
+        w.templates.get_mut(&GRUNT).unwrap().solid = Some(crate::script_engine::Solid {
+            width: 30.0,
+            length: 5.0,
+            height: 15.0,
+            ..Default::default()
+        });
+        {
+            let s = &mut w.actors.get_mut(&grunt).unwrap().solid;
+            (s.width, s.length, s.height, s.weight) = (26.25, 1.25, 9.0, 7.0);
+        }
+        w.made_anew(grunt);
+        let s = &w.actor(grunt).unwrap().solid;
+        assert_eq!([s.width, s.length, s.height], [30.0, 5.0, 15.0]);
+        assert_eq!(s.weight, 7.0, "the rest as written");
         // Hung on a node: where the node carries it.
         moved(&mut w);
         w.actors.get_mut(&grunt).unwrap().attach = Value::Entity(0x99);

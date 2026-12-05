@@ -7037,6 +7037,173 @@ fn level_205s_undead_push_block_shows_its_corner_arrow_the_ways_it_goes() {
     println!("load at end: {}", load());
 }
 
+/// Whether `name`'s placement has been taken off (a breakable broken).
+fn taken(run: &Run, name: &str) -> bool {
+    let p = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.obj.unit == LEVEL && p.name == name)
+        .unwrap_or_else(|| panic!("{name} placed"));
+    run.world.taken_off(p.obj)
+}
+
+/// The stick toward `to` for up to `cap` steps, attack 1 tapped as he goes
+/// if `attack`, until he stands within 0.6 m of it across the ground or
+/// `done` holds: whether he got there.
+fn head_for(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    to: Vec3,
+    cap: u32,
+    attack: bool,
+    done: &dyn Fn(&Run) -> bool,
+) -> bool {
+    for k in 0..cap {
+        let me = run.hero().pivot;
+        if (to.x - me.x).hypot(to.z - me.z) < 0.6 || done(run) {
+            return true;
+        }
+        run.bench.view = (to.x - me.x).atan2(to.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        step(
+            run,
+            stops,
+            Stick::new(0.0, 1.0),
+            [attack && k % 14 < 7, false, false, false],
+        );
+    }
+    false
+}
+
+/// openspec AS.2071 (chotchki's playtests: `2026-11-29T20-21-45.925Z-pad`,
+/// "not sure if that post should directly in front of the door", and his
+/// still `2026-12-05T04-10-34.429Z-pad`, "all barrels broken its still
+/// there"), played in his order on his Giant (Eye Brawl): the barrels and
+/// trunk before the key door's house broken by his attacks leave the spike
+/// post (`Spike_Gate_Wooden_Template(1)`, five spikes across the doorway)
+/// standing, since only the shop's button takes it off; into the shop
+/// through its door on the stick, the button's crowd broken by his attacks
+/// and onto the button, the post goes and the house's controller gets its
+/// range back (it takes him in from then).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_post_before_the_key_door_stays_till_the_shops_button_in_his_order() {
+    const POST: &str = "Spike_Gate_Wooden_Template(1)";
+    println!("load at start: {}", load());
+    let eye_brawl = Character {
+        archive: "character/114_mummy.bld",
+        load_file: "114_Mummy",
+        toy: 114,
+    };
+    let mut stops = Vec::new();
+    let mut run = joined_205_with(
+        &mut stops,
+        Setup {
+            character: Some(eye_brawl),
+            ..setup()
+        },
+    );
+    for k in 0..400u32 {
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+    }
+    let post = run.at(POST);
+    let spikes = |run: &Run| {
+        run.world
+            .clones()
+            .into_iter()
+            .filter(|h| run.world.name(*h) == "Gate_Spikes_Spike")
+            .filter_map(|h| run.world.actor(h))
+            .filter(|a| a.active && !a.removed && a.position.distance(post) < 6.0)
+            .count()
+    };
+    // Away out of the post's range and back three times, as his play took
+    // him round the level past it: it sleeps and wakes, and builds its row
+    // again each time.
+    for far in [
+        Vec3::new(56.0, 37.1, -20.0),
+        Vec3::new(-40.2, 30.9, 72.56),
+        Vec3::new(56.0, 37.1, -20.0),
+    ] {
+        run.put(far, 0.0);
+        for _ in 0..200 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        assert_eq!(behaviour(&run, POST), "asleep", "out of the post's range");
+        run.put(post + Vec3::new(6.0, 0.3, 3.0), 225.0);
+        for _ in 0..200 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        println!("back by the post: {} spikes", spikes(&run));
+    }
+    // His barrels and trunk by the house, each broken by his attacks.
+    let his = [
+        "barrel_clown_intact(83)",
+        "barrel_clown_intact(19)",
+        "barrel_clown_intact(82)",
+        "barrel_clown_intact(11)",
+        "mabu_trunk(8)",
+    ];
+    run.put(Vec3::new(-14.22, 33.2, -29.45), 147.4);
+    for b in his {
+        let at = run.at(b);
+        let broke = head_for(&mut run, &mut stops, at, 900, true, &|r| taken(r, b));
+        println!("{b} at {at}: broken {}", taken(&run, b));
+        assert!(broke && taken(&run, b), "{b} broken by his attacks");
+    }
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let standing = spikes(&run);
+    println!("after his barrels: the post {}, {standing} spikes", behaviour(&run, POST));
+    assert_eq!(behaviour(&run, POST), "wait to be opened", "the post stays");
+    assert_eq!(standing, 5, "its five spikes across the doorway");
+    // Into the shop through its door, round the bench before it.
+    let door = run.at("Interior_Door(5)");
+    run.put(run.at("Interior_Controller_5") + Vec3::new(4.0, 0.2, 0.0), 270.0);
+    let inside = |r: &Run| r.hero().pivot.y < -250.0;
+    head_for(&mut run, &mut stops, Vec3::new(-49.8, 33.0, -31.6), 600, false, &inside);
+    head_for(&mut run, &mut stops, door, 600, false, &inside);
+    assert!(inside(&run), "into the shop: {}", run.hero().pivot);
+    for _ in 0..90 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    // To the button through its crowd, attacking as he goes, then onto it.
+    let button = run.at("SpecialButton");
+    let crowd = ["mabu_trunk(23)", "mabu_trunk(26)", "pinata(5)"];
+    let off = head_for(&mut run, &mut stops, button, 3000, true, &|r| {
+        behaviour(r, POST) == "removed"
+    }) && {
+        let mut k = 0;
+        while behaviour(&run, POST) != "removed" && k < 1500 {
+            still(&mut run, &mut stops, [false; 4]);
+            k += 1;
+        }
+        behaviour(&run, POST) == "removed"
+    };
+    println!(
+        "the post {} at {}; the crowd broken {:?}; Interior_Controller_6's range {:?}",
+        behaviour(&run, POST),
+        run.steps,
+        crowd.map(|c| taken(&run, c)),
+        run.world.actor(run.placed("Interior_Controller_6").0).map(|a| a.range)
+    );
+    assert!(off, "the button takes the post off");
+    assert_eq!(spikes(&run), 0, "no spike left in the doorway");
+    assert!(
+        run.world
+            .actor(run.placed("Interior_Controller_6").0)
+            .is_some_and(|a| a.range > 0.0),
+        "the house's controller given its range"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.1340 (chotchki's playtest of build-1f6a0d3, captures
 /// `2026-11-29T20-13-45.246Z-pad`, `2026-11-29T20-14-35.668Z-pad`): Setup_004's
 /// two ledge Biclopes, alerted from below their ledge, teleport down by a
