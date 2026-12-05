@@ -1188,8 +1188,9 @@ fn the_hand_selects_buttons_each_sit_in_a_ring_of_their_own_size() {
             );
             for (size, _) in &shadows {
                 assert!(
-                    size.x > 1.0 && (size.y - HAND_LABEL_SIZE * k).abs() <= 1.0,
-                    "a title {HAND_LABEL_SIZE} design px high at {w} x{sf}: {shadows:?}"
+                    // 32 points, a unit each, 2 design px a unit.
+                    size.x > 1.0 && (size.y - 64.0 * k).abs() <= 1.0,
+                    "a title 64 design px high at {w} x{sf}: {shadows:?}"
                 );
                 assert!(
                     size.y < heights[1],
