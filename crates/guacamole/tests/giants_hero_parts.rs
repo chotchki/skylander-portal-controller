@@ -836,3 +836,291 @@ fn eye_brawls_eye_flies_on_the_stick_and_comes_back() {
         println!("{level}: back at step {back}");
     }
 }
+
+/// openspec AS.2100's card on the disc's own Eye-Brawl: the turntable's
+/// framing sweep of his idle (body and fresh parts) stays within a quarter
+/// of his body's own across and up, though his optic nerve hangs on him
+/// stretched out at its reference pose. Before the fix the nerve's far end
+/// set the framing and drew him a fraction of the plate.
+#[test]
+#[ignore = "reads GUAC_GIANTS_DUMP; run on the Mac"]
+fn eye_brawls_card_frames_his_body_and_not_his_nerve() {
+    use guacamole::character::turntable::Sweep;
+    let setup = Setup {
+        character: Some(EYE_BRAWL),
+        ..Setup::default()
+    };
+    let (run, _) = run_on_level(Mode::Play, LEVEL_201, setup);
+    let m = &run.rig.model;
+    assert!(
+        m.attachments
+            .iter()
+            .any(|a| SEE_THROUGH_STANDING.contains(&a.placement.as_str())),
+        "his nerve hangs on the fresh figure"
+    );
+    let mut bare = m.clone();
+    bare.attachments.clear();
+    let body = Sweep::of_idle(&bare, 8).expect("his body");
+    let card = Sweep::of_idle(m, 8).expect("his card");
+    println!("body {body:?}; card {card:?}");
+    assert!(
+        card.radius <= body.radius * 1.25,
+        "the card frames {} m across against his body's {} m",
+        card.radius,
+        body.radius
+    );
+    assert!(
+        card.top - card.bottom <= (body.top - body.bottom) * 1.25,
+        "the card frames {} m up against his body's {} m",
+        card.top - card.bottom,
+        body.top - body.bottom
+    );
+}
+
+/// Level 213's four Chompies past anchor B, by placement.
+const CHOMPIES_213: [&str; 4] = [
+    "Enemy_Chompy(1)",
+    "Enemy_Chompy(2)",
+    "Enemy_Chompy(3)",
+    "Enemy_Chompy(4)",
+];
+
+/// A creature's hit points as its scripts hold them, once made.
+fn hit_points(run: &Run, h: Handle) -> Option<f32> {
+    let vm = &run.vm;
+    let id = vm.placement_of(h)?;
+    let d = vm.local(id, "description").map(|v| vm.value(v))?;
+    let c = vm.field(d, "creature info").map(|v| vm.value(v))?;
+    vm.field(c, "hp").map(|v| vm.value(v))?.as_f32()
+}
+
+/// openspec AS.2110 (chotchki's point 20): Eye-Brawl's flying eye hurts
+/// what it's steered at. At level 213's anchor B, the four Chompies
+/// alerted, his second attack sends the eye; steered at the nearest one,
+/// his first attack pulsed while it flies fires its beam ('114 - Make
+/// Laser', `Combat - Hurt Creature`), and a Chompy is beaten while the eye
+/// is out and he stands. The eye flies there on the stick (AS.2101: it sat
+/// where it popped out before). Beating the four starts the fight's end
+/// scene with the eye out, which takes the eye home; after it the stick
+/// walks him. A stall ends it: no eye 60 steps after the press, the flight
+/// past 600 steps, or the scene past 1,800.
+#[test]
+#[ignore = "reads GUAC_GIANTS_DUMP; run on the Mac"]
+fn eye_brawls_flying_eye_beats_awake_chompies_and_he_walks_after() {
+    use guacamole::anchors::{ANCHOR_B, FIRST_ALERT, OPENING, ROUTE};
+    println!("load at start: {}", load());
+    let (mut run, _) = joined_with(
+        Mode::Play,
+        Setup {
+            props: true,
+            sounds: true,
+            interface: true,
+            character: Some(EYE_BRAWL),
+            ..Setup::default()
+        },
+    );
+    let mut stops: Vec<String> = Vec::new();
+    let idle = |run: &mut Run, stops: &mut Vec<String>, pad: Pad| {
+        run.bench.pads[0] = pad;
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+        // He stands while the eye flies: the bites don't beat him first.
+        if let (Some(hp), Some(m)) = (run.health(), run.minion)
+            && hp < 60.0
+        {
+            guacamole::scripts::set_health(&mut run.vm, m, 200);
+        }
+    };
+    let rest = Pad {
+        connected: true,
+        ..Pad::default()
+    };
+    for k in 0..OPENING {
+        if k == ROUTE[4].0 {
+            let mut waited = 0;
+            while guacamole::anchors::route_waits(
+                Some(k),
+                ROUTE[4].0,
+                guacamole::anchors::scene_holds(&run.vm),
+                waited,
+            ) {
+                idle(&mut run, &mut stops, rest);
+                waited += 1;
+            }
+        }
+        if let Some((_, at, facing)) = ROUTE.iter().find(|r| r.0 == k) {
+            run.put(Vec3::from_array(*at), *facing);
+        }
+        if k == ROUTE[4].0 {
+            for (name, at, facing) in ANCHOR_B {
+                run.set_at(name, Vec3::from_array(at), facing);
+            }
+        }
+        idle(&mut run, &mut stops, rest);
+    }
+    for (name, at, facing) in ANCHOR_B {
+        run.set_at(name, Vec3::from_array(at), facing);
+    }
+    run.alert_in(FIRST_ALERT);
+    let to = run.at("Enemy_Chompy(2)") - run.hero().pivot;
+    run.bench.view = guacamole::script_engine::heading_of(to);
+    let foes: Vec<Handle> = CHOMPIES_213.iter().map(|n| run.placed(n).0).collect();
+    let hp = |run: &Run| -> Vec<Option<f32>> { foes.iter().map(|h| hit_points(run, *h)).collect() };
+    let before = hp(&run);
+    let me = run.hero().pivot;
+    // The eye out: his second attack held 20 steps.
+    let mut popped = None;
+    for k in 0..60u32 {
+        let mut pad = rest;
+        pad.actions[1] = k < 20;
+        idle(&mut run, &mut stops, pad);
+        if let Some(at) = eye_dummy(&run) {
+            popped = Some(at);
+            break;
+        }
+    }
+    let popped = popped.expect("his eye out within 60 steps of the press");
+    let (mut far, mut beaten, mut f) = (0.0f32, None, 0u32);
+    while let Some(d) = eye_dummy(&run) {
+        assert!(f < 600, "the flight past 600 steps");
+        let mut pad = rest;
+        let near = foes
+            .iter()
+            .filter_map(|h| run.world.actor(*h).filter(|a| !a.removed))
+            .map(|a| a.position)
+            .min_by(|a, b| a.distance(d).total_cmp(&b.distance(d)));
+        if let Some(t) = near {
+            let to = Vec3::new(t.x - d.x, 0.0, t.z - d.z);
+            if to.length() > 1.0 {
+                let rel = (guacamole::script_engine::heading_of(to) - run.bench.view).to_radians();
+                pad.stick = Stick::new(rel.sin(), rel.cos());
+            }
+        }
+        // His first attack pulsed, two steps in twelve.
+        pad.actions[0] = f % 12 < 2;
+        idle(&mut run, &mut stops, pad);
+        far = far.max(Vec3::new(d.x - popped.x, 0.0, d.z - popped.z).length());
+        let now = hp(&run);
+        if beaten.is_none()
+            && eye_dummy(&run).is_some()
+            && now
+                .iter()
+                .zip(&before)
+                .any(|(n, b)| b.is_some_and(|b| n.is_none_or(|n| n < b)))
+        {
+            beaten = Some((f, run.hero().pivot));
+        }
+        f += 1;
+    }
+    println!(
+        "the eye flew {far:.2} m from {popped}; a Chompy hurt at {beaten:?}; the four {:?} from {before:?}",
+        hp(&run)
+    );
+    assert!(far > 3.0, "the eye flew {far} m toward them");
+    let (at, stood) = beaten.expect("a Chompy hurt while the eye flew");
+    assert!(
+        stood.distance(me) < 0.5,
+        "he stood while it flew: {stood} at {at}"
+    );
+    // The fight's end scene, then the stick.
+    let mut waited = 0;
+    while guacamole::anchors::scene_holds(&run.vm) {
+        assert!(waited < 1_800, "the scene past 1,800 steps");
+        idle(&mut run, &mut stops, rest);
+        waited += 1;
+    }
+    for _ in 0..30 {
+        idle(&mut run, &mut stops, rest);
+    }
+    assert!(
+        eye_dummy(&run).is_none() && flying_eye(&run).is_none(),
+        "the eye home"
+    );
+    let from = run.hero().pivot;
+    for _ in 0..40 {
+        let mut pad = rest;
+        pad.stick = Stick::new(0.0, 1.0);
+        idle(&mut run, &mut stops, pad);
+    }
+    let walked = run.hero().pivot.distance(from);
+    println!(
+        "the scene waited {waited} steps; the stick walks him {walked:.2} m; load at end: {}",
+        load()
+    );
+    assert!(walked > 1.0, "the stick walks him after: {walked}");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+const LIGHTNING_ROD: Character = Character {
+    archive: "character/003_stormgiant.bld",
+    load_file: "003_StormGiant",
+    toy: 3,
+};
+
+/// Where the live clone named `name` is, if one is out.
+fn live_clone(run: &Run, name: &str) -> Option<Vec3> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|&c| !run.world.removed(c))
+        .find(|&c| run.world.name(c) == name)
+        .and_then(|c| run.world.actor(c).map(|a| a.position))
+}
+
+/// The other actor the pad walk reaches on the roster (openspec AS.2101's
+/// review): Lightning Rod's second attack makes `003_SuperLightning` and
+/// his script hands it his pad. On level 201's dock, the attack held 20
+/// steps, the lightning goes where a full stick held 40 steps sends it
+/// (it stood where it was made before the pad walk), it ends, and the stick
+/// walks him after. A stall ends it: none 60 steps after the press, or
+/// still out 900 steps on.
+#[test]
+#[ignore = "reads GUAC_GIANTS_DUMP; run on the Mac"]
+fn lightning_rods_super_lightning_goes_where_the_stick_sends_it() {
+    let mut run = joined_on(LEVEL_201, LIGHTNING_ROD);
+    let mut made = None;
+    for k in 0..60u32 {
+        play(&mut run, [false, k < 20, false, false]);
+        if let Some(at) = live_clone(&run, "003_SuperLightning") {
+            made = Some(at);
+            break;
+        }
+    }
+    let made = made.expect("his lightning out within 60 steps of the press");
+    let mut far: f32 = 0.0;
+    for _ in 0..40 {
+        run.bench.pads[0] = Pad {
+            stick: Stick::new(0.0, 1.0),
+            actions: [false; 4],
+            connected: true,
+        };
+        let stops = run.step_play().unwrap_or_else(|h| panic!("{h}"));
+        assert!(stops.is_empty(), "{stops:?}");
+        if let Some(at) = live_clone(&run, "003_SuperLightning") {
+            far = far.max(Vec3::new(at.x - made.x, 0.0, at.z - made.z).length());
+        }
+    }
+    let mut gone = None;
+    for k in 0..900u32 {
+        play(&mut run, [false; 4]);
+        if live_clone(&run, "003_SuperLightning").is_none() {
+            gone = Some(k);
+            break;
+        }
+    }
+    let from = run.hero().pivot;
+    for _ in 0..25 {
+        run.bench.pads[0] = Pad {
+            stick: Stick::new(0.0, 1.0),
+            actions: [false; 4],
+            connected: true,
+        };
+        run.step_play().unwrap_or_else(|h| panic!("{h}"));
+    }
+    let walked = run.hero().pivot.distance(from);
+    println!(
+        "made at {made}; {far:.2} m on the stick; gone {gone:?} steps on; he walks {walked:.2} m"
+    );
+    assert!(far > 2.0, "the lightning went {far} m on the stick");
+    assert!(gone.is_some(), "the lightning still out 900 steps on");
+    assert!(walked > 1.0, "the stick walks him after: {walked}");
+}
