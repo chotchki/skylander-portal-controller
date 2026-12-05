@@ -3308,14 +3308,12 @@ fn the_boards_own_zone_reads_off_the_run_with_its_lights() {
 
 /// `level`'s atmosphere part, read off the disc as the extract reads it.
 fn atmosphere_part(level: &str) -> guac_ir::level::Atmosphere {
-    let archive = guac_formats::iga::Archive::parse(
-        &std::fs::read(guac_extract::levels::archive_path(
-            &dump().join("PS3_GAME/USRDIR"),
-            level,
-        ))
-        .unwrap(),
-    )
+    let file = std::fs::read(guac_extract::levels::archive_path(
+        &dump().join("PS3_GAME/USRDIR"),
+        level,
+    ))
     .unwrap();
+    let archive = guac_formats::iga::Archive::parse(&file).unwrap();
     let bytes = archive
         .read(archive.find("level.bld").unwrap())
         .unwrap()
