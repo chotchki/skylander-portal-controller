@@ -1885,6 +1885,10 @@ struct Played {
     /// Each template of a card archive the scripts cloned while a game was
     /// on, by name, with its model's path (openspec AS.531).
     card_clones: std::collections::BTreeMap<String, Option<String>>,
+    /// Each zone the run's atmospherics stood in, in order, with what
+    /// [`guacamole::atmospherics::added`] reads of it off the run (openspec
+    /// AS.2053).
+    zones: Vec<(i32, Option<guac_ir::level::AtmosphericZone>)>,
     /// The card archives joined to the run, in order.
     joined: Vec<String>,
     /// Each hand select's offer the run answered as the TV does, and the
@@ -2061,6 +2065,7 @@ fn dreadbeards_games_with(
     let mut hands = Vec::new();
     let mut scores = Vec::new();
     let mut frames_off = Vec::new();
+    let mut zones: Vec<(i32, Option<guac_ir::level::AtmosphericZone>)> = Vec::new();
     // Each hand select the TV's screen answers is answered once.
     let screen_plans = plans
         .iter()
@@ -2186,6 +2191,11 @@ fn dreadbeards_games_with(
                     .entry(p.name.clone())
                     .or_insert_with(|| p.model.clone());
             }
+        }
+        if let Some(z) = guacamole::atmospherics::read(&run.vm).map(|n| n.to)
+            && zones.last().map(|(id, _)| *id) != Some(z)
+        {
+            zones.push((z, guacamole::atmospherics::added(&run.vm, z)));
         }
         picks.note(&run);
         stays.note(&run);
@@ -2438,6 +2448,7 @@ fn dreadbeards_games_with(
         card_misses,
         card_limited,
         card_clones,
+        zones,
         joined: run
             .world
             .card_streams
@@ -3234,6 +3245,53 @@ fn the_boards_strings_are_the_runs_by_default_and_time_its_start() {
     let (a, b) = (with.games[0].started, without.games[0].started);
     println!("the board started at {a} by default, {b} without the strings");
     assert_eq!(a, b + 10, "by default {a}, without the strings {b}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.2053 (point 6 of chotchki's 2026-12-04 playtest, capture
+/// `2026-12-05T03-41-40.231Z-pad`: the figure on a played stone near black
+/// against the lit tiles): the board's own atmospherics add zone 300 as the
+/// board comes and switch to it, and the zone reads off the run with the
+/// lights the board's script gives it (ambient and three diffuse lights of
+/// 0x3F3F3F, light 1 from 180 at -45, light 2 from 0 level, light 3 from 180
+/// straight down, no fog), so the TV lights the board's figures by it where
+/// it refused a zone outside the level's part; after a game quit the hub's
+/// zone again.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn the_boards_own_zone_reads_off_the_run_with_its_lights() {
+    println!("load at start: {}", load());
+    // Quit at the first pick: the board laid and taken down (a lost game
+    // leaves it up for the replay).
+    let played = dreadbeards_games(&[(Plan::Quit, 1)], 20_000);
+    println!("zones: {:?}", played.zones);
+    let at = played
+        .zones
+        .iter()
+        .position(|(id, _)| *id == 300)
+        .expect("the board's zone");
+    let zone = played.zones[at].1.expect("read off the run");
+    let grey = [0x3F, 0x3F, 0x3F, 0xFF];
+    assert_eq!(zone.ambient, grey);
+    let lights: Vec<_> = zone
+        .lights
+        .iter()
+        .map(|l| (l.diffuse, l.facing, l.tilt))
+        .collect();
+    assert_eq!(
+        lights,
+        [(grey, 180, -45), (grey, 0, 0), (grey, 180, 90)],
+        "{zone:?}"
+    );
+    assert_eq!(zone.fog.on, 0);
+    let before = played.zones[..at].last().map(|(id, _)| *id);
+    assert!(before.is_some(), "a zone before the board's");
+    assert_eq!(
+        played.zones.last().map(|(id, _)| *id),
+        before,
+        "the hub's zone again after the game: {:?}",
+        played.zones
+    );
     println!("load at end: {}", load());
 }
 

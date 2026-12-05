@@ -3701,8 +3701,13 @@ fn write_scene_lights(mut level: ResMut<Level>, buffers: Option<ResMut<Assets<Sh
 
 /// The zone the scripts have the level in now (openspec AS.127), as
 /// [`read_zone`] last read it: what [`follow_zone`] lights by.
-#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct ZoneAsked(pub(crate) Option<guacamole::atmospherics::ZoneNow>);
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub(crate) struct ZoneAsked(
+    pub(crate) Option<guacamole::atmospherics::ZoneNow>,
+    /// The zones of `.0`'s two the scripts added after the level's start
+    /// (openspec AS.2053, [`guacamole::atmospherics::added`]).
+    pub(crate) Vec<guac_ir::level::AtmosphericZone>,
+);
 
 /// The run's zone, while the run is the shown level's.
 fn read_zone(
@@ -3717,8 +3722,20 @@ fn read_zone(
     let now = (level.source.as_ref().map(|s| s.level.as_str()) == Some(source.level()))
         .then(|| guacamole::atmospherics::read(&runtime.vm).map(|n| n.stepped()))
         .flatten();
-    if asked.0 != now {
+    // A zone the level's part lacks, read off the run (openspec AS.2053: the
+    // card board's).
+    let added: Vec<_> = match (now, level.stage.loaded()) {
+        (Some(n), Some(loaded)) => [Some(n.to), n.from]
+            .into_iter()
+            .flatten()
+            .filter(|id| !loaded.atmosphere.zones.iter().any(|z| z.id == *id))
+            .filter_map(|id| guacamole::atmospherics::added(&runtime.vm, id))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if asked.0 != now || asked.1 != added {
         asked.0 = now;
+        asked.1 = added;
     }
 }
 
@@ -3747,7 +3764,7 @@ fn follow_zone(mut level: ResMut<Level>, asked: Res<ZoneAsked>, mut fog: ResMut<
             report.zones_refused.push(why);
         }
     };
-    let zone = match guacamole::atmospherics::lit(&loaded.atmosphere, &now) {
+    let zone = match guacamole::atmospherics::lit(&loaded.atmosphere, &asked.1, &now) {
         Ok(zone) => zone,
         Err(why) => return refuse(&mut level.report, why),
     };
@@ -6303,6 +6320,20 @@ mod tests {
         assert_eq!(relit(&app), before + 4);
         assert_eq!(written(&app), start);
         assert_eq!(changed(&app), changes);
+        // openspec AS.2053: a zone the run added after the start (the card
+        // board's 300), read off the run beside the asking, lights the level
+        // where the part alone refused it.
+        let mut board = lamp;
+        board.id = 300;
+        board.ambient = [63, 63, 63, 255];
+        ask(&mut app, 300, None, 0.0);
+        assert_eq!(relit(&app), before + 4, "refused without the run's zones");
+        assert_eq!(report(&app).zones_refused.len(), 2);
+        app.world_mut().resource_mut::<ZoneAsked>().1 = vec![board];
+        ask(&mut app, 300, None, 0.0);
+        assert_eq!(relit(&app), before + 5, "lit by the run's zone");
+        assert_eq!(report(&app).zone, Some(300));
+        assert_ne!(written(&app).ambient[0], start.ambient[0]);
     }
 
     /// openspec AS.164: the sky's fog in the level's buffer: none while the

@@ -198,13 +198,67 @@ pub fn blended(from: &AtmosphericZone, to: &AtmosphericZone, remaining: f32) -> 
     }
 }
 
-/// What the level is lit from for `now`, or why not: a zone the part doesn't
-/// hold, or a fog the TV can't draw.
-pub fn lit(atmosphere: &Atmosphere, now: &ZoneNow) -> Result<AtmosphericZone, String> {
+/// A zone the scripts added after the level's start, read off the run
+/// (openspec AS.2053): `_ART - Add Atmospheric Zone` keeps each zone it adds
+/// in `level control data`'s `atmospherics zones`, the fields the static
+/// part reads off the level's definition. The card board's own lights (zone
+/// 300, added by the board stream's atmospherics as the board comes) are
+/// one; none for an id the run holds no zone of, or one missing a field. A
+/// colour reads as the extract's does: the VM holds the file's word
+/// byte-swapped (`guac_script`'s file colour), so its big-endian bytes are
+/// the extract's little-endian ones.
+pub fn added(vm: &Vm, id: i32) -> Option<AtmosphericZone> {
+    let g = vm.program().global_named("level control data")?;
+    let data = vm.global_peek(g)?;
+    let zones = vm.field(data, "atmospherics zones").map(|c| vm.value(c))?;
+    let z = vm
+        .set(zones)?
+        .iter()
+        .copied()
+        .find(|&z| int(vm, z, "id") == Some(id))?;
+    let colour = |v: Value, name: &str| match vm.field(v, name).map(|c| vm.value(c))? {
+        Value::Color(c) => Some(c.to_be_bytes()),
+        Value::Int(i) => Some((i as u32).to_be_bytes()),
+        _ => None,
+    };
+    let light = |name: &str| {
+        let l = vm.field(z, name).map(|c| vm.value(c))?;
+        Some(ZoneLight {
+            diffuse: colour(l, "diffuse")?,
+            specular: colour(l, "specular")?,
+            facing: int(vm, l, "facing")?,
+            tilt: int(vm, l, "tilt")?,
+        })
+    };
+    Some(AtmosphericZone {
+        id,
+        ambient: colour(z, "light 1 ambient")?,
+        lights: [light("light 1")?, light("light 2")?, light("light 3")?],
+        fog: ZoneFog {
+            on: int(vm, z, "fog on")?,
+            start: int(vm, z, "fog range start")?,
+            range: int(vm, z, "fog range end")?,
+            colour: colour(z, "fog color")?,
+            sky_dome_percent: int(vm, z, "fog skydome percent")?,
+            sky_dome_colour: colour(z, "fog color of skydome")?,
+            yon_colour: colour(z, "fog yon ignore color")?,
+        },
+    })
+}
+
+/// What the level is lit from for `now`, or why not: a zone neither the
+/// part nor `added` (the run's own, [`added`]) holds, or a fog the TV can't
+/// draw.
+pub fn lit(
+    atmosphere: &Atmosphere,
+    added: &[AtmosphericZone],
+    now: &ZoneNow,
+) -> Result<AtmosphericZone, String> {
     let zone = |id: i32| {
         atmosphere
             .zones
             .iter()
+            .chain(added)
             .find(|z| z.id == id)
             .ok_or_else(|| format!("zone {id}: not in the level's atmosphere part"))
     };
@@ -345,10 +399,10 @@ mod tests {
         sky.fog.sky_dome_percent = 100;
         let a = atmosphere(vec![zone(0, 100, 1), odd, sky]);
         let now = |to| ZoneNow::of(to, None);
-        assert_eq!(lit(&a, &now(0)).unwrap().id, 0);
-        assert!(lit(&a, &now(9)).unwrap_err().contains("zone 9"));
-        assert!(lit(&a, &now(2)).unwrap_err().contains("fog on"));
-        assert_eq!(lit(&a, &now(3)).unwrap(), sky);
+        assert_eq!(lit(&a, &[], &now(0)).unwrap().id, 0);
+        assert!(lit(&a, &[], &now(9)).unwrap_err().contains("zone 9"));
+        assert!(lit(&a, &[], &now(2)).unwrap_err().contains("fog on"));
+        assert_eq!(lit(&a, &[], &now(3)).unwrap(), sky);
     }
 
     /// AS.164: the sky's colour slides over a switch as the fog's does,
