@@ -33,9 +33,28 @@ const SPRITE_Z: i32 = 850;
 /// The model's frame, pixels.
 const FRAME: [f32; 2] = [1280.0, 720.0];
 
+/// The model's frame on the screen (openspec AS.2061): 16:9 at the most
+/// the window holds, centred, so a window of another shape (his desk's 5:3,
+/// a 21:9) draws a sprite at its own shape and not stretched across. The
+/// TV lays out 1080 design px tall (`tv::scale_ui`), so 1920 is 16:9's
+/// width; a narrower window fits the width and leaves room top and bottom.
+fn frame_node() -> Node {
+    Node {
+        width: percent(100),
+        max_width: px(crate::tv::DESIGN_HEIGHT * FRAME[0] / FRAME[1]),
+        aspect_ratio: Some(FRAME[0] / FRAME[1]),
+        flex_shrink: 0.0,
+        ..default()
+    }
+}
+
 /// Marks what's drawn, which the shots and the mirror find it by.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ScriptSprites;
+
+/// The model's frame inside [`ScriptSprites`]' root ([`frame_node`]).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScriptFrame;
 
 /// One image drawn, its part of `/api/_test/tv`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -141,6 +160,10 @@ fn node(quad: &SpriteQuad, size: Vec2, image: Handle<Image>) -> (Node, ImageNode
         },
         ImageNode {
             color: glyph_tint(Color::srgba_u8(r, g, b, a)),
+            // The original stretches its uv rect over the quad; Bevy's
+            // default fits it inside by aspect, which left a frame tile
+            // narrower than its quad and the clock's box open (AS.2061).
+            image_mode: NodeImageMode::Stretch,
             rect: Some(Rect::new(
                 quad.uv[0] * size.x,
                 quad.uv[1] * size.y,
@@ -312,17 +335,21 @@ fn show(
                     top: px(0),
                     width: percent(100),
                     height: percent(100),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
                     ..default()
                 },
                 GlobalZIndex(SPRITE_Z),
             ))
             .with_children(|b| {
-                for quad in drawn {
-                    b.spawn(quad);
-                }
-                for icon in drawn_icons {
-                    b.spawn(icon);
-                }
+                b.spawn((ScriptFrame, frame_node())).with_children(|f| {
+                    for quad in drawn {
+                        f.spawn(quad);
+                    }
+                    for icon in drawn_icons {
+                        f.spawn(icon);
+                    }
+                });
             })
             .id();
         *shown = Some(root);
@@ -745,7 +772,12 @@ mod tests {
             .world_mut()
             .query_filtered::<&Children, With<ScriptSprites>>();
         let drawn: Vec<usize> = roots.iter(app.world()).map(|c| c.len()).collect();
-        assert_eq!(drawn, [1], "one root, a node a glyph");
+        assert_eq!(drawn, [1], "one root, its frame");
+        let mut frames = app
+            .world_mut()
+            .query_filtered::<&Children, With<ScriptFrame>>();
+        let drawn: Vec<usize> = frames.iter(app.world()).map(|c| c.len()).collect();
+        assert_eq!(drawn, [1], "one frame, a node a glyph");
         // Gone, as the timer's shutdown takes it off.
         app.world_mut()
             .resource_mut::<ScriptWorld>()
@@ -757,5 +789,152 @@ mod tests {
             .world_mut()
             .query_filtered::<Entity, With<ScriptSprites>>();
         assert_eq!(roots.iter(app.world()).count(), 0, "the overlay gone");
+    }
+
+    /// openspec AS.2061: a quad's image is stretched over its node (the
+    /// original stretches its uv rect over the quad), where Bevy's default
+    /// fits it inside by aspect; an icon's square image keeps the default.
+    #[test]
+    fn a_quads_image_is_stretched_over_it_and_an_icons_is_not() {
+        let quad = SpriteQuad {
+            sprite: "ClockFrame".into(),
+            image: "x".into(),
+            rect: [100.0, 100.0, 300.0, 140.0],
+            corners: [
+                [100.0, 100.0],
+                [300.0, 100.0],
+                [300.0, 140.0],
+                [100.0, 140.0],
+            ],
+            uv: [0.0, 0.0, 0.25, 1.0],
+            colour: [255; 4],
+            value: 0.0,
+        };
+        let (_, image, _) = node(&quad, Vec2::new(64.0, 64.0), Handle::default());
+        assert_eq!(image.image_mode, NodeImageMode::Stretch);
+        assert_eq!(ImageNode::default().image_mode, NodeImageMode::Auto);
+    }
+
+    /// The overlay laid out by Bevy's UI on a `physical` target at
+    /// `scale_factor`, as the TV's camera has it (`tv::scale_ui`'s
+    /// UiScale), drawing `quads` on an image `side` px square: each quad's
+    /// laid-out box, physical px (left, top, width, height).
+    fn laid_out(physical: UVec2, scale_factor: f32, quads: &[[f32; 4]]) -> Vec<[f32; 4]> {
+        use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::image::ImagePlugin::default(),
+            bevy::image::TextureAtlasPlugin,
+            bevy::input::InputPlugin,
+            WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..default()
+            },
+            bevy::transform::TransformPlugin,
+            bevy::text::TextPlugin,
+            bevy::picking::DefaultPickingPlugins,
+            bevy::ui::UiPlugin,
+        ));
+        let logical_height = physical.y as f32 / scale_factor;
+        app.insert_resource(UiScale(logical_height / crate::tv::DESIGN_HEIGHT));
+        app.world_mut().spawn((
+            Camera2d,
+            IsDefaultUiCamera,
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: physical,
+                        scale_factor,
+                    }),
+                    ..default()
+                },
+                ..default()
+            },
+        ));
+        let image = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        let mut spawned = Vec::new();
+        let root = app
+            .world_mut()
+            .spawn((
+                ScriptSprites,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
+                    height: percent(100),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+            ))
+            .id();
+        let frame = app
+            .world_mut()
+            .spawn((ScriptFrame, frame_node(), ChildOf(root)))
+            .id();
+        for r in quads {
+            let quad = SpriteQuad {
+                sprite: "ClockFrame".into(),
+                image: "x".into(),
+                rect: *r,
+                corners: [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]],
+                uv: [0.0, 0.0, 1.0, 1.0],
+                colour: [255; 4],
+                value: 0.0,
+            };
+            let parts = node(&quad, Vec2::splat(8.0), image.clone());
+            spawned.push(app.world_mut().spawn((parts, ChildOf(frame))).id());
+        }
+        app.update();
+        app.update();
+        spawned
+            .into_iter()
+            .map(|e| {
+                let computed = app.world().get::<ComputedNode>(e).unwrap();
+                let at = app.world().get::<UiGlobalTransform>(e).unwrap().translation;
+                let size = computed.size();
+                [at.x - size.x / 2.0, at.y - size.y / 2.0, size.x, size.y]
+            })
+            .collect()
+    }
+
+    /// openspec AS.2061: the model's 1280 by 720 frame lands as the largest
+    /// 16:9 box the window holds, centred, at his desk's 5:3 (1561 by 939,
+    /// and 3122 by 1878 at scale 2), at 16:9 and at 21:9: the frame's whole
+    /// quad fills that box and a square quad stays square.
+    #[test]
+    fn the_models_frame_is_16_by_9_centred_in_any_window() {
+        let whole = [0.0, 0.0, 1280.0, 720.0];
+        let square = [600.0, 320.0, 680.0, 400.0];
+        for (physical, scale) in [
+            (UVec2::new(1561, 939), 1.0),
+            (UVec2::new(3122, 1878), 2.0),
+            (UVec2::new(1920, 1080), 1.0),
+            (UVec2::new(2520, 1080), 1.0),
+            (UVec2::new(3440, 1440), 1.0),
+        ] {
+            let got = laid_out(physical, scale, &[whole, square]);
+            let (w, h) = (physical.x as f32, physical.y as f32);
+            let fw = w.min(h * 16.0 / 9.0);
+            let fh = fw * 9.0 / 16.0;
+            let want = [(w - fw) / 2.0, (h - fh) / 2.0, fw, fh];
+            for (g, x) in got[0].iter().zip(want) {
+                assert!(
+                    (g - x).abs() < 1.5,
+                    "{physical}: the frame {:?} against {want:?}",
+                    got[0]
+                );
+            }
+            let [_, _, sw, sh] = got[1];
+            assert!(
+                (sw - sh).abs() < 1.0,
+                "{physical}: a square quad {sw} by {sh}"
+            );
+        }
     }
 }
