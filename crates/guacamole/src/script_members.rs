@@ -7074,6 +7074,26 @@ mod tests {
             Some(90.0),
             "put: its actor's"
         );
+        // A reference's own point put somewhere: its actor's turn again.
+        let via = w.objs.value(Object::RememberedVia(BALL, 9));
+        w.kept_turns.insert(
+            (BALL, Some(9)),
+            crate::script_engine::Angles {
+                facing: 12.0,
+                ..Default::default()
+            },
+        );
+        w.set_member(
+            &at("positionmeasurement", "distance", Some(via), Some(origin)),
+            Member::Distance,
+            Value::Float(0.0),
+            &mut e,
+        )
+        .unwrap();
+        assert!(
+            !w.kept_turns.contains_key(&(BALL, Some(9))),
+            "its point put"
+        );
         // A reference's own point, set again to its actor: its actor's turn.
         w.kept_turns.insert(
             (BALL, Some(7)),
