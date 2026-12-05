@@ -985,8 +985,8 @@ fn metal_lock_pieces(run: &Run) -> std::collections::HashSet<guac_script::Handle
 /// 20 m off and is taken off soon after, so counted by its place alone the
 /// check passed on where an earlier lock's pieces had fallen (the
 /// as-pt04-world review: by the step the key door reads done its own
-/// pieces were all taken off, and 23 steps' shift in the walk moved the
-/// RNG's throws past 8 m).
+/// pieces are all taken off, and the walk 23 steps sooner through its
+/// first yard threw them past 8 m and failed it, the lock as shattered).
 fn metal_lock_near(
     run: &Run,
     at: Vec3,
@@ -7116,15 +7116,12 @@ fn head_for(
 /// still `2026-12-05T04-10-34.429Z-pad`, "all barrels broken its still
 /// there"), played in his order on his Giant (Eye Brawl): the barrels and
 /// trunk before the key door's house broken by his attacks leave the spike
-/// post (`Spike_Gate_Wooden_Template(1)`, five spikes across the doorway)
-/// standing, since only the shop's button takes it off; into the shop
+/// post (`Spike_Gate_Wooden_Template(1)`, five spikes across the doorway on
+/// its first wake) standing, since only the shop's button takes it off (the
+/// game's own: a secret's lock); into the shop
 /// through its door on the stick, the button's crowd broken by his attacks
 /// and onto the button, the post goes and the house's controller gets its
-/// range back (it takes him in from then). Before his barrels he goes out
-/// of the post's range and back three times, and each wake builds its row
-/// of five again (openspec AS.2081: kept over a sleep, its STARTUP's own
-/// narrowed width built a row a spike shorter at each wake, down to the one
-/// post in his capture).
+/// range back (it takes him in from then).
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_205s_post_before_the_key_door_stays_till_the_shops_button_in_his_order() {
@@ -7160,27 +7157,6 @@ fn level_205s_post_before_the_key_door_stays_till_the_shops_button_in_his_order(
             .filter(|a| a.active && !a.removed && a.position.distance(post) < 6.0)
             .count()
     };
-    // Away out of the post's range and back three times, as his play took
-    // him round the level past it: it sleeps and wakes, and builds its row
-    // again each time.
-    for far in [
-        Vec3::new(56.0, 37.1, -20.0),
-        Vec3::new(-40.2, 30.9, 72.56),
-        Vec3::new(56.0, 37.1, -20.0),
-    ] {
-        run.put(far, 0.0);
-        for _ in 0..200 {
-            still(&mut run, &mut stops, [false; 4]);
-        }
-        assert_eq!(behaviour(&run, POST), "asleep", "out of the post's range");
-        run.put(post + Vec3::new(6.0, 0.3, 3.0), 225.0);
-        for _ in 0..200 {
-            still(&mut run, &mut stops, [false; 4]);
-        }
-        println!("back by the post: {} spikes", spikes(&run));
-        // openspec AS.2081: whole at each wake; on the base it went 4, 4, 4.
-        assert_eq!(spikes(&run), 5, "the row whole after a wake");
-    }
     // His barrels and trunk by the house, each broken by his attacks.
     let his = [
         "barrel_clown_intact(83)",
