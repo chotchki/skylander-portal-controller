@@ -965,26 +965,54 @@ fn clones_near(run: &Run, at: Vec3, r: f32) -> Vec<String> {
         .collect()
 }
 
-/// Within `r` of `at`: how many of the metal door lock's clones still show
-/// (`Door_Lock_Intact_Metal`, live and not see-through), and how many of
-/// its broken pieces (`Door_lock_PT*_Metal`) were spawned, live or already
-/// fallen and taken off (openspec AS.1121).
-fn metal_lock_near(run: &Run, at: Vec3, r: f32) -> (usize, usize) {
-    let (mut showing, mut pieces) = (0, 0);
-    for h in run.world.clones() {
-        let Some(a) = run.world.actor(h) else {
-            continue;
-        };
-        if a.position.distance(at) >= r {
-            continue;
-        }
-        let name = run.world.name(h);
-        if name == "Door_Lock_Intact_Metal" && !a.removed && guacamole::props::actor_shows(a) {
-            showing += 1;
-        } else if name.starts_with("Door_lock_PT") && name.ends_with("_Metal") {
-            pieces += 1;
-        }
-    }
+/// The metal door lock's broken pieces (`Door_lock_PT*_Metal`) spawned so
+/// far, live or already fallen and taken off.
+fn metal_lock_pieces(run: &Run) -> std::collections::HashSet<guac_script::Handle> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| {
+            let name = run.world.name(*h);
+            name.starts_with("Door_lock_PT") && name.ends_with("_Metal")
+        })
+        .collect()
+}
+
+/// Within `r` of `at`, how many of the metal door lock's clones still show
+/// (`Door_Lock_Intact_Metal`, live and not see-through); and how many of its
+/// broken pieces were spawned since `before`, live or already fallen and
+/// taken off, within 25 m (openspec AS.1121). Thrown, a piece lands up to
+/// 20 m off and is taken off soon after, so counted by its place alone the
+/// check passed on where an earlier lock's pieces had fallen (the
+/// as-pt04-world review: by the step the key door reads done its own
+/// pieces were all taken off, and 23 steps' shift in the walk moved the
+/// RNG's throws past 8 m).
+fn metal_lock_near(
+    run: &Run,
+    at: Vec3,
+    r: f32,
+    before: &std::collections::HashSet<guac_script::Handle>,
+) -> (usize, usize) {
+    let showing = run
+        .world
+        .clones()
+        .into_iter()
+        .filter(|h| {
+            run.world.name(*h) == "Door_Lock_Intact_Metal"
+                && run.world.actor(*h).is_some_and(|a| {
+                    !a.removed && a.position.distance(at) < r && guacamole::props::actor_shows(a)
+                })
+        })
+        .count();
+    let pieces = metal_lock_pieces(run)
+        .into_iter()
+        .filter(|h| !before.contains(h))
+        .filter(|h| {
+            run.world
+                .actor(*h)
+                .is_some_and(|a| a.position.distance(at) < 25.0)
+        })
+        .count();
     (showing, pieces)
 }
 
@@ -2901,6 +2929,7 @@ fn on_to_setup_002s_end_with(setup: Setup) -> AtSetup002sEnd {
 
     // Off the ledge to the door west of the yard: △ turns the key and it
     // opens.
+    let pieces_before = metal_lock_pieces(&run);
     run.bench.view = 0.0;
     for _ in 0..90 {
         trail.note(&run);
@@ -2930,18 +2959,21 @@ fn on_to_setup_002s_end_with(setup: Setup) -> AtSetup002sEnd {
     let door = run.at("Door_Template(3)");
     let mut shattered = None;
     for k in 0..240u32 {
-        let (showing, pieces) = metal_lock_near(&run, door, 8.0);
+        let (showing, pieces) = metal_lock_near(&run, door, 8.0, &pieces_before);
         if showing == 0 && pieces > 0 {
             shattered = Some(k);
             break;
         }
         step(&mut run, &mut stops, Stick::new(0.0, 0.0), [false; 4]);
     }
-    println!("its metal lock shattered {shattered:?} steps after it opened");
+    println!(
+        "its metal lock shattered {shattered:?} steps after it opened: {:?}",
+        metal_lock_near(&run, door, 8.0, &pieces_before)
+    );
     assert!(
         shattered.is_some(),
         "the metal lock gone and its pieces out: {:?}",
-        metal_lock_near(&run, door, 8.0)
+        metal_lock_near(&run, door, 8.0, &pieces_before)
     );
 
     trail.mark(&run, "door-open");
@@ -7084,12 +7116,15 @@ fn head_for(
 /// still `2026-12-05T04-10-34.429Z-pad`, "all barrels broken its still
 /// there"), played in his order on his Giant (Eye Brawl): the barrels and
 /// trunk before the key door's house broken by his attacks leave the spike
-/// post (`Spike_Gate_Wooden_Template(1)`, five spikes across the doorway on
-/// its first wake) standing, since only the shop's button takes it off (the
-/// game's own: a secret's lock); into the shop
+/// post (`Spike_Gate_Wooden_Template(1)`, five spikes across the doorway)
+/// standing, since only the shop's button takes it off; into the shop
 /// through its door on the stick, the button's crowd broken by his attacks
 /// and onto the button, the post goes and the house's controller gets its
-/// range back (it takes him in from then).
+/// range back (it takes him in from then). Before his barrels he goes out
+/// of the post's range and back three times, and each wake builds its row
+/// of five again (openspec AS.2081: kept over a sleep, its STARTUP's own
+/// narrowed width built a row a spike shorter at each wake, down to the one
+/// post in his capture).
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_205s_post_before_the_key_door_stays_till_the_shops_button_in_his_order() {
@@ -7125,6 +7160,27 @@ fn level_205s_post_before_the_key_door_stays_till_the_shops_button_in_his_order(
             .filter(|a| a.active && !a.removed && a.position.distance(post) < 6.0)
             .count()
     };
+    // Away out of the post's range and back three times, as his play took
+    // him round the level past it: it sleeps and wakes, and builds its row
+    // again each time.
+    for far in [
+        Vec3::new(56.0, 37.1, -20.0),
+        Vec3::new(-40.2, 30.9, 72.56),
+        Vec3::new(56.0, 37.1, -20.0),
+    ] {
+        run.put(far, 0.0);
+        for _ in 0..200 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        assert_eq!(behaviour(&run, POST), "asleep", "out of the post's range");
+        run.put(post + Vec3::new(6.0, 0.3, 3.0), 225.0);
+        for _ in 0..200 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        println!("back by the post: {} spikes", spikes(&run));
+        // openspec AS.2081: whole at each wake; on the base it went 4, 4, 4.
+        assert_eq!(spikes(&run), 5, "the row whole after a wake");
+    }
     // His barrels and trunk by the house, each broken by his attacks.
     let his = [
         "barrel_clown_intact(83)",
