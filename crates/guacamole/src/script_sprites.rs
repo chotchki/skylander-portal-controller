@@ -12,16 +12,18 @@ use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
+use bevy::input::gamepad::Gamepad;
 use bevy::prelude::*;
 use bevy::render::renderer::RenderDevice;
-use guacamole::interface_host::SpriteQuad;
+use guacamole::interface_host::{IconQuad, SpriteQuad};
 use guacamole::scripts::ScriptWorld;
 use serde::Serialize;
 use tracing::warn;
 
+use crate::button_prompt::{self, icon_face, prompt_image, walking_labels};
 use crate::completion::glyph_tint;
 use crate::hero_scripts::ScriptSource;
-use crate::pad::LevelPads;
+use crate::pad::{self, FacesPrinted, LevelPads, Prompt};
 use crate::play::PlaySystems;
 
 /// Over the level and its HUD (800), beside a bite's numbers (850), under
@@ -151,10 +153,67 @@ fn node(quad: &SpriteQuad, size: Vec2, image: Handle<Image>) -> (Node, ImageNode
     )
 }
 
+/// `icon`'s node (openspec AS.1984): the TV's button prompt for the face its
+/// model stands for, square in the middle of the rect the model lays it
+/// over, its side the rect's shorter one.
+fn icon_node(icon: &IconQuad) -> Node {
+    let [l, t, r, b] = icon.rect;
+    let side = (r - l).min(b - t);
+    let (cx, cy) = ((l + r) / 2.0, (t + b) / 2.0);
+    let [left, top, width, height] = place([
+        cx - side / 2.0,
+        cy - side / 2.0,
+        cx + side / 2.0,
+        cy + side / 2.0,
+    ]);
+    Node {
+        position_type: PositionType::Absolute,
+        left: percent(left),
+        top: percent(top),
+        width: percent(width),
+        height: percent(height),
+        ..default()
+    }
+}
+
+/// `prompt`'s image for the screen (openspec AS.1984): `button_prompt`'s,
+/// whose rows run up the disc as a model's map does, turned so its rows run
+/// down the screen, and clear outside the disc (on a model the mesh cuts the
+/// corners away; on the screen nothing does).
+fn icon_image(prompt: Prompt) -> Image {
+    let mut image = prompt_image(prompt);
+    let size = button_prompt::SIZE as usize;
+    if let Some(data) = image.data.as_mut() {
+        let rows: Vec<Vec<u8>> = data.chunks(size * 4).map(<[u8]>::to_vec).collect();
+        for (y, row) in rows.iter().rev().enumerate() {
+            for x in 0..size {
+                let i = (y * size + x) * 4;
+                data[i..i + 4].copy_from_slice(&row[x * 4..x * 4 + 4]);
+                let (u, v) = (
+                    (x as f32 + 0.5) / size as f32 - 0.5,
+                    (y as f32 + 0.5) / size as f32 - 0.5,
+                );
+                if u.hypot(v) > 0.5 {
+                    data[i + 3] = 0;
+                }
+            }
+        }
+    }
+    image
+}
+
+/// The prompt `icon` draws for the walking pad's `labels`: its model's face
+/// (`button_prompt`'s table) by the pad's own letter there.
+fn icon_prompt(icon: &IconQuad, labels: pad::Labels) -> Option<Prompt> {
+    icon_face(&icon.model).map(|face| pad::prompt(labels, face))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show(
     mut commands: Commands,
     pads: Res<LevelPads>,
+    gamepads: Query<(&Gamepad, Option<&FacesPrinted>)>,
+    mut prompts: Local<HashMap<Prompt, Handle<Image>>>,
     world: Option<ResMut<ScriptWorld>>,
     source: Option<Res<ScriptSource>>,
     device: Option<Res<RenderDevice>>,
@@ -163,16 +222,25 @@ fn show(
     mut report: ResMut<SpriteReport>,
     mut shown: Local<Option<Entity>>,
 ) {
-    let quads = match world {
-        Some(w) if pads.shows() && w.draws_sprites() => w.into_inner().drawn_sprites(),
-        _ => Vec::new(),
+    let (quads, icons) = match world {
+        Some(w) if pads.shows() => {
+            let w = w.into_inner();
+            let quads = if w.draws_sprites() {
+                w.drawn_sprites()
+            } else {
+                Vec::new()
+            };
+            (quads, w.drawn_icons())
+        }
+        _ => (Vec::new(), Vec::new()),
     };
-    if let Some(root) = shown.take_if(|_| report.shown.is_empty() && quads.is_empty())
+    let none = quads.is_empty() && icons.is_empty();
+    if let Some(root) = shown.take_if(|_| report.shown.is_empty() && none)
         && let Ok(mut root) = commands.get_entity(root)
     {
         root.despawn();
     }
-    if quads.is_empty() && report.shown.is_empty() {
+    if none && report.shown.is_empty() {
         return;
     }
     let formats = device.as_deref().map_or(CompressedImageFormats::BC, |d| {
@@ -210,13 +278,31 @@ fn show(
             alpha: quad.colour[3],
         });
     }
+    let labels = walking_labels(&pads, &gamepads);
+    let mut drawn_icons = Vec::new();
+    for icon in &icons {
+        let Some(prompt) = icon_prompt(icon, labels) else {
+            continue;
+        };
+        let image = prompts
+            .entry(prompt)
+            .or_insert_with(|| images.add(icon_image(prompt)))
+            .clone();
+        drawn_icons.push((icon_node(icon), ImageNode::new(image)));
+        shots.push(SpriteShot {
+            sprite: icon.sprite.clone(),
+            value: 0.0,
+            rect: icon.rect,
+            alpha: 255,
+        });
+    }
     // Rebuilt whole: a few glyphs, and only while one shows.
     if let Some(root) = shown.take()
         && let Ok(mut root) = commands.get_entity(root)
     {
         root.despawn();
     }
-    if !drawn.is_empty() {
+    if !drawn.is_empty() || !drawn_icons.is_empty() {
         let root = commands
             .spawn((
                 ScriptSprites,
@@ -233,6 +319,9 @@ fn show(
             .with_children(|b| {
                 for quad in drawn {
                     b.spawn(quad);
+                }
+                for icon in drawn_icons {
+                    b.spawn(icon);
                 }
             })
             .id();
@@ -490,6 +579,125 @@ mod tests {
         w.set_interface(k);
         assert!(!w.draws_sprites(), "the face gone");
         assert!(w.drawn_sprites().is_empty());
+    }
+
+    /// A world with a gesture prompt's pad icon (a model sprite on
+    /// `ButtonIcons_HD_ps3.mdl`, as `UI_Controller_Prompt` hangs it) and a
+    /// model sprite on another model: the world and the icon's clone.
+    fn icon_world() -> (ScriptWorld, SpriteId) {
+        let mut m = Model::default();
+        let model = |name: &str, path: &str| Template {
+            properties: props::VISIBLE | (1 << 3) | kind::MODEL,
+            width: 100.0,
+            height: 68.0,
+            position: [320, 400],
+            content: Content::Model(Some(path.into())),
+            ..template(name)
+        };
+        let s = m.add_file_string(Obj { unit: 0, index: 3 }, "", Str::default());
+        let icon = m.add_template(
+            None,
+            &model(
+                "PS3Controller",
+                "C:/tfb/Content/Models/UI/ButtonIcons_HD_ps3.mdl",
+            ),
+            s,
+        );
+        let other = m.add_template(
+            None,
+            &model("Spinner", "C:/tfb/Content/Models/UI/Other.mdl"),
+            s,
+        );
+        let clone = m.spawn(icon);
+        m.spawn(other);
+        let files = Files::default();
+        let handles = headless_handles(&files);
+        let mut w = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        w.set_interface(Keeper::new(m));
+        (w, clone)
+    }
+
+    /// openspec AS.1984: a gesture prompt's pad icon is read where the model
+    /// lays it out, by its model's file name; another model's sprite isn't,
+    /// and taken off, none is.
+    #[test]
+    fn a_gestures_pad_icon_is_read_where_the_model_lays_it() {
+        let (mut w, clone) = icon_world();
+        assert!(w.draws_icons());
+        assert!(!w.draws_sprites(), "no listed sprite: the icon alone");
+        let icons = w.drawn_icons();
+        assert_eq!(icons.len(), 1, "{icons:?}");
+        assert_eq!(icons[0].sprite, "PS3Controller");
+        assert_eq!(icons[0].model, guacamole::interface_host::DRAWN_ICONS[0]);
+        let [l, t, r, b] = icons[0].rect;
+        assert!(r > l && b > t, "a rect: {:?}", icons[0].rect);
+        let mut k = w.interface().unwrap().clone();
+        k.model_mut().remove(clone);
+        w.set_interface(k);
+        assert!(!w.draws_icons(), "the prompt gone");
+        assert!(w.drawn_icons().is_empty());
+    }
+
+    /// openspec AS.1984: the icon's image stands upright on the screen: the
+    /// top button's mark at the top (the model's map runs up; a screen's
+    /// rows run down), the corners outside the disc clear.
+    #[test]
+    fn a_gesture_icons_image_marks_the_top_at_the_top_and_clears_its_corners() {
+        let image = icon_image(pad::prompt(pad::Labels::Position, pad::Face::North));
+        let size = button_prompt::SIZE as usize;
+        let data = image.data.unwrap();
+        let at = |x: f32, y: f32| {
+            let (x, y) = ((x * size as f32) as usize, (y * size as f32) as usize);
+            let i = (y * size + x) * 4;
+            [data[i], data[i + 1], data[i + 2], data[i + 3]]
+        };
+        let green = |c: [u8; 4]| c[1] > c[0] + 80;
+        assert!(green(at(0.5, 0.24)), "the top's mark at the top");
+        assert!(!green(at(0.5, 0.76)), "none at the bottom");
+        assert_eq!(at(0.02, 0.02)[3], 0, "a corner clear");
+        assert_eq!(at(0.5, 0.5)[3], 255, "the disc whole");
+    }
+
+    /// openspec AS.1984: on the TV the icon draws the TV's own prompt for
+    /// the pad's top button (what every gesture is answered on), square in
+    /// the middle of its rect, reported by its sprite's name; with the
+    /// prompt gone, so is the overlay.
+    #[test]
+    fn a_gestures_pad_icon_draws_the_top_buttons_prompt_and_goes() {
+        let (w, clone) = icon_world();
+        let icon = icon_world().0.drawn_icons().remove(0);
+        assert_eq!(
+            icon_prompt(&icon, pad::Labels::Position),
+            Some(pad::prompt(pad::Labels::Position, pad::Face::North))
+        );
+        let node = icon_node(&icon);
+        let [l, t, r, b] = icon.rect;
+        let side = (r - l).min(b - t);
+        assert_eq!(node.width, percent(side / FRAME[0] * 100.0));
+        assert_eq!(node.height, percent(side / FRAME[1] * 100.0));
+        let mut app = app(w);
+        app.update();
+        let shown = app.world().resource::<SpriteReport>().shown.clone();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0].sprite, "PS3Controller");
+        assert_eq!(shown[0].rect, icon.rect);
+        let mut k = app
+            .world()
+            .resource::<ScriptWorld>()
+            .interface()
+            .unwrap()
+            .clone();
+        k.model_mut().remove(clone);
+        app.world_mut()
+            .resource_mut::<ScriptWorld>()
+            .set_interface(k);
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<SpriteReport>().shown, []);
+        let mut roots = app
+            .world_mut()
+            .query_filtered::<Entity, With<ScriptSprites>>();
+        assert_eq!(roots.iter(app.world()).count(), 0, "the overlay gone");
     }
 
     fn app(world: ScriptWorld) -> App {
