@@ -233,6 +233,10 @@ pub struct Actor {
     /// [`Actor::held_on_turn`]'s, whose facing isn't this one, so each placing
     /// turns from this and never from the turn the last placing left.
     pub written_facing: f32,
+    /// The roll a script last wrote (openspec AS.2052), kept for
+    /// [`Actor::held_on_turn`] as [`Actor::written_facing`] is: the other
+    /// side's blade marks write a roll of 180 beside their facing.
+    pub written_roll: f32,
     /// `actorinfo.controller`.
     pub controller: Value,
     /// Its clones, made from it as a template, in the order made.
@@ -372,13 +376,23 @@ impl Actor {
     /// openspec AS.1325): taken from the turn the last placing left, a side
     /// mark on a picked stone, whose node sways under its focus clip, added
     /// each step's error to the next and swung 17 degrees each way.
+    ///
+    /// A roll written beside the facing (openspec AS.2052: the other side's
+    /// marks, flipped over by a roll of 180) is a turn about the mark's own
+    /// forward after its facing, in the node's plane too: through
+    /// [`Actor::held_on`] the node's tilt went about each mark's turned axis
+    /// and a presented stone's side marks leaned off its sides.
     pub fn held_on_turn(&self, node: Quat) -> Angles {
         let n = angles_of(node);
         let level = n.tilt.abs() < 1e-3 && n.roll.abs() < 1e-3;
-        if self.turned_axes != Self::FACING || level {
+        let in_plane = self.turned_axes & Self::FACING != 0 && self.turned_axes & Self::TILT == 0;
+        if !in_plane || level {
             return self.held_on(n);
         }
-        let own = Quat::from_rotation_y((self.written_facing - n.facing).to_radians());
+        let mut own = Quat::from_rotation_y((self.written_facing - n.facing).to_radians());
+        if self.turned_axes & Self::ROLL != 0 {
+            own *= guac_motion::solid::euler([0.0, 0.0, self.written_roll]);
+        }
         angles_of(node * own)
     }
 
@@ -428,6 +442,7 @@ impl Actor {
             turned: false,
             turned_axes: 0,
             written_facing: 0.0,
+            written_roll: 0.0,
             controller: Value::Null,
             clones: Vec::new(),
             parent: Value::Null,
@@ -1031,6 +1046,60 @@ mod tests {
         mark.angles.facing = 90.0;
         mark.written_facing = 90.0;
         mark.turned_axes = Actor::FACING;
+        assert_eq!(mark.held_on_turn(level), mark.held_on(angles_of(level)));
+    }
+
+    /// openspec AS.2052 (point 22 of chotchki's 2026-12-04 playtest, capture
+    /// `2026-12-05T04-17-00.811Z-pad`: the other side's picked stone, its
+    /// edge marks leaning off its sides): both sides' marks on a tilted
+    /// stone lie in its plane at every facing, the player's (facing alone
+    /// written) and the other side's (a roll of 180 written beside it,
+    /// flipped over: its up the stone's down); on a level node either is
+    /// [`Actor::held_on`] to within a float's error.
+    #[test]
+    fn both_sides_marks_on_a_tilted_stone_lie_in_its_plane() {
+        let drawn = |g: Angles| guac_motion::solid::euler([g.tilt, g.facing, g.roll]);
+        // The presented stone's -20 and the raised one's -30, and a sway.
+        for stone in [[-20.0f32, 0.0, 0.0], [-30.0, 0.0, 0.0], [-27.0, 0.2, 5.0]] {
+            let stone = guac_motion::solid::euler(stone);
+            for (roll, flip) in [(None, 1.0f32), (Some(180.0f32), -1.0), (Some(-180.0), -1.0)] {
+                for facing in [0.0f32, 90.0, 180.0, 270.0] {
+                    let mut mark = Actor::blank();
+                    mark.angles.facing = facing;
+                    mark.written_facing = facing;
+                    mark.turned_axes = Actor::FACING;
+                    if let Some(r) = roll {
+                        mark.angles.roll = r;
+                        mark.written_roll = r;
+                        mark.turned_axes |= Actor::ROLL;
+                    }
+                    let q = drawn(mark.held_on_turn(stone));
+                    let up = q * Vec3::Y;
+                    assert!(
+                        up.distance(stone * Vec3::Y * flip) < 1e-4,
+                        "{facing} roll {roll:?}: up {up}"
+                    );
+                    let n = angles_of(stone);
+                    let want = stone
+                        * (Quat::from_rotation_y((facing - n.facing).to_radians()) * Vec3::Z);
+                    assert!(
+                        (q * Vec3::Z).distance(want) < 1e-4,
+                        "{facing} roll {roll:?}: forward {}",
+                        q * Vec3::Z
+                    );
+                }
+            }
+        }
+        let level = guac_motion::solid::euler([0.0, 40.0, 0.0]);
+        let mut mark = Actor::blank();
+        mark.angles = Angles {
+            facing: 90.0,
+            tilt: 0.0,
+            roll: 180.0,
+        };
+        mark.written_facing = 90.0;
+        mark.written_roll = 180.0;
+        mark.turned_axes = Actor::FACING | Actor::ROLL;
         assert_eq!(mark.held_on_turn(level), mark.held_on(angles_of(level)));
     }
 

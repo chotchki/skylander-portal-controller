@@ -2649,6 +2649,7 @@ impl ScriptWorld {
                     {
                         a.angles = turned_by(a.angles, m, x);
                         a.written_facing = a.angles.facing;
+                        a.written_roll = a.angles.roll;
                         // A turn by its own axis is the script's too: hung on
                         // a node it holds as turned (openspec AS.713:
                         // Sprocket's turret top, hung on its base's node and
@@ -2670,7 +2671,10 @@ impl ScriptWorld {
                         }
                     }
                     Member::Tilt | Member::RelativeTilt => a.angles.tilt = x,
-                    _ => a.angles.roll = x,
+                    _ => {
+                        a.angles.roll = x;
+                        a.written_roll = x;
+                    }
                 }
             }
             Member::ScaleUniform | Member::ScaleAxis(_) => {
@@ -6214,6 +6218,69 @@ mod tests {
                 (q * Vec3::Z).distance(want) < 1e-3,
                 "step {step}: turned 90 in its plane, angles {g:?}"
             );
+        }
+    }
+
+    /// openspec AS.2052 (point 22 of chotchki's 2026-12-04 playtest: the
+    /// other side's presented stone, its marks leaning off its sides): the
+    /// other side's mark, its facing and a roll of 180 written by the
+    /// scripts' own member writes, hung on the presented stone's tilted and
+    /// swaying node, lies in the stone's plane flipped over (its up the
+    /// stone's down) at every placing, its written roll never taken from the
+    /// turn the last placing left.
+    #[test]
+    fn the_other_sides_mark_on_a_presented_stone_lies_in_its_plane() {
+        let mut w = world();
+        let mut e = bench();
+        let (stone, mark) = (0x6000_0053, 0x6000_0054);
+        w.actors.insert(stone, Actor::blank());
+        let mut m = Actor::blank();
+        m.attach = w.objs.value(Object::Node(stone, 0));
+        w.actors.insert(mark, m);
+        let turn = w.objs.value(Object::Facet(mark, Facet::Orientation));
+        let access = |field: &str| Access {
+            placement: 1,
+            receiver: Some(turn),
+            member: MemberId::named("orientationmeasurement", field),
+            other_point: None,
+            via: None,
+            op: None,
+        };
+        for facing in [90.0f32, 180.0, 270.0, 0.0] {
+            w.set_member(&access("facing"), Member::Facing, Value::Float(facing), &mut e)
+                .unwrap();
+            w.set_member(&access("roll"), Member::Roll, Value::Float(-180.0), &mut e)
+                .unwrap();
+            assert_eq!(
+                w.actor(mark).unwrap().turned_axes,
+                Actor::FACING | Actor::ROLL
+            );
+            for step in 0..120 {
+                let k = (step as f32 / 60.0 * std::f32::consts::PI).sin();
+                let node = guac_motion::solid::euler([-20.0 + 3.0 * k, 0.2 * k, 5.0 * k]);
+                w.set_nodes(
+                    stone,
+                    vec![NodePose {
+                        at: Vec3::new(0.0, 0.5, 0.0),
+                        turn: node,
+                    }],
+                );
+                w.place_hung(&mut e);
+                let g = w.actor(mark).unwrap().angles;
+                let q = guac_motion::solid::euler([g.tilt, g.facing, g.roll]);
+                let up = q * Vec3::Y;
+                assert!(
+                    up.distance(-(node * Vec3::Y)) < 1e-3,
+                    "{facing} step {step}: flipped in the stone's plane, up {up} angles {g:?}"
+                );
+                let nf = crate::script_engine::angles_of(node).facing;
+                let want =
+                    node * (Quat::from_rotation_y((facing - nf).to_radians()) * Vec3::Z);
+                assert!(
+                    (q * Vec3::Z).distance(want) < 1e-3,
+                    "{facing} step {step}: turned in its plane, angles {g:?}"
+                );
+            }
         }
     }
 
