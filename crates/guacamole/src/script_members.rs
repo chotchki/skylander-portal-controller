@@ -6247,8 +6247,13 @@ mod tests {
             op: None,
         };
         for facing in [90.0f32, 180.0, 270.0, 0.0] {
-            w.set_member(&access("facing"), Member::Facing, Value::Float(facing), &mut e)
-                .unwrap();
+            w.set_member(
+                &access("facing"),
+                Member::Facing,
+                Value::Float(facing),
+                &mut e,
+            )
+            .unwrap();
             w.set_member(&access("roll"), Member::Roll, Value::Float(-180.0), &mut e)
                 .unwrap();
             assert_eq!(
@@ -6274,8 +6279,7 @@ mod tests {
                     "{facing} step {step}: flipped in the stone's plane, up {up} angles {g:?}"
                 );
                 let nf = crate::script_engine::angles_of(node).facing;
-                let want =
-                    node * (Quat::from_rotation_y((facing - nf).to_radians()) * Vec3::Z);
+                let want = node * (Quat::from_rotation_y((facing - nf).to_radians()) * Vec3::Z);
                 assert!(
                     (q * Vec3::Z).distance(want) < 1e-3,
                     "{facing} step {step}: turned in its plane, angles {g:?}"

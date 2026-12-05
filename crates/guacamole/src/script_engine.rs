@@ -1080,8 +1080,8 @@ mod tests {
                         "{facing} roll {roll:?}: up {up}"
                     );
                     let n = angles_of(stone);
-                    let want = stone
-                        * (Quat::from_rotation_y((facing - n.facing).to_radians()) * Vec3::Z);
+                    let want =
+                        stone * (Quat::from_rotation_y((facing - n.facing).to_radians()) * Vec3::Z);
                     assert!(
                         (q * Vec3::Z).distance(want) < 1e-4,
                         "{facing} roll {roll:?}: forward {}",

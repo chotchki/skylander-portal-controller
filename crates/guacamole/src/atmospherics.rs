@@ -246,6 +246,22 @@ pub fn added(vm: &Vm, id: i32) -> Option<AtmosphericZone> {
     })
 }
 
+/// The zones of `now`'s two that `part` lacks, each as `read` finds it (the
+/// TV hands [`added`] over the run): what [`lit`] takes beside the part
+/// (openspec AS.2053). A zone the part holds is never read off the run.
+pub fn run_zones(
+    now: &ZoneNow,
+    part: &Atmosphere,
+    read: impl Fn(i32) -> Option<AtmosphericZone>,
+) -> Vec<AtmosphericZone> {
+    [Some(now.to), now.from]
+        .into_iter()
+        .flatten()
+        .filter(|id| !part.zones.iter().any(|z| z.id == *id))
+        .filter_map(read)
+        .collect()
+}
+
 /// What the level is lit from for `now`, or why not: a zone neither the
 /// part nor `added` (the run's own, [`added`]) holds, or a fog the TV can't
 /// draw.
@@ -318,6 +334,29 @@ mod tests {
             zones,
             start: Some(0),
         }
+    }
+
+    /// openspec AS.2053: a zone asked that the part lacks is read off the
+    /// run, the way's start too; one the part holds never is; and either
+    /// lights the level through [`lit`].
+    #[test]
+    fn a_zone_the_part_lacks_is_read_off_the_run() {
+        let a = atmosphere(vec![zone(0, 100, 0)]);
+        let board = zone(300, 63, 0);
+        let read = |id: i32| (id == 300).then_some(board);
+        let asked = |to, from| ZoneNow {
+            to,
+            from,
+            remaining: if from.is_some() { 50.0 } else { 0.0 },
+        };
+        assert_eq!(run_zones(&asked(300, None), &a, read), [board]);
+        assert_eq!(run_zones(&asked(0, Some(300)), &a, read), [board]);
+        assert!(run_zones(&asked(0, None), &a, |_| Some(board)).is_empty());
+        assert!(run_zones(&asked(9, None), &a, read).is_empty());
+        let added = run_zones(&asked(300, Some(0)), &a, read);
+        assert_eq!(lit(&a, &added, &asked(300, None)).unwrap(), board);
+        assert!(lit(&a, &[], &asked(300, None)).is_err());
+        assert_eq!(lit(&a, &added, &asked(300, Some(0))).unwrap().id, 300);
     }
 
     /// AS.127: the manager's readings: no transition reads the current

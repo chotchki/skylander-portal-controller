@@ -557,7 +557,10 @@ fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
         // piece's image fills its node; `Auto` fits a cap's 32 by 87 texture
         // inside its 32 by 88 node, drawn short of the tile top and bottom.
         let mut modes = world.query::<(&ScorePiece, &ImageNode)>();
-        let drawn: Vec<_> = modes.iter(world).map(|(p, i)| (p.cap, i.image_mode.clone())).collect();
+        let drawn: Vec<_> = modes
+            .iter(world)
+            .map(|(p, i)| (p.cap, i.image_mode.clone()))
+            .collect();
         assert_eq!(drawn.len(), 6, "every piece an image at {w} x{sf}");
         for (cap, mode) in drawn {
             assert!(
@@ -1168,9 +1171,16 @@ fn the_hand_selects_buttons_each_sit_in_a_ring_of_their_own_size() {
                 .iter(world)
                 .map(|(n, t)| (n.size(), t.translation))
                 .collect();
-            assert_eq!(shadows.len(), 2, "a shadow a title at {w} x{sf}: {shadows:?}");
+            assert_eq!(
+                shadows.len(),
+                2,
+                "a shadow a title at {w} x{sf}: {shadows:?}"
+            );
             for (size, _) in &shadows {
-                assert!(size.x > 1.0 && size.y > 1.0, "a shadow laid out: {shadows:?}");
+                assert!(
+                    size.x > 1.0 && size.y > 1.0,
+                    "a shadow laid out: {shadows:?}"
+                );
             }
         }
     }

@@ -3724,13 +3724,12 @@ fn read_zone(
         .flatten();
     // A zone the level's part lacks, read off the run (openspec AS.2053: the
     // card board's).
-    let added: Vec<_> = match (now, level.stage.loaded()) {
-        (Some(n), Some(loaded)) => [Some(n.to), n.from]
-            .into_iter()
-            .flatten()
-            .filter(|id| !loaded.atmosphere.zones.iter().any(|z| z.id == *id))
-            .filter_map(|id| guacamole::atmospherics::added(&runtime.vm, id))
-            .collect(),
+    let added = match (now, level.stage.loaded()) {
+        (Some(n), Some(loaded)) => {
+            guacamole::atmospherics::run_zones(&n, &loaded.atmosphere, |id| {
+                guacamole::atmospherics::added(&runtime.vm, id)
+            })
+        }
         _ => Vec::new(),
     };
     if asked.0 != now || asked.1 != added {
