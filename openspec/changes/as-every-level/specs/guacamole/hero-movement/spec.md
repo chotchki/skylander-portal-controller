@@ -41,3 +41,10 @@ A hero a hit's knock carries over nothing (no ground at any depth the ground fin
 #### Scenario: The far yard's west edge
 - **WHEN** a hero stands attacking at 205's far yard west edge through Setup_005's six waves
 - **THEN** each hit that carries him over the edge sets him back on the yard and the waves run to their end
+
+### Requirement: A hero's sent part goes where the stick sends it
+A part a hero's attack sends off and hands his pad to SHALL go where his stick sends it, along the ground, while he stands, and SHALL come home at the attack's end. Eye-Brawl's eye SHALL fly at least 4 m in 80 steps on level 201's dock and 205's ground, and at level 213's anchor B, steered at the four alerted Chompies with his first attack pressed, its beam SHALL beat one while it flies, and after the scene that fight's end starts the stick SHALL walk him.
+
+#### Scenario: Eye-Brawl's eye at 213's first fight
+- **WHEN** Eye-Brawl sends his eye at anchor B, steers it at the Chompies and presses his first attack
+- **THEN** the eye flies about 11 m there, beats a Chompy while he stands, and after the fight's end scene he walks on the stick with the eye home

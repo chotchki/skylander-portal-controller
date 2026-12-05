@@ -4628,6 +4628,7 @@ impl ScriptWorld {
     /// `collisioninfo.environment contacts`.
     pub(crate) fn move_actors(&mut self, dt: f32, engine: &mut dyn Engine) {
         self.move_walkers(dt, engine);
+        self.move_pad_walked(dt, engine);
         self.move_scene_walks(dt, engine);
         // A clone that has stood as a surface and that its script lets go of
         // (no longer solid to actors, given a gravity: level 201's bridge
@@ -4900,7 +4901,12 @@ impl ScriptWorld {
         let mut hung: Vec<(Handle, Value)> = self
             .actors
             .iter()
-            .filter(|(h, a)| !a.removed && a.attach != Value::Null && !self.resting.contains(h))
+            .filter(|(h, a)| {
+                !a.removed
+                    && a.attach != Value::Null
+                    && !self.resting.contains(h)
+                    && !self.walks_on_a_pad(**h)
+            })
             .map(|(&h, a)| (h, a.attach))
             .collect();
         hung.sort_unstable_by_key(|k| k.0);
@@ -5281,6 +5287,95 @@ impl ScriptWorld {
             false => Aim::Still,
         };
         Some((steer_physics(&a.physics), aim))
+    }
+
+    /// The pad (0 for the first) an actor's `actorinfo.controller` names,
+    /// if a script made it one.
+    pub(crate) fn controlling_pad(&self, a: &Actor) -> Option<usize> {
+        self.controllers
+            .iter()
+            .position(|c| a.controller == Value::Entity(*c))
+    }
+
+    /// Whether the engine walks `h` on a pad this step, the hero aside
+    /// ([`ScriptWorld::move_pad_walked`]): what it hangs on doesn't carry it
+    /// then ([`ScriptWorld::place_hung_actors`]).
+    pub(crate) fn walks_on_a_pad(&self, h: Handle) -> bool {
+        self.pad_walked.contains_key(&h)
+    }
+
+    /// One frame of each actor other than a hero whose `actorinfo.controller`
+    /// a script made a pad (openspec AS.2101): the engine walks it on that
+    /// pad's stick, against the view, by its own ground numbers and its own
+    /// solid, as it walks a hero off the movers ([`ScriptWorld::engine_walk`]).
+    /// Eye-Brawl's second attack hands his pad to his eye's movement dummy
+    /// (`114_Mummy.ai`), hangs his eye on it and walks it so; the TV walked
+    /// heroes alone, and the eye sat where it popped out until the attack's
+    /// timer called it back. Walked, it isn't carried by what it hangs on:
+    /// his attack hangs the dummy, his head's eye and the flying eye on one
+    /// another in a ring (`Minion - Attach Actor/Retain Orientation`), which
+    /// the walked one breaks. One with no solid that meets the level, a
+    /// mover's (whose walk is its scripts'), one a script walked this step or
+    /// one the pause lets rest isn't walked; nor any while a played card
+    /// game's board holds the stick. Stand-in ledger: `pad-walk`.
+    pub(crate) fn move_pad_walked(&mut self, dt: f32, engine: &mut dyn Engine) {
+        let board = self.card_streams.restore() == crate::card_game::Restore::Replaced;
+        let mut walked: Vec<(Handle, usize)> = if board {
+            Vec::new()
+        } else {
+            self.actors
+                .iter()
+                .filter(|(h, a)| {
+                    !a.removed
+                        && a.walker.is_none()
+                        && a.physics.ground_max_speed > 0.0
+                        && a.physics.ground_max_speed < MOVER_TOP_SPEED
+                        && a.solid.interacts_with_level_mesh != 0
+                        && a.havok().is_some()
+                        && !self.walk_written.contains(h)
+                        && !self.resting.contains(h)
+                        && !self.scene_walks.contains_key(h)
+                })
+                .filter_map(|(&h, a)| Some((h, self.controlling_pad(a)?)))
+                .filter(|&(h, _)| engine.hero(h).is_none())
+                .collect()
+        };
+        walked.sort_unstable();
+        self.pad_walked
+            .retain(|h, _| walked.iter().any(|(w, _)| w == h));
+        let view = engine.view_heading();
+        for (h, pad) in walked {
+            let own: Vec<BodyId> = engine.body(h).into_iter().collect();
+            let push = self.pads[pad].stick.push(view);
+            let Some(a) = self.actors.get_mut(&h) else {
+                continue;
+            };
+            let Some(solid) = a.havok() else {
+                continue;
+            };
+            let dt = dt * a.physics.time_scale / 100.0;
+            let physics = steer_physics(&a.physics);
+            let body = self.pad_walked.entry(h).or_insert_with(|| {
+                let mut b = Hero::actor(solid, a.position, a.angles.facing);
+                b.settle(engine.seam(), &own);
+                b
+            });
+            body.pivot = a.position;
+            body.walk.velocity = a.velocity;
+            let aim = if push.held() {
+                Aim::Along {
+                    heading: push.heading,
+                    strength: push.strength,
+                }
+            } else {
+                Aim::Still
+            };
+            body.step_steered(engine.seam(), &physics, aim, dt, &own, Surfaces::NONE);
+            a.position = body.pivot;
+            a.angles.facing = body.facing;
+            a.written_facing = body.facing;
+            a.velocity = body.walk.velocity;
+        }
     }
 
     /// How the engine walks `hero` as [`ScriptWorld::engine_walk`] reads
@@ -14298,6 +14393,77 @@ mod animation_tests {
         w.step_scripted(HERO, &mut body, &e.world, push, STEP, &[], Surfaces::NONE);
         assert_eq!(body.walk.velocity.z, 5.0, "hung");
         assert_eq!(body.facing, 10.0, "hung, the stick turning nothing");
+    }
+
+    /// AS.2101: an actor a script hands a pad's controller, the hero aside,
+    /// walks on that pad's stick against the view by its own numbers, and
+    /// what it hangs on doesn't carry it while it does (Eye-Brawl's eye's
+    /// movement dummy, hung in a ring with his eyes); its controller made
+    /// the inactive one, it stops walking and hangs again; under a card
+    /// board's hold on the stick it doesn't walk.
+    #[test]
+    fn an_actor_a_script_hands_the_pad_walks_on_its_stick() {
+        const DUMMY: Handle = 0x78;
+        const CARRIER: Handle = 0x79;
+        const STEP: f32 = 1.0 / 60.0;
+        let (mut w, mut e) = (world(), pit());
+        let pad = Value::Entity(w.controllers[0]);
+        let mut dummy = chompy(Vec3::new(0.0, 0.3, 0.0), 0.0);
+        dummy.walker = None;
+        dummy.managed = false;
+        dummy.physics.ground_max_speed = 35.0;
+        dummy.controller = pad;
+        dummy.attach = Value::Entity(CARRIER);
+        w.actors.insert(DUMMY, dummy);
+        w.actors
+            .insert(CARRIER, chompy(Vec3::new(-6.0, 0.3, -6.0), 0.0));
+        w.actors.get_mut(&CARRIER).unwrap().walker = None;
+        let forward = |w: &mut ScriptWorld| {
+            w.read_pads([
+                crate::script_engine::Pad {
+                    stick: guac_motion::stick::Stick::new(0.0, 1.0),
+                    actions: [false; 4],
+                    connected: true,
+                },
+                crate::script_engine::Pad::default(),
+            ])
+        };
+        forward(&mut w);
+        for _ in 0..60 {
+            w.advance(STEP, &mut e);
+        }
+        let at = w.actors[&DUMMY].position;
+        // Forward against a view of heading 0 is +Z: 35 ft/s is 10.7 m/s,
+        // most of it reached in the second.
+        assert!(at.z > 6.0, "walked on the stick: {at}");
+        assert!(at.x.abs() < 0.1, "along the push: {at}");
+        assert!(w.walks_on_a_pad(DUMMY));
+        assert!(
+            !w.walks_on_a_pad(CARRIER),
+            "the carrier's controller is none"
+        );
+        // The inactive controller: no walk, and it hangs on its carrier.
+        w.actors.get_mut(&DUMMY).unwrap().controller = Value::Entity(9);
+        w.advance(STEP, &mut e);
+        assert!(!w.walks_on_a_pad(DUMMY));
+        let hung = w.actors[&DUMMY].position;
+        assert!(
+            hung.distance(Vec3::new(-6.0, 0.3, -6.0)) < 0.5,
+            "hung again: {hung}"
+        );
+        // Under a card board's hold the stick isn't its.
+        let mut d = chompy(Vec3::new(0.0, 0.3, 0.0), 0.0);
+        d.walker = None;
+        d.managed = false;
+        d.controller = pad;
+        w.actors.insert(DUMMY, d);
+        w.card_streams.restore_replaced();
+        for _ in 0..30 {
+            w.advance(STEP, &mut e);
+        }
+        assert!(w.actors[&DUMMY].position.z < 0.1, "under the board");
+        // And the hero himself is the hero's walk's, never this one's.
+        let _ = &mut e;
     }
 
     /// AS.78: a palette's clip read before any copy of it plays has its
