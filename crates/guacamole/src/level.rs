@@ -3719,18 +3719,12 @@ fn read_zone(
     let (Some(runtime), Some(source)) = (runtime, source) else {
         return;
     };
-    let now = (level.source.as_ref().map(|s| s.level.as_str()) == Some(source.level()))
-        .then(|| guacamole::atmospherics::read(&runtime.vm).map(|n| n.stepped()))
-        .flatten();
-    // A zone the level's part lacks, read off the run (openspec AS.2053: the
-    // card board's).
-    let added = match (now, level.stage.loaded()) {
-        (Some(n), Some(loaded)) => {
-            guacamole::atmospherics::run_zones(&n, &loaded.atmosphere, |id| {
-                guacamole::atmospherics::added(&runtime.vm, id)
-            })
-        }
-        _ => Vec::new(),
+    // With a zone the level's part lacks read off the run (openspec AS.2053:
+    // the card board's).
+    let (now, added) = if level.source.as_ref().map(|s| s.level.as_str()) == Some(source.level()) {
+        guacamole::atmospherics::asked(&runtime.vm, level.stage.loaded().map(|l| &l.atmosphere))
+    } else {
+        (None, Vec::new())
     };
     if asked.0 != now || asked.1 != added {
         asked.0 = now;

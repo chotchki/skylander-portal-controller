@@ -1534,6 +1534,10 @@ fn level_205s_end_plays_from_its_last_fight_to_the_hub() {
             .and_then(|v| run.vm.value(v).as_f32())
     };
     let mut scenes: Vec<(u32, String)> = Vec::new();
+    // openspec AS.2062 (point 25 of chotchki's 2026-12-04 playtest): the
+    // palette slots played on the pirate while his outro runs.
+    let mut outro_slots = std::collections::BTreeSet::new();
+    let pirate = run.placed(DREADBEARD).0;
     let mut made = level_205::FinaleStep::default();
     let mut asked = Vec::new();
     let mut foes_off_at = None;
@@ -1576,8 +1580,19 @@ fn level_205s_end_plays_from_its_last_fight_to_the_hub() {
         {
             scenes.push((run.steps, cs));
         }
+        if scenes
+            .last()
+            .is_some_and(|(_, n)| n == "Dreadbeard Pirate Outro")
+        {
+            outro_slots.extend(run.world.clips_on(pirate).iter().map(|c| c.slot));
+        }
     }
     let screen_at = run.steps;
+    // His outro's two clips, talk (16) then idle (0), and never his angry
+    // one (12): the scene has no other (AS.2062).
+    println!("the pirate's slots in his outro: {outro_slots:?}");
+    assert!(outro_slots.contains(&16), "his talk clip: {outro_slots:?}");
+    assert!(!outro_slots.contains(&12), "no angry clip: {outro_slots:?}");
     println!(
         "the stand-ins {made:?}, the foes off at {foes_off_at:?}; asked {asked:?}; scenes {scenes:?}; the completion screen at {screen_at}"
     );

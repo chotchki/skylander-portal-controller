@@ -937,16 +937,21 @@ fn label(parent: &mut ChildSpawnerCommands, pen: &Pen, art: Option<&Art>, text: 
     }
 }
 
-/// How far a button's label's drop shadow sits down and right, design px
-/// (ours: the menu's layout puts one under every button title, `UI - Create
-/// Drop Shadow Sprite`, at an offset we don't decode).
-const LABEL_SHADOW: f32 = 4.0;
+/// A hand select button's title, design px: the hand select's item layout
+/// sets its text to `UI Constants`' large point size, 32, and a point is a
+/// unit of the screen the buttons' templates are sized in (openspec AS.2059:
+/// 64 design px on a 100-high second button, where 40 left it short).
+const HAND_LABEL_SIZE: f32 = 32.0 * UNIT;
+/// How far a button's title's drop shadow sits from it, design px: the item
+/// layout's `UI - Create Drop Shadow Sprite` offset is a unit each way (16
+/// sixteenths); which way is ours, down and right.
+const LABEL_SHADOW: f32 = UNIT;
 const LABEL_SHADOW_COLOR: Color = Color::srgba(0.0, 0.0, 0.0, 0.85);
 
 /// [`label`] with a dark copy under it, down and right (openspec AS.2051):
-/// a button's title as the menu's item layout draws it, so it reads on a
-/// white bar (the hand select's Custom) as on a green one. The TV's own type
-/// (no art) is drawn plain.
+/// a button's title as the menu's item layout draws it, white over black, so
+/// it reads on the hand select's white second bar as on the green first one.
+/// The TV's own type (no art) is drawn plain.
 fn shadowed_label(
     parent: &mut ChildSpawnerCommands,
     pen: &Pen,
@@ -1092,8 +1097,9 @@ fn spawn_hand(
                         Node {
                             flex_direction: FlexDirection::Row,
                             // Each ring hugs its own button (openspec AS.2051):
-                            // stretched, Custom's ring took Play's height, an
-                            // empty box under its half-height bar.
+                            // stretched, the second button's ring took the
+                            // first's height, an empty box under its
+                            // half-height bar.
                             align_items: AlignItems::Center,
                             column_gap: px(48),
                             ..default()
@@ -1105,10 +1111,10 @@ fn spawn_hand(
                                 match a.and_then(|a| a.pieces.get(name)) {
                                     Some(p) => {
                                         b.spawn(button_art(p)).with_children(|t| {
-                                            shadowed_label(t, pen, a, text, LABEL_SIZE)
+                                            shadowed_label(t, pen, a, text, HAND_LABEL_SIZE)
                                         });
                                     }
-                                    None => label(b, pen, a, text, LABEL_SIZE),
+                                    None => label(b, pen, a, text, HAND_LABEL_SIZE),
                                 }
                             });
                         };

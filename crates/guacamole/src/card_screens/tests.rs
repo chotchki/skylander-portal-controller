@@ -511,7 +511,7 @@ fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
     // (UiScale 2/3), where the caps stood 2 px short of the tile top and
     // bottom; the offscreen shots are scale factor 1. AS.2050: his window of
     // 2026-12-04, 1561 by 939 at 2, and the same pixels at 1.
-    for (w, h, sf) in [
+    for (w, h, sf, scores) in [
         (2560, 1440, 1.0),
         (1920, 1080, 1.0),
         (3840, 2160, 1.0),
@@ -522,7 +522,16 @@ fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
         (1561, 939, 2.0),
         (3122, 1878, 1.0),
         (1561, 939, 1.0),
-    ] {
+        (1280, 720, 1.0),
+        (2560, 1080, 1.0),
+        (3440, 1440, 1.0),
+        (7680, 3240, 1.0),
+    ]
+    .into_iter()
+    // AS.2050's review: 720, 21:9 and his first frame's 7680 by 3240
+    // too, one digit a box and two.
+    .flat_map(|(w, h, sf)| [(w, h, sf, (3, 2)), (w, h, sf, (12, 10))])
+    {
         let mut app = portal_app_scaled(w, h, sf, WindowMode::Tv, Default::default());
         let piece = |x: f32, y: f32| crate::completion::Piece {
             image: Handle::default(),
@@ -547,7 +556,7 @@ fn a_score_boxs_tile_runs_under_its_caps_at_the_tvs_scale() {
         };
         {
             let mut commands = app.world_mut().commands();
-            spawn_score(&mut commands, &pen, &art, (3, 2));
+            spawn_score(&mut commands, &pen, &art, scores);
         }
         for _ in 0..3 {
             app.update();
@@ -1089,13 +1098,14 @@ fn the_drawn_reports_pieces_carry_their_slides() {
     );
 }
 
-/// openspec AS.2051 (point 7 of chotchki's 2026-12-04 playtest, capture
-/// `2026-12-05T03-49-07.677Z-pad`: the hand select's second button a white
-/// bar with its word cut through, under it an empty gold box twice its
-/// height): laid out at his window and at the TV's 1080, each button's ring
-/// hugs its own button (Custom's half-height bar no longer in a ring of
-/// Play's height), focused or not, and each title carries its drop shadow,
-/// down and right of it.
+/// openspec AS.2051 and AS.2059 (point 7 of chotchki's 2026-12-04 playtest,
+/// capture `2026-12-05T03-49-07.677Z-pad`: the hand select's second button
+/// a white bar with its word cut through, under it an empty gold box twice
+/// its height): laid out at his window and at the TV's 1080, each button's
+/// ring hugs its own button (the second's half-height bar no longer in a
+/// ring of the first's height), focused or not, and each title carries its
+/// drop shadow, down and right of it, at the layout's 32 points (64 design
+/// px, inside the second bar's 100).
 #[test]
 fn the_hand_selects_buttons_each_sit_in_a_ring_of_their_own_size() {
     use crate::test_support::tv::portal_app_scaled;
@@ -1113,7 +1123,7 @@ fn the_hand_selects_buttons_each_sit_in_a_ring_of_their_own_size() {
                     [(BEGIN, piece(397.0, 102.0)), (CUSTOM, piece(370.0, 50.0))]
                         .into_iter()
                         .collect(),
-                    "PlayCustom",
+                    &('A'..='z').collect::<String>(),
                 )),
                 score: None,
                 prompt: None,
@@ -1148,7 +1158,7 @@ fn the_hand_selects_buttons_each_sit_in_a_ring_of_their_own_size() {
                 .single(world)
                 .expect("one row of buttons")
                 .to_vec();
-            assert_eq!(row.len(), 2, "Play and Custom at {w} x{sf}");
+            assert_eq!(row.len(), 2, "both buttons at {w} x{sf}");
             let mut heights = Vec::new();
             for ring in row {
                 let ring_h = world.get::<ComputedNode>(ring).unwrap().size().y;
@@ -1178,8 +1188,12 @@ fn the_hand_selects_buttons_each_sit_in_a_ring_of_their_own_size() {
             );
             for (size, _) in &shadows {
                 assert!(
-                    size.x > 1.0 && size.y > 1.0,
-                    "a shadow laid out: {shadows:?}"
+                    size.x > 1.0 && (size.y - HAND_LABEL_SIZE * k).abs() <= 1.0,
+                    "a title {HAND_LABEL_SIZE} design px high at {w} x{sf}: {shadows:?}"
+                );
+                assert!(
+                    size.y < heights[1],
+                    "a title inside the second bar: {shadows:?} {heights:?}"
                 );
             }
         }

@@ -1044,7 +1044,12 @@ pub(crate) fn bitmap_text(
 /// One of the screen's pieces at its template's size (`w` its width when
 /// the scripts set one), upright: the extract's interface images run bottom
 /// row first, so drawn as they are a checkmark and a star point down
-/// (openspec AS.446, chotchki's shot of 10:45).
+/// (openspec AS.446, chotchki's shot of 10:45). Stretched to its node
+/// (openspec AS.2060): every piece is an end cap or a tile of a strip, and
+/// Bevy's default fits an image inside its node by the texture's aspect, so
+/// a tile 2 px wide in a 150-wide slot drew as a 2 px rail with the panel
+/// open either side of it, and a 32 by 59 cap in a 32 by 60 slot stood short
+/// of its tile.
 fn piece(parent: &mut ChildSpawnerCommands, art: &Art, name: &str, w: Option<f32>, alpha: f32) {
     let Some(p) = art.pieces.get(name) else {
         return;
@@ -1056,7 +1061,10 @@ fn piece(parent: &mut ChildSpawnerCommands, art: &Art, name: &str, w: Option<f32
             flex_shrink: 0.0,
             ..default()
         },
-        upright(p, alpha),
+        ImageNode {
+            image_mode: NodeImageMode::Stretch,
+            ..upright(p, alpha)
+        },
     ));
 }
 
@@ -2526,6 +2534,17 @@ mod tests {
         let star = pieces[STAR].image.clone();
         let check = pieces[CHECK_DONE].image.clone();
         let recess = pieces[RECESS_TILE].image.clone();
+        let strips: HashMap<&str, Handle<Image>> = [
+            TAB_LEFT,
+            TAB_TILE,
+            TAB_RIGHT,
+            RECESS_LEFT,
+            RECESS_TILE,
+            RECESS_RIGHT,
+        ]
+        .into_iter()
+        .map(|n| (n, pieces[n].image.clone()))
+        .collect();
         app.insert_resource(Loaded(Some(Ok(Art::for_tests(pieces)))));
         for _ in 0..3 {
             app.update();
@@ -2554,6 +2573,22 @@ mod tests {
             !art.iter().any(|(_, i)| i.image == recess),
             "no recess behind a check row"
         );
+        // AS.2060: the strips' caps and tiles each fill their node.
+        let stretched = |app: &mut App, names: &[&str]| {
+            let want: Vec<Handle<Image>> = names.iter().map(|n| strips[n].clone()).collect();
+            let mut q = app.world_mut().query::<&ImageNode>();
+            let found: Vec<NodeImageMode> = q
+                .iter(app.world())
+                .filter(|i| want.contains(&i.image))
+                .map(|i| i.image_mode.clone())
+                .collect();
+            assert!(found.len() >= names.len(), "{names:?}: {found:?}");
+            assert!(
+                found.iter().all(|m| matches!(m, NodeImageMode::Stretch)),
+                "{names:?} drawn {found:?}, not stretched to their nodes"
+            );
+        };
+        stretched(&mut app, &[TAB_LEFT, TAB_TILE, TAB_RIGHT]);
         // The dares: the time's box, its recess and its time; the
         // collections: a count's N/M with no box.
         let pieces_now = |app: &mut App| -> Vec<Handle<Image>> {
@@ -2566,6 +2601,7 @@ mod tests {
             app.update();
         }
         assert!(pieces_now(&mut app).contains(&recess), "the time's box");
+        stretched(&mut app, &[RECESS_LEFT, RECESS_TILE, RECESS_RIGHT]);
         app.world_mut().resource_mut::<CompletionTab>().0 = 2;
         for _ in 0..3 {
             app.update();

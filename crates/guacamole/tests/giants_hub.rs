@@ -1885,9 +1885,10 @@ struct Played {
     /// Each template of a card archive the scripts cloned while a game was
     /// on, by name, with its model's path (openspec AS.531).
     card_clones: std::collections::BTreeMap<String, Option<String>>,
-    /// Each zone the run's atmospherics stood in, in order, with what
-    /// [`guacamole::atmospherics::added`] reads of it off the run (openspec
-    /// AS.2053).
+    /// Each zone the run's atmospherics stood in, in order, with what the TV
+    /// lights by there ([`guacamole::atmospherics::asked`] then `lit`, the
+    /// stage's part and the zones read off the run: openspec AS.2053,
+    /// AS.2057), none where it refuses.
     zones: Vec<(i32, Option<guac_ir::level::AtmosphericZone>)>,
     /// The card archives joined to the run, in order.
     joined: Vec<String>,
@@ -2066,6 +2067,7 @@ fn dreadbeards_games_with(
     let mut scores = Vec::new();
     let mut frames_off = Vec::new();
     let mut zones: Vec<(i32, Option<guac_ir::level::AtmosphericZone>)> = Vec::new();
+    let part = atmosphere_part(stage);
     // Each hand select the TV's screen answers is answered once.
     let screen_plans = plans
         .iter()
@@ -2192,10 +2194,14 @@ fn dreadbeards_games_with(
                     .or_insert_with(|| p.model.clone());
             }
         }
-        if let Some(z) = guacamole::atmospherics::read(&run.vm).map(|n| n.to)
-            && zones.last().map(|(id, _)| *id) != Some(z)
+        // What the TV lights by: the run's ask and the zones it reads off the
+        // run beside the stage's part, as `level::read_zone` hands them to
+        // `follow_zone` (openspec AS.2057).
+        if let (Some(now), extra) = guacamole::atmospherics::asked(&run.vm, Some(&part))
+            && zones.last().map(|(id, _)| *id) != Some(now.to)
         {
-            zones.push((z, guacamole::atmospherics::added(&run.vm, z)));
+            let lit = guacamole::atmospherics::lit(&part, &extra, &now).ok();
+            zones.push((now.to, lit));
         }
         picks.note(&run);
         stays.note(&run);
@@ -3256,7 +3262,9 @@ fn the_boards_strings_are_the_runs_by_default_and_time_its_start() {
 /// 0x3F3F3F, light 1 from 180 at -45, light 2 from 0 level, light 3 from 180
 /// straight down, no fog), so the TV lights the board's figures by it where
 /// it refused a zone outside the level's part; after a game quit the hub's
-/// zone again.
+/// zone again. AS.2057: read through what the TV hands its lighting
+/// (`atmospherics::asked`, then `lit` over the stage's part), so the
+/// hand-over undone fails here.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn the_boards_own_zone_reads_off_the_run_with_its_lights() {
@@ -3270,7 +3278,10 @@ fn the_boards_own_zone_reads_off_the_run_with_its_lights() {
         .iter()
         .position(|(id, _)| *id == 300)
         .expect("the board's zone");
-    let zone = played.zones[at].1.expect("read off the run");
+    let zone = played.zones[at]
+        .1
+        .expect("lit by the zone read off the run, not refused");
+    assert_eq!(zone.id, 300);
     let grey = [0x3F, 0x3F, 0x3F, 0xFF];
     assert_eq!(zone.ambient, grey);
     let lights: Vec<_> = zone
@@ -3293,6 +3304,26 @@ fn the_boards_own_zone_reads_off_the_run_with_its_lights() {
         played.zones
     );
     println!("load at end: {}", load());
+}
+
+/// `level`'s atmosphere part, read off the disc as the extract reads it.
+fn atmosphere_part(level: &str) -> guac_ir::level::Atmosphere {
+    let archive = guac_formats::iga::Archive::parse(
+        &std::fs::read(guac_extract::levels::archive_path(
+            &dump().join("PS3_GAME/USRDIR"),
+            level,
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let bytes = archive
+        .read(archive.find("level.bld").unwrap())
+        .unwrap()
+        .into_owned();
+    let igz = guac_formats::igz::Igz::parse(&bytes).unwrap();
+    guac_extract::levels::atmosphere(&igz, level, identity())
+        .unwrap()
+        .ir
 }
 
 /// The live clones of a template of the card game's misc streams (openspec

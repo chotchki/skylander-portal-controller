@@ -262,6 +262,19 @@ pub fn run_zones(
         .collect()
 }
 
+/// The zone the run asks and the zones of it [`run_zones`] reads off the run
+/// beside `part` (none without a part): what the TV's `level::read_zone`
+/// hands [`lit`] (openspec AS.2053, AS.2057: this hand-over is what a test
+/// below the TV reaches).
+pub fn asked(vm: &Vm, part: Option<&Atmosphere>) -> (Option<ZoneNow>, Vec<AtmosphericZone>) {
+    let now = read(vm).map(|n| n.stepped());
+    let extra = match (now, part) {
+        (Some(n), Some(part)) => run_zones(&n, part, |id| added(vm, id)),
+        _ => Vec::new(),
+    };
+    (now, extra)
+}
+
 /// What the level is lit from for `now`, or why not: a zone neither the
 /// part nor `added` (the run's own, [`added`]) holds, or a fog the TV can't
 /// draw.
