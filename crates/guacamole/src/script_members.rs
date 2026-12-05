@@ -2540,7 +2540,15 @@ impl ScriptWorld {
                     let x = float(v)?;
                     let a = self.point_turns.entry(o).or_default();
                     match m {
-                        Member::Facing | Member::RelativeFacing => a.facing = x,
+                        // A facing written to a waypoint is kept in [0, 360)
+                        // (openspec AS.2070; stand-in ledger: `point-facing`):
+                        // a push block writes its track's headings there and
+                        // picks its corner arrow from literal cases written
+                        // for that range (a turn of -270 from 270 to 0); ours
+                        // read west as -90 and fell to the fallback, the arrow
+                        // turned 90 the wrong way at 205's undead corner.
+                        Member::Facing => a.facing = x.rem_euclid(360.0),
+                        Member::RelativeFacing => a.facing = x,
                         Member::Tilt | Member::RelativeTilt => a.tilt = x,
                         _ => a.roll = x,
                     }
@@ -4447,6 +4455,40 @@ impl ScriptWorld {
         ))
     }
 
+    /// Its solid for the scripts' touch (`positionmeasurement.collision`)
+    /// between two actors: [`Self::query`]'s, and for a placement whose
+    /// script is in [`TURNED_TOUCH`] turned by its own angles too (openspec
+    /// AS.2072; stand-in ledger: `touch-turn`): 205's bone blades lay a 50 ft
+    /// capsule along their arm by its own tilt and heading, and stood upright
+    /// at its offset it touched nobody, so the blades hurt no hero at all.
+    /// Turned for every actor (the as-pt04-world lane's first form) it moved
+    /// what touches what on every level, 203's camera trigger, its troll's
+    /// bullets and Tree Rex's upgrade club among them, unread against the
+    /// original (AS.2083); AG.244 asks it of every test between two actors.
+    fn touch_shape(&self, h: Handle, engine: &mut dyn Engine) -> Option<(Shape, Pose)> {
+        if engine.hero(h).is_some() || !self.touch_turned(h) {
+            return self.query(h, engine);
+        }
+        let a = self.actors.get(&h)?;
+        let solid = a.solid.info().havok(a.scale)?;
+        let rotation = a.carried.unwrap_or(Quat::IDENTITY)
+            * guac_motion::solid::euler([a.angles.tilt, a.angles.facing, a.angles.roll]);
+        Some((
+            solid.grown(0.0),
+            solid.pose(Pose::new(a.position, rotation)),
+        ))
+    }
+
+    /// Whether `h`'s placement (a clone's template's) runs a script in
+    /// [`TURNED_TOUCH`].
+    fn touch_turned(&self, h: Handle) -> bool {
+        self.actors
+            .get(&h)
+            .and_then(|a| a.template.or(a.obj))
+            .and_then(|o| self.templates.get(&o)?.script.as_deref())
+            .is_some_and(|s| TURNED_TOUCH.iter().any(|e| s.ends_with(e)))
+    }
+
     /// The gap between actors `h` and `b` when one has a solid and the
     /// other's `CollisionInfo` has no shape (openspec AS.217: a lobber's
     /// arrow): metres from the solid to the shapeless one's pivot, every
@@ -4501,7 +4543,7 @@ impl ScriptWorld {
         // Two solids within a centimetre of each other touch (AH.18:
         // AH.10's 68 bites read at 5.54-6.01 ft between the middles of two
         // 3 ft spheres, gaps of -0.14 to +0.003 m).
-        let near = match (self.query(a, engine), self.query(b, engine)) {
+        let near = match (self.touch_shape(a, engine), self.touch_shape(b, engine)) {
             (Some((sa, pa)), Some((sb, pb))) => {
                 guac_motion::parry::gap(&sa, pa, &sb, pb) <= CONTACT_REACH
             }
@@ -4520,7 +4562,7 @@ impl ScriptWorld {
                 return Ok(true);
             }
             let own: Vec<BodyId> = engine.body(me).into_iter().collect();
-            if let Some((shape, pose)) = self.query(me, engine)
+            if let Some((shape, pose)) = self.touch_shape(me, engine)
                 && engine
                     .seam()
                     .contacts(&shape, pose, TOUCH, &own)
@@ -5396,6 +5438,11 @@ fn sweep_sliding(
 /// gravity to drop it, metres (openspec AS.217): one resting there stands
 /// within a cast's slop of it.
 const DROP_GAP: f32 = 0.1;
+
+/// The scripts whose placement's solid the scripts' touch turns by its own
+/// angles ([`ScriptWorld::touch_shape`], openspec AS.2072): 205's bone
+/// blades.
+pub const TURNED_TOUCH: [&str; 1] = ["205_Spinner.ai"];
 
 /// How near two actors' solids touch, metres, what
 /// `positionmeasurement.collision` and `collisioninfo.contacts with me` read:
@@ -7843,6 +7890,61 @@ mod tests {
             Ok(Value::Int(0)),
             "unturned, along z"
         );
+    }
+
+    /// openspec AS.2072: a solid laid down by its own angles, its script
+    /// the bone blades', touches as it lies: a 50 ft capsule (it rises from its pivot) tilted 90 and headed
+    /// 90, 205's bone blade's arm, lies along -x and reaches a hero-sized
+    /// ball 6 m that way, not one 6 m across it nor one 6 m above, where
+    /// stood upright it reached the one above and not the one along x.
+    #[test]
+    fn a_solid_laid_down_by_its_own_angles_touches_as_it_lies() {
+        let mut e = bench();
+        let mut w = world();
+        let (blade, ball_h) = (0x6000_0051, 0x6000_0052);
+        let mut z = Actor::blank();
+        z.solid = Solid {
+            width: 4.0,
+            length: 3.0,
+            height: 50.0,
+            shape: 2,
+            angles: [90.0, 90.0, 0.0],
+            ..Solid::default()
+        };
+        let o = Obj {
+            unit: 5,
+            index: 0x51,
+        };
+        z.obj = Some(o);
+        w.actors.insert(blade, z);
+        let script = |w: &mut ScriptWorld, s: &str| {
+            w.templates.insert(
+                o,
+                crate::scripts::Placed::named(o, "Spinner(8)", Some(s), 4),
+            );
+        };
+        let mut b = ball(Vec3::new(-6.0, 0.0, 0.0), 0.0);
+        b.solid.width = 1.0;
+        b.solid.offset = [0.0; 3];
+        w.actors.insert(ball_h, b);
+        let touch = |w: &mut ScriptWorld, e: &mut Bench| {
+            let a = at(
+                "positionmeasurement",
+                "collision",
+                Some(Value::Entity(ball_h)),
+                Some(Value::Entity(blade)),
+            );
+            w.get_member(&a, Member::Collision, e)
+        };
+        // Another script's solid stays upright (AS.2083): clear of the arm.
+        script(&mut w, "C:/tfb/Content/Levels/Includes/Other.ai");
+        assert_eq!(touch(&mut w, &mut e), Ok(Value::Int(0)), "upright");
+        script(&mut w, "C:/tfb/Content/Levels/205/Scripts/205_Spinner.ai");
+        assert_eq!(touch(&mut w, &mut e), Ok(Value::Int(1)), "along its arm");
+        w.actors.get_mut(&ball_h).unwrap().position = Vec3::new(0.0, 0.0, -6.0);
+        assert_eq!(touch(&mut w, &mut e), Ok(Value::Int(0)), "clear across it");
+        w.actors.get_mut(&ball_h).unwrap().position = Vec3::new(0.0, 6.0, 0.0);
+        assert_eq!(touch(&mut w, &mut e), Ok(Value::Int(0)), "clear above it");
     }
 
     /// openspec AS.76: the ray caster's collision picks what the ray passes
@@ -13807,6 +13909,10 @@ mod light_tests {
             Ok(Value::Float(-12.5)),
             "the rest as it was"
         );
+        // A heading written there reads back in [0, 360) (openspec AS.2070:
+        // a push block's west leg, -90, reads 270 for its corner arrow).
+        w.set(&facing, Value::Float(-90.0), e).unwrap();
+        assert_eq!(w.get(&facing, e), Ok(Value::Float(270.0)));
         let none = Value::Object(Obj { unit: 4, index: 1 });
         assert_eq!(
             w.get(&member("matrixmeasurement", "orientation", none, None), e),

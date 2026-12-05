@@ -965,26 +965,54 @@ fn clones_near(run: &Run, at: Vec3, r: f32) -> Vec<String> {
         .collect()
 }
 
-/// Within `r` of `at`: how many of the metal door lock's clones still show
-/// (`Door_Lock_Intact_Metal`, live and not see-through), and how many of
-/// its broken pieces (`Door_lock_PT*_Metal`) were spawned, live or already
-/// fallen and taken off (openspec AS.1121).
-fn metal_lock_near(run: &Run, at: Vec3, r: f32) -> (usize, usize) {
-    let (mut showing, mut pieces) = (0, 0);
-    for h in run.world.clones() {
-        let Some(a) = run.world.actor(h) else {
-            continue;
-        };
-        if a.position.distance(at) >= r {
-            continue;
-        }
-        let name = run.world.name(h);
-        if name == "Door_Lock_Intact_Metal" && !a.removed && guacamole::props::actor_shows(a) {
-            showing += 1;
-        } else if name.starts_with("Door_lock_PT") && name.ends_with("_Metal") {
-            pieces += 1;
-        }
-    }
+/// The metal door lock's broken pieces (`Door_lock_PT*_Metal`) spawned so
+/// far, live or already fallen and taken off.
+fn metal_lock_pieces(run: &Run) -> std::collections::HashSet<guac_script::Handle> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| {
+            let name = run.world.name(*h);
+            name.starts_with("Door_lock_PT") && name.ends_with("_Metal")
+        })
+        .collect()
+}
+
+/// Within `r` of `at`, how many of the metal door lock's clones still show
+/// (`Door_Lock_Intact_Metal`, live and not see-through); and how many of its
+/// broken pieces were spawned since `before`, live or already fallen and
+/// taken off, within 25 m (openspec AS.1121). Thrown, a piece lands up to
+/// 20 m off and is taken off soon after, so counted by its place alone the
+/// check passed on where an earlier lock's pieces had fallen (the
+/// as-pt04-world review: by the step the key door reads done its own
+/// pieces are all taken off, and the walk 23 steps sooner through its
+/// first yard threw them past 8 m and failed it, the lock as shattered).
+fn metal_lock_near(
+    run: &Run,
+    at: Vec3,
+    r: f32,
+    before: &std::collections::HashSet<guac_script::Handle>,
+) -> (usize, usize) {
+    let showing = run
+        .world
+        .clones()
+        .into_iter()
+        .filter(|h| {
+            run.world.name(*h) == "Door_Lock_Intact_Metal"
+                && run.world.actor(*h).is_some_and(|a| {
+                    !a.removed && a.position.distance(at) < r && guacamole::props::actor_shows(a)
+                })
+        })
+        .count();
+    let pieces = metal_lock_pieces(run)
+        .into_iter()
+        .filter(|h| !before.contains(h))
+        .filter(|h| {
+            run.world
+                .actor(*h)
+                .is_some_and(|a| a.position.distance(at) < 25.0)
+        })
+        .count();
     (showing, pieces)
 }
 
@@ -2916,6 +2944,7 @@ fn on_to_setup_002s_end_with(setup: Setup) -> AtSetup002sEnd {
 
     // Off the ledge to the door west of the yard: △ turns the key and it
     // opens.
+    let pieces_before = metal_lock_pieces(&run);
     run.bench.view = 0.0;
     for _ in 0..90 {
         trail.note(&run);
@@ -2945,18 +2974,21 @@ fn on_to_setup_002s_end_with(setup: Setup) -> AtSetup002sEnd {
     let door = run.at("Door_Template(3)");
     let mut shattered = None;
     for k in 0..240u32 {
-        let (showing, pieces) = metal_lock_near(&run, door, 8.0);
+        let (showing, pieces) = metal_lock_near(&run, door, 8.0, &pieces_before);
         if showing == 0 && pieces > 0 {
             shattered = Some(k);
             break;
         }
         step(&mut run, &mut stops, Stick::new(0.0, 0.0), [false; 4]);
     }
-    println!("its metal lock shattered {shattered:?} steps after it opened");
+    println!(
+        "its metal lock shattered {shattered:?} steps after it opened: {:?}",
+        metal_lock_near(&run, door, 8.0, &pieces_before)
+    );
     assert!(
         shattered.is_some(),
         "the metal lock gone and its pieces out: {:?}",
-        metal_lock_near(&run, door, 8.0)
+        metal_lock_near(&run, door, 8.0, &pieces_before)
     );
 
     trail.mark(&run, "door-open");
@@ -6961,6 +6993,326 @@ fn level_205s_undead_area_runs_its_puzzle_pad_and_teleporter() {
     println!("sent to its end at {sent:?}: {}", run.hero().pivot);
     assert!(sent.is_some(), "sent down to {end}");
     assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// The corner arrows (`Elemental_Icon_Hint` id 101) live within `r` m of
+/// `at`: each one's facing.
+fn corner_arrows(run: &Run, at: Vec3, r: f32) -> Vec<f32> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == "Elemental_Icon_Hint")
+        .filter_map(|h| run.world.actor(h))
+        .filter(|a| a.active && !a.removed && a.id == 101 && a.position.distance(at) < r)
+        .map(|a| a.angles.facing)
+        .collect()
+}
+
+/// `block` shoved along `heading` (degrees) as a kid pushes it, the stick
+/// held at a point 3 m past it, until `done` holds or `cap` steps pass.
+fn shove_until(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    block: &str,
+    heading: f32,
+    cap: u32,
+    done: &dyn Fn(Vec3) -> bool,
+) -> Vec3 {
+    let h = run.placed(block).0;
+    let along = Vec3::new(heading.to_radians().sin(), 0.0, heading.to_radians().cos());
+    for _ in 0..cap {
+        let at = run.world.actor(h).unwrap().position;
+        if done(at) {
+            break;
+        }
+        let aim = at + along * 3.0;
+        let me = run.hero().pivot;
+        run.bench.view = (aim.x - me.x).atan2(aim.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    for _ in 0..60 {
+        still(run, stops, [false; 4]);
+    }
+    run.world.actor(h).unwrap().position
+}
+
+/// openspec AS.2070 (chotchki's playtests: `2026-11-29T20-18-14.539Z-pad`,
+/// "the wrong push icon shows up", and `2026-12-05T04-02-45.045Z-pad`, "left
+/// plus down instead of right plus down"): the undead area's push block
+/// pushed west to its corner, where its track turns north (+z), shows its
+/// corner arrow at 270, pointing back east and on north, the two ways it
+/// can go from there; then it goes on north. Its waypoints' facings read
+/// as written (-90 for west), the script's corner cases fell to their
+/// fallback, the block's own facing, 180: an arrow pointing west and north.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_undead_push_block_shows_its_corner_arrow_the_ways_it_goes() {
+    const BLOCK: &str = "Push_Block_Template(11)";
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = past_the_intro(&mut stops);
+    let h = run.placed(BLOCK).0;
+    let start = run.world.actor(h).unwrap().position;
+    // It wakes at its west leg's start, (61.88, -40.46); from its east side
+    // west to the corner at (52.56, -40.31).
+    run.put(start + Vec3::new(2.6, 0.2, 0.0), 270.0);
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(
+        corner_arrows(&run, start, 6.0).is_empty(),
+        "no corner arrow on its leg"
+    );
+    let at = shove_until(&mut run, &mut stops, BLOCK, 270.0, 4000, &|at| at.x < 52.8);
+    let arrows = corner_arrows(&run, at, 6.0);
+    println!("at its corner {at}: corner arrows facing {arrows:?}");
+    assert!(at.x < 52.8, "pushed to its corner: {at}");
+    assert_eq!(arrows.len(), 1, "its one corner arrow");
+    assert!(
+        (arrows[0] - 270.0).abs() < 0.5,
+        "the corner arrow at 270 (back east, on north): {}",
+        arrows[0]
+    );
+    // On north from the corner, the way the arrow says.
+    run.put(at + Vec3::new(0.0, 0.2, -2.6), 0.0);
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let on = shove_until(&mut run, &mut stops, BLOCK, 0.0, 3000, &|b| b.z > -36.5);
+    println!("pushed on north to {on}");
+    assert!(on.z > -36.5, "on north: {on}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// Whether `name`'s placement has been taken off (a breakable broken).
+fn taken(run: &Run, name: &str) -> bool {
+    let p = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.obj.unit == LEVEL && p.name == name)
+        .unwrap_or_else(|| panic!("{name} placed"));
+    run.world.taken_off(p.obj)
+}
+
+/// The stick toward `to` for up to `cap` steps, attack 1 tapped as he goes
+/// if `attack`, until he stands within 0.6 m of it across the ground or
+/// `done` holds: whether he got there.
+fn head_for(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    to: Vec3,
+    cap: u32,
+    attack: bool,
+    done: &dyn Fn(&Run) -> bool,
+) -> bool {
+    for k in 0..cap {
+        let me = run.hero().pivot;
+        if (to.x - me.x).hypot(to.z - me.z) < 0.6 || done(run) {
+            return true;
+        }
+        run.bench.view = (to.x - me.x).atan2(to.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        step(
+            run,
+            stops,
+            Stick::new(0.0, 1.0),
+            [attack && k % 14 < 7, false, false, false],
+        );
+    }
+    false
+}
+
+/// openspec AS.2071 (chotchki's playtests: `2026-11-29T20-21-45.925Z-pad`,
+/// "not sure if that post should directly in front of the door", and his
+/// still `2026-12-05T04-10-34.429Z-pad`, "all barrels broken its still
+/// there"), played in his order on his Giant (Eye Brawl): the barrels and
+/// trunk before the key door's house broken by his attacks leave the spike
+/// post (`Spike_Gate_Wooden_Template(1)`, five spikes across the doorway on
+/// its first wake) standing, since only the shop's button takes it off (the
+/// game's own: a secret's lock); into the shop
+/// through its door on the stick, the button's crowd broken by his attacks
+/// and onto the button, the post goes and the house's controller gets its
+/// range back (it takes him in from then).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_post_before_the_key_door_stays_till_the_shops_button_in_his_order() {
+    const POST: &str = "Spike_Gate_Wooden_Template(1)";
+    println!("load at start: {}", load());
+    let eye_brawl = Character {
+        archive: "character/114_mummy.bld",
+        load_file: "114_Mummy",
+        toy: 114,
+    };
+    let mut stops = Vec::new();
+    let mut run = joined_205_with(
+        &mut stops,
+        Setup {
+            character: Some(eye_brawl),
+            ..setup()
+        },
+    );
+    for k in 0..400u32 {
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+    }
+    let post = run.at(POST);
+    let spikes = |run: &Run| {
+        run.world
+            .clones()
+            .into_iter()
+            .filter(|h| run.world.name(*h) == "Gate_Spikes_Spike")
+            .filter_map(|h| run.world.actor(h))
+            .filter(|a| a.active && !a.removed && a.position.distance(post) < 6.0)
+            .count()
+    };
+    // His barrels and trunk by the house, each broken by his attacks.
+    let his = [
+        "barrel_clown_intact(83)",
+        "barrel_clown_intact(19)",
+        "barrel_clown_intact(82)",
+        "barrel_clown_intact(11)",
+        "mabu_trunk(8)",
+    ];
+    run.put(Vec3::new(-14.22, 33.2, -29.45), 147.4);
+    for b in his {
+        let at = run.at(b);
+        let broke = head_for(&mut run, &mut stops, at, 900, true, &|r| taken(r, b));
+        println!("{b} at {at}: broken {}", taken(&run, b));
+        assert!(broke && taken(&run, b), "{b} broken by his attacks");
+    }
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let standing = spikes(&run);
+    println!(
+        "after his barrels: the post {}, {standing} spikes",
+        behaviour(&run, POST)
+    );
+    assert_eq!(behaviour(&run, POST), "wait to be opened", "the post stays");
+    assert_eq!(standing, 5, "its five spikes across the doorway");
+    // Into the shop through its door, round the bench before it.
+    let door = run.at("Interior_Door(5)");
+    run.put(
+        run.at("Interior_Controller_5") + Vec3::new(4.0, 0.2, 0.0),
+        270.0,
+    );
+    let inside = |r: &Run| r.hero().pivot.y < -250.0;
+    head_for(
+        &mut run,
+        &mut stops,
+        Vec3::new(-49.8, 33.0, -31.6),
+        600,
+        false,
+        &inside,
+    );
+    head_for(&mut run, &mut stops, door, 600, false, &inside);
+    assert!(inside(&run), "into the shop: {}", run.hero().pivot);
+    for _ in 0..90 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    // To the button through its crowd, attacking as he goes, then onto it.
+    let button = run.at("SpecialButton");
+    let crowd = ["mabu_trunk(23)", "mabu_trunk(26)", "pinata(5)"];
+    let off = head_for(&mut run, &mut stops, button, 3000, true, &|r| {
+        behaviour(r, POST) == "removed"
+    }) && {
+        let mut k = 0;
+        while behaviour(&run, POST) != "removed" && k < 1500 {
+            still(&mut run, &mut stops, [false; 4]);
+            k += 1;
+        }
+        behaviour(&run, POST) == "removed"
+    };
+    println!(
+        "the post {} at {}; the crowd broken {:?}; Interior_Controller_6's range {:?}",
+        behaviour(&run, POST),
+        run.steps,
+        crowd.map(|c| taken(&run, c)),
+        run.world
+            .actor(run.placed("Interior_Controller_6").0)
+            .map(|a| a.range)
+    );
+    assert!(off, "the button takes the post off");
+    assert_eq!(spikes(&run), 0, "no spike left in the doorway");
+    assert!(
+        run.world
+            .actor(run.placed("Interior_Controller_6").0)
+            .is_some_and(|a| a.range > 0.0),
+        "the house's controller given its range"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.2072 (chotchki's playtest of build-e91c79c, capture
+/// `2026-12-05T04-05-13.069Z-pad`, "the giant passes through the blades and
+/// there is no damage"): at his place in the undead area's first bone
+/// blade's sweep (`Spinner(8)`, `205_Spinner.ai`), standing, his Giant (Eye
+/// Brawl) and a small hero (Eruptor) are each hurt as the blade passes. Its
+/// touch took the blade's capsule upright at its arm's offset, not laid
+/// along the arm as its own angles lay it, and hurt neither.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_bone_blade_hurts_a_giant_and_a_small_hero_in_its_sweep() {
+    println!("load at start: {}", load());
+    let eye_brawl = Character {
+        archive: "character/114_mummy.bld",
+        load_file: "114_Mummy",
+        toy: 114,
+    };
+    for who in [Some(eye_brawl), None] {
+        let mut stops = Vec::new();
+        let mut run = joined_205_with(
+            &mut stops,
+            Setup {
+                character: who,
+                ..setup()
+            },
+        );
+        for k in 0..400u32 {
+            still(
+                &mut run,
+                &mut stops,
+                [false, false, false, k > 120 && k % 20 == 10],
+            );
+        }
+        let his = Vec3::new(70.49, 39.8, -83.31);
+        run.put(his, 180.0);
+        let full = run.health().unwrap();
+        let mut hits = Vec::new();
+        let mut last = full;
+        // Two of the blade's turns (about 295 steps each), put back on his
+        // place whenever a hit knocks him off it.
+        for _ in 0..650u32 {
+            still(&mut run, &mut stops, [false; 4]);
+            let hp = run.health().unwrap();
+            if hp < last {
+                hits.push((run.steps, last - hp));
+            }
+            last = hp;
+            if run.hero().pivot.distance(his) > 1.0 {
+                run.put(his, 180.0);
+            }
+        }
+        println!(
+            "toy {}: from {full}, hits {hits:?}, at {}",
+            run.toy,
+            run.hero().pivot
+        );
+        assert!(
+            hits.len() >= 2,
+            "toy {}: the blade hurt him: {hits:?}",
+            run.toy
+        );
+        assert!(stops.is_empty(), "{stops:#?}");
+    }
     println!("load at end: {}", load());
 }
 
