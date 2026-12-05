@@ -5230,6 +5230,10 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // Its jump pad up to the second key's ledge and the ledge's timer
         // door (openspec AS.1981).
         placements.extend(crate::level_209::key_ledge(name).map(str::to_owned));
+        // Its second war machine ride, woken by the first lock's win, and
+        // the second area's arrival (openspec AS.1844).
+        placements.extend(crate::level_209::ride_2(name).map(str::to_owned));
+        placements.extend(crate::level_209::area_2(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).

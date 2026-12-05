@@ -2369,3 +2369,418 @@ fn level_209s_first_lock_won_on_its_board_plays_the_dam_and_wakes_the_second_mac
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
 }
+
+/// Where the second ride sets him down: `_Init_Temp(2)`, the second area's
+/// restart point (openspec AS.1844).
+const AREA_2: Vec3 = Vec3::new(120.476, 33.761, -136.862);
+
+/// The scene the second area's controller plays as he lands there.
+const ARRIVAL_2: &str = "209_SecondDamArrival";
+
+/// The second machine's torso, the actor the right stick turns.
+fn torso_2(run: &Run) -> Option<(Vec3, f32)> {
+    let id = run.placement(MACHINE_2);
+    let Value::Entity(t) = run.vm.value(run.vm.local(id, "torsoref")?) else {
+        return None;
+    };
+    run.world.actor(t).map(|a| (a.position, a.angles.facing))
+}
+
+/// The second ride's copters, by name.
+const FIGHTERS_2: [&str; 4] = [
+    "Enemy_Copter(3)",
+    "Enemy_Copter(5)",
+    "Enemy_Copter(6)",
+    "Enemy_Copter(7)",
+];
+
+/// From inside the key door, up to the first lock and its board won by
+/// posted turns, as [`level_209s_first_lock_won_on_its_board_plays_the_dam_and_wakes_the_second_machine`]
+/// plays it. The step the last turn went in.
+fn won_the_first_lock(run: &mut Run, stops: &mut Vec<String>) -> u32 {
+    let by = Vec3::new(29.4, 21.6, 650.1);
+    let f = fight_to(run, stops, &[], &[], by, 1500, &|r: &Run| {
+        flat(r.hero().pivot, by) < 2.5
+    });
+    assert!(f.ended, "by the lock: {}", run.hero().pivot);
+    let lock_at = run.at(LOCK_1);
+    let lock = run.placed(LOCK_1).0;
+    let mut up = false;
+    for k in 0..900u32 {
+        run.bench.view = heading_to(run.hero().pivot, lock_at);
+        run.bench.hold_view = true;
+        let press = match k % 40 {
+            0 => [false, false, false, true],
+            20 => [true, false, false, false],
+            _ => [false; 4],
+        };
+        let push = if k < 8 { 1.0 } else { 0.0 };
+        step(
+            run,
+            stops,
+            Stick::new(0.0, push),
+            Stick::new(0.0, 0.0),
+            press,
+        );
+        if run
+            .world
+            .lock_puzzles
+            .live
+            .as_ref()
+            .is_some_and(|l| l.puzzle.is_some() && l.lock == Some(lock))
+        {
+            up = true;
+            break;
+        }
+    }
+    assert!(up, "the board up by talk");
+    let way = {
+        let live = run.world.lock_puzzles.live.as_ref().unwrap();
+        live.puzzle
+            .as_ref()
+            .unwrap()
+            .solve()
+            .expect("the board wins")
+    };
+    println!("the board's turns: {way:?}");
+    for t in &way {
+        let x = if *t == guacamole::lock_rules::Turn::Right {
+            1.0
+        } else {
+            -1.0
+        };
+        for _ in 0..8 {
+            step(
+                run,
+                stops,
+                Stick::new(x, 0.0),
+                Stick::new(0.0, 0.0),
+                [false; 4],
+            );
+        }
+        for _ in 0..8 {
+            still(run, stops, [false; 4]);
+        }
+    }
+    run.steps
+}
+
+/// What the second ride came to.
+struct Ride2 {
+    /// Steps from the active turret to the set-down.
+    steps: u32,
+    /// Times the machine was lost and rode again.
+    lost: u32,
+    /// Its health at its lowest.
+    low: f32,
+    /// The copters killed by its end (`Copters_Killed`, ride 1's counted).
+    killed: i32,
+}
+
+/// The second ride from an active turret to its end, the right stick on
+/// the nearest standing turret or copter (within 60 degrees of the torso
+/// and 200 m, else the nearest within 160 m), fire held, and with `punch`
+/// the left face every 1.5 s. Each loss: he is still hung in it and it
+/// rides again from its own start. With `until_lost` it ends at the first
+/// loss. Fails on a stall or past `cap` steps.
+fn ride_2(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    punch: bool,
+    until_lost: bool,
+    cap: u32,
+) -> Ride2 {
+    let c = Stick::new(0.0, 0.0);
+    let id = run.placement(MACHINE_2);
+    let start = run.steps;
+    let (mut lost, mut low, mut was_dead) = (0u32, f32::MAX, false);
+    let (mut last, mut unmoved) = (Vec3::ZERO, 0u32);
+    let mut lost_at = None;
+    loop {
+        if run.vm.removed(id) && !run.hero().hung {
+            break;
+        }
+        assert!(run.steps < start + cap, "the ride past {cap} steps");
+        let mut seen = turrets(run);
+        seen.extend(
+            FIGHTERS_2
+                .iter()
+                .filter(|n| !matches!(behaviour(run, n).as_str(), "asleep" | "removed" | "-"))
+                .filter_map(|n| run.world.actor(run.placed(n).0).map(|a| a.position)),
+        );
+        let right = torso_2(run)
+            .and_then(|(from, facing)| {
+                let bearing = |p: &Vec3| {
+                    let want = (p.x - from.x).atan2(p.z - from.z).to_degrees();
+                    let off = (want - facing + 540.0).rem_euclid(360.0) - 180.0;
+                    (off, Vec3::new(p.x - from.x, 0.0, p.z - from.z).length())
+                };
+                let near = |ok: &dyn Fn(f32, f32) -> bool| {
+                    seen.iter()
+                        .map(bearing)
+                        .filter(|(o, d)| ok(*o, *d))
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                };
+                near(&|o, d| o.abs() < 60.0 && d < 200.0).or_else(|| near(&|_, d| d < 160.0))
+            })
+            .map_or(c, |(off, _)| Stick::new((-off / 5.0).clamp(-1.0, 1.0), 0.0));
+        let k = run.steps - start;
+        step(
+            run,
+            stops,
+            c,
+            right,
+            [true, punch && k % 90 == 45, false, false],
+        );
+        let dead = matches!(
+            run.vm.local(id, "dead").map(|v| run.vm.value(v)),
+            Some(Value::Int(d)) if d != 0
+        );
+        if dead && !was_dead {
+            lost += 1;
+            lost_at = Some(run.steps);
+            if until_lost {
+                break;
+            }
+        }
+        was_dead = dead;
+        if let Some(h) = machine_health(run) {
+            low = low.min(h);
+        }
+        // Lost or not, he never leaves it until its end.
+        if !run.vm.removed(id) {
+            assert!(
+                run.hero().hung,
+                "out of the machine at {}, step {} (lost at {lost_at:?})",
+                run.hero().pivot,
+                run.steps
+            );
+        }
+        if let Some((at, _)) = torso_2(run) {
+            unmoved = if at.distance(last) < 0.01 {
+                unmoved + 1
+            } else {
+                0
+            };
+            last = at;
+            assert!(
+                unmoved < STALL,
+                "the machine stalled at {at}, step {}",
+                run.steps
+            );
+        }
+    }
+    let killed = match global(run, "Copters_Killed") {
+        Some(Value::Int(n)) => n,
+        _ => 0,
+    };
+    Ride2 {
+        steps: run.steps - start,
+        lost,
+        low,
+        killed,
+    }
+}
+
+/// Set down on foot at the second area, its arrival played, on his feet
+/// with the HUD's hero and walking on.
+fn set_down_2(run: &mut Run, stops: &mut Vec<String>) {
+    assert!(run.vm.removed(run.placement(MACHINE_2)), "the machine off");
+    let down = run.hero().pivot;
+    assert!(
+        down.distance(AREA_2) < 1.0,
+        "set down at the second area: {down}"
+    );
+    let mut arrived = false;
+    for _ in 0..3000 {
+        still(run, stops, [false; 4]);
+        let scene = cutscene_name(run);
+        arrived |= scene.as_deref() == Some(ARRIVAL_2);
+        if arrived && scene.is_none() && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    assert!(arrived, "the arrival played");
+    for _ in 0..60 {
+        still(run, stops, [false; 4]);
+    }
+    let me = run.hero().pivot;
+    assert!(!run.hero().hung, "off the machine");
+    assert!(run.hero().footing.supported, "on the ground at {me}");
+    assert!(me.distance(AREA_2) < 3.0, "at the second area: {me}");
+    let c = Stick::new(0.0, 0.0);
+    for _ in 0..120 {
+        step(run, stops, Stick::new(0.0, 1.0), c, [false; 4]);
+    }
+    let moved = run.hero().pivot.distance(me);
+    println!("arrived at {me}, walked {moved:.2} m");
+    assert!(moved > 3.0, "{moved}");
+}
+
+/// The dam's scene from the lock's win to the second machine: he is never
+/// under the first area's ground (y 15) on the way, and once the scene ends
+/// he is hung on the machine's torso within 30 steps and stays so. The step
+/// the scene ended.
+fn handed_to_the_second_machine(run: &mut Run, stops: &mut Vec<String>) -> u32 {
+    let (mut scene, mut ended, mut hung_at) = (None, None, None);
+    let from = run.steps;
+    loop {
+        assert!(run.steps < from + 4000, "the hand-over: {:?}", scene);
+        still(run, stops, [false; 4]);
+        let me = run.hero().pivot;
+        assert!(
+            me.y > 15.0,
+            "under the first area at {me}, step {}",
+            run.steps
+        );
+        let cs = cutscene_name(run);
+        if scene.is_none() {
+            scene = cs.clone();
+        }
+        if scene.is_some()
+            && ended.is_none()
+            && cs.is_none()
+            && !guacamole::anchors::scene_holds(&run.vm)
+        {
+            ended = Some(run.steps);
+        }
+        if let Some(e) = ended {
+            if run.hero().hung && hung_at.is_none() {
+                hung_at = Some(run.steps);
+            }
+            assert!(
+                run.steps <= e + 30 || hung_at.is_some(),
+                "not hung 30 steps on: {me}"
+            );
+            if run.steps >= e + 60 {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        scene.as_deref(),
+        Some("209_FirstDamOpened"),
+        "the dam's scene"
+    );
+    let ended = ended.unwrap();
+    println!("the scene ended at {ended}, hung at {hung_at:?}");
+    // The machine wakes on the scene's last step and hangs him on the next:
+    // never long enough to fall.
+    assert!(
+        hung_at.is_some_and(|h| h <= ended + 2),
+        "hung within 2 steps of the scene's end ({ended}): {hung_at:?}"
+    );
+    assert!(run.hero().hung, "hung at the scene's end + 60");
+    let (at, _) = torso_2(run).expect("the second machine's torso");
+    let me = run.hero().pivot;
+    assert!(
+        Vec3::new(me.x - at.x, 0.0, me.z - at.z).length() < 6.0,
+        "on its torso: {me} against {at}"
+    );
+    ended
+}
+
+/// openspec AS.1844, AS.2000: from the level's real start, the first lock
+/// won as a kid wins it, the dam's scene ends with him hung in the second
+/// war machine, never under the first area's ground (unlisted, it let him
+/// fall 31 m to the canyon floor). Calibrated by the left stick, the ride
+/// played first by aimed fire alone, which loses the machine to the
+/// ledges' turrets (the disc's numbers); lost, it rides again from its own
+/// start with him in it. Then aimed fire with a punch every 1.5 s keeps it
+/// to its end, where it sets him down at `_Init_Temp(2)`; the second area's
+/// controller plays its arrival and he stands, on his feet, and walks. A
+/// full stick on eight headings from there (put back at the set-down
+/// between them) never takes him under its ground. No health written.
+/// Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_first_lock_hands_him_to_the_second_machine_and_it_sets_him_down_in_the_second_area() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area_playing_locks(&mut stops);
+    coil_and_way_west(&mut run, &mut stops);
+    through_the_key_door(&mut run, &mut stops);
+    assert_eq!(behaviour(&run, MACHINE_2), "asleep");
+    let solved = won_the_first_lock(&mut run, &mut stops);
+    let ended = handed_to_the_second_machine(&mut run, &mut stops);
+    println!("the lock solved at {solved}, the scene's end at {ended}");
+    calibrate(&mut run, &mut stops);
+    let start = run.at(MACHINE_2);
+    // Aimed fire alone: lost to the turrets.
+    let first = ride_2(&mut run, &mut stops, false, true, 12_000);
+    println!(
+        "aimed fire alone: lost {} after {} ride steps",
+        first.lost, first.steps
+    );
+    assert_eq!(first.lost, 1, "the machine lost");
+    let lost_at = run.steps;
+    let again = loop {
+        assert!(run.steps < lost_at + 900, "back at its start");
+        still(&mut run, &mut stops, [false; 4]);
+        assert!(
+            run.hero().hung,
+            "in it through the loss: {}",
+            run.hero().pivot
+        );
+        let at = run.at(MACHINE_2);
+        if at.distance(start) < 5.0 {
+            break at;
+        }
+    };
+    println!("again from {again} (its start {start})");
+    // Aimed fire and punches: through, its copters shot down.
+    let killed_before = match global(&run, "Copters_Killed") {
+        Some(Value::Int(n)) => n,
+        _ => 0,
+    };
+    let r = ride_2(&mut run, &mut stops, true, false, 12_000);
+    println!(
+        "punching: {} ride steps, lost {}, health at its lowest {}, copters killed {}",
+        r.steps, r.lost, r.low, r.killed
+    );
+    assert_eq!(r.lost, 0, "kept to its end");
+    assert!(
+        r.killed > killed_before,
+        "its copters shot down: {killed_before} to {}",
+        r.killed
+    );
+    set_down_2(&mut run, &mut stops);
+    let from = AREA_2;
+    for h in [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+        run.put(from, h);
+        for _ in 0..30 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let (mut far, mut low) = (0f32, f32::MAX);
+        for _ in 0..900 {
+            run.bench.view = h;
+            run.bench.hold_view = true;
+            step(
+                &mut run,
+                &mut stops,
+                Stick::new(0.0, 1.0),
+                Stick::new(0.0, 0.0),
+                [false; 4],
+            );
+            far = far.max(flat(run.hero().pivot, from));
+            low = low.min(run.hero().pivot.y);
+        }
+        println!("heading {h}: {far:.1} m, lowest y {low:.1}");
+        assert!(low > 30.0, "under the second area on {h}: {low}");
+    }
+    // What stands in the second area past the set-down, as this build lists it.
+    for n in [
+        "AreaSetup_2_Dam",
+        "Setup_005_Controller",
+        "Enemy_TreeRex(1)",
+        "Enemy_PandoranLobber(3)",
+        "PandoranGrunt(4)",
+        "Door_Template_Skylanders_2(2)",
+        "Lock_Template_4",
+        "PandoranWarMachine_Base(3)",
+    ] {
+        println!("  {n}: {}", behaviour(&run, n));
+    }
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}
