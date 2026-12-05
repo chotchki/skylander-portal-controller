@@ -1512,20 +1512,6 @@ impl ScriptWorld {
             facing: p.rotation[1],
             roll: p.rotation[2],
         };
-        // And its file's collision sizes (openspec AS.2081, AS.2084): a
-        // STARTUP that sizes itself from its own sizes reads them as its
-        // file's, the way it does on the level's first wake. A spike gate
-        // builds its row from its width and then narrows its width and
-        // length by half a spike's spacing (its SHUTDOWN takes the row off),
-        // so kept over a sleep each wake built a row a spike shorter, down to
-        // the one post at 205's key door; 201's roots add to their own length.
-        // A creature's STARTUP sets its sizes afresh as it starts, so for it
-        // this is overwritten on the wake's own tick.
-        if let Some(s) = p.solid {
-            a.solid.width = s.width;
-            a.solid.length = s.length;
-            a.solid.height = s.height;
-        }
     }
 
     /// The asleep placements' checks after the walk (openspec AS.83,

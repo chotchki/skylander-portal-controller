@@ -1106,8 +1106,7 @@ mod tests {
     /// turns where it stands, its place left where it slept (the
     /// au-name-checksum review: put back too, a pushed block stood at its
     /// file's place two steps before its STARTUP took it back); a hung one,
-    /// a taken-off one and a clone stay as they are. Its file's collision
-    /// sizes come back with the turns (AS.2081).
+    /// a taken-off one and a clone stay as they are.
     #[test]
     fn a_placement_made_anew_takes_its_files_turns_where_it_stands() {
         let (mut w, grunt) = world(false);
@@ -1127,22 +1126,6 @@ mod tests {
             [a.angles.tilt, a.angles.facing, a.angles.roll],
             file.rotation
         );
-        // Its file's collision sizes too (openspec AS.2081: a spike gate
-        // narrows its own each STARTUP), the rest of its solid as written.
-        w.templates.get_mut(&GRUNT).unwrap().solid = Some(crate::script_engine::Solid {
-            width: 30.0,
-            length: 5.0,
-            height: 15.0,
-            ..Default::default()
-        });
-        {
-            let s = &mut w.actors.get_mut(&grunt).unwrap().solid;
-            (s.width, s.length, s.height, s.weight) = (26.25, 1.25, 9.0, 7.0);
-        }
-        w.made_anew(grunt);
-        let s = &w.actor(grunt).unwrap().solid;
-        assert_eq!([s.width, s.length, s.height], [30.0, 5.0, 15.0]);
-        assert_eq!(s.weight, 7.0, "the rest as written");
         // Hung on a node: where the node carries it.
         moved(&mut w);
         w.actors.get_mut(&grunt).unwrap().attach = Value::Entity(0x99);
