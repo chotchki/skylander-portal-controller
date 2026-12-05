@@ -1224,9 +1224,14 @@ impl ScriptWorld {
                 self.ray.start = p;
                 Ok(())
             }
+            // Put somewhere, a remembered point turns as its actor again
+            // until a script turns it (openspec AS.2082): `Calc - Autoaim At
+            // Actors` puts its `from` on the aimer before it writes a facing
+            // override, so one call's override isn't the next call's turn.
             Some(Object::Remembered(a)) => {
                 let k = self.actors.get_mut(&a).ok_or(HostFault::Nothing)?;
                 k.remembered = Some(p);
+                self.kept_turns.remove(&(a, None));
                 Ok(())
             }
             Some(Object::RememberedRef(c)) => {
@@ -1235,6 +1240,7 @@ impl ScriptWorld {
             }
             Some(Object::RememberedVia(a, c)) => {
                 self.kept_via.insert((a, c), p);
+                self.kept_turns.remove(&(a, Some(c)));
                 Ok(())
             }
             Some(Object::Waypoint(i)) => {
@@ -7042,6 +7048,31 @@ mod tests {
             w.angles(BALL, &mut e).map(|g| g.facing),
             Some(90.0),
             "the actor's kept"
+        );
+        // Put somewhere, it turns as its actor again.
+        let origin = w
+            .get_member(
+                &at(
+                    "abstractplacement",
+                    "origin",
+                    Some(Value::Entity(BALL)),
+                    None,
+                ),
+                Member::Origin,
+                &mut e,
+            )
+            .unwrap();
+        w.set_member(
+            &at("positionmeasurement", "distance", Some(kept), Some(origin)),
+            Member::Distance,
+            Value::Float(0.0),
+            &mut e,
+        )
+        .unwrap();
+        assert_eq!(
+            w.angles(h, &mut e).map(|g| g.facing),
+            Some(90.0),
+            "put: its actor's"
         );
         // A reference's own point, set again to its actor: its actor's turn.
         w.kept_turns.insert(
