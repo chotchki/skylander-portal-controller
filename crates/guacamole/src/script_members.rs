@@ -825,6 +825,8 @@ impl ScriptWorld {
             self.kept_via.insert((h, cell), at);
         }
         self.put_points.remove(&(h, Some(cell)));
+        // Set anew, it turns as its actor does again (openspec AS.2082).
+        self.kept_turns.remove(&(h, Some(cell)));
     }
 
     /// The remembered point `v` names, as [`ScriptWorld::put_points`] keys
@@ -1450,7 +1452,13 @@ impl ScriptWorld {
         if let Some(Object::Origin(a)) = self.objs.get(h) {
             return self.actors.get(&a).map(|k| k.origin_angles);
         }
+        // Once a script turns the point itself, that turn (openspec AS.2082).
         if let Some(Object::Remembered(a) | Object::RememberedVia(a, _)) = self.objs.get(h) {
+            if let Some(key) = self.remembered_key(Value::Entity(h))
+                && let Some(turn) = self.kept_turns.get(&key)
+            {
+                return Some(*turn);
+            }
             return self.angles_within(a, engine, depth);
         }
         let a = self.actors.get(&h)?;
@@ -2573,6 +2581,25 @@ impl ScriptWorld {
                     return Err(HostFault::Nothing);
                 };
                 let x = float(v)?;
+                // A remembered point turned (openspec AS.2082; stand-in
+                // ledger: `remembered-turn`): kept on the point, its actor
+                // left as it is. `Calc - Autoaim At Actors` writes its
+                // `facing override` onto its `from`'s point and measures its
+                // cone and strip from that facing; refused, the point read
+                // its actor's own, and 205's rail cannon, facing east while
+                // pushed west, aimed its smash behind it and broke nothing.
+                if let Some(key) = self.remembered_key(Value::Entity(h))
+                    && matches!(m, Member::Facing | Member::Tilt | Member::Roll)
+                {
+                    let from = self.angles(h, engine).unwrap_or_default();
+                    let a = self.kept_turns.entry(key).or_insert(from);
+                    match m {
+                        Member::Facing => a.facing = x,
+                        Member::Tilt => a.tilt = x,
+                        _ => a.roll = x,
+                    }
+                    return Ok(());
+                }
                 // The gameplay camera turned by its scripts (openspec AG.28):
                 // kept unless the view was handed back; the eye's place is
                 // what gives the scripts the view.

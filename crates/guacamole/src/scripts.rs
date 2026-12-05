@@ -594,6 +594,11 @@ pub struct ScriptWorld {
     /// The points references to actors keep, by the actor and the
     /// reference's cell (openspec AG.28).
     pub(crate) kept_via: HashMap<(Handle, u32), Vec3>,
+    /// The turns scripts have written to remembered points, by the actor and
+    /// the reference's cell (`None` for the actor's own); a point with none
+    /// turns as its actor does (openspec AS.2082: `Calc - Autoaim At
+    /// Actors` writes its `facing override` there and aims along it).
+    pub(crate) kept_turns: HashMap<(Handle, Option<u32>), crate::script_engine::Angles>,
     /// The remembered points their own actor's script has displaced since
     /// the reference was set, by the actor and the reference's cell (`None`
     /// for the actor's own): no longer where the reference was set, so the
@@ -1135,6 +1140,7 @@ impl ScriptWorld {
             ray: Ray::default(),
             kept_points: HashMap::new(),
             kept_via: HashMap::new(),
+            kept_turns: HashMap::new(),
             put_points: std::collections::HashSet::new(),
             waypoints_made: Vec::new(),
             scripted: Vec::new(),
