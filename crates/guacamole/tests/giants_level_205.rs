@@ -6949,6 +6949,94 @@ fn level_205s_undead_area_runs_its_puzzle_pad_and_teleporter() {
     println!("load at end: {}", load());
 }
 
+/// The corner arrows (`Elemental_Icon_Hint` id 101) live within `r` m of
+/// `at`: each one's facing.
+fn corner_arrows(run: &Run, at: Vec3, r: f32) -> Vec<f32> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == "Elemental_Icon_Hint")
+        .filter_map(|h| run.world.actor(h))
+        .filter(|a| a.active && !a.removed && a.id == 101 && a.position.distance(at) < r)
+        .map(|a| a.angles.facing)
+        .collect()
+}
+
+/// `block` shoved along `heading` (degrees) as a kid pushes it, the stick
+/// held at a point 3 m past it, until `done` holds or `cap` steps pass.
+fn shove_until(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    block: &str,
+    heading: f32,
+    cap: u32,
+    done: &dyn Fn(Vec3) -> bool,
+) -> Vec3 {
+    let h = run.placed(block).0;
+    let along = Vec3::new(heading.to_radians().sin(), 0.0, heading.to_radians().cos());
+    for _ in 0..cap {
+        let at = run.world.actor(h).unwrap().position;
+        if done(at) {
+            break;
+        }
+        let aim = at + along * 3.0;
+        let me = run.hero().pivot;
+        run.bench.view = (aim.x - me.x).atan2(aim.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    for _ in 0..60 {
+        still(run, stops, [false; 4]);
+    }
+    run.world.actor(h).unwrap().position
+}
+
+/// openspec AS.2070 (chotchki's playtests: `2026-11-29T20-18-14.539Z-pad`,
+/// "the wrong push icon shows up", and `2026-12-05T04-02-45.045Z-pad`, "left
+/// plus down instead of right plus down"): the undead area's push block
+/// pushed west to its corner, where its track turns north (+z), shows its
+/// corner arrow at 270, pointing back east and on north, the two ways it
+/// can go from there; then it goes on north. Its waypoints' facings read
+/// as written (-90 for west), the script's corner cases fell to their
+/// fallback, the block's own facing, 180: an arrow pointing west and north.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_undead_push_block_shows_its_corner_arrow_the_ways_it_goes() {
+    const BLOCK: &str = "Push_Block_Template(11)";
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = past_the_intro(&mut stops);
+    let h = run.placed(BLOCK).0;
+    let start = run.world.actor(h).unwrap().position;
+    // It wakes at its west leg's start, (61.88, -40.46); from its east side
+    // west to the corner at (52.56, -40.31).
+    run.put(start + Vec3::new(2.6, 0.2, 0.0), 270.0);
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(corner_arrows(&run, start, 6.0).is_empty(), "no corner arrow on its leg");
+    let at = shove_until(&mut run, &mut stops, BLOCK, 270.0, 4000, &|at| at.x < 52.8);
+    let arrows = corner_arrows(&run, at, 6.0);
+    println!("at its corner {at}: corner arrows facing {arrows:?}");
+    assert!(at.x < 52.8, "pushed to its corner: {at}");
+    assert_eq!(arrows.len(), 1, "its one corner arrow");
+    assert!(
+        (arrows[0] - 270.0).abs() < 0.5,
+        "the corner arrow at 270 (back east, on north): {}",
+        arrows[0]
+    );
+    // On north from the corner, the way the arrow says.
+    run.put(at + Vec3::new(0.0, 0.2, -2.6), 0.0);
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let on = shove_until(&mut run, &mut stops, BLOCK, 0.0, 3000, &|b| b.z > -36.5);
+    println!("pushed on north to {on}");
+    assert!(on.z > -36.5, "on north: {on}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.1340 (chotchki's playtest of build-1f6a0d3, captures
 /// `2026-11-29T20-13-45.246Z-pad`, `2026-11-29T20-14-35.668Z-pad`): Setup_004's
 /// two ledge Biclopes, alerted from below their ledge, teleport down by a

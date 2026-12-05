@@ -2540,7 +2540,15 @@ impl ScriptWorld {
                     let x = float(v)?;
                     let a = self.point_turns.entry(o).or_default();
                     match m {
-                        Member::Facing | Member::RelativeFacing => a.facing = x,
+                        // A facing written to a waypoint is kept in [0, 360)
+                        // (openspec AS.2070; stand-in ledger: `point-facing`):
+                        // a push block writes its track's headings there and
+                        // picks its corner arrow from literal cases written
+                        // for that range (a turn of -270 from 270 to 0); ours
+                        // read west as -90 and fell to the fallback, the arrow
+                        // turned 90 the wrong way at 205's undead corner.
+                        Member::Facing => a.facing = x.rem_euclid(360.0),
+                        Member::RelativeFacing => a.facing = x,
                         Member::Tilt | Member::RelativeTilt => a.tilt = x,
                         _ => a.roll = x,
                     }
@@ -13736,6 +13744,10 @@ mod light_tests {
             Ok(Value::Float(-12.5)),
             "the rest as it was"
         );
+        // A heading written there reads back in [0, 360) (openspec AS.2070:
+        // a push block's west leg, -90, reads 270 for its corner arrow).
+        w.set(&facing, Value::Float(-90.0), e).unwrap();
+        assert_eq!(w.get(&facing, e), Ok(Value::Float(270.0)));
         let none = Value::Object(Obj { unit: 4, index: 1 });
         assert_eq!(
             w.get(&member("matrixmeasurement", "orientation", none, None), e),
