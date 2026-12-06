@@ -2689,21 +2689,76 @@ fn to_the_boss_floor(stops: &mut Vec<String>) -> (Run, Vec3) {
     };
     let shield = |run: &Run| run.vm.local(golem, "shieldactive").map(|v| run.vm.value(v));
     let shield_gone = std::cell::Cell::new(None);
-    let ten = fight_first(
+    let first = |run: &Run| {
+        if shield_gone.get().is_none() && shield(run) == Some(guac_script::Value::Int(0)) {
+            shield_gone.set(Some(run.steps));
+        }
+        crystals(run)
+    };
+    // Fought until the first Chompies come at him, then stood among them
+    // with the stick let go until one of them hurts him, then fought on
+    // (openspec AS.2150): fought straight through, the session's draws
+    // decide whether a bite lands, and with 203's spike rows whole at each
+    // wake none did. A stall, no Chompy awake within 20 m for 600 steps,
+    // fails here.
+    let chompies = &FOES_10[1..];
+    let biting = |run: &Run| {
+        chompies.iter().any(|f| {
+            let b = behaviour(run, f);
+            b == "battle" || b.starts_with("attack")
+        })
+    };
+    let opening = fight_first(
         &mut run,
         stops,
-        &|run| {
-            if shield_gone.get().is_none() && shield(run) == Some(guac_script::Value::Int(0)) {
-                shield_gone.set(Some(run.steps));
-            }
-            crystals(run)
-        },
+        &first,
+        &FOES_10,
+        &watched,
+        Vec3::new(52.0, 27.3, -268.0),
+        16000,
+        &|run: &Run| done(run) || biting(run),
+    );
+    let (mut stood_hurt, mut alone) = (0u32, 0u32);
+    let mut seen = run.health().unwrap_or(0.0);
+    while stood_hurt == 0 && !done(&run) {
+        let me = run.hero().pivot;
+        let near = chompies.iter().any(|f| {
+            let h = run.placed(f).0;
+            run.vm
+                .placement_of(h)
+                .is_some_and(|id| !run.vm.removed(id) && !run.vm.asleep(id))
+                && run
+                    .world
+                    .actor(h)
+                    .is_some_and(|a| a.position.distance(me) < 20.0)
+        });
+        alone = if near { 0 } else { alone + 1 };
+        assert!(alone < 600, "no Chompy near him in Setup_010 at {me}");
+        still(&mut run, stops, [false; 4]);
+        let hp = run.health().unwrap_or(seen);
+        stood_hurt += u32::from(hp < seen);
+        seen = hp;
+    }
+    println!(
+        "stood among Setup_010's Chompies: hurt {stood_hurt} by step {}",
+        run.steps
+    );
+    let mut ten = fight_first(
+        &mut run,
+        stops,
+        &first,
         &FOES_10,
         &watched,
         Vec3::new(52.0, 27.3, -268.0),
         16000,
         &done,
     );
+    let mut log = opening.log;
+    log.append(&mut ten.log);
+    ten.log = log;
+    ten.hurt += opening.hurt + stood_hurt;
+    ten.topped += opening.topped;
+    ten.health = (opening.health.0, opening.health.1.min(ten.health.1));
     for e in &ten.log {
         println!("  {e:?}");
     }
