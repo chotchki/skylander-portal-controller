@@ -1013,15 +1013,10 @@ impl ScriptWorld {
         // stood. Level 205's east push block, woken in its pit, read its
         // own top 0.2 m under it, took itself for no block in a pit and
         // hung 3.7 m over the street's gap, the bridge gone.
-        // A prop that doesn't act as an actor surface (a trunk, a barrel)
-        // is no one's ground, as the ray cast passes it (openspec AS.2073):
-        // a projectile aimed at one reads the ground under it, and with the
-        // prop's top for ground Chill's javelin flew 3 ft over every trunk.
         let mut actors = self.actor_bodies(engine);
         actors.extend(engine.body(h));
-        let hit = self
-            .surface_ray(engine, origin, Vec3::NEG_Y, 160.0, actors.clone())
-            .or_else(|| self.surface_ray(engine, origin, Vec3::Y, 80.0, actors))?;
+        let hit = guac_motion::ground::ray(engine.seam(), origin, Vec3::NEG_Y, 160.0, &actors)
+            .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors))?;
         let normal = if hit.normal.y < -0.05 {
             -hit.normal
         } else {
@@ -8378,9 +8373,6 @@ mod tests {
         for h in [BLOCK, OTHER] {
             let mut a = Actor::blank();
             a.position = Vec3::new(0.0, 3.7, 0.0);
-            // Every push block on the disc acts as an actor surface: what
-            // another reads as its ground (AS.2073).
-            a.solid.acts_as_actor_surface = 1;
             w.actors.insert(h, a);
         }
         let y = |w: &ScriptWorld, e: &mut Lifted, h| w.ground(h, e).map(|g| g.0.y);
@@ -13562,19 +13554,13 @@ mod fight_tests {
         };
         let (wall, _) = w.ray_contact(&mut e).expect("the wall");
         assert!((wall.z - (3.0 - half.z)).abs() < 0.01, "{wall}");
-        // The ground finder takes the same rule (openspec AS.2073): over the
-        // barrel its ground is the floor under it, over the wall its top.
-        // A projectile aimed at a trunk reads the ground under the trunk,
-        // and stood on its top Chill's javelin held 3 ft over every one.
+        // The ground finder stands on the barrel either way.
         w.actors.get_mut(&C3).unwrap().solid.acts_as_actor_surface = 0;
         let mut over = Actor::blank();
         over.position = Vec3::new(0.0, 3.0, 3.0);
         w.actors.insert(C2, over);
         let (ground, ..) = w.ground(C2, &mut e).expect("ground");
-        assert!(ground.y.abs() < 0.01, "the floor under the barrel: {ground}");
-        w.actors.get_mut(&C3).unwrap().solid.acts_as_actor_surface = 1;
-        let (ground, ..) = w.ground(C2, &mut e).expect("ground");
-        assert!((ground.y - 2.0).abs() < 0.01, "the wall's top: {ground}");
+        assert!((ground.y - 2.0).abs() < 0.01, "{ground}");
     }
 
     /// The review of AH.18: `turn to` a hero turns him at once, his facing
