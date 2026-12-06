@@ -1183,8 +1183,15 @@ fn panel(
                     button.insert(AutoFocus);
                 }
                 match art.and_then(|a| a.pieces.get(if focused { TAB_FOCUS } else { TAB_OFF })) {
+                    // Stretched over the column as the strips' pieces are
+                    // (AS.2137): fitted by its aspect, the 205 by 654 image
+                    // in its template's 103 by 327 stood a unit short and
+                    // left a pale seam at every column's edge.
                     Some(p) => {
-                        button.insert(upright(p, 1.0));
+                        button.insert(ImageNode {
+                            image_mode: NodeImageMode::Stretch,
+                            ..upright(p, 1.0)
+                        });
                     }
                     None => {
                         button.insert((
@@ -2535,6 +2542,8 @@ mod tests {
         let check = pieces[CHECK_DONE].image.clone();
         let recess = pieces[RECESS_TILE].image.clone();
         let strips: HashMap<&str, Handle<Image>> = [
+            TAB_FOCUS,
+            TAB_OFF,
             TAB_LEFT,
             TAB_TILE,
             TAB_RIGHT,
@@ -2589,6 +2598,8 @@ mod tests {
             );
         };
         stretched(&mut app, &[TAB_LEFT, TAB_TILE, TAB_RIGHT]);
+        // AS.2137: the columns too, or each stands short of its node.
+        stretched(&mut app, &[TAB_FOCUS, TAB_OFF]);
         // The dares: the time's box, its recess and its time; the
         // collections: a count's N/M with no box.
         let pieces_now = |app: &mut App| -> Vec<Handle<Image>> {

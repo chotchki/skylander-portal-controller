@@ -159,11 +159,14 @@
 //!   size in pixels when the image is in (its data info's `_data` in
 //!   memory, or a streamed source resident); else its data info's desired
 //!   size × 0.5 (the constant at 0x724360) when the texture attribute is
-//!   bound; else its stored size × 0.5. The IR keeps no texture binding, so
-//!   the model takes the extract's image size when it holds the image, else
-//!   a desired size with both halves positive (a movie's are -1) as bound
-//!   (**Hypothesis**, AT.9's census, which names any streamed image that
-//!   isn't), else the stored size, each halved where the original halves.
+//!   bound; else its stored size × 0.5. The original takes the second arm:
+//!   AC.13's frame draws `HUD2_Coin`, `UI_TextBox_Clean_CornerFill` and the
+//!   health bar's ends at half their images' pixels (AT.3's read; openspec
+//!   AS.2136), and the disc's templates hold half most often. The IR keeps
+//!   no texture binding, so the model takes a desired size with both halves
+//!   positive (a movie's are -1) as bound (**Hypothesis**, AT.9's census,
+//!   which names any streamed image that isn't), else the stored size, each
+//!   halved.
 //! - `origin` (matrix measurement; get 0xB3B34): the sprite's
 //!   `spritematrixmeasurement` (below).
 //! - `blend mode` (enum `opaque|crossfade|additive|cuts out|gets cut out|clears

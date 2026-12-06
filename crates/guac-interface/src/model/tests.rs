@@ -330,8 +330,10 @@ fn a_size_written_reads_back_and_one_unwritten_is_the_kinds() {
     let pending = m.add_template(None, &art(None, [8, 6]), Value::Null);
     let text = m.add_template(None, &template("Text", kind::TEXT), Value::Null);
     let [image, pending, text] = [m.spawn(image), m.spawn(pending), m.spawn(text)];
-    assert_eq!(read(&m, image, si("width")), Value::Float(24.0));
-    assert_eq!(read(&m, image, si("height")), Value::Float(16.0));
+    // An image held reads its desired size × 0.5 all the same, never its
+    // pixels (AS.2136: AC.13 draws art at half its image).
+    assert_eq!(read(&m, image, si("width")), Value::Float(4.0));
+    assert_eq!(read(&m, image, si("height")), Value::Float(4.0));
     // No image: a bound texture's desired size × 0.5 (0xB6950).
     assert_eq!(read(&m, pending, si("width")), Value::Float(4.0));
     assert_eq!(read(&m, pending, si("height")), Value::Float(3.0));
@@ -355,10 +357,11 @@ fn a_size_written_reads_back_and_one_unwritten_is_the_kinds() {
     m.sprite_mut(image).properties &= !props::DIRTY;
     m.set(image, si("width"), Value::Float(30.0)).unwrap();
     assert_eq!(m.sprite(image).properties & props::DIRTY, 0);
-    // natural size is the image's whatever was written.
+    // natural size is the kind's own whatever was written: half the
+    // desired 8 by 8 (AS.2136).
     assert_eq!(
         read(&m, image, si("natural size")),
-        Value::Screen((24 * 16) << 16 | (16 * 16))
+        Value::Screen((4 * 16) << 16 | (4 * 16))
     );
     m.set(text, si("depth"), Value::Float(4.0)).unwrap();
     assert_eq!(read(&m, text, si("depth")), Value::Float(4.0));
