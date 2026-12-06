@@ -2982,17 +2982,94 @@ fn setup_005_won(giant: bool) -> (f32, f32) {
         assert_eq!(behaviour(&run, n), "removed", "{n} beaten");
     }
     assert_eq!(behaviour(&run, ctl), "removed", "its controller off");
+    door_4_south(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
     (arrived, left)
 }
 
+/// The timer door south off Setup_005's floor (openspec AS.2022): shut till
+/// its three eyes are; from the floor he shoots the west ledge's eye, the
+/// north ledge's and the floor's (each from within 10 m, each leg inside the
+/// door's 6 s), it sinks and he walks south past it. A full stick on eight
+/// headings from there never takes him under its floor.
+fn door_4_south(run: &mut Run, stops: &mut Vec<String>) {
+    let door = "Timer_Door_Template(4)";
+    let file_y = run.placed(door).1.y;
+    let south = Vec3::new(150.5, 35.5, -158.0);
+    // Shut, though an eye the fight's swings met has sunk it a step.
+    assert!(run.at(door).y > file_y - 2.0, "shut before its eyes");
+    let eyes = [
+        "Timer_Eyeball_Template(12)",
+        "Timer_Eyeball_Template(13)",
+        "Timer_Eyeball_Template(14)",
+    ];
+    // An eye the fight shut opens again as its countdown runs out: a run at
+    // all three starts with them open.
+    for k in 0.. {
+        if eyes.iter().all(|e| eye_open(run, e)) {
+            break;
+        }
+        assert!(k < 600, "the eyes open again");
+        still(run, stops, [false; 4]);
+    }
+    for e in eyes {
+        let at = run.at(e);
+        let f = fight_to(run, stops, &[], &[], at, 600, &|r: &Run| {
+            flat(r.hero().pivot, at) < 10.0
+        });
+        assert!(f.ended, "to {e}: at {}", run.hero().pivot);
+        let shut = shoot_eye(run, stops, e, 300);
+        println!(
+            "{e} shut in {shut:?} steps, the door at y {:.2}",
+            run.at(door).y
+        );
+        assert!(shut.is_some(), "{e} shut");
+    }
+    let f = fight_to(run, stops, &[], &[], south, 1500, &|r: &Run| {
+        flat(r.hero().pivot, south) < 2.0
+    });
+    println!(
+        "past the door: {} at {}, the door at y {:.2} (its file's {file_y:.2})",
+        f.ended,
+        run.hero().pivot,
+        run.at(door).y
+    );
+    assert!(f.ended, "south past the door: at {}", run.hero().pivot);
+    for h in [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+        run.put(south, h);
+        for _ in 0..30 {
+            still(run, stops, [false; 4]);
+        }
+        let (mut far, mut low) = (0f32, f32::MAX);
+        for _ in 0..900 {
+            run.bench.view = h;
+            run.bench.hold_view = true;
+            step(
+                run,
+                stops,
+                Stick::new(0.0, 1.0),
+                Stick::new(0.0, 0.0),
+                [false; 4],
+            );
+            far = far.max(flat(run.hero().pivot, south));
+            low = low.min(run.hero().pivot.y);
+        }
+        println!(
+            "south of the door, heading {h}: {far:.1} m, lowest y {low:.1}, ends {}",
+            run.hero().pivot
+        );
+        assert!(low > 30.0, "under the floor on {h}: {low}");
+    }
+}
+
 /// openspec AS.2021: Setup_005 won by Tree Rex, swapped in at the
 /// set-down as a kid brings a Giant from ride 2: its eight, the three
 /// Chompies the controller counts with them among them, each beaten, the
-/// lobber walked down off its ledge on the way, the controller's set off.
-/// (Eruptor arriving with 183 of 290 wins or dies by how it's fought,
-/// AS.2286.)
+/// lobber walked down off its ledge on the way, the controller's set off;
+/// then the timer door south off its floor opened by its three eyes and
+/// walked past (AS.2022). (Eruptor arriving with 183 of 290 wins or dies by
+/// how it's fought, AS.2286.)
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_209s_setup_005_won_by_tree_rex() {

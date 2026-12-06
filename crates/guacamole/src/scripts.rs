@@ -5269,6 +5269,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_209::area_2(name).map(str::to_owned));
         // Its second area's first fight (openspec AS.2021).
         placements.extend(crate::level_209::setup_5(name).map(str::to_owned));
+        // The timer door on the way on from it (openspec AS.2022).
+        placements.extend(crate::level_209::door_4(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).

@@ -473,6 +473,23 @@ pub fn setup_5(level: &str) -> impl Iterator<Item = &'static str> {
     SETUP_5.iter().copied().filter(move |_| on)
 }
 
+/// The timer door south off Setup_005's floor (openspec AS.2022), the way on
+/// from the second area's first fight, and its three eyes: (12) on the west
+/// ledge, (13) on the ledge north of it, (14) on the fight's floor. Its
+/// countdown's template is [`DOOR_1`]'s (`Timer_Object`).
+pub const DOOR_4: [&str; 4] = [
+    "Timer_Door_Template(4)",
+    "Timer_Eyeball_Template(12)",
+    "Timer_Eyeball_Template(13)",
+    "Timer_Eyeball_Template(14)",
+];
+
+/// [`DOOR_4`] on 209 alone.
+pub fn door_4(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    DOOR_4.iter().copied().filter(move |_| on)
+}
+
 /// Setup_005's foes, walked (openspec AS.2021): the enemy Giant, the lobber
 /// on its ledge, three grunts and three Chompies by the timer door, the
 /// eight of `Setup_005_Enemies`. The controller wakes and moves only the
@@ -688,8 +705,9 @@ mod tests {
         }
     }
 
-    /// openspec AS.2021: Setup_005's controller and trigger are on 209's
-    /// listing and its five foes walked as 209's encounter, on 209 alone.
+    /// openspec AS.2021, AS.2022: Setup_005's controller and trigger and the
+    /// timer door past it are on 209's listing and its eight foes walked as
+    /// 209's encounter, on 209 alone.
     #[test]
     fn the_second_areas_first_fight_is_209s_alone() {
         use crate::scripts::{Files, encounters, level_config};
@@ -712,11 +730,14 @@ mod tests {
             ]
         );
         assert!(encounters(LEVEL).any(|e| *e == WAY_5));
-        for name in SETUP_5.iter().chain(WAY_5.placements) {
+        // AS.2022: the timer door south off its floor and its three eyes.
+        assert_eq!(door_4(LEVEL).collect::<Vec<_>>(), DOOR_4);
+        for name in SETUP_5.iter().chain(WAY_5.placements).chain(&DOOR_4) {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
         for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
             assert_eq!(setup_5(other).count(), 0, "{other}");
+            assert_eq!(door_4(other).count(), 0, "{other}");
             assert!(encounters(other).all(|e| *e != WAY_5), "{other}");
         }
     }
