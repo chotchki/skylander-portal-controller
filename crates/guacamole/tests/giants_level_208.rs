@@ -585,6 +585,11 @@ fn way_to(run: &Run, from: Vec3, to: Vec3) -> Vec<Vec3> {
     way
 }
 
+thread_local! {
+    /// Whether [`fight_to`] steps away from a foe in its spin attack.
+    static DODGE_SPINS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What a fight did ([`fight_to`]).
 #[derive(Debug, Default)]
 struct Fought {
@@ -674,6 +679,49 @@ fn fight_to(
             })
             .filter(|p| (p.y - me.y).abs() < 12.0 && flat(*p, me) < 40.0)
             .min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)));
+        // A foe spinning within 5 m stepped away from, as a kid gets out of
+        // a spinning Cyclops' way and hits it once it stops (openspec
+        // AS.2150), where [`DODGE_SPINS`] asks.
+        let spinning = DODGE_SPINS.get().then(|| {
+            foes.iter()
+                .filter(|n| behaviour(run, n) == "spin attack")
+                .filter_map(|n| run.world.actor(run.placed(n).0).filter(|a| !a.removed))
+                .map(|a| a.position)
+                .filter(|p| (p.y - me.y).abs() < 4.0 && flat(*p, me) < 5.0)
+                .min_by(|a, b| flat(*a, me).total_cmp(&flat(*b, me)))
+        });
+        if let Some(Some(spin)) = spinning {
+            // The open heading most away from it: of the eight, one with no
+            // wall at knee height in the next 1.5 m and ground under it.
+            let away = Vec3::new(me.x - spin.x, 0.0, me.z - spin.z).normalize_or_zero();
+            let world = &run.bench.world;
+            // On his own level: a sidestep, never up or down a slope out of
+            // the fight.
+            let open = |d: Vec3| {
+                ground::ray(world, me + Vec3::Y * 0.8, d, 1.5, &[HERO_BODY]).is_none()
+                    && ground::ray(
+                        world,
+                        me + d * 1.5 + Vec3::Y * 0.7,
+                        Vec3::NEG_Y,
+                        4.7,
+                        &[HERO_BODY],
+                    )
+                    .is_some_and(|h| (h.point.y - me.y).abs() < 0.4)
+            };
+            let way = (0..8)
+                .map(|k| {
+                    let a = (k as f32 * 45.0).to_radians();
+                    Vec3::new(a.sin(), 0.0, a.cos())
+                })
+                .filter(|d| open(*d))
+                .max_by(|a, b| a.dot(away).total_cmp(&b.dot(away)))
+                .unwrap_or(away);
+            let to = me + way * 5.0;
+            run.bench.view = (to.x - me.x).atan2(to.z - me.z).to_degrees();
+            run.bench.hold_view = true;
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+            continue;
+        }
         let target = near.unwrap_or(goal);
         let far = flat(target, me);
         if near.is_none() && far < 1.0 {
@@ -969,6 +1017,96 @@ fn level_208s_first_fights_by_their_own_triggers() {
     println!("load at end: {}", load());
 }
 
+/// Each freeze crystal a Chompy made (`Chompy_Ice_Prison`): whether it's
+/// off him (taken off, or off his node at alpha 0, drawn as nothing), and
+/// its behaviour.
+fn freeze_crystals(run: &Run) -> Vec<(bool, Option<String>)> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == "Chompy_Ice_Prison")
+        .map(|h| {
+            let a = run.world.actor(h);
+            let off = a.is_none_or(|a| {
+                a.removed || (a.attach == guac_script::Value::Null && a.tint & 0xFF == 0)
+            });
+            let b = run.vm.placement_of(h).and_then(|i| run.vm.behaviour(i));
+            (off, b.map(str::to_owned))
+        })
+        .collect()
+}
+
+/// openspec AS.432, AS.2150: the reveal's five Ice Chompies at Setup_002's
+/// place, met with the stick let go and no attack until one of them freezes
+/// him (its `attack - freeze`, a `Chompy_Ice_Prison` hung on him), then
+/// beaten by the stick and the attack: every crystal off him within 1,800
+/// steps of the last one beaten. Split from
+/// [`level_208s_way_by_the_stick_to_the_second_beam`], whose fight freezes
+/// him or not by the session's draws.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_a_chompys_freeze_crystal_comes_off_him() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = joined_208(&mut stops);
+    for k in 0..6000u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if k > 200 && scene_of(&run).is_none() && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    let out = walk_out(&mut run, &mut stops, 6000);
+    assert!(out.reached.is_some(), "at Setup_002's place: {out:?}");
+    // Stood among them until one freezes him: a stall (no Chompy awake
+    // within 15 m for 600 steps) fails, not the cap.
+    let (mut frozen, mut alone) = (None, 0u32);
+    for _ in 0..6000 {
+        if !freeze_crystals(&run).is_empty() {
+            frozen = Some(run.steps);
+            break;
+        }
+        let me = run.hero().pivot;
+        let near = CHOMPIES.iter().any(|n| {
+            !removed(&run, n) && !run.vm.asleep(run.placement(n)) && run.at(n).distance(me) < 15.0
+        });
+        alone = if near { 0 } else { alone + 1 };
+        assert!(alone < 600, "no Chompy near him at {me}");
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!(
+        "frozen at step {frozen:?}, health {:?}: {:?}",
+        run.health(),
+        freeze_crystals(&run)
+    );
+    assert!(frozen.is_some(), "no Chompy froze him");
+    let fought = fight_to(
+        &mut run,
+        &mut stops,
+        &CHOMPIES,
+        &[],
+        SETUP_002,
+        6000,
+        &|run: &Run| CHOMPIES.iter().all(|n| removed(run, n)),
+    );
+    assert!(fought.ended, "the five beaten: {:?}", fought.log);
+    let mut off_at = None;
+    for _ in 0..1800 {
+        if freeze_crystals(&run).iter().all(|(off, _)| *off) {
+            off_at = Some(run.steps);
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let prisons = freeze_crystals(&run);
+    println!(
+        "the five beaten by step {}; crystals {prisons:?} off at {off_at:?}",
+        run.steps
+    );
+    assert!(off_at.is_some(), "a crystal left on him: {prisons:?}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// The AI's hint in the yard and the blocker it takes off (openspec
 /// AS.406).
 const AI: &str = "IGC_AI_Intro";
@@ -1113,26 +1251,15 @@ fn level_208s_way_by_the_stick_to_the_second_beam() {
         !on.ended && held.x > block.x,
         "held east of the block: {held}"
     );
-    // The Chompies' freeze crystals came off him with the freeze (openspec
-    // AS.432): made in the fight, each by the terrace off his node at alpha
-    // 0 (drawn as nothing) or gone. Its going waits on its scale falling
-    // under 60 percent, which nothing run here lowers.
-    let prisons: Vec<(bool, Option<String>)> = run
-        .world
-        .clones()
-        .into_iter()
-        .filter(|h| run.world.name(*h) == "Chompy_Ice_Prison")
-        .map(|h| {
-            let a = run.world.actor(h);
-            let off = a.is_none_or(|a| {
-                a.removed || (a.attach == guac_script::Value::Null && a.tint & 0xFF == 0)
-            });
-            let b = run.vm.placement_of(h).and_then(|i| run.vm.behaviour(i));
-            (off, b.map(str::to_owned))
-        })
-        .collect();
+    // Any freeze crystal a Chompy made came off him with the freeze
+    // (openspec AS.432): by the terrace, each off his node at alpha 0
+    // (drawn as nothing) or gone. Its going waits on its scale falling
+    // under 60 percent, which nothing run here lowers. Whether a Chompy
+    // freezes him in this fight is the session's draws' (openspec AS.2150:
+    // with 208's spike row whole at each wake none did), so a freeze made
+    // and taken off is [`level_208s_a_chompys_freeze_crystal_comes_off_him`]'s.
+    let prisons = freeze_crystals(&run);
     println!("freeze crystals made {}: {prisons:?}", prisons.len());
-    assert!(!prisons.is_empty(), "the Chompies froze him");
     assert!(prisons.iter().all(|(off, _)| *off), "a crystal left on him");
     // The beam puzzle: the talk button at the pivot's switch until the
     // block melts and is gone (openspec AS.431).
@@ -1646,6 +1773,10 @@ fn level_208s_setup_003_by_its_own_triggers() {
             .contains(&behaviour(&run, "Cyclops_Bomber_IGC_Trigger").as_str()),
         "the bomber's reveal"
     );
+    // Out of the spinners' way while they spin (openspec AS.2150): the
+    // fight has no top-up, and standing in their spins he fell to them on
+    // one stream of the session's draws and not on another.
+    DODGE_SPINS.set(true);
     let fought = fight_to(
         &mut run,
         &mut stops,
@@ -1655,6 +1786,7 @@ fn level_208s_setup_003_by_its_own_triggers() {
         24000,
         &|run: &Run| removed(run, SETUP_003_CONTROLLER),
     );
+    DODGE_SPINS.set(false);
     for (step, n, b) in &fought.log {
         println!("  {step} {n} {b}");
     }

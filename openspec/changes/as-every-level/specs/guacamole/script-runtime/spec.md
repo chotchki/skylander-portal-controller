@@ -133,3 +133,17 @@ A placement with no script of its own that the activity rule holds asleep SHALL 
 #### Scenario: Level 205's yard by Setup_003's fight
 - **WHEN** the hero walks west out of `CameraSwitch_6-6.1`, past `CameraSwitch_6.3-6.4`, asleep, into the yard, then across `CameraSwitch_6.1-6.8`'s north face and back, twelve times
 - **THEN** no step moves the eye more than 1 m or turns the look more than 5 degrees, only cameras 6.1 and 6.8 are in use at the face, and no asleep switch's plane is ever current
+
+### Requirement: A woken placement starts from its file's sizes
+A placement woken with its locals made anew SHALL start its STARTUP from its file's collision width, length and height, as on the level's first wake, so a script that sizes itself from its own sizes builds the same thing at every wake: a spike gate's row stays whole however often its hero walks out of its range and back.
+
+#### Scenario: Level 205's key door post
+- **WHEN** a Giant breaks the barrels by the key door's house, then goes out of its post's range and back three times
+- **THEN** the post's row stands at five spikes each time, until the shop's button takes it off
+
+### Requirement: A dying creature knocked into the void ends its death
+A dying creature (its solid meeting actors no more) with nothing under it in the ground finder's reach and nothing over it SHALL have a measurement to its ground taken to where it stands, so a death that waits on its landing ends and the creature leaves the sets that wait on it; one whose solid still meets actors keeps no ground and still falls to its death.
+
+#### Scenario: Level 208's Setup_004 ledge
+- **WHEN** a death blow knocks an Ice Chompy off the ledge into the void
+- **THEN** it takes itself off within a few dozen steps, the controller comes off and jump pads (4) and (5) turn on
