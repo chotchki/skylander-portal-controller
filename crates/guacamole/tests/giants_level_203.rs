@@ -1430,6 +1430,38 @@ fn level_203s_lower_floors_fight_then_the_pad_to_the_second_button_by_his_own_pl
         }
         behaviour(run, pad) == "removed"
     };
+    // Stood among them with the stick let go until one of them hurts him
+    // (openspec AS.2150): fought from the off, the session's draws decide
+    // whether the flame or a bite lands before they fall, and with 203's
+    // spike rows whole at each wake none did. A stall, no foe awake within
+    // 20 m for 600 steps, fails here.
+    let on_the_floor = run.health().unwrap_or(0.0);
+    let (mut hurt_to, mut alone) = (on_the_floor, 0u32);
+    for _ in 0..3000 {
+        done(&run);
+        hurt_to = hurt_to.min(run.health().unwrap_or(hurt_to));
+        if hurt_to < on_the_floor {
+            break;
+        }
+        let me = run.hero().pivot;
+        let near = FOES_4.iter().any(|f| {
+            let h = run.placed(f).0;
+            run.vm
+                .placement_of(h)
+                .is_some_and(|id| !run.vm.removed(id) && !run.vm.asleep(id))
+                && run
+                    .world
+                    .actor(h)
+                    .is_some_and(|a| a.position.distance(me) < 20.0)
+        });
+        alone = if near { 0 } else { alone + 1 };
+        assert!(alone < 600, "no foe near him on the floor at {me}");
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!(
+        "stood among them: {on_the_floor} to {hurt_to} by step {}",
+        run.steps
+    );
     let fought = fight_to(
         &mut run,
         &mut stops,
@@ -1469,8 +1501,8 @@ fn level_203s_lower_floors_fight_then_the_pad_to_the_second_button_by_his_own_pl
         assert!(*y > -9.0, "{f} on the floor, not fallen off it: {y}");
     }
     assert!(
-        fought.health.1 < fought.health.0,
-        "the fight hurts him: {:?}",
+        hurt_to.min(fought.health.1) < on_the_floor,
+        "the fight hurts him: {on_the_floor} to {hurt_to}, then {:?}",
         fought.health
     );
     top_up(&mut run);
@@ -2277,8 +2309,20 @@ fn to_the_top_mid(stops: &mut Vec<String>) -> Run {
     );
     assert!(nine.topped <= 2, "Setup_009's top-ups: {}", nine.topped);
     assert!(!top_up(&mut run), "between fights here he stays over 90");
-    // The stairs pad, the stick held north.
-    walk(&mut run, stops, &[(87.5, -357.0)], &mut |_| {});
+    // The stairs pad, the stick held north. To it over the flood's way from
+    // wherever the fight left him (openspec AS.2150): with the spike rows
+    // whole at each wake the session's draws ended the fight with him west
+    // of the stairs' rail, and a straight stick at the pad held him there.
+    let to_pad = Vec3::new(87.5, 27.3, -357.0);
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    let at_pad = fight_to(&mut run, stops, &[], &[], to_pad, 2400, &|run: &Run| {
+        flat(run.hero().pivot, to_pad) < 1.5
+    });
+    assert!(
+        at_pad.ended,
+        "short of the stairs pad: {}",
+        run.hero().pivot
+    );
     let mut top = f32::MIN;
     for _ in 0..180u32 {
         run.bench.view = 0.0;
@@ -3211,8 +3255,15 @@ fn fight_the_boss(
                 } else {
                     back
                 };
-                let spot = d + back * 7.0;
-                if (far - 7.0).abs() > 0.7 && flat(spot, me) > 0.7 {
+                // 7 m off, and another distance each 400 steps his lob
+                // hasn't moved the boss's health (openspec AS.2150: from 7 m
+                // Tree Rex's lob missed a dummy hung over the floor for
+                // 15,000 steps at a time, on one stream of the session's
+                // draws as on another).
+                let since = run.steps - out.hp.last().map_or(start, |h| h.0.max(start));
+                let off = [7.0, 5.0, 9.5, 3.5][(since / 400) as usize % 4];
+                let spot = d + back * off;
+                if (far - off).abs() > 0.7 && flat(spot, me) > 0.7 {
                     aim(run, spot);
                     step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
                 } else {
