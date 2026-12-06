@@ -686,6 +686,14 @@ pub const SCENES: [&str; 15] = [
     "SwitchToCam7",
 ];
 
+/// Level 205's scene doubles (openspec AS.2074), by their templates' names:
+/// the arrival's and the outro's mechanic, clones of templates a scene makes
+/// to stand in for Bowers while he sleeps. Their own script
+/// (`205_Mechanic_Clone.ai`) sets each to 130 % and hangs his hat on him at
+/// its STARTUP; off the listing it never ran and the scene's mechanic stood
+/// bare-headed at 100 %.
+pub const SCENE_PEOPLE: [&str; 2] = ["Mechanic_Clone", "Outro_Mechanic_Clone"];
+
 /// The placements [`PEOPLE`] lists for the level whose archive is `level`.
 pub fn people(level: &str) -> &'static [&'static str] {
     match level {
@@ -694,11 +702,14 @@ pub fn people(level: &str) -> &'static [&'static str] {
     }
 }
 
-/// The placements [`PEOPLE`] and [`SCENES`] list for the level whose
-/// archive is `level`, people first.
+/// The placements [`PEOPLE`], [`SCENES`] and [`SCENE_PEOPLE`] list for the
+/// level whose archive is `level`, people first.
 pub fn listed(level: &str) -> impl Iterator<Item = &'static str> {
-    let scenes: &[&str] = if level == LEVEL { &SCENES } else { &[] };
-    people(level).iter().chain(scenes).copied()
+    let (scenes, doubles): (&[&str], &[&str]) = match level {
+        LEVEL => (&SCENES, &SCENE_PEOPLE),
+        _ => (&[], &[]),
+    };
+    people(level).iter().chain(scenes).chain(doubles).copied()
 }
 
 /// Level 205's end (openspec AS.287), by placement name, listed and never
