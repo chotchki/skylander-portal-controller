@@ -674,7 +674,11 @@ impl Run {
     /// Every walked creature's death watched on every step of every run
     /// (openspec AS.2196): one in a death behaviour ([`is_death`]) longer
     /// than [`DEATH_BOUND`] fails the run there, naming it, its place and its
-    /// state. A death ends in a few seconds (an Ice Chompy's on the floor in
+    /// state. A Cyclops dies in its `disabled` behaviour, with its solid's
+    /// contact with actors off (its death's first act), so that counts too
+    /// (the as-pt04-holds review: named deaths alone never saw one); a
+    /// living foe staged `disabled` keeps its contact. A death ends in a
+    /// few seconds (an Ice Chompy's on the floor in
     /// about 51 steps); one that never ends keeps it in the sets its yard's
     /// controller waits on, which held 208's Setup_004 twice (AS.2180 and
     /// AS.2196) on draws no recorded walk met. Asleep it still counts: one
@@ -693,7 +697,9 @@ impl Run {
             let Some(b) = self.vm.placement_of(h).and_then(|id| self.vm.behaviour(id)) else {
                 continue;
             };
-            if is_death(b) {
+            if is_death(b)
+                || (b.eq_ignore_ascii_case("disabled") && a.solid.interacts_with_actors == 0)
+            {
                 dying.push((h, b.to_owned()));
             }
         }
@@ -1548,7 +1554,8 @@ pub struct Setup {
 /// own (an Ice Chompy's 51 steps on the floor).
 pub const DEATH_BOUND: u32 = 1200;
 
-/// Whether `behaviour` is a creature's death: its name says it dies.
+/// Whether `behaviour` is a creature's death by its name (a Cyclops's
+/// isn't: [`Run::census_deaths`] also counts `disabled` with contact off).
 pub fn is_death(behaviour: &str) -> bool {
     let b = behaviour.to_ascii_lowercase();
     b.contains("death") || b.contains("dying") || b == "dead" || b == "die"
