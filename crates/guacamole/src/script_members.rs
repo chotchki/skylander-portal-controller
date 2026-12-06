@@ -1017,20 +1017,24 @@ impl ScriptWorld {
         actors.extend(engine.body(h));
         let hit = guac_motion::ground::ray(engine.seam(), origin, Vec3::NEG_Y, 160.0, &actors)
             .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors));
-        // Standing where its pivot isn't over its ground (openspec AS.2196,
+        // Dying where its pivot isn't over its ground (openspec AS.2196,
         // stand-in ledger `footed-ground`): a creature the engine walks whose
-        // controller stands it supported, with the finder's point past the
-        // snap's reach under it or none, stands on what holds its body, so
-        // that's where its ground is. Level 208's Ice Chompy knocked up onto a
-        // ledge's lip stood on it by the edge of its round body, its pivot
-        // 3.45 m over the floor; its death waits on its ground within 1.7 ft
-        // and waited for good, holding Setup_004's controller and the yard.
-        // One over the floor its ray finds is as before.
-        let footed = a
-            .walker
-            .as_ref()
-            .and_then(|w| w.body.as_ref())
-            .is_some_and(|b| b.footing.supported);
+        // solid meets actors no more (its death's first act, as
+        // [`ScriptWorld::void_floor`]'s) and whose controller stands it
+        // supported, with the finder's point past the snap's reach under it
+        // or none, stands on what holds its body, so that's where its ground
+        // is. Level 208's Ice Chompy knocked up onto a ledge's lip stood on it
+        // by the edge of its round body, its pivot 3.45 m over the floor; its
+        // death waits on its ground within 1.7 ft and waited for good,
+        // holding Setup_004's controller and the yard. A living one there
+        // reads the floor as before: given to them, two of 205's Cyclopes on
+        // a lip in Setup_003's fight read it and every later step of that
+        // walk moved.
+        let footed = a.solid.interacts_with_actors == 0
+            && a.walker
+                .as_ref()
+                .and_then(|w| w.body.as_ref())
+                .is_some_and(|b| b.footing.supported);
         if footed
             && hit.is_none_or(|g| {
                 g.point.y > at.y || at.y - g.point.y > guac_motion::ground::SNAP_REACH
@@ -13588,13 +13592,13 @@ mod fight_tests {
         assert!(w.point(g2, &mut e).is_none(), "asleep, none");
     }
 
-    /// A creature its controller stands supported where its pivot isn't over
-    /// its ground (openspec AS.2196: level 208's Ice Chompy on a ledge's lip
-    /// by the edge of its round body, the floor 3.45 m under its pivot)
-    /// measures its ground where it stands; unsupported there it measures to
-    /// the floor, and one standing over the floor measures to the floor.
+    /// A dying creature its controller stands supported where its pivot isn't
+    /// over its ground (openspec AS.2196: level 208's Ice Chompy on a ledge's
+    /// lip by the edge of its round body, the floor 3.45 m under its pivot)
+    /// measures its ground where it stands; living there, or unsupported, it
+    /// measures to the floor, and one standing over the floor to the floor.
     #[test]
-    fn a_creature_standing_on_a_lip_measures_its_ground_where_it_stands() {
+    fn a_dying_creature_standing_on_a_lip_measures_its_ground_where_it_stands() {
         let mut e = pit();
         let mut w = world();
         let lip = Vec3::new(10.0, 3.45, 0.0);
@@ -13609,6 +13613,7 @@ mod fight_tests {
         let on_floor = Vec3::new(-10.0, 0.02, 0.0);
         let mut standing = chompy(on_floor, 0.0);
         standing.active = true;
+        standing.solid.interacts_with_actors = 0;
         let mut body = Hero::actor(solid, on_floor, 0.0);
         body.footing.supported = true;
         standing.walker.as_mut().unwrap().body = Some(body);
@@ -13628,6 +13633,13 @@ mod fight_tests {
             floor.y.abs() < 0.01 && floor.x == -10.0,
             "over the floor: {floor}"
         );
+        w.actors.get_mut(&C1).unwrap().solid.interacts_with_actors = 1;
+        let living = w.point(g1, &mut e).expect("the floor");
+        assert!(
+            living.y.abs() < 0.01,
+            "living on the lip: the floor, {living}"
+        );
+        w.actors.get_mut(&C1).unwrap().solid.interacts_with_actors = 0;
         let body = |w: &mut ScriptWorld| {
             w.actors
                 .get_mut(&C1)
