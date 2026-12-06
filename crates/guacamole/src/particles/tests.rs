@@ -375,10 +375,10 @@ fn a_quad_in_its_generators_plane_still_faces_the_eye() {
     let g = generator(Kind::Sprite(sprite));
     let mut s = GeneratorState::default();
     run(&mut s, &g, true, 5, 0.01);
-    for eye in [Vec3::new(0.0, 0.0, 10.0), Vec3::new(0.0, 0.0, -10.0)] {
+    for eye in [Vec3::new(0.0, 10.0, 0.0), Vec3::new(0.0, -10.0, 0.0)] {
         let view = View {
             right: Vec3::X,
-            up: Vec3::Y,
+            up: Vec3::NEG_Z,
             eye,
         };
         let seg = segment(&s, &g, STILL, view, Vec3::ZERO, 0).unwrap();
@@ -386,6 +386,54 @@ fn a_quad_in_its_generators_plane_still_faces_the_eye() {
             [0, 1, 2].map(|i| Vec3::from_array(seg.positions[usize::from(seg.indices[i])]));
         assert!((b - a).cross(c - a).dot(eye) > 0.0, "{eye}");
     }
+}
+
+/// AS.2111: a view-aligned-1 quad lies across its emitter's up whatever
+/// the generator's own turn (AE.22's frame draws a hero's under-glow flat
+/// under an identity frame); the emitter's turn tilts it.
+#[test]
+fn a_quad_in_its_generators_plane_lies_across_its_emitters_up() {
+    let mut sprite = stream();
+    sprite.view_alignment = 1;
+    sprite.size = keyed([1.0; 3], [1.0; 3], [1.0; 3], [0.0; 3]);
+    sprite.rotation_random = 6.0;
+    let view = View {
+        right: Vec3::X,
+        up: Vec3::Y,
+        eye: Vec3::new(3.0, 2.0, 10.0),
+    };
+    let quarter = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    for offset in [Quat::IDENTITY, quarter] {
+        let mut g = generator(Kind::Sprite(sprite.clone()));
+        g.offset.rotation = offset.to_array();
+        let mut s = GeneratorState::default();
+        run(&mut s, &g, true, 5, 0.01);
+        let seg = segment(&s, &g, STILL, view, Vec3::ZERO, 0).unwrap();
+        let ys: Vec<f32> = seg.positions.iter().map(|p| p[1]).collect();
+        let spread = |v: &[f32]| {
+            v.iter().cloned().fold(f32::MIN, f32::max) - v.iter().cloned().fold(f32::MAX, f32::min)
+        };
+        assert!(
+            spread(&ys) < 1e-4,
+            "flat under a generator turned {offset}: {ys:?}"
+        );
+        let xs: Vec<f32> = seg.positions.iter().map(|p| p[0]).collect();
+        assert!(spread(&xs) > 0.5, "a quad, not a line: {xs:?}");
+    }
+    // The emitter itself stood up a quarter turn about X: the quad stands too.
+    let g = generator(Kind::Sprite(sprite));
+    let mut s = GeneratorState::default();
+    run(&mut s, &g, true, 5, 0.01);
+    let tilted = Frame {
+        turn: quarter,
+        ..STILL
+    };
+    let seg = segment(&s, &g, tilted, view, Vec3::ZERO, 0).unwrap();
+    assert!(
+        seg.positions.iter().all(|p| p[2].abs() < 1e-4),
+        "upright across the tilted emitter's up: {:?}",
+        seg.positions
+    );
 }
 
 #[test]

@@ -560,8 +560,14 @@ pub fn segment(
                     size[0].max(0.0) * at.scale * 0.5,
                     size[1].max(0.0) * at.scale * 0.5,
                 );
+                // Alignment 1 lies flat across the emitter's up, its X and
+                // -Z (seen from above, unmirrored); the generator's own turn
+                // moves its spawning only (AS.2111: AE.22's frame draws
+                // 018_Wizard_Under_Glow flat under an identity frame, and the
+                // generators turned -90 about X hold volumes flat in their
+                // X-Y, so they lie flat too).
                 let (axis_x, axis_y) = if s.view_alignment == 1 {
-                    (at.turn * Vec3::X, at.turn * Vec3::Y)
+                    (frame.turn * Vec3::X, frame.turn * Vec3::NEG_Z)
                 } else {
                     (view.right, view.up)
                 };
