@@ -2745,9 +2745,13 @@ fn to_the_boss_floor(stops: &mut Vec<String>) -> (Run, Vec3) {
         16000,
         &|run: &Run| done(run) || (stand && biting(run)),
     );
-    let (mut stood_hurt, mut alone) = (0u32, 0u32);
+    let (mut stood_hurt, mut alone, mut stood) = (0u32, 0u32, 0u32);
     let mut seen = run.health().unwrap_or(0.0);
     while stand && stood_hurt == 0 && !done(&run) {
+        // Bounded as the lower floor's stand is: Chompies by him that never
+        // bite fail here, not at no cap at all.
+        stood += 1;
+        assert!(stood < 3000, "no Chompy bit him in 3,000 steps among them");
         let me = run.hero().pivot;
         let near = chompies.iter().any(|f| {
             let h = run.placed(f).0;

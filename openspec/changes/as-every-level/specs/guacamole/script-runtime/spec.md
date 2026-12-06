@@ -142,7 +142,7 @@ A placement woken with its locals made anew SHALL start its STARTUP from its fil
 - **THEN** the post's row stands at five spikes each time, until the shop's button takes it off
 
 ### Requirement: A dying creature knocked into the void ends its death
-A dying creature with nothing under it in the ground finder's reach and nothing over it SHALL have a measurement to its ground taken to where it stands, so a death that waits on its landing ends and the creature leaves the sets that wait on it; a living one there keeps no ground and still falls to its death.
+A dying creature (its solid meeting actors no more) with nothing under it in the ground finder's reach and nothing over it SHALL have a measurement to its ground taken to where it stands, so a death that waits on its landing ends and the creature leaves the sets that wait on it; one whose solid still meets actors keeps no ground and still falls to its death.
 
 #### Scenario: Level 208's Setup_004 ledge
 - **WHEN** a death blow knocks an Ice Chompy off the ledge into the void
