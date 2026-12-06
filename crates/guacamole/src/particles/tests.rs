@@ -419,6 +419,14 @@ fn a_quad_in_its_generators_plane_lies_across_its_emitters_up() {
         );
         let xs: Vec<f32> = seg.positions.iter().map(|p| p[0]).collect();
         assert!(spread(&xs) > 0.5, "a quad, not a line: {xs:?}");
+        // Its image unmirrored seen from above: u then v turn about +Y.
+        for q in seg.positions.chunks(4) {
+            let p: Vec<Vec3> = q.iter().map(|a| Vec3::from_array(*a)).collect();
+            assert!(
+                (p[1] - p[0]).cross(p[3] - p[0]).y > 0.0,
+                "unmirrored from above under a generator turned {offset}: {q:?}"
+            );
+        }
     }
     // The emitter itself stood up a quarter turn about X: the quad stands too.
     let g = generator(Kind::Sprite(sprite));

@@ -514,10 +514,9 @@ impl Model {
         }
         match (s.kind(), &s.content) {
             // A bound texture's desired size × 0.5, else its stored size ×
-            // 0.5 (0xB6950; 0.5 at 0x724360). The branch's first arm, the
-            // image's pixels while its data is resident, is never what the
-            // original takes at a layout (AS.2136: AC.13 draws its coin, box
-            // corner and bar ends at half their pixels).
+            // 0.5, never the image's full pixels (AS.2136: AC.13 draws its
+            // coin, box corner and bar ends at half their pixels, and every
+            // unsized art template the landed levels lay out stores half).
             (kind::ART, Content::Image(a) | Content::Movie(a)) => Ok(match a.desired {
                 [w, h] if w > 0 && h > 0 => [0.5 * w as f32, 0.5 * h as f32, s.size[2]],
                 _ => [0.5 * s.size[0], 0.5 * s.size[1], s.size[2]],

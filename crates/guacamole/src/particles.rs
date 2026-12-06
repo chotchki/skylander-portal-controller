@@ -55,8 +55,9 @@
 //! the texture's times the colour's, added or blended by it, writing no
 //! depth, the runtime's fog and point lights owned off; a generator with a
 //! bloom glows by its alpha ([`model::Glow::LayerAlpha`]). Quads face the
-//! camera (or lie in the generator's plane, a view alignment of 1: a scorch
-//! mark on the ground), wound to face it, so one-sided keys draw them.
+//! camera (or, a view alignment of 1, lie flat across the emitter's up
+//! whatever the generator's own turn: a scorch mark on the ground, AS.2111),
+//! wound to face it, so one-sided keys draw them.
 
 use bevy::math::{Quat, Vec3};
 use guac_ir::model::{self, Glow, Mask, Params, RenderStates, Segment, TextureRole, TextureSlot};
