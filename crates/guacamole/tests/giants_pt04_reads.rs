@@ -64,8 +64,7 @@ fn the_arrival_scenes_mechanic_wears_his_hat_from_his_first_step() {
     for _ in 0..6000u32 {
         still(&mut run, &mut stops, [false; 4]);
         let Some(double) = run.world.clones().into_iter().find(|&h| {
-            run.world.name(h) == "Mechanic_Clone"
-                && run.world.actor(h).is_some_and(|a| !a.removed)
+            run.world.name(h) == "Mechanic_Clone" && run.world.actor(h).is_some_and(|a| !a.removed)
         }) else {
             if first.is_some() {
                 break;
@@ -91,12 +90,17 @@ fn the_arrival_scenes_mechanic_wears_his_hat_from_his_first_step() {
         if steps_in == 1 {
             let scale = run.world.actor(double).unwrap().scale;
             let hat_scale = run.world.actor(hat).unwrap().scale;
-            println!("first step {}: him at {scale:?}, the hat at {hat_scale:?}", run.steps);
+            println!(
+                "first step {}: him at {scale:?}, the hat at {hat_scale:?}",
+                run.steps
+            );
             assert_eq!(scale, [130.0; 3], "his script's 130 %");
             assert_eq!(hat_scale, [130.0; 3], "the hat's 130 %");
         }
     }
-    println!("the double from step {first:?}, {steps_in} steps, hatted on {hatted}; stops {stops:?}");
+    println!(
+        "the double from step {first:?}, {steps_in} steps, hatted on {hatted}; stops {stops:?}"
+    );
     assert!(first.is_some(), "the scene's mechanic");
     assert!(steps_in > 1000, "through the scene: {steps_in}");
     assert!(stops.is_empty(), "{stops:#?}");
