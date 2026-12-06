@@ -20,9 +20,10 @@
 //!   (an item placed under the call plays its arrival, then the call is
 //!   back: AH.52's `cap_off`).
 //! - What it shows ([`spawn_card`]): the figure alone over its element's
-//!   colours, its card's bezel at [`BEZEL_SCALE`] holding its turntable's
-//!   image (its card's model turning, the card camera kept drawing while it
-//!   shows) or, with none, its portrait; its name in gold and its element
+//!   colours, its card's bezel at [`BEZEL_SCALE`] holding the disc's
+//!   painted portrait or, with none, its turntable's image (its card's model
+//!   turning, the card camera kept drawing while it shows; AS.2109,
+//!   [`CARD_SHOWS_PORTRAIT`]); its name in gold and its element
 //!   under it; a white flash over the last [`FLASH`]. Every surface is the
 //!   card's own (its bezel's gradients, borders and shadows, text), so its
 //!   pipelines are the ones the start's pass compiled for a card (AE.25).
@@ -425,18 +426,38 @@ fn element_backdrop(theme: &TvTheme, element: Option<Element>) -> BackgroundGrad
     BackgroundGradient(vec![crate::surfaces::diagonal(stops)])
 }
 
-/// The card's plate shows its figure's turntable once that's up, its
-/// portrait until then (or for good, an item's).
+/// Whether the card's plate shows the disc's painted portrait over the
+/// figure's turntable model (openspec AS.2109, the session's call for
+/// chotchki on his point 14, his to undo: "the portraits for the phone are
+/// far better"). `false` puts the turntable back first, as AG.6 drew it.
+pub(crate) const CARD_SHOWS_PORTRAIT: bool = true;
+
+/// What the plate shows: the portrait where the extract holds one and the
+/// turntable's image only where it doesn't ([`CARD_SHOWS_PORTRAIT`]), else
+/// the other way about.
+pub(crate) fn plate_image(
+    model: Option<Handle<Image>>,
+    portrait: Option<Handle<Image>>,
+) -> Option<Handle<Image>> {
+    if CARD_SHOWS_PORTRAIT {
+        portrait.or(model)
+    } else {
+        model.or(portrait)
+    }
+}
+
+/// The card's plate shows [`plate_image`]: the figure's portrait, its
+/// turntable where it has none.
 fn show_figure(
     mut commands: Commands,
     turntables: Option<Res<Turntables>>,
     plates: Query<(Entity, &ArrivalPlate, Option<&ImageNode>)>,
 ) {
     for (entity, plate, node) in &plates {
-        let wanted = turntables
-            .as_deref()
-            .and_then(|t| t.image(plate.slot))
-            .or_else(|| plate.portrait.clone());
+        let wanted = plate_image(
+            turntables.as_deref().and_then(|t| t.image(plate.slot)),
+            plate.portrait.clone(),
+        );
         if node.map(|n| n.image.id()) == wanted.as_ref().map(Handle::id) {
             continue;
         }
@@ -703,5 +724,29 @@ mod tests {
         );
         a.tick(s(13.2), false, on);
         assert!(a.showing().is_none());
+    }
+
+    /// openspec AS.2109: the plate shows the disc's portrait where there is
+    /// one, over the turntable's model; the model only where there's none.
+    #[test]
+    fn the_plate_shows_the_portrait_and_the_model_only_without_one() {
+        let mut images = Assets::<Image>::default();
+        let model = images.add(Image::default());
+        let portrait = images.add(Image::default());
+        assert_eq!(
+            plate_image(Some(model.clone()), Some(portrait.clone())).map(|h| h.id()),
+            Some(portrait.id()),
+            "the portrait over the model"
+        );
+        assert_eq!(
+            plate_image(Some(model.clone()), None).map(|h| h.id()),
+            Some(model.id()),
+            "the model without a portrait"
+        );
+        assert_eq!(
+            plate_image(None, Some(portrait.clone())).map(|h| h.id()),
+            Some(portrait.id())
+        );
+        assert_eq!(plate_image(None, None), None);
     }
 }

@@ -57,7 +57,8 @@ struct Cards {
     heroes: Vec<(String, Vec<WarmKey>)>,
     models: usize,
     /// Attached models over every model, and those the turntable draws
-    /// nothing of (helpers whose material it doesn't read).
+    /// nothing of (helpers whose material it doesn't read, and the parts his
+    /// scripts hang see-through, AS.2100).
     carried: usize,
     undrawn: usize,
     /// The characters no part of whose model, nor of what a fresh figure of
@@ -681,8 +682,9 @@ fn the_census_is_the_discs() {
     assert!(checks.iter().all(Result::is_ok), "a table isn't the dump's");
     assert_eq!(
         (cards.models, cards.carried, cards.undrawn),
-        (67, 102, 3),
-        "AE.5's models, what AE.23 found them carrying, and the global inviso.mdl's three"
+        (67, 102, 4),
+        "AE.5's models, what AE.23 found them carrying, and the global inviso.mdl's three with \
+         Eye-Brawl's see-through nerve (AS.2100)"
     );
     assert_eq!(
         (skinned.len(), unskinned.len(), level.len()),

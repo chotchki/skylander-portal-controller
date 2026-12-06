@@ -162,6 +162,10 @@ pub struct SpriteQuad {
     pub colour: [u8; 4],
     /// The sprite's `numeric value`.
     pub value: f32,
+    /// An art sprite's whole image (one of the extract's interface images,
+    /// stored bottom row first), not a glyph off a font's atlas (whose `uv`
+    /// addresses the rows as stored): openspec AS.2135.
+    pub art: bool,
 }
 
 /// `config` with the interface's members on the host, which hands them to
@@ -496,7 +500,7 @@ impl ScriptWorld {
         let boxes = drawn_boxes(model);
         let quad = |e: &Entry| {
             let s = model.sprite(e.sprite());
-            let (image, rect, corners, uv, colour) = match e {
+            let (image, rect, corners, uv, colour, art) = match e {
                 Entry::Glyph {
                     atlas,
                     rect,
@@ -511,6 +515,7 @@ impl ScriptWorld {
                     *corners,
                     *uv,
                     tinted(paint.color, *letter),
+                    false,
                 ),
                 Entry::Art {
                     texture: Some(texture),
@@ -519,7 +524,7 @@ impl ScriptWorld {
                     uv,
                     paint,
                     ..
-                } => (texture.clone(), *rect, *corners, *uv, paint.color),
+                } => (texture.clone(), *rect, *corners, *uv, paint.color, true),
                 _ => return None,
             };
             drawn(model, &boxes, e.sprite()).then(|| SpriteQuad {
@@ -530,6 +535,7 @@ impl ScriptWorld {
                 uv,
                 colour,
                 value: s.numeric_value,
+                art,
             })
         };
         list.iter().filter_map(quad).collect()
