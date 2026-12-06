@@ -60,6 +60,34 @@ fn the_arrival_scenes_mechanic_wears_his_hat_from_his_first_step() {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
     let mut run = joined(&mut stops, None);
+    // Every double running the double's script is listed, the outro's
+    // too, which this run never reaches (the as-pt04-reads review: the
+    // outro's left off passed the walk below).
+    let doubles: Vec<String> = run
+        .files
+        .placed
+        .iter()
+        .filter(|p| {
+            p.script
+                .as_deref()
+                .is_some_and(|s| s.ends_with("/205_Mechanic_Clone.ai"))
+        })
+        .map(|p| p.name.clone())
+        .collect();
+    assert_eq!(doubles.len(), 2, "{doubles:?}");
+    for p in run
+        .files
+        .placed
+        .iter()
+        .filter(|p| doubles.contains(&p.name))
+    {
+        let script = p.script.as_deref().unwrap();
+        assert!(
+            run.vm.config().whitelist.lists(&p.name, script),
+            "{} off the listing",
+            p.name
+        );
+    }
     let (mut first, mut steps_in, mut hatted) = (None, 0u32, 0u32);
     for _ in 0..6000u32 {
         still(&mut run, &mut stops, [false; 4]);
@@ -103,6 +131,34 @@ fn the_arrival_scenes_mechanic_wears_his_hat_from_his_first_step() {
     );
     assert!(first.is_some(), "the scene's mechanic");
     assert!(steps_in > 1000, "through the scene: {steps_in}");
+    // The pirate himself, awake as the double goes, wears his own hat at
+    // his own script's 155 % (`205_Mechanic.ai`): the scene's end grows
+    // him from the double's 130 %, both the disc's numbers.
+    let (pirate, _) = run.placed("Bowers");
+    let mut awake = None;
+    for _ in 0..300u32 {
+        let id = run.vm.placement_of(pirate).expect("the tent pirate");
+        if !run.vm.asleep(id) && !run.vm.removed(id) {
+            awake = Some(run.steps);
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let awake = awake.expect("the tent pirate awake after the scene");
+    let hat = run.world.clones().into_iter().find(|&h| {
+        run.world.name(h) == "Pirate_Hat_Showman"
+            && run
+                .world
+                .actor(h)
+                .is_some_and(|a| !a.removed && run.world.node_owner(a.attach) == Some(pirate))
+    });
+    let scale = run.world.actor(pirate).unwrap().scale;
+    println!(
+        "the pirate awake at step {awake}, at {scale:?}, hatted {}",
+        hat.is_some()
+    );
+    assert!(hat.is_some(), "his own hat on him");
+    assert_eq!(scale, [155.0; 3], "his script's 155 %");
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
