@@ -4337,6 +4337,17 @@ fn cannon_top(run: &Run) -> Option<guac_script::Handle> {
 }
 
 /// Up to the push cannon's top, △ until `wall` goes: the step it went.
+///
+/// He stands behind the cannon, on its far side from the wall, its
+/// half-width and a metre off its middle (a Giant his body's extra reach
+/// farther, out of its ball's line, openspec AS.1879), and goes there again
+/// whenever the cannon has moved (openspec AS.2150). It fires across its
+/// track, so there he faces it across the track. The block's script takes a
+/// hero touching one of its faces and facing along its track for a push,
+/// and a walk at the top's middle, as this was, ended against whichever face
+/// the walker's way came at: with 205's spike rows whole at each wake it
+/// came along the track from the east, the cannon went a leg west, and he
+/// stood 8 m off it pressing.
 fn fire_at(
     run: &mut Run,
     stops: &mut Vec<String>,
@@ -4345,25 +4356,49 @@ fn fire_at(
     wall: &str,
 ) -> u32 {
     let top = cannon_top(run).expect("the push cannon's top");
-    let at = run.world.actor(top).unwrap().position;
-    // A Giant fires from behind the cannon, out of its ball's line to the
-    // wall (openspec AS.1879): where a small hero stands by its top, Tree
-    // Rex's capsule stood 3.8 m off it between it and the wall, and every
-    // shot (it fired every 20th press) hit him short of the wall.
-    let wider = wider_than_eruptor(run);
-    let at = match wider > 0.0 {
-        true => {
-            let w = run.at(wall);
-            let back = Vec3::new(at.x - w.x, 0.0, at.z - w.z).normalize_or_zero();
-            at + back * (2.5 + wider)
+    // The cannon's block is 15 ft across.
+    let off = 15.0 * 0.3048 / 2.0 + 1.0 + wider_than_eruptor(run);
+    let mut approaches = 0;
+    loop {
+        // Any move it's making ended first.
+        for _ in 0..600 {
+            if !behaviour(run, PUSH_CANNON).starts_with("2.") {
+                break;
+            }
+            still(run, stops, [false; 4]);
         }
-        false => at,
-    };
-    walk_near(run, stops, scenes, trail, at, 4.0);
+        let c = run.at(PUSH_CANNON);
+        let w = run.at(wall);
+        let back = Vec3::new(c.x - w.x, 0.0, c.z - w.z).normalize_or_zero();
+        let side = c + back * off;
+        walk_near(run, stops, scenes, trail, side, 2.0);
+        for _ in 0..30 {
+            still(run, stops, [false; 4]);
+        }
+        approaches += 1;
+        let moved =
+            run.at(PUSH_CANNON).distance(c) > 0.05 || behaviour(run, PUSH_CANNON).starts_with("2.");
+        println!(
+            "by the cannon, approach {approaches} to {side}: he at {}, the cannon {} (moved {moved})",
+            run.hero().pivot,
+            run.at(PUSH_CANNON)
+        );
+        if !moved {
+            break;
+        }
+        assert!(
+            approaches < 4,
+            "the cannon moved under {approaches} approaches, at {}",
+            run.at(PUSH_CANNON)
+        );
+    }
+    let fired = tap_until(run, stops, 900, &|r: &Run| behaviour(r, wall) == "removed");
     assert!(
-        tap_until(run, stops, 900, &|r: &Run| behaviour(r, wall) == "removed"),
-        "{wall} stands: the cannon {:?}",
-        run.vm.placement_of(top).and_then(|i| run.vm.behaviour(i))
+        fired,
+        "{wall} stands: the cannon {:?} at {}, he at {}",
+        run.vm.placement_of(top).and_then(|i| run.vm.behaviour(i)),
+        run.at(PUSH_CANNON),
+        run.hero().pivot
     );
     run.steps
 }
