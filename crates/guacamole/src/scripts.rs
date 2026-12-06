@@ -4048,6 +4048,7 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_209::WAY_2))
         .chain(std::iter::once(&crate::level_209::WAY_3))
         .chain(std::iter::once(&crate::level_209::KEY_LEDGE_FOES))
+        .chain(std::iter::once(&crate::level_209::WAY_5))
         .filter(move |e| e.level == level)
 }
 
@@ -5266,6 +5267,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // the second area's arrival (openspec AS.1844).
         placements.extend(crate::level_209::ride_2(name).map(str::to_owned));
         placements.extend(crate::level_209::area_2(name).map(str::to_owned));
+        // Its second area's first fight (openspec AS.2021).
+        placements.extend(crate::level_209::setup_5(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).

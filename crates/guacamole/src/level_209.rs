@@ -457,6 +457,43 @@ pub fn area_2(level: &str) -> impl Iterator<Item = &'static str> {
     AREA_2.iter().copied().filter(move |_| on)
 }
 
+/// The second area's first fight's controller and its trigger (openspec
+/// AS.2021), listed and never walked. The controller
+/// (`Setup_005_Controller.ai`) wakes its five, has the enemy Giant shove its
+/// grunts about, waits for a hero at its trigger (12 m north of the set-down),
+/// sends them up their paths onto the ledges alerted, walks the lobber down
+/// off its ledge once three or fewer of its eight stand, and takes its set off
+/// once all eight are beaten. (Its intro camera's behaviours are never
+/// reached by its order.)
+pub const SETUP_5: [&str; 2] = ["Setup_005_Controller", "Setup_005_Trigger(1)"];
+
+/// [`SETUP_5`] on 209 alone: the names are other levels' own too.
+pub fn setup_5(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    SETUP_5.iter().copied().filter(move |_| on)
+}
+
+/// Setup_005's foes, walked (openspec AS.2021): the enemy Giant, the lobber
+/// on its ledge, three grunts and three Chompies by the timer door, the
+/// eight of `Setup_005_Enemies`. The controller wakes and moves only the
+/// first five, but counts all eight: unlisted, the Chompies stood asleep and
+/// the lobber never came down nor the set came off.
+pub const WAY_5: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_TreeRex(1)",
+        "Enemy_PandoranLobber(3)",
+        "PandoranGrunt(4)",
+        "PandoranGrunt(5)",
+        "PandoranGrunt(6)",
+        "Enemy_Chompy(9)",
+        "Enemy_Chompy(10)",
+        "Enemy_Chompy(11)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,6 +685,39 @@ mod tests {
                     "{name} on {other}"
                 );
             }
+        }
+    }
+
+    /// openspec AS.2021: Setup_005's controller and trigger are on 209's
+    /// listing and its five foes walked as 209's encounter, on 209 alone.
+    #[test]
+    fn the_second_areas_first_fight_is_209s_alone() {
+        use crate::scripts::{Files, encounters, level_config};
+        use guac_script::Mode;
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert_eq!(setup_5(LEVEL).collect::<Vec<_>>(), SETUP_5);
+        assert_eq!(SETUP_5, ["Setup_005_Controller", "Setup_005_Trigger(1)"]);
+        assert_eq!(
+            WAY_5.placements,
+            [
+                "Enemy_TreeRex(1)",
+                "Enemy_PandoranLobber(3)",
+                "PandoranGrunt(4)",
+                "PandoranGrunt(5)",
+                "PandoranGrunt(6)",
+                "Enemy_Chompy(9)",
+                "Enemy_Chompy(10)",
+                "Enemy_Chompy(11)",
+            ]
+        );
+        assert!(encounters(LEVEL).any(|e| *e == WAY_5));
+        for name in SETUP_5.iter().chain(WAY_5.placements) {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
+            assert_eq!(setup_5(other).count(), 0, "{other}");
+            assert!(encounters(other).all(|e| *e != WAY_5), "{other}");
         }
     }
 }

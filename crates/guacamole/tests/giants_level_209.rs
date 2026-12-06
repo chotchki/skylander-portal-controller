@@ -2212,6 +2212,12 @@ const MACHINE_2: &str = "PandoranWarMachine_Base(2)";
 /// `played-lock-puzzles` build does, with the placements that build lists
 /// for 209 ([`guacamole::lock_puzzle::listed`]).
 fn in_the_first_area_playing_locks(stops: &mut Vec<String>) -> Run {
+    in_the_first_area_playing_locks_with(stops, None)
+}
+
+/// [`in_the_first_area_playing_locks`] with `spare` linked for
+/// [`Run::swap_to`].
+fn in_the_first_area_playing_locks_with(stops: &mut Vec<String>, spare: Option<Character>) -> Run {
     let locks: &'static [&'static str] = Box::leak(
         guacamole::lock_puzzle::listed(LEVEL_209)
             .collect::<Vec<_>>()
@@ -2222,6 +2228,7 @@ fn in_the_first_area_playing_locks(stops: &mut Vec<String>) -> Run {
         LEVEL_209,
         Setup {
             placements: locks,
+            spare,
             ..setup()
         },
     );
@@ -2891,4 +2898,104 @@ fn level_209s_second_machine_lost_comes_back_with_its_first_gos_turrets() {
     assert_eq!(goes.len(), 3, "lost on every go");
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
+}
+
+/// Setup_005's eight (`Setup_005_Enemies`).
+const SETUP_005_FOES: [&str; 8] = [
+    "Enemy_TreeRex(1)",
+    "Enemy_PandoranLobber(3)",
+    "PandoranGrunt(4)",
+    "PandoranGrunt(5)",
+    "PandoranGrunt(6)",
+    "Enemy_Chompy(9)",
+    "Enemy_Chompy(10)",
+    "Enemy_Chompy(11)",
+];
+
+/// From the level's real start to the second area's set-down as a kid plays
+/// it (ride 2 by aimed fire and punches), `giant` swapped in there with
+/// Tree Rex; then out of the set-down's terrace by its north end, past
+/// Setup_005's trigger, onto the fight's floor, and Setup_005 fought by his
+/// own attacks until its eight are beaten. Nothing put, no health written.
+/// His health on arrival and at the end.
+fn setup_005_won(giant: bool) -> (f32, f32) {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area_playing_locks_with(&mut stops, giant.then_some(TREE_REX));
+    coil_and_way_west(&mut run, &mut stops);
+    through_the_key_door(&mut run, &mut stops);
+    won_the_first_lock(&mut run, &mut stops);
+    handed_to_the_second_machine(&mut run, &mut stops);
+    calibrate(&mut run, &mut stops);
+    let r = ride_2(&mut run, &mut stops, true, true, false, 12_000);
+    assert_eq!(r.lost, 0, "ride 2 kept");
+    set_down_2(&mut run, &mut stops);
+    if giant {
+        run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..90 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    let arrived = run.health().expect("his health");
+    println!("arrived with {arrived} at step {}", run.steps);
+    for n in SETUP_005_FOES {
+        assert!(
+            !matches!(behaviour(&run, n).as_str(), "removed" | "-"),
+            "{n} standing at the set-down"
+        );
+    }
+    let ctl = "Setup_005_Controller";
+    for by in [
+        Vec3::new(124.0, 34.3, -124.0),
+        Vec3::new(140.0, 35.5, -113.0),
+    ] {
+        let f = fight_to(&mut run, &mut stops, &[], &[], by, 900, &|r: &Run| {
+            flat(r.hero().pivot, by) < 1.5
+        });
+        assert!(f.ended, "to {by}: at {}", run.hero().pivot);
+    }
+    let goal = Vec3::new(150.0, 35.9, -134.0);
+    let f = fight_to(
+        &mut run,
+        &mut stops,
+        &SETUP_005_FOES,
+        &[ctl],
+        goal,
+        8000,
+        &|r: &Run| r.health().is_none() || behaviour(r, ctl) == "removed",
+    );
+    for (s, n, b) in f.log.iter().filter(|(_, _, b)| {
+        !matches!(
+            b.as_str(),
+            "battle" | "throwbomb" | "attack" | "disabled" | "idle"
+        )
+    }) {
+        println!("  {s} {n} {b}");
+    }
+    let left = run.health();
+    println!(
+        "Setup_005: over {} after {} played steps, his health {:?}",
+        f.ended, f.played, left
+    );
+    let left = left.expect("he stands");
+    for n in SETUP_005_FOES {
+        assert_eq!(behaviour(&run, n), "removed", "{n} beaten");
+    }
+    assert_eq!(behaviour(&run, ctl), "removed", "its controller off");
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+    (arrived, left)
+}
+
+/// openspec AS.2021: Setup_005 won by Tree Rex, swapped in at the
+/// set-down as a kid brings a Giant from ride 2: its eight, the three
+/// Chompies the controller counts with them among them, each beaten, the
+/// lobber walked down off its ledge on the way, the controller's set off.
+/// (Eruptor arriving with 183 of 290 wins or dies by how it's fought,
+/// AS.2286.)
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_setup_005_won_by_tree_rex() {
+    let (arrived, left) = setup_005_won(true);
+    assert!(left > 0.0 && left <= arrived, "{arrived} to {left}");
 }
