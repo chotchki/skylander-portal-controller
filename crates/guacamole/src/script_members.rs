@@ -1038,9 +1038,10 @@ impl ScriptWorld {
     /// fell to their deaths and its controller waited on them), and its
     /// ground's type stays -1. What the original's world does with either is
     /// unread. The test is the solid's contact alone, so it answers for any
-    /// walked actor with contact off: 205's candied apple flying to the hero
-    /// over the sea's edge (its own check, over 100 ft above its ground,
-    /// skips either way) and a frozen foe (its gravity off while frozen).
+    /// walked actor with contact off: food flying to the hero over an edge
+    /// (its own check, over 100 ft above its ground, skips either way), 203's
+    /// cranes and 209's machine parts (their walks print the same with it
+    /// off) and a frozen foe (its gravity off while frozen).
     fn void_floor(&self, h: Handle, engine: &mut dyn Engine) -> Option<Vec3> {
         let a = self.actors.get(&h)?;
         let dying = a.managed && a.active && !a.removed && a.solid.interacts_with_actors == 0;
