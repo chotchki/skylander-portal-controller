@@ -32,6 +32,9 @@ thread_local! {
     /// This test's run lists the control room's lock and plays its board, as
     /// a build with `played-lock-puzzles` does.
     static LOCK_PLAYED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This test's walk stands among Setup_010's first Chompies until one
+    /// bites (openspec AS.2150, [`level_203s_setup_010s_chompies_bite_a_hero_who_stands_among_them`]).
+    static STAND_FOR_A_BITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The story save session a host's run serves after each step, as the
     /// TV's save system does, with the store's rows: none where a test
     /// doesn't ask for it (openspec AS.1821).
@@ -2584,6 +2587,27 @@ fn level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor()
     println!("load at end: {}", load());
 }
 
+/// openspec AS.2150: Setup_010's Fire Chompies hurt a hero who stands among
+/// them. [`level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor`]'s
+/// walk, which in Setup_010 fights until the first Chompies come at him,
+/// stands with the stick let go until one bites, then fights on; split from
+/// the walks through Setup_010, whose fight hurts him or not by the
+/// session's draws.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_setup_010s_chompies_bite_a_hero_who_stands_among_them() {
+    println!("load at start: {}", load());
+    STAND_FOR_A_BITE.set(true);
+    let mut stops = Vec::new();
+    let (run, _) = to_the_boss_floor(&mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!(
+        "on the boss floor at step {}; load at end: {}",
+        run.steps,
+        load()
+    );
+}
+
 /// [`level_203s_past_the_control_rooms_lock_solved_by_the_test_to_the_boss_floor`]'s
 /// walk, its asserts with it, to the step `TEMP_trigger_boss` wakes on the
 /// boss floor (a HOOK solves the control room's lock, AS.1661), with where
@@ -2695,12 +2719,15 @@ fn to_the_boss_floor(stops: &mut Vec<String>) -> (Run, Vec3) {
         }
         crystals(run)
     };
-    // Fought until the first Chompies come at him, then stood among them
-    // with the stick let go until one of them hurts him, then fought on
-    // (openspec AS.2150): fought straight through, the session's draws
-    // decide whether a bite lands, and with 203's spike rows whole at each
-    // wake none did. A stall, no Chompy awake within 20 m for 600 steps,
-    // fails here.
+    // Fought straight through; or, where [`STAND_FOR_A_BITE`] asks, fought
+    // until the first Chompies come at him, stood among them with the stick
+    // let go until one of them hurts him, then fought on (openspec AS.2150:
+    // whether a bite lands in the fight is the session's draws', and with
+    // 203's spike rows whole at each wake two walks met a fight that never
+    // hurt him; a bite forced on every walk moved the draws of six others
+    // past their top-up bound). A stall, no Chompy awake within 20 m for
+    // 600 steps, fails there.
+    let stand = STAND_FOR_A_BITE.get();
     let chompies = &FOES_10[1..];
     let biting = |run: &Run| {
         chompies.iter().any(|f| {
@@ -2716,11 +2743,11 @@ fn to_the_boss_floor(stops: &mut Vec<String>) -> (Run, Vec3) {
         &watched,
         Vec3::new(52.0, 27.3, -268.0),
         16000,
-        &|run: &Run| done(run) || biting(run),
+        &|run: &Run| done(run) || (stand && biting(run)),
     );
     let (mut stood_hurt, mut alone) = (0u32, 0u32);
     let mut seen = run.health().unwrap_or(0.0);
-    while stood_hurt == 0 && !done(&run) {
+    while stand && stood_hurt == 0 && !done(&run) {
         let me = run.hero().pivot;
         let near = chompies.iter().any(|f| {
             let h = run.placed(f).0;
@@ -2739,10 +2766,12 @@ fn to_the_boss_floor(stops: &mut Vec<String>) -> (Run, Vec3) {
         stood_hurt += u32::from(hp < seen);
         seen = hp;
     }
-    println!(
-        "stood among Setup_010's Chompies: hurt {stood_hurt} by step {}",
-        run.steps
-    );
+    if stand {
+        println!(
+            "stood among Setup_010's Chompies: hurt {stood_hurt} by step {}",
+            run.steps
+        );
+    }
     let mut ten = fight_first(
         &mut run,
         stops,
@@ -2784,7 +2813,10 @@ fn to_the_boss_floor(stops: &mut Vec<String>) -> (Run, Vec3) {
             "{p} ran its script"
         );
     }
-    assert!(ten.hurt >= 1, "Setup_010 hurt him");
+    // Its foes' hurts, where he stood for a bite ([`STAND_FOR_A_BITE`]).
+    if stand {
+        assert!(ten.hurt >= 1, "Setup_010 hurt him");
+    }
     // Crystals first: the first set of Chompies out while the golem stands,
     // its shield gone before it dies, the fight over in about 4,200 steps
     // (4 hurts, 1 top-up, lowest 75 on the run that set this). Swinging at
@@ -2805,7 +2837,11 @@ fn to_the_boss_floor(stops: &mut Vec<String>) -> (Run, Vec3) {
         shield_gone.is_some_and(|s| s < died),
         "his shield gone before he died"
     );
-    assert!(ten.topped <= 2, "Setup_010's top-ups: {}", ten.topped);
+    // Bounded where he fights it straight through; standing for a bite
+    // takes bites a kid's fight needn't.
+    if !stand {
+        assert!(ten.topped <= 2, "Setup_010's top-ups: {}", ten.topped);
+    }
     // The activator wakes the final blocks' pad, then goes.
     let pad = "PvP_JumpPad_ON_to_final_moving_blocks";
     hold_until(&mut run, stops, (50.0, -270.0), 600, &mut |run| {
