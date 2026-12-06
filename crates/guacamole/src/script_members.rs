@@ -1016,7 +1016,18 @@ impl ScriptWorld {
         let mut actors = self.actor_bodies(engine);
         actors.extend(engine.body(h));
         let hit = guac_motion::ground::ray(engine.seam(), origin, Vec3::NEG_Y, 160.0, &actors)
-            .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors))?;
+            .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors));
+        // Nothing under it in the finder's reach and nothing over it: out
+        // over the void, where no ground ever comes. Its ground reads where
+        // it is (openspec AS.2180, stand-in ledger `void-floor`): a dying
+        // creature's own death waits on it being within a couple of feet of
+        // its ground before it takes itself off, so one a death blow knocked
+        // off 208's Setup_004 ledge fell for good, slept out of range and
+        // never left the controller's group, whose end turns the jump pads
+        // on. What the original's world does with one is unread.
+        let Some(hit) = hit else {
+            return Some((at, Vec3::Y, None));
+        };
         let normal = if hit.normal.y < -0.05 {
             -hit.normal
         } else {
@@ -13411,6 +13422,29 @@ mod fight_tests {
         let top = guac_motion::ground::ray(&e.world, centre + Vec3::Y * 3.0, Vec3::NEG_Y, 6.0, &[])
             .unwrap();
         assert!((top.point.y - 2.0 * r).abs() < 0.01, "{}", top.point);
+    }
+
+    /// openspec AS.2180: an actor out over the void (nothing under it in the
+    /// ground finder's reach, nothing over it) reads its ground where it
+    /// is, so a measurement from it to its ground is no gap; one over the
+    /// floor still reads the floor, and a sleeping one none.
+    #[test]
+    fn an_actor_out_over_the_void_reads_its_ground_where_it_is() {
+        let mut e = pit();
+        let mut w = world();
+        let mut over = chompy(Vec3::new(10.0, 6.0, 0.0), 0.0);
+        over.active = true;
+        w.actors.insert(C1, over);
+        let mut out = chompy(Vec3::new(100.0, -125.0, 0.0), 0.0);
+        out.active = true;
+        w.actors.insert(C2, out);
+        let (floor, ..) = w.ground(C1, &mut e).expect("the floor");
+        assert!(floor.y.abs() < 0.01, "over the floor: {floor}");
+        let (void, normal, material) = w.ground(C2, &mut e).expect("its own place");
+        assert_eq!(void, Vec3::new(100.0, -125.0, 0.0), "where it is");
+        assert_eq!((normal, material), (Vec3::Y, None));
+        w.actors.get_mut(&C2).unwrap().active = false;
+        assert!(w.ground(C2, &mut e).is_none(), "asleep, none");
     }
 
     /// The ray cast passes through a prop whose collision doesn't act as an
