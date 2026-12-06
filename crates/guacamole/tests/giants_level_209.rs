@@ -2491,10 +2491,12 @@ fn note_turrets(run: &Run, into: &mut std::collections::BTreeSet<(i32, i32, i32)
 /// and 200 m, else the nearest within 160 m), fire held, and with `punch`
 /// the left face every 1.5 s. Each loss: he is still hung in it and it
 /// rides again from its own start. With `until_lost` it ends at the first
-/// loss. Fails on a stall or past `cap` steps.
+/// loss; with `fire` false he holds nothing. Fails on a stall or past `cap`
+/// steps.
 fn ride_2(
     run: &mut Run,
     stops: &mut Vec<String>,
+    fire: bool,
     punch: bool,
     until_lost: bool,
     cap: u32,
@@ -2541,7 +2543,7 @@ fn ride_2(
             stops,
             c,
             right,
-            [true, punch && k % 90 == 45, false, false],
+            [fire, punch && k % 90 == 45, false, false],
         );
         let dead = matches!(
             run.vm.local(id, "dead").map(|v| run.vm.value(v)),
@@ -2719,7 +2721,7 @@ fn level_209s_first_lock_hands_him_to_the_second_machine_and_it_sets_him_down_in
     calibrate(&mut run, &mut stops);
     let start = run.at(MACHINE_2);
     // Aimed fire alone: lost to the turrets.
-    let first = ride_2(&mut run, &mut stops, false, true, 12_000);
+    let first = ride_2(&mut run, &mut stops, true, false, true, 12_000);
     println!(
         "aimed fire alone: lost {} after {} ride steps",
         first.lost, first.steps
@@ -2745,7 +2747,7 @@ fn level_209s_first_lock_hands_him_to_the_second_machine_and_it_sets_him_down_in
         Some(Value::Int(n)) => n,
         _ => 0,
     };
-    let r = ride_2(&mut run, &mut stops, true, false, 12_000);
+    let r = ride_2(&mut run, &mut stops, true, true, false, 12_000);
     println!(
         "punching: {} ride steps, lost {}, health at its lowest {}, copters killed {}",
         r.steps, r.lost, r.low, r.killed
@@ -2806,13 +2808,14 @@ const COPTER_PLATFORMS_2: [&str; 5] = [
     "Platform_Round(21)",
 ];
 
-/// openspec AS.2026: the second machine lost to aimed fire alone three
-/// times, from the level's real start as a kid plays it. Its loss resets its
+/// openspec AS.2026: the second machine lost three times by a kid who holds
+/// nothing, from the level's real start as a kid plays it. Its loss resets its
 /// canyon set, and each copter platform comes back as its file has it: no
 /// turret stands on one on any go (kept at the 0 their STARTUP writes, they
 /// woke on the next go as turret platforms: 7 turrets on go 1, 19 on go 2).
-/// Each go's turrets are as many as the first go's or fewer (a go lost
-/// sooner rides past fewer). No health written. Nothing stops.
+/// Every turret seen on any go stands on a platform whose file id carries
+/// one. (Each go's count follows how far it rode: lost sooner, it passes
+/// fewer.) No health written. Nothing stops.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_209s_second_machine_lost_comes_back_with_its_first_gos_turrets() {
@@ -2826,9 +2829,22 @@ fn level_209s_second_machine_lost_comes_back_with_its_first_gos_turrets() {
     calibrate(&mut run, &mut stops);
     let start = run.at(MACHINE_2);
     let copters: Vec<(&str, Vec3)> = COPTER_PLATFORMS_2.iter().map(|n| (*n, run.at(n))).collect();
+    // The platforms whose file id carries a turret (1: the bridges and the
+    // automaton platforms).
+    let carriers: Vec<Vec3> = run
+        .files
+        .placed
+        .iter()
+        .filter(|p| {
+            p.id == 1
+                && p.name.starts_with("Platform_")
+                && guacamole::level_209::RIDE_2_LEDGES.contains(&p.name.as_str())
+        })
+        .map(|p| Vec3::from_array(p.position))
+        .collect();
     let mut goes = Vec::new();
     for go in 1..=3 {
-        let r = ride_2(&mut run, &mut stops, false, true, 12_000);
+        let r = ride_2(&mut run, &mut stops, false, false, true, 12_000);
         let mut seen = r.turrets.clone();
         if r.lost == 1 {
             // Back at its start, the turrets that wake on the way counted.
@@ -2858,18 +2874,21 @@ fn level_209s_second_machine_lost_comes_back_with_its_first_gos_turrets() {
                     "go {go}: a turret on {n} at {t} (its place {at})"
                 );
             }
+            assert!(
+                carriers.iter().any(|c| flat(t, *c) < 12.0),
+                "go {go}: a turret at {t} on no turret platform"
+            );
         }
-        goes.push(seen.len());
+        goes.push(seen);
         if r.lost == 0 {
             break;
         }
     }
-    println!("turrets a go: {goes:?}");
-    assert!(goes.len() >= 2, "lost at least twice: {goes:?}");
-    assert!(
-        goes.iter().all(|n| *n <= goes[0]),
-        "a later go with more turrets than the first: {goes:?}"
+    println!(
+        "turrets a go: {:?}",
+        goes.iter().map(|g| g.len()).collect::<Vec<_>>()
     );
+    assert_eq!(goes.len(), 3, "lost on every go");
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
 }
