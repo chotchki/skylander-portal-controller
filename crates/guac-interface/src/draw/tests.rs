@@ -282,8 +282,9 @@ fn an_unsized_sprite_stores_its_computed_size() {
     let a = m.spawn(art);
     m.sprite_mut(a).flags &= !sflags::SIZED;
     let f = m.lay_out(&NoWorld);
-    assert_eq!(placed(&f, a).size, [16.0, 16.0], "its image's");
-    assert_eq!(m.sprite(a).size[..2], [16.0, 16.0]);
+    // Its desired size × 0.5, half its 16 by 16 image (AS.2136).
+    assert_eq!(placed(&f, a).size, [8.0, 8.0], "half its image's");
+    assert_eq!(m.sprite(a).size[..2], [8.0, 8.0]);
 }
 
 #[test]
