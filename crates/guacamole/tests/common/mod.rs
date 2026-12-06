@@ -1472,6 +1472,25 @@ pub struct Setup {
     /// and its streams, his scripts listed as a walker's, for
     /// [`Run::swap_to`] to put on the portal mid-level.
     pub spare: Option<Character>,
+    /// The session's stream of draws seeded with this in the TV's 5489's
+    /// place (openspec AS.2196): a test's way to play a walk under other
+    /// draws, as another session would. [`stream_seed`] reads it, or
+    /// `GUAC_TEST_STREAM` when it's none. Never a way to make a walk pass:
+    /// a recorded walk keeps the TV's stream.
+    pub stream: Option<u32>,
+}
+
+/// The seed a run's stream of draws starts from: the setup's
+/// ([`Setup::stream`]), else `GUAC_TEST_STREAM` (a sweep's way to play the
+/// suites' walks under other draws, openspec AS.2196), else the TV's 5489.
+pub fn stream_seed(setup: Option<u32>) -> u32 {
+    setup
+        .or_else(|| {
+            std::env::var("GUAC_TEST_STREAM")
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+        })
+        .unwrap_or(5489)
 }
 
 /// Which sleepers a run wakes with their declared locals made anew
@@ -2032,7 +2051,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             vm,
             world,
             bench,
-            generator: Generator::seeded(5489),
+            generator: Generator::seeded(stream_seed(setup.stream)),
             files,
             handles,
             next,

@@ -1016,7 +1016,29 @@ impl ScriptWorld {
         let mut actors = self.actor_bodies(engine);
         actors.extend(engine.body(h));
         let hit = guac_motion::ground::ray(engine.seam(), origin, Vec3::NEG_Y, 160.0, &actors)
-            .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors))?;
+            .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors));
+        // Standing where its pivot isn't over its ground (openspec AS.2196,
+        // stand-in ledger `footed-ground`): a creature the engine walks whose
+        // controller stands it supported, with the finder's point past the
+        // snap's reach under it or none, stands on what holds its body, so
+        // that's where its ground is. Level 208's Ice Chompy knocked up onto a
+        // ledge's lip stood on it by the edge of its round body, its pivot
+        // 3.45 m over the floor; its death waits on its ground within 1.7 ft
+        // and waited for good, holding Setup_004's controller and the yard.
+        // One over the floor its ray finds is as before.
+        let footed = a
+            .walker
+            .as_ref()
+            .and_then(|w| w.body.as_ref())
+            .is_some_and(|b| b.footing.supported);
+        if footed
+            && hit.is_none_or(|g| {
+                g.point.y > at.y || at.y - g.point.y > guac_motion::ground::SNAP_REACH
+            })
+        {
+            return Some((at, Vec3::Y, hit.and_then(|g| g.material).or(Some(1))));
+        }
+        let hit = hit?;
         let normal = if hit.normal.y < -0.05 {
             -hit.normal
         } else {
@@ -13564,6 +13586,63 @@ mod fight_tests {
         assert_eq!(void, Vec3::new(100.0, -125.0, 0.0), "where it is");
         w.actors.get_mut(&C2).unwrap().active = false;
         assert!(w.point(g2, &mut e).is_none(), "asleep, none");
+    }
+
+    /// A creature its controller stands supported where its pivot isn't over
+    /// its ground (openspec AS.2196: level 208's Ice Chompy on a ledge's lip
+    /// by the edge of its round body, the floor 3.45 m under its pivot)
+    /// measures its ground where it stands; unsupported there it measures to
+    /// the floor, and one standing over the floor measures to the floor.
+    #[test]
+    fn a_creature_standing_on_a_lip_measures_its_ground_where_it_stands() {
+        let mut e = pit();
+        let mut w = world();
+        let lip = Vec3::new(10.0, 3.45, 0.0);
+        let mut perched = chompy(lip, 0.0);
+        perched.active = true;
+        perched.solid.interacts_with_actors = 0;
+        let solid = perched.havok().expect("its sphere");
+        let mut body = Hero::actor(solid, lip, 0.0);
+        body.footing.supported = true;
+        perched.walker.as_mut().unwrap().body = Some(body);
+        w.actors.insert(C1, perched);
+        let on_floor = Vec3::new(-10.0, 0.02, 0.0);
+        let mut standing = chompy(on_floor, 0.0);
+        standing.active = true;
+        let mut body = Hero::actor(solid, on_floor, 0.0);
+        body.footing.supported = true;
+        standing.walker.as_mut().unwrap().body = Some(body);
+        w.actors.insert(C2, standing);
+        let ground_of = |w: &mut ScriptWorld, h| w.objs.value(Object::Facet(h, Facet::Ground));
+        let g1 = ground_of(&mut w, C1);
+        assert_eq!(
+            w.point(g1, &mut e),
+            Some(lip),
+            "on the lip: where it stands"
+        );
+        let (_, _, material) = w.ground(C1, &mut e).expect("its ground");
+        assert!(material.is_some(), "a ground's type");
+        let g2 = ground_of(&mut w, C2);
+        let floor = w.point(g2, &mut e).expect("the floor");
+        assert!(
+            floor.y.abs() < 0.01 && floor.x == -10.0,
+            "over the floor: {floor}"
+        );
+        let body = |w: &mut ScriptWorld| {
+            w.actors
+                .get_mut(&C1)
+                .and_then(|a| a.walker.as_mut())
+                .and_then(|k| k.body.as_mut())
+                .unwrap()
+                .footing
+                .supported = false;
+        };
+        body(&mut w);
+        let fell = w.point(g1, &mut e).expect("the floor");
+        assert!(
+            fell.y.abs() < 0.01,
+            "unsupported: the floor under it, {fell}"
+        );
     }
 
     /// The ray cast passes through a prop whose collision doesn't act as an
