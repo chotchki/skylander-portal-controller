@@ -8539,3 +8539,173 @@ fn level_205s_far_yards_waves_knock_him_off_its_edge_and_back() {
     assert!(!setbacks.is_empty(), "no hit knocked him past the edge");
     assert!(lowest > 40.0, "he fell: lowest {lowest}");
 }
+
+/// openspec AS.2195 (the as-205-posts review: a Giant held in the alley
+/// before the shop that holds the key door's button) as a kid's order leaves
+/// the town: past Setup_004's end, with Tree Rex swapped in where it ended.
+/// `Cali_Town` stands in that alley only until Setup_004 starts (her
+/// placement's place; her intro walks her out to the street), so she's at
+/// her talk place now. What closes the alley from the street is the town's
+/// block at its path's end, where Setup_004's checker needs it: a Giant
+/// steered at the shop from the street stays east of it, as any hero does.
+/// The way in is the level's other one: up the north-west ramp, along the
+/// north street over the block, up the key ledge's ramp and off its north
+/// side into the pocket by Auric's door, round the bench, in, the button's
+/// crowd broken by his attacks, onto the button: the key door's post off.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_a_giant_reaches_the_shops_button_by_the_key_ledge_after_setup_004() {
+    const POST: &str = "Spike_Gate_Wooden_Template(1)";
+    println!("load at start: {}", load());
+    let AtCali {
+        at:
+            AtSetup002sEnd {
+                mut run,
+                mut stops,
+                mut scenes,
+                mut trail,
+                ..
+            },
+        ..
+    } = on_to_setup_004s_end(Setup {
+        spare: Some(TREE_REX),
+        ..setup()
+    });
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    let cali = run.at("Cali_Town");
+    let her_place = run_waypoints()[1];
+    println!("Setup_004's end at step {}; Cali at {cali}", run.steps);
+    assert!(
+        flat(cali, her_place) < 1.0,
+        "Cali at her talk place, out of the alley: {cali}"
+    );
+    let block = run.at(TOWN_BLOCK);
+    let checker = run.at("Setup_004_Pushblock_Checker");
+    assert!(
+        flat(block, checker) < 1.0,
+        "the town's block at its end: {block}"
+    );
+    run.swap_to().unwrap_or_else(|h| panic!("the swap: {h}"));
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_eq!(run.toy, TREE_REX.toy, "Tree Rex in");
+    assert!(wider_than_eruptor(&run) > 1.0, "a Giant's body");
+    let inside = |r: &Run| r.hero().pivot.y < -250.0;
+    // By the key door's house (put there in the town as Setup_004's end
+    // leaves it), then on the stick along the street at the shop: the
+    // block holds him east of it.
+    run.put(Vec3::new(-14.22, 33.2, -29.45), 270.0);
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    head_for(
+        &mut run,
+        &mut stops,
+        Vec3::new(-30.0, 33.2, -30.0),
+        900,
+        false,
+        &inside,
+    );
+    head_for(
+        &mut run,
+        &mut stops,
+        Vec3::new(-36.0, 33.1, -30.2),
+        900,
+        false,
+        &inside,
+    );
+    let reached = head_for(
+        &mut run,
+        &mut stops,
+        Vec3::new(-49.8, 33.0, -31.6),
+        900,
+        false,
+        &inside,
+    );
+    let held = run.hero().pivot;
+    println!("from the street at the shop: held at {held}");
+    assert!(
+        !reached && !inside(&run),
+        "past the block from the street: {held}"
+    );
+    assert!(
+        held.x > block.x + 2.0,
+        "held east of the block: {held} (it at {block})"
+    );
+    // The way in: from there to the north-west ramp's foot, then up over
+    // the block onto the key ledge and down into the pocket.
+    walk_to(
+        &mut run,
+        &mut stops,
+        &mut scenes,
+        &mut trail,
+        NORTH_WEST_RAMP_FOOT,
+        1.5,
+    );
+    assert!(
+        go_by(
+            &mut run,
+            &mut stops,
+            &mut scenes,
+            &mut trail,
+            &UP_TO_THE_TOP_KEY,
+            600
+        ),
+        "up to the key's ledge at {}",
+        run.hero().pivot
+    );
+    println!(
+        "on the key's ledge at {}, step {}",
+        run.hero().pivot,
+        run.steps
+    );
+    assert!(
+        go_by(
+            &mut run,
+            &mut stops,
+            &mut scenes,
+            &mut trail,
+            &OFF_THE_KEYS_LEDGE[..2],
+            600
+        ),
+        "into the pocket at {}",
+        run.hero().pivot
+    );
+    println!("in the pocket at {}, step {}", run.hero().pivot, run.steps);
+    head_for(
+        &mut run,
+        &mut stops,
+        Vec3::new(-49.8, 33.0, -31.6),
+        600,
+        false,
+        &inside,
+    );
+    let door = run.at("Interior_Door(5)");
+    head_for(&mut run, &mut stops, door, 900, false, &inside);
+    assert!(inside(&run), "into the shop: {}", run.hero().pivot);
+    println!("in the shop at step {}", run.steps);
+    for _ in 0..90 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let button = run.at("SpecialButton");
+    let off = head_for(&mut run, &mut stops, button, 3000, true, &|r| {
+        behaviour(r, POST) == "removed"
+    }) && {
+        let mut k = 0;
+        while behaviour(&run, POST) != "removed" && k < 1500 {
+            still(&mut run, &mut stops, [false; 4]);
+            k += 1;
+        }
+        behaviour(&run, POST) == "removed"
+    };
+    println!(
+        "the post {} at step {}, him at {}",
+        behaviour(&run, POST),
+        run.steps,
+        run.hero().pivot
+    );
+    assert!(off, "the key door's post off by the shop's button");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
