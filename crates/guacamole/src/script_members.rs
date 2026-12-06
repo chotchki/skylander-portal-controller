@@ -1016,24 +1016,32 @@ impl ScriptWorld {
         let mut actors = self.actor_bodies(engine);
         actors.extend(engine.body(h));
         let hit = guac_motion::ground::ray(engine.seam(), origin, Vec3::NEG_Y, 160.0, &actors)
-            .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors));
-        // Nothing under it in the finder's reach and nothing over it: out
-        // over the void, where no ground ever comes. Its ground reads where
-        // it is (openspec AS.2180, stand-in ledger `void-floor`): a dying
-        // creature's own death waits on it being within a couple of feet of
-        // its ground before it takes itself off, so one a death blow knocked
-        // off 208's Setup_004 ledge fell for good, slept out of range and
-        // never left the controller's group, whose end turns the jump pads
-        // on. What the original's world does with one is unread.
-        let Some(hit) = hit else {
-            return Some((at, Vec3::Y, None));
-        };
+            .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors))?;
         let normal = if hit.normal.y < -0.05 {
             -hit.normal
         } else {
             hit.normal
         };
         Some((hit.point, normal, hit.material))
+    }
+
+    /// Where a measurement to a dying creature's ground is taken to when it
+    /// has none (nothing under it in the ground finder's reach, nothing over
+    /// it): out over the void, where it is (openspec AS.2180, stand-in ledger
+    /// `void-floor`). Dying is what its death does first: a creature the
+    /// engine walks whose solid no longer meets actors. Its death waits on it
+    /// being within a couple of feet of its ground before it takes itself
+    /// off, so one a death blow knocked off 208's Setup_004 ledge fell for
+    /// good, slept out of range and never left the controller's group, whose
+    /// end turns the jump pads on. A living foe over a pit keeps no ground and
+    /// no point (given one, 208's big battle's foes knocked over its pit never
+    /// fell to their deaths and its controller waited on them), and its
+    /// ground's type stays -1. What the original's world does with either is
+    /// unread.
+    fn void_floor(&self, h: Handle, engine: &mut dyn Engine) -> Option<Vec3> {
+        let a = self.actors.get(&h)?;
+        let dying = a.managed && a.active && !a.removed && a.solid.interacts_with_actors == 0;
+        (engine.hero(h).is_none() && dying).then_some(a.position)
     }
 
     /// Where a measurement taken from `v` is taken from.
@@ -1051,7 +1059,8 @@ impl ScriptWorld {
             Some(Object::Facet(a, Facet::Ground)) => self
                 .ground(a, engine)
                 .map(|g| g.0)
-                .or_else(|| fall_point(engine.hero(a)?)),
+                .or_else(|| fall_point(engine.hero(a)?))
+                .or_else(|| self.void_floor(a, engine)),
             Some(Object::RayStart) => Some(self.ray.start),
             Some(Object::RayEnd) => Some(self.ray.end),
             Some(Object::RayCast) => self.ray_contact(engine).map(|c| c.0),
@@ -13424,12 +13433,14 @@ mod fight_tests {
         assert!((top.point.y - 2.0 * r).abs() < 0.01, "{}", top.point);
     }
 
-    /// openspec AS.2180: an actor out over the void (nothing under it in the
-    /// ground finder's reach, nothing over it) reads its ground where it
-    /// is, so a measurement from it to its ground is no gap; one over the
-    /// floor still reads the floor, and a sleeping one none.
+    /// openspec AS.2180: a measurement to the ground of a dying creature
+    /// (its solid meeting actors no more) out over the void (nothing under it
+    /// in the ground finder's reach, nothing over it) is taken to where it
+    /// is, while its ground itself stays none; a living one there has no
+    /// point, one over the floor still measures to the floor, and a sleeping
+    /// one has none.
     #[test]
-    fn an_actor_out_over_the_void_reads_its_ground_where_it_is() {
+    fn a_dying_creature_out_over_the_void_measures_its_ground_where_it_is() {
         let mut e = pit();
         let mut w = world();
         let mut over = chompy(Vec3::new(10.0, 6.0, 0.0), 0.0);
@@ -13438,13 +13449,22 @@ mod fight_tests {
         let mut out = chompy(Vec3::new(100.0, -125.0, 0.0), 0.0);
         out.active = true;
         w.actors.insert(C2, out);
-        let (floor, ..) = w.ground(C1, &mut e).expect("the floor");
+        let ground_of = |w: &mut ScriptWorld, h| w.objs.value(Object::Facet(h, Facet::Ground));
+        let g1 = ground_of(&mut w, C1);
+        let floor = w.point(g1, &mut e).expect("the floor");
         assert!(floor.y.abs() < 0.01, "over the floor: {floor}");
-        let (void, normal, material) = w.ground(C2, &mut e).expect("its own place");
+        assert!(
+            w.ground(C2, &mut e).is_none(),
+            "out over the void: no ground"
+        );
+        let g2 = ground_of(&mut w, C2);
+        w.actors.get_mut(&C2).unwrap().solid.interacts_with_actors = 1;
+        assert!(w.point(g2, &mut e).is_none(), "living: none");
+        w.actors.get_mut(&C2).unwrap().solid.interacts_with_actors = 0;
+        let void = w.point(g2, &mut e).expect("its own place");
         assert_eq!(void, Vec3::new(100.0, -125.0, 0.0), "where it is");
-        assert_eq!((normal, material), (Vec3::Y, None));
         w.actors.get_mut(&C2).unwrap().active = false;
-        assert!(w.ground(C2, &mut e).is_none(), "asleep, none");
+        assert!(w.point(g2, &mut e).is_none(), "asleep, none");
     }
 
     /// The ray cast passes through a prop whose collision doesn't act as an
