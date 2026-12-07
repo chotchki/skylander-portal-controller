@@ -1013,10 +1013,15 @@ impl ScriptWorld {
         // stood. Level 205's east push block, woken in its pit, read its
         // own top 0.2 m under it, took itself for no block in a pit and
         // hung 3.7 m over the street's gap, the bridge gone.
+        // A prop that doesn't act as an actor surface (a trunk, a barrel)
+        // is no one's ground, as the ray cast passes it (openspec AS.2073):
+        // a projectile aimed at one reads the ground under it, and with the
+        // prop's top for ground Chill's javelin flew 3 ft over every trunk.
         let mut actors = self.actor_bodies(engine);
         actors.extend(engine.body(h));
-        let hit = guac_motion::ground::ray(engine.seam(), origin, Vec3::NEG_Y, 160.0, &actors)
-            .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors));
+        let hit = self
+            .surface_ray(engine, origin, Vec3::NEG_Y, 160.0, actors.clone())
+            .or_else(|| self.surface_ray(engine, origin, Vec3::Y, 80.0, actors));
         // Dying where its pivot isn't over its ground (openspec AS.2196,
         // stand-in ledger `footed-ground`): a creature the engine walks whose
         // solid meets actors no more (its death's first act, as
@@ -1029,7 +1034,11 @@ impl ScriptWorld {
         // holding Setup_004's controller and the yard. A living one there
         // reads the floor as before: given to them, two of 205's Cyclopes on
         // a lip in Setup_003's fight read it and every later step of that
-        // walk moved.
+        // walk moved. The two rules meet on a prop that doesn't act as an
+        // actor surface: the ray passes it, so a dying body resting on a
+        // trunk finds the floor under the trunk past the snap's reach and
+        // reads its ground where it rests, on the trunk; a living one or a
+        // still prop reads the floor.
         let footed = a.solid.interacts_with_actors == 0
             && a.walker
                 .as_ref()
@@ -8423,6 +8432,9 @@ mod tests {
         for h in [BLOCK, OTHER] {
             let mut a = Actor::blank();
             a.position = Vec3::new(0.0, 3.7, 0.0);
+            // Every push block on the disc acts as an actor surface: what
+            // another reads as its ground (AS.2073).
+            a.solid.acts_as_actor_surface = 1;
             w.actors.insert(h, a);
         }
         let y = |w: &ScriptWorld, e: &mut Lifted, h| w.ground(h, e).map(|g| g.0.y);
@@ -13657,6 +13669,50 @@ mod fight_tests {
         );
     }
 
+    /// Where `surface-ground` meets `footed-ground` (openspec AS.2214): the
+    /// ground finder passes a barrel (its collision doesn't act as an actor
+    /// surface), so a dying creature its controller stands on the barrel's
+    /// top finds the floor 2 m under its pivot, past the snap's reach, and
+    /// measures its ground where it rests; a living one there, or a still
+    /// prop, measures to the floor under the barrel.
+    #[test]
+    fn a_dying_creature_resting_on_a_barrel_measures_its_ground_where_it_rests() {
+        let mut e = pit();
+        e.world
+            .set_body(&Body {
+                id: BodyId(31),
+                kind: BodyKind::Kinematic,
+                pose: Pose::at(Vec3::new(0.0, 1.0, 3.0)),
+                collider: Collider::Convex(Shape::Box {
+                    half_extents: Vec3::new(1.0, 1.0, 1.0),
+                    margin: 0.0,
+                }),
+            })
+            .unwrap();
+        e.bodies.insert(C3, BodyId(31));
+        let mut w = world();
+        let mut barrel = Actor::blank();
+        barrel.position = Vec3::new(0.0, 0.0, 3.0);
+        w.actors.insert(C3, barrel);
+        let top = Vec3::new(0.0, 2.0, 3.0);
+        let mut resting = chompy(top, 0.0);
+        resting.active = true;
+        resting.solid.interacts_with_actors = 0;
+        let solid = resting.havok().expect("its sphere");
+        let mut body = Hero::actor(solid, top, 0.0);
+        body.footing.supported = true;
+        resting.walker.as_mut().unwrap().body = Some(body);
+        w.actors.insert(C1, resting);
+        let (dying, ..) = w.ground(C1, &mut e).expect("its ground");
+        assert_eq!(dying, top, "dying on the barrel: where it rests");
+        w.actors.get_mut(&C1).unwrap().solid.interacts_with_actors = 1;
+        let (living, ..) = w.ground(C1, &mut e).expect("the floor");
+        assert!(
+            living.y.abs() < 0.01,
+            "living on the barrel: the floor under it, {living}"
+        );
+    }
+
     /// The ray cast passes through a prop whose collision doesn't act as an
     /// actor surface (a barrel) to what's past it, and stops on one whose
     /// does (a wall); the ground finder still stands on either (AH.21's
@@ -13703,13 +13759,22 @@ mod fight_tests {
         };
         let (wall, _) = w.ray_contact(&mut e).expect("the wall");
         assert!((wall.z - (3.0 - half.z)).abs() < 0.01, "{wall}");
-        // The ground finder stands on the barrel either way.
+        // The ground finder takes the same rule (openspec AS.2073): over the
+        // barrel its ground is the floor under it, over the wall its top.
+        // A projectile aimed at a trunk reads the ground under the trunk,
+        // and stood on its top Chill's javelin held 3 ft over every one.
         w.actors.get_mut(&C3).unwrap().solid.acts_as_actor_surface = 0;
         let mut over = Actor::blank();
         over.position = Vec3::new(0.0, 3.0, 3.0);
         w.actors.insert(C2, over);
         let (ground, ..) = w.ground(C2, &mut e).expect("ground");
-        assert!((ground.y - 2.0).abs() < 0.01, "{ground}");
+        assert!(
+            ground.y.abs() < 0.01,
+            "the floor under the barrel: {ground}"
+        );
+        w.actors.get_mut(&C3).unwrap().solid.acts_as_actor_surface = 1;
+        let (ground, ..) = w.ground(C2, &mut e).expect("ground");
+        assert!((ground.y - 2.0).abs() < 0.01, "the wall's top: {ground}");
     }
 
     /// The review of AH.18: `turn to` a hero turns him at once, his facing
