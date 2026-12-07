@@ -694,7 +694,128 @@ pub const WAY: crate::scripts::Encounter = crate::scripts::Encounter {
 
 /// What Level 203 leaves off the list on purpose, each with its box
 /// ([`crate::off_list`], openspec AV.1).
-pub const OFF_LIST: &[crate::off_list::Excused] = &[];
+pub const OFF_LIST: &[crate::off_list::Excused] = &[
+    crate::off_list::Excused {
+        what: "Auric_203",
+        why: "the shop template, read not run",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "CardGame_Criggler",
+        why: "the card game template, read not run",
+        owner: "AS.364",
+    },
+    crate::off_list::Excused {
+        what: "CutsceneHandler",
+        why: "the cutscene manager, unread",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Template_control_room",
+        why: "played with the lock feature",
+        owner: "AS.1690",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Template_hidden_start",
+        why: "a lock not played",
+        owner: "AS.1695",
+    },
+    crate::off_list::Excused {
+        what: "PvP_JumpPad_start_hidden",
+        why: "a hidden jump pad the intro holds",
+        owner: "AV.32",
+    },
+    crate::off_list::Excused {
+        what: "Spyro_LevelInitializer",
+        why: "the level initializer, unread",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "Titan_Floor(Template)_203(1)",
+        why: "a Titan floor a setup wakes",
+        owner: "AV.32",
+    },
+    crate::off_list::Excused {
+        what: "combat watcher 2",
+        why: "a sound watcher",
+        owner: "AS.2409",
+    },
+    crate::off_list::Excused {
+        what: "combat watcher 6",
+        why: "a sound watcher",
+        owner: "AS.2409",
+    },
+    crate::off_list::Excused {
+        what: "drill_block_big_block",
+        why: "held by the intro, unread",
+        owner: "AV.32",
+    },
+    crate::off_list::Excused {
+        what: "gourd_01(10)",
+        why: "a gourd",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "gourd_01(3)",
+        why: "a gourd",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "gourd_01(5)",
+        why: "a gourd",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "gourd_01(6)",
+        why: "a gourd",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "gourd_01(9)",
+        why: "a gourd",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "gourd_03(5)",
+        why: "a gourd",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "molekin_inside_control_room_01",
+        why: "a control room Mole",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "molekin_inside_control_room_02",
+        why: "a control room Mole",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "molekin_outside_control_room_02",
+        why: "a control room Mole",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "reset_point_ON_11",
+        why: "a reset point off the listing, unread",
+        owner: "AV.32",
+    },
+    crate::off_list::Excused {
+        what: "reset_point_ON_12",
+        why: "a reset point off the listing, unread",
+        owner: "AV.32",
+    },
+    crate::off_list::Excused {
+        what: "reset_point_ON_13",
+        why: "a reset point off the listing, unread",
+        owner: "AV.32",
+    },
+    crate::off_list::Excused {
+        what: "reset_point_ON_15",
+        why: "a reset point off the listing, unread",
+        owner: "AV.32",
+    },
+];
 
 #[cfg(test)]
 mod tests {

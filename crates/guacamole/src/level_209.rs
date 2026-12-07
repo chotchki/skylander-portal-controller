@@ -531,46 +531,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.2411",
     },
     crate::off_list::Excused {
-        what: "Destroyed_Part_3",
-        why: "a won lock's pieces",
-        owner: "AS.2408",
-    },
-    crate::off_list::Excused {
-        what: "Destroyed_Part_7",
-        why: "a won lock's pieces",
-        owner: "AS.2408",
-    },
-    crate::off_list::Excused {
-        what: "Destroyed_Part_Bolt",
-        why: "a won lock's pieces",
-        owner: "AS.2408",
-    },
-    crate::off_list::Excused {
-        what: "Destroyed_Part_Bolt_no_bounce",
-        why: "a won lock's pieces",
-        owner: "AS.2408",
-    },
-    crate::off_list::Excused {
-        what: "Destroyed_Part_Monster",
-        why: "a won lock's pieces",
-        owner: "AS.2408",
-    },
-    crate::off_list::Excused {
-        what: "Destroyed_Part_Nut",
-        why: "a won lock's pieces",
-        owner: "AS.2408",
-    },
-    crate::off_list::Excused {
-        what: "Destroyed_Part_Nut_no_bounce",
-        why: "a won lock's pieces",
-        owner: "AS.2408",
-    },
-    crate::off_list::Excused {
-        what: "Destroyed_Part_Spring",
-        why: "a won lock's pieces",
-        owner: "AS.2408",
-    },
-    crate::off_list::Excused {
         what: "Door_Lock_Intact_Ruins",
         why: "a key door's lock",
         owner: "AS.2414",

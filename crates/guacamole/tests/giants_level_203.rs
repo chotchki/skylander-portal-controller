@@ -4183,6 +4183,18 @@ fn level_203s_control_rooms_lock_won_on_its_board_and_into_the_room() {
         &mut |run| pressed |= behaviour(run, "button_control_room") == "simple camera pan",
     );
     assert!(pressed, "the button pressed");
+    // openspec AS.2407: the lock's burst pieces fly and go. Off the listing
+    // each stood where the lock burst.
+    let pieces: Vec<(String, bool)> = run
+        .world
+        .clones()
+        .into_iter()
+        .map(|c| (run.world.name(c), run.world.removed(c)))
+        .filter(|(n, _)| n.starts_with("Destroyed_Part_"))
+        .collect();
+    println!("the lock's pieces (name, gone): {pieces:?}");
+    assert!(!pieces.is_empty(), "no piece made");
+    assert!(pieces.iter().all(|(_, gone)| *gone), "{pieces:?}");
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
