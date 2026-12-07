@@ -1750,7 +1750,19 @@ fn coil_and_way_west(run: &mut Run, stops: &mut Vec<String>) {
     // The fence still: held at its wall across the corridor, hurt.
     for z in [682.3, 677.5, 687.0] {
         let hp = run.health().unwrap();
-        let (least, hurts) = push_at(run, stops, Vec3::new(100.0, 23.0, z), 70);
+        let (mut least, mut hurts) = push_at(run, stops, Vec3::new(100.0, 23.0, z), 70);
+        // Leaned on till its first touch, up to 80 steps more (openspec
+        // AS.2379: under another session's draws he can reach the wall
+        // later, at step 74 with `Setup::stream` 1; with the TV's stream the
+        // first touch comes by step 58, so its walk is the same).
+        for i in 0..80 {
+            if !hurts.is_empty() {
+                break;
+            }
+            let (l, h) = push_at(run, stops, Vec3::new(100.0, 23.0, z), 1);
+            least = least.min(l);
+            hurts = h.into_iter().map(|(_, x, hp)| (70 + i, x, hp)).collect();
+        }
         println!("into the still fence at z {z}: least x {least:.2}, hurts {hurts:?}");
         assert!(least > 129.4, "held east of the fence at z {z}: {least}");
         assert!(run.health().unwrap() < hp, "its touch hurt at z {z}");
