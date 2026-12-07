@@ -1082,16 +1082,21 @@ fn setup_001_won(character: Option<Character>) {
         "the lobber's intro: {:?}",
         f.scenes
     );
+    // Each turned on him, but one he may fell from idle first (as-209-area2:
+    // with ride 1's copter platform given its file's id back at its reset,
+    // Eruptor fells Chompy (1) in one blow before it does). `disabled`
+    // doesn't count: the lobber's intro sets every awake foe so before any
+    // blow (the as-209-area2 review).
+    let turned: Vec<&str> = SETUP_001_FOES
+        .into_iter()
+        .filter(|n| f.log.iter().any(|(_, m, b)| m == n && b == "battle"))
+        .collect();
+    assert!(turned.contains(&SETUP_001_FOES[0]), "the lobber fought him");
+    assert!(
+        turned.len() + 1 >= SETUP_001_FOES.len(),
+        "turned on him: {turned:?}"
+    );
     for n in SETUP_001_FOES {
-        // In the fight: at him, or hit by him first (as-209-area2: with
-        // ride 1's copter platform given its file's id back at its reset,
-        // Eruptor fells Chompy (1) from idle before it turns on him).
-        assert!(
-            f.log
-                .iter()
-                .any(|(_, m, b)| m == n && matches!(b.as_str(), "battle" | "disabled")),
-            "{n} in the fight"
-        );
         assert_eq!(behaviour(&run, n), "removed", "{n} beaten");
     }
     assert!(f.health.1 > 0.0, "he stands: {:?}", f.health);
