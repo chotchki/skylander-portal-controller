@@ -875,6 +875,11 @@ pub(crate) struct OrbShot {
 pub(crate) struct CreaturesReport {
     pub creatures: Vec<CreatureShot>,
     pub woken: Vec<WokenShot>,
+    /// What the run's listed scripts reached off the list, a line a pair,
+    /// each excused by its level's box or not (openspec AV.1,
+    /// [`guacamole::off_list::lines`]): a capture's note of what was inert
+    /// around it.
+    pub off_list: Vec<String>,
     pub spawned: Vec<SpawnShot>,
     /// The orbs out (openspec AH.20's control), for a driver to walk to.
     pub orbs: Vec<OrbShot>,
@@ -1047,6 +1052,9 @@ impl CreatureShots<'_, '_> {
             drawn: self.drawn.as_ref().map_or(0, |d| d.0.len()),
             ..report(&rt.vm, world)
         };
+        if let Some(level) = self.level.as_deref().and_then(Level::name) {
+            out.off_list = guacamole::off_list::lines(&rt.vm, level);
+        }
         let heroes: Vec<Vec3> = self.heroes.iter().map(|h| h.hero.pivot).collect();
         out.bodies = bodies_near(
             &heroes,
@@ -1251,6 +1259,7 @@ pub(crate) fn report(vm: &guac_script::Vm, world: &ScriptWorld) -> CreaturesRepo
     CreaturesReport {
         creatures,
         woken,
+        off_list: Vec::new(),
         spawned,
         orbs,
         orbs_drawn: 0,

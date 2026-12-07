@@ -913,6 +913,7 @@ mod host;
 mod ids;
 pub mod members;
 mod program;
+mod reach;
 mod slide;
 mod stall;
 mod value;
@@ -940,4 +941,5 @@ pub use vm::{
     AnewOnWake, CALLS_KEPT, CallRecord, Config, DEFAULT_BUDGET, Halt, Handle, LogLine, Mode,
     Native, PlacementId, Precision, Reason, Recorded, SLIDERS, StepReport, TICK_SECONDS, Vm,
 };
+pub use reach::{How, OffList, Reach};
 pub use whitelist::{Listed, Whitelist};

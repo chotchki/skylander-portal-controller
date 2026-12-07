@@ -373,6 +373,32 @@ pub struct Run {
     /// Who [`Run::swap_to`] took off, for [`Run::swap_back`]: his toy, load
     /// file, unit, template and hands.
     pub swapped_from: Option<(u16, &'static str, u16, Obj, guacamole::hands::Rig)>,
+    /// The level's archive (openspec AV.1): whose allowance
+    /// (`guacamole::off_list`) excuses what the run reached off the list.
+    pub level: String,
+}
+
+/// A run ends failing on each reach off the list its level's allowance
+/// doesn't excuse (openspec AV.1): every row named, so one run shows a
+/// level's whole backlog. A test already failing keeps its own message.
+impl Drop for Run {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let rows = guacamole::off_list::unexcused(&self.vm, &self.level);
+        if rows.is_empty() {
+            return;
+        }
+        let list: Vec<String> = rows.iter().map(|r| format!("  {r}")).collect();
+        panic!(
+            "{} reach(es) off {}'s list that its allowance doesn't excuse \
+             (guacamole::off_list, openspec AV.1):\n{}",
+            rows.len(),
+            self.level,
+            list.join("\n")
+        );
+    }
 }
 
 /// His model's turn off his facing alone for a recorded `[tilt, heading,
@@ -2157,6 +2183,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             spare,
             template,
             swapped_from: None,
+            level: level.to_owned(),
         },
         found,
     )

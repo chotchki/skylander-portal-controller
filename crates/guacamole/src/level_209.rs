@@ -511,6 +511,11 @@ pub const WAY_5: Encounter = Encounter {
     steered: &[],
 };
 
+
+/// What Level 209 leaves off the list on purpose, each with its box
+/// ([`crate::off_list`], openspec AV.1).
+pub const OFF_LIST: &[crate::off_list::Excused] = &[];
+
 #[cfg(test)]
 mod tests {
     use super::*;

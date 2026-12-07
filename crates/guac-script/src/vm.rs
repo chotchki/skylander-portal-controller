@@ -15,6 +15,7 @@ use crate::program::{
     Container, Contents, Decl, DefId, DefKind, Elem, Global, GlobalId, Ins, LiteralClass, Obj,
     OpId, Operand, OperandId, Param, Program, ScriptId, Sym, Tag,
 };
+use crate::reach::{How, OffList};
 use crate::slide::{between, eased};
 use crate::value::{ArithFault, Value, arith_in, compare, convert, random_colour, random_literal};
 use crate::whitelist::{Listed, Whitelist};
@@ -86,6 +87,10 @@ pub struct Config {
     /// shutdown has run (crate docs, The tick; openspec AS.233): every
     /// script's, as the original's, by default.
     pub anew_on_wake: AnewOnWake,
+    /// Whether [`Vm::off_list`] also keeps the engine members read and
+    /// written on an inert placement ([`How::Read`], [`How::Wrote`]): a
+    /// census's switch, off by default (openspec AV.1).
+    pub reach_members: bool,
 }
 
 /// How many watched calls [`Vm::watched_calls`] keeps.
@@ -158,6 +163,7 @@ impl Config {
             tick_seconds: TICK_SECONDS,
             answered: Vec::new(),
             anew_on_wake: AnewOnWake::Every,
+            reach_members: false,
         }
     }
 }
@@ -894,6 +900,13 @@ pub struct Vm {
     /// The stretches run apart ([`Vm::run_span_apart`]) that stopped in
     /// play mode, by placement and first position: they don't run again.
     spans_stopped: HashMap<(PlacementId, u32), Halt>,
+    /// The handles of the placements added inert (openspec AV.1).
+    inert_handles: HashSet<Handle>,
+    /// Who spawned each clone not added yet, by the clone's handle: whose
+    /// reach a clone added inert is ([`How::Cloned`]).
+    spawned_by: HashMap<Handle, Handle>,
+    /// What listed scripts reached off the whitelist ([`Vm::off_list`]).
+    off_list: OffList,
 }
 
 /// A `slide value` under way: where it writes, from what to what, over how
@@ -996,6 +1009,9 @@ impl Vm {
             slid: false,
             sliding: false,
             spans_stopped: HashMap::new(),
+            inert_handles: HashSet::new(),
+            spawned_by: HashMap::new(),
+            off_list: OffList::default(),
             run: Run {
                 placement: None,
                 ctx: 0,
@@ -1045,11 +1061,23 @@ impl Vm {
             .map_or("", |s| s.name.as_str());
         let listing = self.config.whitelist.listing(name, script_name);
         let inert = listing == Listed::Off;
+        let spawner = self.spawned_by.remove(&handle);
         if inert {
             self.log.push(LogLine {
                 placement: Some(handle),
                 text: format!("{name}: off the whitelist ({script_name}), inert"),
             });
+            self.inert_handles.insert(handle);
+            // A clone of a template off the list, made by a listed script
+            // (openspec AV.1).
+            if let Some(by) = spawner {
+                let by = self.name_of_handle(by);
+                let script_name = script_name.to_owned();
+                self.off_list
+                    .note(&by, name, &script_name, How::Cloned, self.steps);
+            }
+        } else {
+            self.inert_handles.remove(&handle);
         }
         self.placements.push(Placement {
             handle,
@@ -1608,6 +1636,96 @@ impl Vm {
     /// Whether the placement is asleep (inactive).
     pub fn asleep(&self, id: PlacementId) -> bool {
         self.placements.get(id as usize).is_some_and(|p| p.asleep)
+    }
+
+    /// What listed scripts reached off the whitelist so far, one row per
+    /// pair, in the order first reached (openspec AV.1; [`crate::reach`]).
+    pub fn off_list(&self) -> &OffList {
+        &self.off_list
+    }
+
+    /// Whether the placement under `handle` was added inert.
+    pub fn is_inert_handle(&self, handle: Handle) -> bool {
+        self.inert_handles.contains(&handle)
+    }
+
+    /// Whether the VM holds a placement under `handle`.
+    pub fn holds_handle(&self, handle: Handle) -> bool {
+        self.handles.contains_key(&handle)
+    }
+
+    /// The embedder's wake of an inert placement ([`How::Woken`]): `by`'s
+    /// script wrote the range or buffer that wakes `what` by the activity
+    /// rule. Nothing when `what` isn't inert.
+    pub fn note_woken(&mut self, by: Handle, what: Handle) {
+        if !self.inert_handles.contains(&what) {
+            return;
+        }
+        let by = self.name_of_handle(by);
+        self.note_reach_by(&by, what, How::Woken);
+    }
+
+    /// The name of the placement under `handle`, empty for none.
+    fn name_of_handle(&self, handle: Handle) -> String {
+        self.handles
+            .get(&handle)
+            .and_then(|&id| self.placements.get(id as usize))
+            .map_or_else(String::new, |p| p.name.clone())
+    }
+
+    /// `what`, inert, reached `how` by the running placement.
+    fn note_reach(&mut self, what: Handle, how: How) {
+        if !self.inert_handles.contains(&what) {
+            return;
+        }
+        if !how.counts() && !self.config.reach_members {
+            return;
+        }
+        let by = self
+            .run
+            .placement
+            .and_then(|id| self.placements.get(id as usize))
+            .map_or_else(String::new, |p| p.name.clone());
+        self.note_reach_by(&by, what, how);
+    }
+
+    fn note_reach_by(&mut self, by: &str, what: Handle, how: How) {
+        let Some(p) = self
+            .handles
+            .get(&what)
+            .and_then(|&id| self.placements.get(id as usize))
+        else {
+            return;
+        };
+        let script = self
+            .program
+            .scripts
+            .get(p.script as usize)
+            .map_or("", |s| s.name.as_str());
+        self.off_list.note(by, &p.name, script, how, self.steps);
+    }
+
+    /// Each inert placement set `s` holds, reached [`How::Held`].
+    fn note_held(&mut self, s: u32) {
+        if self.inert_handles.is_empty() {
+            return;
+        }
+        let Some(set) = self.sets.get(s as usize) else {
+            return;
+        };
+        let held: Vec<Handle> = set
+            .elems
+            .iter()
+            .filter_map(|v| match *v {
+                Value::Entity(h) => Some(h),
+                Value::Object(o) => self.objects.get(&o).copied(),
+                _ => None,
+            })
+            .filter(|h| self.inert_handles.contains(h))
+            .collect();
+        for h in held {
+            self.note_reach(h, How::Held);
+        }
     }
 
     /// The placements that are inert, off the whitelist.
@@ -3127,6 +3245,7 @@ impl Vm {
                 // read, as a value check does (openspec AS.57: 214's tool
                 // spawner asks the next check of its bomb's clones so).
                 self.op_state.entry(op).or_default().cached = Some(Value::Set(s));
+                self.note_held(s);
                 let r = self.rhs_ref(program, *rhs, None, host)?;
                 self.materialize(r);
                 if !self.membership(s, r, *code) {
@@ -3235,6 +3354,8 @@ impl Vm {
         if let Value::Entity(h) = owner
             && let Some(&pid) = self.handles.get(&h)
         {
+            // A variable on one off the list (openspec AV.1).
+            self.note_reach(h, How::Found);
             let cell = self.find_local(pid, name, decl, filter, host)?;
             let st = self.op_state.entry(op).or_default();
             st.cached = cell.map(Value::Cell);
@@ -3472,6 +3593,7 @@ impl Vm {
                 unsupported(format!("for each over {set:?}"))
             };
         };
+        self.note_held(s);
         let elems = self.sets[s as usize].elems.clone();
         if elems.is_empty() {
             self.skip(program, op);
@@ -3719,6 +3841,15 @@ impl Vm {
                     self.skip(program, op);
                     return Ok(());
                 }
+                // One off the list told (openspec AV.1).
+                let told = match read.first() {
+                    Some((_, Some(Value::Entity(h)))) => Some(*h),
+                    Some((_, Some(Value::Object(o)))) => self.objects.get(o).copied(),
+                    _ => None,
+                };
+                if let Some(h) = told {
+                    self.note_reach(h, How::Told);
+                }
             }
             _ => {}
         }
@@ -3743,6 +3874,16 @@ impl Vm {
             Err(HostFault::Unmodelled) => return Err(Fault::Op(class)),
         };
         let branch = class.opens_block();
+        // Whose clone it is, for one added inert (openspec AV.1).
+        if class == Class::Spawn
+            && let Answer::Run {
+                result: Some(Value::Entity(clone)),
+                ..
+            } = answer
+            && !self.handles.contains_key(&clone)
+        {
+            self.spawned_by.insert(clone, self.my_handle());
+        }
         match answer {
             Answer::Run { receiver, result } => {
                 if let Some(r) = result {
@@ -4699,7 +4840,10 @@ impl Vm {
         Ok(match spot {
             Spot::Cell(c) => self.cells[c as usize].value,
             Spot::Const(v) => v,
-            Spot::Count(s) => Value::Int(self.sets[s as usize].elems.len() as i32),
+            Spot::Count(s) => {
+                self.note_held(s);
+                Value::Int(self.sets[s as usize].elems.len() as i32)
+            }
             Spot::CastToInteger => self.cast,
             Spot::Undefined => Value::Int(0),
             Spot::Suspended(id) => Value::Int(i32::from(self.placements[id as usize].suspended)),
@@ -4751,6 +4895,11 @@ impl Vm {
                 via,
             } => {
                 self.uses.entry(member).or_default().0 += 1;
+                if self.config.reach_members
+                    && let Some(Value::Entity(h)) = receiver
+                {
+                    self.note_reach(h, How::Read);
+                }
                 let at = self.access(receiver, member, other, via);
                 if receiver.is_none() {
                     host.told(self.run.receiver);
@@ -4925,6 +5074,11 @@ impl Vm {
                 };
                 let spec = *spec;
                 self.uses.entry(member).or_default().1 += 1;
+                if self.config.reach_members
+                    && let Some(Value::Entity(h)) = receiver
+                {
+                    self.note_reach(h, How::Wrote);
+                }
                 let v = if matches!(spec.kind, Kind::Reference | Kind::SetRef) {
                     v
                 } else {
