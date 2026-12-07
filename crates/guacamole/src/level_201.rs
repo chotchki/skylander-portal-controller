@@ -590,6 +590,16 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.1695",
     },
     crate::off_list::Excused {
+        what: "UpgradeWheelPickup_Damage(1)",
+        why: "an upgrade wheel, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    crate::off_list::Excused {
+        what: "Mabu_Bed(1)",
+        why: "interior furniture",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
         what: "Mabu_Bed",
         why: "interior furniture",
         owner: "AS.2410",
