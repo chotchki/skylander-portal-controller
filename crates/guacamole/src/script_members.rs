@@ -4760,13 +4760,19 @@ impl ScriptWorld {
         } else {
             Vec::new()
         };
-        // The heroes' bodies, which a flying solid that doesn't meet actors
-        // passes (AS.2214).
-        let heroes: Vec<BodyId> = engine
-            .heroes()
-            .into_iter()
-            .filter_map(|h| engine.body(h))
-            .collect();
+        // The actors' bodies, which a flying solid that doesn't meet actors
+        // passes where it was born touching them (AS.2214).
+        let actors = if flying.iter().any(|h| {
+            !self.flown_to.contains_key(h)
+                && self
+                    .actors
+                    .get(h)
+                    .is_some_and(|a| a.solid.interacts_with_actors == 0)
+        }) {
+            self.actor_bodies(engine)
+        } else {
+            Vec::new()
+        };
         for h in flying {
             let Some(a) = self.actors.get(&h) else {
                 continue;
@@ -4799,13 +4805,26 @@ impl ScriptWorld {
                 if self.dropped.contains(&h) {
                     own.extend(&bodies);
                 } else if a.solid.interacts_with_actors == 0 {
-                    // A solid that doesn't meet actors isn't stopped by a
-                    // hero's body (openspec AS.2214): Zook's rocket, born
-                    // against his own body, stuck there for the forty steps
-                    // to his next shot whenever its first step's sweep met
-                    // it. A creature's body still stops one (passing them
-                    // too, as the flag reads, moved 201's arena: AS.2330).
-                    own.extend(&heroes);
+                    // A solid that doesn't meet actors passes the actors'
+                    // bodies it was born touching, its shooter's (openspec
+                    // AS.2214): Zook's rocket, born against his own body,
+                    // stuck there for the forty steps to his next shot
+                    // whenever its first step's sweep met it. Any other
+                    // actor's body still stops one: passing every creature's,
+                    // as the flag reads, moved 201's arena (AS.2330), and
+                    // every hero's, 208's big battle.
+                    if !self.flown_to.contains_key(&h) {
+                        let start = solid.pose(Pose::new(a.position, rotation));
+                        let touching: Vec<BodyId> = engine
+                            .seam()
+                            .contacts(&shape, start, TOUCH, &own)
+                            .into_iter()
+                            .map(|c| c.body)
+                            .filter(|b| actors.contains(b))
+                            .collect();
+                        self.born_against.insert(h, touching);
+                    }
+                    own.extend(self.born_against.get(&h).into_iter().flatten());
                 }
                 // Only what carries a hero slides on (AS.540): a block or a
                 // landed pickup left a sideways velocity would slide forever,
@@ -4854,6 +4873,8 @@ impl ScriptWorld {
             self.flown_to.insert(h, at);
         }
         self.flown_to
+            .retain(|h, _| self.actors.get(h).is_some_and(|a| !a.removed && a.launched));
+        self.born_against
             .retain(|h, _| self.actors.get(h).is_some_and(|a| !a.removed && a.launched));
         self.place_hung_actors(engine);
     }
@@ -13684,12 +13705,13 @@ mod fight_tests {
         );
     }
 
-    /// A flying solid that doesn't meet actors passes a hero's body and is
-    /// still stopped by a creature's; one that meets actors stops at the hero
-    /// (openspec AS.2214: Zook's rocket, born against his own body, stuck
-    /// there until his next shot).
+    /// A flying solid that doesn't meet actors passes the body it was born
+    /// touching (its shooter's) and is still stopped by any other; one born
+    /// clear of the hero, or one that meets actors, stops at him (openspec
+    /// AS.2214: Zook's rocket, born against his own body, stuck there until
+    /// his next shot).
     #[test]
-    fn a_flying_solid_that_doesnt_meet_actors_passes_a_heros_body() {
+    fn a_flying_solid_that_doesnt_meet_actors_passes_the_body_it_was_born_against() {
         let mut e = pit();
         let capsule = |id, at: Vec3| Body {
             id: BodyId(id),
@@ -13711,9 +13733,9 @@ mod fight_tests {
         e.bodies.insert(C1, BodyId(42));
         let mut w = world();
         w.actors.insert(C1, chompy(Vec3::new(0.0, 0.0, 8.0), 0.0));
-        let shot = |meets: i32| {
+        let shot = |meets: i32, from: f32| {
             let mut a = Actor::blank();
-            a.position = Vec3::new(0.0, 1.0, 0.0);
+            a.position = Vec3::new(0.0, 1.0, from);
             a.physics = Physics {
                 time_scale: 100.0,
                 ..Physics::default()
@@ -13733,20 +13755,29 @@ mod fight_tests {
         };
         let fly = |w: &mut ScriptWorld, e: &mut Pit| {
             w.flown_to.clear();
+            w.born_against.clear();
             for _ in 0..60 {
                 w.advance(STEP, e);
             }
             w.actor(C2).unwrap().position.z
         };
-        w.actors.insert(C2, shot(0));
+        // Born touching the hero (his shot), it passes him and stops at the
+        // creature; born clear of him, or meeting actors, it stops at him.
+        w.actors.insert(C2, shot(0, 2.3));
         let z = fly(&mut w, &mut e);
         assert!(
             z > 3.5 && z < 7.5,
-            "past the hero's body, stopped at the creature's: {z}"
+            "past the hero it was born against, stopped at the creature: {z}"
         );
-        w.actors.insert(C2, shot(1));
+        w.actors.insert(C2, shot(0, 0.0));
         let z = fly(&mut w, &mut e);
-        assert!(z < 2.5, "stopped at the hero's body: {z}");
+        assert!(
+            z < 2.5,
+            "born clear of him, stopped at the hero's body: {z}"
+        );
+        w.actors.insert(C2, shot(1, 2.3));
+        let z = fly(&mut w, &mut e);
+        assert!(z < 2.5, "meeting actors, stopped at the hero's body: {z}");
     }
 
     /// Where `surface-ground` meets `footed-ground` (openspec AS.2214): the
