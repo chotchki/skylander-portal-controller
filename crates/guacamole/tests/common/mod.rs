@@ -347,6 +347,9 @@ pub struct Run {
     /// from while he hangs, and each let-go: the step, what let him go and
     /// where, logged again 60 steps on.
     pub hangs: (Option<String>, Vec<(u32, String, Vec3)>),
+    /// Each walked creature in its death behaviour, from the step it went
+    /// in ([`Run::census_deaths`], openspec AS.2196).
+    pub deaths: HashMap<Handle, (u32, String)>,
     /// The hero whose entry beam hasn't activated him yet (openspec AS.218):
     /// the TV's step runs the beams with him waiting, so his join takes its
     /// own minion and an enemy minion's beam landing then still gets its AI.
@@ -664,7 +667,73 @@ impl Run {
         self.census_surfaces();
         self.census_hangs();
         self.census_clips();
+        self.census_deaths();
         Ok(stopped)
+    }
+
+    /// Every walked creature's death watched on every step of every run
+    /// (openspec AS.2196): one in a death behaviour ([`is_death`]) longer
+    /// than [`DEATH_BOUND`] fails the run there, naming it, its place and its
+    /// state. A Cyclops dies in its `disabled` behaviour, with its solid's
+    /// contact with actors off (its death's first act), so that counts too
+    /// (the as-pt04-holds review: named deaths alone never saw one); a
+    /// living foe staged `disabled` keeps its contact. A death ends in a
+    /// few seconds (an Ice Chompy's on the floor in
+    /// about 51 steps); one that never ends keeps it in the sets its yard's
+    /// controller waits on, which held 208's Setup_004 twice (AS.2180 and
+    /// AS.2196) on draws no recorded walk met. Asleep it still counts: one
+    /// knocked into the void slept out of range in its death. With
+    /// `GUAC_DEATH_CENSUS` set each ended death is printed with its length.
+    fn census_deaths(&mut self) {
+        let log = std::env::var_os("GUAC_DEATH_CENSUS").is_some();
+        let mut dying = Vec::new();
+        for h in self.world.creatures() {
+            let Some(a) = self.world.actor(h) else {
+                continue;
+            };
+            if a.removed {
+                continue;
+            }
+            let Some(b) = self.vm.placement_of(h).and_then(|id| self.vm.behaviour(id)) else {
+                continue;
+            };
+            if is_death(b)
+                || (b.eq_ignore_ascii_case("disabled") && a.solid.interacts_with_actors == 0)
+            {
+                dying.push((h, b.to_owned()));
+            }
+        }
+        let now = self.steps;
+        let ended: Vec<Handle> = self
+            .deaths
+            .keys()
+            .copied()
+            .filter(|h| !dying.iter().any(|(d, _)| d == h))
+            .collect();
+        for h in ended {
+            if let Some((from, b)) = self.deaths.remove(&h)
+                && log
+            {
+                println!(
+                    "DEATH {} {b} {} steps (step {from} to {now})",
+                    self.world.name(h),
+                    now - from
+                );
+            }
+        }
+        for (h, b) in dying {
+            let from = self.deaths.entry(h).or_insert((now, b.clone())).0;
+            if now - from > DEATH_BOUND {
+                let a = self.world.actor(h).expect("dying");
+                panic!(
+                    "{} in {b} for {} steps from step {from}: at {}, active {}",
+                    self.world.name(h),
+                    now - from,
+                    a.position,
+                    a.active,
+                );
+            }
+        }
     }
 
     /// His solid as the TV takes it after his scripts' step and before he
@@ -1472,6 +1541,37 @@ pub struct Setup {
     /// and its streams, his scripts listed as a walker's, for
     /// [`Run::swap_to`] to put on the portal mid-level.
     pub spare: Option<Character>,
+    /// The session's stream of draws seeded with this in the TV's 5489's
+    /// place (openspec AS.2196): a test's way to play a walk under other
+    /// draws, as another session would. [`stream_seed`] reads it, or
+    /// `GUAC_TEST_STREAM` when it's none. Never a way to make a walk pass:
+    /// a recorded walk keeps the TV's stream.
+    pub stream: Option<u32>,
+}
+
+/// The longest a walked creature may stay in its death ([`Run::census_deaths`],
+/// openspec AS.2196), steps: 20 s of the game clock, far past any death's
+/// own (an Ice Chompy's 51 steps on the floor).
+pub const DEATH_BOUND: u32 = 1200;
+
+/// Whether `behaviour` is a creature's death by its name (a Cyclops's
+/// isn't: [`Run::census_deaths`] also counts `disabled` with contact off).
+pub fn is_death(behaviour: &str) -> bool {
+    let b = behaviour.to_ascii_lowercase();
+    b.contains("death") || b.contains("dying") || b == "dead" || b == "die"
+}
+
+/// The seed a run's stream of draws starts from: the setup's
+/// ([`Setup::stream`]), else `GUAC_TEST_STREAM` (a sweep's way to play the
+/// suites' walks under other draws, openspec AS.2196), else the TV's 5489.
+pub fn stream_seed(setup: Option<u32>) -> u32 {
+    setup
+        .or_else(|| {
+            std::env::var("GUAC_TEST_STREAM")
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+        })
+        .unwrap_or(5489)
 }
 
 /// Which sleepers a run wakes with their declared locals made anew
@@ -2032,7 +2132,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             vm,
             world,
             bench,
-            generator: Generator::seeded(5489),
+            generator: Generator::seeded(stream_seed(setup.stream)),
             files,
             handles,
             next,
@@ -2048,6 +2148,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             solid: None,
             surfaces: Default::default(),
             hangs: Default::default(),
+            deaths: Default::default(),
             entering: None,
             toy: setup.character.map_or(9, |c| c.toy),
             load_file: setup.character.map_or("009_Eruptor", |c| c.load_file),

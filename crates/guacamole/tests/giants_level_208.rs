@@ -1950,6 +1950,23 @@ fn level_208s_setup_004_with_a_melee_hero() {
     println!("load at end: {}", load());
 }
 
+/// openspec AS.2196: [`level_208s_setup_004_with_a_melee_hero`] under
+/// another stream of the session's draws (seed 1, as another session
+/// draws). A death blow knocks `Enemy_Chompy_Ice(8)` up onto a ledge's lip,
+/// where its controller stands it by the edge of its round body with the
+/// floor 3.45 m under its pivot; its death waits on its ground within
+/// 1.7 ft, so with its ground read straight under its pivot it hung there
+/// dying for good, never left `Setup_004_Enemies`, and the controller and
+/// jump pads (4) and (5) stayed off. Now its ground is where it stands
+/// (`ScriptWorld::ground`, ledger `footed-ground`) and the yard ends.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_setup_004_with_a_melee_hero_under_another_stream() {
+    let (_, stops) = setup_004_to_the_pads_on(Some(NINJINI), TOP_UPS_004_MELEE, Some(1));
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// Ninjini, the magic Giant: swords and a bottle she throws at her feet.
 const NINJINI: Character = Character {
     archive: "character/109_djini.bld",
@@ -1959,14 +1976,25 @@ const NINJINI: Character = Character {
 
 /// The run joined at its start as `character` (Eruptor if none).
 fn joined_208_as(character: Option<Character>, stops: &mut Vec<String>) -> Run {
-    let Some(character) = character else {
+    joined_208_on(character, None, stops)
+}
+
+/// [`joined_208_as`] with the session's draws seeded `stream`
+/// ([`Setup::stream`]; none is the TV's).
+fn joined_208_on(
+    character: Option<Character>,
+    stream: Option<u32>,
+    stops: &mut Vec<String>,
+) -> Run {
+    if character.is_none() && stream.is_none() {
         return joined_208(stops);
-    };
+    }
     let (mut run, _) = run_on_level(
         Mode::Play,
         LEVEL_208,
         Setup {
-            character: Some(character),
+            character,
+            stream,
             ..setup()
         },
     );
@@ -1979,9 +2007,18 @@ fn joined_208_as(character: Option<Character>, stops: &mut Vec<String>) -> Run {
 
 /// Setup_004 fought as a kid fights it to the jump pads ([`level_208s_setup_004_by_its_own_triggers`]).
 fn setup_004_to_the_pads(character: Option<Character>, most_top_ups: u32) -> (Run, Vec<String>) {
+    setup_004_to_the_pads_on(character, most_top_ups, None)
+}
+
+/// [`setup_004_to_the_pads`] with the session's draws seeded `stream`.
+fn setup_004_to_the_pads_on(
+    character: Option<Character>,
+    most_top_ups: u32,
+    stream: Option<u32>,
+) -> (Run, Vec<String>) {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
-    let mut run = joined_208_as(character, &mut stops);
+    let mut run = joined_208_on(character, stream, &mut stops);
     for k in 0..6000u32 {
         still(&mut run, &mut stops, [false; 4]);
         if k > 200 && scene_of(&run).is_none() && !guacamole::anchors::scene_holds(&run.vm) {
