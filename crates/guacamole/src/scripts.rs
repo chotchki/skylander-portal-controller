@@ -6380,31 +6380,15 @@ pub fn set_loot_index(vm: &mut Vm, world: &ScriptWorld, rarity: Rarity, index: f
     }
 }
 
-/// Each clone of a scripted template made outside a step's walk and not
-/// yet in the VM (a native call's spawn between steps), added at the tick
-/// order's end running its template's script, to tick from the next step.
-/// What a placement's tick or a slice of the player loop spawns during the
-/// walk joins the order's end at once and ticks that same step
-/// ([`guac_script::Host::adopt`], openspec AH.54; AH.59's recordings list a
-/// clone at the scheduler's list's end the frame its spawner ran), so none
-/// of those waits for this.
 /// The step's wakes handed to the VM's record of reaches off the list
 /// (openspec AV.1, [`guac_script::How::Woken`]), at [`add_scripted`]'s end,
 /// which the TV and the bench both run after each walk: each one written on a
 /// placement the VM added inert, a clone of a template off the list
 /// included, which the install's [`ScriptWorld::set_inert`] never saw; such a
-/// clone joins `woken` too. One the VM doesn't hold yet (a clone spawned
-/// this step, added after the walk) waits a step.
+/// clone joins `woken` too. What was spawned is in by then; a wake on an
+/// actor with no script (a prop) is no VM placement's and goes.
 pub fn settle_wakes(vm: &mut Vm, world: &mut ScriptWorld) {
-    if world.wakes_written.is_empty() {
-        return;
-    }
-    let mut later = Vec::new();
     for (h, by) in std::mem::take(&mut world.wakes_written) {
-        if !vm.holds_handle(h) {
-            later.push((h, by));
-            continue;
-        }
         if !vm.is_inert_handle(h) {
             continue;
         }
@@ -6420,14 +6404,16 @@ pub fn settle_wakes(vm: &mut Vm, world: &mut ScriptWorld) {
             });
         }
     }
-    // Only a clone still to be added waits: a wake on an actor with no
-    // script (a prop) is no VM placement's and goes.
-    world.wakes_written = later
-        .into_iter()
-        .filter(|(h, _)| world.scripted.iter().any(|(c, _)| c == h))
-        .collect();
 }
 
+/// Each clone of a scripted template made outside a step's walk and not
+/// yet in the VM (a native call's spawn between steps), added at the tick
+/// order's end running its template's script, to tick from the next step.
+/// What a placement's tick or a slice of the player loop spawns during the
+/// walk joins the order's end at once and ticks that same step
+/// ([`guac_script::Host::adopt`], openspec AH.54; AH.59's recordings list a
+/// clone at the scheduler's list's end the frame its spawner ran), so none
+/// of those waits for this.
 pub fn add_scripted(vm: &mut Vm, world: &mut ScriptWorld) -> Vec<PlacementId> {
     let program = vm.program_arc();
     world.in_scene = crate::anchors::scene_holds(vm);
