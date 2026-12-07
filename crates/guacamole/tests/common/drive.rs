@@ -105,7 +105,8 @@ impl Sight for RunSight<'_> {
             (Some(a), _) if a.removed => Life::Gone,
             (_, Some(i)) if run.vm.removed(i) => Life::Gone,
             (_, Some(i)) if run.vm.asleep(i) => Life::Asleep,
-            (Some(_), _) => Life::Awake,
+            (Some(_), Some(_)) => Life::Awake,
+            (Some(_), None) => Life::Inert,
             (None, _) => Life::Gone,
         };
         let behaviour = id

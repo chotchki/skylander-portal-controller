@@ -17,6 +17,9 @@ pub enum Life {
     /// Taken off, or never run.
     Gone,
     Asleep,
+    /// In the world with no script running it: inert (an unlisted
+    /// placement's state, openspec AV.1). Never fought, never woken.
+    Inert,
     Awake,
 }
 

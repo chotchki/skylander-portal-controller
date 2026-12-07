@@ -497,6 +497,34 @@ fn a_member_asleep_in_its_set_is_a_group_stuck() {
     );
 }
 
+/// A member in the world whose script never runs (unlisted: openspec
+/// AS.1020's form) is named as such, never fought.
+#[test]
+fn a_member_inert_in_its_set_is_a_group_stuck() {
+    let mut a = Arena::new(open(), Vec3::new(0.0, 0.0, 0.0));
+    a.foe("near", Vec3::new(4.0, 0.0, 4.0), 10.0, true);
+    a.foe("unlisted", Vec3::new(-3.0, 0.0, 3.0), 10.0, true);
+    a.thing_mut("unlisted").life = Life::Inert;
+    a.groups
+        .push(("yard".into(), vec!["near".into(), "unlisted".into()]));
+    let legs = [Leg::end_set("the yard", "yard", 3000)];
+    let r = a.run(&legs, quick(), 4000);
+    println!("{r}");
+    let o = outcome(&r, "the yard");
+    let Outcome::GroupStuck { members, .. } = &o else {
+        panic!("{o}");
+    };
+    assert_eq!(members.len(), 1, "{o}");
+    assert_eq!(members[0].name, "unlisted");
+    assert_eq!(members[0].life, Life::Inert);
+    assert!(
+        !r.leg("the yard")
+            .unwrap()
+            .fought
+            .contains(&"unlisted".to_owned())
+    );
+}
+
 #[test]
 fn a_foe_that_never_loses_health_is_unhittable() {
     let mut a = Arena::new(open(), Vec3::new(0.0, 0.0, 0.0));
