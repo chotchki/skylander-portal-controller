@@ -4195,11 +4195,12 @@ pub const LOBBER_SCRIPTS: [&str; 1] = ["/Elf_Lobber_arrow_onground.ai"];
 /// Broken things' pieces (openspec AS.2407, found by AV.1's record), every
 /// tick, by script, on every level, beside [`START_PROPS`]' own pieces:
 /// chapter 1's Titan floor's (`Pieces.ai`), a chain post's loop and a
-/// bamboo platform's shard, level 208's ice crypts' rocks and planks and a
-/// won puzzle lock's burst, each cloned as the thing breaks. Off the listing
-/// each stood where it was made for the rest of the level, the floor's in
-/// the floor's shape.
-pub const PIECE_SCRIPTS: [&str; 6] = [
+/// bamboo platform's shard, level 208's ice crypts' rocks and planks, a won
+/// puzzle lock's burst and a mined rock's bits (level 214's earth area),
+/// each cloned as the thing breaks. Off the listing each stood where it was
+/// made for the rest of the level, the floor's in the floor's shape.
+pub const PIECE_SCRIPTS: [&str; 7] = [
+    "/Rock_bit2.ai",
     "/Pieces.ai",
     "/Bouncing_Peg_loop_Piece.ai",
     "/213_BambooShard.ai",

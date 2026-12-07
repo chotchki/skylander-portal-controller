@@ -1059,6 +1059,22 @@ fn level_214s_earth_area_pick_mines_a_rock_for_any_earth_hero() {
     assert!(mining, "the pick never struck");
     assert!(left(&w).is_empty(), "{rock} stands: {sizes:?}");
     assert!(sizes.len() >= 3, "a size a strike: {sizes:?}");
+    // openspec AS.2407: the bits each strike throws fly and go. Off the
+    // listing each stood where it was made.
+    for _ in 0..300 {
+        w.act(Stick::new(0.0, 0.0), [false; 4]);
+    }
+    let bits: Vec<(String, bool)> = w
+        .run
+        .world
+        .clones()
+        .into_iter()
+        .map(|c| (w.run.world.name(c), w.run.world.removed(c)))
+        .filter(|(n, _)| n.starts_with("Mining_Rock_Bit"))
+        .collect();
+    println!("the rock's bits (name, gone): {bits:?}");
+    assert!(!bits.is_empty(), "no bit made");
+    assert!(bits.iter().all(|(_, gone)| *gone), "{bits:?}");
     assert!(w.stops.is_empty(), "{:#?}", w.stops);
 }
 
