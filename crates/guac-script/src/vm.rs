@@ -911,6 +911,10 @@ pub struct Vm {
     /// field-of-view check's targets, a `find subset`'s matches): what a
     /// script walks of them is no group it holds ([`How::Held`]).
     query_sets: HashSet<u32>,
+    /// Each pair's row by the running placement, the handle reached and
+    /// how: a reach made again (a group walked every tick) is counted
+    /// without its names looked up.
+    off_list_rows: HashMap<(Option<PlacementId>, Handle, How), usize>,
 }
 
 /// A `slide value` under way: where it writes, from what to what, over how
@@ -1017,6 +1021,7 @@ impl Vm {
             spawned_by: HashMap::new(),
             off_list: OffList::default(),
             query_sets: HashSet::new(),
+            off_list_rows: HashMap::new(),
             run: Run {
                 placement: None,
                 ctx: 0,
@@ -1692,28 +1697,32 @@ impl Vm {
         if !how.counts() && !self.config.reach_members {
             return;
         }
+        let key = (self.run.placement, what, how);
+        if let Some(&i) = self.off_list_rows.get(&key) {
+            self.off_list.bump(i);
+            return;
+        }
         let by = self
             .run
             .placement
             .and_then(|id| self.placements.get(id as usize))
             .map_or_else(String::new, |p| p.name.clone());
-        self.note_reach_by(&by, what, how);
+        if let Some(i) = self.note_reach_by(&by, what, how) {
+            self.off_list_rows.insert(key, i);
+        }
     }
 
-    fn note_reach_by(&mut self, by: &str, what: Handle, how: How) {
-        let Some(p) = self
+    fn note_reach_by(&mut self, by: &str, what: Handle, how: How) -> Option<usize> {
+        let p = self
             .handles
             .get(&what)
-            .and_then(|&id| self.placements.get(id as usize))
-        else {
-            return;
-        };
+            .and_then(|&id| self.placements.get(id as usize))?;
         let script = self
             .program
             .scripts
             .get(p.script as usize)
             .map_or("", |s| s.name.as_str());
-        self.off_list.note(by, &p.name, script, how, self.steps);
+        Some(self.off_list.note(by, &p.name, script, how, self.steps))
     }
 
     /// Each inert placement set `s` holds, reached [`How::Held`].

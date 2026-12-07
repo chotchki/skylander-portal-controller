@@ -98,12 +98,17 @@ pub struct OffList {
 }
 
 impl OffList {
-    pub fn note(&mut self, by: &str, what: &str, script: &str, how: How, step: u64) {
+    /// Counts the pair, a row made for it the first time; its row's index.
+    pub fn note(&mut self, by: &str, what: &str, script: &str, how: How, step: u64) -> usize {
         let key = (by.to_owned(), what.to_owned(), how);
         match self.index.get(&key) {
-            Some(&i) => self.rows[i].count += 1,
+            Some(&i) => {
+                self.rows[i].count += 1;
+                i
+            }
             None => {
-                self.index.insert(key, self.rows.len());
+                let i = self.rows.len();
+                self.index.insert(key, i);
                 self.rows.push(Reach {
                     by: by.to_owned(),
                     what: what.to_owned(),
@@ -112,7 +117,15 @@ impl OffList {
                     step,
                     count: 1,
                 });
+                i
             }
+        }
+    }
+
+    /// Counts row `i` again (a pair [`OffList::note`] made it for).
+    pub fn bump(&mut self, i: usize) {
+        if let Some(r) = self.rows.get_mut(i) {
+            r.count += 1;
         }
     }
 
