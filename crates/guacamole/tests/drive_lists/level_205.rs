@@ -79,8 +79,7 @@ fn setup_004_first(by: Vec3, door: Vec3) -> Vec<Leg> {
             Cond::Beyond(PUSH_CANNON.into(), Axis::X, -7.5, false),
         ),
         Leg::custom("the cell's wall", "fire at the cell's wall", 3000),
-        Leg::custom("the jailed pirate's scene", "the jail", 3000)
-            .must(Cond::seen("Cage Pirate Intro")),
+        Leg::custom("the jailed pirate's scene", "the jail", 3000),
         Leg::new(
             "to his gate",
             Goal::Reach {
@@ -183,6 +182,12 @@ fn level_205s_way_on_from_setup_003s_end_to_setup_004s_block_driven() {
                         }
                     }
                     assert_eq!(local_int(run, JAIL_SCENE, "speakerinit"), Some(7));
+                    // Its scene plays in this piece's own steps, which the
+                    // driver doesn't see.
+                    assert!(
+                        scenes.iter().any(|(_, n)| n == "Cage Pirate Intro"),
+                        "{scenes:?}"
+                    );
                 }
                 other => panic!("no piece {other}"),
             }
