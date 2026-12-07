@@ -1694,9 +1694,6 @@ impl Vm {
         if !self.inert_handles.contains(&what) {
             return;
         }
-        if !how.counts() && !self.config.reach_members {
-            return;
-        }
         let key = (self.run.placement, what, how);
         if let Some(&i) = self.off_list_rows.get(&key) {
             self.off_list.bump(i);
