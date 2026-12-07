@@ -371,9 +371,19 @@ pub fn excuse<'a>(allowance: &'a [Excused], r: &Reach) -> Option<&'a Excused> {
     allowance.iter().find(|e| e.what == r.what)
 }
 
+/// Whether a run on `level` is held to its allowance: a level the TV plays
+/// ([`crate::played_levels`]). A probe over a level that isn't built has no
+/// listing to be loud about; its record is kept, nothing fails on it.
+pub fn checks(level: &str) -> bool {
+    crate::played_levels::plays(level)
+}
+
 /// The rows of `vm`'s record on `level` that nothing excuses, in the order
-/// first reached.
+/// first reached; none on a level [`checks`] passes over.
 pub fn unexcused<'a>(vm: &'a Vm, level: &str) -> Vec<&'a Reach> {
+    if !checks(level) {
+        return Vec::new();
+    }
     let allowance = allowance(level);
     vm.off_list()
         .rows()
@@ -441,6 +451,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every level with a table is one the TV plays and is checked; a
+    /// level it doesn't play (202, a probe's) isn't.
+    #[test]
+    fn the_played_levels_are_checked_and_no_other() {
+        for (level, _) in every_table() {
+            assert!(checks(level), "{level}");
+        }
+        for level in crate::played_levels::PLAYED {
+            assert!(checks(level), "{level}");
+        }
+        assert!(!checks("level_202_arkeyancopter"));
+        assert!(!checks("level_210"));
     }
 
     #[test]
