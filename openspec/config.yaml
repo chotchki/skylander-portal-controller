@@ -70,6 +70,13 @@ context: |
   2026-10-21 18:42, each a merge finding its lane's new boxes already numbered on 2.0 (chotchki,
   on the collisions: "anything we can do here?"; openspec/changes/aq-structure/, AQ.1).
 
+  A walk never vetoes a rule (openspec/changes/av-bring-up-by-rule/, design decision 3). A lane
+  whose general rule moves a recorded walk redoes the walk and reports what moved and why. No rule
+  is narrowed to a placement's, script's or level's name to keep a walk green unless an oracle read
+  says the narrow form is the original's. Why: in 8 days to 2026-12-06, 7 general fixes were
+  narrowed, parked or unlisted for a walk's sake, and every name-keyed special case in shared code
+  from those days came that way.
+
   Plans state no time or effort estimates (no hours, weeks, timeboxes or years): a change is
   sequenced by conditions (it starts when what it stands on has landed) and reports measured
   progress, and chotchki decides what comes next from that.
