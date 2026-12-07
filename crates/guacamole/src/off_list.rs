@@ -201,7 +201,153 @@ pub const LEVEL_214: &[Excused] = &[
 ];
 
 /// The hub stages' allowance.
-pub const HUB: &[Excused] = &[];
+pub const HUB: &[Excused] = &[
+    Excused {
+        what: "Boulder_01",
+        why: "a background boulder",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "CS_Brock",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    Excused {
+        what: "CS_Cali",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    Excused {
+        what: "CS_Flynn",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    Excused {
+        what: "CS_GiantRobot",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    Excused {
+        what: "CS_Persephone",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    Excused {
+        what: "DamageSmoke",
+        why: "a scene effect",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "DarkCloud",
+        why: "a scene effect",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Lantern_Green",
+        why: "ship lanterns",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Lantern_Green(1)",
+        why: "ship lanterns",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Lantern_Green(2)",
+        why: "ship lanterns",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Lantern_Red",
+        why: "ship lanterns",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Lantern_Red(1)",
+        why: "ship lanterns",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Lantern_Yellow",
+        why: "ship lanterns",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Lantern_Yellow(1)",
+        why: "ship lanterns",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Lantern_Yellow(2)",
+        why: "ship lanterns",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Lantern_Yellow(3)",
+        why: "ship lanterns",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Pipe_00",
+        why: "a ship pipe, unread",
+        owner: "AV.33",
+    },
+    Excused {
+        what: "Pipe_01",
+        why: "a ship pipe, unread",
+        owner: "AV.33",
+    },
+    Excused {
+        what: "Pipe_02",
+        why: "a ship pipe, unread",
+        owner: "AV.33",
+    },
+    Excused {
+        what: "Pipe_03",
+        why: "a ship pipe, unread",
+        owner: "AV.33",
+    },
+    Excused {
+        what: "Pipe_04",
+        why: "a ship pipe, unread",
+        owner: "AV.33",
+    },
+    Excused {
+        what: "Pipe_05",
+        why: "a ship pipe, unread",
+        owner: "AV.33",
+    },
+    Excused {
+        what: "PuzzleLock",
+        why: "played with the lock feature",
+        owner: "AS.1690",
+    },
+    Excused {
+        what: "Spyro_LevelInitializer",
+        why: "the level initializer, unread",
+        owner: "AS.2411",
+    },
+    Excused {
+        what: "Vent_Cover_00",
+        why: "a ship vent, unread",
+        owner: "AV.33",
+    },
+    Excused {
+        what: "Vent_Cover_01",
+        why: "a ship vent, unread",
+        owner: "AV.33",
+    },
+    Excused {
+        what: "Vent_Cover_02",
+        why: "a ship vent, unread",
+        owner: "AV.33",
+    },
+    Excused {
+        what: "Wilikin_Baby",
+        why: "a Wilikin the hub makes, unread",
+        owner: "AV.33",
+    },
+];
 
 /// The allowance of the level whose archive is `level`; none for a level
 /// with no table (every reach there is a fault).
