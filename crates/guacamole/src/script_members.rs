@@ -1013,15 +1013,25 @@ impl ScriptWorld {
         // stood. Level 205's east push block, woken in its pit, read its
         // own top 0.2 m under it, took itself for no block in a pit and
         // hung 3.7 m over the street's gap, the bridge gone.
-        // A prop that doesn't act as an actor surface (a trunk, a barrel)
-        // is no one's ground, as the ray cast passes it (openspec AS.2073):
-        // a projectile aimed at one reads the ground under it, and with the
-        // prop's top for ground Chill's javelin flew 3 ft over every trunk.
         let mut actors = self.actor_bodies(engine);
         actors.extend(engine.body(h));
-        let hit = self
-            .surface_ray(engine, origin, Vec3::NEG_Y, 160.0, actors.clone())
-            .or_else(|| self.surface_ray(engine, origin, Vec3::Y, 80.0, actors));
+        // Still, it reads past a prop that doesn't act as an actor surface
+        // (a trunk, a barrel), as the ray cast passes it (openspec AS.2073,
+        // stand-in ledger `surface-ground`): what a projectile's trace
+        // measures from, a point over its target, reads the ground under the
+        // trunk, and with the trunk's top for it Chill's javelin flew 3 ft
+        // over every one. What walks, flies or has a gravity reads what it
+        // would meet: given to them, the turret's padlock's pieces on 214's
+        // third island bounced off the floor under the padlock's target and
+        // fell off the ship, and the turret's game lost its pointer.
+        let still = a.walker.is_none() && !a.launched && a.physics.gravity_acceleration <= 0.0;
+        let hit = if still {
+            self.surface_ray(engine, origin, Vec3::NEG_Y, 160.0, actors.clone())
+                .or_else(|| self.surface_ray(engine, origin, Vec3::Y, 80.0, actors))
+        } else {
+            guac_motion::ground::ray(engine.seam(), origin, Vec3::NEG_Y, 160.0, &actors)
+                .or_else(|| guac_motion::ground::ray(engine.seam(), origin, Vec3::Y, 80.0, &actors))
+        };
         // Dying where its pivot isn't over its ground (openspec AS.2196,
         // stand-in ledger `footed-ground`): a creature the engine walks whose
         // solid meets actors no more (its death's first act, as
@@ -1034,11 +1044,10 @@ impl ScriptWorld {
         // holding Setup_004's controller and the yard. A living one there
         // reads the floor as before: given to them, two of 205's Cyclopes on
         // a lip in Setup_003's fight read it and every later step of that
-        // walk moved. The two rules meet on a prop that doesn't act as an
-        // actor surface: the ray passes it, so a dying body resting on a
-        // trunk finds the floor under the trunk past the snap's reach and
-        // reads its ground where it rests, on the trunk; a living one or a
-        // still prop reads the floor.
+        // walk moved. The two rules don't meet: a creature the engine walks
+        // never reads past a prop, so a dying one resting on a trunk reads
+        // the trunk's top, within the snap's reach, its ground where it
+        // rests either way.
         let footed = a.solid.interacts_with_actors == 0
             && a.walker
                 .as_ref()
@@ -4760,19 +4769,13 @@ impl ScriptWorld {
         } else {
             Vec::new()
         };
-        // The actors' bodies, which a flying solid that doesn't meet actors
+        // The heroes' bodies, which a flying solid that doesn't meet actors
         // passes where it was born touching them (AS.2214).
-        let actors = if flying.iter().any(|h| {
-            !self.flown_to.contains_key(h)
-                && self
-                    .actors
-                    .get(h)
-                    .is_some_and(|a| a.solid.interacts_with_actors == 0)
-        }) {
-            self.actor_bodies(engine)
-        } else {
-            Vec::new()
-        };
+        let heroes: Vec<BodyId> = engine
+            .heroes()
+            .into_iter()
+            .filter_map(|h| engine.body(h))
+            .collect();
         for h in flying {
             let Some(a) = self.actors.get(&h) else {
                 continue;
@@ -4805,14 +4808,15 @@ impl ScriptWorld {
                 if self.dropped.contains(&h) {
                     own.extend(&bodies);
                 } else if a.solid.interacts_with_actors == 0 {
-                    // A solid that doesn't meet actors passes the actors'
-                    // bodies it was born touching, its shooter's (openspec
-                    // AS.2214): Zook's rocket, born against his own body,
-                    // stuck there for the forty steps to his next shot
-                    // whenever its first step's sweep met it. Any other
-                    // actor's body still stops one: passing every creature's,
-                    // as the flag reads, moved 201's arena (AS.2330), and
-                    // every hero's, 208's big battle.
+                    // A solid that doesn't meet actors passes a hero's body
+                    // it was born touching, its shooter's (openspec AS.2214):
+                    // Zook's rocket, born against his own body, stuck there
+                    // for the forty steps to his next shot whenever its first
+                    // step's sweep met it. Any other body still stops one:
+                    // passing every creature's, as the flag reads, moved
+                    // 201's arena (AS.2330); every hero's, 208's big battle;
+                    // a foe's it was born touching, 203's second yard
+                    // (Eruptor's lob from close passed the swarmer).
                     if !self.flown_to.contains_key(&h) {
                         let start = solid.pose(Pose::new(a.position, rotation));
                         let touching: Vec<BodyId> = engine
@@ -4820,7 +4824,7 @@ impl ScriptWorld {
                             .contacts(&shape, start, TOUCH, &own)
                             .into_iter()
                             .map(|c| c.body)
-                            .filter(|b| actors.contains(b))
+                            .filter(|b| heroes.contains(b))
                             .collect();
                         self.born_against.insert(h, touching);
                     }
@@ -13705,9 +13709,10 @@ mod fight_tests {
         );
     }
 
-    /// A flying solid that doesn't meet actors passes the body it was born
-    /// touching (its shooter's) and is still stopped by any other; one born
-    /// clear of the hero, or one that meets actors, stops at him (openspec
+    /// A flying solid that doesn't meet actors passes a hero's body it was
+    /// born touching (its shooter's) and is still stopped by any other, a
+    /// creature's it was born touching included; one born clear of the hero,
+    /// or one that meets actors, stops at him (openspec
     /// AS.2214: Zook's rocket, born against his own body, stuck there until
     /// his next shot).
     #[test]
@@ -13778,16 +13783,20 @@ mod fight_tests {
         w.actors.insert(C2, shot(1, 2.3));
         let z = fly(&mut w, &mut e);
         assert!(z < 2.5, "meeting actors, stopped at the hero's body: {z}");
+        // Born touching a creature (a lob from close), it still stops on it.
+        w.actors.insert(C2, shot(0, 7.3));
+        let z = fly(&mut w, &mut e);
+        assert!(z < 7.5, "born against the creature, stopped on it: {z}");
     }
 
-    /// Where `surface-ground` meets `footed-ground` (openspec AS.2214): the
-    /// ground finder passes a barrel (its collision doesn't act as an actor
-    /// surface), so a dying creature its controller stands on the barrel's
-    /// top finds the floor 2 m under its pivot, past the snap's reach, and
-    /// measures its ground where it rests; a living one there, or a still
-    /// prop, measures to the floor under the barrel.
+    /// `surface-ground` (openspec AS.2073, AS.2214): the ground finder
+    /// passes a barrel (its collision doesn't act as an actor surface) for a
+    /// still point over it, what a projectile's trace measures from, which
+    /// reads the floor under it; a creature resting on it, dying or living,
+    /// a flying piece and one with a gravity read the barrel's top (given
+    /// the floor, 214's padlock pieces fell off the ship).
     #[test]
-    fn a_dying_creature_resting_on_a_barrel_measures_its_ground_where_it_rests() {
+    fn only_a_still_point_reads_past_a_barrel_to_the_floor() {
         let mut e = pit();
         e.world
             .set_body(&Body {
@@ -13806,6 +13815,23 @@ mod fight_tests {
         barrel.position = Vec3::new(0.0, 0.0, 3.0);
         w.actors.insert(C3, barrel);
         let top = Vec3::new(0.0, 2.0, 3.0);
+        let y = |w: &ScriptWorld, e: &mut Pit| w.ground(C1, e).map(|g| g.0.y);
+        let mut point = Actor::blank();
+        point.position = top;
+        w.actors.insert(C1, point.clone());
+        assert!(
+            y(&w, &mut e).is_some_and(|y| y.abs() < 0.01),
+            "a still point: the floor, {:?}",
+            y(&w, &mut e)
+        );
+        let mut falling = point.clone();
+        falling.launched = true;
+        w.actors.insert(C1, falling);
+        assert_eq!(y(&w, &mut e), Some(2.0), "flying: the barrel's top");
+        let mut heavy = point;
+        heavy.physics.gravity_acceleration = 32.0;
+        w.actors.insert(C1, heavy);
+        assert_eq!(y(&w, &mut e), Some(2.0), "with a gravity: the barrel's top");
         let mut resting = chompy(top, 0.0);
         resting.active = true;
         resting.solid.interacts_with_actors = 0;
@@ -13814,21 +13840,11 @@ mod fight_tests {
         body.footing.supported = true;
         resting.walker.as_mut().unwrap().body = Some(body);
         w.actors.insert(C1, resting);
-        let (dying, ..) = w.ground(C1, &mut e).expect("its ground");
-        assert_eq!(dying, top, "dying on the barrel: where it rests");
+        assert_eq!(y(&w, &mut e), Some(2.0), "dying on it: the barrel's top");
         w.actors.get_mut(&C1).unwrap().solid.interacts_with_actors = 1;
-        let (living, ..) = w.ground(C1, &mut e).expect("the floor");
-        assert!(
-            living.y.abs() < 0.01,
-            "living on the barrel: the floor under it, {living}"
-        );
+        assert_eq!(y(&w, &mut e), Some(2.0), "living on it: the barrel's top");
     }
 
-    /// The ray cast passes through a prop whose collision doesn't act as an
-    /// actor surface (a barrel) to what's past it, and stops on one whose
-    /// does (a wall); the ground finder still stands on either (AH.21's
-    /// props; merging AH.50 in, a burst's look at the barrel behind
-    /// another met the near one).
     #[test]
     fn the_ray_cast_passes_props_that_dont_act_as_actor_surfaces() {
         let mut e = pit();

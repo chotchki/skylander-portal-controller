@@ -775,7 +775,7 @@ pub struct ScriptWorld {
     /// AS.836): with where it stands at the next, what its scripts moved it
     /// by between, so a touch is judged by how it really moved.
     pub(crate) flown_to: std::collections::HashMap<Handle, Vec3>,
-    /// The actors' bodies each flying actor whose solid doesn't meet actors
+    /// The heroes' bodies each flying actor whose solid doesn't meet actors
     /// was born touching (openspec AS.2214): its shooter's, which its flight
     /// passes.
     pub(crate) born_against: std::collections::HashMap<Handle, Vec<guac_motion::seam::BodyId>>,
