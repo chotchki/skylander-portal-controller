@@ -129,6 +129,8 @@ pub struct LegReport {
     /// The first plan's length and what he walked, metres.
     pub planned: f32,
     pub walked: f32,
+    /// Health he lost in it (each drop summed, food not counted).
+    pub lost: f32,
     /// Plans his solid didn't fit, taken on his knee rays' clearance.
     pub unfitted: u32,
     /// Foes it turned to fight, by name, in order.
@@ -230,12 +232,13 @@ impl fmt::Display for Report {
         for l in &self.legs {
             writeln!(
                 f,
-                "  {:<40} {} | step {} +{} fed {} plan {:.1} m walked {:.1} m unfitted {} fought {}{}",
+                "  {:<40} {} | step {} +{} fed {} lost {:.0} plan {:.1} m walked {:.1} m unfitted {} fought {}{}",
                 l.name,
                 l.outcome,
                 l.from,
                 l.steps,
                 l.fed,
+                l.lost,
                 l.planned,
                 l.walked,
                 l.unfitted,

@@ -104,6 +104,8 @@ struct Leg_ {
     planned: Option<f32>,
     fed: u32,
     fed_at: Option<u32>,
+    lost: f32,
+    seen_health: Option<f32>,
     unfitted: u32,
     fought: Vec<String>,
     seen: Vec<String>,
@@ -261,6 +263,8 @@ impl Driver {
             planned: None,
             fed: 0,
             fed_at: None,
+            lost: 0.0,
+            seen_health: None,
             unfitted: 0,
             fought: Vec::new(),
             seen: Vec::new(),
@@ -301,6 +305,7 @@ impl Driver {
             fed: l.fed,
             planned: l.planned.unwrap_or(0.0),
             walked: l.walked,
+            lost: l.lost,
             unfitted: l.unfitted,
             fought: l.fought,
             detour: leg.detour,
@@ -318,6 +323,7 @@ impl Driver {
                     fed: 0,
                     planned: 0.0,
                     walked: 0.0,
+                    lost: 0.0,
                     unfitted: 0,
                     fought: Vec::new(),
                     detour: rest.detour,
@@ -347,6 +353,13 @@ impl Driver {
         }
         // Health.
         if let Some(h) = hero.health {
+            let l = self.l();
+            if let Some(was) = l.seen_health
+                && h < was
+            {
+                l.lost += was - h;
+            }
+            l.seen_health = Some(h);
             self.full = Some(self.full.map_or(h, |f| f.max(h)));
             let full = self.full.unwrap_or(h);
             match self.policy.health {
