@@ -4754,19 +4754,19 @@ impl ScriptWorld {
             .map(|(&h, _)| h)
             .collect();
         flying.sort_unstable();
-        // What a dropped one falls through (AS.217), and what one whose
-        // solid doesn't meet actors flies through (AS.2214).
-        let through = |w: &Self, h: &Handle| {
-            w.dropped.contains(h)
-                || w.actors
-                    .get(h)
-                    .is_some_and(|a| a.solid.interacts_with_actors == 0)
-        };
-        let bodies = if flying.iter().any(|h| through(self, h)) {
+        // What a dropped one falls through (AS.217).
+        let bodies = if flying.iter().any(|h| self.dropped.contains(h)) {
             self.actor_bodies(engine)
         } else {
             Vec::new()
         };
+        // The heroes' bodies, which a flying solid that doesn't meet actors
+        // passes (AS.2214).
+        let heroes: Vec<BodyId> = engine
+            .heroes()
+            .into_iter()
+            .filter_map(|h| engine.body(h))
+            .collect();
         for h in flying {
             let Some(a) = self.actors.get(&h) else {
                 continue;
@@ -4796,12 +4796,16 @@ impl ScriptWorld {
             if let Some(solid) = solid {
                 let shape = solid.grown(0.0);
                 let mut own: Vec<BodyId> = engine.body(h).into_iter().collect();
-                // A solid that doesn't meet actors passes the heroes' and the
-                // creatures' bodies (openspec AS.2214): Zook's rocket, born
-                // against his own body, stuck there for the forty steps to
-                // his next shot whenever its first step's sweep met it.
-                if through(self, &h) {
+                if self.dropped.contains(&h) {
                     own.extend(&bodies);
+                } else if a.solid.interacts_with_actors == 0 {
+                    // A solid that doesn't meet actors isn't stopped by a
+                    // hero's body (openspec AS.2214): Zook's rocket, born
+                    // against his own body, stuck there for the forty steps
+                    // to his next shot whenever its first step's sweep met
+                    // it. A creature's body still stops one (passing them
+                    // too, as the flag reads, moved 201's arena: AS.2330).
+                    own.extend(&heroes);
                 }
                 // Only what carries a hero slides on (AS.540): a block or a
                 // landed pickup left a sideways velocity would slide forever,
@@ -6134,35 +6138,6 @@ mod tests {
         w.actors.insert(0x6000_0013, a);
         gravity(&mut w, &mut e, 0x6000_0013, 500.0);
         assert!(!w.actor(0x6000_0013).unwrap().launched);
-    }
-
-    /// A flying actor whose solid doesn't meet actors passes a creature's
-    /// body; one whose does stops at it (openspec AS.2214: Zook's rocket,
-    /// born against his own body, stuck there until his next shot).
-    #[test]
-    fn a_flying_solid_that_doesnt_meet_actors_passes_their_bodies() {
-        let mut e = bench();
-        let mut w = world();
-        w.actors.insert(
-            CHOMPY,
-            super::fight_tests::chompy(Vec3::new(4.0, 1.0, 3.0), 0.0),
-        );
-        let shot = |meets: i32| {
-            let mut a = ball(Vec3::new(4.0, 1.762, 0.0), 0.0);
-            a.solid.interacts_with_actors = meets;
-            a.launched = true;
-            a.velocity = Vec3::new(0.0, 0.0, 30.0);
-            a
-        };
-        w.actors.insert(BALL, shot(0));
-        fly(&mut w, &mut e, 30);
-        let z = w.actor(BALL).unwrap().position.z;
-        assert!(z > 4.0, "through the creature's body: {z}");
-        w.actors.insert(BALL, shot(1));
-        w.flown_to.clear();
-        fly(&mut w, &mut e, 30);
-        let z = w.actor(BALL).unwrap().position.z;
-        assert!(z < 2.6, "stopped at the creature's body: {z}");
     }
 
     /// A lobber's arrow under the game's pause (openspec AS.217 beside
@@ -13707,6 +13682,71 @@ mod fight_tests {
             fell.y.abs() < 0.01,
             "unsupported: the floor under it, {fell}"
         );
+    }
+
+    /// A flying solid that doesn't meet actors passes a hero's body and is
+    /// still stopped by a creature's; one that meets actors stops at the hero
+    /// (openspec AS.2214: Zook's rocket, born against his own body, stuck
+    /// there until his next shot).
+    #[test]
+    fn a_flying_solid_that_doesnt_meet_actors_passes_a_heros_body() {
+        let mut e = pit();
+        let capsule = |id, at: Vec3| Body {
+            id: BodyId(id),
+            kind: BodyKind::Kinematic,
+            pose: Pose::at(at),
+            collider: Collider::Convex(Shape::Capsule {
+                radius: 0.5,
+                half_segment: 0.5,
+            }),
+        };
+        e.world
+            .set_body(&capsule(41, Vec3::new(0.0, 1.0, 3.0)))
+            .unwrap();
+        e.world
+            .set_body(&capsule(42, Vec3::new(0.0, 1.0, 8.0)))
+            .unwrap();
+        e.hero = Some(Hero::actor(eruptor_solid(), Vec3::new(0.0, 0.0, 3.0), 0.0));
+        e.bodies.insert(HERO, BodyId(41));
+        e.bodies.insert(C1, BodyId(42));
+        let mut w = world();
+        w.actors.insert(C1, chompy(Vec3::new(0.0, 0.0, 8.0), 0.0));
+        let shot = |meets: i32| {
+            let mut a = Actor::blank();
+            a.position = Vec3::new(0.0, 1.0, 0.0);
+            a.physics = Physics {
+                time_scale: 100.0,
+                ..Physics::default()
+            };
+            a.solid = Solid {
+                width: 2.0,
+                length: 2.0,
+                height: 2.0,
+                interacts_with_level_mesh: 1,
+                interacts_with_actors: meets,
+                shape: 3,
+                ..Solid::default()
+            };
+            a.launched = true;
+            a.velocity = Vec3::new(0.0, 0.0, 30.0);
+            a
+        };
+        let fly = |w: &mut ScriptWorld, e: &mut Pit| {
+            w.flown_to.clear();
+            for _ in 0..60 {
+                w.advance(STEP, e);
+            }
+            w.actor(C2).unwrap().position.z
+        };
+        w.actors.insert(C2, shot(0));
+        let z = fly(&mut w, &mut e);
+        assert!(
+            z > 3.5 && z < 7.5,
+            "past the hero's body, stopped at the creature's: {z}"
+        );
+        w.actors.insert(C2, shot(1));
+        let z = fly(&mut w, &mut e);
+        assert!(z < 2.5, "stopped at the hero's body: {z}");
     }
 
     /// Where `surface-ground` meets `footed-ground` (openspec AS.2214): the
