@@ -440,6 +440,34 @@ impl Search {
     }
 }
 
+impl Search {
+    /// After [`Progress::NoWay`], the way to the opened cell nearest the
+    /// point (ties to the earlier opened), pulled tight; empty when that's
+    /// where it started. A hero's walk's fallback (openspec AV.22): the disc
+    /// tests' flood walked a Giant to its nearest fitting cell and then
+    /// straight on, down slopes where no cell fits him. No creature's search
+    /// asks it.
+    pub fn nearest(&self, seam: &dyn PhysicsSeam, grid: &Grid, exclude: &[BodyId]) -> Vec<Vec3> {
+        let to = self.to;
+        let end = (0..self.cells.len())
+            .min_by(|a, b| {
+                self.cells[*a]
+                    .distance(to)
+                    .total_cmp(&self.cells[*b].distance(to))
+                    .then(a.cmp(b))
+            })
+            .unwrap_or(0);
+        let mut way = vec![self.cells[end]];
+        let mut at = end;
+        while at != 0 {
+            at = self.parent[at];
+            way.push(self.cells[at]);
+        }
+        way.reverse();
+        pulled(seam, &way, grid, exclude, self.fit.as_ref())
+    }
+}
+
 /// The way from `from` (a creature standing on the ground) to `to` round
 /// what stands between: the waypoints to walk to in turn, the last one a
 /// place that sees `to`; none when no cell within reach sees it. Empty when

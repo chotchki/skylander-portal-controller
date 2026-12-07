@@ -129,6 +129,8 @@ pub struct LegReport {
     /// The first plan's length and what he walked, metres.
     pub planned: f32,
     pub walked: f32,
+    /// Plans his solid didn't fit, taken on his knee rays' clearance.
+    pub unfitted: u32,
     /// Foes it turned to fight, by name, in order.
     pub fought: Vec<String>,
     /// The limit [`crate::Leg::detour`] set, if any.
@@ -228,7 +230,7 @@ impl fmt::Display for Report {
         for l in &self.legs {
             writeln!(
                 f,
-                "  {:<40} {} | step {} +{} fed {} plan {:.1} m walked {:.1} m fought {}{}",
+                "  {:<40} {} | step {} +{} fed {} plan {:.1} m walked {:.1} m unfitted {} fought {}{}",
                 l.name,
                 l.outcome,
                 l.from,
@@ -236,6 +238,7 @@ impl fmt::Display for Report {
                 l.fed,
                 l.planned,
                 l.walked,
+                l.unfitted,
                 l.fought.len(),
                 if l.failed() { "  <- FAILED" } else { "" }
             )?;

@@ -16,6 +16,8 @@ use guac_script::Mode;
 use guacamole::script_engine::Pad;
 
 mod common;
+#[path = "drive_lists/level_208.rs"]
+mod drive_lists;
 
 use common::*;
 

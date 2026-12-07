@@ -24,7 +24,7 @@ pub enum Life {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Thing {
     /// Its handle in the run: ties break by it, lower first.
-    pub handle: u32,
+    pub handle: u64,
     pub at: Vec3,
     pub life: Life,
     /// Its script's behaviour now, lower case; empty with none.

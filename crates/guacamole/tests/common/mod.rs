@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub mod cards;
+pub mod drive;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};

@@ -297,7 +297,7 @@ impl Sight for Arena {
             .enumerate()
             .find(|(_, t)| t.name == name)?;
         Some(Thing {
-            handle: i as u32,
+            handle: i as u64,
             at: t.at,
             life: t.life,
             behaviour: t.behaviour.clone(),

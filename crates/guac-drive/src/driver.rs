@@ -104,6 +104,7 @@ struct Leg_ {
     planned: Option<f32>,
     fed: u32,
     fed_at: Option<u32>,
+    unfitted: u32,
     fought: Vec<String>,
     seen: Vec<String>,
     bases: BTreeMap<String, Vec3>,
@@ -115,6 +116,8 @@ struct Leg_ {
     routed: Option<u32>,
     found: bool,
     no_ways: u32,
+    /// The step the plans began to find no way.
+    no_way_since: u32,
     still: (Vec3, u32),
     // Progress.
     best: f32,
@@ -258,6 +261,7 @@ impl Driver {
             planned: None,
             fed: 0,
             fed_at: None,
+            unfitted: 0,
             fought: Vec::new(),
             seen: Vec::new(),
             bases,
@@ -267,6 +271,7 @@ impl Driver {
             routed: None,
             found: false,
             no_ways: 0,
+            no_way_since: 0,
             still: (me, now),
             best: f32::MAX,
             progress: now,
@@ -296,6 +301,7 @@ impl Driver {
             fed: l.fed,
             planned: l.planned.unwrap_or(0.0),
             walked: l.walked,
+            unfitted: l.unfitted,
             fought: l.fought,
             detour: leg.detour,
         };
@@ -312,6 +318,7 @@ impl Driver {
                     fed: 0,
                     planned: 0.0,
                     walked: 0.0,
+                    unfitted: 0,
                     fought: Vec::new(),
                     detour: rest.detour,
                 });
@@ -566,13 +573,42 @@ impl Driver {
     /// A way from `from` to `to` on the policy's grid with his solid
     /// fitting, ignoring `also` (the target's own body).
     fn way(&self, s: &dyn Sight, from: Vec3, to: Vec3, also: Option<BodyId>) -> Option<Vec<Vec3>> {
+        self.way_fitted(s, from, to, also).map(|(w, _)| w)
+    }
+
+    /// [`Driver::way`], and whether his solid fitted it: a fitting way
+    /// first, and with none the way his knee rays clear (the disc tests'
+    /// fit check is stricter than the controller, which takes a Giant down
+    /// slopes it finds no fitting cell on: 208's Setup_004 slope for
+    /// Ninjini, AV.22).
+    fn way_fitted(
+        &self,
+        s: &dyn Sight,
+        from: Vec3,
+        to: Vec3,
+        also: Option<BodyId>,
+    ) -> Option<(Vec<Vec3>, bool)> {
         let mut exclude = s.exclude();
         exclude.extend(also);
         let grid = self.policy.grid;
-        match s.fit() {
-            Some(fit) => route::find_fitting(s.seam(), from, to, &grid, fit, &exclude),
-            None => route::find(s.seam(), from, to, &grid, &exclude),
+        let seam = s.seam();
+        let Some(fit) = s.fit() else {
+            return route::find(seam, from, to, &grid, &exclude).map(|w| (w, true));
+        };
+        let mut search = route::Search::fitting(from, to, &grid, fit);
+        loop {
+            let mut budget = u32::MAX;
+            match search.advance(seam, &grid, &exclude, &mut budget) {
+                route::Progress::Pending => continue,
+                route::Progress::Found(w) => return Some((w, true)),
+                route::Progress::NoWay => break,
+            }
         }
+        // None fits him all the way: the unfitted way must exist (else no
+        // way at all), and he walks the fitting cells nearest the point,
+        // then straight on, as the old flood walked a Giant.
+        route::find(seam, from, to, &grid, &exclude)?;
+        Some((search.nearest(seam, &grid, &exclude), false))
     }
 
     /// The members a group's leg fights, read again every [`READ_EVERY`]
@@ -728,7 +764,7 @@ impl Driver {
         };
         let l = self.l();
         l.unreachable.retain(|_, until| *until > now);
-        let mut best: Option<(f32, u32, String, Thing)> = None;
+        let mut best: Option<(f32, u64, String, Thing)> = None;
         for n in names {
             if l.unreachable.contains_key(&n) {
                 continue;
@@ -824,7 +860,7 @@ impl Driver {
         let pressed = now.saturating_sub(l.still.1) >= PRESSED;
         let stale = l.way_to.distance(target) > 3.0;
         if l.routed.is_none_or(|r| now >= r + REPLAN) || stale || pressed {
-            let way = self.way(s, me, target, body);
+            let way = self.way_fitted(s, me, target, body);
             let l = self.l();
             l.routed = Some(now);
             l.way_to = target;
@@ -832,7 +868,8 @@ impl Driver {
                 l.still = (me, now);
             }
             match way {
-                Some(w) => {
+                Some((w, fitted)) => {
+                    l.unfitted += u32::from(!fitted);
                     let length = way_length(me, &w, target);
                     if l.planned.is_none() {
                         l.planned = Some(length);
@@ -849,6 +886,9 @@ impl Driver {
                     l.no_ways = 0;
                 }
                 None => {
+                    if l.no_ways == 0 {
+                        l.no_way_since = now;
+                    }
                     l.way.clear();
                     l.found = false;
                     l.no_ways += 1;
@@ -904,9 +944,11 @@ impl Driver {
                     if far > 1.5 { 1.0 } else { 0.5 },
                 ))
             }
-            None if self.l().no_ways >= 3 => Err(Outcome::NoWay {
-                blocker: first_blocked(s, me, target, &self.policy.grid, body),
-            }),
+            None if self.l().no_ways >= 3 && s.step() >= self.l().no_way_since + 270 => {
+                Err(Outcome::NoWay {
+                    blocker: first_blocked(s, me, target, &self.policy.grid, body),
+                })
+            }
             None => Ok(PadOut::STILL),
         }
     }

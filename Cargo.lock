@@ -4526,6 +4526,7 @@ dependencies = [
  "bevy_transform_interpolation",
  "block2 0.6.2",
  "crossbeam-channel",
+ "guac-drive",
  "guac-extract",
  "guac-formats",
  "guac-interface",
