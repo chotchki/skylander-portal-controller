@@ -3239,19 +3239,20 @@ const CORRIDOR_WEST: Vec3 = Vec3::new(37.0, 35.8, -152.5);
 fn level_209s_second_coil_starts_its_fence_and_the_corridor_takes_him_west() {
     let (mut run, mut stops, _, _) = setup_005_won_run(true);
     door_4_through(&mut run, &mut stops);
-    coil_2_and_the_corridor(&mut run, &mut stops);
+    coil_2_and_the_corridor(&mut run, &mut stops, true);
     eight_headings(&mut run, &mut stops, CORRIDOR_WEST, 30.0, 3.0);
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
 }
 
-/// From south of the timer door: the still fence leaned on, the coil worked
-/// by △, the hopping fence passed and the corridor walked to its west end.
-fn coil_2_and_the_corridor(run: &mut Run, stops: &mut Vec<String>) {
+/// From south of the timer door: the still fence leaned on (with `lean`),
+/// the coil worked by △, the hopping fence passed and the corridor walked to
+/// its west end.
+fn coil_2_and_the_corridor(run: &mut Run, stops: &mut Vec<String>, lean: bool) {
     assert_eq!(behaviour(run, FENCE_2), "waitforactivation");
     assert_eq!(behaviour(run, "SecondFenceStartup"), "wait");
     // Still, across the way west's mouth: held and hurt.
-    for z in [-153.5f32, -150.5] {
+    for z in [-153.5f32, -150.5].into_iter().filter(|_| lean) {
         let hp = run.health().unwrap();
         let (least, hurts) = push_at(run, stops, Vec3::new(100.0, 39.9, z), 70);
         println!("into the still fence at z {z}: least x {least:.2}, hurts {hurts:?}");
@@ -3328,4 +3329,150 @@ fn coil_2_and_the_corridor(run: &mut Run, stops: &mut Vec<String>) {
         run.steps
     );
     assert!(f.ended, "at the corridor's west end: {}", run.hero().pivot);
+}
+
+/// Setup_006's six (`Setup_006_Enemies`).
+const SETUP_006_FOES: [&str; 6] = [
+    "Enemy_TreeRex(2)",
+    "Enemy_TreeRex(4)",
+    "Enemy_Arkeyan_Heavy(1)",
+    "Enemy_PandoranLobber(4)",
+    "Enemy_PandoranLobber(5)",
+    "Enemy_ChompySpawner_Legs(2)",
+];
+
+/// Whether a clone of `template` stands that its script runs.
+fn clone_runs(run: &Run, template: &str) -> bool {
+    let Some(t) = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.name == template)
+        .map(|p| p.obj)
+    else {
+        return false;
+    };
+    run.world
+        .actors()
+        .filter(|(_, a)| a.template == Some(t) && !a.removed)
+        .any(|(h, _)| {
+            run.vm
+                .placement_of(h)
+                .is_some_and(|i| run.vm.behaviour(i).is_some())
+        })
+}
+
+/// openspec AS.2022, Setup_006: past the second coil, west along the
+/// corridor and up onto the plateau its west end climbs to, as a kid comes
+/// (the pizza on the corridor's south side taken first). The controller wakes
+/// its six and waits at its trigger; there they fight him: the enemy Giants'
+/// homing charge runs (its template on 209's encounter, steered), the
+/// spawner's Chompies run (its template a walked clone). Fought by Tree Rex,
+/// then by Eruptor put back on after his fall, as a kid puts his other figure
+/// on. What that came to is printed, not asserted: two level-1 figures don't
+/// win it (AS.2286's numbers). Nothing put, no health written. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_setup_006_wakes_at_its_trigger_and_its_six_fight() {
+    let (mut run, mut stops, _, _) = setup_005_won_run(true);
+    door_4_through(&mut run, &mut stops);
+    coil_2_and_the_corridor(&mut run, &mut stops, false);
+    let ctl = "Setup_006_Controller";
+    let gate = "Spike_Gate_Metal_Template(1)";
+    assert_eq!(behaviour(&run, gate), "wait to be opened");
+    // The pizza on the corridor's south side, before the climb.
+    let pizza = run.at("food_pizza_slice(1)");
+    let was = run.health().unwrap();
+    let f = fight_to(&mut run, &mut stops, &[], &[], pizza, 1500, &|r: &Run| {
+        flat(r.hero().pivot, pizza) < 1.0
+    });
+    assert!(f.ended, "at the pizza: {}", run.hero().pivot);
+    let fed = run.health().unwrap();
+    println!("the pizza: {was} to {fed}");
+    assert!(fed > was, "the pizza healed him");
+    assert_eq!(
+        behaviour(&run, ctl),
+        "nature - attack",
+        "waiting at its trigger"
+    );
+    let trigger = run.at("Setup_006_Trigger(1)");
+    let ran = std::cell::Cell::new((false, false));
+    let watch = |r: &Run| {
+        let (h, c) = ran.get();
+        ran.set((
+            h || clone_runs(r, "TreeRex_special_homing_actor"),
+            c || clone_runs(r, "Enemy_Chompy"),
+        ));
+    };
+    let mut log = Vec::new();
+    let mut fallen = 0;
+    for _ in 0..2 {
+        let f = fight_to(
+            &mut run,
+            &mut stops,
+            &SETUP_006_FOES,
+            &[ctl, gate],
+            trigger,
+            9000,
+            &|r: &Run| {
+                watch(r);
+                r.health().is_none() || behaviour(r, ctl) == "removed"
+            },
+        );
+        println!(
+            "fought {} steps from {} to {:?}",
+            f.played, f.health.0, f.health.1
+        );
+        log.extend(f.log);
+        if run.health().is_some() {
+            break;
+        }
+        fallen += 1;
+        if fallen == 2 {
+            break;
+        }
+        // His other figure put on where he fell.
+        for _ in 0..120 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        run.swap_back().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..90 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        println!("Eruptor on with {:?}", run.health());
+    }
+    for (s, n, b) in log.iter().filter(|(_, _, b)| {
+        !matches!(
+            b.as_str(),
+            "battle" | "attack" | "disabled" | "throwbomb" | "idle" | "?"
+        )
+    }) {
+        println!("  {s} {n} {b}");
+    }
+    let beaten: Vec<&str> = SETUP_006_FOES
+        .iter()
+        .copied()
+        .filter(|n| behaviour(&run, n) == "removed")
+        .collect();
+    println!(
+        "Setup_006: {} figures fallen, beaten {beaten:?}, the controller {}, the gate {}",
+        fallen,
+        behaviour(&run, ctl),
+        behaviour(&run, gate)
+    );
+    for n in [
+        "Enemy_TreeRex(2)",
+        "Enemy_TreeRex(4)",
+        "Enemy_ChompySpawner_Legs(2)",
+    ] {
+        assert!(
+            log.iter().any(|(_, m, b)| m == n && b == "battle"),
+            "{n} fought him"
+        );
+    }
+    let (homing, chompies) = ran.get();
+    assert!(homing, "an enemy Giant's homing charge ran");
+    assert!(chompies, "the spawner's Chompies ran");
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
 }
