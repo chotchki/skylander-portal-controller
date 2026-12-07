@@ -3086,3 +3086,76 @@ fn level_209s_setup_005_won_by_tree_rex() {
     let (arrived, left) = setup_005_won(true);
     assert!(left > 0.0 && left <= arrived, "{arrived} to {left}");
 }
+
+/// The shocks of the grunts' swings standing within `reach` of him.
+fn grunt_shocks_within(run: &Run, reach: f32) -> usize {
+    let t = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.name == "PandoranGrunt_AOE")
+        .map(|p| p.obj);
+    let me = run.hero().pivot;
+    run.world
+        .actors()
+        .filter(|(_, a)| t.is_some() && a.template == t && !a.removed)
+        .filter(|(_, a)| a.position.distance(me) <= reach)
+        .count()
+}
+
+/// openspec AS.2315: a full grunt's blow is the shock its swing clones
+/// (`PandoranGrunt_AOE`), its sword's own hurt skipped. From the set-down as
+/// a kid arrives (Eruptor, nothing written), out past Setup_005's trigger
+/// and onto the terrace's north end under the west ledge, where he stands
+/// still: a grunt comes up onto the ledge over him and swings, and within
+/// 1,500 steps a shock hurts him. (Unlisted, the shock ran nothing and he
+/// stood unhurt for 3,000 steps with a grunt swinging 4 m above him; listed,
+/// the first came 716 steps after he stood.)
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_grunts_swing_hurts_a_hero_standing_below_their_ledge() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area_playing_locks_with(&mut stops, None);
+    coil_and_way_west(&mut run, &mut stops);
+    through_the_key_door(&mut run, &mut stops);
+    won_the_first_lock(&mut run, &mut stops);
+    handed_to_the_second_machine(&mut run, &mut stops);
+    calibrate(&mut run, &mut stops);
+    let r = ride_2(&mut run, &mut stops, true, true, false, 12_000);
+    assert_eq!(r.lost, 0, "ride 2 kept");
+    set_down_2(&mut run, &mut stops);
+    let by = Vec3::new(124.0, 34.3, -124.0);
+    let f = fight_to(&mut run, &mut stops, &[], &[], by, 900, &|r: &Run| {
+        flat(r.hero().pivot, by) < 1.5
+    });
+    assert!(f.ended, "to the trigger: at {}", run.hero().pivot);
+    let spot = Vec3::new(126.5, 34.3, -124.5);
+    let f = fight_to(&mut run, &mut stops, &[], &[], spot, 900, &|r: &Run| {
+        r.hero().pivot.distance(spot) < 1.0
+    });
+    assert!(f.ended, "under the ledge: at {}", run.hero().pivot);
+    let mut was = run.health().expect("his health");
+    println!(
+        "standing at {} with {was} at step {}",
+        run.hero().pivot,
+        run.steps
+    );
+    let mut hurt = None;
+    for k in 0..1500u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        let now = run.health().unwrap_or(0.0);
+        if now < was {
+            let shocks = grunt_shocks_within(&run, 5.0);
+            println!("step {k}: {was} to {now}, grunt shocks within 5 m: {shocks}");
+            if shocks > 0 {
+                hurt = Some(k);
+                break;
+            }
+        }
+        was = now;
+    }
+    println!("load at end: {}", load());
+    assert!(hurt.is_some(), "no grunt's shock hurt him in 1,500 steps");
+    assert!(stops.is_empty(), "{stops:?}");
+}

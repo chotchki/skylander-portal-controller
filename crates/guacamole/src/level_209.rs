@@ -490,6 +490,23 @@ pub fn door_4(level: &str) -> impl Iterator<Item = &'static str> {
     DOOR_4.iter().copied().filter(move |_| on)
 }
 
+/// The template a full grunt's swing clones as its blow (openspec AS.2315),
+/// listed and never walked: `S2_PandoranGrunt.ai` with `useaoe` set (every
+/// grunt of 209's not `simple` nor tagged `no aoe`) spawns it on its sword and
+/// skips the sword's own hurt, so the shock (`PandoranGrunt_AOE.ai`) is the
+/// whole of the blow: it waits for the sword to meet the ground, grows a ring
+/// to 15 ft and hurts each foe inside it in sight. Unlisted, its clones ran
+/// nothing and no grunt on 209 hurt anyone, so a hero standing within a
+/// grunt's swing but off its floor held Setup_005 for ever.
+pub const GRUNT_BLOW: [&str; 1] = ["PandoranGrunt_AOE"];
+
+/// [`GRUNT_BLOW`] on 209 alone: the landed levels' other grunts are simple
+/// (chapter 1's), whose sword hurts by itself.
+pub fn grunt_blow(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    GRUNT_BLOW.iter().copied().filter(move |_| on)
+}
+
 /// Setup_005's foes, walked (openspec AS.2021): the enemy Giant, the lobber
 /// on its ledge, three grunts and three Chompies by the timer door, the
 /// eight of `Setup_005_Enemies`. The controller wakes and moves only the
@@ -735,7 +752,20 @@ mod tests {
         for name in SETUP_5.iter().chain(WAY_5.placements).chain(&DOOR_4) {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
+        // AS.2315: the shock a full grunt's swing clones as its blow.
+        assert_eq!(GRUNT_BLOW, ["PandoranGrunt_AOE"]);
+        assert!(
+            on.whitelist
+                .lists("PandoranGrunt_AOE", "C:/l/PandoranGrunt_AOE.ai")
+        );
         for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert_eq!(grunt_blow(other).count(), 0, "{other}");
+            assert!(
+                !off.whitelist
+                    .lists("PandoranGrunt_AOE", "C:/l/PandoranGrunt_AOE.ai"),
+                "{other}"
+            );
             assert_eq!(setup_5(other).count(), 0, "{other}");
             assert_eq!(door_4(other).count(), 0, "{other}");
             assert!(encounters(other).all(|e| *e != WAY_5), "{other}");
