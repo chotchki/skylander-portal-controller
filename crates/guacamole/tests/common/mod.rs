@@ -380,17 +380,27 @@ pub struct Run {
 
 /// A run ends failing on each reach off the list its level's allowance
 /// doesn't excuse (openspec AV.1): every row named, so one run shows a
-/// level's whole backlog. A test already failing keeps its own message.
+/// level's whole backlog. A test already failing keeps its own message, the
+/// rows printed beside it.
 impl Drop for Run {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            return;
-        }
         let rows = guacamole::off_list::unexcused(&self.vm, &self.level);
         if rows.is_empty() {
             return;
         }
         let list: Vec<String> = rows.iter().map(|r| format!("  {r}")).collect();
+        // Already failing: the rows said beside its own message, which a
+        // fight that never ends for want of a listing needs.
+        if std::thread::panicking() {
+            eprintln!(
+                "{} reach(es) off {}'s list that its allowance doesn't excuse \
+                 (guacamole::off_list, openspec AV.1):\n{}",
+                rows.len(),
+                self.level,
+                list.join("\n")
+            );
+            return;
+        }
         panic!(
             "{} reach(es) off {}'s list that its allowance doesn't excuse \
              (guacamole::off_list, openspec AV.1):\n{}",
