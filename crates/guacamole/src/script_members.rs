@@ -4754,8 +4754,15 @@ impl ScriptWorld {
             .map(|(&h, _)| h)
             .collect();
         flying.sort_unstable();
-        // What a dropped one falls through (AS.217).
-        let bodies = if flying.iter().any(|h| self.dropped.contains(h)) {
+        // What a dropped one falls through (AS.217), and what one whose
+        // solid doesn't meet actors flies through (AS.2214).
+        let through = |w: &Self, h: &Handle| {
+            w.dropped.contains(h)
+                || w.actors
+                    .get(h)
+                    .is_some_and(|a| a.solid.interacts_with_actors == 0)
+        };
+        let bodies = if flying.iter().any(|h| through(self, h)) {
             self.actor_bodies(engine)
         } else {
             Vec::new()
@@ -4789,7 +4796,11 @@ impl ScriptWorld {
             if let Some(solid) = solid {
                 let shape = solid.grown(0.0);
                 let mut own: Vec<BodyId> = engine.body(h).into_iter().collect();
-                if self.dropped.contains(&h) {
+                // A solid that doesn't meet actors passes the heroes' and the
+                // creatures' bodies (openspec AS.2214): Zook's rocket, born
+                // against his own body, stuck there for the forty steps to
+                // his next shot whenever its first step's sweep met it.
+                if through(self, &h) {
                     own.extend(&bodies);
                 }
                 // Only what carries a hero slides on (AS.540): a block or a
@@ -6123,6 +6134,35 @@ mod tests {
         w.actors.insert(0x6000_0013, a);
         gravity(&mut w, &mut e, 0x6000_0013, 500.0);
         assert!(!w.actor(0x6000_0013).unwrap().launched);
+    }
+
+    /// A flying actor whose solid doesn't meet actors passes a creature's
+    /// body; one whose does stops at it (openspec AS.2214: Zook's rocket,
+    /// born against his own body, stuck there until his next shot).
+    #[test]
+    fn a_flying_solid_that_doesnt_meet_actors_passes_their_bodies() {
+        let mut e = bench();
+        let mut w = world();
+        w.actors.insert(
+            CHOMPY,
+            super::fight_tests::chompy(Vec3::new(4.0, 1.0, 3.0), 0.0),
+        );
+        let shot = |meets: i32| {
+            let mut a = ball(Vec3::new(4.0, 1.762, 0.0), 0.0);
+            a.solid.interacts_with_actors = meets;
+            a.launched = true;
+            a.velocity = Vec3::new(0.0, 0.0, 30.0);
+            a
+        };
+        w.actors.insert(BALL, shot(0));
+        fly(&mut w, &mut e, 30);
+        let z = w.actor(BALL).unwrap().position.z;
+        assert!(z > 4.0, "through the creature's body: {z}");
+        w.actors.insert(BALL, shot(1));
+        w.flown_to.clear();
+        fly(&mut w, &mut e, 30);
+        let z = w.actor(BALL).unwrap().position.z;
+        assert!(z < 2.6, "stopped at the creature's body: {z}");
     }
 
     /// A lobber's arrow under the game's pause (openspec AS.217 beside
