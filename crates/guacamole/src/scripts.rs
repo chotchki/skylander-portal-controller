@@ -3122,8 +3122,14 @@ impl ScriptWorld {
                     // 1's vista takes the quarry's placements' ranges to 0 at
                     // its STARTUP and resets them at its SHUTDOWN; left at 0,
                     // the jump pad on the way to the second post never woke).
+                    // And its id (openspec AS.2026): level 209's platforms
+                    // pick turret or copters by their file's id at STARTUP
+                    // and write it to 0 as it ends, so one kept at 0 over its
+                    // set's reset woke on the next go as a turret platform.
+                    // A clone keeps the id its spawner wrote.
                     if let Some(p) = k.obj.and_then(|o| self.templates.get(&o)) {
                         k.range = p.range;
+                        k.id = p.id;
                     }
                     // A light the point-light manager took off goes back
                     // on with its template's values (openspec AH.65: the
@@ -4047,6 +4053,7 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_209::WAY_2))
         .chain(std::iter::once(&crate::level_209::WAY_3))
         .chain(std::iter::once(&crate::level_209::KEY_LEDGE_FOES))
+        .chain(std::iter::once(&crate::level_209::WAY_5))
         .filter(move |e| e.level == level)
 }
 
@@ -5265,6 +5272,10 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // the second area's arrival (openspec AS.1844).
         placements.extend(crate::level_209::ride_2(name).map(str::to_owned));
         placements.extend(crate::level_209::area_2(name).map(str::to_owned));
+        // Its second area's first fight (openspec AS.2021).
+        placements.extend(crate::level_209::setup_5(name).map(str::to_owned));
+        // The timer door on the way on from it (openspec AS.2022).
+        placements.extend(crate::level_209::door_4(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).
@@ -9280,9 +9291,11 @@ mod tests {
         let (mut w, grunt, _) = world();
         let file = w.actor(grunt).unwrap().position;
         let range = w.actor(grunt).unwrap().range;
+        let id = w.actor(grunt).unwrap().id;
         let k = w.actors.get_mut(&grunt).unwrap();
         k.position = file + Vec3::X;
         k.range = range + 50.0;
+        k.id = id + 7;
         assert_eq!(
             w.op(
                 &call(Class::Reset, Some(Value::Entity(grunt))),
@@ -9295,6 +9308,9 @@ mod tests {
         // AU.33: its range as its file has it (chapter 1's vista takes the
         // quarry's to 0 and resets them).
         assert_eq!(w.actor(grunt).unwrap().range, range);
+        // AS.2026: its id as its file has it (209's platforms write theirs
+        // to 0 at STARTUP's end); its place and state are left (AS.1920).
+        assert_eq!(w.actor(grunt).unwrap().id, id, "its file's id back");
         assert_eq!(w.actor(grunt).unwrap().position, file + Vec3::X);
         w.op(
             &call(Class::Remove, Some(Value::Entity(grunt))),

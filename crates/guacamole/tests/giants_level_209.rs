@@ -1082,11 +1082,21 @@ fn setup_001_won(character: Option<Character>) {
         "the lobber's intro: {:?}",
         f.scenes
     );
+    // Each turned on him, but one he may fell from idle first (as-209-area2:
+    // with ride 1's copter platform given its file's id back at its reset,
+    // Eruptor fells Chompy (1) in one blow before it does). `disabled`
+    // doesn't count: the lobber's intro sets every awake foe so before any
+    // blow (the as-209-area2 review).
+    let turned: Vec<&str> = SETUP_001_FOES
+        .into_iter()
+        .filter(|n| f.log.iter().any(|(_, m, b)| m == n && b == "battle"))
+        .collect();
+    assert!(turned.contains(&SETUP_001_FOES[0]), "the lobber fought him");
+    assert!(
+        turned.len() + 1 >= SETUP_001_FOES.len(),
+        "turned on him: {turned:?}"
+    );
     for n in SETUP_001_FOES {
-        assert!(
-            f.log.iter().any(|(_, m, b)| m == n && b == "battle"),
-            "{n} fought him"
-        );
         assert_eq!(behaviour(&run, n), "removed", "{n} beaten");
     }
     assert!(f.health.1 > 0.0, "he stands: {:?}", f.health);
@@ -2212,6 +2222,12 @@ const MACHINE_2: &str = "PandoranWarMachine_Base(2)";
 /// `played-lock-puzzles` build does, with the placements that build lists
 /// for 209 ([`guacamole::lock_puzzle::listed`]).
 fn in_the_first_area_playing_locks(stops: &mut Vec<String>) -> Run {
+    in_the_first_area_playing_locks_with(stops, None)
+}
+
+/// [`in_the_first_area_playing_locks`] with `spare` linked for
+/// [`Run::swap_to`].
+fn in_the_first_area_playing_locks_with(stops: &mut Vec<String>, spare: Option<Character>) -> Run {
     let locks: &'static [&'static str] = Box::leak(
         guacamole::lock_puzzle::listed(LEVEL_209)
             .collect::<Vec<_>>()
@@ -2222,6 +2238,7 @@ fn in_the_first_area_playing_locks(stops: &mut Vec<String>) -> Run {
         LEVEL_209,
         Setup {
             placements: locks,
+            spare,
             ..setup()
         },
     );
@@ -2475,6 +2492,15 @@ struct Ride2 {
     low: f32,
     /// The copters killed by its end (`Copters_Killed`, ride 1's counted).
     killed: i32,
+    /// Every place a turret stood on the way, to the metre.
+    turrets: std::collections::BTreeSet<(i32, i32, i32)>,
+}
+
+/// Each standing turret's place, to the metre, into `into`.
+fn note_turrets(run: &Run, into: &mut std::collections::BTreeSet<(i32, i32, i32)>) {
+    for t in turrets(run) {
+        into.insert((t.x.round() as i32, t.y.round() as i32, t.z.round() as i32));
+    }
 }
 
 /// The second ride from an active turret to its end, the right stick on
@@ -2482,10 +2508,12 @@ struct Ride2 {
 /// and 200 m, else the nearest within 160 m), fire held, and with `punch`
 /// the left face every 1.5 s. Each loss: he is still hung in it and it
 /// rides again from its own start. With `until_lost` it ends at the first
-/// loss. Fails on a stall or past `cap` steps.
+/// loss; with `fire` false he holds nothing. Fails on a stall or past `cap`
+/// steps.
 fn ride_2(
     run: &mut Run,
     stops: &mut Vec<String>,
+    fire: bool,
     punch: bool,
     until_lost: bool,
     cap: u32,
@@ -2496,7 +2524,9 @@ fn ride_2(
     let (mut lost, mut low, mut was_dead) = (0u32, f32::MAX, false);
     let (mut last, mut unmoved) = (Vec3::ZERO, 0u32);
     let mut lost_at = None;
+    let mut seen_turrets = std::collections::BTreeSet::new();
     loop {
+        note_turrets(run, &mut seen_turrets);
         if run.vm.removed(id) && !run.hero().hung {
             break;
         }
@@ -2530,7 +2560,7 @@ fn ride_2(
             stops,
             c,
             right,
-            [true, punch && k % 90 == 45, false, false],
+            [fire, punch && k % 90 == 45, false, false],
         );
         let dead = matches!(
             run.vm.local(id, "dead").map(|v| run.vm.value(v)),
@@ -2579,6 +2609,7 @@ fn ride_2(
         lost,
         low,
         killed,
+        turrets: seen_turrets,
     }
 }
 
@@ -2707,7 +2738,7 @@ fn level_209s_first_lock_hands_him_to_the_second_machine_and_it_sets_him_down_in
     calibrate(&mut run, &mut stops);
     let start = run.at(MACHINE_2);
     // Aimed fire alone: lost to the turrets.
-    let first = ride_2(&mut run, &mut stops, false, true, 12_000);
+    let first = ride_2(&mut run, &mut stops, true, false, true, 12_000);
     println!(
         "aimed fire alone: lost {} after {} ride steps",
         first.lost, first.steps
@@ -2733,7 +2764,7 @@ fn level_209s_first_lock_hands_him_to_the_second_machine_and_it_sets_him_down_in
         Some(Value::Int(n)) => n,
         _ => 0,
     };
-    let r = ride_2(&mut run, &mut stops, true, false, 12_000);
+    let r = ride_2(&mut run, &mut stops, true, true, false, 12_000);
     println!(
         "punching: {} ride steps, lost {}, health at its lowest {}, copters killed {}",
         r.steps, r.lost, r.low, r.killed
@@ -2783,4 +2814,275 @@ fn level_209s_first_lock_hands_him_to_the_second_machine_and_it_sets_him_down_in
     }
     assert!(stops.is_empty(), "{stops:?}");
     println!("load at end: {}", load());
+}
+
+/// Ride 2's copter platforms: id 4 in the file, no turret of their own.
+const COPTER_PLATFORMS_2: [&str; 5] = [
+    "Platform_Round",
+    "Platform_Round(2)",
+    "Platform_Round(4)",
+    "Platform_Round(8)",
+    "Platform_Round(21)",
+];
+
+/// openspec AS.2026: the second machine lost three times by a kid who holds
+/// nothing, from the level's real start as a kid plays it. Its loss resets its
+/// canyon set, and each copter platform comes back as its file has it: no
+/// turret stands on one on any go (kept at the 0 their STARTUP writes, they
+/// woke on the next go as turret platforms: 7 turrets on go 1, 19 on go 2).
+/// Every turret seen on any go stands on a platform whose file id carries
+/// one. (Each go's count follows how far it rode: lost sooner, it passes
+/// fewer.) No health written. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_second_machine_lost_comes_back_with_its_first_gos_turrets() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area_playing_locks(&mut stops);
+    coil_and_way_west(&mut run, &mut stops);
+    through_the_key_door(&mut run, &mut stops);
+    won_the_first_lock(&mut run, &mut stops);
+    handed_to_the_second_machine(&mut run, &mut stops);
+    calibrate(&mut run, &mut stops);
+    let start = run.at(MACHINE_2);
+    let copters: Vec<(&str, Vec3)> = COPTER_PLATFORMS_2.iter().map(|n| (*n, run.at(n))).collect();
+    // The platforms whose file id carries a turret (1: the bridges and the
+    // automaton platforms).
+    let carriers: Vec<Vec3> = run
+        .files
+        .placed
+        .iter()
+        .filter(|p| {
+            p.id == 1
+                && p.name.starts_with("Platform_")
+                && guacamole::level_209::RIDE_2_LEDGES.contains(&p.name.as_str())
+        })
+        .map(|p| Vec3::from_array(p.position))
+        .collect();
+    let mut goes = Vec::new();
+    for go in 1..=3 {
+        let r = ride_2(&mut run, &mut stops, false, false, true, 12_000);
+        let mut seen = r.turrets.clone();
+        if r.lost == 1 {
+            // Back at its start, the turrets that wake on the way counted.
+            let lost_at = run.steps;
+            loop {
+                assert!(run.steps < lost_at + 900, "back at its start");
+                still(&mut run, &mut stops, [false; 4]);
+                note_turrets(&run, &mut seen);
+                if run.at(MACHINE_2).distance(start) < 5.0 {
+                    break;
+                }
+            }
+        }
+        println!(
+            "go {go}: lost {} after {} ride steps, health at its lowest {}, {} turrets: {:?}",
+            r.lost,
+            r.steps,
+            r.low,
+            seen.len(),
+            seen
+        );
+        for &(x, y, z) in &seen {
+            let t = Vec3::new(x as f32, y as f32, z as f32);
+            for (n, at) in &copters {
+                assert!(
+                    flat(t, *at) > 3.0,
+                    "go {go}: a turret on {n} at {t} (its place {at})"
+                );
+            }
+            assert!(
+                carriers.iter().any(|c| flat(t, *c) < 12.0),
+                "go {go}: a turret at {t} on no turret platform"
+            );
+        }
+        goes.push(seen);
+        if r.lost == 0 {
+            break;
+        }
+    }
+    println!(
+        "turrets a go: {:?}",
+        goes.iter().map(|g| g.len()).collect::<Vec<_>>()
+    );
+    assert_eq!(goes.len(), 3, "lost on every go");
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}
+
+/// Setup_005's eight (`Setup_005_Enemies`).
+const SETUP_005_FOES: [&str; 8] = [
+    "Enemy_TreeRex(1)",
+    "Enemy_PandoranLobber(3)",
+    "PandoranGrunt(4)",
+    "PandoranGrunt(5)",
+    "PandoranGrunt(6)",
+    "Enemy_Chompy(9)",
+    "Enemy_Chompy(10)",
+    "Enemy_Chompy(11)",
+];
+
+/// From the level's real start to the second area's set-down as a kid plays
+/// it (ride 2 by aimed fire and punches), `giant` swapped in there with
+/// Tree Rex; then out of the set-down's terrace by its north end, past
+/// Setup_005's trigger, onto the fight's floor, and Setup_005 fought by his
+/// own attacks until its eight are beaten. Nothing put, no health written.
+/// His health on arrival and at the end.
+fn setup_005_won(giant: bool) -> (f32, f32) {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area_playing_locks_with(&mut stops, giant.then_some(TREE_REX));
+    coil_and_way_west(&mut run, &mut stops);
+    through_the_key_door(&mut run, &mut stops);
+    won_the_first_lock(&mut run, &mut stops);
+    handed_to_the_second_machine(&mut run, &mut stops);
+    calibrate(&mut run, &mut stops);
+    let r = ride_2(&mut run, &mut stops, true, true, false, 12_000);
+    assert_eq!(r.lost, 0, "ride 2 kept");
+    set_down_2(&mut run, &mut stops);
+    if giant {
+        run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..90 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    let arrived = run.health().expect("his health");
+    println!("arrived with {arrived} at step {}", run.steps);
+    for n in SETUP_005_FOES {
+        assert!(
+            !matches!(behaviour(&run, n).as_str(), "removed" | "-"),
+            "{n} standing at the set-down"
+        );
+    }
+    let ctl = "Setup_005_Controller";
+    for by in [
+        Vec3::new(124.0, 34.3, -124.0),
+        Vec3::new(140.0, 35.5, -113.0),
+    ] {
+        let f = fight_to(&mut run, &mut stops, &[], &[], by, 900, &|r: &Run| {
+            flat(r.hero().pivot, by) < 1.5
+        });
+        assert!(f.ended, "to {by}: at {}", run.hero().pivot);
+    }
+    let goal = Vec3::new(150.0, 35.9, -134.0);
+    let f = fight_to(
+        &mut run,
+        &mut stops,
+        &SETUP_005_FOES,
+        &[ctl],
+        goal,
+        8000,
+        &|r: &Run| r.health().is_none() || behaviour(r, ctl) == "removed",
+    );
+    for (s, n, b) in f.log.iter().filter(|(_, _, b)| {
+        !matches!(
+            b.as_str(),
+            "battle" | "throwbomb" | "attack" | "disabled" | "idle"
+        )
+    }) {
+        println!("  {s} {n} {b}");
+    }
+    let left = run.health();
+    println!(
+        "Setup_005: over {} after {} played steps, his health {:?}",
+        f.ended, f.played, left
+    );
+    let left = left.expect("he stands");
+    for n in SETUP_005_FOES {
+        assert_eq!(behaviour(&run, n), "removed", "{n} beaten");
+    }
+    assert_eq!(behaviour(&run, ctl), "removed", "its controller off");
+    door_4_south(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+    (arrived, left)
+}
+
+/// The timer door south off Setup_005's floor (openspec AS.2022): shut till
+/// its three eyes are; from the floor he shoots the west ledge's eye, the
+/// north ledge's and the floor's (each from within 10 m, each leg inside the
+/// door's 6 s), it sinks and he walks south past it. A full stick on eight
+/// headings from there never takes him under its floor.
+fn door_4_south(run: &mut Run, stops: &mut Vec<String>) {
+    let door = "Timer_Door_Template(4)";
+    let file_y = run.placed(door).1.y;
+    let south = Vec3::new(150.5, 35.5, -158.0);
+    // Shut, though an eye the fight's swings met has sunk it a step.
+    assert!(run.at(door).y > file_y - 2.0, "shut before its eyes");
+    let eyes = [
+        "Timer_Eyeball_Template(12)",
+        "Timer_Eyeball_Template(13)",
+        "Timer_Eyeball_Template(14)",
+    ];
+    // An eye the fight shut opens again as its countdown runs out: a run at
+    // all three starts with them open.
+    for k in 0.. {
+        if eyes.iter().all(|e| eye_open(run, e)) {
+            break;
+        }
+        assert!(k < 600, "the eyes open again");
+        still(run, stops, [false; 4]);
+    }
+    for e in eyes {
+        let at = run.at(e);
+        let f = fight_to(run, stops, &[], &[], at, 600, &|r: &Run| {
+            flat(r.hero().pivot, at) < 10.0
+        });
+        assert!(f.ended, "to {e}: at {}", run.hero().pivot);
+        let shut = shoot_eye(run, stops, e, 300);
+        println!(
+            "{e} shut in {shut:?} steps, the door at y {:.2}",
+            run.at(door).y
+        );
+        assert!(shut.is_some(), "{e} shut");
+    }
+    let f = fight_to(run, stops, &[], &[], south, 1500, &|r: &Run| {
+        flat(r.hero().pivot, south) < 2.0
+    });
+    println!(
+        "past the door: {} at {}, the door at y {:.2} (its file's {file_y:.2})",
+        f.ended,
+        run.hero().pivot,
+        run.at(door).y
+    );
+    assert!(f.ended, "south past the door: at {}", run.hero().pivot);
+    for h in [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+        run.put(south, h);
+        for _ in 0..30 {
+            still(run, stops, [false; 4]);
+        }
+        let (mut far, mut low) = (0f32, f32::MAX);
+        for _ in 0..900 {
+            run.bench.view = h;
+            run.bench.hold_view = true;
+            step(
+                run,
+                stops,
+                Stick::new(0.0, 1.0),
+                Stick::new(0.0, 0.0),
+                [false; 4],
+            );
+            far = far.max(flat(run.hero().pivot, south));
+            low = low.min(run.hero().pivot.y);
+        }
+        println!(
+            "south of the door, heading {h}: {far:.1} m, lowest y {low:.1}, ends {}",
+            run.hero().pivot
+        );
+        assert!(low > 30.0, "under the floor on {h}: {low}");
+    }
+}
+
+/// openspec AS.2021: Setup_005 won by Tree Rex, swapped in at the
+/// set-down as a kid brings a Giant from ride 2: its eight, the three
+/// Chompies the controller counts with them among them, each beaten, the
+/// lobber walked down off its ledge on the way, the controller's set off;
+/// then the timer door south off its floor opened by its three eyes and
+/// walked past (AS.2022). (Eruptor arriving with 183 of 290 wins or dies by
+/// how it's fought, AS.2286.)
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_setup_005_won_by_tree_rex() {
+    let (arrived, left) = setup_005_won(true);
+    assert!(left > 0.0 && left <= arrived, "{arrived} to {left}");
 }
