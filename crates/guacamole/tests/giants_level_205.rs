@@ -4045,6 +4045,28 @@ fn level_205s_galleon_fires_its_cannon_and_setup_003_ends() {
     println!("load at end: {}", load());
 }
 
+/// openspec AS.2214: [`level_205s_galleon_fires_its_cannon_and_setup_003_ends`]
+/// under another stream of the session's draws (the bench's test-only
+/// option, 4): Tree Rex boards where the planner's nearest cell to the
+/// cannon lies on its far side; walked to that cell he stalled 5 m off it
+/// (AS.2272's waypoint), walked at it with △ tapped the cannon fires.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_galleon_fires_its_cannon_under_another_stream() {
+    let AtCali {
+        at: AtSetup002sEnd { stops, .. },
+        started,
+        ..
+    } = on_to_setup_003s_end(Setup {
+        spare: Some(TREE_REX),
+        stream: Some(4),
+        ..setup()
+    });
+    println!("{:.1} s", started.elapsed().as_secs_f64());
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// AS.372's walk on from AS.371's ([`on_to_the_galleon_in`]) on `setup`
 /// (Tree Rex its spare), as
 /// [`level_205s_galleon_fires_its_cannon_and_setup_003_ends`] asserts it,
