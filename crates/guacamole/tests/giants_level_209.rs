@@ -18,6 +18,8 @@ use guacamole::script_engine::{Pad, PadRest};
 use guacamole::turret;
 
 mod common;
+#[path = "drive_lists/level_209.rs"]
+mod drive_lists;
 
 use common::*;
 

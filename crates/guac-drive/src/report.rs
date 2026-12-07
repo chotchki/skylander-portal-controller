@@ -72,6 +72,8 @@ pub enum Outcome {
     DriverLost {
         /// The headings (degrees) the stick moved him on.
         free: Vec<f32>,
+        /// On a group's leg, its members still in.
+        members: Vec<Member>,
     },
     TimedOut,
     Stopped {
@@ -218,7 +220,21 @@ impl fmt::Display for Outcome {
             Outcome::Unhittable { foe, swings } => {
                 write!(f, "unhittable: {foe} after {swings} swings")
             }
-            Outcome::DriverLost { free } => write!(f, "driver lost: free on {free:?}"),
+            Outcome::DriverLost { free, members } => {
+                write!(f, "driver lost: free on {free:?}")?;
+                for m in members {
+                    write!(
+                        f,
+                        " [{} {} {:?} at {}, way {}]",
+                        m.name,
+                        m.behaviour,
+                        m.life,
+                        v(m.at),
+                        m.way
+                    )?;
+                }
+                Ok(())
+            }
             Outcome::TimedOut => write!(f, "timed out still progressing"),
             Outcome::Stopped { what } => write!(f, "stopped: {what}"),
             Outcome::Unmet { cond } => write!(f, "unmet: {cond}"),

@@ -767,7 +767,7 @@ fn a_driver_that_gets_nowhere_on_a_way_is_lost_and_names_his_free_headings() {
     println!("{r}");
     let o = outcome(&r, "north");
     assert!(
-        matches!(&o, Outcome::DriverLost { free } if !free.is_empty()),
+        matches!(&o, Outcome::DriverLost { free, .. } if !free.is_empty()),
         "{o}"
     );
 }

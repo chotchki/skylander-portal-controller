@@ -129,6 +129,8 @@ struct Leg_ {
     pressed: u32,
     swings: BTreeMap<String, (u32, Option<f32>)>,
     unreachable: BTreeMap<String, u32>,
+    /// Each fought foe's nearest so far.
+    foe_best: BTreeMap<String, f32>,
     members: Vec<String>,
     members_read: Option<u32>,
     foes: Vec<String>,
@@ -283,6 +285,7 @@ impl Driver {
             pressed: 0,
             swings: BTreeMap::new(),
             unreachable: BTreeMap::new(),
+            foe_best: BTreeMap::new(),
             members: Vec::new(),
             members_read: None,
             foes: Vec::new(),
@@ -447,7 +450,7 @@ impl Driver {
         }
         // A probe under way.
         if self.l().probe.is_some() {
-            return self.probe(me).map(Step::Play);
+            return self.probe(s, me).map(Step::Play);
         }
         self.note_progress(s, &leg.goal, me);
         self.capped(s, &leg, now)?;
@@ -816,6 +819,16 @@ impl Driver {
             l.best = f32::MAX;
         }
         let far = flat(t.at, me);
+        // Closing on the foe is progress (one that runs along a path keeps
+        // its health while he chases it).
+        {
+            let l = self.l();
+            let best = l.foe_best.entry(name.clone()).or_insert(f32::MAX);
+            if far < *best - 0.5 {
+                *best = far;
+                l.progress = now;
+            }
+        }
         let aim = if far <= 4.0 {
             Some(t.at)
         } else {
@@ -1064,7 +1077,7 @@ impl Driver {
             from: me,
             free: Vec::new(),
         });
-        self.probe(me)
+        self.probe(s, me)
     }
 
     /// What a stall shows without stepping: a foe or thing that never took
@@ -1094,8 +1107,17 @@ impl Driver {
             });
         }
         let target = match goal {
-            Goal::EndGroup { .. } => {
+            Goal::EndGroup { until, .. } => {
                 let members = self.list_members(s);
+                // Every member gone and its end never came: the group's
+                // `until` is what holds (a controller waiting on more).
+                if members.is_empty()
+                    && let Some(c) = until
+                {
+                    return Some(Outcome::Unmet {
+                        cond: format!("every member gone, never true: {c:?}"),
+                    });
+                }
                 if !members.is_empty() && members.iter().all(|m| !m.way) {
                     return Some(Outcome::GroupStuck {
                         members,
@@ -1121,7 +1143,7 @@ impl Driver {
 
     /// The heading probe's step: the stick full on heading k * 45 for
     /// [`PROBE_STEPS`] steps each, the headings that moved him kept.
-    fn probe(&mut self, me: Vec3) -> Result<PadOut, Outcome> {
+    fn probe(&mut self, s: &dyn Sight, me: Vec3) -> Result<PadOut, Outcome> {
         let l = self.l();
         let p = l.probe.as_mut().expect("a probe");
         if p.steps == PROBE_STEPS {
@@ -1134,13 +1156,13 @@ impl Driver {
         }
         if p.k == 8 {
             let free = std::mem::take(&mut p.free);
-            return Err(if free.is_empty() {
-                Outcome::NoWay {
+            if free.is_empty() {
+                return Err(Outcome::NoWay {
                     blocker: Blocker::Held(me),
-                }
-            } else {
-                Outcome::DriverLost { free }
-            });
+                });
+            }
+            let members = self.list_members(s);
+            return Err(Outcome::DriverLost { free, members });
         }
         p.steps += 1;
         Ok(PadOut::at(p.k as f32 * 45.0, 1.0))
