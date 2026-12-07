@@ -523,11 +523,7 @@ impl PlayerLoop {
                 other => other,
             }
         };
-        let report = vm.step_with(host, &mut native);
-        // The step's wakes of what's off the list, to the VM's record
-        // (openspec AV.1).
-        crate::scripts::settle_wakes(vm, host.world);
-        report
+        vm.step_with(host, &mut native)
     }
 
     /// The scripts' part of a step as a headless run takes it: the frame's

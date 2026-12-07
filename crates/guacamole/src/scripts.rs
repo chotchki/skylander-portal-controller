@@ -6389,7 +6389,8 @@ pub fn set_loot_index(vm: &mut Vm, world: &ScriptWorld, rarity: Rarity, index: f
 /// clone at the scheduler's list's end the frame its spawner ran), so none
 /// of those waits for this.
 /// The step's wakes handed to the VM's record of reaches off the list
-/// (openspec AV.1, [`guac_script::How::Woken`]): each one written on a
+/// (openspec AV.1, [`guac_script::How::Woken`]), at [`add_scripted`]'s end,
+/// which the TV and the bench both run after each walk: each one written on a
 /// placement the VM added inert, a clone of a template off the list
 /// included, which the install's [`ScriptWorld::set_inert`] never saw; such a
 /// clone joins `woken` too. One the VM doesn't hold yet (a clone spawned
@@ -6455,6 +6456,9 @@ pub fn add_scripted(vm: &mut Vm, world: &mut ScriptWorld) -> Vec<PlacementId> {
     }
     // A card game's stream asked for this step (openspec AS.364).
     added.extend(crate::card_game::join_asked(vm, world));
+    // The step's wakes of what's off the list, to the VM's record, once
+    // what was spawned is in (openspec AV.1).
+    settle_wakes(vm, world);
     added
 }
 
@@ -9799,7 +9803,8 @@ mod tests {
             assert_eq!(vm.is_inert_handle(clone), !listed);
             let range = at("placement", "activation range", Some(Value::Entity(clone)));
             world.set(&range, Value::Float(160.0), &mut NoEngine).unwrap();
-            settle_wakes(&mut vm, &mut world);
+            // The step's end: nothing spawned, the wake handed over.
+            assert!(add_scripted(&mut vm, &mut world).is_empty());
             let hows: Vec<(String, How)> = vm
                 .off_list()
                 .rows()
