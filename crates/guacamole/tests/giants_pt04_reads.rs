@@ -176,6 +176,21 @@ fn a_second_ranged_hero_breaks_the_trunk_from_near() {
     println!("load at end: {}", load());
 }
 
+/// openspec AS.2214: Zook's rocket is born against his own body; its solid
+/// doesn't meet actors, and stopped there by the engine's sweep it hung where
+/// it was born until his next shot. From 1.8 m his first breaks the trunk.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn zooks_first_rocket_breaks_the_trunk_from_near() {
+    println!("load at start: {}", load());
+    let broke = throws_at_the_trunk(hero("025_BamBazooker", 25), Some(1.8), 240);
+    assert!(
+        broke.is_some_and(|k| k < 40),
+        "broken by his first rocket from 1.8 m: {broke:?}"
+    );
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.2074 (capture `2026-12-05T03-32-02.997Z-pad`): 205's arrival
 /// scene stands `Mechanic_Clone` by the tent for Bowers, who sleeps through
 /// it (his own hat goes with his sleep). The double's own script hangs
