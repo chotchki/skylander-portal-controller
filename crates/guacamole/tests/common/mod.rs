@@ -384,6 +384,26 @@ pub struct Run {
 /// rows printed beside it.
 impl Drop for Run {
     fn drop(&mut self) {
+        if self.vm.config().reach_members {
+            let census: Vec<&guac_script::Reach> = self
+                .vm
+                .off_list()
+                .rows()
+                .iter()
+                .filter(|r| !r.how.counts())
+                .collect();
+            let things: std::collections::BTreeSet<&str> =
+                census.iter().map(|r| r.what.as_str()).collect();
+            println!(
+                "member census on {}: {} rows ({} read, {} written) over {} things: {:?}",
+                self.level,
+                census.len(),
+                census.iter().filter(|r| r.how == guac_script::How::Read).count(),
+                census.iter().filter(|r| r.how == guac_script::How::Wrote).count(),
+                things.len(),
+                things
+            );
+        }
         let rows = guacamole::off_list::unexcused(&self.vm, &self.level);
         if rows.is_empty() {
             return;
@@ -1941,6 +1961,9 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
         Wake::Kept => config.anew_on_wake = guac_script::AnewOnWake::Listed(Vec::new()),
     }
     let found = discovery(&mut config);
+    // A census's member reads and writes on what's off the list (openspec
+    // AV.1): counted at the run's end, never failing it.
+    config.reach_members = std::env::var_os("GUAC_REACH_MEMBERS").is_some();
     let mut vm = scripts::init_chain(program, &files, &handles, &ORDER, config);
     let mut world = ScriptWorld::new(&files, &handles, objects);
     world.set_inert(vm.inert());
