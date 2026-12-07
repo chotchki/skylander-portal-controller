@@ -119,6 +119,21 @@ pub const LEVEL_214: &[Excused] = &[
         owner: "AS.2415",
     },
     Excused {
+        what: "Mabu_Workbench(1)",
+        why: "held by an interior",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Mabu_Workbench(2)",
+        why: "held by an interior",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Mabu_Workbench(5)",
+        why: "held by an interior",
+        owner: "AS.2415",
+    },
+    Excused {
         what: "Mabu_Workbench(3)",
         why: "held by an interior",
         owner: "AS.2415",
