@@ -507,6 +507,27 @@ pub fn grunt_blow(level: &str) -> impl Iterator<Item = &'static str> {
     GRUNT_BLOW.iter().copied().filter(move |_| on)
 }
 
+/// The second coil and the fence it starts (openspec AS.2022), the way west
+/// out of Setup_005's floor past its timer door: `ElectricFence(2)` stands
+/// still across the way's mouth (x 142.8) and hurts on a touch till
+/// `SecondFenceStartup` (the first startup's script, which picks the second
+/// coil and fence by its own name) sees `Shake_Coil_Template(2)` done in the
+/// round yard south of the door, pans and sets it going; then it hops along
+/// the corridor's east end as the first one does. Their parts are
+/// [`COIL`]'s templates. The area's controller removes the fence once the
+/// area's lock is won.
+pub const COIL_2: [&str; 3] = [
+    "Shake_Coil_Template(2)",
+    "SecondFenceStartup",
+    "ElectricFence(2)",
+];
+
+/// [`COIL_2`] on 209 alone.
+pub fn coil_2(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    COIL_2.iter().copied().filter(move |_| on)
+}
+
 /// Setup_005's foes, walked (openspec AS.2021): the enemy Giant, the lobber
 /// on its ledge, three grunts and three Chompies by the timer door, the
 /// eight of `Setup_005_Enemies`. The controller wakes and moves only the
@@ -758,9 +779,23 @@ mod tests {
             on.whitelist
                 .lists("PandoranGrunt_AOE", "C:/l/PandoranGrunt_AOE.ai")
         );
+        // AS.2022: the second coil, its startup and the fence it starts.
+        assert_eq!(coil_2(LEVEL).collect::<Vec<_>>(), COIL_2);
+        assert_eq!(
+            COIL_2,
+            [
+                "Shake_Coil_Template(2)",
+                "SecondFenceStartup",
+                "ElectricFence(2)"
+            ]
+        );
+        for name in COIL_2 {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
         for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
             let off = level_config(Mode::Play, &files, 5, other);
             assert_eq!(grunt_blow(other).count(), 0, "{other}");
+            assert_eq!(coil_2(other).count(), 0, "{other}");
             assert!(
                 !off.whitelist
                     .lists("PandoranGrunt_AOE", "C:/l/PandoranGrunt_AOE.ai"),

@@ -2926,9 +2926,20 @@ const SETUP_005_FOES: [&str; 8] = [
 /// it (ride 2 by aimed fire and punches), `giant` swapped in there with
 /// Tree Rex; then out of the set-down's terrace by its north end, past
 /// Setup_005's trigger, onto the fight's floor, and Setup_005 fought by his
-/// own attacks until its eight are beaten. Nothing put, no health written.
-/// His health on arrival and at the end.
+/// own attacks until its eight are beaten; then the timer door south off its
+/// floor opened and walked past ([`door_4_south`]). Nothing put, no health
+/// written. His health on arrival and at the end.
 fn setup_005_won(giant: bool) -> (f32, f32) {
+    let (mut run, mut stops, arrived, left) = setup_005_won_run(giant);
+    door_4_south(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+    (arrived, left)
+}
+
+/// [`setup_005_won`] to the fight's end: the run, its stops, his health on
+/// arrival and at the end.
+fn setup_005_won_run(giant: bool) -> (Run, Vec<String>, f32, f32) {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
     let mut run = in_the_first_area_playing_locks_with(&mut stops, giant.then_some(TREE_REX));
@@ -2992,10 +3003,7 @@ fn setup_005_won(giant: bool) -> (f32, f32) {
         assert_eq!(behaviour(&run, n), "removed", "{n} beaten");
     }
     assert_eq!(behaviour(&run, ctl), "removed", "its controller off");
-    door_4_south(&mut run, &mut stops);
-    assert!(stops.is_empty(), "{stops:?}");
-    println!("load at end: {}", load());
-    (arrived, left)
+    (run, stops, arrived, left)
 }
 
 /// The timer door south off Setup_005's floor (openspec AS.2022): shut till
@@ -3004,9 +3012,42 @@ fn setup_005_won(giant: bool) -> (f32, f32) {
 /// door's 6 s), it sinks and he walks south past it. A full stick on eight
 /// headings from there never takes him under its floor.
 fn door_4_south(run: &mut Run, stops: &mut Vec<String>) {
+    door_4_through(run, stops);
+    for h in [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+        run.put(SOUTH_OF_DOOR_4, h);
+        for _ in 0..30 {
+            still(run, stops, [false; 4]);
+        }
+        let (mut far, mut low) = (0f32, f32::MAX);
+        for _ in 0..900 {
+            run.bench.view = h;
+            run.bench.hold_view = true;
+            step(
+                run,
+                stops,
+                Stick::new(0.0, 1.0),
+                Stick::new(0.0, 0.0),
+                [false; 4],
+            );
+            far = far.max(flat(run.hero().pivot, SOUTH_OF_DOOR_4));
+            low = low.min(run.hero().pivot.y);
+        }
+        println!(
+            "south of the door, heading {h}: {far:.1} m, lowest y {low:.1}, ends {}",
+            run.hero().pivot
+        );
+        assert!(low > 30.0, "under the floor on {h}: {low}");
+    }
+}
+
+/// Where [`door_4_through`] leaves him, south of the door.
+const SOUTH_OF_DOOR_4: Vec3 = Vec3::new(150.5, 35.5, -158.0);
+
+/// [`door_4_south`]'s door: its three eyes shot and him south past it.
+fn door_4_through(run: &mut Run, stops: &mut Vec<String>) {
     let door = "Timer_Door_Template(4)";
     let file_y = run.placed(door).1.y;
-    let south = Vec3::new(150.5, 35.5, -158.0);
+    let south = SOUTH_OF_DOOR_4;
     // Shut, though an eye the fight's swings met has sunk it a step.
     assert!(run.at(door).y > file_y - 2.0, "shut before its eyes");
     let eyes = [
@@ -3046,31 +3087,6 @@ fn door_4_south(run: &mut Run, stops: &mut Vec<String>) {
         run.at(door).y
     );
     assert!(f.ended, "south past the door: at {}", run.hero().pivot);
-    for h in [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
-        run.put(south, h);
-        for _ in 0..30 {
-            still(run, stops, [false; 4]);
-        }
-        let (mut far, mut low) = (0f32, f32::MAX);
-        for _ in 0..900 {
-            run.bench.view = h;
-            run.bench.hold_view = true;
-            step(
-                run,
-                stops,
-                Stick::new(0.0, 1.0),
-                Stick::new(0.0, 0.0),
-                [false; 4],
-            );
-            far = far.max(flat(run.hero().pivot, south));
-            low = low.min(run.hero().pivot.y);
-        }
-        println!(
-            "south of the door, heading {h}: {far:.1} m, lowest y {low:.1}, ends {}",
-            run.hero().pivot
-        );
-        assert!(low > 30.0, "under the floor on {h}: {low}");
-    }
 }
 
 /// openspec AS.2021: Setup_005 won by Tree Rex, swapped in at the
@@ -3158,4 +3174,158 @@ fn level_209s_grunts_swing_hurts_a_hero_standing_below_their_ledge() {
     println!("load at end: {}", load());
     assert!(hurt.is_some(), "no grunt's shock hurt him in 1,500 steps");
     assert!(stops.is_empty(), "{stops:?}");
+}
+
+/// A full stick held on eight headings from `from`, 900 steps each, him put
+/// back there between them: never under `floor`, and never held (each heading
+/// takes him `free` metres or more from `from`). The farthest each went.
+fn eight_headings(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    from: Vec3,
+    floor: f32,
+    free: f32,
+) -> Vec<f32> {
+    let mut fars = Vec::new();
+    for h in [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+        run.put(from, h);
+        for _ in 0..30 {
+            still(run, stops, [false; 4]);
+        }
+        let (mut far, mut low) = (0f32, f32::MAX);
+        for _ in 0..900 {
+            run.bench.view = h;
+            run.bench.hold_view = true;
+            step(
+                run,
+                stops,
+                Stick::new(0.0, 1.0),
+                Stick::new(0.0, 0.0),
+                [false; 4],
+            );
+            far = far.max(flat(run.hero().pivot, from));
+            low = low.min(run.hero().pivot.y);
+        }
+        println!(
+            "from {from}, heading {h}: {far:.1} m, lowest y {low:.1}, ends {}, health {:?}",
+            run.hero().pivot,
+            run.health()
+        );
+        assert!(low > floor, "under the floor on {h}: {low}");
+        assert!(far >= free, "held on {h}: {far}");
+        fars.push(far);
+    }
+    fars
+}
+
+/// The second coil's yard, south of the timer door (openspec AS.2022).
+const COIL_2: &str = "Shake_Coil_Template(2)";
+/// The fence the second coil starts, across the way west's mouth.
+const FENCE_2: &str = "ElectricFence(2)";
+/// Where the corridor west ends, at the foot of the climb to Setup_006.
+const CORRIDOR_WEST: Vec3 = Vec3::new(37.0, 35.8, -152.5);
+
+/// openspec AS.2022, the second coil: south past Setup_005's timer door the
+/// way west is the second fence, standing still across its mouth (x 142.8),
+/// holding him and hurting each touch; the second coil, in the round yard
+/// south, has its prompt and pad icon up and △ mashed works it; its startup
+/// pans and sets the fence hopping, and he goes west past it along the
+/// corridor to its west end. A full stick on eight headings from there never
+/// takes him under its floor nor holds him. From the level's real start,
+/// Tree Rex swapped in at the second set-down, nothing put on the way (the
+/// headings put him back at their spot), no health written. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_second_coil_starts_its_fence_and_the_corridor_takes_him_west() {
+    let (mut run, mut stops, _, _) = setup_005_won_run(true);
+    door_4_through(&mut run, &mut stops);
+    coil_2_and_the_corridor(&mut run, &mut stops);
+    eight_headings(&mut run, &mut stops, CORRIDOR_WEST, 30.0, 3.0);
+    assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}
+
+/// From south of the timer door: the still fence leaned on, the coil worked
+/// by △, the hopping fence passed and the corridor walked to its west end.
+fn coil_2_and_the_corridor(run: &mut Run, stops: &mut Vec<String>) {
+    assert_eq!(behaviour(run, FENCE_2), "waitforactivation");
+    assert_eq!(behaviour(run, "SecondFenceStartup"), "wait");
+    // Still, across the way west's mouth: held and hurt.
+    for z in [-153.5f32, -150.5] {
+        let hp = run.health().unwrap();
+        let (least, hurts) = push_at(run, stops, Vec3::new(100.0, 39.9, z), 70);
+        println!("into the still fence at z {z}: least x {least:.2}, hurts {hurts:?}");
+        assert!(least > 142.8, "held east of the fence at z {z}: {least}");
+        assert!(run.health().unwrap() < hp, "its touch hurt at z {z}");
+        push_at(run, stops, SOUTH_OF_DOOR_4, 200);
+    }
+    let coil = run.at(COIL_2);
+    let f = fight_to(run, stops, &[], &[], coil, 1500, &|r: &Run| {
+        flat(r.hero().pivot, coil) < 5.0
+    });
+    assert!(f.ended, "at the coil: {}", run.hero().pivot);
+    for _ in 0..60 {
+        if behaviour(run, COIL_2) == "check shake" {
+            break;
+        }
+        still(run, stops, [false; 4]);
+    }
+    assert_eq!(behaviour(run, COIL_2), "check shake");
+    assert!(
+        !guacamole::announcements::hints(&run.vm, &run.world).is_empty(),
+        "the coil's prompt up"
+    );
+    let icons = run.world.drawn_icons();
+    assert!(
+        icons.iter().any(|i| i.sprite == "PS3Controller"),
+        "the gesture's pad icon laid out: {icons:?}"
+    );
+    let c = Stick::new(0.0, 0.0);
+    let from = run.steps;
+    while behaviour(run, COIL_2) == "check shake" {
+        assert!(run.steps < from + 600, "the coil worked by △");
+        let k = run.steps - from;
+        step(run, stops, c, c, [false, false, false, k % 8 < 4]);
+    }
+    println!("the second coil worked in {} steps", run.steps - from);
+    for _ in 0..600 {
+        if behaviour(run, "SecondFenceStartup") == "removed"
+            && behaviour(run, FENCE_2) != "waitforactivation"
+        {
+            break;
+        }
+        still(run, stops, [false; 4]);
+    }
+    assert_eq!(behaviour(run, "SecondFenceStartup"), "removed");
+    assert_ne!(behaviour(run, FENCE_2), "waitforactivation");
+    assert!(
+        run.world.drawn_icons().is_empty(),
+        "the pad icon down with the gesture"
+    );
+    let mouth = Vec3::new(146.5, 35.5, -153.0);
+    let f = fight_to(run, stops, &[], &[], mouth, 1500, &|r: &Run| {
+        flat(r.hero().pivot, mouth) < 1.0
+    });
+    assert!(f.ended, "back at the mouth: {}", run.hero().pivot);
+    let mut past = false;
+    for _ in 0..4 {
+        let (least, hurts) = push_at(run, stops, Vec3::new(100.0, 39.9, -153.5), 900);
+        println!("west past the hopping fence: least x {least:.2}, hurts {hurts:?}");
+        if run.hero().pivot.x < 101.0 {
+            past = true;
+            break;
+        }
+    }
+    assert!(past, "past the second fence: {}", run.hero().pivot);
+    let f = fight_to(run, stops, &[], &[], CORRIDOR_WEST, 1500, &|r: &Run| {
+        flat(r.hero().pivot, CORRIDOR_WEST) < 1.5
+    });
+    println!(
+        "the corridor's west end: {} at {}, health {:?}, step {}",
+        f.ended,
+        run.hero().pivot,
+        run.health(),
+        run.steps
+    );
+    assert!(f.ended, "at the corridor's west end: {}", run.hero().pivot);
 }

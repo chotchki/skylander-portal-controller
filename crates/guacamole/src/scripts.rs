@@ -5273,6 +5273,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_209::door_4(name).map(str::to_owned));
         // Its grunts' blows: the shock their swing clones (openspec AS.2315).
         placements.extend(crate::level_209::grunt_blow(name).map(str::to_owned));
+        // The second coil and the fence it starts, west of that door (AS.2022).
+        placements.extend(crate::level_209::coil_2(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).
