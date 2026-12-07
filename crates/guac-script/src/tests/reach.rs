@@ -198,26 +198,33 @@ fn a_find_on_a_placement_off_the_list_is_a_row() {
     );
 }
 
-/// AS.1020's shape: a controller walking and counting a group that holds
-/// one off the list; each read of the set counts. A group of listed ones
-/// records nothing.
+/// AS.1020's shape: a controller walking, counting or checking the group it
+/// holds, one of whom is off the list; each read of the set counts. The
+/// same placement in an engine query's set (`test.items`, everything of a
+/// kind) is no group held, and records nothing.
 #[test]
-fn a_set_walked_or_counted_holding_one_off_the_list_is_a_row() {
-    for (walk, count) in [(true, false), (false, true)] {
-        let (p, target) = lobber(|w, _| {
+fn a_group_walked_or_counted_holding_one_off_the_list_is_a_row() {
+    for (walk, count, query) in [
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let (p, target) = lobber(|w, a| {
+            let group = w.variable("group", "ScriptSet", None);
+            add_to(w, group, &[El::Local(a)]);
+            let src: Vec<El<'_>> = match query {
+                true => vec![El::Member("test", "items")],
+                false => vec![El::Local(group)],
+            };
             if count {
-                let c = w.rhs(
-                    INT,
-                    &[
-                        El::Member("test", "items"),
-                        El::Member("setvariant", "count"),
-                    ],
-                );
+                let mut path = src.clone();
+                path.push(El::Member("setvariant", "count"));
+                let c = w.rhs(INT, &path);
                 let n = w.variable("n", "ValueInfo", Some(INT));
                 w.set(&[El::Local(n)], c);
             }
             if walk {
-                let set = w.stack(StackClass::Group, &[El::Member("test", "items")]);
+                let set = w.stack(StackClass::Group, &src);
                 let zero = w.int(0);
                 let (fp, fe) = w.open(Class::ForEach, "for each");
                 w.refer(fe, 0x20, set);
@@ -227,25 +234,20 @@ fn a_set_walked_or_counted_holding_one_off_the_list_is_a_row() {
                 w.close(fp);
             }
         });
-        let _ = target;
-        let mut vm = vm_listing(p, &["Lobber", "Listed"]);
+        let mut vm = vm_listing(p, &["Lobber"]);
         vm.add(LOBBER, "Lobber", 0);
-        vm.add(0x40, "Listed", 1);
+        vm.add_at(TARGET, "Target", 1, target);
         let mut host = Spawner {
-            items: vec![Value::Entity(0x40)],
+            items: vec![Value::Entity(TARGET)],
             ..Spawner::default()
         };
         vm.step(&mut host).unwrap();
-        assert!(vm.off_list().is_empty(), "walk {walk}: a listed group");
-        vm.add(TARGET, "Target", 1);
-        host.items.push(Value::Entity(TARGET));
         vm.step(&mut host).unwrap();
-        vm.step(&mut host).unwrap();
-        assert_eq!(
-            rows(&vm),
-            vec![("Lobber".into(), "Target".into(), How::Held, 2, 2)],
-            "walk {walk} count {count}"
-        );
+        let want = match query {
+            true => vec![],
+            false => vec![("Lobber".into(), "Target".into(), How::Held, 1, 2)],
+        };
+        assert_eq!(rows(&vm), want, "walk {walk} count {count} query {query}");
     }
 }
 

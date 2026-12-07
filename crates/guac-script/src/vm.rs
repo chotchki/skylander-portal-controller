@@ -907,6 +907,10 @@ pub struct Vm {
     spawned_by: HashMap<Handle, Handle>,
     /// What listed scripts reached off the whitelist ([`Vm::off_list`]).
     off_list: OffList,
+    /// The sets an engine query made (an engine set member's read, a
+    /// field-of-view check's targets, a `find subset`'s matches): what a
+    /// script walks of them is no group it holds ([`How::Held`]).
+    query_sets: HashSet<u32>,
 }
 
 /// A `slide value` under way: where it writes, from what to what, over how
@@ -1012,6 +1016,7 @@ impl Vm {
             inert_handles: HashSet::new(),
             spawned_by: HashMap::new(),
             off_list: OffList::default(),
+            query_sets: HashSet::new(),
             run: Run {
                 placement: None,
                 ctx: 0,
@@ -1707,7 +1712,7 @@ impl Vm {
 
     /// Each inert placement set `s` holds, reached [`How::Held`].
     fn note_held(&mut self, s: u32) {
-        if self.inert_handles.is_empty() {
+        if self.inert_handles.is_empty() || self.query_sets.contains(&s) {
             return;
         }
         let Some(set) = self.sets.get(s as usize) else {
@@ -3653,6 +3658,7 @@ impl Vm {
                 unsupported(format!("find subset over {set:?}"))
             };
         };
+        self.note_held(s);
         let names_its = rhs.is_some_and(|r| reads_its(program, r));
         let me = self.run.receiver_placement(&self.placements);
         let members = self.sets[s as usize].elems.clone();
@@ -3731,7 +3737,9 @@ impl Vm {
             Some(s) => s,
             None => {
                 self.sets.push(SetObj::default());
-                (self.sets.len() - 1) as u32
+                let s = (self.sets.len() - 1) as u32;
+                self.query_sets.insert(s);
+                s
             }
         };
         self.sets[set as usize].elems = hits.iter().map(|h| h.2).collect();
@@ -3924,6 +3932,7 @@ impl Vm {
                         next: 0,
                     });
                     let set = (self.sets.len() - 1) as u32;
+                    self.query_sets.insert(set);
                     self.op_state.entry(op).or_default().cached = Some(Value::Set(set));
                     if branch {
                         self.push(program, op, BlockKind::Plain);
@@ -4922,6 +4931,7 @@ impl Vm {
                             self.sets.push(SetObj::default());
                             let s = (self.sets.len() - 1) as u32;
                             self.engine_sets.insert(key, s);
+                            self.query_sets.insert(s);
                             s
                         }
                     };
