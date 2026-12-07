@@ -10,11 +10,17 @@
 //! cells it can walk between in a straight line. A [`Search`] goes on
 //! over steps, [`RAYS_A_STEP`] rays a step, so no step pays a whole one.
 //! Stand-in ledger: `creature-paths`.
+//!
+//! A hero's way (openspec AV.10, the test driver `guac-drive`'s) is the same
+//! search on [`Grid::HERO`] with a [`Fit`]: his own solid has to fit at
+//! each cell, as the disc tests' flood (`way_to`) checks a Giant. Added
+//! beside the creatures': a search made by [`Search::new`] or [`find`] has
+//! no fit and walks exactly as before.
 
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::ground::{self, MAX_SLOPE_COS};
-use crate::seam::{BodyId, PhysicsSeam, Vec3};
+use crate::seam::{BodyId, PhysicsSeam, Pose, Quat, Shape, Vec3};
 
 /// The search's sizes, metres.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,6 +53,44 @@ impl Grid {
         reach: 30.0,
         cap: 3000,
     };
+
+    /// A hero's, as the disc tests' flood walks him (openspec AV.10): metre
+    /// cells, a 0.7 m step up and 4 m down (he drops off a ledge a creature
+    /// wouldn't), clear of a wall by 0.6 m at a 0.8 m knee, 200 m round his
+    /// place and 40,000 cells at most.
+    pub const HERO: Grid = Grid {
+        cell: 1.0,
+        step_up: 0.7,
+        step_down: 4.0,
+        clear: 0.6,
+        knee: 0.8,
+        reach: 200.0,
+        cap: 40_000,
+    };
+}
+
+/// A solid that has to fit at a cell for the cell to be walked (openspec
+/// AV.10, from the disc tests' `way_to`, AS.1879): the shape at the cell
+/// lifted by `lift`, its centre `centre` over the pivot and turned by
+/// `rotation`, touching nothing but ground (every contact's normal more
+/// than 0.65 up). A Giant's capsule needs room a small hero's knee rays
+/// don't see: a gap in a rail, a cell deep in a push block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fit {
+    pub shape: Shape,
+    pub centre: Vec3,
+    pub rotation: Quat,
+    pub lift: f32,
+}
+
+impl Fit {
+    /// Whether the shape fits standing at `at`.
+    pub fn fits(&self, seam: &dyn PhysicsSeam, at: Vec3, exclude: &[BodyId]) -> bool {
+        let pose = Pose::new(at + Vec3::Y * self.lift + self.centre, self.rotation);
+        seam.contacts(&self.shape, pose, 0.0, exclude)
+            .iter()
+            .all(|c| c.normal.y > 0.65)
+    }
 }
 
 /// Whether `a` sees `b` across the ground: a line at knee height meets
@@ -82,6 +126,38 @@ pub fn walkable_line(
         match floor(seam, p, grid, exclude) {
             Some(g) if g.y - y <= grid.step_up => y = g.y,
             _ => return false,
+        }
+    }
+    true
+}
+
+/// [`walkable_line`], and with a fit his solid fits at every half cell of
+/// the line and at its end (a creature's search has none, and walks by
+/// [`walkable_line`] alone as before).
+fn walkable_fitting(
+    seam: &dyn PhysicsSeam,
+    a: Vec3,
+    b: Vec3,
+    grid: &Grid,
+    exclude: &[BodyId],
+    fit: Option<&Fit>,
+) -> bool {
+    if !walkable_line(seam, a, b, grid, exclude) {
+        return false;
+    }
+    let Some(fit) = fit else {
+        return true;
+    };
+    let flat = Vec3::new(b.x - a.x, 0.0, b.z - a.z);
+    let n = (flat.length() / (grid.cell * 0.5)).ceil().max(1.0) as usize;
+    let mut y = a.y;
+    for i in 1..=n {
+        let t = i as f32 / n as f32;
+        let p = Vec3::new(a.x + flat.x * t, y, a.z + flat.z * t);
+        let at = floor(seam, p, grid, exclude).unwrap_or(p);
+        y = at.y;
+        if !fit.fits(seam, at, exclude) {
+            return false;
         }
     }
     true
@@ -223,6 +299,8 @@ pub struct Search {
     cost: Vec<f32>,
     seen: HashMap<Key, usize>,
     open: BinaryHeap<Open>,
+    /// What has to fit at each cell: none for a creature.
+    fit: Option<Fit>,
 }
 
 impl PartialEq for Search {
@@ -244,6 +322,16 @@ impl Search {
             cost: vec![0.0],
             seen: HashMap::from([(key(from, grid.cell), 0usize)]),
             open: BinaryHeap::from([Open(from.distance(to), 0)]),
+            fit: None,
+        }
+    }
+
+    /// [`Search::new`] where `fit` has to fit at each cell it opens (a
+    /// hero's way, openspec AV.10).
+    pub fn fitting(from: Vec3, to: Vec3, grid: &Grid, fit: Fit) -> Self {
+        Search {
+            fit: Some(fit),
+            ..Search::new(from, to, grid)
         }
     }
 
@@ -268,9 +356,10 @@ impl Search {
 
     fn run(&mut self, seam: &Counted, grid: &Grid, exclude: &[BodyId], budget: u32) -> Progress {
         let (from, to) = (self.from, self.to);
+        let fit = self.fit;
         if !self.lined {
             self.lined = true;
-            if walkable_line(seam, from, to, grid, exclude) {
+            if walkable_fitting(seam, from, to, grid, exclude, fit.as_ref()) {
                 return Progress::Found(Vec::new());
             }
         }
@@ -283,7 +372,7 @@ impl Search {
             let p = self.cells[at];
             if at != 0
                 && (p.y - to.y).abs() < grid.step_up + grid.step_down + 1.0
-                && walkable_line(seam, p, to, grid, exclude)
+                && walkable_fitting(seam, p, to, grid, exclude, fit.as_ref())
             {
                 end = Some(at);
                 break;
@@ -325,6 +414,9 @@ impl Search {
                 if walled {
                     continue;
                 }
+                if fit.is_some_and(|f| !f.fits(seam, g, exclude)) {
+                    continue;
+                }
                 let c = self.cost[at] + p.distance(g);
                 self.seen.insert(key(g, grid.cell), self.cells.len());
                 self.cells.push(g);
@@ -344,7 +436,7 @@ impl Search {
             way.push(self.cells[at]);
         }
         way.reverse();
-        Progress::Found(pulled(seam, &way, grid, exclude))
+        Progress::Found(pulled(seam, &way, grid, exclude, fit.as_ref()))
     }
 }
 
@@ -370,15 +462,42 @@ pub fn find(
     }
 }
 
+/// [`find`] where `fit` has to fit at every cell of the way but `from`
+/// (a hero's way, openspec AV.10).
+pub fn find_fitting(
+    seam: &dyn PhysicsSeam,
+    from: Vec3,
+    to: Vec3,
+    grid: &Grid,
+    fit: Fit,
+    exclude: &[BodyId],
+) -> Option<Vec<Vec3>> {
+    let mut search = Search::fitting(from, to, grid, fit);
+    loop {
+        let mut budget = u32::MAX;
+        match search.advance(seam, grid, exclude, &mut budget) {
+            Progress::Pending => continue,
+            Progress::Found(way) => return Some(way),
+            Progress::NoWay => return None,
+        }
+    }
+}
+
 /// `way` (from its start) cut to the cells a creature walks between in a
 /// straight line, the start left off.
-fn pulled(seam: &dyn PhysicsSeam, way: &[Vec3], grid: &Grid, exclude: &[BodyId]) -> Vec<Vec3> {
+fn pulled(
+    seam: &dyn PhysicsSeam,
+    way: &[Vec3],
+    grid: &Grid,
+    exclude: &[BodyId],
+    fit: Option<&Fit>,
+) -> Vec<Vec3> {
     let mut out = Vec::new();
     let mut at = 0;
     while at + 1 < way.len() {
         let mut next = at + 1;
         for j in (at + 2..way.len()).rev() {
-            if walkable_line(seam, way[at], way[j], grid, exclude) {
+            if walkable_fitting(seam, way[at], way[j], grid, exclude, fit) {
                 next = j;
                 break;
             }
@@ -762,5 +881,73 @@ mod tests {
             &[],
         );
         assert_eq!(way, None);
+    }
+
+    /// A 1.8 m gap in a wall: a hero's grid walks through it with no fit,
+    /// and round the wall's end when his solid (a 1.2 m capsule) has to
+    /// fit at each cell (openspec AV.10, `way_to`'s check for a Giant).
+    #[test]
+    fn a_gap_his_solid_doesnt_fit_is_walked_round_with_a_fit() {
+        let w = ParryWorld::new(&[
+            block(
+                1,
+                BodyKind::Static,
+                Vec3::new(-40.0, -1.0, -40.0),
+                Vec3::new(40.0, 0.0, 40.0),
+            ),
+            block(
+                2,
+                BodyKind::Static,
+                Vec3::new(-0.5, 0.0, -20.0),
+                Vec3::new(0.5, 3.0, -0.9),
+            ),
+            block(
+                3,
+                BodyKind::Static,
+                Vec3::new(-0.5, 0.0, 0.9),
+                Vec3::new(0.5, 3.0, 20.0),
+            ),
+        ])
+        .unwrap();
+        let (from, to) = (Vec3::new(-4.0, 0.0, 0.0), Vec3::new(4.0, 0.0, 0.0));
+        let open = find(&w, from, to, &Grid::HERO, &[]).expect("through the gap");
+        assert!(open.iter().all(|p| p.z.abs() < 2.0), "{open:?}");
+        let fit = Fit {
+            shape: Shape::Capsule {
+                radius: 1.2,
+                half_segment: 0.6,
+            },
+            centre: Vec3::Y * 1.8,
+            rotation: Quat::IDENTITY,
+            lift: 0.1,
+        };
+        assert!(fit.fits(&w, Vec3::new(-4.0, 0.0, 0.0), &[]));
+        assert!(!fit.fits(&w, Vec3::new(0.0, 0.0, 0.0), &[]), "in the gap");
+        let round = find_fitting(&w, from, to, &Grid::HERO, fit, &[]).expect("round an end");
+        assert!(round.iter().any(|p| p.z.abs() > 20.0), "{round:?}");
+    }
+
+    /// A hero's grid drops off a 3 m ledge a creature's won't (openspec
+    /// AV.10).
+    #[test]
+    fn a_heros_grid_drops_off_a_ledge_a_creatures_wont() {
+        let w = ParryWorld::new(&[
+            block(
+                1,
+                BodyKind::Static,
+                Vec3::new(-30.0, -1.0, -30.0),
+                Vec3::new(0.0, 0.0, 30.0),
+            ),
+            block(
+                2,
+                BodyKind::Static,
+                Vec3::new(0.0, -4.0, -30.0),
+                Vec3::new(30.0, -3.0, 30.0),
+            ),
+        ])
+        .unwrap();
+        let (from, to) = (Vec3::new(-4.0, 0.0, 0.0), Vec3::new(4.0, -3.0, 0.0));
+        assert_eq!(find(&w, from, to, &Grid::CREATURE, &[]), None);
+        assert!(find(&w, from, to, &Grid::HERO, &[]).is_some());
     }
 }

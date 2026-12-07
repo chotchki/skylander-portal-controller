@@ -4374,6 +4374,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guac-drive"
+version = "0.1.0"
+dependencies = [
+ "guac-motion",
+]
+
+[[package]]
 name = "guac-extract"
 version = "0.1.0"
 dependencies = [
