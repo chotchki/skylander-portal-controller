@@ -194,8 +194,17 @@ impl Arena {
                 })
             {
                 let d = Vec3::new(heading.to_radians().sin(), 0.0, heading.to_radians().cos());
-                // Only from behind it along its heading.
-                if (me - t.at).dot(d) < 0.0 {
+                // Only from behind it along its heading, and only where
+                // nothing stops it.
+                let shape = match b.collider {
+                    Collider::Convex(sh) => sh,
+                    _ => unreachable!(),
+                };
+                let free = self
+                    .world
+                    .cast(&shape, b.pose, d * 0.05, 0.0, &[b.id])
+                    .is_none();
+                if free && (me - t.at).dot(d) < 0.0 {
                     t.at += d * 0.05;
                     let mut nb = b.clone();
                     nb.pose.position += d * 0.05;
@@ -658,6 +667,46 @@ fn a_block_is_pushed_by_its_one_face() {
     );
     let t = a.thing_mut("block");
     assert!(t.at.x > 3.0 && (t.at.z - 5.0).abs() < 1e-3, "{}", t.at);
+}
+
+/// A block pushed until it has moved and rests against a stop: `Moved`
+/// measured from where the leg found it, `Rests` watched inside an `All`.
+#[test]
+fn a_block_pushed_until_it_rests_against_a_stop() {
+    let mut b = open();
+    b.push(floor(
+        31,
+        Vec3::new(5.0, 0.0, 3.0),
+        Vec3::new(6.0, 3.0, 7.0),
+    ));
+    let mut a = Arena::new(b, Vec3::new(-6.0, 0.0, 5.0));
+    let blk = block(30, Vec3::new(-1.0, 0.0, 4.0), Vec3::new(1.0, 2.0, 6.0));
+    a.add(
+        "block",
+        Vec3::new(0.0, 0.0, 5.0),
+        Kind::Block { heading: 90.0 },
+        Some(blk),
+    );
+    let legs = [Leg::new(
+        "east to the stop",
+        Goal::Push {
+            block: "block".into(),
+            heading: 90.0,
+            until: Cond::All(vec![
+                Cond::Moved("block".into(), 2.0),
+                Cond::Rests("block".into(), 60),
+            ]),
+        },
+        3000,
+    )];
+    let r = a.run(&legs, quick(), 4000);
+    println!("{r}");
+    assert!(
+        matches!(outcome(&r, "east to the stop"), Outcome::Reached { .. }),
+        "{r}"
+    );
+    let x = a.thing_mut("block").at.x;
+    assert!(x > 3.5 && x < 4.1, "against the stop: {x}");
 }
 
 #[test]

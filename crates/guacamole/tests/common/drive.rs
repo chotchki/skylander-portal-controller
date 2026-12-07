@@ -247,6 +247,21 @@ pub fn play(
     policy: Policy,
     custom: &mut dyn FnMut(&str, &mut Run, &mut Vec<String>) -> Outcome,
 ) -> Report {
+    play_with(run, stops, named, legs, policy, custom, &mut |_, _| {})
+}
+
+/// [`play`] with `before` run before every step the driver plays: what the
+/// TV's own screens do for a kid that a level's old walks did in their
+/// scene steps (205: a prompt answered yes, the card house stood in).
+pub fn play_with(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    named: &Named<'_>,
+    legs: &[Leg],
+    policy: Policy,
+    custom: &mut dyn FnMut(&str, &mut Run, &mut Vec<String>) -> Outcome,
+    before: &mut dyn FnMut(&mut Run, &mut Vec<String>),
+) -> Report {
     println!("{} (load {})", named.line(run), load());
     let mut driver = Driver::new(legs, policy);
     let mut ended = 0;
@@ -255,17 +270,25 @@ pub fn play(
     let trace: Option<u32> = std::env::var("GUAC_DRIVE_TRACE")
         .ok()
         .and_then(|v| v.parse().ok());
+    // With GUAC_DRIVE_WATCH=<name>, that thing's place and state on each
+    // trace line too.
+    let watch = std::env::var("GUAC_DRIVE_WATCH").ok();
     loop {
         let step = driver.step(&RunSight { run, stops });
         match step {
             Step::Play(pad) => {
                 if trace.is_some_and(|n| run.steps.is_multiple_of(n.max(1))) {
                     let me = run.bench.heroes.get(&run.hero).map(|h| h.pivot);
+                    let watched = watch.as_deref().and_then(|n| {
+                        let t = RunSight { run, stops }.thing(n)?;
+                        Some(format!(" {n} {:?} {:?} {}", t.at, t.life, t.behaviour))
+                    });
                     println!(
-                        "  trace {} {:?} at {me:?} health {:?}: {pad:?}",
+                        "  trace {} {:?} at {me:?} health {:?}: {pad:?}{}",
                         run.steps,
                         driver.leg_name(),
-                        run.health()
+                        run.health(),
+                        watched.unwrap_or_default()
                     );
                 }
                 if let Some(h) = pad.heading {
@@ -277,7 +300,10 @@ pub fn play(
                     actions: pad.actions,
                     connected: true,
                 };
-                match catch_unwind(AssertUnwindSafe(|| run.step_play())) {
+                match catch_unwind(AssertUnwindSafe(|| {
+                    before(run, stops);
+                    run.step_play()
+                })) {
                     Ok(Ok(halts)) => stops.extend(halts.iter().map(ToString::to_string)),
                     Ok(Err(h)) => stops.push(h.to_string()),
                     Err(p) => {

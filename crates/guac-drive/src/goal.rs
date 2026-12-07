@@ -22,9 +22,9 @@ pub enum Axis {
     Z,
 }
 
-/// A condition on the run now. [`Cond::Seen`] and [`Cond::Hurt`] read the
-/// leg's own record (a cutscene seen during it, his health under its
-/// start's).
+/// A condition on the run now. [`Cond::Seen`], [`Cond::Hurt`] and
+/// [`Cond::Rests`] read the driver's record (a cutscene seen during the
+/// list, his health under the leg's start's, where a thing last moved).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Cond {
     /// The thing's behaviour is this (lower case).
@@ -49,8 +49,12 @@ pub enum Cond {
     Hurt,
     /// The router finds no way from him to the place.
     NoWay(Place),
-    /// A cutscene of this name was up during the leg.
+    /// A cutscene of this name was up during the list so far.
     Seen(String),
+    /// The thing has stood within 5 cm of one place this many steps (a
+    /// block that's stopped), as far as the conditions tested have watched
+    /// it.
+    Rests(String, u32),
     /// The set holds no member that's still in (every one gone).
     GroupGone(String),
     Not(Box<Cond>),

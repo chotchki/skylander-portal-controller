@@ -108,7 +108,6 @@ struct Leg_ {
     seen_health: Option<f32>,
     unfitted: u32,
     fought: Vec<String>,
-    seen: Vec<String>,
     bases: BTreeMap<String, Vec3>,
     // The way.
     way: Vec<Vec3>,
@@ -152,6 +151,10 @@ pub struct Driver {
     leg: Option<Leg_>,
     full: Option<f32>,
     custom: bool,
+    /// Every cutscene seen so far, in order.
+    seen: Vec<String>,
+    /// Where each thing a [`Cond::Rests`] watches last moved to, and when.
+    rests: BTreeMap<String, (Vec3, u32)>,
 }
 
 impl Driver {
@@ -164,6 +167,8 @@ impl Driver {
             leg: None,
             full: None,
             custom: false,
+            seen: Vec::new(),
+            rests: BTreeMap::new(),
         }
     }
 
@@ -246,10 +251,13 @@ impl Driver {
         for c in leg.must.iter().chain(&leg.holds) {
             names_moved(c, &mut moved);
         }
-        if let Goal::Until(c) | Goal::Lean { until: c, .. } | Goal::Press { until: c, .. } =
-            &leg.goal
-        {
-            names_moved(c, &mut moved);
+        match &leg.goal {
+            Goal::Until(c)
+            | Goal::Lean { until: c, .. }
+            | Goal::Press { until: c, .. }
+            | Goal::Push { until: c, .. }
+            | Goal::EndGroup { until: Some(c), .. } => names_moved(c, &mut moved),
+            _ => {}
         }
         for n in moved {
             if let Some(t) = s.thing(&n) {
@@ -269,7 +277,6 @@ impl Driver {
             seen_health: None,
             unfitted: 0,
             fought: Vec::new(),
-            seen: Vec::new(),
             bases,
             way: Vec::new(),
             way_to: Vec3::splat(f32::MAX),
@@ -437,12 +444,12 @@ impl Driver {
         match s.scene() {
             Scene::Play => {}
             scene => {
-                let l = self.l();
                 if let Scene::Cutscene(n) = scene
-                    && !l.seen.contains(&n)
+                    && !self.seen.contains(&n)
                 {
-                    l.seen.push(n);
+                    self.seen.push(n);
                 }
+                let l = self.l();
                 l.progress = now;
                 l.still = (me, now);
                 return self.capped(s, &leg, now).map(|_| Step::Play(PadOut::STILL));
@@ -575,14 +582,27 @@ impl Driver {
                 }
                 _ => false,
             },
-            Cond::Seen(n) => self.leg.as_ref().is_some_and(|l| l.seen.contains(n)),
+            Cond::Seen(n) => self.seen.contains(n),
+            Cond::Rests(n, steps) => {
+                let Some(t) = s.thing(n) else {
+                    return false;
+                };
+                let now = s.step();
+                let e = self.rests.entry(n.clone()).or_insert((t.at, now));
+                if t.at.distance(e.0) > 0.05 {
+                    *e = (t.at, now);
+                }
+                now.saturating_sub(e.1) >= *steps
+            }
             Cond::GroupGone(set) => s.group(set).is_some_and(|m| {
                 m.iter()
                     .all(|n| s.thing(n).is_none_or(|t| t.life == Life::Gone))
             }),
             Cond::Not(c) => !self.test(s, c),
-            Cond::All(v) => v.iter().all(|c| self.test(s, c)),
-            Cond::Any(v) => v.iter().any(|c| self.test(s, c)),
+            // Every part tested, none skipped: a part that watches (a
+            // `Rests`) keeps its record each step.
+            Cond::All(v) => v.iter().map(|c| self.test(s, c)).fold(true, |a, b| a && b),
+            Cond::Any(v) => v.iter().map(|c| self.test(s, c)).fold(false, |a, b| a || b),
         }
     }
 
