@@ -1659,6 +1659,12 @@ impl Vm {
         self.handles.contains_key(&handle)
     }
 
+    /// The whitelist placements added from now on are listed by; those
+    /// added before keep what they were added as.
+    pub fn set_whitelist(&mut self, whitelist: Whitelist) {
+        self.config.whitelist = whitelist;
+    }
+
     /// The embedder's wake of an inert placement ([`How::Woken`]): `by`'s
     /// script wrote the range or buffer that wakes `what` by the activity
     /// rule. Nothing when `what` isn't inert.

@@ -1368,6 +1368,41 @@ mod tests {
         app.world().resource::<crate::play::Play>().hero().unwrap()
     }
 
+    /// openspec AV.1: what the run's listed scripts reached off the list is
+    /// in the report a capture writes, a line a pair, with what excuses it
+    /// or that nothing does.
+    #[test]
+    fn a_reach_off_the_list_is_in_the_report_a_capture_writes() {
+        use bevy::ecs::system::RunSystemOnce;
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, _) = fight_app(tmp.path(), Some(start()));
+        until(&mut app, "the run made", |a| {
+            a.world().get_resource::<ScriptRuntime>().is_some()
+        });
+        let lines = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(|s: CreatureShots| s.shot())
+                .unwrap()
+                .expect("the run's made")
+                .off_list
+        };
+        assert!(lines(&mut app).is_empty(), "{:?}", lines(&mut app));
+        // A placement no listing names, woken by the fight's creature.
+        let c = creature(&app);
+        let w = app.world_mut();
+        let mut rt = w.resource_mut::<ScriptRuntime>();
+        let off = 0x7fff_0000_0001;
+        rt.vm.set_whitelist(guac_script::Whitelist::only(&[], &[]));
+        rt.vm.add(off, "AV1_Unlisted", 0);
+        assert!(rt.vm.is_inert_handle(off));
+        rt.vm.note_woken(c, off);
+        drop(rt);
+        let got = lines(&mut app);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].contains("woken AV1_Unlisted ("), "{got:?}");
+        assert!(got[0].ends_with("NOT EXCUSED"), "{got:?}");
+    }
+
     /// openspec AS.115: a hero hung on a rig or in a turret has no body in
     /// Avian's world (a turret's shot starts inside him), and let go he has
     /// his body back.
