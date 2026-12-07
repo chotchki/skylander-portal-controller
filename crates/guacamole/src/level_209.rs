@@ -514,7 +514,258 @@ pub const WAY_5: Encounter = Encounter {
 
 /// What Level 209 leaves off the list on purpose, each with its box
 /// ([`crate::off_list`], openspec AV.1).
-pub const OFF_LIST: &[crate::off_list::Excused] = &[];
+pub const OFF_LIST: &[crate::off_list::Excused] = &[
+    crate::off_list::Excused {
+        what: "Auric(Template)(1)",
+        why: "the shop template, read not run",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "CardGame_Template(1)",
+        why: "the card game template, read not run",
+        owner: "AS.364",
+    },
+    crate::off_list::Excused {
+        what: "CutsceneHandler",
+        why: "the cutscene manager, unread",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "Destroyed_Part_3",
+        why: "a won lock's pieces",
+        owner: "AS.2408",
+    },
+    crate::off_list::Excused {
+        what: "Destroyed_Part_7",
+        why: "a won lock's pieces",
+        owner: "AS.2408",
+    },
+    crate::off_list::Excused {
+        what: "Destroyed_Part_Bolt",
+        why: "a won lock's pieces",
+        owner: "AS.2408",
+    },
+    crate::off_list::Excused {
+        what: "Destroyed_Part_Bolt_no_bounce",
+        why: "a won lock's pieces",
+        owner: "AS.2408",
+    },
+    crate::off_list::Excused {
+        what: "Destroyed_Part_Monster",
+        why: "a won lock's pieces",
+        owner: "AS.2408",
+    },
+    crate::off_list::Excused {
+        what: "Destroyed_Part_Nut",
+        why: "a won lock's pieces",
+        owner: "AS.2408",
+    },
+    crate::off_list::Excused {
+        what: "Destroyed_Part_Nut_no_bounce",
+        why: "a won lock's pieces",
+        owner: "AS.2408",
+    },
+    crate::off_list::Excused {
+        what: "Destroyed_Part_Spring",
+        why: "a won lock's pieces",
+        owner: "AS.2408",
+    },
+    crate::off_list::Excused {
+        what: "Door_Lock_Intact_Ruins",
+        why: "a key door's lock",
+        owner: "AS.2414",
+    },
+    crate::off_list::Excused {
+        what: "ElectricFence(10)",
+        why: "a fence left standing off",
+        owner: "AS.2316",
+    },
+    crate::off_list::Excused {
+        what: "ElectricFence(2)",
+        why: "listed on as-209-west2",
+        owner: "AS.2315",
+    },
+    crate::off_list::Excused {
+        what: "ElectricFence(3)",
+        why: "a fence left standing off",
+        owner: "AS.2316",
+    },
+    crate::off_list::Excused {
+        what: "EndWarMachine(4)",
+        why: "the third ride",
+        owner: "AS.1845",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Arkeyan_Heavy(1)",
+        why: "listed on as-209-west2",
+        owner: "AS.2315",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_ChompySpawner_Legs(2)",
+        why: "listed on as-209-west2",
+        owner: "AS.2315",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_PandoranLobber(4)",
+        why: "listed on as-209-west2",
+        owner: "AS.2315",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_PandoranLobber(5)",
+        why: "listed on as-209-west2",
+        owner: "AS.2315",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TreeRex(2)",
+        why: "listed on as-209-west2",
+        owner: "AS.2315",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TreeRex(4)",
+        why: "listed on as-209-west2",
+        owner: "AS.2315",
+    },
+    crate::off_list::Excused {
+        what: "IGCPandoranGrunt_PWM(1)",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "IGCPandoranGrunt_PWM(2)",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "IGCPandoranGrunt_PWM(3)",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "IGCPandoranGrunt_PWM(6)",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Casing01",
+        why: "played with the lock feature",
+        owner: "AS.1690",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Casing02",
+        why: "a lock casing not played",
+        owner: "AS.1804",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Casing04",
+        why: "a lock casing not played",
+        owner: "AS.1804",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Template_2",
+        why: "played with the lock feature",
+        owner: "AS.1690",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Template_4",
+        why: "a lock not played",
+        owner: "AS.1804",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Template_7",
+        why: "a lock not played",
+        owner: "AS.1804",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Template_LegTreasure",
+        why: "a lock not played",
+        owner: "AS.1804",
+    },
+    crate::off_list::Excused {
+        what: "PandoranGrunt_AOE",
+        why: "the blow, listed on as-209-west2",
+        owner: "AS.2315",
+    },
+    crate::off_list::Excused {
+        what: "PandoranGrunt_PWM(7)",
+        why: "a runner, not the gate fight's",
+        owner: "AS.1987",
+    },
+    crate::off_list::Excused {
+        what: "PandoranLobber_BombSticky",
+        why: "a lobber bomb stuck to him",
+        owner: "AS.2406",
+    },
+    crate::off_list::Excused {
+        what: "PandoranLobber_PWM(8)",
+        why: "a runner beside the gate",
+        owner: "AS.1987",
+    },
+    crate::off_list::Excused {
+        what: "RockShrapnel",
+        why: "rock shrapnel",
+        owner: "AS.2408",
+    },
+    crate::off_list::Excused {
+        what: "Spyro_LevelInitializer",
+        why: "the level initializer, unread",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "StoryTabletPickup(2)",
+        why: "a story tablet, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    crate::off_list::Excused {
+        what: "VaultDoor_Left",
+        why: "the opening's vault",
+        owner: "AS.2413",
+    },
+    crate::off_list::Excused {
+        what: "VaultDoor_Right",
+        why: "the opening's vault",
+        owner: "AS.2413",
+    },
+    crate::off_list::Excused {
+        what: "Vault_Ring_Controller",
+        why: "the opening's vault",
+        owner: "AS.2413",
+    },
+    crate::off_list::Excused {
+        what: "_Init_Temp(1)",
+        why: "exit points, read only",
+        owner: "AS.1801",
+    },
+    crate::off_list::Excused {
+        what: "_Init_Temp(2)",
+        why: "exit points, read only",
+        owner: "AS.1801",
+    },
+    crate::off_list::Excused {
+        what: "_Init_Temp(3)",
+        why: "exit points, read only",
+        owner: "AS.1801",
+    },
+    crate::off_list::Excused {
+        what: "_Init_Temp(4)",
+        why: "exit points, read only",
+        owner: "AS.1801",
+    },
+    crate::off_list::Excused {
+        what: "combat_watcher_one_robot",
+        why: "a sound watcher",
+        owner: "AS.2409",
+    },
+    crate::off_list::Excused {
+        what: "combat_watcher_two_robots",
+        why: "a sound watcher",
+        owner: "AS.2409",
+    },
+    crate::off_list::Excused {
+        what: "dynamic_sound_controller_209",
+        why: "the sound controller",
+        owner: "AS.2409",
+    },
+];
 
 #[cfg(test)]
 mod tests {

@@ -4192,6 +4192,18 @@ pub const FOOD_SCRIPTS: [&str; 2] = ["/Healing_Food.ai", "/FoodInit.ai"];
 /// hurting no one.
 pub const LOBBER_SCRIPTS: [&str; 1] = ["/Elf_Lobber_arrow_onground.ai"];
 
+/// Broken things' pieces (openspec AS.2407, found by AV.1's record), every
+/// tick, by script, on every level, beside [`START_PROPS`]' own pieces:
+/// chapter 1's Titan floor's (`Pieces.ai`), a chain post's loop and a
+/// bamboo platform's shard, each cloned as the thing breaks. Off the
+/// listing each stood where it was made for the rest of the level, the
+/// floor's in the floor's shape.
+pub const PIECE_SCRIPTS: [&str; 3] = [
+    "/Pieces.ai",
+    "/Bouncing_Peg_loop_Piece.ai",
+    "/213_BambooShard.ai",
+];
+
 /// The Titan boulders' script, its first tick alone (openspec AG.60): its
 /// STARTUP makes each boulder's solid the original's cylinder and lays its
 /// pebbles, then it's held, so the feat it waits for (a Giant lifting it)
@@ -4782,6 +4794,7 @@ pub fn smash_config(mode: Mode) -> Config {
         placements.extend(PICKUPS.iter().map(|s| (*s).to_owned()));
         placements.extend(BREAKABLES.iter().map(|s| (*s).to_owned()));
         scripts.extend(START_PROPS.iter().map(|s| (*s).to_owned()));
+        scripts.extend(PIECE_SCRIPTS.iter().map(|s| (*s).to_owned()));
         scripts.extend(FOOD_SCRIPTS.iter().map(|s| (*s).to_owned()));
         // The lobbers' volleys (openspec AS.217).
         scripts.extend(LOBBER_SCRIPTS.iter().map(|s| (*s).to_owned()));

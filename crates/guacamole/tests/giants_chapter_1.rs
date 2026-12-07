@@ -590,12 +590,42 @@ fn chapter_1_is_walked_from_its_cave_to_its_end() {
         Some("level_214_tutotial_2")
     );
     people_met(&w);
+    pieces_gone(&w);
     // openspec AS.1280: no cutscene fade over the screen with no cutscene
     // up (the posts' and the outro's fades go with their cutscenes'
     // shutdowns).
     println!("fades: {}", w.fades.summary());
     assert!(w.fades.loose.is_empty(), "{}", w.fades.summary());
     assert!(w.stops.is_empty(), "{:#?}", w.stops);
+}
+
+/// openspec AS.2407: what breaks on the way throws pieces that go: the
+/// Titan floor's, the chain posts' loops and the bamboo platforms' shards,
+/// each made at its break, are all taken off by their own scripts by the
+/// level's end. Off the listing each stood where it was made.
+fn pieces_gone(w: &Walk) {
+    const PIECES: [&str; 4] = [
+        "Titan_Floor_Piece_213b",
+        "Titan_Floor_Piece_213c",
+        "Peg_loop_Piece",
+        "BambooPlatform_Shard",
+    ];
+    let mut made = std::collections::BTreeMap::<String, (usize, usize)>::new();
+    for c in w.run.world.clones() {
+        let name = w.run.world.name(c);
+        if PIECES.contains(&name.as_str()) {
+            let e = made.entry(name).or_default();
+            e.0 += 1;
+            if !w.run.world.removed(c) {
+                e.1 += 1;
+            }
+        }
+    }
+    println!("pieces (made, standing): {made:?}");
+    for p in PIECES {
+        assert!(made.get(p).is_some_and(|m| m.0 > 0), "no {p} made");
+    }
+    assert!(made.values().all(|m| m.1 == 0), "{made:?}");
 }
 
 /// openspec AS.166: each of chapter 1's people past its first cave met on

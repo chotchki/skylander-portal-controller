@@ -22,7 +22,183 @@ pub struct Excused {
 }
 
 /// Level 214's allowance (its listing lives in `scripts.rs`).
-pub const LEVEL_214: &[Excused] = &[];
+pub const LEVEL_214: &[Excused] = &[
+    Excused {
+        what: "214_FI_Ship",
+        why: "a scene ship",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "214_Intro_Mabu_Actor_BLUE",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    Excused {
+        what: "214_Intro_Mabu_Actor_DOCK",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    Excused {
+        what: "214_Intro_Mabu_Actor_RED",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    Excused {
+        what: "214_Outro_Ship",
+        why: "a scene ship",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Bird_template_Blue(4)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Bird_template_Brown(3)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Bird_template_Grey(3)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Cali_Island_1",
+        why: "held by a scene",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Cali_Island_2",
+        why: "held by a scene",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "CardGame_Template(1)",
+        why: "the card game template, read not run",
+        owner: "AS.364",
+    },
+    Excused {
+        what: "ChainPeg_Titan",
+        why: "the Titan chain, read by the level",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Chain_Pull_Complete",
+        why: "held by the intro",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Collectable_Fairy",
+        why: "a fairy, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    Excused {
+        what: "Door_Persephone's_Room(2)",
+        why: "held by a scene",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Floating_island(4)",
+        why: "a drifting island",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Flynn_Island_1",
+        why: "held by a scene",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Flynn_Island_2",
+        why: "held by a scene",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Mabu_Workbench",
+        why: "held by an interior",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Mabu_Workbench(3)",
+        why: "held by an interior",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Mabu_Workbench(4)",
+        why: "held by an interior",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "MoneyBags",
+        why: "held by a scene",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "PvP_JumpPad_NORMAL(1)",
+        why: "held by the intro",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Spyro_LevelInitializer",
+        why: "the level initializer, unread",
+        owner: "AS.2411",
+    },
+    Excused {
+        what: "StoryTabletPickup(1)",
+        why: "a story tablet, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    Excused {
+        what: "Tether_TIghter",
+        why: "held by the intro",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "The_Ship_2",
+        why: "a scene ship",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "UpgradeWheelPickup_Health(1)",
+        why: "an upgrade wheel, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    Excused {
+        what: "Wall_Spawner_Template(1)",
+        why: "held by the intro",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Wall_Spawner_Template(2)",
+        why: "held by the intro",
+        owner: "AS.2415",
+    },
+    Excused {
+        what: "Windmill_Blades",
+        why: "windmill blades",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Worker_Carry_object(1)",
+        why: "a scene worker",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Worker_hammer",
+        why: "a scene worker",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "Worker_hammer(1)",
+        why: "a scene worker",
+        owner: "AS.2410",
+    },
+    Excused {
+        what: "_SG_Def_104_Hothead(1)",
+        why: "held by a scene",
+        owner: "AS.2415",
+    },
+];
 
 /// The hub stages' allowance.
 pub const HUB: &[Excused] = &[];
