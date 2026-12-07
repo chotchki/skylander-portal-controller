@@ -6083,3 +6083,42 @@ fn a_bite_past_the_pits_open_edge_sets_him_back_on_the_ground() {
     }
     assert!(lowest > 22.3, "he fell: lowest {lowest}");
 }
+
+/// openspec AV.2 (found by AV.1's record on `giants_swap_fit`, 2026-12-07):
+/// chapter 1's Chompy spawner (`Enemy_ChompySpawner(1)`, listed) clones its
+/// Chompies off the undead Chompy template (`Enemy_Chompy_Undead`), which
+/// chapter 1's listing never named: each came out inert and stood where it
+/// was made, never coming at him, and the spawner kept them in its group.
+/// Listed, a hero by the spawner, woken as a script wakes it, meets
+/// Chompies that run their own script.
+#[test]
+#[ignore = "reads GUAC_GIANTS_DUMP"]
+fn chapter_1s_chompy_spawner_lets_out_chompies_that_run() {
+    let (mut run, _) = joined(Mode::Play);
+    let (sp, at) = run.placed("Enemy_ChompySpawner(1)");
+    run.put(at + Vec3::new(3.0, 0.0, 3.0), 0.0);
+    // Asleep until a script wakes it (range 0, a buffer): woken as one does.
+    assert!(run.world.wake(sp));
+    let mut made = Vec::new();
+    for k in 0..1800u32 {
+        run.step_play().unwrap_or_else(|h| panic!("step {k}: {h}"));
+        made = run
+            .world
+            .clones()
+            .into_iter()
+            .filter(|c| run.world.name(*c) == "Enemy_Chompy_Undead")
+            .collect();
+        if made.len() >= 2 && k > 300 {
+            break;
+        }
+    }
+    println!("the spawner's Chompies: {}", made.len());
+    assert!(!made.is_empty(), "the spawner made none");
+    for c in &made {
+        assert!(!run.vm.is_inert_handle(*c), "an inert Chompy");
+        let id = run.vm.placement_of(*c).unwrap();
+        let b = run.vm.behaviour(id).unwrap_or("").to_owned();
+        println!("{c:#x}: {b}");
+        assert!(!b.is_empty(), "a Chompy with no behaviour");
+    }
+}

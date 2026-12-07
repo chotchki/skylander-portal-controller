@@ -69,7 +69,9 @@ pub const WAY: Encounter = Encounter {
         "Enemy_Chompy_Undead(5)",
         "Enemy_Chompy_Undead(6)",
     ],
-    clones: &[],
+    // What `Enemy_ChompySpawner(1)` lets out, by its template (openspec
+    // AV.2: unlisted, each came out inert and stood where it was made).
+    clones: &["Enemy_Chompy_Undead"],
     steered: &[],
 };
 
