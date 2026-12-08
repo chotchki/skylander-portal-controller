@@ -410,10 +410,12 @@ fn level_205s_round_room_pinata_scatters_fading_candy_and_its_coin_is_picked_up(
                 candy.iter().map(|(_, e)| (&e.0, e.2, e.3)).collect::<Vec<_>>()
             );
             assert!(!candy.is_empty(), "its candy thrown");
-            // Level contact off by its files: the far pieces leave the room
-            // under its floor as they fade (AS.2450 asks the original).
+            // Level contact off by its files: every piece leaves the room
+            // through its wall or floor as it fades, 12-16 m under the floor
+            // when it goes (AS.2450 asks the original). Swept against the
+            // level, those that meet the wall stop there.
             assert!(
-                candy.iter().any(|(_, e)| e.1.y < floor - 1.0),
+                candy.iter().all(|(_, e)| e.1.y < floor - 5.0),
                 "candy past the room's floor: {:?}",
                 candy.iter().map(|(_, e)| e.1).collect::<Vec<_>>()
             );
