@@ -218,6 +218,16 @@ pub const LEVEL_214: &[Excused] = &[
 /// The hub stages' allowance.
 pub const HUB: &[Excused] = &[
     Excused {
+        what: "CS_Dreadbeard",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    Excused {
+        what: "Copter_NPC",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    Excused {
         what: "Boulder_01",
         why: "a background boulder",
         owner: "AS.2410",
