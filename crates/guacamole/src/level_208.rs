@@ -500,14 +500,14 @@ pub fn snowman_parts(level: &str) -> impl Iterator<Item = &'static str> {
 /// Level 208's ice traps and jump pads, by script (openspec AS.2466). An ice
 /// trap (`Ice_Trap.ai`) is an unkillable box solid to actors: while a hero
 /// touches it, at most once a second, it hurts him a little and knocks him
-/// back. A pad (`PR_PvP_jumpPad.ai`) throws what stands on it along its
-/// facing, at the angle and speed its id (or its own `pitch` and `velocity`)
-/// names. 208's intro parks every trap and pad for its scene (activation
-/// range 0) and puts each range back at its end; nothing else arms them.
-/// Named one area at a time ([`KEYS`]' three traps, [`UNDER_RIVER`]'s,
-/// [`YARD_PADS`]', [`ARENA_EXIT`]'s and [`SET_5`]'s pads), the other 19
-/// traps were boxes that did nothing and pads (1), (2), (6) and (16) threw
-/// nobody. No other played level places `Ice_Trap.ai`; the pads the others
+/// back. A pad (`PR_PvP_jumpPad.ai`) throws what stands on it along the
+/// rider's own facing (its `forced heading` if it has one), at the angle and
+/// speed its id (or its own `pitch` and `velocity`) names. 208's intro parks
+/// every trap and pad for its scene (activation range 0) and puts each range
+/// back at its end; nothing else arms them. Named one area at a time
+/// ([`KEYS`]' three traps, [`UNDER_RIVER`]'s, [`YARD_PADS`]', [`ARENA_EXIT`]'s
+/// and [`SET_5`]'s pads), the other 19 traps were boxes that did nothing and
+/// pads (1), (2), (6), (16) and the fire area's (8) to (14) threw nobody. No other played level places `Ice_Trap.ai`; the pads the others
 /// leave unnamed are their own box (AS.2480).
 pub const TRAPS_AND_PADS: [&str; 2] = ["/Ice_Trap.ai", "/PR_PvP_jumpPad.ai"];
 

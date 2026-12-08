@@ -4136,7 +4136,9 @@ fn walks_from(run: &mut Run, stops: &mut Vec<String>) -> bool {
 /// floor), from the first of eight sides he stands on its own floor at: as
 /// `Ice_Trap.ai` asks, its bump (its debounce timer set anew) hurts him 2
 /// to 5 and knocks him back from it (one trap, `Ice_Trap_Small(8)` on a
-/// lip over Setup_004's yard, has no such side, as-loud-meets). A pad walked
+/// lip over Setup_004's yard, has no such side, as-loud-meets); held into
+/// `Ice_Trap_Large(1)`, he's hit again no sooner than its wait of a second
+/// allows (as-loud-meets-review). A pad walked
 /// over along its own facing, the stick held on as a kid rides one: he goes
 /// up off it and lands supported on ground he can walk on from, away from
 /// it where its angle is under 80 degrees. Unlisted, a trap was a box that
@@ -4242,6 +4244,45 @@ fn level_208s_every_ice_trap_hurts_and_every_jump_pad_throws() {
     }
     println!("traps with no floor beside them at their height: {unreachable:?}");
     assert!(unreachable.len() <= 1, "{unreachable:?}");
+    // The wait between hits (`time between bumps`, 1 s): a kid who holds
+    // the stick into `Ice_Trap_Large(1)` from its south side for 4 s is hit
+    // again and again, never twice inside 55 steps (as-loud-meets-review:
+    // 4 hits 60-61 steps apart). Without the wait he was hit at every touch.
+    let wait = "Ice_Trap_Large(1)";
+    let (t, id) = (run.at(wait), run.placement(wait));
+    run.put(t + Vec3::new(0.0, 0.5, -4.0), 0.0);
+    set_health(&mut run, full);
+    for _ in 0..30 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let (mut hits, mut bump, mut last) = (
+        Vec::new(),
+        run.vm.local(id, "bump debounce timer"),
+        run.health().unwrap(),
+    );
+    for k in 0..240u32 {
+        run.bench.view = 0.0;
+        run.bench.hold_view = true;
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        let (b, hp) = (
+            run.vm.local(id, "bump debounce timer"),
+            run.health().unwrap(),
+        );
+        if b != bump && hp < last {
+            hits.push(k);
+        }
+        (bump, last) = (b, hp);
+    }
+    run.bench.hold_view = false;
+    println!("{wait} held into 240 steps: hit at {hits:?}");
+    assert!(
+        hits.len() >= 3,
+        "{wait} hit again while held into: {hits:?}"
+    );
+    assert!(
+        hits.windows(2).all(|w| w[1] - w[0] >= 55),
+        "{wait} hit twice inside its wait: {hits:?}"
+    );
     let pads = placed_running(&run, "/PR_PvP_jumpPad.ai");
     for name in [
         "PvP_JumpPad_NORMAL(1)",
