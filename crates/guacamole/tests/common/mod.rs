@@ -9,6 +9,7 @@
 
 pub mod cards;
 pub mod drive;
+pub mod pads;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
