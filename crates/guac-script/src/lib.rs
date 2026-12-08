@@ -932,6 +932,7 @@ pub use program::{
     Literal, LiteralClass, Obj, OpId, OpInfo, Operand, OperandId, Param, Program, Role, ScriptId,
     ScriptInfo, Sym, Tag, Unit,
 };
+pub use reach::{How, OffList, Reach};
 pub use slide::{between, eased};
 pub use stall::{Stall, StallDetector, StallLimit};
 pub use value::{
@@ -941,5 +942,4 @@ pub use vm::{
     AnewOnWake, CALLS_KEPT, CallRecord, Config, DEFAULT_BUDGET, Halt, Handle, LogLine, Mode,
     Native, PlacementId, Precision, Reason, Recorded, SLIDERS, StepReport, TICK_SECONDS, Vm,
 };
-pub use reach::{How, OffList, Reach};
 pub use whitelist::{Listed, Whitelist};

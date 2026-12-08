@@ -398,8 +398,14 @@ impl Drop for Run {
                 "member census on {}: {} rows ({} read, {} written) over {} things: {:?}",
                 self.level,
                 census.len(),
-                census.iter().filter(|r| r.how == guac_script::How::Read).count(),
-                census.iter().filter(|r| r.how == guac_script::How::Wrote).count(),
+                census
+                    .iter()
+                    .filter(|r| r.how == guac_script::How::Read)
+                    .count(),
+                census
+                    .iter()
+                    .filter(|r| r.how == guac_script::How::Wrote)
+                    .count(),
                 things.len(),
                 things
             );

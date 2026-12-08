@@ -9793,7 +9793,9 @@ mod tests {
             assert_eq!(add_scripted(&mut vm, &mut world).len(), 1);
             assert_eq!(vm.is_inert_handle(clone), !listed);
             let range = at("placement", "activation range", Some(Value::Entity(clone)));
-            world.set(&range, Value::Float(160.0), &mut NoEngine).unwrap();
+            world
+                .set(&range, Value::Float(160.0), &mut NoEngine)
+                .unwrap();
             // The step's end: nothing spawned, the wake handed over.
             assert!(add_scripted(&mut vm, &mut world).is_empty());
             let hows: Vec<(String, How)> = vm
