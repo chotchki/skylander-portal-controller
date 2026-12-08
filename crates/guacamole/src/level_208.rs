@@ -604,6 +604,11 @@ pub const WAY: Encounter = Encounter {
 /// ([`crate::off_list`], openspec AV.1).
 pub const OFF_LIST: &[crate::off_list::Excused] = &[
     crate::off_list::Excused {
+        what: "Phase Director Initializer 208",
+        why: "the minion boss's director, unread",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
         what: "208_Intro_Cali_NPC",
         why: "the intro's Cali",
         owner: "AS.347",
