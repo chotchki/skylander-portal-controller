@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub mod cards;
+pub mod drive;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -350,6 +351,12 @@ pub struct Run {
     /// Each walked creature in its death behaviour, from the step it went
     /// in ([`Run::census_deaths`], openspec AS.2196).
     pub deaths: HashMap<Handle, (u32, String)>,
+    /// A driven list's custom piece under way and the step its leg's cap
+    /// runs out ([`drive::play`], openspec AV.22): a step past it panics,
+    /// so a piece that never ends fails its leg instead of the test running
+    /// on (208's bombers on stream 8, the av-drive-core review). None
+    /// outside a piece.
+    pub piece_cap: Option<(&'static str, u32)>,
     /// The hero whose entry beam hasn't activated him yet (openspec AS.218):
     /// the TV's step runs the beams with him waiting, so his join takes its
     /// own minion and an enemy minion's beam landing then still gets its AI.
@@ -373,6 +380,92 @@ pub struct Run {
     /// Who [`Run::swap_to`] took off, for [`Run::swap_back`]: his toy, load
     /// file, unit, template and hands.
     pub swapped_from: Option<(u16, &'static str, u16, Obj, guacamole::hands::Rig)>,
+    /// The level's archive (openspec AV.1): whose allowance
+    /// (`guacamole::off_list`) excuses what the run reached off the list.
+    pub level: String,
+}
+
+/// A run ends failing on each reach off the list its level's allowance
+/// doesn't excuse (openspec AV.1): every row named, so one run shows a
+/// level's whole backlog. A test already failing keeps its own message, the
+/// rows printed beside it.
+impl Drop for Run {
+    fn drop(&mut self) {
+        if self.vm.config().reach_members {
+            let census: Vec<&guac_script::Reach> = self
+                .vm
+                .off_list()
+                .rows()
+                .iter()
+                .filter(|r| !r.how.counts())
+                .collect();
+            let things: std::collections::BTreeSet<&str> =
+                census.iter().map(|r| r.what.as_str()).collect();
+            println!(
+                "member census on {}: {} rows ({} read, {} written) over {} things: {:?}",
+                self.level,
+                census.len(),
+                census
+                    .iter()
+                    .filter(|r| r.how == guac_script::How::Read)
+                    .count(),
+                census
+                    .iter()
+                    .filter(|r| r.how == guac_script::How::Wrote)
+                    .count(),
+                things.len(),
+                things
+            );
+        }
+        // Every counted row, excused or not, a line a row appended to
+        // `<dir>/hits.tsv` (level, what, how, by): which allowance rows any
+        // run still hits, so a stale row shows (openspec AS.2465).
+        if let Some(dir) = std::env::var_os("GUAC_OFF_LIST_HITS") {
+            use std::io::Write;
+            let path = std::path::Path::new(&dir).join("hits.tsv");
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let mut out = String::new();
+                for r in self.vm.off_list().rows().iter().filter(|r| r.how.counts()) {
+                    out.push_str(&format!(
+                        "{}\t{}\t{}\t{}\n",
+                        self.level,
+                        r.what,
+                        r.how.as_str(),
+                        r.by
+                    ));
+                }
+                let _ = f.write_all(out.as_bytes());
+            }
+        }
+        let rows = guacamole::off_list::unexcused(&self.vm, &self.level);
+        if rows.is_empty() {
+            return;
+        }
+        let list: Vec<String> = rows.iter().map(|r| format!("  {r}")).collect();
+        // Already failing: the rows said beside its own message, which a
+        // fight that never ends for want of a listing needs.
+        if std::thread::panicking() {
+            eprintln!(
+                "{} reach(es) off {}'s list that its allowance doesn't excuse \
+                 (guacamole::off_list, openspec AV.1):\n{}",
+                rows.len(),
+                self.level,
+                list.join("\n")
+            );
+            return;
+        }
+        panic!(
+            "{} reach(es) off {}'s list that its allowance doesn't excuse \
+             (guacamole::off_list, openspec AV.1):\n{}",
+            rows.len(),
+            self.level,
+            list.join("\n")
+        );
+    }
 }
 
 /// His model's turn off his facing alone for a recorded `[tilt, heading,
@@ -590,6 +683,11 @@ impl Run {
         &mut self,
         then: &mut guac_script::Native<'_>,
     ) -> Result<Vec<Halt>, Halt> {
+        if let Some((piece, end)) = self.piece_cap
+            && self.steps >= end
+        {
+            panic!("{piece} past its leg's cap at step {end}");
+        }
         let pads = self.bench.pads;
         // A lock's board takes the pads as the TV's modal does, the level
         // none (openspec AS.1690).
@@ -1905,6 +2003,9 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
         Wake::Kept => config.anew_on_wake = guac_script::AnewOnWake::Listed(Vec::new()),
     }
     let found = discovery(&mut config);
+    // A census's member reads and writes on what's off the list (openspec
+    // AV.1): counted at the run's end, never failing it.
+    config.reach_members = std::env::var_os("GUAC_REACH_MEMBERS").is_some();
     let mut vm = scripts::init_chain(program, &files, &handles, &ORDER, config);
     let mut world = ScriptWorld::new(&files, &handles, objects);
     world.set_inert(vm.inert());
@@ -2149,6 +2250,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             surfaces: Default::default(),
             hangs: Default::default(),
             deaths: Default::default(),
+            piece_cap: None,
             entering: None,
             toy: setup.character.map_or(9, |c| c.toy),
             load_file: setup.character.map_or("009_Eruptor", |c| c.load_file),
@@ -2157,6 +2259,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             spare,
             template,
             swapped_from: None,
+            level: level.to_owned(),
         },
         found,
     )

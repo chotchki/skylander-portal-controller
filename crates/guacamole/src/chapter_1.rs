@@ -69,7 +69,9 @@ pub const WAY: Encounter = Encounter {
         "Enemy_Chompy_Undead(5)",
         "Enemy_Chompy_Undead(6)",
     ],
-    clones: &[],
+    // What `Enemy_ChompySpawner(1)` lets out, by its template (openspec
+    // AV.2: unlisted, each came out inert and stood where it was made).
+    clones: &["Enemy_Chompy_Undead"],
     steered: &[],
 };
 
@@ -181,6 +183,186 @@ pub fn passage(level: &str) -> &'static [&'static str] {
         _ => &[],
     }
 }
+
+/// What Chapter 1 leaves off the list on purpose, each with its box
+/// ([`crate::off_list`], openspec AV.1).
+pub const OFF_LIST: &[crate::off_list::Excused] = &[
+    crate::off_list::Excused {
+        what: "213_First_Vista_Flying_Mabu",
+        why: "a scene Mabu",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "213_Intro_Walking_Mabu_WP_007",
+        why: "a scene Mabu",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "213_Intro_Walking_Mabu_WP_009",
+        why: "a scene Mabu",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "213_Intro_Walking_Mabu_WP_010",
+        why: "a scene Mabu",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "213_Intro_Walking_Mabu_WP_012",
+        why: "a scene Mabu",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "213_Mabu_Hammer",
+        why: "a scene Mabu",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "213_Mabu_Hammer_2",
+        why: "a scene Mabu",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "213_Mabu_Hammer_3",
+        why: "a scene Mabu",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "213_Mabu_Hammer_4",
+        why: "a scene Mabu",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "213_Outro_Cheering_Mabu_001",
+        why: "the crowd costs a frame",
+        owner: "AS.128",
+    },
+    crate::off_list::Excused {
+        what: "213_Outro_Cheering_Mabu_002",
+        why: "the crowd costs a frame",
+        owner: "AS.128",
+    },
+    crate::off_list::Excused {
+        what: "213_Pandoran_Grunt",
+        why: "the vista scene grunt",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Arkeyan_Bot_IGC",
+        why: "a chain scene robot",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "BambooPlatform_Flat",
+        why: "a bamboo platform part, unread",
+        owner: "AS.2416",
+    },
+    crate::off_list::Excused {
+        what: "BambooPlatform_Mabu_1",
+        why: "a bamboo platform part, unread",
+        owner: "AS.2416",
+    },
+    crate::off_list::Excused {
+        what: "BambooPlatform_Mabu_2",
+        why: "a bamboo platform part, unread",
+        owner: "AS.2416",
+    },
+    crate::off_list::Excused {
+        what: "BambooPlatform_Strut",
+        why: "a bamboo platform part, unread",
+        owner: "AS.2416",
+    },
+    crate::off_list::Excused {
+        what: "Brick",
+        why: "a carried brick",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bucket_hanging",
+        why: "vista dressing",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bucket_hanging(1)",
+        why: "vista dressing",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Conquetron_ArmCaught_FXController",
+        why: "a scene effect",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "CutsceneHandler",
+        why: "the cutscene manager, unread",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "Hint_Break Chains",
+        why: "passive hints off but by name",
+        owner: "AS.57",
+    },
+    crate::off_list::Excused {
+        what: "Hint_Break Chains(1)",
+        why: "passive hints off but by name",
+        owner: "AS.57",
+    },
+    crate::off_list::Excused {
+        what: "Hint_Break Chains(2)",
+        why: "passive hints off but by name",
+        owner: "AS.57",
+    },
+    crate::off_list::Excused {
+        what: "Hint_Combat",
+        why: "passive hints off but by name",
+        owner: "AS.57",
+    },
+    crate::off_list::Excused {
+        what: "Hint_Jump_Pad_activate",
+        why: "passive hints off but by name",
+        owner: "AS.57",
+    },
+    crate::off_list::Excused {
+        what: "Hole1",
+        why: "a spike floor hole, unread",
+        owner: "AS.2412",
+    },
+    crate::off_list::Excused {
+        what: "Hook_Prop(1)",
+        why: "vista dressing",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Pile_Bricks",
+        why: "vista dressing",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Pile_Bricks(5)",
+        why: "vista dressing",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Pile_Bricks(6)",
+        why: "vista dressing",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Pile_Bricks(7)",
+        why: "vista dressing",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Pile_Bricks(8)",
+        why: "vista dressing",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Undead_Lighting_Effect",
+        why: "vista dressing",
+        owner: "AS.2410",
+    },
+];
 
 #[cfg(test)]
 mod tests {

@@ -600,6 +600,406 @@ pub const WAY: Encounter = Encounter {
     steered: &[],
 };
 
+/// What Level 208 leaves off the list on purpose, each with its box
+/// ([`crate::off_list`], openspec AV.1).
+pub const OFF_LIST: &[crate::off_list::Excused] = &[
+    crate::off_list::Excused {
+        what: "Phase Director Initializer 208",
+        why: "the minion boss's director, unread",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "208_Intro_Cali_NPC",
+        why: "the intro's Cali",
+        owner: "AS.347",
+    },
+    crate::off_list::Excused {
+        what: "208_Intro_Chompy_002.5",
+        why: "the intro's Chompy",
+        owner: "AS.347",
+    },
+    crate::off_list::Excused {
+        what: "208_Intro_Ermit_NPC",
+        why: "the intro's hermit",
+        owner: "AS.347",
+    },
+    crate::off_list::Excused {
+        what: "6_Goblet",
+        why: "a snowman's goblet, unread",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Activate_Ambiience",
+        why: "ambience",
+        owner: "AS.350",
+    },
+    crate::off_list::Excused {
+        what: "Auric(Template)(2)",
+        why: "the shop template, read not run",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "Biclops_smoke_dummy",
+        why: "a heavy foe's smoke, unread",
+        owner: "AS.2391",
+    },
+    crate::off_list::Excused {
+        what: "CardGame_Template(1)",
+        why: "the card game template, read not run",
+        owner: "AS.364",
+    },
+    crate::off_list::Excused {
+        what: "Collectable_Fairy_Template(1)",
+        why: "a fairy, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Biclops_Heavy_01",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Biclops_Heavy_02",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Bomb_Chucker_01",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Bomb_Chucker_02",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(1)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(10)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(11)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(12)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(13)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(14)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(2)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(3)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(4)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(5)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(6)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(7)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(8)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Chompy_Fire(9)",
+        why: "a fire Chompy, the fire area",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Cyclops_Near_01",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Cyclops_Near_02",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "Fire_Ghost_Card_guy",
+        why: "held by the intro",
+        owner: "AS.347",
+    },
+    crate::off_list::Excused {
+        what: "Flying_Centipede_Blue(Template)(1)",
+        why: "held by the intro",
+        owner: "AS.347",
+    },
+    crate::off_list::Excused {
+        what: "Flying_Centipede_Blue(Template)(2)",
+        why: "held by the intro",
+        owner: "AS.347",
+    },
+    crate::off_list::Excused {
+        what: "Flying_Centipede_Blue(Template)(3)",
+        why: "held by the intro",
+        owner: "AS.347",
+    },
+    crate::off_list::Excused {
+        what: "Flying_Centipede_Blue_ClosingIGC",
+        why: "held by the intro",
+        owner: "AS.347",
+    },
+    crate::off_list::Excused {
+        what: "Flying_Centipede_Orange(Template)(1)",
+        why: "held by the intro",
+        owner: "AS.347",
+    },
+    crate::off_list::Excused {
+        what: "IGC_Fire_Chompy",
+        why: "held by the intro",
+        owner: "AS.347",
+    },
+    crate::off_list::Excused {
+        what: "IceWall_ClosingIGC",
+        why: "the closing scene's wall",
+        owner: "AS.347",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Large(1)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Large(10)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Large(11)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Large(13)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Large(14)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Large(15)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Large(2)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Large(4)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Large(5)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Small(10)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Small(11)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Small(19)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Small(20)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Small(21)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Small(3)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Small(4)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Small(6)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Small(7)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Ice_Trap_Small(8)",
+        why: "an ice trap the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Island_Chain_Blocker",
+        why: "the Titan chain's blocker",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "NPC_AI",
+        why: "a follower the AI scene tells, unread",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "PvP_JumpPad_NORMAL(1)",
+        why: "a jump pad the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "PvP_JumpPad_NORMAL(16)",
+        why: "a jump pad the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "PvP_JumpPad_NORMAL(2)_dont tilt",
+        why: "a jump pad the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "PvP_JumpPad_NORMAL(6)",
+        why: "a jump pad the intro holds, off",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Setup_005_killPlane",
+        why: "held by the intro, unread",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "Setup_Fire_001_Controller",
+        why: "the fire area's setup",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "Setup_Fire_002_Controller",
+        why: "the fire area's setup",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "ShakeSpriteMaster",
+        why: "the hero's shake prompt, unread",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "SnowmanBottom",
+        why: "a burst snowman's rollers, unread",
+        owner: "AS.2391",
+    },
+    crate::off_list::Excused {
+        what: "SnowmanTop",
+        why: "a burst snowman's rollers, unread",
+        owner: "AS.2391",
+    },
+    crate::off_list::Excused {
+        what: "Spyro_LevelInitializer",
+        why: "the level initializer, unread",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "Store_Counter",
+        why: "shop furniture",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "StoryTabletPickup(1)",
+        why: "a story tablet, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    crate::off_list::Excused {
+        what: "TitanChainPeg(1)",
+        why: "the Titan chain, read by the level",
+        owner: "AS.349",
+    },
+    crate::off_list::Excused {
+        what: "UpgradeWheelPickup_XP(1)",
+        why: "an upgrade wheel, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    crate::off_list::Excused {
+        what: "Wall_Spawner_Template(8)",
+        why: "held by the intro, unread",
+        owner: "AV.31",
+    },
+    crate::off_list::Excused {
+        what: "_SG_Def_107_Whale(1)",
+        why: "a soul gem, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    crate::off_list::Excused {
+        what: "combat watcher 1",
+        why: "a sound watcher",
+        owner: "AS.350",
+    },
+    crate::off_list::Excused {
+        what: "combat watcher 1.5 backtrack",
+        why: "music utilities",
+        owner: "AS.350",
+    },
+    crate::off_list::Excused {
+        what: "combat watcher 4",
+        why: "a sound watcher",
+        owner: "AS.350",
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use guac_script::Mode;

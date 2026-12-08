@@ -38,6 +38,7 @@ pub mod lightning;
 pub mod lock_puzzle;
 pub mod lock_rules;
 pub mod mouths;
+pub mod off_list;
 pub mod on_screen;
 pub mod particles;
 pub mod picks;

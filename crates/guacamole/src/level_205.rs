@@ -866,6 +866,101 @@ pub fn finale_stand_in(vm: &mut Vm, world: &mut ScriptWorld, unit: u16) -> Final
     made
 }
 
+/// What Level 205 leaves off the list on purpose, each with its box
+/// ([`crate::off_list`], openspec AV.1).
+pub const OFF_LIST: &[crate::off_list::Excused] = &[
+    crate::off_list::Excused {
+        what: "205_Biclops_Clone_01",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "205_Biclops_Clone_02",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "205_Cyclops_Near_01",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "205_Cyclops_Near_02",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "205_Cyclops_Near_03",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "205_Outro_Blobbers",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "Button_Base",
+        why: "a button's base, unread",
+        owner: "AS.2391",
+    },
+    crate::off_list::Excused {
+        what: "Cannon_Blocker",
+        why: "held by the intro, unread",
+        owner: "AV.30",
+    },
+    crate::off_list::Excused {
+        what: "Collectable_Fairy_Template(2)",
+        why: "a fairy, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    crate::off_list::Excused {
+        what: "Crane(3)",
+        why: "a crane the crank turns, unread",
+        owner: "AV.30",
+    },
+    crate::off_list::Excused {
+        what: "Crane_Head(2)",
+        why: "a crane the crank turns, unread",
+        owner: "AV.30",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Biclops_Heavy_S2(4)",
+        why: "a foe the intro tells, unread",
+        owner: "AV.30",
+    },
+    crate::off_list::Excused {
+        what: "Gate_Killer(1)",
+        why: "a gate killer, unread",
+        owner: "AV.30",
+    },
+    crate::off_list::Excused {
+        what: "GiantPirateHead",
+        why: "scene dressing",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Spyro_LevelInitializer",
+        why: "the level initializer, unread",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "StoryTabletPickup(1)",
+        why: "a story tablet, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    crate::off_list::Excused {
+        what: "UpgradeWheelPickup_Loot(1)",
+        why: "an upgrade wheel, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    crate::off_list::Excused {
+        what: "_SG_Def_101_Swarm(1)",
+        why: "a soul gem, unbuilt collectible",
+        owner: "AS.2405",
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use guac_script::Mode;

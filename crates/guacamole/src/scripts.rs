@@ -700,6 +700,9 @@ pub struct ScriptWorld {
     /// Each placement off the whitelist a whitelisted script woke, in the
     /// order woken: what it was, and whose script woke it.
     pub woken: Vec<Woken>,
+    /// Each wake a script wrote this step, by whom ([`ScriptWorld::note_wake`]):
+    /// [`settle_wakes`] hands the inert ones to the VM's record.
+    pub(crate) wakes_written: Vec<(Handle, Handle)>,
     /// Each managed placement the activity rule has woken, in the order
     /// first woken (those of one step by handle): a range trigger has fired
     /// once it has been active (AH.4's rule; openspec AH.25's equivalence).
@@ -1178,6 +1181,7 @@ impl ScriptWorld {
             story_started: false,
             inert: Default::default(),
             woken: Vec::new(),
+            wakes_written: Vec::new(),
             fired: Vec::new(),
             activity_from: Vec::new(),
             measured: HashMap::new(),
@@ -1840,9 +1844,6 @@ impl ScriptWorld {
     /// leaves awake by the activity rule is woken off the whitelist, logged
     /// and listed (once).
     pub(crate) fn note_wake(&mut self, h: Handle, by: Handle) {
-        if !self.inert.contains(&h) || self.woken.iter().any(|w| w.placement == h) {
-            return;
-        }
         let Some(a) = self.actors.get(&h) else {
             return;
         };
@@ -1850,6 +1851,14 @@ impl ScriptWorld {
         // within it), a buffer of 0 with none wakes it now: either way the
         // script has woken it.
         if a.range <= 0.0 && a.buffer > 0.0 {
+            return;
+        }
+        // The VM says whether it's inert, a clone added since the install's
+        // `set_inert` included (openspec AV.1, [`settle_wakes`]).
+        if !self.wakes_written.contains(&(h, by)) {
+            self.wakes_written.push((h, by));
+        }
+        if !self.inert.contains(&h) || self.woken.iter().any(|w| w.placement == h) {
             return;
         }
         let (name, by) = (self.name(h), self.name(by));
@@ -4184,6 +4193,23 @@ pub const FOOD_SCRIPTS: [&str; 2] = ["/Healing_Food.ai", "/FoodInit.ai"];
 /// hurting no one.
 pub const LOBBER_SCRIPTS: [&str; 1] = ["/Elf_Lobber_arrow_onground.ai"];
 
+/// Broken things' pieces (openspec AS.2407, found by AV.1's record), every
+/// tick, by script, on every level, beside [`START_PROPS`]' own pieces:
+/// chapter 1's Titan floor's (`Pieces.ai`), a chain post's loop and a
+/// bamboo platform's shard, level 208's ice crypts' rocks and planks, a won
+/// puzzle lock's burst and a mined rock's bits (level 214's earth area),
+/// each cloned as the thing breaks. Off the listing each stood where it was
+/// made for the rest of the level, the floor's in the floor's shape.
+pub const PIECE_SCRIPTS: [&str; 7] = [
+    "/Rock_bit2.ai",
+    "/Pieces.ai",
+    "/Bouncing_Peg_loop_Piece.ai",
+    "/213_BambooShard.ai",
+    "/Rock_Piece_208.ai",
+    "/Bouncing_Lock_Parts.ai",
+    "/NoBounce_Lock_Parts.ai",
+];
+
 /// The Titan boulders' script, its first tick alone (openspec AG.60): its
 /// STARTUP makes each boulder's solid the original's cylinder and lays its
 /// pebbles, then it's held, so the feat it waits for (a Giant lifting it)
@@ -4774,6 +4800,7 @@ pub fn smash_config(mode: Mode) -> Config {
         placements.extend(PICKUPS.iter().map(|s| (*s).to_owned()));
         placements.extend(BREAKABLES.iter().map(|s| (*s).to_owned()));
         scripts.extend(START_PROPS.iter().map(|s| (*s).to_owned()));
+        scripts.extend(PIECE_SCRIPTS.iter().map(|s| (*s).to_owned()));
         scripts.extend(FOOD_SCRIPTS.iter().map(|s| (*s).to_owned()));
         // The lobbers' volleys (openspec AS.217).
         scripts.extend(LOBBER_SCRIPTS.iter().map(|s| (*s).to_owned()));
@@ -6365,6 +6392,32 @@ pub fn set_loot_index(vm: &mut Vm, world: &ScriptWorld, rarity: Rarity, index: f
     }
 }
 
+/// The step's wakes handed to the VM's record of reaches off the list
+/// (openspec AV.1, [`guac_script::How::Woken`]), at [`add_scripted`]'s end,
+/// which the TV and the bench both run after each walk: each one written on a
+/// placement the VM added inert, a clone of a template off the list
+/// included, which the install's [`ScriptWorld::set_inert`] never saw; such a
+/// clone joins `woken` too. What was spawned is in by then; a wake on an
+/// actor with no script (a prop) is no VM placement's and goes.
+pub fn settle_wakes(vm: &mut Vm, world: &mut ScriptWorld) {
+    for (h, by) in std::mem::take(&mut world.wakes_written) {
+        if !vm.is_inert_handle(h) {
+            continue;
+        }
+        vm.note_woken(by, h);
+        if !world.woken.iter().any(|w| w.placement == h) {
+            let (name, by) = (world.name(h), world.name(by));
+            warn!(placement = %name, woken_by = %by, "a script woke a placement off the whitelist; it stays inert");
+            world.inert.insert(h);
+            world.woken.push(Woken {
+                placement: h,
+                name,
+                by,
+            });
+        }
+    }
+}
+
 /// Each clone of a scripted template made outside a step's walk and not
 /// yet in the VM (a native call's spawn between steps), added at the tick
 /// order's end running its template's script, to tick from the next step.
@@ -6401,6 +6454,9 @@ pub fn add_scripted(vm: &mut Vm, world: &mut ScriptWorld) -> Vec<PlacementId> {
     }
     // A card game's stream asked for this step (openspec AS.364).
     added.extend(crate::card_game::join_asked(vm, world));
+    // The step's wakes of what's off the list, to the VM's record, once
+    // what was spawned is in (openspec AV.1).
+    settle_wakes(vm, world);
     added
 }
 
@@ -9676,6 +9732,97 @@ mod tests {
         assert_eq!(added.len(), 1);
         assert_eq!(vm.placement_of(h), Some(added[0]));
         assert!(!vm.removed(added[0]));
+    }
+
+    /// openspec AV.1: a wake written on a clone of a template off the list
+    /// (one the install's `set_inert` never saw) reaches the VM's record and
+    /// `woken`; the same wake on a listed clone reaches neither.
+    #[test]
+    fn a_wake_of_a_clone_off_the_list_reaches_the_record() {
+        use guac_formats::igz::builder::IgzBuilder;
+        use guac_formats::script::Graph;
+        use guac_formats::script::builder::Writer;
+        use guac_script::{How, Role, Unit};
+
+        const PATH: &str = "C:/tfb/Synthetic/Arrow.ai";
+        for listed in [false, true] {
+            let mut b = IgzBuilder::new();
+            let arrow;
+            {
+                let mut w = Writer::new(&mut b);
+                arrow = w.b.object(0, "tfbActorInfo", 0xF8);
+                let (pre, _) = w.open(Class::PreScript, "PRESCRIPT");
+                let (start, _) = w.open(Class::StartUp, "STARTUP");
+                w.end_block(start);
+                w.end_block(pre);
+                w.end(PATH);
+            }
+            let bytes = b.build();
+            let igz = Igz::parse(&bytes).unwrap();
+            let graph = Graph::read(&igz).unwrap();
+            let unit = Unit {
+                name: "level",
+                role: Role::Other,
+                igz: &igz,
+                graph: &graph,
+            };
+            let program = Arc::new(Program::link(&[unit]).unwrap());
+            let obj = Obj {
+                unit: 0,
+                index: igz.object_at(arrow).unwrap().0 as u32,
+            };
+            // A template: in the file, not running.
+            let files = Files {
+                lights: HashMap::new(),
+                placed: vec![Placed::named(obj, "Arrow", Some(PATH), 0)],
+                ids: HashMap::new(),
+                points: HashMap::new(),
+                turns: HashMap::new(),
+                emitters: HashMap::new(),
+            };
+            let handles = headless_handles(&files);
+            let mut c = smash_config(Mode::Play);
+            c.whitelist = match listed {
+                true => Whitelist::only(&["Arrow"], &[]),
+                false => Whitelist::only(&[], &[]),
+            };
+            let mut vm = init_chain(program, &files, &handles, &[], c);
+            let mut world = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+            world.set_inert(vm.inert());
+            let clone = 0x9000;
+            world
+                .op(
+                    &call(Class::Spawn, Some(Value::Object(obj))),
+                    &mut |_| clone,
+                    &mut NoEngine,
+                )
+                .unwrap();
+            assert_eq!(add_scripted(&mut vm, &mut world).len(), 1);
+            assert_eq!(vm.is_inert_handle(clone), !listed);
+            let range = at("placement", "activation range", Some(Value::Entity(clone)));
+            world
+                .set(&range, Value::Float(160.0), &mut NoEngine)
+                .unwrap();
+            // The step's end: nothing spawned, the wake handed over.
+            assert!(add_scripted(&mut vm, &mut world).is_empty());
+            let hows: Vec<(String, How)> = vm
+                .off_list()
+                .rows()
+                .iter()
+                .map(|r| (r.what.clone(), r.how))
+                .collect();
+            match listed {
+                false => {
+                    assert_eq!(hows, vec![("Arrow".to_owned(), How::Woken)]);
+                    assert_eq!(world.woken.len(), 1, "{:?}", world.woken);
+                }
+                true => {
+                    assert!(hows.is_empty(), "{hows:?}");
+                    assert!(world.woken.is_empty());
+                }
+            }
+            assert!(world.wakes_written.is_empty(), "nothing left waiting");
+        }
     }
 
     #[test]

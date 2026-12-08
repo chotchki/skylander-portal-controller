@@ -913,6 +913,7 @@ mod host;
 mod ids;
 pub mod members;
 mod program;
+mod reach;
 mod slide;
 mod stall;
 mod value;
@@ -931,6 +932,7 @@ pub use program::{
     Literal, LiteralClass, Obj, OpId, OpInfo, Operand, OperandId, Param, Program, Role, ScriptId,
     ScriptInfo, Sym, Tag, Unit,
 };
+pub use reach::{How, OffList, Reach};
 pub use slide::{between, eased};
 pub use stall::{Stall, StallDetector, StallLimit};
 pub use value::{

@@ -16,6 +16,8 @@ use guac_script::Mode;
 use guacamole::script_engine::Pad;
 
 mod common;
+#[path = "drive_lists/level_208.rs"]
+mod drive_lists;
 
 use common::*;
 
@@ -3820,6 +3822,27 @@ fn level_208s_ship_part_crypt_opens_to_a_bomb_and_wakes_the_paint() {
     );
     assert!(out.opened.is_some(), "the crypt opened");
     assert_eq!(range, Some(300.0), "the paint given its range");
+    // openspec AS.2407: the crypt's pieces fly and go. Off the listing each
+    // stood where the crypt burst.
+    for _ in 0..600 {
+        step(&mut run, &mut stops, Stick::new(0.0, 0.0), [false; 4]);
+    }
+    let pieces = [
+        "Rock_Piece(1)",
+        "Rock_Piece_2(1)",
+        "Wood_Plank_Rock_Wall(1)",
+        "Wood_Plank_Rock_Wall(2)",
+    ];
+    let made: Vec<(String, bool)> = run
+        .world
+        .clones()
+        .into_iter()
+        .map(|c| (run.world.name(c), run.world.removed(c)))
+        .filter(|(n, _)| pieces.contains(&n.as_str()))
+        .collect();
+    println!("the crypt's pieces (name, gone): {made:?}");
+    assert!(!made.is_empty(), "no piece made");
+    assert!(made.iter().all(|(_, gone)| *gone), "{made:?}");
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }

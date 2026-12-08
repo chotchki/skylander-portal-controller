@@ -375,6 +375,376 @@ pub fn passage(level: &str) -> &'static [&'static str] {
     }
 }
 
+/// What Level 201 leaves off the list on purpose, each with its box
+/// ([`crate::off_list`], openspec AV.1).
+pub const OFF_LIST: &[crate::off_list::Excused] = &[
+    crate::off_list::Excused {
+        what: "Bird_template_Black(1)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(2)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(3)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(4)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(5)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(6)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(1)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(2)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(5)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(6)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(7)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Brown(1)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Brown(3)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Brown(4)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Grey(1)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Grey(2)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Red(1)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Red(2)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Red(4)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Red(5)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Red(6)",
+        why: "an ambient bird an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "BossCamera",
+        why: "a boss camera, unread",
+        owner: "AS.2419",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(1)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(11)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(12)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(13)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(14)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(2)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(3)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(4)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(5)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(6)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(7)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(8)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bug_Spawner(9)",
+        why: "ambient bugs an intro wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Cali NPC",
+        why: "scene double",
+        owner: "AS.2212",
+    },
+    crate::off_list::Excused {
+        what: "CardGame_Template(2)",
+        why: "the card game template, read not run",
+        owner: "AS.364",
+    },
+    crate::off_list::Excused {
+        what: "CardGame_Template_PLAY",
+        why: "the card game template, read not run",
+        owner: "AS.364",
+    },
+    crate::off_list::Excused {
+        what: "Elemental_Mage_Life_castingeffect",
+        why: "a mage's cast, unread",
+        owner: "AS.2391",
+    },
+    crate::off_list::Excused {
+        what: "Elemental_Mage_Life_summonedactor",
+        why: "a mage's summons, unread",
+        owner: "AS.2391",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Template(2)",
+        why: "a lock not played",
+        owner: "AS.1695",
+    },
+    crate::off_list::Excused {
+        what: "UpgradeWheelPickup_Damage(1)",
+        why: "an upgrade wheel, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    crate::off_list::Excused {
+        what: "Mabu_Bed(1)",
+        why: "interior furniture",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Mabu_Bed",
+        why: "interior furniture",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Mabu_Bed(2)",
+        why: "interior furniture",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Mabu_Hutch",
+        why: "interior furniture",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Mabu_Hutch(1)",
+        why: "interior furniture",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Mabu_Hutch(2)",
+        why: "interior furniture",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Mage_DeathController",
+        why: "a mage's death, unread",
+        owner: "AS.2391",
+    },
+    crate::off_list::Excused {
+        what: "Sheep_Template(1)",
+        why: "scene sheep",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Sheep_Template(5)",
+        why: "scene sheep",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Spyro_LevelInitializer",
+        why: "the level initializer, unread",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "Timer_Object",
+        why: "a timed door's countdown",
+        owner: "AS.1931",
+    },
+    crate::off_list::Excused {
+        what: "Titan_Floor_Controller",
+        why: "the cracked floor's controller",
+        owner: "AS.2418",
+    },
+    crate::off_list::Excused {
+        what: "_SG_Def_105_Firefeet(1)",
+        why: "a soul gem, unbuilt collectible",
+        owner: "AS.2405",
+    },
+    crate::off_list::Excused {
+        what: "audience(1)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(10)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(11)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(15)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(16)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(17)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(18)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(20)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(21)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(22)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(24)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(3)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(4)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(5)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(7)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(8)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "audience(9)",
+        why: "the arena audience",
+        owner: "AS.2410",
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use guac_script::Mode;

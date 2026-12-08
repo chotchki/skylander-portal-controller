@@ -20,6 +20,7 @@ mod init;
 mod levels;
 mod loot;
 mod order;
+mod reach;
 mod route;
 mod shutdown;
 mod slides;
