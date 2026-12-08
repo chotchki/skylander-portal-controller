@@ -270,12 +270,13 @@ pub(super) fn setup_007() -> Vec<Leg> {
 /// (`the second lock`, custom), and the lock gone by its own win.
 pub(super) fn the_lock() -> Vec<Leg> {
     vec![
-        // The lock floats 3.2 m over its tower's top (y 71.5): the floor by
-        // it, east, is the place (the router finds no ground at the lock).
+        // The lock floats 3.2 m over its tower's top (y 71.5) and its casing
+        // walls the floor round it: the open floor 4.5 m east is the place
+        // (the router finds no cell nearer, `a7c.log`).
         Leg::new(
             "up to the lock",
             Goal::Reach {
-                to: Place::At(Vec3::new(-12.0, 71.5, -180.0)),
+                to: Place::At(Vec3::new(-10.2, 71.5, -183.0)),
                 within: Some(1.5),
             },
             4000,
