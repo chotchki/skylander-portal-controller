@@ -616,11 +616,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.2316",
     },
     crate::off_list::Excused {
-        what: "ElectricFence(2)",
-        why: "listed on as-209-west2",
-        owner: "AS.2315",
-    },
-    crate::off_list::Excused {
         what: "ElectricFence(3)",
         why: "a fence left standing off",
         owner: "AS.2316",
@@ -629,36 +624,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         what: "EndWarMachine(4)",
         why: "the third ride",
         owner: "AS.1845",
-    },
-    crate::off_list::Excused {
-        what: "Enemy_Arkeyan_Heavy(1)",
-        why: "listed on as-209-west2",
-        owner: "AS.2315",
-    },
-    crate::off_list::Excused {
-        what: "Enemy_ChompySpawner_Legs(2)",
-        why: "listed on as-209-west2",
-        owner: "AS.2315",
-    },
-    crate::off_list::Excused {
-        what: "Enemy_PandoranLobber(4)",
-        why: "listed on as-209-west2",
-        owner: "AS.2315",
-    },
-    crate::off_list::Excused {
-        what: "Enemy_PandoranLobber(5)",
-        why: "listed on as-209-west2",
-        owner: "AS.2315",
-    },
-    crate::off_list::Excused {
-        what: "Enemy_TreeRex(2)",
-        why: "listed on as-209-west2",
-        owner: "AS.2315",
-    },
-    crate::off_list::Excused {
-        what: "Enemy_TreeRex(4)",
-        why: "listed on as-209-west2",
-        owner: "AS.2315",
     },
     crate::off_list::Excused {
         what: "IGCPandoranGrunt_PWM(1)",
@@ -716,9 +681,19 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.1804",
     },
     crate::off_list::Excused {
-        what: "PandoranGrunt_AOE",
-        why: "the blow, listed on as-209-west2",
-        owner: "AS.2315",
+        what: "PandoranGrunt(11)",
+        why: "Setup_007's, held by its spike gate; the way past Setup_006 is unlisted",
+        owner: "AS.2376",
+    },
+    crate::off_list::Excused {
+        what: "PandoranGrunt(8)",
+        why: "Setup_007's, held by its spike gate; the way past Setup_006 is unlisted",
+        owner: "AS.2376",
+    },
+    crate::off_list::Excused {
+        what: "PandoranGrunt(9)",
+        why: "Setup_007's, held by its spike gate; the way past Setup_006 is unlisted",
+        owner: "AS.2376",
     },
     crate::off_list::Excused {
         what: "PandoranGrunt_PWM(7)",

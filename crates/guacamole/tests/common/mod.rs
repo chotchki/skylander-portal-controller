@@ -410,6 +410,30 @@ impl Drop for Run {
                 things
             );
         }
+        // Every counted row, excused or not, a line a row appended to
+        // `<dir>/hits.tsv` (level, what, how, by): which allowance rows any
+        // run still hits, so a stale row shows (openspec AS.2465).
+        if let Some(dir) = std::env::var_os("GUAC_OFF_LIST_HITS") {
+            use std::io::Write;
+            let path = std::path::Path::new(&dir).join("hits.tsv");
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let mut out = String::new();
+                for r in self.vm.off_list().rows().iter().filter(|r| r.how.counts()) {
+                    out.push_str(&format!(
+                        "{}\t{}\t{}\t{}\n",
+                        self.level,
+                        r.what,
+                        r.how.as_str(),
+                        r.by
+                    ));
+                }
+                let _ = f.write_all(out.as_bytes());
+            }
+        }
         let rows = guacamole::off_list::unexcused(&self.vm, &self.level);
         if rows.is_empty() {
             return;
