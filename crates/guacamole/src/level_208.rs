@@ -497,6 +497,26 @@ pub fn snowman_parts(level: &str) -> impl Iterator<Item = &'static str> {
     SNOWMAN_PARTS.iter().copied().filter(move |_| on)
 }
 
+/// Level 208's ice traps and jump pads, by script (openspec AS.2466). An ice
+/// trap (`Ice_Trap.ai`) is an unkillable box solid to actors: while a hero
+/// touches it, at most once a second, it hurts him a little and knocks him
+/// back. A pad (`PR_PvP_jumpPad.ai`) throws what stands on it along its
+/// facing, at the angle and speed its id (or its own `pitch` and `velocity`)
+/// names. 208's intro parks every trap and pad for its scene (activation
+/// range 0) and puts each range back at its end; nothing else arms them.
+/// Named one area at a time ([`KEYS`]' three traps, [`UNDER_RIVER`]'s,
+/// [`YARD_PADS`]', [`ARENA_EXIT`]'s and [`SET_5`]'s pads), the other 19
+/// traps were boxes that did nothing and pads (1), (2), (6) and (16) threw
+/// nobody. No other played level places `Ice_Trap.ai`; the pads the others
+/// leave unnamed are their own box (AS.2480).
+pub const TRAPS_AND_PADS: [&str; 2] = ["/Ice_Trap.ai", "/PR_PvP_jumpPad.ai"];
+
+/// [`TRAPS_AND_PADS`] on 208 alone.
+pub fn traps_and_pads(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    TRAPS_AND_PADS.iter().copied().filter(move |_| on)
+}
+
 /// What fights on level 208 (openspec AS.345), walked as creatures: the
 /// reveal's five Ice Chompies, then Setup_002's controller, its six foes
 /// (`Setup_002_Enemies`) and Noodles' scene at its first gate; then
@@ -794,101 +814,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.347",
     },
     crate::off_list::Excused {
-        what: "Ice_Trap_Large(1)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Large(10)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Large(11)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Large(13)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Large(14)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Large(15)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Large(2)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Large(4)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Large(5)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Small(10)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Small(11)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Small(19)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Small(20)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Small(21)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Small(3)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Small(4)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Small(6)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Small(7)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "Ice_Trap_Small(8)",
-        why: "an ice trap the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
         what: "Island_Chain_Blocker",
         why: "the Titan chain's blocker",
         owner: "AS.349",
@@ -896,26 +821,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     crate::off_list::Excused {
         what: "NPC_AI",
         why: "a follower the AI scene tells, unread",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "PvP_JumpPad_NORMAL(1)",
-        why: "a jump pad the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "PvP_JumpPad_NORMAL(16)",
-        why: "a jump pad the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "PvP_JumpPad_NORMAL(2)_dont tilt",
-        why: "a jump pad the intro holds, off",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
-        what: "PvP_JumpPad_NORMAL(6)",
-        why: "a jump pad the intro holds, off",
         owner: "AV.31",
     },
     crate::off_list::Excused {
@@ -1255,8 +1160,7 @@ mod tests {
     }
 
     /// openspec AS.776: the way west of the second ice block is on 208's
-    /// listing and on no other level's; the fourth set, the wall past it
-    /// and the ice traps stay off.
+    /// listing and on no other level's; the wall past it stays off.
     #[test]
     fn level_208s_way_west_and_its_traps_are_on_its_listing_alone() {
         let files = Files::default();
@@ -1281,9 +1185,10 @@ mod tests {
         ] {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
-        for name in ["Wall_Spawner_Template(8)", "Ice_Trap_Large(1)"] {
-            assert!(!on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
-        }
+        assert!(
+            !on.whitelist
+                .lists("Wall_Spawner_Template(8)", "C:/l/Unlisted.ai")
+        );
     }
 
     /// openspec AS.757: the jump pad under the river's north edge is on
@@ -1346,6 +1251,41 @@ mod tests {
                 "{other}"
             );
             assert_eq!(way_down(other).count(), 0);
+        }
+    }
+
+    /// openspec AS.2466: every ice trap and jump pad on 208 runs its own
+    /// script, by the script's path, the ones no area names among them; on
+    /// no other level by that rule.
+    #[test]
+    fn level_208s_traps_and_pads_are_on_its_listing_by_script() {
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        let trap = "C:/tfb/Content/Levels/Includes/GameElement_Ice_Trap/Scripts/Ice_Trap.ai";
+        let pad = "C:/tfb/Content/Levels/Includes/PvP/PvP_JumpPad/Scripts/PR_PvP_jumpPad.ai";
+        for (name, script) in [
+            ("Ice_Trap_Large(1)", trap),
+            ("Ice_Trap_Small(8)", trap),
+            ("PvP_JumpPad_NORMAL(1)", pad),
+            ("PvP_JumpPad_NORMAL(2)_dont tilt", pad),
+            ("PvP_JumpPad_NORMAL(6)", pad),
+            ("PvP_JumpPad_NORMAL(16)", pad),
+        ] {
+            assert!(on.whitelist.lists(name, script), "{name}");
+        }
+        assert!(
+            !on.whitelist
+                .lists("Ice_Trap_Large(1)", "C:/l/Ice_Trap.ai.bak")
+        );
+        assert_eq!(traps_and_pads(LEVEL).collect::<Vec<_>>(), TRAPS_AND_PADS);
+        for other in ["level_202", "level_205_piratecards", "level_209_giantrobot"] {
+            assert_eq!(traps_and_pads(other).count(), 0, "{other}");
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert!(!off.whitelist.lists("Ice_Trap_Large(1)", trap), "{other}");
+            assert!(
+                !off.whitelist.lists("PvP_JumpPad_NORMAL(1)", pad),
+                "{other}"
+            );
         }
     }
 

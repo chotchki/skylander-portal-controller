@@ -5322,6 +5322,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         );
         // Level 208's snowmen's parts (openspec AS.1021).
         scripts.extend(crate::level_208::snowman_parts(name).map(str::to_owned));
+        // Level 208's ice traps and jump pads (openspec AS.2466).
+        scripts.extend(crate::level_208::traps_and_pads(name).map(str::to_owned));
         // Level 205's music (openspec AS.289).
         scripts.extend(
             crate::level_205::music(name)
