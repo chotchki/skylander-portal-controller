@@ -85,7 +85,11 @@ fn taken(run: &Run, name: &str) -> bool {
 fn in_the_room(stops: &mut Vec<String>, who: Character) -> Run {
     let mut run = joined(stops, Some(who));
     for k in 0..400u32 {
-        still(&mut run, stops, [false, false, false, k > 120 && k % 20 == 10]);
+        still(
+            &mut run,
+            stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
     }
     run.put(run.placed(ROOM_DOOR).1, 0.0);
     let inside = (0..600u32).find(|_| {
@@ -404,10 +408,16 @@ fn level_205s_round_room_pinata_scatters_fading_candy_and_its_coin_is_picked_up(
         let mut seen = Seen::new();
         watch_clones(&mut run, &mut stops, &before, &mut seen, 150);
         if i == 0 {
-            let candy: Vec<_> = seen.iter().filter(|(_, e)| e.0.contains("bonbon")).collect();
+            let candy: Vec<_> = seen
+                .iter()
+                .filter(|(_, e)| e.0.contains("bonbon"))
+                .collect();
             println!(
                 "{name} broken at {broke:?}; candy {:?}",
-                candy.iter().map(|(_, e)| (&e.0, e.2, e.3)).collect::<Vec<_>>()
+                candy
+                    .iter()
+                    .map(|(_, e)| (&e.0, e.2, e.3))
+                    .collect::<Vec<_>>()
             );
             assert!(!candy.is_empty(), "its candy thrown");
             // Level contact off by its files: every piece leaves the room

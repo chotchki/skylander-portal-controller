@@ -491,7 +491,17 @@ fn fight_clear_to(
     standoff: f32,
 ) -> Fought {
     let first = |_: &Run| Vec::new();
-    fight_with(run, stops, &first, foes, watched, goal, cap, done, Some(standoff))
+    fight_with(
+        run,
+        stops,
+        &first,
+        foes,
+        watched,
+        goal,
+        cap,
+        done,
+        Some(standoff),
+    )
 }
 
 /// [`fight_first`], pressing into the nearest foe, or with `standoff`
@@ -616,7 +626,12 @@ fn fight_with(
             run.bench.view = view;
             run.bench.hold_view = true;
             let swing = run.steps.is_multiple_of(20);
-            step(run, stops, Stick::new(0.0, push), [swing, false, false, false]);
+            step(
+                run,
+                stops,
+                Stick::new(0.0, push),
+                [swing, false, false, false],
+            );
             continue;
         }
         pressed = if near.is_some() && far <= 2.5 {
