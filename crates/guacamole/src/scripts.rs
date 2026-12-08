@@ -775,6 +775,10 @@ pub struct ScriptWorld {
     /// AS.836): with where it stands at the next, what its scripts moved it
     /// by between, so a touch is judged by how it really moved.
     pub(crate) flown_to: std::collections::HashMap<Handle, Vec3>,
+    /// The heroes' bodies each flying actor whose solid doesn't meet actors
+    /// was born touching (openspec AS.2214): its shooter's, which its flight
+    /// passes.
+    pub(crate) born_against: std::collections::HashMap<Handle, Vec<guac_motion::seam::BodyId>>,
     /// A pause asked ([`PAUSE`] called, its value and whether it plays
     /// sound) and not yet made: its first write, `system.game time scale`,
     /// names the placement making it.
@@ -1202,6 +1206,7 @@ impl ScriptWorld {
             dropped: Default::default(),
             resting: Default::default(),
             flown_to: Default::default(),
+            born_against: Default::default(),
             pause_asked: None,
             pausers: Vec::new(),
             pause_controlled: Vec::new(),

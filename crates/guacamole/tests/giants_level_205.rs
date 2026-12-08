@@ -2030,6 +2030,23 @@ fn walk_until(
     near: f32,
     stop: &dyn Fn(&Run) -> bool,
 ) {
+    walk_until_tapping(run, stops, scenes, trail, to, near, stop, false);
+}
+
+/// [`walk_until`], △ tapped every 20 steps on the way when `tap` holds: a
+/// thing that answers △ once he's in its reach (the galleon's cannon) says
+/// when he's there, not a cell picked for the walk (openspec AS.2214).
+#[allow(clippy::too_many_arguments)]
+fn walk_until_tapping(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    scenes: &mut Vec<(u32, String)>,
+    trail: &mut Trail,
+    to: Vec3,
+    near: f32,
+    stop: &dyn Fn(&Run) -> bool,
+    tap: bool,
+) {
     let (way, off) = way_to(run, run.hero().pivot, to);
     // A Giant's nearest cell lies his body's extra reach farther off a
     // solid (openspec AS.1879).
@@ -2048,7 +2065,7 @@ fn walk_until(
     // sphere (AS.1872's oracle read).
     let there = 0.7 + wider_than_eruptor(run);
     let (mut next, mut stood_in) = (0, 0);
-    for _ in 0..8000 {
+    for k in 0..8000u32 {
         trail.note(run);
         if scene_step(run, stops, scenes, &mut stood_in) {
             continue;
@@ -2066,7 +2083,12 @@ fn walk_until(
             .unwrap_or(way.last().unwrap());
         run.bench.view = (aim.x - at.x).atan2(aim.z - at.z).to_degrees();
         run.bench.hold_view = true;
-        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+        step(
+            run,
+            stops,
+            Stick::new(0.0, 1.0),
+            [false, false, false, tap && k % 20 == 10],
+        );
     }
     panic!(
         "toward {to}: at {}, in {:?} (held {}), scenes {scenes:?}",
@@ -4025,6 +4047,28 @@ fn level_205s_galleon_fires_its_cannon_and_setup_003_ends() {
     println!("load at end: {}", load());
 }
 
+/// openspec AS.2214: [`level_205s_galleon_fires_its_cannon_and_setup_003_ends`]
+/// under another stream of the session's draws (the bench's test-only
+/// option, 4): Tree Rex boards where the planner's nearest cell to the
+/// cannon lies on its far side; walked to that cell he stalled 5 m off it
+/// (AS.2272's waypoint), walked at it with △ tapped the cannon fires.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_galleon_fires_its_cannon_under_another_stream() {
+    let AtCali {
+        at: AtSetup002sEnd { stops, .. },
+        started,
+        ..
+    } = on_to_setup_003s_end(Setup {
+        spare: Some(TREE_REX),
+        stream: Some(4),
+        ..setup()
+    });
+    println!("{:.1} s", started.elapsed().as_secs_f64());
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// AS.372's walk on from AS.371's ([`on_to_the_galleon_in`]) on `setup`
 /// (Tree Rex its spare), as
 /// [`level_205s_galleon_fires_its_cannon_and_setup_003_ends`] asserts it,
@@ -4100,10 +4144,30 @@ fn on_to_setup_003s_end(setup: Setup) -> AtCali {
         "Cali waiting on the cannon"
     );
 
-    // △ by the cannon fires it.
+    // △ by the cannon fires it: walked at with △ tapped until it does, as
+    // a kid would (openspec AS.2214: boarding 0.8 m west the planner's
+    // nearest cell lay on its far side, 25 cells round, and the walk to it
+    // stalled 5.2 m off the cannon, nearer than the 6.2 m it fires from on
+    // the base's way; he wasn't held).
     let at = run.world.actor(cannon).unwrap().position;
-    walk_to(&mut run, &mut stops, &mut scenes, &mut trail, at, 4.0);
+    let fired_yet = |r: &Run| local_int(r, "Cali", "pan done") == Some(1);
+    walk_until_tapping(
+        &mut run,
+        &mut stops,
+        &mut scenes,
+        &mut trail,
+        at,
+        4.0,
+        &fired_yet,
+        true,
+    );
     trail.mark(&run, "cannon");
+    println!(
+        "by the cannon at step {} at {}, {:.2} m off it",
+        run.steps,
+        run.hero().pivot,
+        run.hero().pivot.distance(at)
+    );
     assert!(
         tap_until(&mut run, &mut stops, 900, &|r| local_int(
             r, "Cali", "pan done"
