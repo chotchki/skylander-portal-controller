@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub mod cards;
+pub mod drive;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -350,6 +351,12 @@ pub struct Run {
     /// Each walked creature in its death behaviour, from the step it went
     /// in ([`Run::census_deaths`], openspec AS.2196).
     pub deaths: HashMap<Handle, (u32, String)>,
+    /// A driven list's custom piece under way and the step its leg's cap
+    /// runs out ([`drive::play`], openspec AV.22): a step past it panics,
+    /// so a piece that never ends fails its leg instead of the test running
+    /// on (208's bombers on stream 8, the av-drive-core review). None
+    /// outside a piece.
+    pub piece_cap: Option<(&'static str, u32)>,
     /// The hero whose entry beam hasn't activated him yet (openspec AS.218):
     /// the TV's step runs the beams with him waiting, so his join takes its
     /// own minion and an enemy minion's beam landing then still gets its AI.
@@ -676,6 +683,11 @@ impl Run {
         &mut self,
         then: &mut guac_script::Native<'_>,
     ) -> Result<Vec<Halt>, Halt> {
+        if let Some((piece, end)) = self.piece_cap
+            && self.steps >= end
+        {
+            panic!("{piece} past its leg's cap at step {end}");
+        }
         let pads = self.bench.pads;
         // A lock's board takes the pads as the TV's modal does, the level
         // none (openspec AS.1690).
@@ -2238,6 +2250,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             surfaces: Default::default(),
             hangs: Default::default(),
             deaths: Default::default(),
+            piece_cap: None,
             entering: None,
             toy: setup.character.map_or(9, |c| c.toy),
             load_file: setup.character.map_or("009_Eruptor", |c| c.load_file),
