@@ -1,0 +1,19 @@
+[package]
+name = "guac-drive"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The test driver's core, pure (openspec AV.10, design decision 8): a list of
+# legs walked, fought and pressed by one step function over what a run shows
+# it, each leg ending in a named outcome. No Bevy, no I/O, no disc: the disc
+# tests' bench steps it (AV.22) and, later, the TV build in its fixed step
+# (AV.12).
+[lib]
+name = "guac_drive"
+path = "src/lib.rs"
+# No doctests here, so `cargo test` skips the empty doc-test run (openspec AQ.36).
+doctest = false
+
+[dependencies]
+guac-motion = { path = "../guac-motion" }

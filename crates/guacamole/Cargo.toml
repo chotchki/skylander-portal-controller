@@ -170,6 +170,8 @@ http-body-util = "0.1"
 # The oracle's recording reader, for AG.28's headless verify (tests/giants_camera.rs).
 guac-oracle = { path = "../guac-oracle" }
 tempfile = "3"
+# The test driver's core (openspec AV.22): the disc tests' lists of legs.
+guac-drive = { path = "../guac-drive" }
 # The builders (SfoBuilder, the sample disc) for the setup and extraction tests.
 guac-formats = { path = "../guac-formats", features = ["test-fixtures"] }
 # A member taken out of a run's registry (`Members::without`): the disc tests'
