@@ -1110,4 +1110,67 @@ mod tests {
             assert!(encounters(other).all(|e| *e != WAY_5), "{other}");
         }
     }
+
+    /// openspec AS.2376, AS.2390: the climb's door and its five eyes,
+    /// Setup_007's controller and triggers, its three grunts walked and the
+    /// lobbers' sticky bomb are on 209's listing by name, and on no other's.
+    #[test]
+    fn the_way_past_setup_006_is_209s_alone() {
+        use crate::scripts::{Files, encounters, level_config};
+        use guac_script::Mode;
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert_eq!(door_2(LEVEL).collect::<Vec<_>>(), DOOR_2);
+        assert_eq!(DOOR_2[0], "Timer_Door_Template(2)");
+        for eye in 5..=9 {
+            let name = format!("Timer_Eyeball_Template({eye})");
+            assert!(DOOR_2.contains(&name.as_str()), "{name}");
+        }
+        assert_eq!(
+            SETUP_7,
+            [
+                "Setup_007_Controller",
+                "Setup_007_Trigger(1)",
+                "Setup_007_Trigger(2)"
+            ]
+        );
+        assert_eq!(setup_7(LEVEL).collect::<Vec<_>>(), SETUP_7);
+        assert_eq!(
+            WAY_7.placements,
+            ["PandoranGrunt(11)", "PandoranGrunt(8)", "PandoranGrunt(9)"]
+        );
+        assert!(encounters(LEVEL).any(|e| *e == WAY_7));
+        assert_eq!(STICKY, ["PandoranLobber_BombSticky"]);
+        assert_eq!(sticky(LEVEL).collect::<Vec<_>>(), STICKY);
+        for name in DOOR_2.iter().chain(&SETUP_7).chain(WAY_7.placements) {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        assert!(on.whitelist.lists(
+            "PandoranLobber_BombSticky",
+            "C:/l/Enemy_PandoranLobber_Sticky.ai"
+        ));
+        for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert_eq!(door_2(other).count(), 0, "{other}");
+            assert_eq!(setup_7(other).count(), 0, "{other}");
+            assert_eq!(sticky(other).count(), 0, "{other}");
+            assert!(encounters(other).all(|e| *e != WAY_7), "{other}");
+            assert!(
+                !off.whitelist
+                    .lists("Timer_Door_Template(2)", "C:/l/Unlisted.ai"),
+                "{other}"
+            );
+            assert!(
+                !off.whitelist.lists(
+                    "PandoranLobber_BombSticky",
+                    "C:/l/Enemy_PandoranLobber_Sticky.ai"
+                ),
+                "{other}"
+            );
+        }
+        // The second area's lock plays in a build that plays locks.
+        let locks: Vec<_> = crate::lock_puzzle::listed(LEVEL).collect();
+        assert!(locks.contains(&"Lock_Template_4"), "{locks:?}");
+        assert!(locks.contains(&"Lock_Casing02"), "{locks:?}");
+    }
 }
