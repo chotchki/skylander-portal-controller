@@ -563,7 +563,8 @@ fn chills_first_throws_on_213_break_as_the_oracles() {
     ];
     for (target, at, facing, breaks) in throws {
         let mut stops = Vec::new();
-        let (mut run, _) = run_on_level(Mode::Play, LEVEL_213, setup(Some(hero("106_IceSorc", 106))));
+        let (mut run, _) =
+            run_on_level(Mode::Play, LEVEL_213, setup(Some(hero("106_IceSorc", 106))));
         for _ in 0..2 {
             stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
         }

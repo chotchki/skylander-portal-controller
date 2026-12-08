@@ -4572,9 +4572,14 @@ impl ScriptWorld {
     /// an 18 ft capsule along itself by its own tilt 90, and stood upright it
     /// sat 1.37 m over the spear, circling it as the spear spins. The oracle
     /// breaks `gourd_01(10)` and `pottery_2(5)` from 213's anchor A with her
-    /// first throw (3 of 3 each); ours, upright, missed both.
+    /// first throw (3 of 3 each); ours, upright, missed both. A sphere has no
+    /// lie for its turn to lay: turned, only our rise from its pivot would
+    /// move, beside it, which no read has (203's troll's bullet; AS.2528).
     fn touch_shape(&self, h: Handle, engine: &mut dyn Engine) -> Option<(Shape, Pose)> {
-        let flying = self.actors.get(&h).is_some_and(|a| a.launched);
+        let flying = self
+            .actors
+            .get(&h)
+            .is_some_and(|a| a.launched && a.solid.kind() != guac_motion::solid::SolidKind::Sphere);
         if engine.hero(h).is_some() || !(flying || self.touch_turned(h)) {
             return self.query(h, engine);
         }
@@ -8315,11 +8320,49 @@ mod tests {
             w.get_member(&a, Member::Collision, e)
         };
         let (along, over) = (Vec3::new(0.0, 0.0, -1.2), Vec3::new(0.0, 1.2, 0.0));
-        assert_eq!(touch(&mut w, &mut e, along), Ok(Value::Int(0)), "at rest, along");
-        assert_eq!(touch(&mut w, &mut e, over), Ok(Value::Int(1)), "at rest, over");
+        assert_eq!(
+            touch(&mut w, &mut e, along),
+            Ok(Value::Int(0)),
+            "at rest, along"
+        );
+        assert_eq!(
+            touch(&mut w, &mut e, over),
+            Ok(Value::Int(1)),
+            "at rest, over"
+        );
         w.actors.get_mut(&spear).unwrap().launched = true;
-        assert_eq!(touch(&mut w, &mut e, along), Ok(Value::Int(1)), "flying, along");
-        assert_eq!(touch(&mut w, &mut e, over), Ok(Value::Int(0)), "flying, over");
+        assert_eq!(
+            touch(&mut w, &mut e, along),
+            Ok(Value::Int(1)),
+            "flying, along"
+        );
+        assert_eq!(
+            touch(&mut w, &mut e, over),
+            Ok(Value::Int(0)),
+            "flying, over"
+        );
+        // A ball rolled 90 by its own angles in flight stays where it stands
+        // upright: over its pivot, not beside it.
+        let s = w.actors.get_mut(&spear).unwrap();
+        s.scale = [100.0; 3];
+        s.solid = Solid {
+            width: 6.0,
+            shape: 3,
+            angles: [0.0, 0.0, 90.0],
+            ..Solid::default()
+        };
+        assert_eq!(
+            touch(&mut w, &mut e, Vec3::new(0.0, 1.7, 0.0)),
+            Ok(Value::Int(1)),
+            "a ball, over"
+        );
+        for side in [-1.9, 1.9] {
+            assert_eq!(
+                touch(&mut w, &mut e, Vec3::new(side, 0.0, 0.0)),
+                Ok(Value::Int(0)),
+                "a ball, {side} beside"
+            );
+        }
     }
 
     /// openspec AS.76: the ray caster's collision picks what the ray passes
