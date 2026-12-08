@@ -124,7 +124,7 @@ fn rows(vm: &Vm) -> Vec<(String, String, How, u64, u64)> {
 /// the first; a listed template's clones record nothing.
 #[test]
 fn a_clone_of_a_template_off_the_list_is_one_row_counted() {
-    let (p, target) = lobber(|w, a| spawn_one(w, a));
+    let (p, target) = lobber(spawn_one);
     let _ = target;
     let mut vm = vm_listing(p.clone(), &["Lobber"]);
     vm.add(LOBBER, "Lobber", 0);
