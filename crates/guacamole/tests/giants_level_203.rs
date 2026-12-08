@@ -35,6 +35,9 @@ thread_local! {
     /// This test's walk stands among Setup_010's first Chompies until one
     /// bites (openspec AS.2150, [`level_203s_setup_010s_chompies_bite_a_hero_who_stands_among_them`]).
     static STAND_FOR_A_BITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This test's run draws from this stream, whatever `GUAC_TEST_STREAM`
+    /// says ([`Setup::stream`], openspec AS.2330).
+    static STREAM: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     /// The story save session a host's run serves after each step, as the
     /// TV's save system does, with the store's rows: none where a test
     /// doesn't ask for it (openspec AS.1821).
@@ -53,6 +56,7 @@ fn setup() -> Setup {
         posed_rigs: true,
         static_nodes: true,
         placements: if LOCK_PLAYED.get() { &[LOCK] } else { &[] },
+        stream: STREAM.get(),
         ..Setup::default()
     }
 }
@@ -1395,6 +1399,20 @@ fn to_the_second_gate(stops: &mut Vec<String>) -> (Run, Fought) {
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_203s_past_the_lower_gate_to_the_second_gate_by_his_own_play() {
+    past_the_lower_gate_to_the_second_gate();
+}
+
+/// The same walk on the session's draw stream 1 (openspec AS.2330), where
+/// the yard is dearest: pressed into the swarmers as before, Eruptor's lobs
+/// passing them, it took three top-ups; standing clear, one.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_past_the_lower_gate_to_the_second_gate_on_another_stream() {
+    STREAM.set(Some(1));
+    past_the_lower_gate_to_the_second_gate();
+}
+
+fn past_the_lower_gate_to_the_second_gate() {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
     let (mut run, out) = to_the_second_gate(&mut stops);
