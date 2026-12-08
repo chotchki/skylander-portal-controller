@@ -467,6 +467,43 @@ fn fight_first(
     cap: u32,
     done: &dyn Fn(&Run) -> bool,
 ) -> Fought {
+    fight_with(run, stops, first, foes, watched, goal, cap, done, None)
+}
+
+/// [`fight_to`] as a kid fights it with a thrower who keeps clear: he
+/// stands about `standoff` m off the nearest foe, backing off a foe come
+/// closer than a metre inside it and turning to face it, and throws from
+/// there (openspec AS.2330: Eruptor's lob, whose solid doesn't meet actors,
+/// passes a foe it's thrown from against, as the flag reads).
+#[allow(clippy::too_many_arguments)]
+fn fight_clear_to(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    foes: &[&str],
+    watched: &[&str],
+    goal: Vec3,
+    cap: u32,
+    done: &dyn Fn(&Run) -> bool,
+    standoff: f32,
+) -> Fought {
+    let first = |_: &Run| Vec::new();
+    fight_with(run, stops, &first, foes, watched, goal, cap, done, Some(standoff))
+}
+
+/// [`fight_first`], pressing into the nearest foe, or with `standoff`
+/// keeping clear of it ([`fight_clear_to`]).
+#[allow(clippy::too_many_arguments)]
+fn fight_with(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    first: &dyn Fn(&Run) -> Vec<Vec3>,
+    foes: &[&str],
+    watched: &[&str],
+    goal: Vec3,
+    cap: u32,
+    done: &dyn Fn(&Run) -> bool,
+    standoff: Option<f32>,
+) -> Fought {
     let mut fought = Fought::default();
     let hp = run.health().unwrap_or(0.0);
     fought.health = (hp, hp);
@@ -558,6 +595,26 @@ fn fight_first(
                 .copied()
                 .unwrap_or(target)
         };
+        // Keeping clear: inside the band he backs off or stands, turning
+        // to face the foe with a push past the stick's dead zone.
+        if let (Some(d), Some(at)) = (standoff, near)
+            && far <= d + 0.5
+        {
+            let toward = (at.x - me.x).atan2(at.z - me.z).to_degrees();
+            let off = (toward - run.hero().facing + 540.0).rem_euclid(360.0) - 180.0;
+            let (view, push) = if far < d - 1.0 {
+                (toward + 180.0, 1.0)
+            } else if off.abs() > 20.0 {
+                (toward, 0.3)
+            } else {
+                (toward, 0.0)
+            };
+            run.bench.view = view;
+            run.bench.hold_view = true;
+            let swing = run.steps.is_multiple_of(20);
+            step(run, stops, Stick::new(0.0, push), [swing, false, false, false]);
+            continue;
+        }
         pressed = if near.is_some() && far <= 2.5 {
             pressed + 1
         } else {
@@ -1304,7 +1361,9 @@ fn to_the_second_gate(stops: &mut Vec<String>) -> (Run, Fought) {
         }
         behaviour(run, GATE_3) != "wait to be opened"
     };
-    let fought = fight_to(
+    // Eruptor keeps clear of the swarmers and lobs (AS.2330): pressed
+    // against one, his lob flies on through it.
+    let fought = fight_clear_to(
         &mut run,
         stops,
         &FOES_3,
@@ -1312,6 +1371,7 @@ fn to_the_second_gate(stops: &mut Vec<String>) -> (Run, Fought) {
         Vec3::new(-41.0, 0.3, -305.0),
         9000,
         &gate,
+        3.5,
     );
     let shields: Vec<String> = shields.into_inner().into_values().collect();
     println!("shields {shields:?}");
