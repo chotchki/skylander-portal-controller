@@ -4679,15 +4679,14 @@ fn level_203s_every_jump_pad_throws() {
     assert!(intro_off(&run), "the intro over");
     let pads = pads::placed_running(&run, "/PR_PvP_jumpPad.ai");
     println!("{} pads standing awake: {pads:?}", pads.len());
-    for name in ["PvP_JumpPad_optional", "PvP_JumpPad_big_block"] {
+    for name in ["PvP_JumpPad_start_hidden", "PvP_JumpPad_behind_start_hidden"] {
         assert!(pads.iter().any(|p| p == name), "{name} in {pads:?}");
     }
     let full = run.health().unwrap() as i32;
     let met = pads::throw_each(&mut run, &mut stops, &pads, full);
-    assert!(
-        met.iter().any(|t| t.pad == "PvP_JumpPad_optional"),
-        "the unnamed pad met"
-    );
+    for name in ["PvP_JumpPad_start_hidden", "PvP_JumpPad_behind_start_hidden"] {
+        assert!(met.iter().any(|t| t.pad == name), "{name} met");
+    }
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }

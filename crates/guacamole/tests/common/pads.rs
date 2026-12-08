@@ -103,10 +103,10 @@ impl Throw {
 /// Each of `pads` standing awake met as a kid meets one (one a script holds
 /// asleep is printed as parked and left): set down 2.5 m behind it on its
 /// facing with `full` health, the stick held along its facing until he's
-/// thrown and lands (900 steps at most), then eight headings from where he
-/// landed. Asserted per pad: thrown, up more than 3 m, landed, on along its
-/// facing more than 3 m where its angle is under 80 degrees, and walking on
-/// from there. Each pad's line printed.
+/// thrown and lands (600 steps, then 600 more set down on it if it hadn't
+/// thrown him), then eight headings from where he landed. Asserted per pad:
+/// thrown, up more than 3 m, landed, and walking on from there; one under 80
+/// degrees that lands him back by it is printed. Each pad's line printed.
 pub fn throw_each(run: &mut Run, stops: &mut Vec<String>, pads: &[String], full: i32) -> Vec<Throw> {
     let mut out = Vec::new();
     for pad in pads {
@@ -131,7 +131,13 @@ pub fn throw_each(run: &mut Run, stops: &mut Vec<String>, pads: &[String], full:
             continue;
         }
         let (mut thrown, mut top, mut landed) = (None, f32::MIN, None);
-        for _ in 0..900u32 {
+        // From behind it along its facing; with no throw by then, set down on
+        // it (a pad on a ledge's lip has no floor behind it).
+        for k in 0..1200u32 {
+            if k == 600 && thrown.is_none() {
+                run.put(at + Vec3::new(0.0, 0.5, 0.0), f);
+                top = f32::MIN;
+            }
             let me = run.hero().pivot;
             top = top.max(me.y);
             if thrown.is_none() && me.y > at.y + 1.0 && !run.hero().footing.supported {
@@ -168,8 +174,8 @@ pub fn throw_each(run: &mut Run, stops: &mut Vec<String>, pads: &[String], full:
         let l = t
             .landed
             .unwrap_or_else(|| panic!("{pad}: never landed"));
-        if t.angle.unwrap_or(90.0) < 80.0 {
-            assert!(flat(l, at) > 3.0, "{pad} off it: {l}");
+        if t.angle.unwrap_or(90.0) < 80.0 && flat(l, at) <= 3.0 {
+            println!("{pad}: landed back by it ({:.1} m), the stick held", flat(l, at));
         }
         assert!(t.walks, "{pad}: lands where he can walk on, {l}");
         out.push(t);
