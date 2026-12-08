@@ -683,6 +683,11 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.2316",
     },
     crate::off_list::Excused {
+        what: "PandoranWarMachine_Base(3)",
+        why: "the third ride's machine, woken at the second area's end",
+        owner: "AS.1845",
+    },
+    crate::off_list::Excused {
         what: "EndWarMachine(4)",
         why: "the third ride",
         owner: "AS.1845",

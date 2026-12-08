@@ -291,8 +291,10 @@ pub(super) fn the_lock() -> Vec<Leg> {
 }
 
 /// The area's controller's end (openspec AS.2376, AS.1845): the second dam's
-/// scene, the fences off, and the third war machine awake, the controller
-/// gone.
+/// scene, then the controller's close (`the third machine`, custom: the fences
+/// off, `PandoranWarMachine_Base(3)` woken and the controller gone; the
+/// machine's script is off the listing while its ride is AS.1845's, so the
+/// driver's sight can only call it inert).
 pub(super) fn the_areas_end() -> Vec<Leg> {
     vec![
         Leg::until(
@@ -300,18 +302,47 @@ pub(super) fn the_areas_end() -> Vec<Leg> {
             Cond::seen("209_SecondDamOpened"),
             3000,
         ),
-        Leg::until(
-            "the third machine awake",
-            Cond::All(vec![
-                Cond::removed("AreaSetup_2_Dam"),
-                Cond::awake("PandoranWarMachine_Base(3)"),
-            ]),
-            9000,
-        )
-        .must(Cond::removed("ElectricFence(2)"))
-        .must(Cond::removed("ElectricFence(3)"))
-        .must(Cond::removed("ElectricFence(10)")),
+        Leg::custom("the third machine woken", "third machine", 9000),
     ]
+}
+
+/// [`the_areas_end`]'s close, stepped with the stick let go until the area's
+/// controller is gone: then the three fences gone and the third machine no
+/// longer asleep (its buffer 0). Unmet with what's missing at the cap.
+fn the_third_machine_woken(run: &mut Run, stops: &mut Vec<String>, cap: u32) -> Outcome {
+    let machine = run.placement("PandoranWarMachine_Base(3)");
+    for _ in 0..cap {
+        if behaviour(run, "AreaSetup_2_Dam") == "removed" {
+            break;
+        }
+        still(run, stops, [false; 4]);
+    }
+    let fences = ["ElectricFence(2)", "ElectricFence(3)", "ElectricFence(10)"];
+    let missing: Vec<String> = std::iter::once(("AreaSetup_2_Dam", "removed"))
+        .chain(fences.iter().map(|f| (*f, "removed")))
+        .filter(|(n, b)| behaviour(run, n) != *b)
+        .map(|(n, b)| format!("{n} not {b}"))
+        .chain(
+            run.vm
+                .asleep(machine)
+                .then(|| "the third machine asleep".to_owned()),
+        )
+        .collect();
+    println!(
+        "the area's end at step {}: missing {missing:?}, the machine {}",
+        run.steps,
+        behaviour(run, "PandoranWarMachine_Base(3)")
+    );
+    if missing.is_empty() {
+        Outcome::Reached {
+            how: Reach::Planned,
+            ratio: 1.0,
+        }
+    } else {
+        Outcome::Unmet {
+            cond: missing.join(", "),
+        }
+    }
 }
 
 /// A kid's way out of the notch under Setup_007's ring that holds jump pad
@@ -395,6 +426,7 @@ fn level_209s_way_past_setup_006_to_the_third_machine_driven() {
                     let turns = the_board_won(run, stops, "Lock_Template_4");
                     assert!(turns.is_some(), "the board up by talk");
                 }
+                "third machine" => return the_third_machine_woken(run, stops, 9000),
                 other => panic!("no piece {other}"),
             }
             Outcome::Reached {
