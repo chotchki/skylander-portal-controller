@@ -930,7 +930,7 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     },
     crate::off_list::Excused {
         what: "Enemy_Biclops_Heavy_S2(4)",
-        why: "a foe the intro tells, unread",
+        why: "the intro's scene actor, removed at the intro's end",
         owner: "AV.30",
     },
     crate::off_list::Excused {
