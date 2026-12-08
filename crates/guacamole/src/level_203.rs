@@ -736,12 +736,12 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AV.32",
     },
     crate::off_list::Excused {
-        what: "combat watcher 2",
+        what: "combat watcher 2 (setup 004)",
         why: "a sound watcher",
         owner: "AS.2409",
     },
     crate::off_list::Excused {
-        what: "combat watcher 6",
+        what: "combat watcher 6 (setup 010)",
         why: "a sound watcher",
         owner: "AS.2409",
     },
