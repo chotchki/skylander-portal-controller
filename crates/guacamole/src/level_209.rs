@@ -490,6 +490,81 @@ pub fn door_4(level: &str) -> impl Iterator<Item = &'static str> {
     DOOR_4.iter().copied().filter(move |_| on)
 }
 
+/// The template a full grunt's swing clones as its blow (openspec AS.2315),
+/// listed and never walked: `S2_PandoranGrunt.ai` with `useaoe` set (every
+/// grunt of 209's not `simple` nor tagged `no aoe`) spawns it on its sword and
+/// skips the sword's own hurt, so the shock (`PandoranGrunt_AOE.ai`) is the
+/// whole of the blow: it waits for the sword to meet the ground, grows a ring
+/// to 15 ft and hurts each foe inside it in sight. Unlisted, its clones ran
+/// nothing and no grunt on 209 hurt anyone, so a hero standing within a
+/// grunt's swing but off its floor held Setup_005 for ever.
+pub const GRUNT_BLOW: [&str; 1] = ["PandoranGrunt_AOE"];
+
+/// [`GRUNT_BLOW`] on 209 alone: the landed levels' other grunts are simple
+/// (chapter 1's), whose sword hurts by itself.
+pub fn grunt_blow(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    GRUNT_BLOW.iter().copied().filter(move |_| on)
+}
+
+/// The second coil and the fence it starts (openspec AS.2022), the way west
+/// out of Setup_005's floor past its timer door: `ElectricFence(2)` stands
+/// still across the way's mouth (x 142.8) and hurts on a touch till
+/// `SecondFenceStartup` (the first startup's script, which picks the second
+/// coil and fence by its own name) sees `Shake_Coil_Template(2)` done in the
+/// round yard south of the door, pans and sets it going; then it hops along
+/// the corridor's east end as the first one does. Their parts are
+/// [`COIL`]'s templates. The area's controller removes the fence once the
+/// area's lock is won.
+pub const COIL_2: [&str; 3] = [
+    "Shake_Coil_Template(2)",
+    "SecondFenceStartup",
+    "ElectricFence(2)",
+];
+
+/// [`COIL_2`] on 209 alone.
+pub fn coil_2(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    COIL_2.iter().copied().filter(move |_| on)
+}
+
+/// The second area's second fight's controller and its trigger (openspec
+/// AS.2022), listed and never walked: on the plateau the corridor's west end
+/// climbs to. The controller (`Setup_006_Controller.ai`) wakes its six, has
+/// the heavy and the Giants play forced animations, waits for a hero at its
+/// trigger (60 ft), alerts them and walks the lobbers along their paths; once
+/// both Giants are beaten it plays the heavy's intro and sends it in; with all
+/// six beaten it takes its set off, which opens the spike gate north of the
+/// plateau (`Spike_Gate_Metal_Template(1)`, whose open set is the six).
+pub const SETUP_6: [&str; 2] = ["Setup_006_Controller", "Setup_006_Trigger(1)"];
+
+/// [`SETUP_6`] on 209 alone: the names are other levels' own too.
+pub fn setup_6(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    SETUP_6.iter().copied().filter(move |_| on)
+}
+
+/// Setup_006's foes, walked (openspec AS.2022), the six of
+/// `Setup_006_Enemies`: the heavy, two lobbers, the Chompy spawner on legs
+/// and two enemy Giants; the spawner's Chompies (`Enemy_Chompy`, its `chompy
+/// type`) walked as clones and the enemy Giants' homing charge
+/// (`TreeRex_special_homing_actor`, their ranged attack's clone) steered, as
+/// level 214's third fight steers its own. Unlisted, a Giant's charge ran
+/// nothing and a spawned Chompy stood still.
+pub const WAY_6: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_Arkeyan_Heavy(1)",
+        "Enemy_PandoranLobber(4)",
+        "Enemy_PandoranLobber(5)",
+        "Enemy_ChompySpawner_Legs(2)",
+        "Enemy_TreeRex(2)",
+        "Enemy_TreeRex(4)",
+    ],
+    clones: &["Enemy_Chompy"],
+    steered: &["TreeRex_special_homing_actor"],
+};
+
 /// Setup_005's foes, walked (openspec AS.2021): the enemy Giant, the lobber
 /// on its ledge, three grunts and three Chompies by the timer door, the
 /// eight of `Setup_005_Enemies`. The controller wakes and moves only the
@@ -508,7 +583,8 @@ pub const WAY_5: Encounter = Encounter {
         "Enemy_Chompy(11)",
     ],
     clones: &[],
-    steered: &[],
+    // The enemy Giant's homing charge (its ranged attack's clone), as 214's.
+    steered: &["TreeRex_special_homing_actor"],
 };
 
 #[cfg(test)]
@@ -735,7 +811,63 @@ mod tests {
         for name in SETUP_5.iter().chain(WAY_5.placements).chain(&DOOR_4) {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
+        // AS.2315: the shock a full grunt's swing clones as its blow.
+        assert_eq!(GRUNT_BLOW, ["PandoranGrunt_AOE"]);
+        assert!(
+            on.whitelist
+                .lists("PandoranGrunt_AOE", "C:/l/PandoranGrunt_AOE.ai")
+        );
+        // AS.2022: Setup_006's controller and trigger, its six walked, its
+        // spawner's Chompies a walked clone, the Giants' charge steered (and
+        // Setup_005's Giant's too).
+        assert_eq!(setup_6(LEVEL).collect::<Vec<_>>(), SETUP_6);
+        assert_eq!(SETUP_6, ["Setup_006_Controller", "Setup_006_Trigger(1)"]);
+        assert_eq!(
+            WAY_6.placements,
+            [
+                "Enemy_Arkeyan_Heavy(1)",
+                "Enemy_PandoranLobber(4)",
+                "Enemy_PandoranLobber(5)",
+                "Enemy_ChompySpawner_Legs(2)",
+                "Enemy_TreeRex(2)",
+                "Enemy_TreeRex(4)",
+            ]
+        );
+        assert_eq!(WAY_6.clones, ["Enemy_Chompy"]);
+        assert_eq!(WAY_6.steered, ["TreeRex_special_homing_actor"]);
+        assert_eq!(WAY_5.steered, ["TreeRex_special_homing_actor"]);
+        assert!(encounters(LEVEL).any(|e| *e == WAY_6));
+        assert!(
+            on.whitelist
+                .lists("TreeRex_special_homing_actor", "C:/l/Homing.ai")
+        );
+        for name in SETUP_6.iter().chain(WAY_6.placements) {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        // AS.2022: the second coil, its startup and the fence it starts.
+        assert_eq!(coil_2(LEVEL).collect::<Vec<_>>(), COIL_2);
+        assert_eq!(
+            COIL_2,
+            [
+                "Shake_Coil_Template(2)",
+                "SecondFenceStartup",
+                "ElectricFence(2)"
+            ]
+        );
+        for name in COIL_2 {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
         for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert_eq!(grunt_blow(other).count(), 0, "{other}");
+            assert_eq!(coil_2(other).count(), 0, "{other}");
+            assert_eq!(setup_6(other).count(), 0, "{other}");
+            assert!(encounters(other).all(|e| *e != WAY_6), "{other}");
+            assert!(
+                !off.whitelist
+                    .lists("PandoranGrunt_AOE", "C:/l/PandoranGrunt_AOE.ai"),
+                "{other}"
+            );
             assert_eq!(setup_5(other).count(), 0, "{other}");
             assert_eq!(door_4(other).count(), 0, "{other}");
             assert!(encounters(other).all(|e| *e != WAY_5), "{other}");

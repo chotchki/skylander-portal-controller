@@ -4049,6 +4049,7 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_209::WAY_3))
         .chain(std::iter::once(&crate::level_209::KEY_LEDGE_FOES))
         .chain(std::iter::once(&crate::level_209::WAY_5))
+        .chain(std::iter::once(&crate::level_209::WAY_6))
         .filter(move |e| e.level == level)
 }
 
@@ -5271,6 +5272,12 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_209::setup_5(name).map(str::to_owned));
         // The timer door on the way on from it (openspec AS.2022).
         placements.extend(crate::level_209::door_4(name).map(str::to_owned));
+        // Its grunts' blows: the shock their swing clones (openspec AS.2315).
+        placements.extend(crate::level_209::grunt_blow(name).map(str::to_owned));
+        // The second coil and the fence it starts, west of that door (AS.2022).
+        placements.extend(crate::level_209::coil_2(name).map(str::to_owned));
+        // Its second fight on the plateau west (AS.2022).
+        placements.extend(crate::level_209::setup_6(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).
