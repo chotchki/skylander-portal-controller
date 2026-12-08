@@ -13767,6 +13767,21 @@ mod fight_tests {
         w.actors.insert(C2, shot(1, 0.0));
         let (z, _) = fly(&mut w, &mut e);
         assert!(z < 2.5, "meeting actors, stopped at the hero's body: {z}");
+        // A prop's body (an actor the engine doesn't walk: a door, a block,
+        // a breakable) still stops it: the pass is the actors' alone.
+        e.world
+            .set_body(&capsule(43, Vec3::new(0.0, 1.0, 10.5)))
+            .unwrap();
+        e.bodies.insert(C3, BodyId(43));
+        let mut prop = Actor::blank();
+        prop.position = Vec3::new(0.0, 0.0, 10.5);
+        w.actors.insert(C3, prop);
+        w.actors.insert(C2, shot(0, 2.3));
+        let (z, _) = fly(&mut w, &mut e);
+        assert!(
+            z > 8.6 && z < 10.0,
+            "past the hero and the creature, stopped at the prop: {z}"
+        );
     }
 
     /// `surface-ground` (openspec AS.2073, AS.2214): the ground finder
