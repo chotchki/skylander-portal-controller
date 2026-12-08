@@ -53,12 +53,16 @@ pub const NOTICE_STEPS: u32 = 240;
 /// 203's control room, on the story's way, whose board holds teleporters,
 /// AS.1692; level 209's first lock, `LP_209_Easy`, on the story's way past
 /// its key door, AS.1982, with its casing, which sets its own size and
-/// says its line as a player nears the lock).
-pub const LISTED: [(&str, &str); 4] = [
+/// says its line as a player nears the lock; and its second area's lock,
+/// `LP_209_Medium_1` by the level's puzzle ids, on the story's way past
+/// Setup_007, AS.2376, with its casing).
+pub const LISTED: [(&str, &str); 6] = [
     ("level_hub_2_stage_1", "PuzzleLock"),
     ("level_203_the_machine", "Lock_Template_control_room"),
     ("level_209_giantrobot", "Lock_Template_2"),
     ("level_209_giantrobot", "Lock_Casing01"),
+    ("level_209_giantrobot", "Lock_Template_4"),
+    ("level_209_giantrobot", "Lock_Casing02"),
 ];
 
 /// The placements [`LISTED`] for `level`.

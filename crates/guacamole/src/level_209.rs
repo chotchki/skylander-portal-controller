@@ -544,6 +544,68 @@ pub fn setup_6(level: &str) -> impl Iterator<Item = &'static str> {
     SETUP_6.iter().copied().filter(move |_| on)
 }
 
+/// The timer door on the climb past Setup_006's spike gate (openspec AS.2376),
+/// the way on to Setup_007, and its five eyes (`Timed_Set_Dam2`) on the slope
+/// north and east of it between the gate and the door. Its countdown's
+/// template is [`DOOR_1`]'s (`Timer_Object`). The area's controller takes the
+/// eyes' set off at the lock's win.
+pub const DOOR_2: [&str; 6] = [
+    "Timer_Door_Template(2)",
+    "Timer_Eyeball_Template(5)",
+    "Timer_Eyeball_Template(6)",
+    "Timer_Eyeball_Template(7)",
+    "Timer_Eyeball_Template(8)",
+    "Timer_Eyeball_Template(9)",
+];
+
+/// [`DOOR_2`] on 209 alone.
+pub fn door_2(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    DOOR_2.iter().copied().filter(move |_| on)
+}
+
+/// The second area's third fight's controller and its two triggers (openspec
+/// AS.2376), listed and never walked, past the timer door ([`DOOR_2`]). The
+/// controller (`Setup_007_Controller.ai`) wakes its three grunts; with a hero
+/// at its first trigger (south of the door) it walks one down its path to him;
+/// with one at its second (by spike gate (2)) the other two follow theirs; with
+/// all three beaten it takes its set off, which opens spike gate (2), whose
+/// open set is the three.
+pub const SETUP_7: [&str; 3] = [
+    "Setup_007_Controller",
+    "Setup_007_Trigger(1)",
+    "Setup_007_Trigger(2)",
+];
+
+/// [`SETUP_7`] on 209 alone: the names are other levels' own too.
+pub fn setup_7(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    SETUP_7.iter().copied().filter(move |_| on)
+}
+
+/// Setup_007's foes, walked (openspec AS.2376): its three full grunts
+/// (`Setup_007_Enemies`), whose blow is [`GRUNT_BLOW`]'s shock.
+pub const WAY_7: Encounter = Encounter {
+    level: LEVEL,
+    placements: &["PandoranGrunt(11)", "PandoranGrunt(8)", "PandoranGrunt(9)"],
+    clones: &[],
+    steered: &[],
+};
+
+/// The lobbers' sticky bomb (openspec AS.2390), as [`crate::level_203`] lists
+/// it: `S2_Enemy_PandoranLobber.ai` spawns it in its bomb's place when the bomb
+/// meets a hero or lands within 4 ft of one, stuck on him with the shake-off
+/// gesture its manager asks (action 3); left on, it blows up on its timer for
+/// the lobber's own damage, him and those near; shaken off, it's thrown at a
+/// foe in front of him. Unlisted, every bomb that met him stood inert on him.
+pub const STICKY: [&str; 1] = ["PandoranLobber_BombSticky"];
+
+/// [`STICKY`] on 209 alone (203 lists its own).
+pub fn sticky(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    STICKY.iter().copied().filter(move |_| on)
+}
+
 /// Setup_006's foes, walked (openspec AS.2022), the six of
 /// `Setup_006_Enemies`: the heavy, two lobbers, the Chompy spawner on legs
 /// and two enemy Giants; the spawner's Chompies (`Enemy_Chompy`, its `chompy
@@ -681,29 +743,9 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.1804",
     },
     crate::off_list::Excused {
-        what: "PandoranGrunt(11)",
-        why: "Setup_007's, held by its spike gate; the way past Setup_006 is unlisted",
-        owner: "AS.2376",
-    },
-    crate::off_list::Excused {
-        what: "PandoranGrunt(8)",
-        why: "Setup_007's, held by its spike gate; the way past Setup_006 is unlisted",
-        owner: "AS.2376",
-    },
-    crate::off_list::Excused {
-        what: "PandoranGrunt(9)",
-        why: "Setup_007's, held by its spike gate; the way past Setup_006 is unlisted",
-        owner: "AS.2376",
-    },
-    crate::off_list::Excused {
         what: "PandoranGrunt_PWM(7)",
         why: "a runner, not the gate fight's",
         owner: "AS.1987",
-    },
-    crate::off_list::Excused {
-        what: "PandoranLobber_BombSticky",
-        why: "a lobber bomb stuck to him",
-        owner: "AS.2390",
     },
     crate::off_list::Excused {
         what: "PandoranLobber_PWM(8)",
