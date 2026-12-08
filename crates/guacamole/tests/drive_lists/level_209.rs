@@ -166,3 +166,203 @@ fn level_209s_coil_starts_the_fence_and_the_way_west_reaches_setup_003_driven() 
     assert_passed(&report, &named, &run);
     assert!(stops.is_empty(), "{stops:?}");
 }
+
+/// The climb's timer door (openspec AS.2376) and its eyes up the slope from
+/// spike gate (1): (9) at its foot, (8), (7) east, (6), (5) back west under
+/// the door. Each eye shut starts the door's 6.15 s countdown again; the
+/// countdown out, every shut eye opens again. An eye takes his shot from
+/// about 10 m (none of six tries from 14-15 m did, `p6f.log`).
+const EYES_2_UP: [&str; 5] = [
+    "Timer_Eyeball_Template(9)",
+    "Timer_Eyeball_Template(8)",
+    "Timer_Eyeball_Template(7)",
+    "Timer_Eyeball_Template(6)",
+    "Timer_Eyeball_Template(5)",
+];
+const DOOR_CLIMB: &str = "Timer_Door_Template(2)";
+
+/// An eye shut: its hurt check no longer waiting (`damagestate` not 0).
+fn eye_shut(eye: &str) -> Cond {
+    Cond::negate(Cond::Local(eye.to_owned(), "damagestate".to_owned(), 0))
+}
+
+/// From Setup_006's end to the climb's door open: every eye open first (one
+/// the fight's strays shut reopens as its countdown runs out), then each in
+/// turn up the climb, shot from 10 m, each leg inside the countdown; the door
+/// sunk more than 2 m under its file's place (`file_y`).
+fn the_climbs_door(file_y: f32) -> Vec<Leg> {
+    let mut legs = vec![Leg::until(
+        "the climb's eyes all open",
+        Cond::All(
+            EYES_2_UP
+                .iter()
+                .map(|e| Cond::Local((*e).to_owned(), "damagestate".to_owned(), 0))
+                .collect(),
+        ),
+        900,
+    )];
+    let names = [
+        "eye (9), at the climb's foot",
+        "eye (8)",
+        "eye (7)",
+        "eye (6)",
+        "eye (5), under the door",
+    ];
+    for (eye, name) in EYES_2_UP.into_iter().zip(names) {
+        legs.push(Leg::new(
+            name,
+            Goal::Press {
+                at: Place::thing(eye),
+                within: 10.0,
+                button: 0,
+                mash: false,
+                until: eye_shut(eye),
+            },
+            900,
+        ));
+    }
+    legs.push(
+        Leg::until(
+            "the climb's door sinks",
+            Cond::Beyond(DOOR_CLIMB.to_owned(), Axis::Y, file_y - 2.0, true),
+            300,
+        )
+        .must(Cond::All(EYES_2_UP.iter().map(|e| eye_shut(e)).collect())),
+    );
+    legs
+}
+
+const SETUP_007_FOES: [&str; 3] = ["PandoranGrunt(11)", "PandoranGrunt(8)", "PandoranGrunt(9)"];
+
+/// Through the climb's door to Setup_007's first trigger (grunt (11) sent
+/// down to him), its three fought until its controller takes its set off;
+/// spike gate (2), whose open set is the three, lowers its spikes.
+fn setup_007() -> Vec<Leg> {
+    vec![
+        Leg::reach(
+            "through the door to Setup_007's trigger",
+            Place::thing("Setup_007_Trigger(1)"),
+            1500,
+        ),
+        Leg::new(
+            "Setup_007",
+            Goal::EndGroup {
+                set: None,
+                members: SETUP_007_FOES.map(str::to_owned).to_vec(),
+                except: Vec::new(),
+                until: Some(Cond::removed("Setup_007_Controller")),
+                home: Some(Place::thing("Setup_007_Trigger(2)")),
+            },
+            9000,
+        ),
+        Leg::until(
+            "spike gate (2) opens",
+            Cond::is("Spike_Gate_Metal_Template(2)", "lower spikes"),
+            600,
+        ),
+    ]
+}
+
+/// Past spike gate (2) up to the lock's tower, the board talked to and won
+/// (`the second lock`, custom), and the lock gone by its own win.
+fn the_lock() -> Vec<Leg> {
+    vec![
+        Leg::new(
+            "up to the lock",
+            Goal::Reach {
+                to: Place::thing("Lock_Template_4"),
+                within: Some(3.0),
+            },
+            4000,
+        ),
+        Leg::custom("its board", "second lock", 4000),
+        Leg::until(
+            "the lock bursts",
+            Cond::removed("Lock_Template_4"),
+            900,
+        ),
+    ]
+}
+
+/// The area's controller's end (openspec AS.2376, AS.1845): the second dam's
+/// scene, the fences off, and the third war machine awake, the controller
+/// gone.
+fn the_areas_end() -> Vec<Leg> {
+    vec![
+        Leg::until(
+            "the second dam's scene",
+            Cond::seen("209_SecondDamOpened"),
+            3000,
+        ),
+        Leg::until(
+            "the third machine awake",
+            Cond::All(vec![
+                Cond::removed("AreaSetup_2_Dam"),
+                Cond::awake("PandoranWarMachine_Base(3)"),
+            ]),
+            9000,
+        )
+        .must(Cond::removed("ElectricFence(2)"))
+        .must(Cond::removed("ElectricFence(3)"))
+        .must(Cond::removed("ElectricFence(10)")),
+    ]
+}
+
+/// openspec AS.2376: from the level's real start, both figures at level 8
+/// (the test's start, AS.2392), through Setup_006 by today's walk (custom),
+/// then on the driver: the climb's door, Setup_007, the lock's board and the
+/// area's end, the third war machine awake. No put, no health written; a
+/// stuck bomb shaken off as a kid does. The seed is the run's stream.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_way_past_setup_006_to_the_third_machine_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "209 past Setup_006",
+        suite: "giants_level_209",
+        test: "drive_lists::level_209s_way_past_setup_006_to_the_third_machine_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let mut run = joined_at_level_8(&mut stops, Some(seed));
+    let file_y = run.placed(DOOR_CLIMB).1.y;
+    let mut legs = vec![Leg::custom(
+        "to Setup_006's end (today's walk)",
+        "setup 006",
+        60_000,
+    )];
+    legs.extend(the_climbs_door(file_y));
+    legs.extend(setup_007());
+    legs.extend(the_lock());
+    legs.extend(the_areas_end());
+    let report = play(
+        &mut run,
+        &mut stops,
+        &named,
+        &legs,
+        Policy {
+            health: Health::AsIs,
+            foes: vec!["Setup_007_Enemies".to_owned()],
+            ..Policy::default()
+        },
+        &mut |piece, run, stops| {
+            match piece {
+                "setup 006" => to_setup_006s_end(run, stops),
+                "second lock" => {
+                    let turns = the_board_won(run, stops, "Lock_Template_4");
+                    assert!(turns.is_some(), "the board up by talk");
+                }
+                other => panic!("no piece {other}"),
+            }
+            Outcome::Reached {
+                how: Reach::Planned,
+                ratio: 1.0,
+            }
+        },
+    );
+    for l in &report.legs {
+        println!("  health lost in `{}`: {:.0}", l.name, l.lost);
+    }
+    assert_passed(&report, &named, &run);
+    assert!(stops.is_empty(), "{stops:?}");
+}

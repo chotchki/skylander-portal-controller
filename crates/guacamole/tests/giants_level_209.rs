@@ -3539,11 +3539,24 @@ const XP_LEVEL_8: u32 = 18_200;
 /// beaten, its controller off and spike gate (1) open, asserted. Nothing put,
 /// no health written; `stream` the run's draws.
 fn setup_006_won(stops: &mut Vec<String>, stream: Option<u32>) -> Run {
-    println!("load at start: {}", load());
-    let values = guacamole::figure::Values {
+    let mut run = joined_at_level_8(stops, stream);
+    to_setup_006s_end(&mut run, stops);
+    run
+}
+
+/// The figure values of a level-8 figure ([`XP_LEVEL_8`]).
+fn level_8() -> guacamole::figure::Values {
+    guacamole::figure::Values {
         xp: XP_LEVEL_8,
         ..Default::default()
-    };
+    }
+}
+
+/// [`setup_006_won`]'s run at the level's start: playing locks, Eruptor
+/// joined at level 8 with Tree Rex the spare, `stream` its draws.
+fn joined_at_level_8(stops: &mut Vec<String>, stream: Option<u32>) -> Run {
+    println!("load at start: {}", load());
+    let values = level_8();
     let locks: &'static [&'static str] = Box::leak(
         guacamole::lock_puzzle::listed(LEVEL_209)
             .collect::<Vec<_>>()
@@ -3564,35 +3577,42 @@ fn setup_006_won(stops: &mut Vec<String>, stream: Option<u32>) -> Run {
         stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
     }
     run.join_with(values).unwrap_or_else(|h| panic!("{h}"));
-    opening(&mut run, stops, true);
-    calibrate(&mut run, stops);
-    ride(&mut run, stops, Play::Fight);
-    set_down(&mut run, stops);
-    coil_and_way_west(&mut run, stops);
-    through_the_key_door(&mut run, stops);
-    won_the_first_lock(&mut run, stops);
-    handed_to_the_second_machine(&mut run, stops);
-    calibrate(&mut run, stops);
-    let r = ride_2(&mut run, stops, true, true, false, 12_000);
+    run
+}
+
+/// [`setup_006_won`]'s walk from [`joined_at_level_8`]'s start to Setup_006's
+/// end, asserted won.
+fn to_setup_006s_end(run: &mut Run, stops: &mut Vec<String>) {
+    let values = level_8();
+    opening(run, stops, true);
+    calibrate(run, stops);
+    ride(run, stops, Play::Fight);
+    set_down(run, stops);
+    coil_and_way_west(run, stops);
+    through_the_key_door(run, stops);
+    won_the_first_lock(run, stops);
+    handed_to_the_second_machine(run, stops);
+    calibrate(run, stops);
+    let r = ride_2(run, stops, true, true, false, 12_000);
     assert_eq!(r.lost, 0, "ride 2 kept");
-    set_down_2(&mut run, stops);
+    set_down_2(run, stops);
     run.swap_to_with(values).unwrap_or_else(|h| panic!("{h}"));
     for _ in 0..90 {
-        still(&mut run, stops, [false; 4]);
+        still(run, stops, [false; 4]);
     }
     println!("Tree Rex on at level 8 with {:?}", run.health());
     for by in [
         Vec3::new(124.0, 34.3, -124.0),
         Vec3::new(140.0, 35.5, -113.0),
     ] {
-        let f = fight_to(&mut run, stops, &[], &[], by, 900, &|r: &Run| {
+        let f = fight_to(run, stops, &[], &[], by, 900, &|r: &Run| {
             flat(r.hero().pivot, by) < 1.5
         });
         assert!(f.ended, "to {by}: at {}", run.hero().pivot);
     }
     let ctl5 = "Setup_005_Controller";
     fight_to(
-        &mut run,
+        run,
         stops,
         &SETUP_005_FOES,
         &[ctl5],
@@ -3600,11 +3620,11 @@ fn setup_006_won(stops: &mut Vec<String>, stream: Option<u32>) -> Run {
         9000,
         &|r: &Run| r.health().is_none() || behaviour(r, ctl5) == "removed",
     );
-    assert_eq!(behaviour(&run, ctl5), "removed", "Setup_005 won");
-    door_4_through(&mut run, stops);
-    coil_2_and_the_corridor(&mut run, stops, false);
+    assert_eq!(behaviour(run, ctl5), "removed", "Setup_005 won");
+    door_4_through(run, stops);
+    coil_2_and_the_corridor(run, stops, false);
     let pizza = run.at("food_pizza_slice(1)");
-    let f = fight_to(&mut run, stops, &[], &[], pizza, 1500, &|r: &Run| {
+    let f = fight_to(run, stops, &[], &[], pizza, 1500, &|r: &Run| {
         flat(r.hero().pivot, pizza) < 1.0
     });
     assert!(f.ended, "at the pizza: {}", run.hero().pivot);
@@ -3613,7 +3633,7 @@ fn setup_006_won(stops: &mut Vec<String>, stream: Option<u32>) -> Run {
     let trigger = run.at("Setup_006_Trigger(1)");
     for leg in 0..2 {
         let f = fight_to(
-            &mut run,
+            run,
             stops,
             &SETUP_006_FOES,
             &[ctl, gate],
@@ -3631,23 +3651,77 @@ fn setup_006_won(stops: &mut Vec<String>, stream: Option<u32>) -> Run {
             break;
         }
         for _ in 0..120 {
-            still(&mut run, stops, [false; 4]);
+            still(run, stops, [false; 4]);
         }
         run.swap_back_with(values).unwrap_or_else(|h| panic!("{h}"));
         for _ in 0..90 {
-            still(&mut run, stops, [false; 4]);
+            still(run, stops, [false; 4]);
         }
         println!("Eruptor on at level 8 with {:?}", run.health());
     }
-    assert_eq!(behaviour(&run, ctl), "removed", "Setup_006 won");
-    assert_eq!(behaviour(&run, gate), "lower spikes", "spike gate (1) open");
+    assert_eq!(behaviour(run, ctl), "removed", "Setup_006 won");
+    assert_eq!(behaviour(run, gate), "lower spikes", "spike gate (1) open");
     println!(
         "Setup_006's end at step {}, {} with {:?}",
         run.steps,
         run.hero().pivot,
         run.health()
     );
-    run
+}
+
+/// A puzzle lock talked to by △ from where he stands (the stick pushed at
+/// it 8 steps, △ and the bottom face in turn every 20 steps till its board
+/// is up), then its board won by its fewest turns posted as a pad posts
+/// them, as [`won_the_first_lock`] plays the first. Whether the board came
+/// up and the turns it took.
+fn the_board_won(run: &mut Run, stops: &mut Vec<String>, lock_name: &str) -> Option<usize> {
+    let lock_at = run.at(lock_name);
+    let lock = run.placed(lock_name).0;
+    let mut up = false;
+    for k in 0..900u32 {
+        run.bench.view = heading_to(run.hero().pivot, lock_at);
+        run.bench.hold_view = true;
+        let press = match k % 40 {
+            0 => [false, false, false, true],
+            20 => [true, false, false, false],
+            _ => [false; 4],
+        };
+        let push = if k < 8 { 1.0 } else { 0.0 };
+        step(run, stops, Stick::new(0.0, push), Stick::new(0.0, 0.0), press);
+        if run
+            .world
+            .lock_puzzles
+            .live
+            .as_ref()
+            .is_some_and(|l| l.puzzle.is_some() && l.lock == Some(lock))
+        {
+            up = true;
+            break;
+        }
+    }
+    if !up {
+        return None;
+    }
+    let way = {
+        let live = run.world.lock_puzzles.live.as_ref().unwrap();
+        println!("{lock_name}'s board: {:?}", live.name);
+        live.puzzle.as_ref().unwrap().solve().expect("the board wins")
+    };
+    println!("the board's turns: {way:?}");
+    for t in &way {
+        let x = if *t == guacamole::lock_rules::Turn::Right {
+            1.0
+        } else {
+            -1.0
+        };
+        for _ in 0..8 {
+            step(run, stops, Stick::new(x, 0.0), Stick::new(0.0, 0.0), [false; 4]);
+        }
+        for _ in 0..8 {
+            still(run, stops, [false; 4]);
+        }
+    }
+    Some(way.len())
 }
 
 /// openspec AS.2480: every jump pad 209 places awake, found by its script
