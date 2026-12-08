@@ -4,7 +4,7 @@
 use guac_drive::{Axis, Cond, Goal, Health, Leg, Outcome, Place, Policy, Reach};
 use guac_motion::seam::Vec3;
 
-use super::common::drive::{Named, assert_passed, play};
+use super::common::drive::{Named, assert_passed, play, play_with};
 use super::*;
 
 const FENCE: &str = "ElectricFence";
@@ -314,6 +314,30 @@ pub(super) fn the_areas_end() -> Vec<Leg> {
     ]
 }
 
+/// A kid's way out of the notch under Setup_007's ring that holds jump pad
+/// (5) (openspec AS.2480): fallen in (Eruptor chasing a grunt off the ring's
+/// east edge, `d7.log`), he walks onto the pad and holds the stick west once
+/// thrown, back up onto the ring. The router has no way through a pad's
+/// throw, so the driver can't plan it: this overrides the driver's pad while
+/// he stands in the notch (within 9 m of the pad, under y 60) or rides its
+/// throw.
+fn out_of_pad_5s_notch(run: &mut Run, pad: Vec3) {
+    let me = run.hero().pivot;
+    let near = flat(me, pad) < 9.0;
+    let thrown = near && me.y > pad.y + 1.0 && !run.hero().footing.supported;
+    if !(near && me.y < 60.0) && !thrown {
+        return;
+    }
+    let to_pad = flat(me, pad) > 0.3;
+    run.bench.view = if thrown || !to_pad {
+        270.0
+    } else {
+        heading_to(me, pad)
+    };
+    run.bench.hold_view = true;
+    run.bench.pads[0].stick = Stick::new(0.0, 1.0);
+}
+
 /// openspec AS.2376: from the level's real start, both figures at level 8
 /// (the test's start, AS.2392), through Setup_006 by today's walk (custom),
 /// then on the driver: the climb's door, Setup_007, the lock's board and the
@@ -341,7 +365,8 @@ fn level_209s_way_past_setup_006_to_the_third_machine_driven() {
     legs.extend(setup_007());
     legs.extend(the_lock());
     legs.extend(the_areas_end());
-    let report = play(
+    let pad = run.at("PvP_JumpPad_NORMAL(5)");
+    let report = play_with(
         &mut run,
         &mut stops,
         &named,
@@ -377,6 +402,7 @@ fn level_209s_way_past_setup_006_to_the_third_machine_driven() {
                 ratio: 1.0,
             }
         },
+        &mut |run, _| out_of_pad_5s_notch(run, pad),
     );
     for l in &report.legs {
         println!("  health lost in `{}`: {:.0}", l.name, l.lost);
