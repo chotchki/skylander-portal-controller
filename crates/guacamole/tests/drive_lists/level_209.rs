@@ -208,12 +208,15 @@ fn the_climbs_door(file_y: f32) -> Vec<Leg> {
         "eye (6)",
         "eye (5), under the door",
     ];
-    for (eye, name) in EYES_2_UP.into_iter().zip(names) {
+    // (9) stands on the path's first bend: shot from 10 m he stood at the
+    // path's foot and the way on to (8) doubled back down, 397 steps, past the
+    // countdown (`d3.log`); from 6 m he's on the path already.
+    for ((eye, name), within) in EYES_2_UP.into_iter().zip(names).zip([6.0, 10.0, 10.0, 10.0, 10.0]) {
         legs.push(Leg::new(
             name,
             Goal::Press {
                 at: Place::thing(eye),
-                within: 10.0,
+                within,
                 button: 0,
                 mash: false,
                 until: eye_shut(eye),
