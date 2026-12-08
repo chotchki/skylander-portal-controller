@@ -189,7 +189,7 @@ fn eye_shut(eye: &str) -> Cond {
 /// From Setup_006's end to the climb's door open: every eye open first (one
 /// the fight's strays shut reopens as its countdown runs out), then each in
 /// turn up the climb, shot from 10 m, each leg inside the countdown; the door
-/// sunk more than 2 m under its file's place (`file_y`).
+/// sunk more than 6 m under its file's place (`file_y`).
 fn the_climbs_door(file_y: f32) -> Vec<Leg> {
     let mut legs = vec![Leg::until(
         "the climb's eyes all open",
@@ -221,12 +221,13 @@ fn the_climbs_door(file_y: f32) -> Vec<Leg> {
             900,
         ));
     }
-    // The door sinks once the five are shut inside one countdown (its eyes
-    // open again as it goes down).
+    // The door drops 0.6 m an eye shut, so it stands 3 m low with all five;
+    // shut inside one countdown, it sinks into the floor (door (4) went 8.5 m)
+    // for a countdown more, its eyes opening again as it goes.
     legs.push(Leg::until(
-        "the climb's door sinks",
-        Cond::Beyond(DOOR_CLIMB.to_owned(), Axis::Y, file_y - 2.0, true),
-        300,
+        "the climb's door sinks open",
+        Cond::Beyond(DOOR_CLIMB.to_owned(), Axis::Y, file_y - 6.0, true),
+        600,
     ));
     legs
 }
