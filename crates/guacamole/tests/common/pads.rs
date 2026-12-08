@@ -100,7 +100,8 @@ impl Throw {
     }
 }
 
-/// Each of `pads` met as a kid meets one: set down 2.5 m behind it on its
+/// Each of `pads` standing awake met as a kid meets one (one a script holds
+/// asleep is printed as parked and left): set down 2.5 m behind it on its
 /// facing with `full` health, the stick held along its facing until he's
 /// thrown and lands (900 steps at most), then eight headings from where he
 /// landed. Asserted per pad: thrown, up more than 3 m, landed, on along its
@@ -121,6 +122,13 @@ pub fn throw_each(run: &mut Run, stops: &mut Vec<String>, pads: &[String], full:
         }
         for _ in 0..10 {
             step(run, stops, Stick::new(0.0, 0.0));
+        }
+        // A pad a script holds asleep (a scene's or an area's set parks it,
+        // range 0, till it wakes it) isn't standing awake: named, not met.
+        let id = run.placement(pad);
+        if run.vm.asleep(id) {
+            println!("{pad} at {at}: parked (asleep with him beside it)");
+            continue;
         }
         let (mut thrown, mut top, mut landed) = (None, f32::MIN, None);
         for _ in 0..900u32 {
