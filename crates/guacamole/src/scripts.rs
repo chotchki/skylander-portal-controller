@@ -778,6 +778,10 @@ pub struct ScriptWorld {
     /// AS.836): with where it stands at the next, what its scripts moved it
     /// by between, so a touch is judged by how it really moved.
     pub(crate) flown_to: std::collections::HashMap<Handle, Vec3>,
+    /// The heroes' bodies each flying actor whose solid doesn't meet actors
+    /// was born touching (openspec AS.2214): its shooter's, which its flight
+    /// passes.
+    pub(crate) born_against: std::collections::HashMap<Handle, Vec<guac_motion::seam::BodyId>>,
     /// A pause asked ([`PAUSE`] called, its value and whether it plays
     /// sound) and not yet made: its first write, `system.game time scale`,
     /// names the placement making it.
@@ -1206,6 +1210,7 @@ impl ScriptWorld {
             dropped: Default::default(),
             resting: Default::default(),
             flown_to: Default::default(),
+            born_against: Default::default(),
             pause_asked: None,
             pausers: Vec::new(),
             pause_controlled: Vec::new(),
@@ -4058,6 +4063,7 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_209::WAY_3))
         .chain(std::iter::once(&crate::level_209::KEY_LEDGE_FOES))
         .chain(std::iter::once(&crate::level_209::WAY_5))
+        .chain(std::iter::once(&crate::level_209::WAY_6))
         .filter(move |e| e.level == level)
 }
 
@@ -5298,6 +5304,12 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_209::setup_5(name).map(str::to_owned));
         // The timer door on the way on from it (openspec AS.2022).
         placements.extend(crate::level_209::door_4(name).map(str::to_owned));
+        // Its grunts' blows: the shock their swing clones (openspec AS.2315).
+        placements.extend(crate::level_209::grunt_blow(name).map(str::to_owned));
+        // The second coil and the fence it starts, west of that door (AS.2022).
+        placements.extend(crate::level_209::coil_2(name).map(str::to_owned));
+        // Its second fight on the plateau west (AS.2022).
+        placements.extend(crate::level_209::setup_6(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).
