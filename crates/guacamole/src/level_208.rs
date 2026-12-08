@@ -641,7 +641,7 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     crate::off_list::Excused {
         what: "Biclops_smoke_dummy",
         why: "a heavy foe's smoke, unread",
-        owner: "AV.31",
+        owner: "AS.2391",
     },
     crate::off_list::Excused {
         what: "CardGame_Template(1)",
@@ -941,12 +941,12 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     crate::off_list::Excused {
         what: "SnowmanBottom",
         why: "a burst snowman's rollers, unread",
-        owner: "AV.31",
+        owner: "AS.2391",
     },
     crate::off_list::Excused {
         what: "SnowmanTop",
         why: "a burst snowman's rollers, unread",
-        owner: "AV.31",
+        owner: "AS.2391",
     },
     crate::off_list::Excused {
         what: "Spyro_LevelInitializer",

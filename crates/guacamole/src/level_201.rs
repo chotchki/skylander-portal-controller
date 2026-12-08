@@ -576,12 +576,12 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     crate::off_list::Excused {
         what: "Elemental_Mage_Life_castingeffect",
         why: "a mage's cast, unread",
-        owner: "AS.2417",
+        owner: "AS.2391",
     },
     crate::off_list::Excused {
         what: "Elemental_Mage_Life_summonedactor",
         why: "a mage's summons, unread",
-        owner: "AS.2417",
+        owner: "AS.2391",
     },
     crate::off_list::Excused {
         what: "Lock_Template(2)",
@@ -626,7 +626,7 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     crate::off_list::Excused {
         what: "Mage_DeathController",
         why: "a mage's death, unread",
-        owner: "AS.2417",
+        owner: "AS.2391",
     },
     crate::off_list::Excused {
         what: "Sheep_Template(1)",

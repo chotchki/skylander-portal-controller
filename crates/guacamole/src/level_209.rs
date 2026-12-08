@@ -703,7 +703,7 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     crate::off_list::Excused {
         what: "PandoranLobber_BombSticky",
         why: "a lobber bomb stuck to him",
-        owner: "AS.2406",
+        owner: "AS.2390",
     },
     crate::off_list::Excused {
         what: "PandoranLobber_PWM(8)",
@@ -713,7 +713,7 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     crate::off_list::Excused {
         what: "RockShrapnel",
         why: "rock shrapnel",
-        owner: "AS.2408",
+        owner: "AS.2391",
     },
     crate::off_list::Excused {
         what: "Spyro_LevelInitializer",
