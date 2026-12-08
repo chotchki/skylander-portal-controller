@@ -226,6 +226,20 @@ pub fn stretch_1(level: &str) -> &'static [&'static str] {
     }
 }
 
+/// The third crane, by the air element's gate west of Setup_003's yard
+/// (openspec AV.30, found by AV.1's record): its wheel (`SpinCrank3`,
+/// `SpinCrank.ai` as [`PASSAGE`]'s and [`STRETCH_1`]'s, △) turns the crane
+/// (`Crane(3)`, `Crane_3.ai`, its mast `Crane_Head(2)`) 90 degrees a turn.
+/// The other two wheels hold it in the cranes' set, but nothing listed it:
+/// the wheel was a prop that answered no press and the crane never swung.
+pub const AIR_CRANE: [&str; 3] = ["SpinCrank3", "Crane(3)", "Crane_Head(2)"];
+
+/// [`AIR_CRANE`] on 205 alone.
+pub fn air_crane(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    AIR_CRANE.iter().copied().filter(move |_| on)
+}
+
 /// The way on from Setup_002's end toward Setup_003's end (openspec
 /// AS.326), by placement name, listed and never walked; the key gate, the
 /// crane, Setup_003, its house's door and room, Cali and her scene at the
@@ -915,23 +929,13 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.2405",
     },
     crate::off_list::Excused {
-        what: "Crane(3)",
-        why: "a crane the crank turns, unread",
-        owner: "AV.30",
-    },
-    crate::off_list::Excused {
-        what: "Crane_Head(2)",
-        why: "a crane the crank turns, unread",
-        owner: "AV.30",
-    },
-    crate::off_list::Excused {
         what: "Enemy_Biclops_Heavy_S2(4)",
         why: "a foe the intro tells, unread",
         owner: "AV.30",
     },
     crate::off_list::Excused {
         what: "Gate_Killer(1)",
-        why: "a gate killer, unread",
+        why: "range 0 and never woken: the card house's scene only removes it",
         owner: "AV.30",
     },
     crate::off_list::Excused {

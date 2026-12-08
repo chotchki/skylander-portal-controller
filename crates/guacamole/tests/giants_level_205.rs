@@ -8954,3 +8954,80 @@ fn level_205s_a_giant_walks_the_street_into_the_shop_while_setup_004_waits_on_it
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// openspec AV.30: the third crane by the air element's gate, its wheel and
+/// its mast run their own scripts (`level_205::AIR_CRANE`). Handed over, he
+/// is set by the wheel (`SpinCrank3`) and taps △ every 20 steps until the
+/// crane (`Crane(3)`) starts round: it swings 90 degrees and its mast with
+/// it. Unlisted, the wheel
+/// answered nothing and the crane stood at its placed facing.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_third_crane_turns_at_its_wheel() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = joined_205(&mut stops);
+    for k in 0..3000u32 {
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, k > 120 && k % 20 == 10],
+        );
+        if k > 200 && cutscene_name(&run).is_none() && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    let (_, wheel) = run.placed("SpinCrank3");
+    let before = (facing(&run, "Crane(3)"), facing(&run, "Crane_Head(2)"));
+    let mut turned = None;
+    for side in 0..8 {
+        let f = side as f32 * 45.0;
+        let back = Vec3::new(-f.to_radians().sin(), 0.0, -f.to_radians().cos()) * 1.5;
+        run.put(wheel + back + Vec3::new(0.0, 0.5, 0.0), f);
+        for k in 0..400u32 {
+            // △ until the crane starts round, then hands off.
+            let press = turned.is_none() && k % 20 == 10;
+            still(&mut run, &mut stops, [false, false, false, press]);
+            let now = facing(&run, "Crane(3)");
+            if turn_of(now, before.0) > 1.0 && turned.is_none() {
+                turned = Some((side, run.steps, facing(&run, "Crane_Head(2)")));
+            }
+            if k % 50 == 0 {
+                println!(
+                    "  side {side} step {}: crane {now:.1} mast {:.1} wheel {} crane {}",
+                    run.steps,
+                    facing(&run, "Crane_Head(2)"),
+                    behaviour(&run, "SpinCrank3"),
+                    behaviour(&run, "Crane(3)")
+                );
+            }
+        }
+        if turned.is_some() {
+            break;
+        }
+    }
+    for _ in 0..300 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let after = (facing(&run, "Crane(3)"), facing(&run, "Crane_Head(2)"));
+    println!("the third crane: {before:?} to {after:?}, turned {turned:?}");
+    assert!(turned.is_some(), "the wheel turned the crane: {after:?}");
+    let swung = turn_of(after.0, before.0);
+    assert!((swung - 90.0).abs() < 1.0, "a quarter turn: {swung}");
+    // The mast takes its own facing at its first tick, as the crane wakes;
+    // from the turn's start it swings with the crane.
+    let mast_from = turned.unwrap().2;
+    assert!(
+        (turn_of(after.1, mast_from) - swung).abs() < 2.0,
+        "its mast with it: from {mast_from} to {}",
+        after.1
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// How far apart two facings are, degrees, 0 to 180.
+fn turn_of(a: f32, b: f32) -> f32 {
+    let d = (a - b).rem_euclid(360.0);
+    d.min(360.0 - d)
+}
