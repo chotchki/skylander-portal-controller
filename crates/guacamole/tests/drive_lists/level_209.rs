@@ -190,7 +190,7 @@ fn eye_shut(eye: &str) -> Cond {
 /// the fight's strays shut reopens as its countdown runs out), then each in
 /// turn up the climb, shot from 10 m, each leg inside the countdown; the door
 /// sunk more than 6 m under its file's place (`file_y`).
-fn the_climbs_door(file_y: f32) -> Vec<Leg> {
+pub(super) fn the_climbs_door(file_y: f32) -> Vec<Leg> {
     let mut legs = vec![Leg::until(
         "the climb's eyes all open",
         Cond::All(
@@ -240,7 +240,7 @@ const SETUP_007_FOES: [&str; 3] = ["PandoranGrunt(11)", "PandoranGrunt(8)", "Pan
 /// Through the climb's door to Setup_007's first trigger (grunt (11) sent
 /// down to him), its three fought until its controller takes its set off;
 /// spike gate (2), whose open set is the three, lowers its spikes.
-fn setup_007() -> Vec<Leg> {
+pub(super) fn setup_007() -> Vec<Leg> {
     vec![
         Leg::reach(
             "through the door to Setup_007's trigger",
@@ -268,7 +268,7 @@ fn setup_007() -> Vec<Leg> {
 
 /// Past spike gate (2) up to the lock's tower, the board talked to and won
 /// (`the second lock`, custom), and the lock gone by its own win.
-fn the_lock() -> Vec<Leg> {
+pub(super) fn the_lock() -> Vec<Leg> {
     vec![
         Leg::new(
             "up to the lock",
@@ -290,7 +290,7 @@ fn the_lock() -> Vec<Leg> {
 /// The area's controller's end (openspec AS.2376, AS.1845): the second dam's
 /// scene, the fences off, and the third war machine awake, the controller
 /// gone.
-fn the_areas_end() -> Vec<Leg> {
+pub(super) fn the_areas_end() -> Vec<Leg> {
     vec![
         Leg::until(
             "the second dam's scene",
