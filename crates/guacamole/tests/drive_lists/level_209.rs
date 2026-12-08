@@ -321,7 +321,7 @@ pub(super) fn the_areas_end() -> Vec<Leg> {
 /// throw, so the driver can't plan it: this overrides the driver's pad while
 /// he stands in the notch (within 9 m of the pad, under y 60) or rides its
 /// throw.
-fn out_of_pad_5s_notch(run: &mut Run, pad: Vec3) {
+pub(super) fn out_of_pad_5s_notch(run: &mut Run, pad: Vec3) {
     let me = run.hero().pivot;
     let near = flat(me, pad) < 9.0;
     let thrown = near && me.y > pad.y + 1.0 && !run.hero().footing.supported;
