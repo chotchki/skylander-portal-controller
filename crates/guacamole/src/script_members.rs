@@ -4566,8 +4566,16 @@ impl ScriptWorld {
     /// what touches what on every level, 203's camera trigger, its troll's
     /// bullets and Tree Rex's upgrade club among them, unread against the
     /// original (AS.2083); AG.244 asks it of every test between two actors.
+    ///
+    /// A launched actor's (a shot, a thrown thing in flight) is turned too
+    /// (openspec AS.2331, stand-in ledger `touch-turn`): Chill's spear lays
+    /// an 18 ft capsule along itself by its own tilt 90, and stood upright it
+    /// sat 1.37 m over the spear, circling it as the spear spins. The oracle
+    /// breaks `gourd_01(10)` and `pottery_2(5)` from 213's anchor A with her
+    /// first throw (3 of 3 each); ours, upright, missed both.
     fn touch_shape(&self, h: Handle, engine: &mut dyn Engine) -> Option<(Shape, Pose)> {
-        if engine.hero(h).is_some() || !self.touch_turned(h) {
+        let flying = self.actors.get(&h).is_some_and(|a| a.launched);
+        if engine.hero(h).is_some() || !(flying || self.touch_turned(h)) {
             return self.query(h, engine);
         }
         let a = self.actors.get(&h)?;
@@ -8269,6 +8277,49 @@ mod tests {
         assert_eq!(touch(&mut w, &mut e), Ok(Value::Int(0)), "clear across it");
         w.actors.get_mut(&ball_h).unwrap().position = Vec3::new(0.0, 6.0, 0.0);
         assert_eq!(touch(&mut w, &mut e), Ok(Value::Int(0)), "clear above it");
+    }
+
+    /// openspec AS.2331: a launched actor touches by its solid as its own
+    /// angles lay it. Chill's spear (an 18 ft capsule 5 ft wide at 50 %,
+    /// tilted 90) in flight lies along its line and touches a ball 1.2 m
+    /// along it at its own height, not one 1.2 m over it; at rest, any
+    /// other script's solid stands upright and it's the other way round.
+    #[test]
+    fn a_launched_solid_touches_as_its_own_angles_lay_it() {
+        let mut e = bench();
+        let mut w = world();
+        let (spear, ball_h) = (0x6000_0061, 0x6000_0062);
+        let mut z = Actor::blank();
+        z.scale = [50.0; 3];
+        z.solid = Solid {
+            width: 5.0,
+            length: 10.0,
+            height: 18.0,
+            shape: 2,
+            angles: [90.0, 0.0, 0.0],
+            ..Solid::default()
+        };
+        w.actors.insert(spear, z);
+        let mut b = ball(Vec3::ZERO, 0.0);
+        b.solid.width = 1.0;
+        b.solid.offset = [0.0; 3];
+        w.actors.insert(ball_h, b);
+        let touch = |w: &mut ScriptWorld, e: &mut Bench, place: Vec3| {
+            w.actors.get_mut(&ball_h).unwrap().position = place;
+            let a = at(
+                "positionmeasurement",
+                "collision",
+                Some(Value::Entity(ball_h)),
+                Some(Value::Entity(spear)),
+            );
+            w.get_member(&a, Member::Collision, e)
+        };
+        let (along, over) = (Vec3::new(0.0, 0.0, -1.2), Vec3::new(0.0, 1.2, 0.0));
+        assert_eq!(touch(&mut w, &mut e, along), Ok(Value::Int(0)), "at rest, along");
+        assert_eq!(touch(&mut w, &mut e, over), Ok(Value::Int(1)), "at rest, over");
+        w.actors.get_mut(&spear).unwrap().launched = true;
+        assert_eq!(touch(&mut w, &mut e, along), Ok(Value::Int(1)), "flying, along");
+        assert_eq!(touch(&mut w, &mut e, over), Ok(Value::Int(0)), "flying, over");
     }
 
     /// openspec AS.76: the ray caster's collision picks what the ray passes
