@@ -74,6 +74,8 @@ struct Arena {
     mirror: Option<fn(Vec3) -> bool>,
     /// The stick moves him nowhere (glued: a hold no way shows).
     glued: bool,
+    /// The run shows no hero (between a swap's two, say).
+    heroless: bool,
 }
 
 impl Arena {
@@ -89,6 +91,7 @@ impl Arena {
             rules: Vec::new(),
             mirror: None,
             glued: false,
+            heroless: false,
         }
     }
 
@@ -285,6 +288,9 @@ impl Sight for Arena {
         self.step
     }
     fn hero(&self) -> Option<HeroNow> {
+        if self.heroless {
+            return None;
+        }
         Some(HeroNow {
             pivot: self.hero,
             health: Some(self.health),
@@ -928,4 +934,182 @@ fn a_must_false_at_the_end_is_unmet_and_a_custom_piece_is_asked_for() {
     println!("{r}");
     assert!(matches!(outcome(&r, "a ride"), Outcome::Reached { .. }));
     assert!(matches!(outcome(&r, "near"), Outcome::Unmet { cond } if cond.starts_with("must")));
+}
+
+/// A lean whose condition never comes true ends unmet at its cap, never
+/// reached: a cap is no goal (the av-drive-core review; 209's fence leans
+/// run 300 steps).
+#[test]
+fn a_lean_that_never_comes_true_is_unmet_at_its_cap() {
+    let mut a = Arena::new(walled(), Vec3::new(0.0, 0.0, -3.0));
+    let legs = [Leg::new(
+        "lean on the wall",
+        Goal::Lean {
+            toward: Place::At(Vec3::new(0.0, 0.0, 5.0)),
+            until: Cond::Hurt,
+        },
+        120,
+    )];
+    let r = a.run(&legs, quick(), 400);
+    println!("{r}");
+    let l = r.leg("lean on the wall").unwrap();
+    assert!(
+        matches!(&l.outcome, Outcome::Unmet { cond } if cond.contains("Hurt")),
+        "{r}"
+    );
+    assert!(l.failed() && !r.passed(), "{r}");
+}
+
+/// Two foes the same distance off: the lower handle is fought first, in
+/// whatever order the list names them (the av-drive-core review).
+#[test]
+fn a_tie_between_two_foes_goes_to_the_lower_handle() {
+    let mut a = Arena::new(open(), Vec3::ZERO);
+    a.foe("first", Vec3::new(-4.0, 0.0, 0.0), 10.0, true);
+    a.foe("second", Vec3::new(4.0, 0.0, 0.0), 10.0, true);
+    a.thing_mut("first").life = Life::Awake;
+    a.thing_mut("second").life = Life::Awake;
+    let legs = [Leg::end_members("the two", &["second", "first"], 3000)];
+    let r = a.run(&legs, quick(), 4000);
+    println!("{r}");
+    let l = r.leg("the two").unwrap();
+    assert!(matches!(l.outcome, Outcome::Reached { .. }), "{r}");
+    assert_eq!(l.fought.first().map(String::as_str), Some("first"), "{r}");
+}
+
+/// Every class but a reach fails its leg and the list (the av-drive-core
+/// review: no class passes by printing alone).
+#[test]
+fn every_outcome_but_a_reach_fails() {
+    let m = || crate::report::Member {
+        name: "m".into(),
+        behaviour: "idle".into(),
+        life: Life::Awake,
+        at: Vec3::ZERO,
+        under: 0.0,
+        way: false,
+    };
+    let failing = [
+        Outcome::Died { fed: 0 },
+        Outcome::NoWay {
+            blocker: Blocker::Unseen,
+        },
+        Outcome::GroupStuck {
+            members: vec![m()],
+            note: None,
+        },
+        Outcome::Unhittable {
+            foe: "f".into(),
+            swings: 10,
+        },
+        Outcome::DriverLost {
+            free: Vec::new(),
+            members: vec![m()],
+        },
+        Outcome::TimedOut,
+        Outcome::Stopped { what: "s".into() },
+        Outcome::Unmet { cond: "c".into() },
+        Outcome::NotRun,
+    ];
+    let leg = |outcome: Outcome, detour: Option<f32>| crate::report::LegReport {
+        name: "leg",
+        outcome,
+        from: 0,
+        steps: 1,
+        fed: 0,
+        planned: 0.0,
+        walked: 0.0,
+        lost: 0.0,
+        unfitted: 0,
+        fought: Vec::new(),
+        detour,
+    };
+    for o in failing {
+        let r = Report {
+            legs: vec![leg(o.clone(), None)],
+        };
+        assert!(!r.passed(), "{o} passed");
+    }
+    let reached = |ratio| Outcome::Reached {
+        how: Reach::Detoured,
+        ratio,
+    };
+    assert!(
+        Report {
+            legs: vec![leg(reached(1.5), None)]
+        }
+        .passed()
+    );
+    assert!(
+        !Report {
+            legs: vec![leg(reached(1.5), Some(1.4))]
+        }
+        .passed()
+    );
+}
+
+/// A panic in a step (the bench's death census, a script's assert) given
+/// to `fail_step` ends the leg stopped with its text, a group's leg group
+/// stuck with its members and the text, and the rest not run: the list
+/// fails (the av-drive-core review).
+#[test]
+fn a_panic_in_a_step_ends_the_leg_and_the_list_fails() {
+    let mut a = Arena::new(open(), Vec3::new(0.0, 0.0, -25.0));
+    let legs = [
+        Leg::reach("far", Place::At(Vec3::new(0.0, 0.0, 25.0)), 3000),
+        Leg::reach("back", Place::At(Vec3::new(0.0, 0.0, -25.0)), 3000),
+    ];
+    let mut d = Driver::new(&legs, quick());
+    for _ in 0..40 {
+        match d.step(&a) {
+            Step::Play(pad) => a.play(pad),
+            other => panic!("{other:?}"),
+        }
+    }
+    d.fail_step(&a, "a death held too long".into());
+    assert_eq!(d.step(&a), Step::Done);
+    let r = d.report().clone();
+    assert_eq!(
+        outcome(&r, "far"),
+        Outcome::Stopped {
+            what: "a death held too long".into()
+        }
+    );
+    assert_eq!(outcome(&r, "back"), Outcome::NotRun);
+    assert!(!r.passed());
+
+    let mut a = Arena::new(open(), Vec3::ZERO);
+    a.foe("stone", Vec3::new(5.0, 0.0, 0.0), 10.0, true);
+    a.groups.push(("yard".into(), vec!["stone".into()]));
+    let legs = [Leg::end_set("the yard", "yard", 3000)];
+    let mut d = Driver::new(&legs, quick());
+    for _ in 0..10 {
+        match d.step(&a) {
+            Step::Play(pad) => a.play(pad),
+            other => panic!("{other:?}"),
+        }
+    }
+    d.fail_step(&a, "a death held too long".into());
+    let r = d.report().clone();
+    let o = outcome(&r, "the yard");
+    assert!(
+        matches!(&o, Outcome::GroupStuck { members, note: Some(n) }
+            if members.iter().any(|m| m.name == "stone") && n == "a death held too long"),
+        "{o}"
+    );
+    assert!(!r.passed());
+}
+
+/// A run that shows no hero past a leg's cap ends the leg stopped rather
+/// than stepping on for ever (the av-drive-core review).
+#[test]
+fn no_hero_past_the_cap_is_stopped_not_a_hang() {
+    let mut a = Arena::new(open(), Vec3::ZERO);
+    a.heroless = true;
+    let legs = [Leg::reach("far", Place::At(Vec3::new(0.0, 0.0, 25.0)), 120)];
+    let r = a.run(&legs, quick(), 400);
+    assert!(
+        matches!(outcome(&r, "far"), Outcome::Stopped { ref what } if what.contains("no hero")),
+        "{r}"
+    );
 }

@@ -351,6 +351,14 @@ impl Driver {
     fn tick(&mut self, s: &dyn Sight) -> Result<Step, Outcome> {
         let now = s.step();
         let Some(hero) = s.hero() else {
+            // No hero to drive (between a swap's two heroes, say): the stick
+            // let go, and the leg's cap still holds, so a run that never
+            // gives him back ends rather than steps on for ever.
+            if now.saturating_sub(self.l().from) >= self.legs[self.at].cap {
+                return Err(Outcome::Stopped {
+                    what: "no hero in the run at the leg's cap".into(),
+                });
+            }
             return Ok(Step::Play(PadOut::STILL));
         };
         let me = hero.pivot;
