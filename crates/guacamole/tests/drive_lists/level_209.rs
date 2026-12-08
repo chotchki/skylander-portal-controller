@@ -394,6 +394,11 @@ pub(super) fn out_of_pad_5s_notch(run: &mut Run, pad: Vec3) {
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_209s_way_past_setup_006_to_the_third_machine_driven() {
+    // The way to Setup_006's end is today's walk on the TV's stream (5489),
+    // which streams 2 to 4 lose before it (Setup_005, the key door's keys);
+    // at its end the session's draws are cut to the list's seed, so the
+    // lists past it play on each stream's own dice (AV.11's area mark,
+    // done here in the test's start).
     let seed = stream_seed(None);
     let named = Named {
         list: "209 past Setup_006",
@@ -402,7 +407,7 @@ fn level_209s_way_past_setup_006_to_the_third_machine_driven() {
         seed,
     };
     let mut stops = Vec::new();
-    let mut run = joined_at_level_8(&mut stops, Some(seed));
+    let mut run = joined_at_level_8(&mut stops, Some(5489));
     let file_y = run.placed(DOOR_CLIMB).1.y;
     let mut legs = vec![Leg::custom(
         "to Setup_006's end (today's walk)",
@@ -428,6 +433,7 @@ fn level_209s_way_past_setup_006_to_the_third_machine_driven() {
             match piece {
                 "setup 006" => {
                     to_setup_006s_end(run, stops);
+                    run.generator = guac_script::Generator::seeded(seed);
                     // Eruptor put back on, as a kid swaps his figures: Tree
                     // Rex's capsule fits no way across the lock tower's top
                     // (the driver's fitted search finds none, `d6.log`).
