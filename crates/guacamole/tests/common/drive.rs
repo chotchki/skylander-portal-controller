@@ -101,8 +101,18 @@ impl Sight for RunSight<'_> {
         let h = self.handle(name)?;
         let actor = run.world.actor(h);
         let id = run.vm.placement_of(h);
+        // A level placement whose script the run's listing leaves off is
+        // added inert (openspec AV.1): in the world, never ticked.
+        let unlisted = run
+            .files
+            .placed
+            .iter()
+            .find(|p| p.name == name && p.obj.unit == LEVEL)
+            .and_then(|p| p.script.as_deref())
+            .is_some_and(|sc| !run.vm.config().whitelist.lists(name, sc));
         let life = match (actor, id) {
             (Some(a), _) if a.removed => Life::Gone,
+            (Some(_), _) if unlisted => Life::Inert,
             (_, Some(i)) if run.vm.removed(i) => Life::Gone,
             (_, Some(i)) if run.vm.asleep(i) => Life::Asleep,
             (Some(_), Some(_)) => Life::Awake,
@@ -337,6 +347,17 @@ pub fn play_with(
             );
         }
         ended = legs.len();
+    }
+    for l in &driver.report().legs[ended..] {
+        println!(
+            "  leg {:<36} {} (step {} +{}, fed {}, fought {})",
+            l.name,
+            l.outcome,
+            l.from,
+            l.steps,
+            l.fed,
+            l.fought.len()
+        );
     }
     let report = driver.report().clone();
     println!(

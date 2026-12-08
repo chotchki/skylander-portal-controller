@@ -14,7 +14,9 @@ const EAST: Vec3 = Vec3::new(136.0, 20.0, 682.3);
 /// South of the first door, the coil's way out.
 const OUT: Vec3 = Vec3::new(136.0, 19.9, 689.0);
 
-/// A lean at the still fence from the corridor's east end, at `z`.
+/// A lean at the still fence from the corridor's east end, at `z`, until
+/// its touch hurts or 300 steps (the old walk's fixed 70-step lean missed
+/// the hurt on stream 1, AS.2379).
 fn lean_at(name: &'static str, z: f32) -> Leg {
     Leg::new(
         name,
@@ -22,7 +24,7 @@ fn lean_at(name: &'static str, z: f32) -> Leg {
             toward: Place::At(Vec3::new(100.0, 23.0, z)),
             until: Cond::Hurt,
         },
-        70,
+        300,
     )
     .holds(Cond::HeroBeyond(Axis::X, 129.4, false))
     .must(Cond::is(FENCE, "waitforactivation"))
