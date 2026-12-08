@@ -221,14 +221,13 @@ fn the_climbs_door(file_y: f32) -> Vec<Leg> {
             900,
         ));
     }
-    legs.push(
-        Leg::until(
-            "the climb's door sinks",
-            Cond::Beyond(DOOR_CLIMB.to_owned(), Axis::Y, file_y - 2.0, true),
-            300,
-        )
-        .must(Cond::All(EYES_2_UP.iter().map(|e| eye_shut(e)).collect())),
-    );
+    // The door sinks once the five are shut inside one countdown (its eyes
+    // open again as it goes down).
+    legs.push(Leg::until(
+        "the climb's door sinks",
+        Cond::Beyond(DOOR_CLIMB.to_owned(), Axis::Y, file_y - 2.0, true),
+        300,
+    ));
     legs
 }
 
