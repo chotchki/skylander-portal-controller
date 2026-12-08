@@ -181,26 +181,43 @@ const EYES_2_UP: [&str; 5] = [
 ];
 const DOOR_CLIMB: &str = "Timer_Door_Template(2)";
 
-/// An eye shut: its hurt check no longer waiting (`damagestate` not 0).
+/// An eye shut by a hit: its `damagestate` 1, held till the door's
+/// countdown runs out (then it goes through the reopening stages back to 0).
+/// Not 0 alone: an eye down before he comes in range reads 0 in `init` and
+/// pops up through 20 and its float stages (`eyes1.log`, stream 1).
 fn eye_shut(eye: &str) -> Cond {
-    Cond::negate(Cond::Local(eye.to_owned(), "damagestate".to_owned(), 0))
+    Cond::Local(eye.to_owned(), "damagestate".to_owned(), 1)
 }
 
-/// From Setup_006's end to the climb's door open: every eye open first (one
-/// the fight's strays shut reopens as its countdown runs out), then each in
-/// turn up the climb, shot from 10 m, each leg inside the countdown; the door
+/// An eye up and waiting for a hit: `damagestate` 0 past its `init`.
+fn eye_up(eye: &str) -> Cond {
+    Cond::All(vec![
+        Cond::Local(eye.to_owned(), "damagestate".to_owned(), 0),
+        Cond::negate(Cond::is(eye, "init")),
+    ])
+}
+
+/// From Setup_006's end to the climb's door open: up the path till every eye
+/// has popped up and waits, then each in turn up the climb, shot from 10 m, each leg inside the countdown; the door
 /// sunk more than 6 m under its file's place (`file_y`).
 pub(super) fn the_climbs_door(file_y: f32) -> Vec<Leg> {
-    let mut legs = vec![Leg::until(
-        "the climb's eyes all open",
-        Cond::All(
-            EYES_2_UP
-                .iter()
-                .map(|e| Cond::Local((*e).to_owned(), "damagestate".to_owned(), 0))
-                .collect(),
+    // Up the path toward (9) till the five have popped up (within 40 ft of
+    // the door they come up).
+    let mut legs = vec![
+        Leg::new(
+            "the climb's eyes all up",
+            Goal::Reach {
+                to: Place::thing(EYES_2_UP[0]),
+                within: Some(6.0),
+            },
+            900,
         ),
-        900,
-    )];
+        Leg::until(
+            "the eyes waiting",
+            Cond::All(EYES_2_UP.iter().map(|e| eye_up(e)).collect()),
+            600,
+        ),
+    ];
     let names = [
         "eye (9), at the climb's foot",
         "eye (8)",
