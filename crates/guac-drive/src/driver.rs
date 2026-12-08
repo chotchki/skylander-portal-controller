@@ -601,8 +601,14 @@ impl Driver {
             Cond::Not(c) => !self.test(s, c),
             // Every part tested, none skipped: a part that watches (a
             // `Rests`) keeps its record each step.
-            Cond::All(v) => v.iter().map(|c| self.test(s, c)).fold(true, |a, b| a && b),
-            Cond::Any(v) => v.iter().map(|c| self.test(s, c)).fold(false, |a, b| a || b),
+            Cond::All(v) => {
+                let each: Vec<bool> = v.iter().map(|c| self.test(s, c)).collect();
+                each.iter().all(|b| *b)
+            }
+            Cond::Any(v) => {
+                let each: Vec<bool> = v.iter().map(|c| self.test(s, c)).collect();
+                each.iter().any(|b| *b)
+            }
         }
     }
 

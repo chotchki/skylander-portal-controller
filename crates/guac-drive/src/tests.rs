@@ -709,6 +709,36 @@ fn a_block_pushed_until_it_rests_against_a_stop() {
     assert!(x > 3.5 && x < 4.1, "against the stop: {x}");
 }
 
+/// A `Rests` inside an `All` keeps its record while an earlier part is
+/// false: the block has stood since the leg began, so the leg ends the step
+/// the lever comes, not 120 steps after it.
+#[test]
+fn a_rest_is_watched_while_the_rest_of_its_all_is_false() {
+    let mut a = Arena::new(open(), Vec3::new(-6.0, 0.0, 5.0));
+    let blk = block(30, Vec3::new(-1.0, 0.0, 4.0), Vec3::new(1.0, 2.0, 6.0));
+    a.add(
+        "block",
+        Vec3::new(0.0, 0.0, 5.0),
+        Kind::Block { heading: 90.0 },
+        Some(blk),
+    );
+    a.add("lever", Vec3::new(5.0, 0.0, -6.0), Kind::Plain, None);
+    a.rules.push((200, lever_done));
+    let legs = [Leg::until(
+        "the lever, the block still",
+        Cond::All(vec![
+            Cond::is("lever", "done"),
+            Cond::Rests("block".into(), 120),
+        ]),
+        600,
+    )];
+    let r = a.run(&legs, quick(), 1000);
+    println!("{r}");
+    let l = r.leg("the lever, the block still").unwrap();
+    assert!(matches!(l.outcome, Outcome::Reached { .. }), "{r}");
+    assert!(l.steps <= 202, "ended {} steps in", l.steps);
+}
+
 #[test]
 fn a_fight_on_the_way_is_fought_and_the_walk_goes_on() {
     let mut a = Arena::new(open(), Vec3::new(0.0, 0.0, -20.0));
