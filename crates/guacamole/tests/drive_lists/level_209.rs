@@ -353,7 +353,19 @@ fn level_209s_way_past_setup_006_to_the_third_machine_driven() {
         },
         &mut |piece, run, stops| {
             match piece {
-                "setup 006" => to_setup_006s_end(run, stops),
+                "setup 006" => {
+                    to_setup_006s_end(run, stops);
+                    // Eruptor put back on, as a kid swaps his figures: Tree
+                    // Rex's capsule fits no way across the lock tower's top
+                    // (the driver's fitted search finds none, `d6.log`).
+                    if run.swapped_from.is_some() {
+                        run.swap_back_with(level_8())
+                            .unwrap_or_else(|h| panic!("{h}"));
+                        for _ in 0..90 {
+                            still(run, stops, [false; 4]);
+                        }
+                    }
+                }
                 "second lock" => {
                     let turns = the_board_won(run, stops, "Lock_Template_4");
                     assert!(turns.is_some(), "the board up by talk");
