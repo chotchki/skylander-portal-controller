@@ -2282,15 +2282,21 @@ fn big_battle_won() -> (Run, Vec<String>) {
     let (mut log, mut last, mut scenes) = (Vec::new(), HashMap::new(), Vec::new());
     let (mut lowest, mut quiet, mut top_ups) = (full, 0, 0u32);
     let done = |run: &Run| removed(run, SETUP_005_CONTROLLER);
-    for _ in 0..40 {
-        top_ups += u32::from(top_up(&mut run, full));
+    // Rounds of 150 steps, his health set back once it's under half (as a
+    // kid eats the battle's food when low), not on the clock: the clock's
+    // 600-step round let a wave fell him inside one once 208's traps drew
+    // their facings from the session's dice (as-loud-meets, AS.2466).
+    for _ in 0..160 {
+        if run.health().is_some_and(|h| h < full * 0.5) {
+            top_ups += u32::from(top_up(&mut run, full));
+        }
         let f = fight_to(
             &mut run,
             &mut stops,
             &SETUP_005_FOES,
             &[SETUP_005_CONTROLLER],
             place,
-            600,
+            150,
             &done,
         );
         lowest = lowest.min(f.health.1);
@@ -2308,11 +2314,12 @@ fn big_battle_won() -> (Run, Vec<String>) {
         }
         assert!(
             run.health().is_some_and(|h| h > 0.0),
-            "he fell at {}",
-            run.steps
+            "he fell at {} at {}",
+            run.steps,
+            run.hero().pivot
         );
         quiet = if changed { 0 } else { quiet + 1 };
-        assert!(quiet < 4, "the big battle stalled: {log:?}");
+        assert!(quiet < 16, "the big battle stalled: {log:?}");
     }
     for (step, n, b) in &log {
         println!("  {step} {n} {b}");
