@@ -181,6 +181,12 @@ impl Driver {
         self.legs.get(self.at).map(|l| l.name)
     }
 
+    /// The leg under way's step cap (a custom piece's, for the run to hold
+    /// it to: the driver doesn't step inside one).
+    pub fn leg_cap(&self) -> Option<u32> {
+        self.legs.get(self.at).map(|l| l.cap)
+    }
+
     /// A [`Step::Custom`]'s end: its outcome is the leg's.
     pub fn custom_done(&mut self, s: &dyn Sight, outcome: Outcome) {
         assert!(self.custom, "no custom piece under way");

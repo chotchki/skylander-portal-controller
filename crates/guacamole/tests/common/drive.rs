@@ -247,7 +247,7 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 
 /// The list played on `run` to its end: each step the driver's pad, its
 /// food, its custom pieces (`custom` by name, returning the leg's outcome;
-/// a panic in one is the leg's unmet). Prints the list's first line, each
+/// a panic in one, or a step past its leg's cap, is the leg's unmet). Prints the list's first line, each
 /// leg as it ends and the report; returns the report.
 pub fn play(
     run: &mut Run,
@@ -294,10 +294,11 @@ pub fn play_with(
                         Some(format!(" {n} {:?} {:?} {}", t.at, t.life, t.behaviour))
                     });
                     println!(
-                        "  trace {} {:?} at {me:?} health {:?}: {pad:?}{}",
+                        "  trace {} {:?} at {me:?} health {:?} {:?}: {pad:?}{}",
                         run.steps,
                         driver.leg_name(),
                         run.health(),
+                        RunSight { run, stops }.scene(),
                         watched.unwrap_or_default()
                     );
                 }
@@ -324,7 +325,10 @@ pub fn play_with(
             }
             Step::Feed(hp) => set_health(run, hp),
             Step::Custom(piece) => {
-                let o = match catch_unwind(AssertUnwindSafe(|| custom(piece, run, stops))) {
+                run.piece_cap = driver.leg_cap().map(|cap| (piece, run.steps + cap));
+                let o = catch_unwind(AssertUnwindSafe(|| custom(piece, run, stops)));
+                run.piece_cap = None;
+                let o = match o {
                     Ok(o) => o,
                     Err(p) => Outcome::Unmet {
                         cond: format!("{piece}: {}", panic_text(p.as_ref())),
