@@ -147,3 +147,10 @@ A dying creature (its solid meeting actors no more) with nothing under it in the
 #### Scenario: Level 208's Setup_004 ledge
 - **WHEN** a death blow knocks an Ice Chompy off the ledge into the void
 - **THEN** it takes itself off within a few dozen steps, the controller comes off and jump pads (4) and (5) turn on
+
+### Requirement: A thrown thing in flight touches by its solid as its file lays it
+A launched actor (a shot or a thrown thing in flight) SHALL answer the scripts' touch with its solid turned by the solid's own angles as well as its own, so a spear whose capsule lies along it meets what it flies into at its own height, not a pole standing over it.
+
+#### Scenario: Chill's first throw on 213
+- **WHEN** Chill stands at anchor A facing `gourd_01(10)`, then `pottery_2(5)`, and throws once
+- **THEN** each breaks on that throw, as the oracle's do

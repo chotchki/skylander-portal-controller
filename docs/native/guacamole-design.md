@@ -1627,6 +1627,14 @@ AF_UNIX on the Mac and TCP on Windows, where the client says "Mac only until the
 Every Giants address the harness reads is the 01.00 EBOOT's, so each reader checks PINE's title and
 `APP_VER` (`BLUS30968`, `01.00`) first.
 
+A pause every flip is not a free read (AS.2331, 2026-12-08, as-fly-oracle). The game measures each
+frame's host time and clamps it at three times its rate, so the frame after a pause runs a long step:
+read at every flip, Chill's spear turned 72 degrees a frame where its script writes 24 times the
+frame-rate scale, moved about 1.1 m a frame, and from one spot broke a gourd it leaves standing at
+real timing (3 of 3). `goto`'s Read at every flip also starved the portal's link until the game reset
+the portal and the hero left it. So an outcome is read at real timing, a pause before the act and one
+after it, and a path one pause a boot.
+
 ### What draws random numbers (AF.8)
 
 Found in the EBOOT with Ghidra, then checked live and in three savestates; the addresses are
