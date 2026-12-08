@@ -1389,14 +1389,14 @@ mod tests {
         assert!(lines(&mut app).is_empty(), "{:?}", lines(&mut app));
         // A placement no listing names, woken by the fight's creature.
         let c = creature(&app);
-        let w = app.world_mut();
-        let mut rt = w.resource_mut::<ScriptRuntime>();
         let off = 0x7fff_0000_0001;
-        rt.vm.set_whitelist(guac_script::Whitelist::only(&[], &[]));
-        rt.vm.add(off, "AV1_Unlisted", 0);
-        assert!(rt.vm.is_inert_handle(off));
-        rt.vm.note_woken(c, off);
-        drop(rt);
+        {
+            let mut rt = app.world_mut().resource_mut::<ScriptRuntime>();
+            rt.vm.set_whitelist(guac_script::Whitelist::only(&[], &[]));
+            rt.vm.add(off, "AV1_Unlisted", 0);
+            assert!(rt.vm.is_inert_handle(off));
+            rt.vm.note_woken(c, off);
+        }
         let got = lines(&mut app);
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("woken AV1_Unlisted ("), "{got:?}");
