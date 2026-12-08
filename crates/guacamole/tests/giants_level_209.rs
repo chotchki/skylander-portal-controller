@@ -506,6 +506,11 @@ fn fight_to(
     let (mut pressed, start) = (0u32, run.steps);
     let (mut route, mut routed, mut next): (Vec<Vec3>, u32, usize) = (Vec::new(), 0, 0);
     let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    // Pinned on a corner with no foe in the way (pushing, not moving for
+    // 45 played steps): 40 steps sideways, a side each time, then routed
+    // again. A rule elsewhere can move where he comes in by centimetres
+    // (AS.2407's pieces moved Setup_005's fight; the av-loud-inert-review).
+    let (mut anchor, mut side, mut aside): (Option<(u32, Vec3)>, f32, u32) = (None, 1.0, 0);
     loop {
         for n in foes.iter().chain(watch) {
             let b = behaviour(run, n);
@@ -584,7 +589,23 @@ fn fight_to(
         } else {
             0
         };
-        let to = if pressed > 240 {
+        if near.is_some() || far <= 2.5 || aside > 0 {
+            anchor = None;
+        } else {
+            match anchor {
+                Some((_, p)) if flat(me, p) > 0.25 => anchor = Some((fought.played, me)),
+                Some((at, _)) if fought.played >= at + 45 => {
+                    (aside, side, anchor, routed) = (40, -side, None, 0);
+                }
+                Some(_) => {}
+                None => anchor = Some((fought.played, me)),
+            }
+        }
+        let to = if aside > 0 {
+            aside -= 1;
+            let d = Vec3::new(aim.x - me.x, 0.0, aim.z - me.z).normalize_or_zero();
+            me + Vec3::new(-d.z, 0.0, d.x) * side * 4.0
+        } else if pressed > 240 {
             if pressed > 270 {
                 pressed = 0;
             }
