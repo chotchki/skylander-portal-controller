@@ -920,8 +920,8 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     },
     crate::off_list::Excused {
         what: "Cannon_Blocker",
-        why: "held by the intro, unread",
-        owner: "AV.30",
+        why: "held by the intro; the switch block's stop, unread",
+        owner: "AS.2481",
     },
     crate::off_list::Excused {
         what: "Collectable_Fairy_Template(2)",
