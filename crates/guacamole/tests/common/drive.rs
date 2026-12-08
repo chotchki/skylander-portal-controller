@@ -3,7 +3,9 @@
 //! returns its report. The pad goes in as the walks put theirs: the view
 //! turned to the driver's world heading and the stick pushed straight up
 //! it. A step that panics (the death census, a script's assert) ends the
-//! leg under way, diagnosed by the driver with the panic's text.
+//! leg under way, diagnosed by the driver with the panic's text. A lobber's
+//! sticky bomb stuck on him is shaken off by the top face mashed, as a kid
+//! answers its prompt ([`super::shaking`], openspec AS.2390).
 //!
 //! The driver never puts, sets or skips: a list's start, if it isn't the
 //! level's own, is the test's, said in the test.
@@ -308,7 +310,8 @@ pub fn play_with(
                 }
                 run.bench.pads[0] = Pad {
                     stick: Stick::new(0.0, if pad.heading.is_some() { pad.push } else { 0.0 }),
-                    actions: pad.actions,
+                    // A stuck bomb shaken off as a kid does (AS.2390).
+                    actions: super::shaking(run, pad.actions),
                     connected: true,
                 };
                 match catch_unwind(AssertUnwindSafe(|| {

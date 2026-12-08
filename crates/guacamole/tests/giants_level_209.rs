@@ -97,6 +97,13 @@ fn step_shoulders(
     actions: [bool; 4],
     shoulders: [bool; 4],
 ) {
+    // A stuck bomb shaken off as a kid does (openspec AS.2390), unless the
+    // test lets it blow.
+    let actions = if LET_BOMBS_BLOW.get() {
+        actions
+    } else {
+        shaking(run, actions)
+    };
     run.bench.pads[0] = Pad {
         stick,
         actions,
@@ -108,6 +115,12 @@ fn step_shoulders(
         ..PadRest::default()
     };
     stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+}
+
+thread_local! {
+    /// Set by a test that lets a stuck bomb blow on him (openspec AS.2390);
+    /// otherwise every step shakes one off as a kid does ([`shaking`]).
+    static LET_BOMBS_BLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn still(run: &mut Run, stops: &mut Vec<String>, actions: [bool; 4]) {
@@ -3635,4 +3648,110 @@ fn setup_006_won(stops: &mut Vec<String>, stream: Option<u32>) -> Run {
         run.health()
     );
     run
+}
+
+/// openspec AS.2480: every jump pad 209 places awake, found by its script
+/// and not its name (`PvP_JumpPad_NORMAL(1)`, `(2)`, `(3)` and `(5)` stood
+/// inert before, named by no list; `(4)`, woken by its activator past
+/// Setup_003, has no range of its own and is the key ledge's test's), met
+/// from the first area's set-down: walked over along its own facing, it
+/// throws him up and lands him on ground he walks on from. Where each sends
+/// him printed.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_every_jump_pad_throws() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area(None, &mut stops);
+    let pads = pads::placed_running(&run, "/PR_PvP_jumpPad.ai");
+    println!("{} pads standing awake: {pads:?}", pads.len());
+    for n in [1, 2, 3, 5] {
+        let name = format!("PvP_JumpPad_NORMAL({n})");
+        assert!(pads.contains(&name), "{name} in {pads:?}");
+    }
+    let full = run.health().unwrap() as i32;
+    let met = pads::throw_each(&mut run, &mut stops, &pads, full);
+    assert_eq!(met.len(), pads.len());
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.2390: Setup_001's lobber's bombs that meet him stick
+/// (`PandoranLobber_BombSticky`, listed on 209 as on 203). From the first
+/// area's set-down, its five Chompies fought down first (any bomb on him
+/// shaken off meanwhile); then standing still in the lobber's sight with his
+/// health set full, a bomb that sticks is let blow, and it hurts him; then
+/// the next is shaken off by the top face mashed, as a kid answers its
+/// prompt, and goes without hurting him. Unlisted, a bomb that met him stood
+/// on him inert and none hurt him.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_lobbers_sticky_bomb_blows_on_a_still_hero_and_shakes_off() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area(None, &mut stops);
+    let chompies = &SETUP_001_FOES[1..];
+    let lobber = SETUP_001_FOES[0];
+    let at = Vec3::new(134.0, 19.8, 705.0);
+    let f = fight_to(
+        &mut run,
+        &mut stops,
+        chompies,
+        &[lobber],
+        at,
+        6000,
+        &|r: &Run| chompies.iter().all(|n| behaviour(r, n) == "removed"),
+    );
+    assert!(f.ended, "the Chompies beaten: {:?}", run.health());
+    let full = 290;
+    let blow = |run: &mut Run, stops: &mut Vec<String>, shake: bool| {
+        LET_BOMBS_BLOW.set(!shake);
+        if let Some(m) = run.minion {
+            guacamole::scripts::set_health(&mut run.vm, m, full);
+        }
+        let mut was_stuck = false;
+        let mut out = None;
+        for _ in 0..4000u32 {
+            let before = run.health();
+            // Turned to the lobber, standing: its throws come in.
+            run.bench.view = heading_to(run.hero().pivot, run.at(lobber));
+            run.bench.hold_view = true;
+            still(run, stops, [false; 4]);
+            let now = sticky_on_him(run);
+            if was_stuck && !now {
+                out = Some((before, run.health()));
+                break;
+            }
+            was_stuck = now;
+        }
+        LET_BOMBS_BLOW.set(false);
+        out
+    };
+    // Let blow, until one hurts (his armour can turn a blast, AS.992).
+    let mut blasts = Vec::new();
+    for _ in 0..3 {
+        let b = blow(&mut run, &mut stops, false);
+        println!("let blow: {b:?} at step {}", run.steps);
+        let Some((Some(before), after)) = b else {
+            panic!("a bomb stuck on him and went: {b:?}")
+        };
+        blasts.push((before, after));
+        if after.is_none_or(|a| a < before) {
+            break;
+        }
+    }
+    assert!(
+        blasts
+            .iter()
+            .any(|(b, a)| a.is_none_or(|a| a < *b)),
+        "a stuck bomb let blow hurt him: {blasts:?}"
+    );
+    let b = blow(&mut run, &mut stops, true);
+    println!("shaken off: {b:?} at step {}", run.steps);
+    let Some((Some(before), Some(after))) = b else {
+        panic!("a bomb stuck on him and went: {b:?}")
+    };
+    assert_eq!(before, after, "the shaken-off bomb didn't hurt him");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
 }

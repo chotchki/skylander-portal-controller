@@ -1664,6 +1664,26 @@ pub struct Setup {
 /// own (an Ice Chompy's 51 steps on the floor).
 pub const DEATH_BOUND: u32 = 1200;
 
+/// Whether a lobber's sticky bomb is stuck on him now (openspec AS.2390): a
+/// live clone of `PandoranLobber_BombSticky`, which only ever spawns stuck on
+/// a hero (one hero on the bench).
+pub fn sticky_on_him(run: &Run) -> bool {
+    run.world.clones().into_iter().any(|h| {
+        run.world.name(h) == "PandoranLobber_BombSticky"
+            && run.world.actor(h).is_some_and(|a| !a.removed)
+    })
+}
+
+/// `actions` with a kid's answer to a stuck bomb's prompt (openspec AS.2390):
+/// while one is on him the top face mashed, four steps on and four off, the
+/// gesture its manager asks; otherwise as given.
+pub fn shaking(run: &Run, mut actions: [bool; 4]) -> [bool; 4] {
+    if sticky_on_him(run) {
+        actions[3] = run.steps % 8 < 4;
+    }
+    actions
+}
+
 /// Whether `behaviour` is a creature's death by its name (a Cyclops's
 /// isn't: [`Run::census_deaths`] also counts `disabled` with contact off).
 pub fn is_death(behaviour: &str) -> bool {

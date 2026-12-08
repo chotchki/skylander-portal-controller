@@ -1060,3 +1060,26 @@ fn level_214s_kills_drop_food_that_lands_and_heals() {
     assert!(health >= 200.0, "100 more: {health}");
     assert!(stops.is_empty(), "{stops:#?}");
 }
+
+/// openspec AS.2480: every jump pad 214 places awake, found by its script
+/// and not its name (`PvP_JumpPad_NORMAL(1)` stood inert before, held by the
+/// intro and named by no list), met once the intro has handed him over:
+/// walked over along its own facing, it throws him up and lands him on
+/// ground he walks on from. Where each sends him printed.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_214s_every_jump_pad_throws() {
+    println!("load at start: {}", load());
+    let (mut run, mut stops) = joined_214();
+    let pads = pads::placed_running(&run, "/PR_PvP_jumpPad.ai");
+    println!("{} pads standing awake: {pads:?}", pads.len());
+    assert!(
+        pads.iter().any(|p| p == "PvP_JumpPad_NORMAL(1)"),
+        "{pads:?}"
+    );
+    let full = run.health().unwrap() as i32;
+    let met = pads::throw_each(&mut run, &mut stops, &pads, full);
+    assert_eq!(met.len(), pads.len());
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
