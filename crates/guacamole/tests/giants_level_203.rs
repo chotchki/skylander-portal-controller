@@ -35,6 +35,9 @@ thread_local! {
     /// This test's walk stands among Setup_010's first Chompies until one
     /// bites (openspec AS.2150, [`level_203s_setup_010s_chompies_bite_a_hero_who_stands_among_them`]).
     static STAND_FOR_A_BITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This test's run draws from this stream, whatever `GUAC_TEST_STREAM`
+    /// says ([`Setup::stream`], openspec AS.2330).
+    static STREAM: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     /// The story save session a host's run serves after each step, as the
     /// TV's save system does, with the store's rows: none where a test
     /// doesn't ask for it (openspec AS.1821).
@@ -53,6 +56,7 @@ fn setup() -> Setup {
         posed_rigs: true,
         static_nodes: true,
         placements: if LOCK_PLAYED.get() { &[LOCK] } else { &[] },
+        stream: STREAM.get(),
         ..Setup::default()
     }
 }
@@ -467,6 +471,53 @@ fn fight_first(
     cap: u32,
     done: &dyn Fn(&Run) -> bool,
 ) -> Fought {
+    fight_with(run, stops, first, foes, watched, goal, cap, done, None)
+}
+
+/// [`fight_to`] as a kid fights it with a thrower who keeps clear: he
+/// stands about `standoff` m off the nearest foe, backing off a foe come
+/// closer than a metre inside it and turning to face it, and throws from
+/// there (openspec AS.2330: Eruptor's lob, whose solid doesn't meet actors,
+/// passes a foe it's thrown from against, as the flag reads).
+#[allow(clippy::too_many_arguments)]
+fn fight_clear_to(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    foes: &[&str],
+    watched: &[&str],
+    goal: Vec3,
+    cap: u32,
+    done: &dyn Fn(&Run) -> bool,
+    standoff: f32,
+) -> Fought {
+    let first = |_: &Run| Vec::new();
+    fight_with(
+        run,
+        stops,
+        &first,
+        foes,
+        watched,
+        goal,
+        cap,
+        done,
+        Some(standoff),
+    )
+}
+
+/// [`fight_first`], pressing into the nearest foe, or with `standoff`
+/// keeping clear of it ([`fight_clear_to`]).
+#[allow(clippy::too_many_arguments)]
+fn fight_with(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    first: &dyn Fn(&Run) -> Vec<Vec3>,
+    foes: &[&str],
+    watched: &[&str],
+    goal: Vec3,
+    cap: u32,
+    done: &dyn Fn(&Run) -> bool,
+    standoff: Option<f32>,
+) -> Fought {
     let mut fought = Fought::default();
     let hp = run.health().unwrap_or(0.0);
     fought.health = (hp, hp);
@@ -558,6 +609,31 @@ fn fight_first(
                 .copied()
                 .unwrap_or(target)
         };
+        // Keeping clear: inside the band he backs off or stands, turning
+        // to face the foe with a push past the stick's dead zone.
+        if let (Some(d), Some(at)) = (standoff, near)
+            && far <= d + 0.5
+        {
+            let toward = (at.x - me.x).atan2(at.z - me.z).to_degrees();
+            let off = (toward - run.hero().facing + 540.0).rem_euclid(360.0) - 180.0;
+            let (view, push) = if far < d - 1.0 {
+                (toward + 180.0, 1.0)
+            } else if off.abs() > 20.0 {
+                (toward, 0.3)
+            } else {
+                (toward, 0.0)
+            };
+            run.bench.view = view;
+            run.bench.hold_view = true;
+            let swing = run.steps.is_multiple_of(20);
+            step(
+                run,
+                stops,
+                Stick::new(0.0, push),
+                [swing, false, false, false],
+            );
+            continue;
+        }
         pressed = if near.is_some() && far <= 2.5 {
             pressed + 1
         } else {
@@ -1304,7 +1380,9 @@ fn to_the_second_gate(stops: &mut Vec<String>) -> (Run, Fought) {
         }
         behaviour(run, GATE_3) != "wait to be opened"
     };
-    let fought = fight_to(
+    // Eruptor keeps clear of the swarmers and lobs (AS.2330): pressed
+    // against one, his lob flies on through it.
+    let fought = fight_clear_to(
         &mut run,
         stops,
         &FOES_3,
@@ -1312,6 +1390,7 @@ fn to_the_second_gate(stops: &mut Vec<String>) -> (Run, Fought) {
         Vec3::new(-41.0, 0.3, -305.0),
         9000,
         &gate,
+        2.5,
     );
     let shields: Vec<String> = shields.into_inner().into_values().collect();
     println!("shields {shields:?}");
@@ -1335,6 +1414,20 @@ fn to_the_second_gate(stops: &mut Vec<String>) -> (Run, Fought) {
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_203s_past_the_lower_gate_to_the_second_gate_by_his_own_play() {
+    past_the_lower_gate_to_the_second_gate();
+}
+
+/// The same walk on the session's draw stream 1 (openspec AS.2330), where
+/// the yard is dearest: pressed into the swarmers as before, Eruptor's lobs
+/// passing them, it took three top-ups; standing clear, one.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_past_the_lower_gate_to_the_second_gate_on_another_stream() {
+    STREAM.set(Some(1));
+    past_the_lower_gate_to_the_second_gate();
+}
+
+fn past_the_lower_gate_to_the_second_gate() {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
     let (mut run, out) = to_the_second_gate(&mut stops);
@@ -1348,9 +1441,11 @@ fn level_203s_past_the_lower_gate_to_the_second_gate_by_his_own_play() {
     assert!(out.ended, "the second gate opened");
     // AS.1261: level-1 Eruptor doesn't win the yard on his own health: with
     // no top-up, from 290 at the stretch's start, the lobbers' bombs (55-56)
-    // and the swarmers' swings (28-33) took him out. One top-up is the debt
-    // this test carries, bounded so a harder yard shows.
-    assert!(out.topped <= 1, "the yard's top-ups: {}", out.topped);
+    // and the swarmers' swings (28-33) took him out. The top-ups are the debt
+    // this test carries, bounded so a harder yard shows: one or two over the
+    // five draw streams, on f6af0773's driver and engine (1, 2, 1, 2, 1) and
+    // on this one (AS.2330: 1, 1, 2, 2, 1).
+    assert!(out.topped <= 2, "the yard's top-ups: {}", out.topped);
     assert_eq!(behaviour(&run, GATE_3), "lower spikes");
     for f in FOES_3 {
         assert!(first_in(&out.log, f, &["removed"]).is_some(), "{f} beaten");

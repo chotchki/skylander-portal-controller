@@ -81,22 +81,19 @@ fn taken(run: &Run, name: &str) -> bool {
 }
 
 /// `who` past 205's intro (skipped) and into the round room by its door,
-/// then put `dist` m from [`TRUNK`] on the line to [`HER_SPOT`] (or walked
-/// into it until held, for `None`): the step the trunk breaks under attack 1
-/// pressed every 40 steps with the view on it, within `cap` steps.
-fn throws_at_the_trunk(who: Character, dist: Option<f32>, cap: u32) -> Option<u32> {
-    let mut stops = Vec::new();
-    let mut run = joined(&mut stops, Some(who));
+/// settled there.
+fn in_the_room(stops: &mut Vec<String>, who: Character) -> Run {
+    let mut run = joined(stops, Some(who));
     for k in 0..400u32 {
         still(
             &mut run,
-            &mut stops,
+            stops,
             [false, false, false, k > 120 && k % 20 == 10],
         );
     }
     run.put(run.placed(ROOM_DOOR).1, 0.0);
     let inside = (0..600u32).find(|_| {
-        still(&mut run, &mut stops, [false; 4]);
+        still(&mut run, stops, [false; 4]);
         run.hero().pivot.y < -250.0
     });
     assert!(
@@ -105,8 +102,18 @@ fn throws_at_the_trunk(who: Character, dist: Option<f32>, cap: u32) -> Option<u3
         run.hero().pivot
     );
     for _ in 0..120 {
-        still(&mut run, &mut stops, [false; 4]);
+        still(&mut run, stops, [false; 4]);
     }
+    run
+}
+
+/// `who` past 205's intro (skipped) and into the round room by its door,
+/// then put `dist` m from [`TRUNK`] on the line to [`HER_SPOT`] (or walked
+/// into it until held, for `None`): the step the trunk breaks under attack 1
+/// pressed every 40 steps with the view on it, within `cap` steps.
+fn throws_at_the_trunk(who: Character, dist: Option<f32>, cap: u32) -> Option<u32> {
+    let mut stops = Vec::new();
+    let mut run = in_the_room(&mut stops, who);
     let trunk = run.at(TRUNK);
     let toward = |run: &mut Run| {
         let me = run.hero().pivot;
@@ -301,6 +308,169 @@ fn the_arrival_scenes_mechanic_wears_his_hat_from_his_first_step() {
     );
     assert!(hat.is_some(), "his own hat on him");
     assert_eq!(scale, [155.0; 3], "his script's 155 %");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// The round room's pinata nearest its middle, then the rest of its
+/// breakables, broken in turn until the loot system's draw drops a coin.
+const ROOM_BREAKABLES: [&str; 9] = [
+    "pinata(4)",
+    "mabu_trunk(2)",
+    "mabu_trunk(19)",
+    "barrel_clown_intact(26)",
+    "barrel_clown_intact(27)",
+    "barrel_clown_intact(28)",
+    "pinata(6)",
+    "mabu_trunk(18)",
+    "barrel_clown_intact(29)",
+];
+
+/// A breakable of the round room broken: the hero put 2.6 m off it toward
+/// the room's middle, his first attack pressed with his view on it; where
+/// that doesn't break it in 90 steps (something stands between), from the
+/// next of eight headings round it. The step it broke at.
+fn break_in_the_room(run: &mut Run, stops: &mut Vec<String>, name: &str) -> Option<u32> {
+    let at = run.at(name);
+    let middle = run.at("trg_lvl_205_boat_chamber");
+    let toward = (middle.x - at.x).atan2(middle.z - at.z);
+    let mut k = 0;
+    for turn in 0..8 {
+        let a = toward + turn as f32 * std::f32::consts::FRAC_PI_4;
+        run.put(at + Vec3::new(a.sin(), 0.0, a.cos()) * 2.6, 0.0);
+        for _ in 0..40 {
+            still(run, stops, [false; 4]);
+        }
+        for j in 0..90u32 {
+            let me = run.hero().pivot;
+            run.bench.view = (at.x - me.x).atan2(at.z - me.z).to_degrees();
+            run.bench.hold_view = true;
+            still(run, stops, [j % 30 < 4, false, false, false]);
+            k += 1;
+            if taken(run, name) {
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
+/// Each new clone's name, last place, last alpha and the step it went,
+/// over `steps` steps of standing still.
+type Seen = std::collections::BTreeMap<guac_script::Handle, (String, Vec3, u32, Option<u32>)>;
+fn watch_clones(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    before: &std::collections::BTreeSet<guac_script::Handle>,
+    seen: &mut Seen,
+    steps: u32,
+) {
+    for k in 0..steps {
+        still(run, stops, [false; 4]);
+        for h in run.world.clones() {
+            if before.contains(&h) {
+                continue;
+            }
+            let name = run.world.name(h).to_owned();
+            let e = seen.entry(h).or_insert((name, Vec3::ZERO, 255, None));
+            match run.world.actor(h).filter(|a| !a.removed) {
+                Some(a) => (e.1, e.2) = (a.position, a.tint & 0xff),
+                None => {
+                    e.3.get_or_insert(k);
+                }
+            }
+        }
+    }
+}
+
+/// openspec AS.2332: a pinata broken in the round room. Its candy (the
+/// `food_bonbon` pieces, its archetype's debris set: no script, so no
+/// health in them; no breakable on 205 produces food) is thrown off at
+/// 60-75 ft/s with level contact off by its own files, fades out and is gone
+/// 1.5 s on, as the destructibles system makes every debris piece. A coin
+/// the loot system drops from the room's breakables (a draw: broken in turn
+/// until one drops) lands on the room's floor near what dropped it, and a
+/// hero beside it picks it up (one drops on the default stream).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_round_room_pinata_scatters_fading_candy_and_its_coin_is_picked_up() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_room(&mut stops, hero("026_StealthElf", 26));
+    let middle = run.at("trg_lvl_205_boat_chamber");
+    let floor = run.at(ROOM_BREAKABLES[0]).y;
+    let mut coins = Vec::new();
+    for (i, name) in ROOM_BREAKABLES.iter().enumerate() {
+        let before: std::collections::BTreeSet<_> = run.world.clones().into_iter().collect();
+        let from = run.at(name);
+        let broke = break_in_the_room(&mut run, &mut stops, name);
+        assert!(broke.is_some(), "{name} broken");
+        let mut seen = Seen::new();
+        watch_clones(&mut run, &mut stops, &before, &mut seen, 150);
+        if i == 0 {
+            let candy: Vec<_> = seen
+                .iter()
+                .filter(|(_, e)| e.0.contains("bonbon"))
+                .collect();
+            println!(
+                "{name} broken at {broke:?}; candy {:?}",
+                candy
+                    .iter()
+                    .map(|(_, e)| (&e.0, e.2, e.3))
+                    .collect::<Vec<_>>()
+            );
+            assert!(!candy.is_empty(), "its candy thrown");
+            // Level contact off by its files: every piece leaves the room
+            // through its wall or floor as it fades, 12-16 m under the floor
+            // when it goes (AS.2450 asks the original). Swept against the
+            // level, those that meet the wall stop there.
+            assert!(
+                candy.iter().all(|(_, e)| e.1.y < floor - 5.0),
+                "candy past the room's floor: {:?}",
+                candy.iter().map(|(_, e)| e.1).collect::<Vec<_>>()
+            );
+            for (h, (name, _, alpha, gone)) in &candy {
+                assert!(
+                    run.vm.placement_of(**h).is_none(),
+                    "{name} runs no script: no health in it"
+                );
+                assert!(
+                    gone.is_some_and(|k| k <= 100) && *alpha <= 0x10,
+                    "{name} faded out ({alpha:#x}) and gone 1.5 s on: {gone:?}"
+                );
+            }
+        }
+        coins.extend(
+            seen.iter()
+                .filter(|(_, e)| e.0.contains("Coin") && e.3.is_none())
+                .map(|(h, e)| (*h, e.0.clone(), e.1, from)),
+        );
+        if !coins.is_empty() {
+            println!("a coin from {name}: {coins:?}");
+            break;
+        }
+    }
+    // The draw drops one on the default stream; on another it may drop
+    // none from all nine (stream 3).
+    println!("coins {coins:?}");
+    assert!(
+        !coins.is_empty() || std::env::var("GUAC_TEST_STREAM").is_ok(),
+        "a coin dropped in the room"
+    );
+    for (h, name, at, from) in coins {
+        let flat = Vec3::new(at.x - from.x, 0.0, at.z - from.z).length();
+        assert!(
+            (at.y - floor).abs() < 0.3 && flat < 5.0,
+            "{name} rests on the room's floor by what dropped it: {at}"
+        );
+        let toward_middle = Vec3::new(middle.x - at.x, 0.0, middle.z - at.z).normalize();
+        run.put(Vec3::new(at.x, floor, at.z) + toward_middle * 0.9, 0.0);
+        let got = (0..120u32).find(|_| {
+            still(&mut run, &mut stops, [false; 4]);
+            run.world.actor(h).is_none_or(|a| a.removed)
+        });
+        assert!(got.is_some(), "{name} picked up by a hero beside it");
+    }
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
