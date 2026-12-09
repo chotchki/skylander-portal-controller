@@ -3543,9 +3543,10 @@ impl ScriptWorld {
         if s.refuses_restart() {
             return Answer::Skip;
         }
+        let from = s.actor;
         s.actor = actor;
         s.restart();
-        self.seq_index.restarted(&self.sequences, i);
+        self.seq_index.restarted(&self.sequences, i, from);
         self.restarts.push(i as u32);
         self.whole_replaces(i);
         // A sound's copy started over is a new play (openspec AR.9).

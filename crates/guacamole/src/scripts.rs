@@ -9207,9 +9207,114 @@ mod tests {
         // A one-shot started again (a script's handle to an old copy) runs
         // and is found again.
         world.sequences[4].restart();
-        world.seq_index.restarted(&world.sequences, 4);
+        world.seq_index.restarted(&world.sequences, 4, 8);
         assert_eq!(world.running_sequences(), [0, 4]);
         assert!(world.sequences_on(8).contains(&4));
+    }
+
+    /// openspec AV.15 (its review): what each reader of an actor's sequences
+    /// and of the running ones answers off the index is what a walk of the
+    /// whole list answers, over thousands of random starts, stops, plays
+    /// started again (a stopped copy played on another actor among them,
+    /// as `play_on` does) and steps. The readers: the latest copy of a
+    /// template on him (a clip's member read, `last_clip`), his latest of a
+    /// template still playing (a play of a clip on him), his first one
+    /// playing (`whole_replaces`), his last one of any template (a held
+    /// pose), a template's copies playing anywhere (a sound's limit) and
+    /// the running ones (the step's advance).
+    #[test]
+    fn the_sequences_index_answers_as_a_walk_of_the_whole_list() {
+        let mut world = ScriptWorld::new(
+            &Files::default(),
+            &HashMap::new(),
+            headless_objects(&HashMap::new()),
+        );
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut roll = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let (actors, templates) = ([7u64, 8, 9], [1i32, 2, 3]);
+        for round in 0..6000 {
+            match roll(10) {
+                0..=3 => {
+                    let actor = actors[roll(3) as usize];
+                    let template = templates[roll(3) as usize];
+                    world.sequences.push(Sequence {
+                        actor,
+                        template: Value::Int(template),
+                        length: 0.05 + roll(30) as f32 / 60.0,
+                        time: 0.0,
+                        rate: 100.0,
+                        looping: roll(8) == 0,
+                        stopped: false,
+                        done: false,
+                        blend: 100.0,
+                        kind: 0,
+                        layered: false,
+                        allow_restart: roll(2) == 0,
+                        ping_pong: false,
+                        back: false,
+                    });
+                }
+                4 if !world.sequences.is_empty() => {
+                    let i = roll(world.sequences.len() as u64) as usize;
+                    world.sequences[i].stopped = true;
+                }
+                5 if !world.sequences.is_empty() => {
+                    // A play of a sequence: itself while it's his or
+                    // stopped, as `play_on` starts it again.
+                    let i = roll(world.sequences.len() as u64) as usize;
+                    let actor = actors[roll(3) as usize];
+                    let s = &world.sequences[i];
+                    if s.actor == actor || s.stopped {
+                        world.start_again(i, actor);
+                    }
+                }
+                _ => world.advance(1.0 / 60.0, &mut NoEngine),
+            }
+            let seqs = world.sequences.clone();
+            let whole = |a: Handle| -> Vec<usize> {
+                (0..seqs.len()).filter(|&i| seqs[i].actor == a).collect()
+            };
+            for &a in &actors {
+                let (on, all) = (world.sequences_on(a), whole(a));
+                for t in templates.map(Value::Int) {
+                    let latest =
+                        |l: &[usize]| l.iter().rev().copied().find(|&i| seqs[i].template == t);
+                    assert_eq!(
+                        latest(&on),
+                        latest(&all),
+                        "round {round}: latest {t:?} on {a}"
+                    );
+                    let playing = |l: &[usize]| {
+                        l.iter()
+                            .rev()
+                            .copied()
+                            .find(|&i| seqs[i].template == t && seqs[i].plays())
+                    };
+                    assert_eq!(
+                        playing(&on),
+                        playing(&all),
+                        "round {round}: playing {t:?} on {a}"
+                    );
+                }
+                let first = |l: &[usize]| l.iter().copied().find(|&i| seqs[i].plays());
+                assert_eq!(
+                    first(&on),
+                    first(&all),
+                    "round {round}: first playing on {a}"
+                );
+                let last = |l: &[usize]| l.iter().rev().copied().find(|&i| seqs[i].length > 0.0);
+                assert_eq!(last(&on), last(&all), "round {round}: last on {a}");
+            }
+            let running: Vec<usize> = (0..seqs.len())
+                .filter(|&i| !seqs[i].done && !seqs[i].stopped)
+                .collect();
+            assert_eq!(world.running_sequences(), running, "round {round}");
+        }
     }
 
     /// openspec AS.54: a level's first encounter walks its placements that

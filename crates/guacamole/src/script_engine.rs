@@ -899,9 +899,12 @@ impl SeqIndex {
     fn add(&mut self, seqs: &[Sequence], i: usize) {
         let s = &seqs[i];
         let list = self.by_actor.entry(s.actor).or_default();
+        // An older copy of the template that's done or stopped goes: `i` is
+        // later. A later one stays, whatever it is: `i` may be an old copy
+        // started again ([`SeqIndex::restarted`]).
         list.retain(|&j| {
             let o = &seqs[j as usize];
-            j as usize == i
+            j as usize >= i
                 || (o.actor == s.actor && (o.template != s.template || !(o.done || o.stopped)))
         });
         let at = i as u32;
@@ -919,14 +922,36 @@ impl SeqIndex {
         self.indexed = seqs.len();
     }
 
-    /// Sequence `i` started again, perhaps on another actor.
-    pub fn restarted(&mut self, seqs: &[Sequence], i: usize) {
+    /// Sequence `i` started again, on `from` before, perhaps on another
+    /// actor now. Off `from`, his latest copy of its template is an older
+    /// one again, which a later copy may have pruned: it's found again, a
+    /// walk back from `i` that a stopped copy played on another actor alone
+    /// pays (the review's differential test).
+    pub fn restarted(&mut self, seqs: &[Sequence], i: usize, from: Handle) {
         if i >= self.indexed {
             return;
         }
         self.add(seqs, i);
         if !self.running.contains(&(i as u32)) {
             self.running.push(i as u32);
+        }
+        let t = seqs[i].template;
+        if from != seqs[i].actor {
+            let list = self.by_actor.entry(from).or_default();
+            let kept = list.iter().any(|&j| {
+                let o = &seqs[j as usize];
+                o.actor == from && o.template == t
+            });
+            if !kept
+                && let Some(j) = (0..i)
+                    .rev()
+                    .find(|&j| seqs[j].actor == from && seqs[j].template == t)
+            {
+                let at = j as u32;
+                if let Err(k) = list.binary_search(&at) {
+                    list.insert(k, at);
+                }
+            }
         }
     }
 
