@@ -1658,7 +1658,7 @@ impl ScriptWorld {
         let people = self.people();
         let mut out: Vec<Handle> = self
             .actors
-            .iter()
+            .placed()
             .filter(|(h, a)| {
                 a.walker.is_none()
                     && !people.contains(h)
@@ -1688,7 +1688,7 @@ impl ScriptWorld {
         };
         let mut out: Vec<Handle> = self
             .actors
-            .iter()
+            .placed()
             .filter(|(_, a)| {
                 a.walker.is_none()
                     && a.obj
@@ -9022,11 +9022,12 @@ mod tests {
     #[test]
     fn a_clone_taken_off_leaves_the_steps_walks_and_still_answers() {
         let o = |unit, index| Obj { unit, index };
-        let (spawner, shot) = (o(4, 10), o(4, 11));
+        let (spawner, shot, pod) = (o(4, 10), o(4, 11), o(4, 12));
         let files = Files {
             placed: vec![
                 Placed::named(spawner, "Spawner", None, RUNNING),
                 Placed::named(shot, "Shot", None, 5),
+                Placed::named(pod, "LandingPod", Some("C:/tfb/Pod.ai"), RUNNING),
             ],
             ..Files::default()
         };
@@ -9071,6 +9072,14 @@ mod tests {
         world.advance(1.0 / 60.0, &mut NoEngine);
         assert_eq!(world.walked_clones(), [back]);
         assert_eq!(world.actor_counts().0, walked0 + 1);
+        // A file placement taken off is answered by the placements' lists
+        // as before, swept or not.
+        let pod = handles[&pod];
+        assert_eq!(world.scripted_placements(), [pod]);
+        assert!(world.take_off(o(4, 12)));
+        world.advance(1.0 / 60.0, &mut NoEngine);
+        assert!(!world.walks(pod));
+        assert_eq!(world.scripted_placements(), [pod], "taken off too");
     }
 
     /// openspec AS.54: a level's first encounter walks its placements that

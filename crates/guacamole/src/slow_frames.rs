@@ -192,8 +192,9 @@ fn watch_frames(
 
 /// What a stay could pile up, counted beside each minute's summary (openspec
 /// AV.15): the world's entities, the meshes, images and character materials
-/// held, the voices and UI nodes, the actors the scripts reach (those a step
-/// walks, and all) and the sequences started. A count that climbs with the
+/// held, the voices and UI nodes, the clones retired (a bare entity each,
+/// their handle: in no frame's query), the actors the scripts reach (those
+/// a step walks, and all) and the sequences started. A count that climbs with the
 /// minute's p99 is what a long stay leaks.
 #[allow(clippy::too_many_arguments)]
 fn census(
@@ -204,6 +205,7 @@ fn census(
     materials: Option<Res<Assets<guacamole::character::CharacterMaterial>>>,
     sinks: Query<(), With<bevy::audio::AudioSink>>,
     nodes: Query<(), With<Node>>,
+    retired: Query<(), With<crate::hero_scripts::RetiredClone>>,
     world: Option<Res<guacamole::scripts::ScriptWorld>>,
 ) {
     if !watch.summed {
@@ -215,6 +217,7 @@ fn census(
     });
     info!(
         entities = entities.count_spawned(),
+        retired_clones = retired.iter().count(),
         meshes = meshes.map_or(0, |m| m.len()),
         images = images.map_or(0, |m| m.len()),
         materials = materials.map_or(0, |m| m.len()),

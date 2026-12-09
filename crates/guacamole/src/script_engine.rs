@@ -170,7 +170,12 @@ pub struct Light {
 #[derive(Debug, Clone, Default)]
 pub struct Actors {
     live: HashMap<Handle, Actor>,
+    /// Clones swept out of the walks.
     gone: HashMap<Handle, Actor>,
+    /// File placements swept out: as few as the files place, so a list of
+    /// the placements that answers taken off ones too walks these alone
+    /// ([`Actors::placed`]).
+    gone_placed: HashMap<Handle, Actor>,
     /// Swept out ones walked again since the last sweep.
     back: Vec<Handle>,
     /// What the last sweep changed: those it took out of the walks and those
@@ -180,13 +185,20 @@ pub struct Actors {
 
 impl Actors {
     pub fn get(&self, h: &Handle) -> Option<&Actor> {
-        self.live.get(h).or_else(|| self.gone.get(h))
+        self.live
+            .get(h)
+            .or_else(|| self.gone.get(h))
+            .or_else(|| self.gone_placed.get(h))
+    }
+
+    fn take_gone(&mut self, h: &Handle) -> Option<Actor> {
+        self.gone.remove(h).or_else(|| self.gone_placed.remove(h))
     }
 
     /// The actor under `h`, one swept out walked again until the next sweep
     /// (a write may put it back on).
     pub fn get_mut(&mut self, h: &Handle) -> Option<&mut Actor> {
-        if let Some(a) = self.gone.remove(h) {
+        if let Some(a) = self.take_gone(h) {
             self.live.insert(*h, a);
             self.back.push(*h);
         }
@@ -194,7 +206,7 @@ impl Actors {
     }
 
     pub fn insert(&mut self, h: Handle, a: Actor) -> Option<Actor> {
-        let old = self.gone.remove(&h);
+        let old = self.take_gone(&h);
         if old.is_some() {
             self.back.push(h);
         }
@@ -215,25 +227,26 @@ impl Actors {
     }
 
     pub fn remove(&mut self, h: &Handle) -> Option<Actor> {
-        self.live.remove(h).or_else(|| self.gone.remove(h))
+        self.live.remove(h).or_else(|| self.take_gone(h))
     }
 
     pub fn contains_key(&self, h: &Handle) -> bool {
-        self.live.contains_key(h) || self.gone.contains_key(h)
+        self.live.contains_key(h) || self.gone.contains_key(h) || self.gone_placed.contains_key(h)
     }
 
     /// Every actor, swept out or not.
     pub fn len(&self) -> usize {
-        self.live.len() + self.gone.len()
+        self.live.len() + self.gone.len() + self.gone_placed.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.live.is_empty() && self.gone.is_empty()
+        self.live.is_empty() && self.gone.is_empty() && self.gone_placed.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.live.clear();
         self.gone.clear();
+        self.gone_placed.clear();
         self.back.clear();
         self.changed.clear();
     }
@@ -260,7 +273,17 @@ impl Actors {
     /// Every actor, those swept out too: what a test or a report that
     /// counts the clones ever made reads.
     pub fn all(&self) -> impl Iterator<Item = (&Handle, &Actor)> {
-        self.live.iter().chain(self.gone.iter())
+        self.live
+            .iter()
+            .chain(self.gone.iter())
+            .chain(self.gone_placed.iter())
+    }
+
+    /// The walked actors and the file placements swept out: what a list of
+    /// placements that answers taken off ones too walks, at a cost the
+    /// clones made in a stay don't grow.
+    pub fn placed(&self) -> impl Iterator<Item = (&Handle, &Actor)> {
+        self.live.iter().chain(self.gone_placed.iter())
     }
 
     /// How many a step walks ([`Actors::iter`]).
@@ -281,7 +304,10 @@ impl Actors {
         self.changed = std::mem::take(&mut self.back);
         for h in off {
             if let Some(a) = self.live.remove(&h) {
-                self.gone.insert(h, a);
+                match a.obj {
+                    Some(_) => self.gone_placed.insert(h, a),
+                    None => self.gone.insert(h, a),
+                };
                 self.changed.push(h);
             }
         }
