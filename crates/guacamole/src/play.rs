@@ -3673,7 +3673,14 @@ mod tests {
             .into_iter()
             .filter(|(_, parts, v, _)| *parts == 0 && *v == Visibility::Hidden)
             .collect();
-        assert!(!hidden.is_empty(), "gone, hidden");
+        // Gone, it draws nothing: hidden, or retired once its step's sweep
+        // took it out of the walks (openspec AV.15).
+        let retired = app
+            .world_mut()
+            .query::<&crate::hero_scripts::RetiredClone>()
+            .iter(app.world())
+            .count();
+        assert!(!hidden.is_empty() || retired > 0, "gone, hidden");
         for _ in 0..30 {
             app.update();
         }
