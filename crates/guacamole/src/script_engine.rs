@@ -938,14 +938,21 @@ impl SeqIndex {
         let t = seqs[i].template;
         if from != seqs[i].actor {
             let list = self.by_actor.entry(from).or_default();
-            let kept = list.iter().any(|&j| {
-                let o = &seqs[j as usize];
-                o.actor == from && o.template == t
-            });
-            if !kept
-                && let Some(j) = (0..i)
-                    .rev()
-                    .find(|&j| seqs[j].actor == from && seqs[j].template == t)
+            // His latest copy the list holds; past `i`, `i` wasn't his
+            // latest and nothing changes. Else his latest is the last one
+            // between that and `i`, if any.
+            let held = list
+                .iter()
+                .map(|&j| j as usize)
+                .filter(|&j| seqs[j].actor == from && seqs[j].template == t)
+                .max();
+            if held.is_some_and(|j| j > i) {
+                return;
+            }
+            let after = held.map_or(0, |j| j + 1);
+            if let Some(j) = (after..i)
+                .rev()
+                .find(|&j| seqs[j].actor == from && seqs[j].template == t)
             {
                 let at = j as u32;
                 if let Err(k) = list.binary_search(&at) {
