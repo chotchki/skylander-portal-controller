@@ -944,7 +944,7 @@ A listed puzzle lock SHALL keep a hero out of what it guards until its board is 
 - **THEN** he stops short of the door, and after a win he walks in
 
 ### Requirement: Every played level's jump pads
-Every level the TV plays SHALL run its jump pads by their script, a pad no area names included: one a hero walks onto throws him along his facing at its own angle and speed onto ground he walks on from, and one a script holds asleep runs once woken. On 209 the pad in the notch under Setup_007's ring is that notch's only way back up.
+Every level the TV plays SHALL run its jump pads by their script, a pad no area names included: one a hero walks onto throws him along his facing at its own angle and speed onto ground he walks on from, and one a script takes off throws nobody till it's put back. On 209 the pad in the notch under Setup_007's ring is that notch's only way back up.
 
 #### Scenario: The notch under Setup_007's ring
 - **WHEN** a hero drops into the notch and walks onto its pad with the stick held west
