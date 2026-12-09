@@ -3277,17 +3277,20 @@ impl ScriptWorld {
                 // a length since) is in `playing sounds`, never here, or a
                 // walker's locomotion takes his footsteps for animations.
                 let this = &*self;
+                // His off the index (openspec AV.15's review): every one
+                // playing on him is there, in the order started.
+                let on = this.sequences_on(h);
                 let playing = |whole: bool| {
-                    this.sequences
-                        .iter()
-                        .enumerate()
-                        .filter(move |(_, s)| {
+                    on.iter()
+                        .copied()
+                        .filter(move |&i| {
+                            let s = &this.sequences[i];
                             s.actor == h
                                 && s.plays()
                                 && s.is_layered() != whole
                                 && this.clip_of(s).is_some()
                         })
-                        .map(|(i, _)| Object::Sequence(i as u32))
+                        .map(|i| Object::Sequence(i as u32))
                 };
                 let mut v: Vec<Object> = playing(true).collect();
                 v.reverse();
@@ -3318,12 +3321,16 @@ impl ScriptWorld {
                     }
                     _ => recv.ok_or(HostFault::Nothing)?,
                 };
+                // Off the running ones (openspec AV.15's review): each
+                // playing copy is one, in the order started.
                 let copies: Vec<u32> = self
-                    .sequences
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.template == template && s.plays())
-                    .map(|(i, _)| i as u32)
+                    .running_sequences()
+                    .into_iter()
+                    .filter(|&i| {
+                        let s = &self.sequences[i];
+                        s.template == template && s.plays()
+                    })
+                    .map(|i| i as u32)
                     .collect();
                 copies
                     .into_iter()

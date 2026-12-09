@@ -9320,6 +9320,12 @@ mod tests {
                         "run {run} round {round}: playing {t:?} on {a}"
                     );
                 }
+                // Every one playing on him, in order (`playing
+                // animations`).
+                let plays = |l: &[usize]| -> Vec<usize> {
+                    l.iter().copied().filter(|&i| seqs[i].plays()).collect()
+                };
+                assert_eq!(plays(&on), plays(&all), "run {run} round {round}: on {a}");
                 let first = |l: &[usize]| l.iter().copied().find(|&i| seqs[i].plays());
                 assert_eq!(
                     first(&on),
@@ -9341,6 +9347,23 @@ mod tests {
                 running,
                 "run {run} round {round}"
             );
+            // A template's copies playing anywhere, in order (`seq clones`,
+            // a sound's limit).
+            let running_now = world.running_sequences();
+            for t in templates.map(Value::Int) {
+                let copies = |l: &[usize]| -> Vec<usize> {
+                    l.iter()
+                        .copied()
+                        .filter(|&i| seqs[i].template == t && seqs[i].plays())
+                        .collect()
+                };
+                let every: Vec<usize> = (0..seqs.len()).collect();
+                assert_eq!(
+                    copies(&running_now),
+                    copies(&every),
+                    "run {run} round {round}"
+                );
+            }
         }
     }
 
