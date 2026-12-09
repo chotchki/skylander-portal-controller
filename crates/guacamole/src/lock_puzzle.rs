@@ -550,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hubs_lock_203s_control_room_and_209s_first_lock_are_listed() {
+    fn the_hubs_lock_203s_control_room_and_209s_two_locks_are_listed() {
         assert_eq!(
             listed("level_hub_2_stage_1").collect::<Vec<_>>(),
             vec!["PuzzleLock"]
@@ -559,10 +559,16 @@ mod tests {
             listed("level_203_the_machine").collect::<Vec<_>>(),
             vec!["Lock_Template_control_room"]
         );
-        // AS.1982: 209's first lock and its casing; its other four stay off.
+        // AS.1982: 209's first lock and its casing; AS.2376: its second
+        // area's lock and casing; its other three stay off.
         assert_eq!(
             listed("level_209_giantrobot").collect::<Vec<_>>(),
-            vec!["Lock_Template_2", "Lock_Casing01"]
+            vec![
+                "Lock_Template_2",
+                "Lock_Casing01",
+                "Lock_Template_4",
+                "Lock_Casing02"
+            ]
         );
         assert_eq!(listed("level_hub_2_stage_2").count(), 0);
         assert_eq!(listed("level_201").count(), 0);
