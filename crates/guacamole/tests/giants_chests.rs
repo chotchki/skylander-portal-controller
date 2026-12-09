@@ -1865,7 +1865,13 @@ fn hung(s: &Story, e: Handle, id: i32, what: &str) {
         .node_of(a.attach)
         .unwrap_or_else(|| panic!("{what}: hung on no node ({:?})", a.attach));
     assert_eq!(owner, s.run.hero, "{what}: hung on another actor");
-    let name = s.run.rig.nodes.nodes[node as usize].name.as_deref();
+    let name = s
+        .run
+        .rig
+        .nodes
+        .nodes
+        .get(node as usize)
+        .and_then(|n| n.name.as_deref());
     assert_eq!(name, Some("hat"), "{what}: on node {node} {name:?}");
     assert!(a.scale[0] > 0.0, "{what}: scale {:?}", a.scale);
 }

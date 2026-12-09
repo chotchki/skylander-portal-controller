@@ -520,9 +520,9 @@ pub fn wear_at_join(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<usize, 
             if hat == 0 {
                 continue;
             }
-            // As the portal's tag load leaves a slot it asks a hat for (1:
-            // to load), so a slot holding another figure's finished hat
-            // load asks this one's anew rather than reading that one done.
+            // Any load state but done (3; the portal's tag load leaves 1),
+            // so a slot holding another figure's finished hat load asks this
+            // one's anew rather than reading that one done.
             vm.set_field(loaded, "load state", Value::Int(1));
         }
         // Off the list while it's asked, so a stop in the load leaves it
