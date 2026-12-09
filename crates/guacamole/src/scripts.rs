@@ -641,6 +641,8 @@ pub struct ScriptWorld {
     pub streams: std::collections::VecDeque<Option<String>>,
     /// The cutscene [`crate::level_end`] last skipped, so it skips each once.
     pub(crate) skipped_cutscene: Option<Value>,
+    /// A hat's outfit registered for this run (`treasure::answer_hat_load`).
+    pub(crate) hat_load_answered: bool,
     /// Whether the TV passes a hat's and a legendary treasure's report for
     /// the player (stand-in ledger `hats`, `treasure::answer_hats`); off, the
     /// report waits on the player's own accept (openspec AS.670).
@@ -1162,6 +1164,7 @@ impl ScriptWorld {
             level_change: None,
             streams: Default::default(),
             skipped_cutscene: None,
+            hat_load_answered: false,
             hat_reports_passed: true,
             ship_parts: Default::default(),
             card_streams: Default::default(),

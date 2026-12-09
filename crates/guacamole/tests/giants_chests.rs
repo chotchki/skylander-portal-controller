@@ -45,7 +45,11 @@ struct Story {
 
 impl Story {
     fn on(level: &'static str, session: Session) -> Self {
-        let (run, _found) = run_on_level(Mode::Play, level, setup());
+        Self::on_with(level, session, setup())
+    }
+
+    fn on_with(level: &'static str, session: Session, setup: Setup) -> Self {
+        let (run, _found) = run_on_level(Mode::Play, level, setup);
         Self {
             run,
             session,
@@ -1066,6 +1070,62 @@ fn every_box_in_a_run_leaves_each_hero_walking() {
         }
         assert!(s.stops.is_empty(), "{level}: {:#?}", s.stops);
     }
+    println!(
+        "{:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+}
+
+/// AS.2104's review: a box whose hat never joins (no hat linked: an extract
+/// the hats part hasn't reached, an archive that didn't read, an id off the
+/// disc's) still opens, gives and leaves the hero walking. Before the empty
+/// outfit registered at the run's start (AS.158's `answer_hat_load`, kept),
+/// its clone copied the hero out of a stale scratch and its give took him
+/// off.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_box_whose_hat_never_joins_leaves_the_hero_walking() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut s = Story::on_with(
+        CHAPTER_1,
+        Session::new(Some(HOST.into())),
+        Setup {
+            no_card_streams: true,
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        s.step([false; 4]);
+    }
+    s.run.join().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..120 {
+        s.step([false; 4]);
+    }
+    assert!(
+        !s.run
+            .world
+            .card_streams
+            .units
+            .iter()
+            .any(|(a, _)| guacamole::hats::is_hat(a)),
+        "no hat linked"
+    );
+    past_the_intro(&mut s);
+    let (h, at) = s
+        .run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.obj.unit == LEVEL && p.name == HAT_BOX)
+        .map(|p| (s.run.handles[&p.obj], Vec3::from_array(p.position)))
+        .expect("the box");
+    let took = mash_off(&mut s, h, at, 2400);
+    println!("{HAT_BOX}: off after {took:?} steps");
+    assert!(took.is_some(), "{HAT_BOX} stayed");
+    left_free(&mut s, HAT_BOX);
+    assert!(s.stops.is_empty(), "{:#?}", s.stops);
     println!(
         "{:.1} s, load at end: {}",
         started.elapsed().as_secs_f64(),
