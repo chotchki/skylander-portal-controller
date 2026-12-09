@@ -434,9 +434,10 @@ fn level_209s_way_past_setup_006_to_the_third_machine_driven() {
                 "setup 006" => {
                     to_setup_006s_end(run, stops);
                     run.generator = guac_script::Generator::seeded(seed);
-                    // Eruptor put back on, as a kid swaps his figures: Tree
-                    // Rex's capsule fits no way across the lock tower's top
-                    // (the driver's fitted search finds none, `d6.log`).
+                    // Eruptor put back on, as a kid swaps his figures: the
+                    // driver has no way across the lock tower's top for Tree
+                    // Rex's capsule, though the stick takes him (AS.2540,
+                    // AV.135).
                     if run.swapped_from.is_some() {
                         run.swap_back_with(level_8())
                             .unwrap_or_else(|h| panic!("{h}"));
