@@ -693,3 +693,44 @@ fn people_met(w: &Walk) {
     );
     assert!(behaviours("Slave_Carry(2)").contains(&"turn to player".to_owned()));
 }
+
+/// openspec AS.2480: every jump pad chapter 1 places awake, found by its
+/// script and not its name (the pad's script is every played level's since
+/// then; `PvP_JumpPad_NORMAL(9)` stood inert before, the only one no list
+/// named), met from the level's start: walked over along its own facing, it
+/// throws him up and lands him on ground he walks on from. Where each sends
+/// him printed.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn chapter_1s_every_jump_pad_throws() {
+    println!("load at start: {}", load());
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        CHAPTER_1,
+        Setup {
+            interface: true,
+            props: true,
+            sounds: true,
+            ..Setup::default()
+        },
+    );
+    let mut stops = Vec::new();
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap();
+    for _ in 0..60 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    let pads = pads::placed_running(&run, "/PR_PvP_jumpPad.ai");
+    println!("{} pads standing awake: {pads:?}", pads.len());
+    assert!(
+        pads.iter().any(|p| p == "PvP_JumpPad_NORMAL(9)"),
+        "{pads:?}"
+    );
+    let full = run.health().unwrap() as i32;
+    let met = pads::throw_each(&mut run, &mut stops, &pads, full);
+    assert!(met.len() >= 9, "{} met", met.len());
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}

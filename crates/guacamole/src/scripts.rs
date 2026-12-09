@@ -4132,6 +4132,7 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_209::KEY_LEDGE_FOES))
         .chain(std::iter::once(&crate::level_209::WAY_5))
         .chain(std::iter::once(&crate::level_209::WAY_6))
+        .chain(std::iter::once(&crate::level_209::WAY_7))
         .filter(move |e| e.level == level)
 }
 
@@ -5380,6 +5381,11 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_209::coil_2(name).map(str::to_owned));
         // Its second fight on the plateau west (AS.2022).
         placements.extend(crate::level_209::setup_6(name).map(str::to_owned));
+        // The way past it: the climb's timer door, Setup_007 (AS.2376), and
+        // the lobbers' sticky bomb (AS.2390).
+        placements.extend(crate::level_209::door_2(name).map(str::to_owned));
+        placements.extend(crate::level_209::setup_7(name).map(str::to_owned));
+        placements.extend(crate::level_209::sticky(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).
@@ -5392,8 +5398,10 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         );
         // Level 208's snowmen's parts (openspec AS.1021).
         scripts.extend(crate::level_208::snowman_parts(name).map(str::to_owned));
-        // Level 208's ice traps and jump pads (openspec AS.2466).
-        scripts.extend(crate::level_208::traps_and_pads(name).map(str::to_owned));
+        // Level 208's ice traps (openspec AS.2466).
+        scripts.extend(crate::level_208::traps(name).map(str::to_owned));
+        // Every played level's jump pads, by their script (openspec AS.2480).
+        scripts.extend(jump_pads(name).map(str::to_owned));
         // Level 205's music (openspec AS.289).
         scripts.extend(
             crate::level_205::music(name)
@@ -5417,6 +5425,23 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         scripts.extend(HUB_DOORS.iter().map(|s| (*s).to_owned()));
     }
     with_level(config, files, level)
+}
+
+/// The jump pad's script (openspec AS.2480, 208's rule of AS.2466): a pad
+/// (`PR_PvP_jumpPad.ai`) throws what stands on it along the rider's facing (its
+/// `forced heading` if it has one) at the angle and speed its id, or its own
+/// `pitch` and `velocity`, names. Listed by its path on every level the TV
+/// plays ([`crate::played_levels`]), so a pad no area names, standing awake by
+/// its range or woken by its activator, throws him as the level means.
+/// Named one by one before, the unnamed pads were inert: 213's (9), 214's (1),
+/// 209's (1), (2), (3), (5) and eleven of 203's threw nobody.
+pub const JUMP_PAD: &str = "/PR_PvP_jumpPad.ai";
+
+/// [`JUMP_PAD`] on a level the TV plays.
+pub fn jump_pads(level: &str) -> impl Iterator<Item = &'static str> {
+    crate::played_levels::plays(level)
+        .then_some(JUMP_PAD)
+        .into_iter()
 }
 
 /// What takes the way on through a level past its fights (openspec AS.59),
@@ -11847,5 +11872,36 @@ mod tests {
         assert!(vm.set_field(hud, UI_HIDE_STATE, Value::Int(0)));
         assert!(vm.set_field(announce, UI_HIDE_STATE, Value::Int(1)));
         assert!(!player_hud_hidden(&vm), "the announcements' alone");
+    }
+
+    /// openspec AS.2480: the jump pad's script is on every played level's
+    /// listing by its path, a pad no area names included (209's (5), 203's
+    /// `_optional`, 213's (9)), and on no level the TV doesn't play.
+    #[test]
+    fn every_played_levels_jump_pads_run_by_their_script() {
+        let files = Files::default();
+        let pad = "C:/tfb/Content/Levels/Includes/PvP/PvP_JumpPad/Scripts/PR_PvP_jumpPad.ai";
+        for level in crate::played_levels::PLAYED {
+            assert_eq!(jump_pads(level).collect::<Vec<_>>(), [JUMP_PAD], "{level}");
+        }
+        for (level, name) in [
+            ("level_209_giantrobot", "PvP_JumpPad_NORMAL(5)"),
+            ("level_203_the_machine", "PvP_JumpPad_optional"),
+            ("level_213_tutotial", "PvP_JumpPad_NORMAL(9)"),
+            ("level_214_tutotial_2", "PvP_JumpPad_NORMAL(1)"),
+            ("level_208_ice", "PvP_JumpPad_NORMAL(1)"),
+        ] {
+            let on = level_config(Mode::Play, &files, 5, level);
+            assert!(on.whitelist.lists(name, pad), "{name} on {level}");
+            assert!(!on.whitelist.lists(name, "C:/l/PR_PvP_jumpPad.ai.bak"));
+        }
+        for other in ["level_202_arkeyancopter", "level_212"] {
+            assert_eq!(jump_pads(other).count(), 0, "{other}");
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert!(
+                !off.whitelist.lists("PvP_JumpPad_NORMAL(1)", pad),
+                "{other}"
+            );
+        }
     }
 }

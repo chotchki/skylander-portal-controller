@@ -4656,3 +4656,43 @@ fn level_203s_fresh_figure_mid_fight_after_the_played_lock() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// openspec AS.2480: every jump pad 203 places awake, found by its script
+/// and not its name (eleven stood inert before, named by no list: of them
+/// `_optional`, `_big_block`, `_by_secret_corner`, `_start_hidden` and
+/// `_behind_start_hidden` stand placed with a range), met once the intro is
+/// over, a pad a script holds asleep printed as parked: walked over along its own facing, it throws him
+/// up and lands him on ground he walks on from. Where each sends him
+/// printed.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_every_jump_pad_throws() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = joined_203(&mut stops);
+    for k in 0..6000u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if k > 200 && intro_off(&run) && scene_of(&run).is_none() {
+            break;
+        }
+    }
+    assert!(intro_off(&run), "the intro over");
+    let pads = pads::placed_running(&run, "/PR_PvP_jumpPad.ai");
+    println!("{} pads standing awake: {pads:?}", pads.len());
+    for name in [
+        "PvP_JumpPad_start_hidden",
+        "PvP_JumpPad_behind_start_hidden",
+    ] {
+        assert!(pads.iter().any(|p| p == name), "{name} in {pads:?}");
+    }
+    let full = run.health().unwrap() as i32;
+    let met = pads::throw_each(&mut run, &mut stops, &pads, full);
+    for name in [
+        "PvP_JumpPad_start_hidden",
+        "PvP_JumpPad_behind_start_hidden",
+    ] {
+        assert!(met.iter().any(|t| t.pad == name), "{name} met");
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}

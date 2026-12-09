@@ -544,6 +544,68 @@ pub fn setup_6(level: &str) -> impl Iterator<Item = &'static str> {
     SETUP_6.iter().copied().filter(move |_| on)
 }
 
+/// The timer door on the climb past Setup_006's spike gate (openspec AS.2376),
+/// the way on to Setup_007, and its five eyes (`Timed_Set_Dam2`) on the slope
+/// north and east of it between the gate and the door. Its countdown's
+/// template is [`DOOR_1`]'s (`Timer_Object`). The area's controller takes the
+/// eyes' set off at the lock's win.
+pub const DOOR_2: [&str; 6] = [
+    "Timer_Door_Template(2)",
+    "Timer_Eyeball_Template(5)",
+    "Timer_Eyeball_Template(6)",
+    "Timer_Eyeball_Template(7)",
+    "Timer_Eyeball_Template(8)",
+    "Timer_Eyeball_Template(9)",
+];
+
+/// [`DOOR_2`] on 209 alone.
+pub fn door_2(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    DOOR_2.iter().copied().filter(move |_| on)
+}
+
+/// The second area's third fight's controller and its two triggers (openspec
+/// AS.2376), listed and never walked, past the timer door ([`DOOR_2`]). The
+/// controller (`Setup_007_Controller.ai`) wakes its three grunts; with a hero
+/// at its first trigger (south of the door) it walks one down its path to him;
+/// with one at its second (by spike gate (2)) the other two follow theirs; with
+/// all three beaten it takes its set off, which opens spike gate (2), whose
+/// open set is the three.
+pub const SETUP_7: [&str; 3] = [
+    "Setup_007_Controller",
+    "Setup_007_Trigger(1)",
+    "Setup_007_Trigger(2)",
+];
+
+/// [`SETUP_7`] on 209 alone: the names are other levels' own too.
+pub fn setup_7(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    SETUP_7.iter().copied().filter(move |_| on)
+}
+
+/// Setup_007's foes, walked (openspec AS.2376): its three full grunts
+/// (`Setup_007_Enemies`), whose blow is [`GRUNT_BLOW`]'s shock.
+pub const WAY_7: Encounter = Encounter {
+    level: LEVEL,
+    placements: &["PandoranGrunt(11)", "PandoranGrunt(8)", "PandoranGrunt(9)"],
+    clones: &[],
+    steered: &[],
+};
+
+/// The lobbers' sticky bomb (openspec AS.2390), as [`crate::level_203`] lists
+/// it: `S2_Enemy_PandoranLobber.ai` spawns it in its bomb's place when the bomb
+/// meets a hero or lands within 4 ft of one, stuck on him with the shake-off
+/// gesture its manager asks (action 3); left on, it blows up on its timer for
+/// the lobber's own damage, him and those near; shaken off, it's thrown at a
+/// foe in front of him. Unlisted, every bomb that met him stood inert on him.
+pub const STICKY: [&str; 1] = ["PandoranLobber_BombSticky"];
+
+/// [`STICKY`] on 209 alone (203 lists its own).
+pub fn sticky(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    STICKY.iter().copied().filter(move |_| on)
+}
+
 /// Setup_006's foes, walked (openspec AS.2022), the six of
 /// `Setup_006_Enemies`: the heavy, two lobbers, the Chompy spawner on legs
 /// and two enemy Giants; the spawner's Chompies (`Enemy_Chompy`, its `chompy
@@ -621,6 +683,11 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.2316",
     },
     crate::off_list::Excused {
+        what: "PandoranWarMachine_Base(3)",
+        why: "the third ride's machine, woken at the second area's end",
+        owner: "AS.1845",
+    },
+    crate::off_list::Excused {
         what: "EndWarMachine(4)",
         why: "the third ride",
         owner: "AS.1845",
@@ -651,11 +718,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.1690",
     },
     crate::off_list::Excused {
-        what: "Lock_Casing02",
-        why: "a lock casing not played",
-        owner: "AS.1804",
-    },
-    crate::off_list::Excused {
         what: "Lock_Casing04",
         why: "a lock casing not played",
         owner: "AS.1804",
@@ -664,11 +726,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         what: "Lock_Template_2",
         why: "played with the lock feature",
         owner: "AS.1690",
-    },
-    crate::off_list::Excused {
-        what: "Lock_Template_4",
-        why: "a lock not played",
-        owner: "AS.1804",
     },
     crate::off_list::Excused {
         what: "Lock_Template_7",
@@ -681,29 +738,9 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.1804",
     },
     crate::off_list::Excused {
-        what: "PandoranGrunt(11)",
-        why: "Setup_007's, held by its spike gate; the way past Setup_006 is unlisted",
-        owner: "AS.2376",
-    },
-    crate::off_list::Excused {
-        what: "PandoranGrunt(8)",
-        why: "Setup_007's, held by its spike gate; the way past Setup_006 is unlisted",
-        owner: "AS.2376",
-    },
-    crate::off_list::Excused {
-        what: "PandoranGrunt(9)",
-        why: "Setup_007's, held by its spike gate; the way past Setup_006 is unlisted",
-        owner: "AS.2376",
-    },
-    crate::off_list::Excused {
         what: "PandoranGrunt_PWM(7)",
         why: "a runner, not the gate fight's",
         owner: "AS.1987",
-    },
-    crate::off_list::Excused {
-        what: "PandoranLobber_BombSticky",
-        why: "a lobber bomb stuck to him",
-        owner: "AS.2390",
     },
     crate::off_list::Excused {
         what: "PandoranLobber_PWM(8)",
@@ -1062,5 +1099,68 @@ mod tests {
             assert_eq!(door_4(other).count(), 0, "{other}");
             assert!(encounters(other).all(|e| *e != WAY_5), "{other}");
         }
+    }
+
+    /// openspec AS.2376, AS.2390: the climb's door and its five eyes,
+    /// Setup_007's controller and triggers, its three grunts walked and the
+    /// lobbers' sticky bomb are on 209's listing by name, and on no other's.
+    #[test]
+    fn the_way_past_setup_006_is_209s_alone() {
+        use crate::scripts::{Files, encounters, level_config};
+        use guac_script::Mode;
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert_eq!(door_2(LEVEL).collect::<Vec<_>>(), DOOR_2);
+        assert_eq!(DOOR_2[0], "Timer_Door_Template(2)");
+        for eye in 5..=9 {
+            let name = format!("Timer_Eyeball_Template({eye})");
+            assert!(DOOR_2.contains(&name.as_str()), "{name}");
+        }
+        assert_eq!(
+            SETUP_7,
+            [
+                "Setup_007_Controller",
+                "Setup_007_Trigger(1)",
+                "Setup_007_Trigger(2)"
+            ]
+        );
+        assert_eq!(setup_7(LEVEL).collect::<Vec<_>>(), SETUP_7);
+        assert_eq!(
+            WAY_7.placements,
+            ["PandoranGrunt(11)", "PandoranGrunt(8)", "PandoranGrunt(9)"]
+        );
+        assert!(encounters(LEVEL).any(|e| *e == WAY_7));
+        assert_eq!(STICKY, ["PandoranLobber_BombSticky"]);
+        assert_eq!(sticky(LEVEL).collect::<Vec<_>>(), STICKY);
+        for name in DOOR_2.iter().chain(&SETUP_7).chain(WAY_7.placements) {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        assert!(on.whitelist.lists(
+            "PandoranLobber_BombSticky",
+            "C:/l/Enemy_PandoranLobber_Sticky.ai"
+        ));
+        for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert_eq!(door_2(other).count(), 0, "{other}");
+            assert_eq!(setup_7(other).count(), 0, "{other}");
+            assert_eq!(sticky(other).count(), 0, "{other}");
+            assert!(encounters(other).all(|e| *e != WAY_7), "{other}");
+            assert!(
+                !off.whitelist
+                    .lists("Timer_Door_Template(2)", "C:/l/Unlisted.ai"),
+                "{other}"
+            );
+            assert!(
+                !off.whitelist.lists(
+                    "PandoranLobber_BombSticky",
+                    "C:/l/Enemy_PandoranLobber_Sticky.ai"
+                ),
+                "{other}"
+            );
+        }
+        // The second area's lock plays in a build that plays locks.
+        let locks: Vec<_> = crate::lock_puzzle::listed(LEVEL).collect();
+        assert!(locks.contains(&"Lock_Template_4"), "{locks:?}");
+        assert!(locks.contains(&"Lock_Casing02"), "{locks:?}");
     }
 }

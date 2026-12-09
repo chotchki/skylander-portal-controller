@@ -149,11 +149,6 @@ pub const LEVEL_214: &[Excused] = &[
         owner: "AS.2415",
     },
     Excused {
-        what: "PvP_JumpPad_NORMAL(1)",
-        why: "held by the intro",
-        owner: "AS.2415",
-    },
-    Excused {
         what: "Spyro_LevelInitializer",
         why: "the level initializer, unread",
         owner: "AS.2411",
