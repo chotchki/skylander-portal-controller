@@ -2619,9 +2619,12 @@ pub(crate) struct HeroNumbers {
 /// first; his locomotion's aren't among them (openspec AH.49:
 /// [`crate::script_engine::Sequence::laid_over`]).
 pub(crate) fn playing_on(world: &ScriptWorld, hero: Handle) -> Vec<(u32, f32, f32)> {
+    // His off the sequences index (openspec AV.15's review): every frame's
+    // pose read this, and it walked every sequence the stay had started.
     world
-        .sequences()
-        .iter()
+        .sequences_on(hero)
+        .into_iter()
+        .map(|i| &world.sequences()[i])
         .filter(|s| s.actor == hero && s.plays() && s.laid_over())
         .filter_map(|s| world.clip_of(s).map(|(_, slot)| (slot, s.time, s.rate)))
         .collect()
