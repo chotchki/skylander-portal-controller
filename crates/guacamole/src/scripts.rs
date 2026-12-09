@@ -9224,12 +9224,18 @@ mod tests {
     /// the running ones (the step's advance).
     #[test]
     fn the_sequences_index_answers_as_a_walk_of_the_whole_list() {
+        for run in 1..=24u64 {
+            index_against_the_walk(run);
+        }
+    }
+
+    fn index_against_the_walk(run: u64) {
         let mut world = ScriptWorld::new(
             &Files::default(),
             &HashMap::new(),
             headless_objects(&HashMap::new()),
         );
-        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(run);
         let mut roll = |n: u64| {
             seed ^= seed << 13;
             seed ^= seed >> 7;
@@ -9237,7 +9243,7 @@ mod tests {
             seed % n
         };
         let (actors, templates) = ([7u64, 8, 9], [1i32, 2, 3]);
-        for round in 0..6000 {
+        for round in 0..3000 {
             match roll(10) {
                 0..=3 => {
                     let actor = actors[roll(3) as usize];
@@ -9245,7 +9251,7 @@ mod tests {
                     world.sequences.push(Sequence {
                         actor,
                         template: Value::Int(template),
-                        length: 0.05 + roll(30) as f32 / 60.0,
+                        length: 0.02 + roll(12) as f32 / 60.0,
                         time: 0.0,
                         rate: 100.0,
                         looping: roll(8) == 0,
@@ -9259,11 +9265,11 @@ mod tests {
                         back: false,
                     });
                 }
-                4 if !world.sequences.is_empty() => {
+                4 | 6 if !world.sequences.is_empty() => {
                     let i = roll(world.sequences.len() as u64) as usize;
                     world.sequences[i].stopped = true;
                 }
-                5 if !world.sequences.is_empty() => {
+                5 | 7 if !world.sequences.is_empty() => {
                     // A play of a sequence: itself while it's his or
                     // stopped, as `play_on` starts it again.
                     let i = roll(world.sequences.len() as u64) as usize;
@@ -9287,7 +9293,7 @@ mod tests {
                     assert_eq!(
                         latest(&on),
                         latest(&all),
-                        "round {round}: latest {t:?} on {a}"
+                        "run {run} round {round}: latest {t:?} on {a}"
                     );
                     let playing = |l: &[usize]| {
                         l.iter()
@@ -9298,22 +9304,30 @@ mod tests {
                     assert_eq!(
                         playing(&on),
                         playing(&all),
-                        "round {round}: playing {t:?} on {a}"
+                        "run {run} round {round}: playing {t:?} on {a}"
                     );
                 }
                 let first = |l: &[usize]| l.iter().copied().find(|&i| seqs[i].plays());
                 assert_eq!(
                     first(&on),
                     first(&all),
-                    "round {round}: first playing on {a}"
+                    "run {run} round {round}: first playing on {a}"
                 );
                 let last = |l: &[usize]| l.iter().rev().copied().find(|&i| seqs[i].length > 0.0);
-                assert_eq!(last(&on), last(&all), "round {round}: last on {a}");
+                assert_eq!(
+                    last(&on),
+                    last(&all),
+                    "run {run} round {round}: last on {a}"
+                );
             }
             let running: Vec<usize> = (0..seqs.len())
                 .filter(|&i| !seqs[i].done && !seqs[i].stopped)
                 .collect();
-            assert_eq!(world.running_sequences(), running, "round {round}");
+            assert_eq!(
+                world.running_sequences(),
+                running,
+                "run {run} round {round}"
+            );
         }
     }
 
