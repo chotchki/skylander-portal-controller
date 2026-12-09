@@ -171,6 +171,11 @@ pub struct Light {
 pub struct Actors {
     live: HashMap<Handle, Actor>,
     gone: HashMap<Handle, Actor>,
+    /// Swept out ones walked again since the last sweep.
+    back: Vec<Handle>,
+    /// What the last sweep changed: those it took out of the walks and those
+    /// that came back to them before it ([`Actors::changed`]).
+    changed: Vec<Handle>,
 }
 
 impl Actors {
@@ -183,13 +188,30 @@ impl Actors {
     pub fn get_mut(&mut self, h: &Handle) -> Option<&mut Actor> {
         if let Some(a) = self.gone.remove(h) {
             self.live.insert(*h, a);
+            self.back.push(*h);
         }
         self.live.get_mut(h)
     }
 
     pub fn insert(&mut self, h: Handle, a: Actor) -> Option<Actor> {
         let old = self.gone.remove(&h);
+        if old.is_some() {
+            self.back.push(h);
+        }
         self.live.insert(h, a).or(old)
+    }
+
+    /// Whether a step walks `h` ([`Actors::iter`]).
+    pub fn walks(&self, h: &Handle) -> bool {
+        self.live.contains_key(h)
+    }
+
+    /// The handles the last sweep took out of the walks and those walked
+    /// again before it, in no order and with repeats: what an embedder that
+    /// keeps something per walked actor (the TV's clone entities) looks at
+    /// again, reading [`Actors::walks`] for where each stands now.
+    pub fn changed(&self) -> &[Handle] {
+        &self.changed
     }
 
     pub fn remove(&mut self, h: &Handle) -> Option<Actor> {
@@ -212,6 +234,8 @@ impl Actors {
     pub fn clear(&mut self) {
         self.live.clear();
         self.gone.clear();
+        self.back.clear();
+        self.changed.clear();
     }
 
     pub fn extend(&mut self, actors: impl IntoIterator<Item = (Handle, Actor)>) {
@@ -254,9 +278,11 @@ impl Actors {
             .filter(|(_, a)| a.removed)
             .map(|(h, _)| *h)
             .collect();
+        self.changed = std::mem::take(&mut self.back);
         for h in off {
             if let Some(a) = self.live.remove(&h) {
                 self.gone.insert(h, a);
+                self.changed.push(h);
             }
         }
     }

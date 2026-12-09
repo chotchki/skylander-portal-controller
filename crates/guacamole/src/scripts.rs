@@ -2795,6 +2795,19 @@ impl ScriptWorld {
         lit.into_iter().map(|(_, at, l)| (at, l)).collect()
     }
 
+    /// Whether a step walks `h`: live, or taken off this step
+    /// ([`crate::script_engine::Actors::walks`]).
+    pub fn walks(&self, h: Handle) -> bool {
+        self.actors.walks(&h)
+    }
+
+    /// The handles the last step's sweep took out of the walks or found
+    /// walked again ([`crate::script_engine::Actors::changed`]): the TV
+    /// retires or wakes each one's clone entity by [`ScriptWorld::walks`].
+    pub fn walk_changes(&self) -> &[Handle] {
+        self.actors.changed()
+    }
+
     /// How many actors a step walks ([`crate::script_engine::Actors::iter`])
     /// and how many the scripts reach in all, taken off ones too (openspec
     /// AV.15: the frame log's census).
