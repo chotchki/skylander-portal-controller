@@ -657,7 +657,8 @@ fn a_first_runs_music_starts_once_its_sounds_land() {
         ..Default::default()
     };
     let (mut late, _) = common::run_on_with(guac_script::Mode::Strict, setup(false));
-    let level = late.files.placed.iter().map(|p| p.obj.unit).max().unwrap();
+    // The level's own unit: its boxes' hats link after it (openspec AS.2104).
+    let level = common::LEVEL;
     let held = hold_music(&mut late.vm, &mut late.world, &late.files, level);
     let Music::Waits(n) = held else {
         panic!("held at the install: {held:?}")
