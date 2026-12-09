@@ -1902,6 +1902,11 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
                     .collect(),
                 false => Vec::new(),
             }
+            .into_iter()
+            // The hats its boxes give (openspec AS.2104), as the TV's
+            // load links them.
+            .chain(guacamole::hats::file_boxes_hats(&igz).unwrap())
+            .collect()
         }
     };
     let mut archives = archives;

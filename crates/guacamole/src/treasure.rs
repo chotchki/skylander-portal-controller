@@ -25,11 +25,9 @@
 //!   are AK's: the TV shows the hat's name as a hint for the report's own
 //!   stages, passes its continue and answers the question no ([`answer_hats`];
 //!   stand-in ledger: `hats`), so a taken hat is kept in the collection and
-//!   worn by nobody, its buffs off, and no hat model draws in the box. The
-//!   hat's stream registers nothing here, so the TV registers an outfit with
-//!   no actor in its place ([`answer_hat_load`], openspec AS.158): the box's
-//!   clone of it is skipped, where a stale scratch reference once cloned the
-//!   hero and the box's `Remove` of its hat took him off.
+//!   worn by nobody, its buffs off. The hat itself is the box's clone of its
+//!   stream's template, joined as the box asks for it ([`crate::hats`],
+//!   openspec AS.2104) and drawn at the reveal.
 //! - A legendary treasure (`Loot_Specials.ai`, openspec AS.151) is a prop till
 //!   a hero comes within 15 ft, when it takes itself into the collection
 //!   (its STARTUP takes it off once it's there, so it waits for the save as
@@ -41,10 +39,10 @@
 
 use std::collections::HashMap;
 
-use guac_script::{Halt, Obj, PlacementId, Value, Vm};
+use guac_script::{Obj, PlacementId, Value, Vm};
 
 use crate::script_engine::Actor;
-use crate::scripts::{Placed, ScriptWorld, WorldHost};
+use crate::scripts::{Placed, ScriptWorld};
 
 /// A chest and what it spawns (openspec AU.39, design decision 2's
 /// whitelist), every tick, by script, on every level: the chest, its three
@@ -131,9 +129,6 @@ const HAT_NAME: &str = "hat name";
 /// A legendary treasure's name, its `show player` holding the same report
 /// (openspec AS.151).
 const TREASURE_NAME: &str = "treasure name";
-/// What a hat's stream runs once it's in, leaving the level's outfit record
-/// for the box to clone.
-const REGISTER_OUTFIT: &str = "Portal - Register Outfit Item";
 
 /// The placements the run holds of a script ending `script`.
 fn placed_by(vm: &Vm, world: &ScriptWorld, script: &str) -> Vec<PlacementId> {
@@ -223,26 +218,6 @@ pub fn answer_hats(vm: &mut Vm, world: &ScriptWorld) -> usize {
     answered
 }
 
-/// The outfit record a hat box reads once its stream is in, registered with
-/// no actor, once a run on a level placing a box (openspec AS.158). With no
-/// record the box's two reads through it drop, so its clone copies whatever
-/// `Actor Scratch G1` last held, the hero as often as not, and its `my hat`
-/// is him: it hid him and took him off. With this one the scratch reads
-/// nothing, the clone is skipped and `my hat` stays nothing.
-///
-/// Whether it did, this step. A stop in the macro isn't tried again.
-pub fn answer_hat_load(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<bool, Halt> {
-    if host.world.hat_load_answered
-        || hat_boxes(vm, host.world).is_empty()
-        || vm.program().macro_named(REGISTER_OUTFIT).is_none()
-    {
-        return Ok(false);
-    }
-    host.world.hat_load_answered = true;
-    vm.call_with(None, REGISTER_OUTFIT, &[], &[], host)?;
-    Ok(true)
-}
-
 /// The name of each hat a box and each legendary treasure is showing its
 /// report for, as the report's bar names it: the strings the TV puts up in
 /// its place.
@@ -302,7 +277,7 @@ mod tests {
                     w.set_behavior(showing);
                 },
                 |w| {
-                    let (at, _) = w.define(REGISTER_OUTFIT, &[]);
+                    let (at, _) = w.define("Portal - Register Outfit Item", &[]);
                     w.flow_end();
                     w.end_block(at);
                 },
@@ -347,29 +322,6 @@ mod tests {
 
     fn wear(vm: &Vm, id: PlacementId) -> Option<i32> {
         local(vm, id, WEAR_IT).and_then(|v| v.as_i32())
-    }
-
-    fn answered(vm: &mut Vm, world: &mut ScriptWorld) -> bool {
-        let mut host = WorldHost {
-            world,
-            engine: &mut NoEngine,
-            generator: &mut Generator::seeded(1),
-            spawn: &mut headless_spawner(0x2000),
-        };
-        answer_hat_load(vm, &mut host).unwrap()
-    }
-
-    /// openspec AS.158: a level placing a box registers the hat's empty
-    /// outfit once a run, and one placing none registers nothing.
-    #[test]
-    fn a_box_has_its_empty_outfit_registered_once() {
-        let (mut vm, mut world, _) = hat_box();
-        assert!(answered(&mut vm, &mut world), "the box's level");
-        assert!(!answered(&mut vm, &mut world), "registered again");
-        let (mut vm, _, _) = hat_box();
-        let handles = HashMap::new();
-        let mut none = ScriptWorld::new(&Files::default(), &handles, headless_objects(&handles));
-        assert!(!answered(&mut vm, &mut none), "a level with no box");
     }
 
     /// openspec AU.39: a box waiting on the wear question is told no, once;

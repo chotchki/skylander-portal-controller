@@ -597,9 +597,6 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<Option<Ended>, 
         tracing::debug!("a card game the TV doesn't draw: quit");
     }
     crate::card_game::step(vm, host)?;
-    if crate::treasure::answer_hat_load(vm, host)? {
-        info!("a hat's stream the TV doesn't read: its outfit registered empty");
-    }
     if crate::treasure::answer_hats(vm, host.world) > 0 {
         info!("a hat the TV can't put on: kept, and left off");
     }

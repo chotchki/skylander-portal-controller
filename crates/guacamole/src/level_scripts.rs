@@ -421,7 +421,9 @@ fn stream_reads(dir: &Path, stream: &str) -> Result<(), String> {
 /// [`crate::card_game::STREAMS`]' order; none on any other level, or for
 /// an extract the card scripts' part hasn't reached (an older one resuming,
 /// a dump without the archives), whose pirate's loads read as loaded with
-/// nothing joining, as before.
+/// nothing joining, as before. After them every hat the level's boxes give
+/// that the hats part holds (openspec AS.2104, [`crate::hats::boxes_hats`]),
+/// on any level.
 fn card_streams_for(dir: &Path, level_rel: &str) -> Result<Vec<&'static str>, String> {
     let held: Vec<&'static str> = crate::card_game::STREAMS
         .iter()
@@ -429,17 +431,29 @@ fn card_streams_for(dir: &Path, level_rel: &str) -> Result<Vec<&'static str>, St
         .copied()
         .filter(|a| dir.join(scripts::script_path(a)).is_file())
         .collect();
-    if held.is_empty() {
+    let hats_held = crate::hats::archives()
+        .iter()
+        .any(|a| dir.join(scripts::script_path(a)).is_file());
+    if held.is_empty() && !hats_held {
         return Ok(held);
     }
     let bytes = std::fs::read(dir.join(level_rel)).map_err(|e| format!("{level_rel}: {e}"))?;
     let igz = Igz::parse(&bytes).map_err(|e| format!("{level_rel}: {e}"))?;
     let pirate =
         crate::card_game::file_places_a_pirate(&igz).map_err(|e| format!("{level_rel}: {e}"))?;
-    Ok(match pirate {
+    let mut out = match pirate {
         true => held,
         false => Vec::new(),
-    })
+    };
+    // The hats the level's boxes give (openspec AS.2104), each the hats
+    // part holds, after the card game's: the same join takes their asks.
+    out.extend(
+        crate::hats::file_boxes_hats(&igz)
+            .map_err(|e| format!("{level_rel}: {e}"))?
+            .into_iter()
+            .filter(|a| dir.join(scripts::script_path(a)).is_file()),
+    );
+    Ok(out)
 }
 
 /// [`load_with_streams`]'s link, every one of `streams` read.

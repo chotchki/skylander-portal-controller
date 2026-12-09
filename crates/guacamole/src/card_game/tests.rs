@@ -321,6 +321,28 @@ fn a_stone_asked_again_starts_again() {
     assert_ne!(again[0], first[0]);
 }
 
+/// openspec AS.2104: a hat asked again (the box's second ask, a later box
+/// giving the same hat) starts its placement again, so its register runs
+/// again on its own actor, as a stone's header does.
+#[test]
+fn a_hat_asked_again_starts_again() {
+    let (program, files, handles) = stream();
+    let hat = crate::hats::archives()[0];
+    let mut world = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+    world.card_streams = CardStreams::linked(&[hat], &[0]);
+    let mut config = Config::new(Mode::Strict);
+    config.whitelist = Whitelist::only(&[], &["CardArt_Streamed_Startup.ai"]);
+    let mut vm = Vm::new(program, config);
+    assert!(world.card_streams.take_request(Some("outfit/Hat_000")));
+    let first = join_asked(&mut vm, &mut world);
+    assert_eq!(first.len(), 1);
+    assert!(world.card_streams.take_request(Some("outfit/Hat_000")));
+    let again = join_asked(&mut vm, &mut world);
+    assert_eq!(again.len(), 1, "started again");
+    assert!(vm.removed(first[0]), "the first taken off");
+    assert_ne!(again[0], first[0]);
+}
+
 /// openspec AS.366: `control` of a card stream's template (the board's
 /// `CardGameManager`, file state 5) skips its block, so the controller
 /// spawns the manager from it; a stream's live placement and a level's own

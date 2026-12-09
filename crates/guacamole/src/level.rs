@@ -966,12 +966,21 @@ fn read_card(
     archive: &str,
     formats: CompressedImageFormats,
 ) -> Result<FigureRead, String> {
-    let rel = guac_extract::screens::card_model_path(source.ir, archive);
+    // A hat's models are the hats part's (openspec AS.2104), static: no
+    // palette, no rig.
+    let hat = guacamole::hats::is_hat(archive);
+    let rel = match hat {
+        true => guac_extract::hats::model_path(source.ir, archive),
+        false => guac_extract::screens::card_model_path(source.ir, archive),
+    };
     let spawns = read_ir::<guac_ir::spawn::SpawnModels>(source.ir, &source.dir.join(&rel))?;
     if spawns.identity != source.identity {
         return Err(format!("{rel} is another dump's"));
     }
-    let rigs = card_rigs(source, archive, &spawns);
+    let rigs = match hat {
+        true => None,
+        false => card_rigs(source, archive, &spawns),
+    };
     read_spawned(source, &rel, &spawns, rigs.as_ref(), Vec::new(), formats)
 }
 
@@ -1860,9 +1869,10 @@ impl Level {
     /// run, for this level alone. An archive the art part doesn't name is
     /// ignored.
     pub(crate) fn ask_card(&mut self, archive: &str) {
-        if guac_extract::screens::card_art_archives()
-            .iter()
-            .any(|a| a == archive)
+        if guacamole::hats::is_hat(archive)
+            || guac_extract::screens::card_art_archives()
+                .iter()
+                .any(|a| a == archive)
         {
             self.cards
                 .entry(archive.to_owned())
@@ -2390,7 +2400,12 @@ fn receive_level(
                 linked.palettes = level_scripts::palettes_with_streams(&dir, &name, &streams, ir);
                 // The card game's templates' clips (openspec AS.483): the
                 // board times its flips by them.
-                if !linked.card_streams.units.is_empty() {
+                if linked
+                    .card_streams
+                    .units
+                    .iter()
+                    .any(|(a, _)| !guacamole::hats::is_hat(a))
+                {
                     linked.card_palettes = level_scripts::card_palettes(&dir, ir).unwrap_or_else(|why| {
                         warn!(reason = %why, "the card game's palettes didn't read: its templates' clips play nothing");
                         Vec::new()
