@@ -54,3 +54,8 @@ Every hat archive on the dump SHALL be extracted as one part: its script entry, 
 
 - **WHEN** a family's extract holds every part but the hats and Giants is picked
 - **THEN** the start reads the 96 hats and keeps the rest, and the level plays
+
+#### Scenario: The getting-ready screen while the hats read
+
+- **WHEN** that start reads the hats
+- **THEN** the getting-ready screen names the hats on a line of their own, its bar moving from none to all of them as each is read and written

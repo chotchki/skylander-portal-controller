@@ -1948,6 +1948,12 @@ fn a_hat_box_yes_hangs_its_hat_on_his_head_and_a_no_leaves_him_bare() {
             "{name}: left behind"
         );
         assert_eq!(worn(&s), Some(e), "{name}: lost walking");
+        // Never swept out of the walks while he wears it.
+        for k in 0..600 {
+            s.step([false; 4]);
+            assert!(!s.run.world.removed(e), "{name}: the hat swept at {k}");
+        }
+        assert_eq!(worn(&s), Some(e), "{name}: lost standing");
 
         // A second box: its hat on him in place of the first's.
         let (h2, at2, name2) = boxes[1].clone();

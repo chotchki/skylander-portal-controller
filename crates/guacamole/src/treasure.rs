@@ -724,6 +724,23 @@ mod tests {
         }
     }
 
+    /// openspec AS.2105: the TV's modal reads a box's wear question as one
+    /// of its own (no dialogue up): the box as its asker, the TV's own line,
+    /// Yes first; answered, it's gone.
+    #[test]
+    fn the_tvs_modal_reads_a_boxs_wear_question() {
+        let (mut vm, world, id) = hat_box();
+        assert_eq!(crate::prompt::up_or_hat(&vm, &world), None);
+        assert!(vm.set_local(id, SHOW_STAGE, Value::Int(ASKS_TO_WEAR)));
+        let p = crate::prompt::up_or_hat(&vm, &world).expect("asked");
+        assert_eq!(p.hat_box, Some(id));
+        assert_eq!(p.ui, Value::Entity(HANDLE));
+        assert_eq!(p.text.as_deref(), Some("Wear the new hat now?"));
+        assert!(p.yes_first);
+        assert!(vm.set_local(id, WEAR_IT, Value::Int(1)));
+        assert_eq!(crate::prompt::up_or_hat(&vm, &world), None);
+    }
+
     /// openspec AS.2105: the portal's respawn after a yes is the TV's, its
     /// minion noted for the spawn's equip; any other macro is left to run,
     /// and a respawn naming no minion notes nothing.
