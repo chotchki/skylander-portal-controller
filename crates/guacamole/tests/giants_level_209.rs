@@ -118,9 +118,12 @@ fn step_shoulders(
 }
 
 thread_local! {
-    /// Set by a test that lets a stuck bomb blow on him (openspec AS.2390);
-    /// otherwise every step shakes one off as a kid does ([`shaking`]).
-    static LET_BOMBS_BLOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a test that lets a stuck bomb blow on him (openspec AS.2390),
+    /// or for every walk by `GUAC_TEST_LET_BOMBS_BLOW` (a kid who never
+    /// shakes one off); otherwise every step shakes one off as a kid does
+    /// ([`shaking`]).
+    static LET_BOMBS_BLOW: std::cell::Cell<bool> =
+        std::cell::Cell::new(std::env::var_os("GUAC_TEST_LET_BOMBS_BLOW").is_some());
 }
 
 fn still(run: &mut Run, stops: &mut Vec<String>, actions: [bool; 4]) {
@@ -3793,6 +3796,7 @@ fn level_209s_lobbers_sticky_bomb_blows_on_a_still_hero_and_shakes_off() {
         }
         let mut was_stuck = false;
         let mut out = None;
+        let (mut stuck_steps, mut prompted) = (0u32, 0u32);
         for _ in 0..4000u32 {
             let before = run.health();
             // Turned to the lobber, standing: its throws come in.
@@ -3800,7 +3804,17 @@ fn level_209s_lobbers_sticky_bomb_blows_on_a_still_hero_and_shakes_off() {
             run.bench.hold_view = true;
             still(run, stops, [false; 4]);
             let now = sticky_on_him(run);
+            if now {
+                stuck_steps += 1;
+                // Its prompt on the TV while it's on him (the gesture
+                // manager's, AU.39's reader).
+                if !guacamole::announcements::gesture_prompts(&run.vm, &run.world).is_empty() {
+                    prompted += 1;
+                }
+            }
             if was_stuck && !now {
+                println!("on him {stuck_steps} steps, its prompt up {prompted} of them");
+                assert!(prompted > 0, "no prompt while the bomb was on him");
                 out = Some((before, run.health()));
                 break;
             }
