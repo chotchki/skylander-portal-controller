@@ -147,7 +147,7 @@ pub fn skinned_models(
         .filter(|a| {
             a.script.is_some()
                 && a.activity_state != guac_formats::level::ActivityState::Template.raw()
-                && listed.iter().any(|n| *n == a.name)
+                && listed.contains(&a.name)
         })
         .filter_map(|a| a.model.clone());
     for path in named
