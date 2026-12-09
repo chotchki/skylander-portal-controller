@@ -48,7 +48,7 @@ An extract made before a hero's hurts were extracted SHALL read them on its next
 
 ### Requirement: The hats are extracted as a part of their own
 
-Every hat archive on the dump SHALL be extracted as one part: its script entry, its placed models with their textures and their attach lists, and a record naming every refusal. An extract made before the part SHALL read the hats alone at its next start, keeping every other part.
+Every hat archive on the dump SHALL be extracted as one part: its script entry, its placed models with their textures and their attach lists, and a record naming every refusal. An extract made before the part SHALL read the hats alone at its next start, keeping every other part: 96 hats, 438 files, the pick to the level 16.4 s on a clone of the dev extract against 2.5 s on a current one (load 11). A build from before the part SHALL still start on an extract holding it.
 
 #### Scenario: An extract made before the hats
 
