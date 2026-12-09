@@ -845,6 +845,53 @@ mod tests {
         assert_eq!(none.files, 5);
     }
 
+    /// openspec AS.2104: a level placing a hat box links the hat its id
+    /// numbers after its own, from the hats part, on a level with no pirate;
+    /// an extract without that hat's entry, or a level with no box, links
+    /// none.
+    #[test]
+    fn a_boxs_level_links_its_hat_after_its_own() {
+        let tmp = extract();
+        let mut spec = guac_formats::level::builder::stage_sample();
+        spec.skinned_script = Some("C:/tfb/Content/Levels/Includes/Hats/scripts/Hat_Pickup.ai");
+        spec.skinned_id = Some(52);
+        // A second prop before it sets it running (the sample's skinned
+        // placement is a template behind its one prop).
+        spec.props.push(spec.props[0].clone());
+        let boxed = guac_formats::level::builder::stage_level(&spec);
+        let path = tmp.path().join(levels::script_path(LEVEL));
+        std::fs::write(&path, &boxed).unwrap();
+        let hats = {
+            let igz = Igz::parse(&boxed).unwrap();
+            crate::hats::file_boxes_hats(&igz).unwrap()
+        };
+        let [hat] = hats[..] else {
+            panic!("the box's hat: {hats:?}")
+        };
+        let none = load(tmp.path(), LEVEL).unwrap();
+        assert!(none.card_streams.units.is_empty(), "an extract without it");
+        let stream = guac_formats::level::builder::stage_level(
+            &guac_formats::level::builder::stage_sample(),
+        );
+        std::fs::write(tmp.path().join(scripts::script_path(hat)), &stream).unwrap();
+        let linked = load(tmp.path(), LEVEL).unwrap();
+        assert_eq!(hat, "outfit/hat_052.bld");
+        assert_eq!(linked.card_streams.units, [(hat, 5)]);
+        assert_eq!(linked.files, 6);
+        assert!(linked.placements.placed.iter().any(|p| p.obj.unit == 5));
+        let plain = guac_formats::level::builder::stage_level(
+            &guac_formats::level::builder::stage_sample(),
+        );
+        std::fs::write(&path, &plain).unwrap();
+        assert!(
+            load(tmp.path(), LEVEL)
+                .unwrap()
+                .card_streams
+                .units
+                .is_empty()
+        );
+    }
+
     /// The level's palettes part (openspec AH.27): each palette by its
     /// model's path, each slot's clip length at 100 % (0 where a slot holds
     /// none); another level's refused, a missing part named.
