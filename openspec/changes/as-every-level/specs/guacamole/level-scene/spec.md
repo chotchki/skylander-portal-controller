@@ -956,3 +956,10 @@ Past Setup_006 level 209 SHALL run on its scripts to the third war machine: the 
 #### Scenario: To the third machine
 - **WHEN** a hero shoots the eyes up the climb, fights Setup_007 and wins the lock's board
 - **THEN** the scene plays, the fences go and the third machine is woken, nothing stopping
+
+### Requirement: Level 209's war machine bosses and third ride
+Level 209 SHALL run its enemy war machines and third ride on their scripts: the second ride meets its boss and the third ride two more, each named in turn by the level's controller, each fighting only while named and opened to the machine's fist by each punch it winds up; the third machine, lost, rides again from its start with its bosses whole, and at its path's end sets him down by the vault on his feet.
+
+#### Scenario: A kid's pad through the third ride
+- **WHEN** he holds fire, punches what stands ahead and each boss's open wind-up
+- **THEN** both bosses die and the machine sets him down by the vault, nothing stopping
