@@ -718,11 +718,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.1690",
     },
     crate::off_list::Excused {
-        what: "Lock_Casing02",
-        why: "a lock casing not played",
-        owner: "AS.1804",
-    },
-    crate::off_list::Excused {
         what: "Lock_Casing04",
         why: "a lock casing not played",
         owner: "AS.1804",
@@ -731,11 +726,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         what: "Lock_Template_2",
         why: "played with the lock feature",
         owner: "AS.1690",
-    },
-    crate::off_list::Excused {
-        what: "Lock_Template_4",
-        why: "a lock not played",
-        owner: "AS.1804",
     },
     crate::off_list::Excused {
         what: "Lock_Template_7",
