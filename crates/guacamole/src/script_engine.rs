@@ -176,6 +176,11 @@ pub struct Actors {
     /// the placements that answers taken off ones too walks these alone
     /// ([`Actors::placed`]).
     gone_placed: HashMap<Handle, Actor>,
+    /// Every swept out one's handle, in order: each is taken off (a write
+    /// that puts one back on goes through [`Actors::get_mut`], which walks it
+    /// again first), so with the live ones taken off this step they are the
+    /// scripts' `actorinfo.removed` ([`Actors::removed`]).
+    gone_keys: std::collections::BTreeSet<Handle>,
     /// Swept out ones walked again since the last sweep.
     back: Vec<Handle>,
     /// What the last sweep changed: those it took out of the walks and those
@@ -192,7 +197,34 @@ impl Actors {
     }
 
     fn take_gone(&mut self, h: &Handle) -> Option<Actor> {
-        self.gone.remove(h).or_else(|| self.gone_placed.remove(h))
+        let a = self.gone.remove(h).or_else(|| self.gone_placed.remove(h));
+        if a.is_some() {
+            self.gone_keys.remove(h);
+        }
+        a
+    }
+
+    /// Every actor taken off, in handle order: the swept ones and the live
+    /// ones taken off this step, without walking the live table's gone.
+    pub fn removed(&self) -> Vec<Handle> {
+        let mut now: Vec<Handle> = self
+            .live
+            .iter()
+            .filter(|(_, a)| a.removed)
+            .map(|(h, _)| *h)
+            .collect();
+        now.sort_unstable();
+        let mut out = Vec::with_capacity(now.len() + self.gone_keys.len());
+        let (mut a, mut b) = (now.into_iter().peekable(), self.gone_keys.iter().peekable());
+        loop {
+            match (a.peek(), b.peek()) {
+                (Some(x), Some(y)) if x <= *y => out.push(a.next().unwrap()),
+                (_, Some(_)) => out.push(*b.next().unwrap()),
+                (Some(_), None) => out.push(a.next().unwrap()),
+                (None, None) => break,
+            }
+        }
+        out
     }
 
     /// The actor under `h`, one swept out walked again until the next sweep
@@ -247,6 +279,7 @@ impl Actors {
         self.live.clear();
         self.gone.clear();
         self.gone_placed.clear();
+        self.gone_keys.clear();
         self.back.clear();
         self.changed.clear();
     }
@@ -304,6 +337,7 @@ impl Actors {
         self.changed = std::mem::take(&mut self.back);
         for h in off {
             if let Some(a) = self.live.remove(&h) {
+                self.gone_keys.insert(h);
                 match a.obj {
                     Some(_) => self.gone_placed.insert(h, a),
                     None => self.gone.insert(h, a),

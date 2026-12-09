@@ -3417,19 +3417,25 @@ impl ScriptWorld {
                 v.sort_unstable();
                 v.into_iter().map(Value::Entity).collect()
             }
-            Member::Inactive | Member::Removed => {
+            Member::Inactive => {
                 let mut v: Vec<Handle> = self
                     .actors
                     .iter()
-                    .filter(|(_, a)| match m {
-                        Member::Inactive => a.managed && !a.removed && !a.active,
-                        _ => a.removed,
-                    })
+                    .filter(|(_, a)| a.managed && !a.removed && !a.active)
                     .map(|(h, _)| *h)
                     .collect();
                 v.sort_unstable();
                 v.into_iter().map(Value::Entity).collect()
             }
+            // Every actor taken off, those the step's walks no longer meet
+            // too (openspec AV.15): 205's yard controller counts its foes
+            // dead by this set.
+            Member::Removed => self
+                .actors
+                .removed()
+                .into_iter()
+                .map(Value::Entity)
+                .collect(),
             _ => return Err(HostFault::Unmodelled),
         })
     }

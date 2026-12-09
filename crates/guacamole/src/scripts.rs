@@ -9084,6 +9084,21 @@ mod tests {
             assert!(world.walked_clones().is_empty() && world.unwalked_clones().is_empty());
         }
         assert_eq!(world.clones(), made, "every clone made, taken off too");
+        // The scripts' `actorinfo.removed` still holds each (205's yard
+        // controller counts its foes dead by it): the swept and this step's.
+        let mut removed = made.clone();
+        removed.sort_unstable();
+        assert_eq!(world.actors.removed(), removed);
+        let fresh = made[3];
+        world.actors.get_mut(&fresh).unwrap().removed = false;
+        world.actors.get_mut(&made[0]).unwrap();
+        assert!(!world.actors.removed().contains(&fresh), "put back on");
+        assert!(
+            world.actors.removed().contains(&made[0]),
+            "a write isn't a put-back"
+        );
+        world.actors.get_mut(&fresh).unwrap().removed = true;
+        world.advance(1.0 / 60.0, &mut NoEngine);
         assert!(
             made.iter()
                 .all(|&h| world.removed(h) && world.actor(h).is_some())
