@@ -942,3 +942,12 @@ A listed puzzle lock SHALL keep a hero out of what it guards until its board is 
 #### Scenario: The hub's game room
 - **WHEN** a hero walks at the game room's door with its lock untouched or quit
 - **THEN** he stops short of the door, and after a win he walks in
+
+### Requirement: A hat box shows its hat at the reveal
+
+A hat box's hat SHALL be linked with its level and joined when the box asks for it, so the box's clone of the hat is drawn on the hat's own model where and at the size the box's script moves it, and goes at the box's give.
+
+#### Scenario: Opening a hat box
+
+- **WHEN** a hero mashes a hat box open on any level a kid plays
+- **THEN** the hat the box's number names rises out of the box, turns, and goes as the box gives it
