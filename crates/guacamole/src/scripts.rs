@@ -2778,6 +2778,12 @@ impl ScriptWorld {
         lit.into_iter().map(|(_, at, l)| (at, l)).collect()
     }
 
+    /// How many actors a step walks and how many the scripts reach in all,
+    /// taken off ones too (the frame log's census): every one, each step.
+    pub fn actor_counts(&self) -> (usize, usize) {
+        (self.actors.len(), self.actors.len())
+    }
+
     /// The handles of the clones the scripts have made, live or taken off.
     pub fn clones(&self) -> Vec<Handle> {
         let mut c: Vec<Handle> = self
