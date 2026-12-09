@@ -550,8 +550,8 @@ const LEVEL_213: &str = "level_213_tutotial";
 /// timing, three boots each, breaks `gourd_01(10)` and `pottery_2(5)` from
 /// anchor A and `gourd_01(12)` from 2.4 m north-north-east of it. Her
 /// spear's touch capsule lies along it; stood upright over it, ours missed
-/// both from anchor A. (From 2.35 m west of `gourd_01(12)` the oracle
-/// leaves it standing and ours breaks it: AS.2525.)
+/// both from anchor A. (From 2.24 m west of `gourd_01(12)` the oracle
+/// leaves it standing 8 boots of 9 and ours breaks it: AS.2525.)
 #[test]
 #[ignore = "reads the Giants dump"]
 fn chills_first_throws_on_213_break_as_the_oracles() {

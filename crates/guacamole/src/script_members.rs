@@ -4572,9 +4572,9 @@ impl ScriptWorld {
     /// an 18 ft capsule along itself by its own tilt 90, and stood upright it
     /// sat 1.37 m over the spear, circling it as the spear spins. The oracle
     /// breaks `gourd_01(10)` and `pottery_2(5)` from 213's anchor A with her
-    /// first throw (3 of 3 each); ours, upright, missed both. A sphere has no
-    /// lie for its turn to lay: turned, only our rise from its pivot would
-    /// move, beside it, which no read has (203's troll's bullet; AS.2528).
+    /// first throw (3 of 3 each); ours, upright, missed both. A sphere stays
+    /// upright for 203's walks, not by the data: the file's turned balls
+    /// carry offsets that cancel a turned rise as its capsules' do (AS.2555).
     fn touch_shape(&self, h: Handle, engine: &mut dyn Engine) -> Option<(Shape, Pose)> {
         let flying = self
             .actors
