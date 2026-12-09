@@ -519,6 +519,10 @@ pub(super) struct Ride3 {
     pub low: f32,
     /// Whether the machine was taken off with him set down.
     pub set_down: bool,
+    /// Steps a boss's wind-up stood open, and of those the steps its punch
+    /// mark was drawn (`AttackButton_Sprite_PS3`).
+    pub open: u32,
+    pub marked: u32,
 }
 
 /// The third machine from his hanging in it to its set-down (or `cap` ride
@@ -566,6 +570,17 @@ pub(super) fn third_ride(
             .iter()
             .any(|b| local_f(run, b, "vulnerable") == Some(1.0));
         open_for = if open { open_for + 1 } else { 0 };
+        if open {
+            out.open += 1;
+            if run
+                .world
+                .drawn_sprites()
+                .iter()
+                .any(|q| q.sprite == "AttackButton_Sprite_PS3")
+            {
+                out.marked += 1;
+            }
+        }
         let mut right = c;
         let mut punch = false;
         let mut bomb = false;
@@ -786,6 +801,14 @@ fn level_209s_third_ride_beats_its_bosses_and_sets_him_down_driven() {
     for (b, hp) in &r.named_at {
         assert_eq!(*hp, 10_000.0, "{b} whole when named: {:?}", r.named_at);
     }
+    // What tells him when: the punch mark drawn while a wind-up stands open
+    // (it comes up the step after the window opens and goes as it shuts).
+    assert!(
+        r.marked * 2 > r.open,
+        "the punch mark drawn {} of {} open steps",
+        r.marked,
+        r.open
+    );
     for b in BOSSES_3 {
         assert_eq!(behaviour(&run, b), "removed", "{b} beaten: {:?}", r.beaten);
         assert_eq!(local_f(&run, b, "dead"), Some(1.0), "{b} died");
