@@ -4104,6 +4104,59 @@ mod tests {
     use guacamole::level_scene::level_lights;
     use std::path::Path;
 
+    /// openspec AS.2104: a hat's models read off the hats part's own place
+    /// (`hats/models/<stem>`), with no rig, and a level asks for them as
+    /// the box's clone of the hat first draws; the card art part's place
+    /// for the same stem isn't where a hat reads.
+    #[test]
+    fn a_hats_models_read_off_the_hats_part() {
+        use guac_ir::spawn::SpawnModels;
+        let tmp = tempfile::tempdir().unwrap();
+        let identity = guac_ir::DumpIdentity {
+            title_id: "BLUS30968".into(),
+            app_ver: "01.00".into(),
+            manifest_hash: Sha256([7; 32]),
+        };
+        let source = LevelSource::chapter_1(tmp.path().into(), IrFormat::Ron, identity.clone());
+        let hat = guacamole::hats::archives()[52];
+        let models = SpawnModels {
+            identity: identity.clone(),
+            archive: hat.into(),
+            props: vec![guac_ir::level::Prop {
+                path: "hat_minion_x.mdl".into(),
+                skeleton: None,
+                materials: Vec::new(),
+                segments: Vec::new(),
+                idle: None,
+            }],
+            refused: Vec::new(),
+        };
+        let formats = CompressedImageFormats::BC;
+        let card = tmp
+            .path()
+            .join(guac_extract::screens::card_model_path(IrFormat::Ron, hat));
+        std::fs::create_dir_all(card.parent().unwrap()).unwrap();
+        std::fs::write(&card, guac_ir::to_ron(&models).unwrap()).unwrap();
+        assert!(
+            read_card(&source, hat, formats).is_err(),
+            "off the card art's place"
+        );
+        let path = tmp
+            .path()
+            .join(guac_extract::hats::model_path(IrFormat::Ron, hat));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, guac_ir::to_ron(&models).unwrap()).unwrap();
+        let read = read_card(&source, hat, formats).ok().unwrap();
+        assert_eq!(read.models.len(), 1);
+        assert_eq!(read.models[0].0, "hat_minion_x.mdl");
+        assert!(read.creatures.is_empty(), "no rig");
+        let mut level = Level::new(false);
+        level.ask_card(hat);
+        assert!(level.card_asked(hat));
+        level.ask_card("outfit/hat_999.bld");
+        assert!(!level.card_asked("outfit/hat_999.bld"));
+    }
+
     /// A card game archive's models (openspec AS.531) read off the art
     /// part's own place (`card_game/models/<stem>`), as a walker's are: the
     /// board's static grid among them, another dump's file refused, an

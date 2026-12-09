@@ -46,9 +46,29 @@ pub fn is_hat(archive: &str) -> bool {
     archives().contains(&archive)
 }
 
-/// The hat a stream request's `text` asks for, by archive.
+/// The hat a stream request's `text` asks for, by archive ([`box_hat`]'s
+/// in its place where it's set).
 pub fn asked(text: &str) -> Option<&'static str> {
-    guac_extract::hats::asked(text).map(|n| archives()[n])
+    guac_extract::hats::asked(text).map(|n| archives()[box_hat().unwrap_or(n)])
+}
+
+/// `GUAC_TEST_BOX_HAT` (a `test-hooks` build alone): every box gives hat
+/// `N`, linked and joined in its own's place, so a TV run shows any hat of
+/// the disc through a box's reveal (openspec AS.2104's sheet). The box's
+/// own id still marks what it collects. Unset, unreadable or off the disc,
+/// nothing changes.
+pub fn box_hat() -> Option<usize> {
+    #[cfg(feature = "test-hooks")]
+    {
+        std::env::var("GUAC_TEST_BOX_HAT")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&n| n < guac_extract::hats::COUNT)
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        None
+    }
 }
 
 /// The hats the boxes placed in the file linked as `unit` give, each once,
@@ -81,7 +101,11 @@ pub fn boxes_hats(files: &Files, unit: u16) -> Vec<&'static str> {
 /// it which hats to link before it links anything.
 pub fn file_boxes_hats(igz: &guac_formats::igz::Igz<'_>) -> Result<Vec<&'static str>, String> {
     let files = Files::read(&[(0, igz)])?;
-    Ok(boxes_hats(&files, 0))
+    let hats = boxes_hats(&files, 0);
+    Ok(match box_hat() {
+        Some(n) if !hats.is_empty() => vec![archives()[n]],
+        _ => hats,
+    })
 }
 
 #[cfg(test)]
