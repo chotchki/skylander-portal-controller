@@ -466,3 +466,348 @@ fn level_209s_way_past_setup_006_to_the_third_machine_driven() {
     assert_passed(&report, &named, &run);
     assert!(stops.is_empty(), "{stops:?}");
 }
+
+/// The third war machine (openspec AS.1845).
+const MACHINE_3: &str = "PandoranWarMachine_Base(3)";
+
+/// The third ride's bosses in the order the level's controller names them
+/// `EnemyRobot`, and the second ride's, beaten on ride 2.
+const BOSSES_3: [&str; 2] = ["EndWarMachine(3)", "EndWarMachine(2)"];
+const BOSS_2: &str = "EndWarMachine(4)";
+
+/// Where the third ride sets him down: `_Init_Temp(3)`, by the vault.
+const AREA_3: Vec3 = Vec3::new(-612.65, -2.08, -574.72);
+
+/// Steps a kid takes to answer a boss's open wind-up once its mark is up
+/// (0.2 s): he reacts, he isn't a frame-perfect player.
+const REACT: u32 = 12;
+
+/// How a kid plays the third machine's pad.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Pad3 {
+    /// Fire held, nothing else.
+    FireOnly,
+    /// His rule: fire held; the right stick on whatever shoots at him (a
+    /// standing turret or an awake copter, ride 2's aim) unless a boss is
+    /// named (the machine turns to it by itself then); a punch at a boss
+    /// [`REACT`] steps into its open wind-up, and every half second while a
+    /// ledge piece (a platform, an arch, the tunnel, a generator) stands
+    /// within 60 m ahead inside 45 degrees; the shockwave once it's charged.
+    Kid,
+}
+
+/// A boss's script local as a number.
+fn local_f(run: &Run, name: &str, local: &str) -> Option<f32> {
+    let id = run.placement(name);
+    run.vm
+        .local(id, local)
+        .and_then(|v| run.vm.value(v).as_f32())
+}
+
+/// What a third ride came to.
+#[derive(Debug, Default)]
+pub(super) struct Ride3 {
+    /// Ride steps, the active turret to the set-down (or the cap).
+    pub steps: u32,
+    /// Machines lost, and the ride step of each.
+    pub lost: Vec<u32>,
+    /// Each boss's health the step it was named, a go at a time.
+    pub named_at: Vec<(String, f32)>,
+    /// Each boss, the ride step it died.
+    pub beaten: Vec<(String, u32)>,
+    /// The machine's lowest health.
+    pub low: f32,
+    /// Whether the machine was taken off with him set down.
+    pub set_down: bool,
+}
+
+/// The third machine from his hanging in it to its set-down (or `cap` ride
+/// steps): calibrated by the left stick, then `fire_only` goes played with
+/// fire held alone, the rest by `pad`.
+pub(super) fn third_ride(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    fire_only: usize,
+    pad: Pad3,
+    cap: u32,
+) -> Ride3 {
+    let c = Stick::new(0.0, 0.0);
+    let id = run.placement(MACHINE_3);
+    assert!(run.hero().hung, "hung in the third machine");
+    calibrate(run, stops);
+    let mut out = Ride3 {
+        low: f32::MAX,
+        ..Ride3::default()
+    };
+    let (mut was_dead, mut open_for, mut named) = (false, 0u32, None::<String>);
+    let mut was_beaten = [false; 2];
+    let ledges: Vec<&str> = guacamole::level_209::RIDE_3_LEDGES.to_vec();
+    let turret = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.name == "Automaton_Turret")
+        .map(|p| p.obj);
+    for k in 0..cap {
+        if run.vm.removed(id) && !run.hero().hung {
+            out.set_down = true;
+            break;
+        }
+        let pad_now = if out.lost.len() < fire_only {
+            Pad3::FireOnly
+        } else {
+            pad
+        };
+        let enemy = match global(run, "EnemyRobot") {
+            Some(Value::Entity(h)) => run.world.actor(h).map(|a| a.position),
+            _ => None,
+        };
+        let open = BOSSES_3
+            .iter()
+            .any(|b| local_f(run, b, "vulnerable") == Some(1.0));
+        open_for = if open { open_for + 1 } else { 0 };
+        let mut right = c;
+        let mut punch = false;
+        let mut bomb = false;
+        if pad_now == Pad3::Kid {
+            let torso = run
+                .vm
+                .local(id, "torsoref")
+                .map(|v| run.vm.value(v))
+                .and_then(|v| match v {
+                    Value::Entity(t) => run.world.actor(t).map(|a| (a.position, a.angles.facing)),
+                    _ => None,
+                });
+            if let (Some((from, facing)), None) = (torso, enemy) {
+                let mut seen: Vec<Vec3> = run
+                    .world
+                    .actors()
+                    .filter(|(_, a)| a.template.is_some() && a.template == turret && !a.removed)
+                    .map(|(_, a)| a.position)
+                    .collect();
+                seen.extend(
+                    guacamole::level_209::RIDE_3_FOES
+                        .iter()
+                        .filter(|n| n.starts_with("Enemy_Copter("))
+                        .filter(|n| {
+                            !matches!(behaviour(run, n).as_str(), "asleep" | "removed" | "-")
+                        })
+                        .filter_map(|n| run.world.actor(run.placed(n).0).map(|a| a.position)),
+                );
+                let bearing = |p: &Vec3| {
+                    let want = (p.x - from.x).atan2(p.z - from.z).to_degrees();
+                    let off = (want - facing + 540.0).rem_euclid(360.0) - 180.0;
+                    (off, flat(*p, from))
+                };
+                let near = |ok: &dyn Fn(f32, f32) -> bool| {
+                    seen.iter()
+                        .map(bearing)
+                        .filter(|(o, d)| ok(*o, *d))
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                };
+                right = near(&|o, d| o.abs() < 60.0 && d < 200.0)
+                    .or_else(|| near(&|_, d| d < 160.0))
+                    .map_or(c, |(off, _)| Stick::new((-off / 5.0).clamp(-1.0, 1.0), 0.0));
+            }
+            let ahead = run.world.actor(run.placed(MACHINE_3).0).is_some_and(|m| {
+                ledges
+                    .iter()
+                    .filter(|n| !matches!(behaviour(run, n).as_str(), "asleep" | "removed" | "-"))
+                    .filter_map(|n| run.world.actor(run.placed(n).0).map(|a| a.position))
+                    .any(|p| {
+                        let want = (p.x - m.position.x).atan2(p.z - m.position.z).to_degrees();
+                        let off =
+                            ((want - m.angles.facing + 540.0).rem_euclid(360.0) - 180.0).abs();
+                        flat(p, m.position) < 60.0 && off < 45.0
+                    })
+            });
+            punch = open_for == REACT || (ahead && k % 30 == 0);
+            bomb = local_f(run, MACHINE_3, "powervalue").is_some_and(|p| p >= 50.0) && k % 30 == 15;
+        }
+        step(run, stops, c, right, [true, punch, bomb, false]);
+        let dead = local_f(run, MACHINE_3, "dead").is_some_and(|d| d != 0.0);
+        if dead && !was_dead {
+            out.lost.push(k);
+            println!(
+                "the third machine lost at ride step {k}, at {}",
+                run.hero().pivot
+            );
+        }
+        was_dead = dead;
+        if let Some(h) = machine_health(run) {
+            out.low = out.low.min(h);
+        }
+        let now = match global(run, "EnemyRobot") {
+            Some(Value::Entity(h)) => BOSSES_3
+                .iter()
+                .find(|b| run.placed(b).0 == h)
+                .map(|b| (*b).to_owned()),
+            _ => None,
+        };
+        if now != named {
+            if let Some(b) = &now {
+                let hp = creature_hp(run, b).unwrap_or(-1.0);
+                println!("{b} named at ride step {k} with {hp}");
+                out.named_at.push((b.clone(), hp));
+            }
+            named = now;
+        }
+        for (i, b) in BOSSES_3.iter().enumerate() {
+            let now = behaviour(run, b) == "dead";
+            if now && !was_beaten[i] {
+                println!("{b} beaten at ride step {k}");
+                out.beaten.push(((*b).to_owned(), k));
+            }
+            was_beaten[i] = now;
+        }
+        out.steps = k + 1;
+    }
+    out
+}
+
+/// A placement's health as its scripts hold it.
+fn creature_hp(run: &mut Run, name: &str) -> Option<f32> {
+    let who = Value::Entity(run.placed(name).0);
+    let (_, back) = run
+        .with_host(|vm, host| {
+            vm.call_with(
+                None,
+                "Combat - Get Creature Info ",
+                &[("creature", who)],
+                &["creature info"],
+                host,
+            )
+        })
+        .ok()?;
+    let info = run.vm.value(back.first().copied().flatten()?);
+    run.vm.field(info, "hp").map(|v| run.vm.value(v))?.as_f32()
+}
+
+/// openspec AS.1845: from the level's real start (both figures at level 8, the
+/// way past Setup_006 as [`level_209s_way_past_setup_006_to_the_third_machine_driven`]
+/// plays it), ride 2's boss beaten on ride 2, then the third machine: two goes
+/// with fire held alone, then the kid's rule ([`Pad3::Kid`]). Every loss
+/// rides again from the machine's start with both bosses whole; the kid's go
+/// beats (3) and (2) by his own punches, and the machine sets him down at
+/// `_Init_Temp(3)`, on his feet and walking. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_third_ride_beats_its_bosses_and_sets_him_down_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "209's third ride",
+        suite: "giants_level_209",
+        test: "drive_lists::level_209s_third_ride_beats_its_bosses_and_sets_him_down_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let mut run = joined_at_level_8(&mut stops, Some(5489));
+    let file_y = run.placed(DOOR_CLIMB).1.y;
+    let mut legs = vec![Leg::custom(
+        "to Setup_006's end (today's walk)",
+        "setup 006",
+        60_000,
+    )];
+    legs.extend(the_climbs_door(file_y));
+    legs.extend(setup_007());
+    legs.extend(the_lock());
+    legs.extend(the_areas_end());
+    legs.push(Leg::custom("the third ride", "third ride", 40_000));
+    let pad = run.at("PvP_JumpPad_NORMAL(5)");
+    let mut ride = None;
+    let report = play_with(
+        &mut run,
+        &mut stops,
+        &named,
+        &legs,
+        Policy {
+            health: Health::AsIs,
+            foes: vec!["Setup_007_Enemies".to_owned()],
+            ..Policy::default()
+        },
+        &mut |piece, run, stops| {
+            match piece {
+                "setup 006" => {
+                    to_setup_006s_end(run, stops);
+                    // Ride 2's boss, named on ride 2, beaten there by its
+                    // punches.
+                    assert_eq!(
+                        local_f(run, BOSS_2, "dead"),
+                        Some(1.0),
+                        "(4) beaten on ride 2"
+                    );
+                    run.generator = guac_script::Generator::seeded(seed);
+                    if run.swapped_from.is_some() {
+                        run.swap_back_with(level_8())
+                            .unwrap_or_else(|h| panic!("{h}"));
+                        for _ in 0..90 {
+                            still(run, stops, [false; 4]);
+                        }
+                    }
+                }
+                "second lock" => {
+                    let turns = the_board_won(run, stops, "Lock_Template_4");
+                    assert!(turns.is_some(), "the board up by talk");
+                }
+                "third machine" => return the_third_machine_woken(run, stops, 9000),
+                "third ride" => {
+                    for _ in 0..30 {
+                        if run.hero().hung {
+                            break;
+                        }
+                        still(run, stops, [false; 4]);
+                    }
+                    let r = third_ride(run, stops, 2, Pad3::Kid, 40_000);
+                    println!("the third ride: {r:?}");
+                    let set_down = r.set_down;
+                    ride = Some(r);
+                    if !set_down {
+                        return Outcome::Unmet {
+                            cond: "the third machine's set-down".to_owned(),
+                        };
+                    }
+                }
+                other => panic!("no piece {other}"),
+            }
+            Outcome::Reached {
+                how: Reach::Planned,
+                ratio: 1.0,
+            }
+        },
+        &mut |run, _| out_of_pad_5s_notch(run, pad),
+    );
+    for l in &report.legs {
+        println!("  health lost in `{}`: {:.0}", l.name, l.lost);
+    }
+    assert_passed(&report, &named, &run);
+    let r = ride.expect("the third ride played");
+    // Two goes lost on fire alone, each riding again with both bosses whole.
+    assert!(r.lost.len() >= 2, "fire alone lost it: {:?}", r.lost);
+    for (b, hp) in &r.named_at {
+        assert_eq!(*hp, 10_000.0, "{b} whole when named: {:?}", r.named_at);
+    }
+    for b in BOSSES_3 {
+        assert_eq!(behaviour(&run, b), "removed", "{b} beaten: {:?}", r.beaten);
+        assert_eq!(local_f(&run, b, "dead"), Some(1.0), "{b} died");
+    }
+    let me = run.hero().pivot;
+    assert!(me.distance(AREA_3) < 1.5, "set down by the vault: {me}");
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let me = run.hero().pivot;
+    assert!(run.hero().footing.supported, "on his feet at {me}");
+    for _ in 0..90 {
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, 1.0),
+            Stick::new(0.0, 0.0),
+            [false; 4],
+        );
+    }
+    let walked = flat(run.hero().pivot, me);
+    println!("set down at {me}, walked {walked:.2} m");
+    assert!(walked > 3.0, "walks on from the set-down: {walked}");
+    assert!(stops.is_empty(), "{stops:?}");
+}
