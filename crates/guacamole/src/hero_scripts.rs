@@ -112,7 +112,7 @@ use guacamole::figure::{self, Layout};
 use guacamole::frame::Frame;
 use guacamole::script_engine::{Engine, Pad};
 use guacamole::scripts::{
-    self, Files, ScriptClone, ScriptRuntime, ScriptWorld, WalkerScripts, WorldHost,
+    self, Files, RetiredClone, ScriptClone, ScriptRuntime, ScriptWorld, WalkerScripts, WorldHost,
 };
 #[cfg(feature = "unmodel")]
 use guacamole::unmodel::{UNMODEL_KEY, Unmodel, take_out};
@@ -1130,7 +1130,9 @@ impl Plugin for HeroScriptsPlugin {
                     (step_scripts, apply_scripted_solid)
                         .chain()
                         .in_set(Frame::Scripts),
-                    (advance_scripts, draw_clones).chain().in_set(Frame::Actors),
+                    (advance_scripts, retire_clones, draw_clones)
+                        .chain()
+                        .in_set(Frame::Actors),
                     pick_gaits
                         .in_set(Frame::Locomotion)
                         .before(crate::hero::step_gaits),
@@ -2155,7 +2157,9 @@ fn record(
             at: a.map_or([0.0; 3], |a| a.position.to_array()),
         }
     };
-    for c in world.clones() {
+    // The clones walked this step: one taken off drops out at the step's
+    // end, after this has seen it go (openspec AV.15).
+    for c in world.walked_clones() {
         if steps.clones.insert(c) {
             entry.spawned.push(named(c));
             if steps.playing.iter().any(|&(.., settled)| settled) {
@@ -2455,6 +2459,58 @@ pub(crate) fn draw_clones(
     }
 }
 
+/// Clones out of the walks whose emitter hasn't been looked at yet
+/// ([`crate::emitters::Looked`]): a clone made and taken off in one step
+/// still fires the burst it owed, so it waits for its look.
+#[derive(Resource, Debug, Default)]
+pub(crate) struct RetireLater(Vec<Entity>);
+
+/// Each clone entity the step's sweep changed set to match it (openspec
+/// AV.15): one out of the walks sheds its parts, place and draw for a
+/// [`RetiredClone`] once the emitters have looked at it (keeping
+/// [`crate::emitters::Looked`], so a clone put back doesn't start a second
+/// system); one walked again is a [`ScriptClone`] once more, which
+/// [`draw_clones`] draws as new. Every clone taken off in a stay kept its
+/// entity, transform and interpolation: 205's entities grew about a
+/// thousand a minute and every frame's clone draw, tint and transform pass
+/// walked them. With no emitters to look (a test app without them) one is
+/// retired at once.
+pub(crate) fn retire_clones(
+    mut commands: Commands,
+    world: Res<ScriptWorld>,
+    looks: Option<Res<crate::emitters::ParticleReport>>,
+    mut later: Local<RetireLater>,
+    clones: Query<(&ScriptClone, Has<crate::emitters::Looked>)>,
+    retired: Query<&RetiredClone>,
+) {
+    let waiting = std::mem::take(&mut later.0);
+    let changed = world
+        .walk_changes()
+        .iter()
+        .filter_map(|&h| Entity::try_from_bits(h));
+    for e in changed.chain(waiting) {
+        if world.walks(e.to_bits()) {
+            if let Ok(r) = retired.get(e) {
+                commands
+                    .entity(e)
+                    .remove::<RetiredClone>()
+                    .insert(ScriptClone(r.0));
+            }
+        } else if let Ok((c, looked)) = clones.get(e) {
+            if !looked && looks.is_some() {
+                later.0.push(e);
+                continue;
+            }
+            let template = c.0;
+            commands.entity(e).despawn_related::<Children>();
+            commands
+                .entity(e)
+                .insert(RetiredClone(template))
+                .retain::<(RetiredClone, crate::emitters::Looked)>();
+        }
+    }
+}
+
 /// Each drawn clone that hangs on something put at its actor's place again
 /// at the end of the step's hands (openspec AS.664): [`draw_clones`] places
 /// it in [`Frame::Actors`], before this step's nodes are posed
@@ -2563,9 +2619,12 @@ pub(crate) struct HeroNumbers {
 /// first; his locomotion's aren't among them (openspec AH.49:
 /// [`crate::script_engine::Sequence::laid_over`]).
 pub(crate) fn playing_on(world: &ScriptWorld, hero: Handle) -> Vec<(u32, f32, f32)> {
+    // His off the sequences index (openspec AV.15's review): every frame's
+    // pose read this, and it walked every sequence the stay had started.
     world
-        .sequences()
-        .iter()
+        .sequences_on(hero)
+        .into_iter()
+        .map(|i| &world.sequences()[i])
         .filter(|s| s.actor == hero && s.plays() && s.laid_over())
         .filter_map(|s| world.clip_of(s).map(|(_, slot)| (slot, s.time, s.rate)))
         .collect()
@@ -2855,6 +2914,26 @@ mod music_tests {
     use super::{ScriptSource, install_from};
 
     const MUSIC: &str = "C:/tfb/Content/Levels/Level_213/Scripts/Music_Level_Controller.ai";
+
+    /// openspec AS.2104's review: the level's unit is the last of the start
+    /// order, never the highest unit holding a placement: a box's hat and
+    /// the card game's streams link after the level, and the music, the
+    /// walkers, the camera and the save's level name read the level by it.
+    #[test]
+    fn the_levels_unit_is_its_start_orders_not_the_highest_linked() {
+        let program = Arc::new(Program::link(&[]).unwrap());
+        let at = |unit| Obj { unit, index: 1 };
+        let files = Files {
+            placed: vec![
+                Placed::named(at(0), "global", None, 4),
+                Placed::named(at(2), "the level's", None, 4),
+                Placed::named(at(5), "a hat's register", None, 4),
+            ],
+            ..Files::default()
+        };
+        let source = ScriptSource::of(program, files, vec![0, 1, 2]);
+        assert_eq!(source.level_unit(), Some(2));
+    }
 
     /// openspec AR.23, AR.30: an install over a part with no sounds yet
     /// while they're on their way (a first run's hand-off, its extraction
@@ -4289,6 +4368,58 @@ mod tests {
         ));
         app.world_mut().run_system_once(place_hung_clones).unwrap();
         assert_eq!(*app.world().get::<Transform>(hung).unwrap(), stale);
+    }
+
+    /// openspec AV.15: a clone taken off sheds its entity's draw at the
+    /// step's sweep, once the emitters have looked at it (a burst it owed
+    /// still fires), keeping its handle and its look; put back on, it's a
+    /// script clone again, drawn afresh. On the base each kept its
+    /// transform, interpolation and parts for the rest of the stay.
+    #[test]
+    fn a_clone_taken_off_retires_its_entity_and_wakes_put_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_attack(tmp.path());
+        let files = level_scripts::load(tmp.path(), LEVEL).unwrap().placements;
+        let mut app = App::new();
+        let clone = app
+            .world_mut()
+            .spawn((ScriptClone(Value::Int(3)), Transform::IDENTITY))
+            .id();
+        let part = app.world_mut().spawn(ChildOf(clone)).id();
+        let mut handles = headless_handles(&files);
+        let obj = files.placed[0].obj;
+        handles.insert(obj, clone.to_bits());
+        let world = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        app.insert_resource(world)
+            .init_resource::<crate::emitters::ParticleReport>();
+        let retire = app.world_mut().register_system(retire_clones);
+        let step = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<ScriptWorld>()
+                .advance(1.0 / 60.0, &mut guacamole::script_engine::NoEngine);
+            app.world_mut().run_system(retire).unwrap();
+        };
+        step(&mut app);
+        assert!(app.world().get::<ScriptClone>(clone).is_some(), "on");
+        assert!(app.world_mut().resource_mut::<ScriptWorld>().take_off(obj));
+        step(&mut app);
+        // Not looked at yet: it waits, still a clone.
+        assert!(app.world().get::<ScriptClone>(clone).is_some(), "waits");
+        app.world_mut()
+            .entity_mut(clone)
+            .insert(crate::emitters::Looked);
+        app.world_mut().run_system(retire).unwrap();
+        let e = app.world().entity(clone);
+        assert!(e.get::<ScriptClone>().is_none() && e.get::<Transform>().is_none());
+        assert_eq!(e.get::<RetiredClone>().map(|r| r.0), Some(Value::Int(3)));
+        assert!(e.contains::<crate::emitters::Looked>(), "its look kept");
+        assert!(app.world().get_entity(part).is_err(), "its parts gone");
+        // Put back on, as a pool's reset does: a clone again.
+        assert!(app.world_mut().resource_mut::<ScriptWorld>().put_back(obj));
+        step(&mut app);
+        let e = app.world().entity(clone);
+        assert_eq!(e.get::<ScriptClone>().map(|c| c.0), Some(Value::Int(3)));
+        assert!(e.get::<RetiredClone>().is_none());
     }
 
     /// openspec AS.1124: a clone hung on a hero's node is drawn leaned with

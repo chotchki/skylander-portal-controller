@@ -443,7 +443,7 @@ pub struct ScriptWorld {
     /// Every actor the scripts reach by handle: the files' placements and the
     /// clones the scripts made. A hero's place, turn and velocity are his
     /// controller's ([`Engine::hero`]).
-    pub(crate) actors: HashMap<Handle, Actor>,
+    pub(crate) actors: crate::script_engine::Actors,
     pub(crate) objects: HashMap<Obj, Handle>,
     /// Every file placement's data, to make a clone of it from.
     pub(crate) templates: HashMap<Obj, Placed>,
@@ -506,6 +506,9 @@ pub struct ScriptWorld {
     pub(crate) view_asks: std::collections::HashSet<guac_script::OpId>,
     pub(crate) objs: Objects,
     pub(crate) sequences: Vec<Sequence>,
+    /// Which of them a reader of one actor's or of the running ones walks
+    /// (openspec AV.15).
+    pub(crate) seq_index: crate::script_engine::SeqIndex,
     /// Each sequence a play started again (its clip's copy on its actor
     /// handed back, openspec AH.184), by its index, in the order started:
     /// a start the list of sequences doesn't show.
@@ -1077,7 +1080,7 @@ impl ScriptWorld {
     /// Over `files`, each placement under the handle `handles` gives its
     /// object, and the pads and portal under `objects`' seven handles.
     pub fn new(files: &Files, handles: &HashMap<Obj, Handle>, objects: [Handle; 7]) -> Self {
-        let mut actors = HashMap::new();
+        let mut actors = crate::script_engine::Actors::default();
         let mut templates = HashMap::new();
         for p in &files.placed {
             templates.insert(p.obj, p.clone());
@@ -1116,6 +1119,7 @@ impl ScriptWorld {
             view_asks: Default::default(),
             objs,
             sequences: Vec::new(),
+            seq_index: Default::default(),
             restarts: Vec::new(),
             palettes: HashMap::new(),
             in_scene: false,
@@ -1627,6 +1631,20 @@ impl ScriptWorld {
     pub fn creatures(&self) -> Vec<Handle> {
         let mut out: Vec<Handle> = self
             .actors
+            .all()
+            .filter(|(_, a)| a.walker.is_some())
+            .map(|(h, _)| *h)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// [`ScriptWorld::creatures`] as a step walks them (openspec AV.15): one
+    /// taken off drops out at the end of the step it went in
+    /// ([`crate::script_engine::Actors::sweep`]). What the TV draws from.
+    pub fn walked_creatures(&self) -> Vec<Handle> {
+        let mut out: Vec<Handle> = self
+            .actors
             .iter()
             .filter(|(_, a)| a.walker.is_some())
             .map(|(h, _)| *h)
@@ -1644,7 +1662,7 @@ impl ScriptWorld {
         let people = self.people();
         let mut out: Vec<Handle> = self
             .actors
-            .iter()
+            .placed()
             .filter(|(h, a)| {
                 a.walker.is_none()
                     && !people.contains(h)
@@ -1674,7 +1692,7 @@ impl ScriptWorld {
         };
         let mut out: Vec<Handle> = self
             .actors
-            .iter()
+            .placed()
             .filter(|(_, a)| {
                 a.walker.is_none()
                     && a.obj
@@ -2270,8 +2288,9 @@ impl ScriptWorld {
     /// sequence of a palette clip on it that hasn't played out or been
     /// stopped, additive ones among them, by its name and slot.
     pub fn clips_on(&self, h: Handle) -> Vec<ClipPlay> {
-        self.sequences
-            .iter()
+        self.sequences_on(h)
+            .into_iter()
+            .map(|i| &self.sequences[i])
             .filter(|s| s.actor == h && s.plays())
             .filter_map(|s| {
                 let (template, slot) = self.clip_of(s)?;
@@ -2566,18 +2585,26 @@ impl ScriptWorld {
     /// moving.
     pub fn advance(&mut self, dt: f32, engine: &mut dyn Engine) {
         self.walk_written.clear();
-        for s in &mut self.sequences {
+        // The running ones alone: a done or stopped one advances nothing
+        // (openspec AV.15).
+        self.seq_index.catch_up(&self.sequences);
+        for i in self.seq_index.running(&self.sequences) {
+            let s = &mut self.sequences[i];
             // A clip on an actor the pause lets rest holds (openspec AS.205).
             if !self.resting.contains(&s.actor) {
                 s.advance(dt);
             }
         }
+        self.seq_index.settle(&self.sequences);
         self.move_actors(dt, engine);
         crate::interiors::land(self, dt, engine);
         self.advance_sounds(engine);
         // A clone's rest nodes hold for the step it's spawned in alone
         // (openspec AS.1150, [`ScriptWorld::set_rest_nodes`]).
         self.fresh_clones.clear();
+        // What a remove took off this step out of the next steps' walks
+        // (openspec AV.15).
+        self.actors.sweep();
     }
 
     /// How many actors the game's pause lets rest now (openspec AS.205).
@@ -2633,7 +2660,7 @@ impl ScriptWorld {
     /// Every actor the scripts reach, file placements and clones, in no
     /// order: a reader's (openspec AS.440's capture), never a script's.
     pub fn actors(&self) -> impl Iterator<Item = (Handle, &Actor)> {
-        self.actors.iter().map(|(h, a)| (*h, a))
+        self.actors.all().map(|(h, a)| (*h, a))
     }
 
     /// Whether the level's intro is held for a hero ([`hold_intro`]), not
@@ -2676,6 +2703,18 @@ impl ScriptWorld {
     /// The sequences started so far, in the order started.
     pub fn sequences(&self) -> &[Sequence] {
         &self.sequences
+    }
+
+    /// Those on `actor` a reader of his can find, by index in the order
+    /// started (openspec AV.15, [`crate::script_engine::SeqIndex`]): each
+    /// template's latest copy on him and any older one still running.
+    pub fn sequences_on(&self, actor: Handle) -> Vec<usize> {
+        self.seq_index.on(&self.sequences, actor)
+    }
+
+    /// Those not done or stopped, by index in the order started.
+    pub fn running_sequences(&self) -> Vec<usize> {
+        self.seq_index.running(&self.sequences)
     }
 
     /// The sequences a play started again since the run began, by index
@@ -2778,8 +2817,42 @@ impl ScriptWorld {
         lit.into_iter().map(|(_, at, l)| (at, l)).collect()
     }
 
+    /// Whether a step walks `h`: live, or taken off this step
+    /// ([`crate::script_engine::Actors::walks`]).
+    pub fn walks(&self, h: Handle) -> bool {
+        self.actors.walks(&h)
+    }
+
+    /// The handles the last step's sweep took out of the walks or found
+    /// walked again ([`crate::script_engine::Actors::changed`]): the TV
+    /// retires or wakes each one's clone entity by [`ScriptWorld::walks`].
+    pub fn walk_changes(&self) -> &[Handle] {
+        self.actors.changed()
+    }
+
+    /// How many actors a step walks ([`crate::script_engine::Actors::iter`])
+    /// and how many the scripts reach in all, taken off ones too (openspec
+    /// AV.15: the frame log's census).
+    pub fn actor_counts(&self) -> (usize, usize) {
+        (self.actors.walked(), self.actors.len())
+    }
+
     /// The handles of the clones the scripts have made, live or taken off.
     pub fn clones(&self) -> Vec<Handle> {
+        let mut c: Vec<Handle> = self
+            .actors
+            .all()
+            .filter(|(_, k)| k.obj.is_none())
+            .map(|(h, _)| *h)
+            .collect();
+        c.sort_unstable();
+        c
+    }
+
+    /// [`ScriptWorld::clones`] as a step walks them (openspec AV.15): the
+    /// live ones and those taken off since the last step's end
+    /// ([`crate::script_engine::Actors::sweep`]).
+    pub fn walked_clones(&self) -> Vec<Handle> {
         let mut c: Vec<Handle> = self
             .actors
             .iter()
@@ -2796,7 +2869,7 @@ impl ScriptWorld {
     /// ([`Self::hero_template`]), so that clone is him, drawn as him, never
     /// a second him beside him, whatever its template's name.
     pub fn unwalked_clones(&self) -> Vec<Handle> {
-        self.clones()
+        self.walked_clones()
             .into_iter()
             .filter(|h| {
                 self.actors.get(h).is_some_and(|a| {
@@ -6935,6 +7008,14 @@ pub struct ScriptPlacement(pub Obj);
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct ScriptClone(pub Value);
 
+/// A clone the scripts took off, out of the step's walks
+/// ([`ScriptWorld::walk_changes`], openspec AV.15): its entity keeps its
+/// handle and the template to wake with, nothing it was drawn or placed by.
+/// A run's install and the level's take-down despawn it with the run's other
+/// entities: it has no [`ScriptClone`] to be found by.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct RetiredClone(pub Value);
+
 /// An object the scripts name through a member: a pad or the portal.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScriptObject(pub &'static str);
@@ -7005,7 +7086,12 @@ pub fn install_with(
     config: Config,
 ) {
     let old: Vec<Entity> = world
-        .query_filtered::<Entity, Or<(With<ScriptPlacement>, With<ScriptClone>, With<ScriptObject>)>>()
+        .query_filtered::<Entity, Or<(
+            With<ScriptPlacement>,
+            With<ScriptClone>,
+            With<RetiredClone>,
+            With<ScriptObject>,
+        )>>()
         .iter(world)
         .collect();
     for e in old {
@@ -8991,6 +9077,299 @@ mod tests {
         assert!(world.unwalked_clones().is_empty(), "a walking one");
     }
 
+    /// openspec AV.15: a clone a remove took off leaves the step's walks at
+    /// the end of its step and is still answered by its handle; written on
+    /// again (a pool's reset puts it back on) it is walked again. On the base
+    /// every clone made in a stay stayed in every scan: 205's walked table
+    /// grew 700 a minute and the headless step went 6.1 to 10.3 ms in 30.
+    #[test]
+    fn a_clone_taken_off_leaves_the_steps_walks_and_still_answers() {
+        let o = |unit, index| Obj { unit, index };
+        let (spawner, shot, pod) = (o(4, 10), o(4, 11), o(4, 12));
+        let files = Files {
+            placed: vec![
+                Placed::named(spawner, "Spawner", None, RUNNING),
+                Placed::named(shot, "Shot", None, 5),
+                Placed::named(pod, "LandingPod", Some("C:/tfb/Pod.ai"), RUNNING),
+            ],
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let mut world = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        let (walked0, all0) = world.actor_counts();
+        let mut spawn = headless_spawner(1 << 40);
+        let mut made = Vec::new();
+        for minute in 0..3 {
+            for _ in 0..50 {
+                let Answer::Run {
+                    result: Some(Value::Entity(h)),
+                    ..
+                } = world.spawn(
+                    Value::Object(shot),
+                    None,
+                    None,
+                    handles[&spawner],
+                    &mut spawn,
+                    &mut NoEngine,
+                )
+                else {
+                    panic!("spawned");
+                };
+                made.push(h);
+                world.actors.get_mut(&h).unwrap().removed = true;
+            }
+            // Taken off this step: still walked until the step's end.
+            assert_eq!(world.walked_clones().len(), 50, "minute {minute}");
+            world.advance(1.0 / 60.0, &mut NoEngine);
+            assert_eq!(world.actor_counts(), (walked0, all0 + made.len()));
+            assert!(world.walked_clones().is_empty() && world.unwalked_clones().is_empty());
+        }
+        assert_eq!(world.clones(), made, "every clone made, taken off too");
+        // The scripts' `actorinfo.removed` still holds each (205's yard
+        // controller counts its foes dead by it): the swept and this step's.
+        let mut removed = made.clone();
+        removed.sort_unstable();
+        assert_eq!(world.actors.removed(), removed);
+        let fresh = made[3];
+        world.actors.get_mut(&fresh).unwrap().removed = false;
+        world.actors.get_mut(&made[0]).unwrap();
+        assert!(!world.actors.removed().contains(&fresh), "put back on");
+        assert!(
+            world.actors.removed().contains(&made[0]),
+            "a write isn't a put-back"
+        );
+        world.actors.get_mut(&fresh).unwrap().removed = true;
+        world.advance(1.0 / 60.0, &mut NoEngine);
+        assert!(
+            made.iter()
+                .all(|&h| world.removed(h) && world.actor(h).is_some())
+        );
+        // Put back on by another's reset: walked again.
+        let back = made[7];
+        world.actors.get_mut(&back).unwrap().removed = false;
+        world.advance(1.0 / 60.0, &mut NoEngine);
+        assert_eq!(world.walked_clones(), [back]);
+        assert_eq!(world.actor_counts().0, walked0 + 1);
+        // A file placement taken off is answered by the placements' lists
+        // as before, swept or not.
+        let pod = handles[&pod];
+        assert_eq!(world.scripted_placements(), [pod]);
+        assert!(world.take_off(o(4, 12)));
+        world.advance(1.0 / 60.0, &mut NoEngine);
+        assert!(!world.walks(pod));
+        assert_eq!(world.scripted_placements(), [pod], "taken off too");
+    }
+
+    /// openspec AV.15: an actor's sequences as a reader of his finds them
+    /// hold to each template's latest copy and any older one still running,
+    /// and a step advances the running ones alone; what each reader answers
+    /// is the whole list's answer. On the base every clip and sound a stay
+    /// started (about a thousand a minute on 205) was walked by every pose,
+    /// sound limit and locomotion read, and by each step's advance.
+    #[test]
+    fn an_actors_sequences_hold_to_each_templates_latest_copy() {
+        let mut world = ScriptWorld::new(
+            &Files::default(),
+            &HashMap::new(),
+            headless_objects(&HashMap::new()),
+        );
+        let seq = |actor: Handle, template: i32, looping: bool| Sequence {
+            actor,
+            template: Value::Int(template),
+            length: 1.0,
+            time: 0.0,
+            rate: 100.0,
+            looping,
+            stopped: false,
+            done: false,
+            blend: 100.0,
+            kind: 0,
+            layered: false,
+            allow_restart: false,
+            ping_pong: false,
+            back: false,
+        };
+        // His idle loops all along; a one-shot played a thousand times, each
+        // a copy of its own once the last played out; another actor's beside.
+        world.sequences.push(seq(7, 1, true));
+        for k in 0..1000 {
+            world.sequences.push(seq(7, 2, false));
+            world.sequences.push(seq(8, 2, false));
+            for _ in 0..70 {
+                world.advance(1.0 / 60.0, &mut NoEngine);
+            }
+            let on = world.sequences_on(7);
+            assert!(on.len() <= 2, "copy {k}: {on:?}");
+            assert!(world.seq_index.running_count() <= 1, "copy {k}");
+        }
+        let full = |a: Handle| -> Vec<usize> {
+            (0..world.sequences.len())
+                .filter(|&i| world.sequences[i].actor == a)
+                .collect()
+        };
+        // The readers' answers: the latest copy of each template on him.
+        let latest = |a: Handle, t: i32| {
+            full(a)
+                .into_iter()
+                .rev()
+                .find(|&i| world.sequences[i].template == Value::Int(t))
+        };
+        assert_eq!(world.sequences_on(7), [0, latest(7, 2).unwrap()]);
+        assert_eq!(world.running_sequences(), [0], "his idle alone runs");
+        assert!(
+            world.sequences[0].time < 1.0,
+            "the idle advanced as it loops"
+        );
+        // A one-shot started again (a script's handle to an old copy) runs
+        // and is found again.
+        world.sequences[4].restart();
+        world.seq_index.restarted(&world.sequences, 4, 8);
+        assert_eq!(world.running_sequences(), [0, 4]);
+        assert!(world.sequences_on(8).contains(&4));
+    }
+
+    /// openspec AV.15 (its review): what each reader of an actor's sequences
+    /// and of the running ones answers off the index is what a walk of the
+    /// whole list answers, over thousands of random starts, stops, plays
+    /// started again (a stopped copy played on another actor among them,
+    /// as `play_on` does) and steps. The readers: the latest copy of a
+    /// template on him (a clip's member read, `last_clip`), his latest of a
+    /// template still playing (a play of a clip on him), his first one
+    /// playing (`whole_replaces`), his last one of any template (a held
+    /// pose), a template's copies playing anywhere (a sound's limit) and
+    /// the running ones (the step's advance).
+    #[test]
+    fn the_sequences_index_answers_as_a_walk_of_the_whole_list() {
+        for run in 1..=24u64 {
+            index_against_the_walk(run);
+        }
+    }
+
+    fn index_against_the_walk(run: u64) {
+        let mut world = ScriptWorld::new(
+            &Files::default(),
+            &HashMap::new(),
+            headless_objects(&HashMap::new()),
+        );
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(run);
+        let mut roll = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let (actors, templates) = ([7u64, 8, 9], [1i32, 2, 3]);
+        for round in 0..3000 {
+            match roll(10) {
+                0..=3 => {
+                    let actor = actors[roll(3) as usize];
+                    let template = templates[roll(3) as usize];
+                    world.sequences.push(Sequence {
+                        actor,
+                        template: Value::Int(template),
+                        length: 0.02 + roll(12) as f32 / 60.0,
+                        time: 0.0,
+                        rate: 100.0,
+                        looping: roll(8) == 0,
+                        stopped: false,
+                        done: false,
+                        blend: 100.0,
+                        kind: 0,
+                        layered: false,
+                        allow_restart: roll(2) == 0,
+                        ping_pong: false,
+                        back: false,
+                    });
+                }
+                4 | 6 if !world.sequences.is_empty() => {
+                    let i = roll(world.sequences.len() as u64) as usize;
+                    world.sequences[i].stopped = true;
+                }
+                5 | 7 if !world.sequences.is_empty() => {
+                    // A play of a sequence: itself while it's his or
+                    // stopped, as `play_on` starts it again.
+                    let i = roll(world.sequences.len() as u64) as usize;
+                    let actor = actors[roll(3) as usize];
+                    let s = &world.sequences[i];
+                    if s.actor == actor || s.stopped {
+                        world.start_again(i, actor);
+                    }
+                }
+                _ => world.advance(1.0 / 60.0, &mut NoEngine),
+            }
+            let seqs = world.sequences.clone();
+            let whole = |a: Handle| -> Vec<usize> {
+                (0..seqs.len()).filter(|&i| seqs[i].actor == a).collect()
+            };
+            for &a in &actors {
+                let (on, all) = (world.sequences_on(a), whole(a));
+                for t in templates.map(Value::Int) {
+                    let latest =
+                        |l: &[usize]| l.iter().rev().copied().find(|&i| seqs[i].template == t);
+                    assert_eq!(
+                        latest(&on),
+                        latest(&all),
+                        "run {run} round {round}: latest {t:?} on {a}"
+                    );
+                    let playing = |l: &[usize]| {
+                        l.iter()
+                            .rev()
+                            .copied()
+                            .find(|&i| seqs[i].template == t && seqs[i].plays())
+                    };
+                    assert_eq!(
+                        playing(&on),
+                        playing(&all),
+                        "run {run} round {round}: playing {t:?} on {a}"
+                    );
+                }
+                // Every one playing on him, in order (`playing
+                // animations`).
+                let plays = |l: &[usize]| -> Vec<usize> {
+                    l.iter().copied().filter(|&i| seqs[i].plays()).collect()
+                };
+                assert_eq!(plays(&on), plays(&all), "run {run} round {round}: on {a}");
+                let first = |l: &[usize]| l.iter().copied().find(|&i| seqs[i].plays());
+                assert_eq!(
+                    first(&on),
+                    first(&all),
+                    "run {run} round {round}: first playing on {a}"
+                );
+                let last = |l: &[usize]| l.iter().rev().copied().find(|&i| seqs[i].length > 0.0);
+                assert_eq!(
+                    last(&on),
+                    last(&all),
+                    "run {run} round {round}: last on {a}"
+                );
+            }
+            let running: Vec<usize> = (0..seqs.len())
+                .filter(|&i| !seqs[i].done && !seqs[i].stopped)
+                .collect();
+            assert_eq!(
+                world.running_sequences(),
+                running,
+                "run {run} round {round}"
+            );
+            // A template's copies playing anywhere, in order (`seq clones`,
+            // a sound's limit).
+            let running_now = world.running_sequences();
+            for t in templates.map(Value::Int) {
+                let copies = |l: &[usize]| -> Vec<usize> {
+                    l.iter()
+                        .copied()
+                        .filter(|&i| seqs[i].template == t && seqs[i].plays())
+                        .collect()
+                };
+                let every: Vec<usize> = (0..seqs.len()).collect();
+                assert_eq!(
+                    copies(&running_now),
+                    copies(&every),
+                    "run {run} round {round}"
+                );
+            }
+        }
+    }
+
     /// openspec AS.54: a level's first encounter walks its placements that
     /// have movement numbers (its spawners), in the level's own file alone,
     /// and each clone made later of one of its templates walks as it's
@@ -10145,6 +10524,15 @@ mod tests {
             scripts_installed(&mut app, &files);
             assert_eq!(objects(&mut app), (1, 7));
         }
+        // The last run's clones go with it, retired ones too (openspec
+        // AV.15's review: they have no `ScriptClone` left to be found by).
+        app.world_mut().spawn(ScriptClone(Value::Int(1)));
+        app.world_mut().spawn(RetiredClone(Value::Int(2)));
+        scripts_installed(&mut app, &files);
+        let w = app.world_mut();
+        let clones = w.query::<&ScriptClone>().iter(w).count();
+        let retired = w.query::<&RetiredClone>().iter(w).count();
+        assert_eq!((clones, retired), (0, 0), "the last run's clones gone");
         for _ in 0..3 {
             app.world_mut().run_schedule(FixedUpdate);
         }

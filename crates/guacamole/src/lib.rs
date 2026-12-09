@@ -21,6 +21,7 @@ pub mod figure;
 pub mod frame;
 pub mod game_controller;
 pub mod hands;
+pub mod hats;
 pub mod hud_messages;
 pub mod interface_host;
 pub mod interiors;

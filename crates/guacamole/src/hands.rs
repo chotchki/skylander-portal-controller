@@ -75,8 +75,9 @@ pub fn playing<'p>(
     palette: &'p Palette,
 ) -> Vec<(&'p Clip, f64)> {
     world
-        .sequences()
-        .iter()
+        .sequences_on(actor)
+        .into_iter()
+        .map(|i| &world.sequences()[i])
         .filter(|s| s.actor == actor && s.plays() && s.laid_over())
         .filter_map(|s| {
             let (_, slot) = world.clip_of(s)?;
@@ -90,13 +91,15 @@ pub fn playing<'p>(
 /// length started after it (the chain pull's pull sound, 13.25 s) isn't
 /// one: `is_clip` says which are.
 fn last_clip(
-    sequences: &[Sequence],
+    world: &ScriptWorld,
     actor: Handle,
     is_clip: impl Fn(&Sequence) -> bool,
 ) -> Option<&Sequence> {
-    sequences
-        .iter()
+    world
+        .sequences_on(actor)
+        .into_iter()
         .rev()
+        .map(|i| &world.sequences()[i])
         .find(|s| s.actor == actor && s.length > 0.0 && s.laid_over() && is_clip(s))
 }
 
@@ -110,7 +113,7 @@ pub fn held<'p>(
     actor: Handle,
     palette: &'p Palette,
 ) -> Option<(&'p Clip, f64)> {
-    let s = last_clip(world.sequences(), actor, |s| world.clip_of(s).is_some())?;
+    let s = last_clip(world, actor, |s| world.clip_of(s).is_some())?;
     let (_, slot) = world.clip_of(s)?;
     let end = f64::from(s.length) - 1e-3;
     palette.clip_at(u16::try_from(slot).ok()?, f64::from(s.time).min(end))
@@ -201,14 +204,20 @@ fn played_out(world: &ScriptWorld, actor: Handle) -> Option<usize> {
             && s.length > 0.0
             && world.clip_of(s).is_some()
     };
-    if world.sequences().iter().filter(whole).any(|s| s.plays()) {
+    let on = world.sequences_on(actor);
+    let seqs = world.sequences();
+    if on
+        .iter()
+        .map(|&i| &seqs[i])
+        .filter(whole)
+        .any(|s| s.plays())
+    {
         return None;
     }
-    let (i, s) = world
-        .sequences()
+    let (i, s) = on
         .iter()
-        .enumerate()
         .rev()
+        .map(|&i| (i, &seqs[i]))
         .find(|(_, s)| whole(s))?;
     (s.done && !s.stopped && !s.looping).then_some(i)
 }
@@ -253,15 +262,16 @@ pub fn holds_last_clip(world: &ScriptWorld, actor: Handle) -> bool {
 pub fn posed_slot(world: &ScriptWorld, actor: Handle) -> Option<u32> {
     let on = |s: &&Sequence| s.actor == actor && s.laid_over() && world.clip_of(s).is_some();
     let playing = world
-        .sequences()
-        .iter()
+        .sequences_on(actor)
+        .into_iter()
         .rev()
+        .map(|i| &world.sequences()[i])
         .filter(on)
         .find(|s| s.plays());
     let s = match playing {
         Some(s) => s,
         None if holds_last_clip(world, actor) => {
-            last_clip(world.sequences(), actor, |s| world.clip_of(s).is_some())?
+            last_clip(world, actor, |s| world.clip_of(s).is_some())?
         }
         None => return None,
     };
@@ -436,11 +446,19 @@ mod tests {
             sequence(8, 4.0, 4.0, true),
         ];
         played[1].stopped = true;
-        assert_eq!(last_clip(&played, 7, |_| true).map(|s| s.time), Some(1.5));
-        assert!(last_clip(&played, 9, |_| true).is_none());
+        use crate::scripts::{Files, headless_objects};
+        use std::collections::HashMap;
+        let mut world = ScriptWorld::new(
+            &Files::default(),
+            &HashMap::new(),
+            headless_objects(&HashMap::new()),
+        );
+        world.sequences = played;
+        assert_eq!(last_clip(&world, 7, |_| true).map(|s| s.time), Some(1.5));
+        assert!(last_clip(&world, 9, |_| true).is_none());
         // One his locomotion's weights pose isn't laid over him.
-        played[1].layered = true;
-        assert_eq!(last_clip(&played, 7, |_| true).map(|s| s.time), Some(3.0));
+        world.sequences[1].layered = true;
+        assert_eq!(last_clip(&world, 7, |_| true).map(|s| s.time), Some(3.0));
     }
 
     /// openspec AS.371: a placement with no script of its own holds the

@@ -159,6 +159,218 @@ pub struct Light {
     pub lift: f32,
 }
 
+/// Every actor the scripts reach by handle (openspec AV.15): a lookup
+/// answers any of them, live or taken off, but a walk over them (`iter`,
+/// `values`, `iter_mut`) meets the live ones and those taken off since the
+/// last [`Actors::sweep`]. A clone a remove took off stays answerable (a
+/// script's handle to it reads its members, an elemental wall's reset puts
+/// its pooled clone back), but every per-step scan walked it for the rest of
+/// the stay: 700 a minute on 205, the step's time 6.1 to 10.3 ms over 30
+/// minutes headless.
+#[derive(Debug, Clone, Default)]
+pub struct Actors {
+    live: HashMap<Handle, Actor>,
+    /// Clones swept out of the walks.
+    gone: HashMap<Handle, Actor>,
+    /// File placements swept out: as few as the files place, so a list of
+    /// the placements that answers taken off ones too walks these alone
+    /// ([`Actors::placed`]).
+    gone_placed: HashMap<Handle, Actor>,
+    /// Every swept out one's handle, in order: each is taken off (a write
+    /// that puts one back on goes through [`Actors::get_mut`], which walks it
+    /// again first), so with the live ones taken off this step they are the
+    /// scripts' `actorinfo.removed` ([`Actors::removed`]).
+    gone_keys: std::collections::BTreeSet<Handle>,
+    /// Swept out ones walked again since the last sweep.
+    back: Vec<Handle>,
+    /// What the last sweep changed: those it took out of the walks and those
+    /// that came back to them before it ([`Actors::changed`]).
+    changed: Vec<Handle>,
+}
+
+impl Actors {
+    pub fn get(&self, h: &Handle) -> Option<&Actor> {
+        self.live
+            .get(h)
+            .or_else(|| self.gone.get(h))
+            .or_else(|| self.gone_placed.get(h))
+    }
+
+    fn take_gone(&mut self, h: &Handle) -> Option<Actor> {
+        let a = self.gone.remove(h).or_else(|| self.gone_placed.remove(h));
+        if a.is_some() {
+            self.gone_keys.remove(h);
+        }
+        a
+    }
+
+    /// Every actor taken off, in handle order: the swept ones and the live
+    /// ones taken off this step, without walking the live table's gone.
+    pub fn removed(&self) -> Vec<Handle> {
+        let mut now: Vec<Handle> = self
+            .live
+            .iter()
+            .filter(|(_, a)| a.removed)
+            .map(|(h, _)| *h)
+            .collect();
+        now.sort_unstable();
+        let mut out = Vec::with_capacity(now.len() + self.gone_keys.len());
+        let (mut a, mut b) = (now.into_iter().peekable(), self.gone_keys.iter().peekable());
+        loop {
+            match (a.peek(), b.peek()) {
+                (Some(x), Some(y)) if x <= *y => out.push(a.next().unwrap()),
+                (_, Some(_)) => out.push(*b.next().unwrap()),
+                (Some(_), None) => out.push(a.next().unwrap()),
+                (None, None) => break,
+            }
+        }
+        out
+    }
+
+    /// The actor under `h`, one swept out walked again until the next sweep
+    /// (a write may put it back on).
+    pub fn get_mut(&mut self, h: &Handle) -> Option<&mut Actor> {
+        if let Some(a) = self.take_gone(h) {
+            self.live.insert(*h, a);
+            self.back.push(*h);
+        }
+        self.live.get_mut(h)
+    }
+
+    pub fn insert(&mut self, h: Handle, a: Actor) -> Option<Actor> {
+        let old = self.take_gone(&h);
+        if old.is_some() {
+            self.back.push(h);
+        }
+        self.live.insert(h, a).or(old)
+    }
+
+    /// Whether a step walks `h` ([`Actors::iter`]).
+    pub fn walks(&self, h: &Handle) -> bool {
+        self.live.contains_key(h)
+    }
+
+    /// The handles the last sweep took out of the walks and those walked
+    /// again before it, in no order and with repeats: what an embedder that
+    /// keeps something per walked actor (the TV's clone entities) looks at
+    /// again, reading [`Actors::walks`] for where each stands now.
+    pub fn changed(&self) -> &[Handle] {
+        &self.changed
+    }
+
+    pub fn remove(&mut self, h: &Handle) -> Option<Actor> {
+        self.live.remove(h).or_else(|| self.take_gone(h))
+    }
+
+    pub fn contains_key(&self, h: &Handle) -> bool {
+        self.live.contains_key(h) || self.gone.contains_key(h) || self.gone_placed.contains_key(h)
+    }
+
+    /// Every actor, swept out or not.
+    pub fn len(&self) -> usize {
+        self.live.len() + self.gone.len() + self.gone_placed.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live.is_empty() && self.gone.is_empty() && self.gone_placed.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.live.clear();
+        self.gone.clear();
+        self.gone_placed.clear();
+        self.gone_keys.clear();
+        self.back.clear();
+        self.changed.clear();
+    }
+
+    pub fn extend(&mut self, actors: impl IntoIterator<Item = (Handle, Actor)>) {
+        for (h, a) in actors {
+            self.insert(h, a);
+        }
+    }
+
+    /// The actors a step walks: live, or taken off since the last sweep.
+    pub fn iter(&self) -> std::collections::hash_map::Iter<'_, Handle, Actor> {
+        self.live.iter()
+    }
+
+    pub fn iter_mut(&mut self) -> std::collections::hash_map::IterMut<'_, Handle, Actor> {
+        self.live.iter_mut()
+    }
+
+    pub fn values(&self) -> std::collections::hash_map::Values<'_, Handle, Actor> {
+        self.live.values()
+    }
+
+    /// Every actor, those swept out too: what a test or a report that
+    /// counts the clones ever made reads.
+    pub fn all(&self) -> impl Iterator<Item = (&Handle, &Actor)> {
+        self.live
+            .iter()
+            .chain(self.gone.iter())
+            .chain(self.gone_placed.iter())
+    }
+
+    /// The walked actors and the file placements swept out: what a list of
+    /// placements that answers taken off ones too walks, at a cost the
+    /// clones made in a stay don't grow.
+    pub fn placed(&self) -> impl Iterator<Item = (&Handle, &Actor)> {
+        self.live.iter().chain(self.gone_placed.iter())
+    }
+
+    /// How many a step walks ([`Actors::iter`]).
+    pub fn walked(&self) -> usize {
+        self.live.len()
+    }
+
+    /// The actors a remove took off out of the step's walks, once a step
+    /// (at its end, [`crate::scripts::ScriptWorld::advance`]): a lookup
+    /// still answers each.
+    pub fn sweep(&mut self) {
+        let off: Vec<Handle> = self
+            .live
+            .iter()
+            .filter(|(_, a)| a.removed)
+            .map(|(h, _)| *h)
+            .collect();
+        self.changed = std::mem::take(&mut self.back);
+        for h in off {
+            if let Some(a) = self.live.remove(&h) {
+                self.gone_keys.insert(h);
+                match a.obj {
+                    Some(_) => self.gone_placed.insert(h, a),
+                    None => self.gone.insert(h, a),
+                };
+                self.changed.push(h);
+            }
+        }
+    }
+}
+
+impl std::ops::Index<&Handle> for Actors {
+    type Output = Actor;
+    fn index(&self, h: &Handle) -> &Actor {
+        self.get(h).expect("no actor under the handle")
+    }
+}
+
+impl<'a> IntoIterator for &'a Actors {
+    type Item = (&'a Handle, &'a Actor);
+    type IntoIter = std::collections::hash_map::Iter<'a, Handle, Actor>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Actors {
+    type Item = (&'a Handle, &'a mut Actor);
+    type IntoIter = std::collections::hash_map::IterMut<'a, Handle, Actor>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
 /// An actor the scripts reach: a placement of a loaded file or a clone a
 /// script made. A hero's place, turn and velocity are his controller's
 /// ([`Engine::hero`]) and never kept here (design decision 21: no copy).
@@ -664,6 +876,131 @@ impl Objects {
             return None;
         }
         self.list.get((h & !OBJECT_TAG) as usize).copied()
+    }
+}
+
+/// Which sequences a reader of one actor's, or of those still running, has
+/// to look at (openspec AV.15). A sequence's handle is its place in the
+/// list, so none leaves it; but a stay starts about a thousand a minute
+/// (every clip and sound) and every pose, sound limit and locomotion read
+/// walked them all. Per actor this keeps, of each template, the latest copy
+/// and any older one still running (what "the last clip he played", "the
+/// latest copy of this clip on him" and "his whole clip playing" read);
+/// and the list of those not yet done or stopped. Sequences pushed since
+/// the last [`SeqIndex::catch_up`] are read off the list's tail.
+#[derive(Debug, Clone, Default)]
+pub struct SeqIndex {
+    indexed: usize,
+    by_actor: HashMap<Handle, Vec<u32>>,
+    running: Vec<u32>,
+}
+
+impl SeqIndex {
+    fn add(&mut self, seqs: &[Sequence], i: usize) {
+        let s = &seqs[i];
+        let list = self.by_actor.entry(s.actor).or_default();
+        // An older copy of the template that's done or stopped goes: `i` is
+        // later. A later one stays, whatever it is: `i` may be an old copy
+        // started again ([`SeqIndex::restarted`]).
+        list.retain(|&j| {
+            let o = &seqs[j as usize];
+            j as usize >= i
+                || (o.actor == s.actor && (o.template != s.template || !(o.done || o.stopped)))
+        });
+        let at = i as u32;
+        if let Err(k) = list.binary_search(&at) {
+            list.insert(k, at);
+        }
+    }
+
+    /// The sequences pushed since the last catch-up, indexed.
+    pub fn catch_up(&mut self, seqs: &[Sequence]) {
+        for i in self.indexed..seqs.len() {
+            self.add(seqs, i);
+            self.running.push(i as u32);
+        }
+        self.indexed = seqs.len();
+    }
+
+    /// Sequence `i` started again, on `from` before, perhaps on another
+    /// actor now. Off `from`, his latest copy of its template is an older
+    /// one again, which a later copy may have pruned: it's found again, a
+    /// walk back from `i` that a stopped copy played on another actor alone
+    /// pays (the review's differential test).
+    pub fn restarted(&mut self, seqs: &[Sequence], i: usize, from: Handle) {
+        if i >= self.indexed {
+            return;
+        }
+        self.add(seqs, i);
+        if !self.running.contains(&(i as u32)) {
+            self.running.push(i as u32);
+        }
+        let t = seqs[i].template;
+        if from != seqs[i].actor {
+            let list = self.by_actor.entry(from).or_default();
+            // His latest copy the list holds; past `i`, `i` wasn't his
+            // latest and nothing changes. Else his latest is the last one
+            // between that and `i`, if any.
+            let held = list
+                .iter()
+                .map(|&j| j as usize)
+                .filter(|&j| seqs[j].actor == from && seqs[j].template == t)
+                .max();
+            if held.is_some_and(|j| j > i) {
+                return;
+            }
+            let after = held.map_or(0, |j| j + 1);
+            if let Some(j) = (after..i)
+                .rev()
+                .find(|&j| seqs[j].actor == from && seqs[j].template == t)
+            {
+                let at = j as u32;
+                if let Err(k) = list.binary_search(&at) {
+                    list.insert(k, at);
+                }
+            }
+        }
+    }
+
+    /// Those done or stopped out of the running list.
+    pub fn settle(&mut self, seqs: &[Sequence]) {
+        self.running.retain(|&i| {
+            let s = &seqs[i as usize];
+            !s.done && !s.stopped
+        });
+    }
+
+    /// `actor`'s, in the order started: every one a reader of his could
+    /// find (the module's rule above).
+    pub fn on(&self, seqs: &[Sequence], actor: Handle) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .by_actor
+            .get(&actor)
+            .into_iter()
+            .flatten()
+            .map(|&i| i as usize)
+            .filter(|&i| seqs[i].actor == actor)
+            .collect();
+        out.extend((self.indexed..seqs.len()).filter(|&i| seqs[i].actor == actor));
+        out
+    }
+
+    /// Those not done or stopped, in the order started.
+    pub fn running(&self, seqs: &[Sequence]) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .running
+            .iter()
+            .map(|&i| i as usize)
+            .filter(|&i| !seqs[i].done && !seqs[i].stopped)
+            .collect();
+        out.sort_unstable();
+        out.extend((self.indexed..seqs.len()).filter(|&i| !seqs[i].done && !seqs[i].stopped));
+        out
+    }
+
+    /// The running list's length: what a step advances.
+    pub fn running_count(&self) -> usize {
+        self.running.len()
     }
 }
 

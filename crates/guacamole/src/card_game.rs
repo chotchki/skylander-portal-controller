@@ -71,16 +71,17 @@ pub fn stones() -> &'static [&'static str] {
 }
 
 /// Whether `name` (an archive, a linked unit's path or a stem) is one of the
-/// card game's own archives, [`STREAMS`] or a stone's (openspec AS.1126):
-/// their records sit in the card game's own part and they carry no sounds
-/// file, so the level's interface and sounds parts lacking them is by
-/// design, not a fault.
+/// streams the join links ([`STREAMS`], a stone's (openspec AS.1126) or a
+/// hat's (AS.2104)): their records sit in parts of their own and they carry
+/// no sounds file, so the level's interface and sounds parts lacking them
+/// is by design, not a fault.
 pub fn owns(name: &str) -> bool {
     let file = name.rsplit('/').next().unwrap_or(name);
     let stem = file.split('.').next().unwrap_or(file);
     STREAMS
         .iter()
         .chain(stones())
+        .chain(crate::hats::archives())
         .any(|a| guac_extract::scripts::stem(a).eq_ignore_ascii_case(stem))
 }
 
@@ -226,6 +227,8 @@ pub fn asked_all(text: &str) -> Vec<&'static str> {
         }
     }
     out.extend(asked(text));
+    // A box's hat (openspec AS.2104, [`crate::hats`]).
+    out.extend(crate::hats::asked(text));
     out
 }
 
@@ -458,8 +461,10 @@ pub fn join_asked(vm: &mut Vm, world: &mut ScriptWorld) -> Vec<PlacementId> {
             if vm.placement_of(h).is_some_and(|id| !vm.removed(id)) {
                 // A stone loaded again (a second game) starts its script
                 // again, as a reloaded archive does: its STARTUP is what
-                // defines the stone, and the game's start cleared them.
-                if !is_stone(archive) {
+                // defines the stone, and the game's start cleared them. A
+                // hat asked again registers its outfit again the same way
+                // (openspec AS.2104).
+                if !is_stone(archive) && !crate::hats::is_hat(archive) {
                     continue;
                 }
                 vm.remove(h);

@@ -1236,7 +1236,7 @@ mod tests {
                 }
             }
         }
-        let want: [(TypeId, Frame, &str); 19] = [
+        let want: [(TypeId, Frame, &str); 20] = [
             (
                 mirror::count_pad_steps.system_type_id(),
                 Frame::Pads,
@@ -1277,6 +1277,11 @@ mod tests {
                 hero_scripts::advance_scripts.system_type_id(),
                 Frame::Actors,
                 "the engine's frame",
+            ),
+            (
+                hero_scripts::retire_clones.system_type_id(),
+                Frame::Actors,
+                "the clones taken off retired",
             ),
             (
                 hero_scripts::draw_clones.system_type_id(),

@@ -44,5 +44,5 @@ AV.1, then AV.4 and AV.5 beside AS's lanes. The harness in the report's stages: 
 ## Open Questions
 
 - Whether `Whitelist::All` with a deny list is reachable before the story's end (AV.4 answers).
-- What grows during a stay in a level (AV.15).
+- What grows during a stay in a level (AV.15): answered 2026-12-09, the clones taken off kept in every scan and their TV entities drawn on, and every sequence ever started walked by every pose; fixed, a residual tenth of the slope left (AV.150).
 - chotchki's call on AV.17.

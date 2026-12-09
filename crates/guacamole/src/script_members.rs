@@ -2072,9 +2072,10 @@ impl ScriptWorld {
             {
                 let clip = recv.ok_or(HostFault::Nothing)?;
                 let s = self
-                    .sequences
-                    .iter()
+                    .sequences_on(at.placement)
+                    .into_iter()
                     .rev()
+                    .map(|i| &self.sequences[i])
                     .find(|s| s.actor == at.placement && s.template == clip)
                     .ok_or(HostFault::Nothing)?;
                 match m {
@@ -3276,17 +3277,20 @@ impl ScriptWorld {
                 // a length since) is in `playing sounds`, never here, or a
                 // walker's locomotion takes his footsteps for animations.
                 let this = &*self;
+                // His off the index (openspec AV.15's review): every one
+                // playing on him is there, in the order started.
+                let on = this.sequences_on(h);
                 let playing = |whole: bool| {
-                    this.sequences
-                        .iter()
-                        .enumerate()
-                        .filter(move |(_, s)| {
+                    on.iter()
+                        .copied()
+                        .filter(move |&i| {
+                            let s = &this.sequences[i];
                             s.actor == h
                                 && s.plays()
                                 && s.is_layered() != whole
                                 && this.clip_of(s).is_some()
                         })
-                        .map(|(i, _)| Object::Sequence(i as u32))
+                        .map(|i| Object::Sequence(i as u32))
                 };
                 let mut v: Vec<Object> = playing(true).collect();
                 v.reverse();
@@ -3317,12 +3321,16 @@ impl ScriptWorld {
                     }
                     _ => recv.ok_or(HostFault::Nothing)?,
                 };
+                // Off the running ones (openspec AV.15's review): each
+                // playing copy is one, in the order started.
                 let copies: Vec<u32> = self
-                    .sequences
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.template == template && s.plays())
-                    .map(|(i, _)| i as u32)
+                    .running_sequences()
+                    .into_iter()
+                    .filter(|&i| {
+                        let s = &self.sequences[i];
+                        s.template == template && s.plays()
+                    })
+                    .map(|i| i as u32)
                     .collect();
                 copies
                     .into_iter()
@@ -3416,19 +3424,25 @@ impl ScriptWorld {
                 v.sort_unstable();
                 v.into_iter().map(Value::Entity).collect()
             }
-            Member::Inactive | Member::Removed => {
+            Member::Inactive => {
                 let mut v: Vec<Handle> = self
                     .actors
                     .iter()
-                    .filter(|(_, a)| match m {
-                        Member::Inactive => a.managed && !a.removed && !a.active,
-                        _ => a.removed,
-                    })
+                    .filter(|(_, a)| a.managed && !a.removed && !a.active)
                     .map(|(h, _)| *h)
                     .collect();
                 v.sort_unstable();
                 v.into_iter().map(Value::Entity).collect()
             }
+            // Every actor taken off, those the step's walks no longer meet
+            // too (openspec AV.15): 205's yard controller counts its foes
+            // dead by this set.
+            Member::Removed => self
+                .actors
+                .removed()
+                .into_iter()
+                .map(Value::Entity)
+                .collect(),
             _ => return Err(HostFault::Unmodelled),
         })
     }
@@ -3536,8 +3550,10 @@ impl ScriptWorld {
         if s.refuses_restart() {
             return Answer::Skip;
         }
+        let from = s.actor;
         s.actor = actor;
         s.restart();
+        self.seq_index.restarted(&self.sequences, i, from);
         self.restarts.push(i as u32);
         self.whole_replaces(i);
         // A sound's copy started over is a new play (openspec AR.9).
@@ -3565,7 +3581,7 @@ impl ScriptWorld {
             return;
         }
         let actor = new.actor;
-        let old = (0..self.sequences.len()).find(|&j| {
+        let old = self.sequences_on(actor).into_iter().find(|&j| {
             let s = &self.sequences[j];
             j != i && s.actor == actor && s.plays() && whole(self, s)
         });
@@ -3598,10 +3614,10 @@ impl ScriptWorld {
             return answer;
         }
         if matches!(self.object(Some(template)), Some(Object::Clip { .. }))
-            && let Some(i) = self
-                .sequences
-                .iter()
-                .rposition(|s| s.actor == actor && s.template == template && s.plays())
+            && let Some(i) = self.sequences_on(actor).into_iter().rev().find(|&i| {
+                let s = &self.sequences[i];
+                s.actor == actor && s.template == template && s.plays()
+            })
         {
             return self.start_again(i, actor);
         }
@@ -7727,6 +7743,38 @@ mod tests {
             Some(Object::Node(PIVOT, 2))
         );
         assert_eq!(set(&mut w, &mut e, BARE).len(), NODES as usize);
+    }
+
+    /// openspec AV.15 (its review): `actorinfo.removed` answers every actor
+    /// taken off, those a step's sweep took out of the walks too. 205's
+    /// first yard counts its foes dead by the first: a set that dropped the swept
+    /// ones never ended its fight (the lane's m10, caught before only by
+    /// 205's disc suite).
+    #[test]
+    fn actorinfo_removed_answers_the_swept_and_this_steps() {
+        let mut w = world();
+        let e = &mut crate::script_engine::NoEngine;
+        let made: Vec<Handle> = (0x500..0x508).collect();
+        for &h in &made {
+            w.actors.insert(h, Actor::blank());
+        }
+        let removed = |w: &mut ScriptWorld, e: &mut crate::script_engine::NoEngine| {
+            w.elements_of(&at("actorinfo", "removed", None, None), Member::Removed, e)
+                .unwrap()
+        };
+        for &h in &made[..3] {
+            w.actors.get_mut(&h).unwrap().removed = true;
+        }
+        w.advance(1.0 / 60.0, e);
+        assert!(made[..3].iter().all(|&h| !w.walks(h)), "swept");
+        w.actors.get_mut(&made[5]).unwrap().removed = true;
+        let want: Vec<Value> = [made[0], made[1], made[2], made[5]]
+            .into_iter()
+            .map(Value::Entity)
+            .collect();
+        assert_eq!(removed(&mut w, e), want, "swept and this step's");
+        w.advance(1.0 / 60.0, e);
+        assert_eq!(removed(&mut w, e), want, "all four swept");
     }
 
     /// `system.absolute zero` is the world's origin as a point: what a

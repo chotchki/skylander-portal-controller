@@ -506,7 +506,7 @@ pub(crate) fn wanted(
         .collect();
     let mut seen = std::collections::HashSet::new();
     world
-        .creatures()
+        .walked_creatures()
         .into_iter()
         .chain(people)
         .chain(placed)

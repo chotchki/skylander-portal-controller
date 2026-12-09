@@ -42,9 +42,15 @@ pub(crate) struct SlowFrame {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Summary {
     pub frames: usize,
+    pub p50_ms: f64,
     pub p99_ms: f64,
     pub worst_ms: f64,
     pub slow: usize,
+    /// The scripts' steps in the minute and their mean time on the frame's
+    /// thread (openspec AV.15: a stay's creep reads here, not in a slow
+    /// frame alone).
+    pub script_steps: usize,
+    pub script_ms: f64,
 }
 
 /// What the log counts across frames.
@@ -59,6 +65,11 @@ pub(crate) struct FrameWatch {
     /// The summary's minute: when it began and each frame's length, ms.
     since: Option<Duration>,
     lengths: Vec<f64>,
+    /// The minute's script steps and their time, ms.
+    minute_steps: (usize, f64),
+    /// Whether this frame logged the minute's summary: the run's census
+    /// goes beside it ([`census`]).
+    summed: bool,
 }
 
 impl FrameWatch {
@@ -82,6 +93,8 @@ impl FrameWatch {
         let took_ms = took.as_secs_f64() * 1e3;
         let since = *self.since.get_or_insert(now);
         self.lengths.push(took_ms);
+        self.minute_steps.0 += steps.0;
+        self.minute_steps.1 += steps.1;
         let slow = (took > SLOW).then_some(SlowFrame {
             frame: self.frame,
             took_ms,
@@ -94,16 +107,21 @@ impl FrameWatch {
             sorted.sort_by(f64::total_cmp);
             self.since = Some(now);
             let at = |q: f64| sorted[((sorted.len() - 1) as f64 * q).round() as usize];
+            let (n, ms) = std::mem::take(&mut self.minute_steps);
             Summary {
                 frames: sorted.len(),
+                p50_ms: at(0.5),
                 p99_ms: at(0.99),
                 worst_ms: at(1.0),
                 slow: sorted
                     .iter()
                     .filter(|ms| **ms > SLOW.as_secs_f64() * 1e3)
                     .count(),
+                script_steps: n,
+                script_ms: if n == 0 { 0.0 } else { ms / n as f64 },
             }
         });
+        self.summed = summary.is_some();
         (slow, summary)
     }
 }
@@ -157,9 +175,12 @@ fn watch_frames(
     if let Some(s) = summary {
         info!(
             frames = s.frames,
+            p50_ms = format_args!("{:.1}", s.p50_ms),
             p99_ms = format_args!("{:.1}", s.p99_ms),
             worst_ms = format_args!("{:.1}", s.worst_ms),
             slow = s.slow,
+            script_steps = s.script_steps,
+            script_ms = format_args!("{:.2}", s.script_ms),
             load_1min = load_1min()
                 .map(|l| format!("{l:.1}"))
                 .as_deref()
@@ -169,13 +190,53 @@ fn watch_frames(
     }
 }
 
+/// What a stay could pile up, counted beside each minute's summary (openspec
+/// AV.15): the world's entities, the meshes, images and character materials
+/// held, the voices and UI nodes, the clones retired (a bare entity each,
+/// their handle: in no frame's query), the actors the scripts reach (those
+/// a step walks, and all) and the sequences started. A count that climbs with the
+/// minute's p99 is what a long stay leaks.
+#[allow(clippy::too_many_arguments)]
+fn census(
+    watch: Res<FrameWatch>,
+    entities: &bevy::ecs::entity::Entities,
+    meshes: Option<Res<Assets<Mesh>>>,
+    images: Option<Res<Assets<Image>>>,
+    materials: Option<Res<Assets<guacamole::character::CharacterMaterial>>>,
+    sinks: Query<(), With<bevy::audio::AudioSink>>,
+    nodes: Query<(), With<Node>>,
+    retired: Query<(), With<guacamole::scripts::RetiredClone>>,
+    world: Option<Res<guacamole::scripts::ScriptWorld>>,
+) {
+    if !watch.summed {
+        return;
+    }
+    let (walked, actors, sequences) = world.as_deref().map_or((0, 0, 0), |w| {
+        let (walked, all) = w.actor_counts();
+        (walked, all, w.sequences().len())
+    });
+    info!(
+        entities = entities.count_spawned(),
+        retired_clones = retired.iter().count(),
+        meshes = meshes.map_or(0, |m| m.len()),
+        images = images.map_or(0, |m| m.len()),
+        materials = materials.map_or(0, |m| m.len()),
+        voices = sinks.iter().count(),
+        ui_nodes = nodes.iter().count(),
+        actors_walked = walked,
+        actors,
+        sequences,
+        "the run's census"
+    );
+}
+
 /// The slow-frame log, in every build.
 pub(crate) struct SlowFramesPlugin;
 
 impl Plugin for SlowFramesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FrameWatch>()
-            .add_systems(Last, watch_frames);
+            .add_systems(Last, (watch_frames, census).chain());
     }
 }
 
@@ -229,14 +290,21 @@ mod tests {
         for i in 0..4000u32 {
             let took = if i == 1000 { 120 * MS } else { 16 * MS };
             now += took;
-            if let (_, Some(s)) = watch.frame(now, took, None, (0, 0.0)) {
+            // A script step every other frame, 3 ms each: the minute's
+            // mean per step, not per frame (openspec AV.15).
+            let steps = if i % 2 == 0 { (1, 3.0) } else { (0, 0.0) };
+            if let (_, Some(s)) = watch.frame(now, took, None, steps) {
                 summaries.push((i, s));
             }
+            assert_eq!(watch.summed, summaries.last().is_some_and(|(j, _)| *j == i));
         }
         assert_eq!(summaries.len(), 1, "{summaries:?}");
         let (i, s) = &summaries[0];
         assert_eq!(s.worst_ms, 120.0);
+        assert_eq!(s.p50_ms, 16.0);
         assert_eq!(s.p99_ms, 16.0);
+        assert_eq!(s.script_steps, (*i as usize) / 2 + 1);
+        assert_eq!(s.script_ms, 3.0);
         assert_eq!(s.slow, 1);
         assert_eq!(s.frames, *i as usize + 1);
         // A minute and a frame on from the first: 16 ms each but the one.

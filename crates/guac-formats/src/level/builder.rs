@@ -454,6 +454,9 @@ pub struct StageSpec {
     /// The script the skinned prop's placement runs (AH.22's palettes
     /// follow a whitelisted one to its creature), an empty frame.
     pub skinned_script: Option<&'static str>,
+    /// The skinned prop's placement's `_ID`, in place of the props' run
+    /// from 100 (openspec AS.2104: a hat box's id numbers its hat).
+    pub skinned_id: Option<u32>,
     /// The skinned prop's attach list, and the first static prop's
     /// (openspec AH.138's nodes part); empty, none is written.
     pub skinned_points: Vec<crate::attachments::builder::PointSpec>,
@@ -587,6 +590,7 @@ pub fn stage_sample() -> StageSpec {
         )],
         skinned: Some(("C:/tfb/Content/Models/Objects/Treasure_Chest.mdl", chest)),
         skinned_script: Some("C:/tfb/Content/Levels/Synthetic/Scripts/S2_Enemy_Chompy.ai"),
+        skinned_id: None,
         skinned_points: Vec::new(),
         prop_points: Vec::new(),
         transformed: Some((
@@ -799,7 +803,10 @@ pub fn stage_level(spec: &StageSpec) -> Vec<u8> {
             &mut b,
             a,
             &format!("prop({k})"),
-            100 + k as u32,
+            match (spec.skinned_id, skinned == Some(k)) {
+                (Some(id), true) => id,
+                _ => 100 + k as u32,
+            },
             &[k as f32, 44.0, -90.0, 0.0, 180.0, 0.0],
             4 + (k % 2) as u32,
         );

@@ -421,7 +421,9 @@ fn stream_reads(dir: &Path, stream: &str) -> Result<(), String> {
 /// [`crate::card_game::STREAMS`]' order; none on any other level, or for
 /// an extract the card scripts' part hasn't reached (an older one resuming,
 /// a dump without the archives), whose pirate's loads read as loaded with
-/// nothing joining, as before.
+/// nothing joining, as before. After them every hat the level's boxes give
+/// that the hats part holds (openspec AS.2104, [`crate::hats::boxes_hats`]),
+/// on any level.
 fn card_streams_for(dir: &Path, level_rel: &str) -> Result<Vec<&'static str>, String> {
     let held: Vec<&'static str> = crate::card_game::STREAMS
         .iter()
@@ -429,17 +431,29 @@ fn card_streams_for(dir: &Path, level_rel: &str) -> Result<Vec<&'static str>, St
         .copied()
         .filter(|a| dir.join(scripts::script_path(a)).is_file())
         .collect();
-    if held.is_empty() {
+    let hats_held = crate::hats::archives()
+        .iter()
+        .any(|a| dir.join(scripts::script_path(a)).is_file());
+    if held.is_empty() && !hats_held {
         return Ok(held);
     }
     let bytes = std::fs::read(dir.join(level_rel)).map_err(|e| format!("{level_rel}: {e}"))?;
     let igz = Igz::parse(&bytes).map_err(|e| format!("{level_rel}: {e}"))?;
     let pirate =
         crate::card_game::file_places_a_pirate(&igz).map_err(|e| format!("{level_rel}: {e}"))?;
-    Ok(match pirate {
+    let mut out = match pirate {
         true => held,
         false => Vec::new(),
-    })
+    };
+    // The hats the level's boxes give (openspec AS.2104), each the hats
+    // part holds, after the card game's: the same join takes their asks.
+    out.extend(
+        crate::hats::file_boxes_hats(&igz)
+            .map_err(|e| format!("{level_rel}: {e}"))?
+            .into_iter()
+            .filter(|a| dir.join(scripts::script_path(a)).is_file()),
+    );
+    Ok(out)
 }
 
 /// [`load_with_streams`]'s link, every one of `streams` read.
@@ -829,6 +843,57 @@ mod tests {
         let none = load(tmp.path(), LEVEL).unwrap();
         assert!(none.card_streams.units.is_empty());
         assert_eq!(none.files, 5);
+    }
+
+    /// openspec AS.2104: a level placing a hat box links the hat its id
+    /// numbers after its own, from the hats part, on a level with no pirate;
+    /// an extract without that hat's entry, or a level with no box, links
+    /// none.
+    #[test]
+    fn a_boxs_level_links_its_hat_after_its_own() {
+        let tmp = extract();
+        let mut spec = guac_formats::level::builder::stage_sample();
+        spec.skinned_script = Some("C:/tfb/Content/Levels/Includes/Hats/scripts/Hat_Pickup.ai");
+        spec.skinned_id = Some(52);
+        // A second prop before it sets it running (the sample's skinned
+        // placement is a template behind its one prop).
+        spec.props.push(spec.props[0].clone());
+        let boxed = guac_formats::level::builder::stage_level(&spec);
+        let path = tmp.path().join(levels::script_path(LEVEL));
+        std::fs::write(&path, &boxed).unwrap();
+        let hats = {
+            let igz = Igz::parse(&boxed).unwrap();
+            crate::hats::file_boxes_hats(&igz).unwrap()
+        };
+        let [hat] = hats[..] else {
+            panic!("the box's hat: {hats:?}")
+        };
+        let none = load(tmp.path(), LEVEL).unwrap();
+        assert!(none.card_streams.units.is_empty(), "an extract without it");
+        let stream = guac_formats::level::builder::stage_level(
+            &guac_formats::level::builder::stage_sample(),
+        );
+        std::fs::write(tmp.path().join(scripts::script_path(hat)), &stream).unwrap();
+        let linked = load(tmp.path(), LEVEL).unwrap();
+        assert_eq!(hat, "outfit/hat_052.bld");
+        assert_eq!(linked.card_streams.units, [(hat, 5)]);
+        assert_eq!(linked.files, 6);
+        // The level's own unit stays last of the start order, never the hat
+        // linked after it (the TV's music, walkers, camera and save read
+        // the level by it, `ScriptSource::level_unit`).
+        assert_eq!(*linked.order.last().unwrap(), 4, "the level's own unit");
+        assert!(linked.placements.placed.iter().any(|p| p.obj.unit == 5));
+        let plain = guac_formats::level::builder::stage_level(
+            &guac_formats::level::builder::stage_sample(),
+        );
+        std::fs::write(&path, &plain).unwrap();
+        assert!(
+            load(tmp.path(), LEVEL)
+                .unwrap()
+                .card_streams
+                .units
+                .is_empty()
+        );
     }
 
     /// The level's palettes part (openspec AH.27): each palette by its

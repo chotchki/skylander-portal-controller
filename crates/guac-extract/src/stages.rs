@@ -355,6 +355,8 @@ pub struct ScriptStage {
     pub card_palettes: EntryPart,
     /// The card game's art (openspec AS.365, [`crate::screens::CARD_ART_PART`]).
     pub card_art: CardArtStage,
+    /// The hats (openspec AS.2103, [`crate::hats::PART`]).
+    pub hats: HatStage,
     /// Of [`ScriptStage::files`], the script entries' and the spawn
     /// models' (their IR and textures).
     pub script_files: Files,
@@ -1130,6 +1132,7 @@ pub fn script_stage(
     stone_part(dir, &usrdir, &mut stage)?;
     card_palette_part(dir, &usrdir, ir, &mut stage)?;
     card_art_part(dir, &usrdir, ir, &mut stage)?;
+    hat_part(dir, &usrdir, ir, &mut stage)?;
     send(Event::Scripts { done: 2, total });
     for f in [stage.script_files, stage.spawn_files] {
         stage.files.written += f.written;
@@ -1422,6 +1425,131 @@ pub fn card_art_part(
     part.read = true;
     part.took = started.elapsed();
     stage.card_art = part;
+    Ok(())
+}
+
+/// The hats' part as a run left it (openspec AS.2103).
+#[derive(Debug, Default, Clone)]
+pub struct HatStage {
+    pub read: bool,
+    pub kept: bool,
+    /// Hats read this run, and the models and distinct textures they gave.
+    pub hats: usize,
+    pub models: usize,
+    pub textures: usize,
+    /// Every refusal by name (`<archive>: <what>`) with why.
+    pub refused: Vec<(String, String)>,
+    pub missing: Vec<String>,
+    pub files: Files,
+    pub took: Duration,
+}
+
+/// The hats' part (openspec AS.2103, [`crate::hats`]): kept while it's
+/// recorded, every file intact and its record this build's shape, else every
+/// hat archive the dump holds read and its entry, models, textures and
+/// attach lists written, with the record ([`crate::hats::RECORD`]) naming
+/// every refusal; a dump with none records the part with no file. One that
+/// won't read is the part's failure alone, as the screens' rule has it.
+pub fn hat_part(
+    dir: &mut IdentityDir,
+    usrdir: &Path,
+    ir: IrFormat,
+    stage: &mut ScriptStage,
+) -> Result<()> {
+    const NAME: &str = crate::hats::PART;
+    let started = Instant::now();
+    let mut part = HatStage::default();
+    let recorded = dir.manifest().parts.get(NAME).cloned();
+    if let Some(files) = recorded
+        && crate::hats::records_current(&files)
+        && dir.part_holds(NAME, &files)?
+    {
+        count_kept(dir, &files, &mut part.files);
+        part.kept = true;
+        part.took = started.elapsed();
+        stage.hats = part;
+        return Ok(());
+    }
+    let identity = dir.manifest().identity.clone();
+    let (present, missing): (Vec<String>, Vec<String>) = crate::hats::archives()
+        .into_iter()
+        .partition(|a| usrdir.join(a).is_file());
+    part.missing = missing.clone();
+    let mut record = crate::hats::HatRecord {
+        hats: Vec::new(),
+        missing,
+    };
+    // Every hat read before anything is written, so one that won't read
+    // leaves the part unrecorded and nothing of it half in.
+    let mut read = Vec::with_capacity(present.len());
+    for archive in &present {
+        match crate::hats::read(usrdir, archive, identity.clone()) {
+            Ok(h) => read.push(h),
+            Err(reason) => {
+                let e = ExtractError::ScriptsUnreadable {
+                    part: NAME.to_owned(),
+                    archive: archive.clone(),
+                    reason,
+                };
+                stage.failed.push(PartFailure {
+                    part: NAME.to_owned(),
+                    archive: archive.clone(),
+                    reason: e.to_string(),
+                });
+                return Ok(());
+            }
+        }
+    }
+    let mut files: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for hat in &read {
+        let line = crate::hats::HatEntry::of(hat);
+        let mut put_once = |dir: &mut IdentityDir, rel: &str, bytes: &[u8]| -> Result<()> {
+            if seen.insert(rel.to_owned()) {
+                put(dir, rel, bytes, &mut part.files)?;
+                files.push(rel.to_owned());
+            }
+            Ok(())
+        };
+        put_once(dir, &scripts::script_path(&hat.archive), &hat.entry)?;
+        for (t, ktx2) in &hat.models.textures {
+            put_once(dir, t, ktx2)?;
+        }
+        if !hat.models.ir.props.is_empty() || !hat.models.ir.refused.is_empty() {
+            let rel = crate::hats::model_path(ir, &hat.archive);
+            let bytes = ir.encode(&hat.models.ir, dir, &rel)?;
+            put_once(dir, &rel, &bytes)?;
+        }
+        if !hat.nodes.models.is_empty() || !hat.nodes.refused.is_empty() {
+            let rel = crate::hats::nodes_path(ir, &hat.archive);
+            let bytes = ir.encode(&hat.nodes, dir, &rel)?;
+            put_once(dir, &rel, &bytes)?;
+        }
+        part.hats += 1;
+        part.models += line.models.len();
+        part.refused.extend(
+            line.refused
+                .iter()
+                .map(|(what, why)| (format!("{}: {what}", hat.archive), why.clone())),
+        );
+        record.hats.push(line);
+    }
+    part.textures = files
+        .iter()
+        .filter(|f| f.starts_with(crate::models::TEXTURE_DIR))
+        .count();
+    if !present.is_empty() {
+        let json = serde_json::to_vec_pretty(&record).map_err(|e| ExtractError::Io {
+            path: dir.path().join(crate::hats::RECORD),
+            source: std::io::Error::other(e),
+        })?;
+        put(dir, crate::hats::RECORD, &json, &mut part.files)?;
+        files.push(crate::hats::RECORD.to_owned());
+    }
+    dir.record_part(NAME, files)?;
+    part.read = true;
+    part.took = started.elapsed();
+    stage.hats = part;
     Ok(())
 }
 

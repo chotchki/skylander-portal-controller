@@ -1934,6 +1934,11 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
                     .collect(),
                 false => Vec::new(),
             }
+            .into_iter()
+            // The hats its boxes give (openspec AS.2104), as the TV's
+            // load links them.
+            .chain(guacamole::hats::file_boxes_hats(&igz).unwrap())
+            .collect()
         }
     };
     let mut archives = archives;
@@ -2159,7 +2164,14 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
     // the board's attack rig and the stones' models time their clips by
     // them), read as the extract's part reads them and set as the TV's load
     // sets them (AS.483): one reader, loops included.
-    if !world.card_streams.units.is_empty() {
+    // A level whose only streams are its boxes' hats reads none, as the
+    // TV's load (openspec AS.2104).
+    if world
+        .card_streams
+        .units
+        .iter()
+        .any(|(a, _)| !guacamole::hats::is_hat(a))
+    {
         let units = world.card_streams.unit_list();
         guacamole::level_scripts::set_unit_palettes(&mut world, &files, &units, card_palettes());
     }

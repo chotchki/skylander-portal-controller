@@ -252,6 +252,89 @@ fn level_205s_intro_skipped_hands_him_over_and_he_walks() {
     println!("load at end: {}", load());
 }
 
+/// openspec AV.15: a stay's walked actors hold while its clones pile up.
+/// Three minutes by the start (a minute is a lap at a full stick turning,
+/// a stand swinging and a lap the other way, 1,200 steps each), the
+/// actors a step walks counted each minute: what a remove took off leaves
+/// the step's walks. On the base every clone made stayed walked (700 a
+/// minute here) and the step slowed with them, 6.1 to 10.3 ms over 30
+/// minutes. `GUAC_STAY_MINUTES` runs it longer.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205s_long_stay_walks_no_clone_it_took_off() {
+    println!("load at start: {}", load());
+    let minutes: u32 = std::env::var("GUAC_STAY_MINUTES")
+        .ok()
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(3);
+    let mut stops = Vec::new();
+    let mut run = joined_205(&mut stops);
+    let mut view = 0.0f32;
+    let mut counts = Vec::new();
+    for minute in 0..minutes {
+        let began = std::time::Instant::now();
+        for k in 0..3600u32 {
+            let (stick, actions) = match k / 1200 {
+                0 => {
+                    view += 1.0;
+                    (
+                        Stick::new(0.0, 1.0),
+                        [k % 20 == 0, false, false, k % 20 == 10],
+                    )
+                }
+                1 => (
+                    Stick::new(0.0, 0.0),
+                    [k % 15 == 0, k % 40 == 0, false, k % 20 == 10],
+                ),
+                _ => {
+                    view -= 1.5;
+                    (
+                        Stick::new(0.0, 1.0),
+                        [false, k % 30 == 0, false, k % 20 == 10],
+                    )
+                }
+            };
+            run.bench.view = view;
+            run.bench.hold_view = true;
+            step(&mut run, &mut stops, stick, actions);
+        }
+        let (walked, all) = run.world.actor_counts();
+        let clones = run.world.clones().len();
+        println!(
+            "minute {minute}: walked {walked}, actors {all}, clones made {clones}, \
+             step {:.2} ms",
+            began.elapsed().as_secs_f64() * 1e3 / 3600.0
+        );
+        counts.push((walked, clones));
+    }
+    // What the stay made and took off, by template: the clones a kid sees
+    // come and go.
+    let mut made: HashMap<String, (usize, usize)> = HashMap::new();
+    for c in run.world.clones() {
+        let name = run.world.name(c);
+        let e = made.entry(name).or_default();
+        e.0 += 1;
+        e.1 += usize::from(run.world.removed(c));
+    }
+    let mut made: Vec<(String, (usize, usize))> = made.into_iter().collect();
+    made.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(&b.0)));
+    println!(
+        "made (taken off) by template: {:?}",
+        &made[..made.len().min(12)]
+    );
+    let (first, last) = (counts[0], counts[counts.len() - 1]);
+    assert!(
+        last.1 >= first.1 + 300 * (minutes as usize - 1),
+        "the stay makes and takes off clones as it did: {counts:?}"
+    );
+    assert!(
+        last.0 <= first.0 + 40,
+        "what a remove took off leaves the walks: {counts:?}"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// The stick held along `way` (the view turned to the first cell 1.5 m off past
 /// the nearest of the next six); while a cutscene holds him the stick is let go
 /// and the steps run uncounted, each cutscene's name and first step pushed
@@ -2629,8 +2712,14 @@ fn level_205s_way_on_from_the_first_yard_ends_setup_002() {
     assert_eq!(stood_in, 1, "his game stood in once");
     // The card game's streams link beside 205 (openspec AS.364), and the
     // TV's quit the stand-in turned asked none of them (AS.364's review).
+    // The level's two hats link beside them (openspec AS.2104).
     assert_eq!(
-        run.world.card_streams.units.len(),
+        run.world
+            .card_streams
+            .units
+            .iter()
+            .filter(|(a, _)| !guacamole::hats::is_hat(a))
+            .count(),
         guacamole::card_game::STREAMS.len() + guacamole::card_game::stones().len()
     );
     assert!(
@@ -3282,8 +3371,14 @@ fn on_to_setup_002s_end_with(setup: Setup) -> AtSetup002sEnd {
     assert_eq!(stood_in, 1, "his game stood in once");
     // The card game's streams link beside 205 (openspec AS.364), and the
     // TV's quit the stand-in turned asked none of them (AS.364's review).
+    // The level's two hats link beside them (openspec AS.2104).
     assert_eq!(
-        run.world.card_streams.units.len(),
+        run.world
+            .card_streams
+            .units
+            .iter()
+            .filter(|(a, _)| !guacamole::hats::is_hat(a))
+            .count(),
         guacamole::card_game::STREAMS.len() + guacamole::card_game::stones().len()
     );
     assert!(

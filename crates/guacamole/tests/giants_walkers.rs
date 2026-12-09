@@ -348,6 +348,9 @@ impl Level {
         let started = Instant::now();
         let linked = level_scripts::load(&dir, LEVEL_NAME).unwrap_or_else(|e| panic!("{e}"));
         let link = (linked.files, linked.bytes, linked.took(), started.elapsed());
+        // The level's own unit, last of the start order: its boxes' hats link
+        // after it (openspec AS.2104).
+        let level_unit = *linked.order.last().expect("the start order");
         let layout = level_scripts::figure_layout(&dir, IrFormat::Ron).unwrap();
         let roster: Roster = read_ron(&dir, IrFormat::Ron.roster_path());
         let usr = dump().join("PS3_GAME/USRDIR");
@@ -370,7 +373,7 @@ impl Level {
             left_out: linked.left_out,
             layout,
             roster,
-            level_unit: (linked.files - 1) as u16,
+            level_unit,
             level_bytes,
             palettes,
             linked: link,

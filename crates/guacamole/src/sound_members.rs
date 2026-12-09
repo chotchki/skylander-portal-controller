@@ -224,13 +224,16 @@ impl ScriptWorld {
     /// The copies of `template` a limit counts: a stopped or played-out one
     /// holds no place.
     fn playing_copies(&self, template: Value, actor: Option<Handle>) -> Vec<usize> {
-        self.sequences
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| {
+        let candidates = match actor {
+            Some(a) => self.sequences_on(a),
+            None => self.running_sequences(),
+        };
+        candidates
+            .into_iter()
+            .filter(|&i| {
+                let s = &self.sequences[i];
                 s.template == template && s.plays() && actor.is_none_or(|a| s.actor == a)
             })
-            .map(|(i, _)| i)
             .collect()
     }
 
