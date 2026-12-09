@@ -2155,7 +2155,9 @@ fn record(
             at: a.map_or([0.0; 3], |a| a.position.to_array()),
         }
     };
-    for c in world.clones() {
+    // The clones walked this step: one taken off drops out at the step's
+    // end, after this has seen it go (openspec AV.15).
+    for c in world.walked_clones() {
         if steps.clones.insert(c) {
             entry.spawned.push(named(c));
             if steps.playing.iter().any(|&(.., settled)| settled) {

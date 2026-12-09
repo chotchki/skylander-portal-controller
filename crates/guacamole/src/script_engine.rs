@@ -159,6 +159,132 @@ pub struct Light {
     pub lift: f32,
 }
 
+/// Every actor the scripts reach by handle (openspec AV.15): a lookup
+/// answers any of them, live or taken off, but a walk over them (`iter`,
+/// `values`, `iter_mut`) meets the live ones and those taken off since the
+/// last [`Actors::sweep`]. A clone a remove took off stays answerable (a
+/// script's handle to it reads its members, an elemental wall's reset puts
+/// its pooled clone back), but every per-step scan walked it for the rest of
+/// the stay: 700 a minute on 205, the step's time 6.1 to 10.3 ms over 30
+/// minutes headless.
+#[derive(Debug, Clone, Default)]
+pub struct Actors {
+    live: HashMap<Handle, Actor>,
+    gone: HashMap<Handle, Actor>,
+}
+
+impl Actors {
+    pub fn get(&self, h: &Handle) -> Option<&Actor> {
+        self.live.get(h).or_else(|| self.gone.get(h))
+    }
+
+    /// The actor under `h`, one swept out walked again until the next sweep
+    /// (a write may put it back on).
+    pub fn get_mut(&mut self, h: &Handle) -> Option<&mut Actor> {
+        if let Some(a) = self.gone.remove(h) {
+            self.live.insert(*h, a);
+        }
+        self.live.get_mut(h)
+    }
+
+    pub fn insert(&mut self, h: Handle, a: Actor) -> Option<Actor> {
+        let old = self.gone.remove(&h);
+        self.live.insert(h, a).or(old)
+    }
+
+    pub fn remove(&mut self, h: &Handle) -> Option<Actor> {
+        self.live.remove(h).or_else(|| self.gone.remove(h))
+    }
+
+    pub fn contains_key(&self, h: &Handle) -> bool {
+        self.live.contains_key(h) || self.gone.contains_key(h)
+    }
+
+    /// Every actor, swept out or not.
+    pub fn len(&self) -> usize {
+        self.live.len() + self.gone.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live.is_empty() && self.gone.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.live.clear();
+        self.gone.clear();
+    }
+
+    pub fn extend(&mut self, actors: impl IntoIterator<Item = (Handle, Actor)>) {
+        for (h, a) in actors {
+            self.insert(h, a);
+        }
+    }
+
+    /// The actors a step walks: live, or taken off since the last sweep.
+    pub fn iter(&self) -> std::collections::hash_map::Iter<'_, Handle, Actor> {
+        self.live.iter()
+    }
+
+    pub fn iter_mut(&mut self) -> std::collections::hash_map::IterMut<'_, Handle, Actor> {
+        self.live.iter_mut()
+    }
+
+    pub fn values(&self) -> std::collections::hash_map::Values<'_, Handle, Actor> {
+        self.live.values()
+    }
+
+    /// Every actor, those swept out too: what a test or a report that
+    /// counts the clones ever made reads.
+    pub fn all(&self) -> impl Iterator<Item = (&Handle, &Actor)> {
+        self.live.iter().chain(self.gone.iter())
+    }
+
+    /// How many a step walks ([`Actors::iter`]).
+    pub fn walked(&self) -> usize {
+        self.live.len()
+    }
+
+    /// The actors a remove took off out of the step's walks, once a step
+    /// (at its end, [`crate::scripts::ScriptWorld::advance`]): a lookup
+    /// still answers each.
+    pub fn sweep(&mut self) {
+        let off: Vec<Handle> = self
+            .live
+            .iter()
+            .filter(|(_, a)| a.removed)
+            .map(|(h, _)| *h)
+            .collect();
+        for h in off {
+            if let Some(a) = self.live.remove(&h) {
+                self.gone.insert(h, a);
+            }
+        }
+    }
+}
+
+impl std::ops::Index<&Handle> for Actors {
+    type Output = Actor;
+    fn index(&self, h: &Handle) -> &Actor {
+        self.get(h).expect("no actor under the handle")
+    }
+}
+
+impl<'a> IntoIterator for &'a Actors {
+    type Item = (&'a Handle, &'a Actor);
+    type IntoIter = std::collections::hash_map::Iter<'a, Handle, Actor>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Actors {
+    type Item = (&'a Handle, &'a mut Actor);
+    type IntoIter = std::collections::hash_map::IterMut<'a, Handle, Actor>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
 /// An actor the scripts reach: a placement of a loaded file or a clone a
 /// script made. A hero's place, turn and velocity are his controller's
 /// ([`Engine::hero`]) and never kept here (design decision 21: no copy).

@@ -443,7 +443,7 @@ pub struct ScriptWorld {
     /// Every actor the scripts reach by handle: the files' placements and the
     /// clones the scripts made. A hero's place, turn and velocity are his
     /// controller's ([`Engine::hero`]).
-    pub(crate) actors: HashMap<Handle, Actor>,
+    pub(crate) actors: crate::script_engine::Actors,
     pub(crate) objects: HashMap<Obj, Handle>,
     /// Every file placement's data, to make a clone of it from.
     pub(crate) templates: HashMap<Obj, Placed>,
@@ -1077,7 +1077,7 @@ impl ScriptWorld {
     /// Over `files`, each placement under the handle `handles` gives its
     /// object, and the pads and portal under `objects`' seven handles.
     pub fn new(files: &Files, handles: &HashMap<Obj, Handle>, objects: [Handle; 7]) -> Self {
-        let mut actors = HashMap::new();
+        let mut actors = crate::script_engine::Actors::default();
         let mut templates = HashMap::new();
         for p in &files.placed {
             templates.insert(p.obj, p.clone());
@@ -1625,6 +1625,20 @@ impl ScriptWorld {
     /// Every actor the engine walks as a creature ([`ScriptWorld::walk`]),
     /// taken off or asleep too, in handle order.
     pub fn creatures(&self) -> Vec<Handle> {
+        let mut out: Vec<Handle> = self
+            .actors
+            .all()
+            .filter(|(_, a)| a.walker.is_some())
+            .map(|(h, _)| *h)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// [`ScriptWorld::creatures`] as a step walks them (openspec AV.15): one
+    /// taken off drops out at the end of the step it went in
+    /// ([`crate::script_engine::Actors::sweep`]). What the TV draws from.
+    pub fn walked_creatures(&self) -> Vec<Handle> {
         let mut out: Vec<Handle> = self
             .actors
             .iter()
@@ -2578,6 +2592,9 @@ impl ScriptWorld {
         // A clone's rest nodes hold for the step it's spawned in alone
         // (openspec AS.1150, [`ScriptWorld::set_rest_nodes`]).
         self.fresh_clones.clear();
+        // What a remove took off this step out of the next steps' walks
+        // (openspec AV.15).
+        self.actors.sweep();
     }
 
     /// How many actors the game's pause lets rest now (openspec AS.205).
@@ -2633,7 +2650,7 @@ impl ScriptWorld {
     /// Every actor the scripts reach, file placements and clones, in no
     /// order: a reader's (openspec AS.440's capture), never a script's.
     pub fn actors(&self) -> impl Iterator<Item = (Handle, &Actor)> {
-        self.actors.iter().map(|(h, a)| (*h, a))
+        self.actors.all().map(|(h, a)| (*h, a))
     }
 
     /// Whether the level's intro is held for a hero ([`hold_intro`]), not
@@ -2778,14 +2795,29 @@ impl ScriptWorld {
         lit.into_iter().map(|(_, at, l)| (at, l)).collect()
     }
 
-    /// How many actors a step walks and how many the scripts reach in all,
-    /// taken off ones too (the frame log's census): every one, each step.
+    /// How many actors a step walks ([`crate::script_engine::Actors::iter`])
+    /// and how many the scripts reach in all, taken off ones too (openspec
+    /// AV.15: the frame log's census).
     pub fn actor_counts(&self) -> (usize, usize) {
-        (self.actors.len(), self.actors.len())
+        (self.actors.walked(), self.actors.len())
     }
 
     /// The handles of the clones the scripts have made, live or taken off.
     pub fn clones(&self) -> Vec<Handle> {
+        let mut c: Vec<Handle> = self
+            .actors
+            .all()
+            .filter(|(_, k)| k.obj.is_none())
+            .map(|(h, _)| *h)
+            .collect();
+        c.sort_unstable();
+        c
+    }
+
+    /// [`ScriptWorld::clones`] as a step walks them (openspec AV.15): the
+    /// live ones and those taken off since the last step's end
+    /// ([`crate::script_engine::Actors::sweep`]).
+    pub fn walked_clones(&self) -> Vec<Handle> {
         let mut c: Vec<Handle> = self
             .actors
             .iter()
@@ -2802,7 +2834,7 @@ impl ScriptWorld {
     /// ([`Self::hero_template`]), so that clone is him, drawn as him, never
     /// a second him beside him, whatever its template's name.
     pub fn unwalked_clones(&self) -> Vec<Handle> {
-        self.clones()
+        self.walked_clones()
             .into_iter()
             .filter(|h| {
                 self.actors.get(h).is_some_and(|a| {
@@ -8967,6 +8999,65 @@ mod tests {
                 way: Default::default(),
             }));
         assert!(world.unwalked_clones().is_empty(), "a walking one");
+    }
+
+    /// openspec AV.15: a clone a remove took off leaves the step's walks at
+    /// the end of its step and is still answered by its handle; written on
+    /// again (a pool's reset puts it back on) it is walked again. On the base
+    /// every clone made in a stay stayed in every scan: 205's walked table
+    /// grew 700 a minute and the headless step went 6.1 to 10.3 ms in 30.
+    #[test]
+    fn a_clone_taken_off_leaves_the_steps_walks_and_still_answers() {
+        let o = |unit, index| Obj { unit, index };
+        let (spawner, shot) = (o(4, 10), o(4, 11));
+        let files = Files {
+            placed: vec![
+                Placed::named(spawner, "Spawner", None, RUNNING),
+                Placed::named(shot, "Shot", None, 5),
+            ],
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let mut world = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        let (walked0, all0) = world.actor_counts();
+        let mut spawn = headless_spawner(1 << 40);
+        let mut made = Vec::new();
+        for minute in 0..3 {
+            for _ in 0..50 {
+                let Answer::Run {
+                    result: Some(Value::Entity(h)),
+                    ..
+                } = world.spawn(
+                    Value::Object(shot),
+                    None,
+                    None,
+                    handles[&spawner],
+                    &mut spawn,
+                    &mut NoEngine,
+                )
+                else {
+                    panic!("spawned");
+                };
+                made.push(h);
+                world.actors.get_mut(&h).unwrap().removed = true;
+            }
+            // Taken off this step: still walked until the step's end.
+            assert_eq!(world.walked_clones().len(), 50, "minute {minute}");
+            world.advance(1.0 / 60.0, &mut NoEngine);
+            assert_eq!(world.actor_counts(), (walked0, all0 + made.len()));
+            assert!(world.walked_clones().is_empty() && world.unwalked_clones().is_empty());
+        }
+        assert_eq!(world.clones(), made, "every clone made, taken off too");
+        assert!(
+            made.iter()
+                .all(|&h| world.removed(h) && world.actor(h).is_some())
+        );
+        // Put back on by another's reset: walked again.
+        let back = made[7];
+        world.actors.get_mut(&back).unwrap().removed = false;
+        world.advance(1.0 / 60.0, &mut NoEngine);
+        assert_eq!(world.walked_clones(), [back]);
+        assert_eq!(world.actor_counts().0, walked0 + 1);
     }
 
     /// openspec AS.54: a level's first encounter walks its placements that
