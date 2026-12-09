@@ -7745,6 +7745,38 @@ mod tests {
         assert_eq!(set(&mut w, &mut e, BARE).len(), NODES as usize);
     }
 
+    /// openspec AV.15 (its review): `actorinfo.removed` answers every actor
+    /// taken off, those a step's sweep took out of the walks too. 205's
+    /// first yard counts its foes dead by the first: a set that dropped the swept
+    /// ones never ended its fight (the lane's m10, caught before only by
+    /// 205's disc suite).
+    #[test]
+    fn actorinfo_removed_answers_the_swept_and_this_steps() {
+        let mut w = world();
+        let e = &mut crate::script_engine::NoEngine;
+        let made: Vec<Handle> = (0x500..0x508).collect();
+        for &h in &made {
+            w.actors.insert(h, Actor::blank());
+        }
+        let removed = |w: &mut ScriptWorld, e: &mut crate::script_engine::NoEngine| {
+            w.elements_of(&at("actorinfo", "removed", None, None), Member::Removed, e)
+                .unwrap()
+        };
+        for &h in &made[..3] {
+            w.actors.get_mut(&h).unwrap().removed = true;
+        }
+        w.advance(1.0 / 60.0, e);
+        assert!(made[..3].iter().all(|&h| !w.walks(h)), "swept");
+        w.actors.get_mut(&made[5]).unwrap().removed = true;
+        let want: Vec<Value> = [made[0], made[1], made[2], made[5]]
+            .into_iter()
+            .map(Value::Entity)
+            .collect();
+        assert_eq!(removed(&mut w, e), want, "swept and this step's");
+        w.advance(1.0 / 60.0, e);
+        assert_eq!(removed(&mut w, e), want, "all four swept");
+    }
+
     /// `system.absolute zero` is the world's origin as a point: what a
     /// hero's death measures from (AH.20).
     #[test]
