@@ -572,6 +572,10 @@ pub struct ScriptWorld {
     /// Each actor's attach nodes where they're set, in its own frame
     /// (metres, +Z its facing); a node not set sits at its pivot.
     pub(crate) nodes: HashMap<Handle, Vec<NodePose>>,
+    /// Each posed actor's attach nodes' own names, by index (openspec
+    /// AS.2105, [`ScriptWorld::name_nodes`]): what the object namer reads
+    /// of a node, so a script finds one by its name.
+    pub(crate) node_names: HashMap<Handle, Vec<Option<String>>>,
     /// The pads as this step reads them, and as the step before did.
     pub(crate) pads: [Pad; 2],
     pub(crate) pads_before: [Pad; 2],
@@ -1151,6 +1155,7 @@ impl ScriptWorld {
             clip_state: HashMap::new(),
             hero_templates: HashMap::new(),
             nodes: HashMap::new(),
+            node_names: HashMap::new(),
             pads: [Pad::default(); 2],
             pads_before: [Pad::default(); 2],
             rest: [PadRest::default(); 2],
@@ -1980,7 +1985,11 @@ impl ScriptWorld {
                 // A card game's stream joins the run (openspec AS.364).
                 self.card_streams.take_request(text.as_deref());
                 let hat = text.as_deref().and_then(crate::hats::asked).is_some()
-                    && self.card_streams.pending.iter().any(|a| crate::hats::is_hat(a));
+                    && self
+                        .card_streams
+                        .pending
+                        .iter()
+                        .any(|a| crate::hats::is_hat(a));
                 if self.streams.len() == STREAMS_KEPT {
                     self.streams.pop_front();
                 }
@@ -2403,6 +2412,22 @@ impl ScriptWorld {
     /// the clips playing ([`crate::hands`], openspec AH.50), then
     /// [`ScriptWorld::place_hung`] sets what hangs from them there, turned
     /// as its node (AH.60).
+    /// `actor`'s attach nodes' names off its model's attach list, by
+    /// index, kept until its model's list names others (openspec AS.2105): the object namer reads a node by its
+    /// own name, as `Game - Get Hat Attach Node` finds his `hat` node by
+    /// comparing each node's name checksum with the `hat` object's. Without
+    /// them every node read unnamed and his hat hung past his list's end.
+    pub fn name_nodes(&mut self, actor: Handle, nodes: &guac_ir::nodes::AttachNodes) {
+        let same = self.node_names.get(&actor).is_some_and(|had| {
+            had.len() == nodes.nodes.len()
+                && had.iter().zip(&nodes.nodes).all(|(a, n)| *a == n.name)
+        });
+        if !same {
+            self.node_names
+                .insert(actor, nodes.nodes.iter().map(|n| n.name.clone()).collect());
+        }
+    }
+
     pub fn set_nodes(&mut self, actor: Handle, nodes: Vec<NodePose>) {
         if self.is_rig(actor)
             && let Some(a) = self.actors.get(&actor)

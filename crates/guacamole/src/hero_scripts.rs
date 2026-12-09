@@ -2305,6 +2305,7 @@ pub(crate) fn pose_hands(
         };
         let nodes =
             guacamole::hands::posed(&rig.model.skeleton, &rig.nodes, &base, &over, rig.scale);
+        world.name_nodes(e.to_bits(), &rig.nodes);
         world.set_nodes(e.to_bits(), nodes);
         posed = true;
     }

@@ -238,6 +238,32 @@ pub fn hat_report_waiting(vm: &Vm, world: &ScriptWorld) -> Option<(PlacementId, 
     })
 }
 
+/// The title the TV gives a hat's report, in its own words (the report's
+/// own bar isn't drawn).
+pub const HAT_REPORT_TITLE: &str = "A new hat!";
+/// The kind a hat's report goes by on the TV's collected box
+/// (`collected type` 2 is the scripts' own for a hat).
+pub const HAT_REPORT_KIND: i32 = 2;
+
+/// [`hat_report_waiting`] as the collected box the TV draws for it
+/// (openspec AS.2105): our title, the hat's name as its string reads at run
+/// time, and the box's Continue on the pad's bottom button, which is the
+/// press that passes it.
+pub fn hat_report_box(vm: &Vm, world: &ScriptWorld) -> Option<crate::collected::Collected> {
+    let (id, name) = hat_report_waiting(vm, world)?;
+    let words = |text: Option<String>| crate::collected::Words { name: None, text };
+    Some(crate::collected::Collected {
+        collectible: vm
+            .handle_of(id)
+            .map_or(Value::Int(id as i32), Value::Entity),
+        kind: HAT_REPORT_KIND,
+        title: words(Some(HAT_REPORT_TITLE.to_owned())),
+        description: words((name != Value::Null).then(|| world.text_of(name)).flatten()),
+        prompt: None,
+        prompt_strings: None,
+    })
+}
+
 /// The wear question's two answers, as its page's buttons run them: the box
 /// adds the answering player to the ones it puts the hat on (or, with no
 /// acting controller, the players that opened it) and sets `equip hat?` 1,
@@ -321,6 +347,10 @@ pub const RESPAWN: &str = "Portal - Respawn Player";
 /// hung on his `hat` node, its buffs set (`Spyro_PortalManager.ai`).
 const EQUIP: &str = "Game - Equip Minion Hat";
 const PORTAL_MANAGER: &str = "Spyro_PortalManager.ai";
+/// What his figure's definition runs as he comes in: his totals (armor,
+/// speed, crit, elemental strength) from his upgrades and his saved hat's
+/// buffs, his armor written to his creature info.
+pub const CALC_STATS: &str = "Minion - Calc Minion Stats";
 
 /// `Portal - Respawn Player` answered by the TV (openspec AS.2105;
 /// stand-in ledger: `hats`): the original takes his figure out and brings
@@ -340,11 +370,13 @@ pub fn answer_respawn(world: &mut ScriptWorld, name: &str, args: &[(&str, Value)
     true
 }
 
-/// Each minion [`answer_respawn`] noted, his hat equipped as his spawn
-/// equips it: `Game - Equip Minion Hat` on the joined data that holds him,
-/// in the portal manager's name, which takes off any hat he wears, reads his
+/// Each minion [`answer_respawn`] noted, brought back as his figure's way in
+/// brings him: his totals worked out again from his figure's saved values
+/// (`Minion - Calc Minion Stats` on his description, so the hat's buffs are
+/// on), then `Game - Equip Minion Hat` on the joined data that holds him, in
+/// the portal manager's name, which takes off any hat he wears, reads his
 /// figure's saved hat and hangs the slot's outfit on his `hat` node at his
-/// size, its buffs set. How many were.
+/// size. How many were.
 pub fn equip_respawned(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<usize, Halt> {
     let minions = std::mem::take(&mut host.world.hat_respawns);
     if minions.is_empty() {
@@ -365,6 +397,13 @@ pub fn equip_respawned(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<usiz
         else {
             continue;
         };
+        if let Some(desc) = vm
+            .field(data, "minion description")
+            .map(|v| vm.value(v))
+            .filter(|d| *d != Value::Null)
+        {
+            vm.call_for(pm, CALC_STATS, &[("for minion data", desc)], &[], host)?;
+        }
         vm.call_for(pm, EQUIP, &[("use joined data", data)], &[], host)?;
         equipped += 1;
     }
@@ -523,21 +562,60 @@ mod tests {
         assert!(!answered(&mut vm, &mut none), "a level with no box");
     }
 
-    /// openspec AU.39: a box waiting on the wear question is told no, once;
-    /// one showing anything else is left alone, a yes among them.
+    /// openspec AS.2105 (AU.39's automatic no retired): a box waiting on
+    /// the wear question is the kid's to answer: it's asked, by the box,
+    /// and nothing the TV runs each step answers it; a box at another stage,
+    /// or one answered, asks nothing.
     #[test]
-    fn a_box_asking_to_wear_its_hat_is_told_no_once() {
+    fn a_box_asking_to_wear_its_hat_waits_for_the_kid() {
         let (mut vm, world, id) = hat_box();
         assert_eq!(vm.behaviour(id), Some(SHOWING));
-        assert_eq!(answer_hats(&mut vm, &world), 0, "at its first stage");
-        assert_eq!(wear(&vm, id), Some(-1));
+        assert_eq!(wear_asked(&vm, &world), None, "at its first stage");
         assert!(vm.set_local(id, SHOW_STAGE, Value::Int(ASKS_TO_WEAR)));
-        assert_eq!(answer_hats(&mut vm, &world), 1);
-        assert_eq!(wear(&vm, id), Some(0));
-        assert_eq!(answer_hats(&mut vm, &world), 0, "told once");
-        assert!(vm.set_local(id, WEAR_IT, Value::Int(1)));
-        assert_eq!(answer_hats(&mut vm, &world), 0);
-        assert_eq!(wear(&vm, id), Some(1), "a yes stands");
+        let ask = wear_asked(&vm, &world).expect("asked");
+        assert_eq!(ask.hat_box, id);
+        assert_eq!(ask.page, Value::Null, "no menu up in this run");
+        assert_eq!(pass_legendary_reports(&mut vm, &world), 0);
+        assert_eq!(wear(&vm, id), Some(-1), "nothing of the TV's answers it");
+        assert!(wear_asked(&vm, &world).is_some(), "still asked");
+        for answered in [0, 1] {
+            assert!(vm.set_local(id, WEAR_IT, Value::Int(answered)));
+            assert_eq!(wear_asked(&vm, &world), None, "answered {answered}");
+        }
+    }
+
+    /// openspec AS.2105: the portal's respawn after a yes is the TV's, its
+    /// minion noted for the spawn's equip; any other macro is left to run,
+    /// and a respawn naming no minion notes nothing.
+    #[test]
+    fn a_yes_asking_the_portal_to_respawn_him_is_answered_and_noted() {
+        let handles = HashMap::new();
+        let mut world = ScriptWorld::new(&Files::default(), &handles, headless_objects(&handles));
+        let him = Value::Entity(0x70);
+        assert!(!answer_respawn(
+            &mut world,
+            "Portal - Exit Object",
+            &[("respawn minion", him)]
+        ));
+        assert!(world.hat_respawns.is_empty());
+        assert!(answer_respawn(
+            &mut world,
+            RESPAWN,
+            &[("respawn minion", him)]
+        ));
+        assert!(answer_respawn(
+            &mut world,
+            &RESPAWN.to_ascii_lowercase(),
+            &[("respawn minion", Value::Null)]
+        ));
+        assert_eq!(world.hat_respawns, vec![him]);
+        assert!(
+            crate::scripts::smash_config(Mode::Play)
+                .answered
+                .iter()
+                .any(|m| m == RESPAWN),
+            "the TV's run answers it"
+        );
     }
 
     /// A chest's and hat box's script wait for the save, by their file; any

@@ -123,6 +123,10 @@ pub struct Prompt {
     pub yes_first: bool,
     /// The menu page showing it, whose buttons the answer runs as.
     pub page: Value,
+    /// A hat box asking whether to wear its hat (openspec AS.2105,
+    /// [`up_or_hat`]), answered by its own page's actions
+    /// ([`crate::treasure::answer_wear`]); none for a dialogue's question.
+    pub hat_box: Option<guac_script::PlacementId>,
 }
 
 fn global(vm: &Vm, name: &str) -> Option<Value> {
@@ -163,6 +167,41 @@ pub fn up(vm: &Vm, world: &ScriptWorld) -> Option<Prompt> {
         text: world.text_of(question),
         yes_first,
         page,
+        hat_box: None,
+    })
+}
+
+/// The question the TV asks a hat's wearer in its own words, the hat's name
+/// read at run time where its string reads (openspec AS.2105): the box's
+/// own question isn't drawn.
+pub fn wear_line(name: Option<&str>) -> String {
+    match name {
+        Some(n) if !n.trim().is_empty() => format!("Wear {} now?", n.trim()),
+        _ => "Wear the new hat now?".to_owned(),
+    }
+}
+
+/// A dialogue's question ([`up`]), else a hat box's wear question
+/// ([`crate::treasure::wear_asked`]) as one: the box as its asker, the
+/// hat's name as its question, the TV's own line ([`wear_line`]) as its
+/// text and the focus on Yes.
+pub fn up_or_hat(vm: &Vm, world: &ScriptWorld) -> Option<Prompt> {
+    up(vm, world).or_else(|| {
+        let ask = crate::treasure::wear_asked(vm, world)?;
+        let ui = vm
+            .handle_of(ask.hat_box)
+            .map_or(Value::Int(ask.hat_box as i32), Value::Entity);
+        let name = (ask.name != Value::Null)
+            .then(|| world.text_of(ask.name))
+            .flatten();
+        Some(Prompt {
+            ui,
+            question: ask.name,
+            text: Some(wear_line(name.as_deref())),
+            yes_first: true,
+            page: ask.page,
+            hat_box: Some(ask.hat_box),
+        })
     })
 }
 
@@ -182,6 +221,18 @@ pub fn answer(
     prompt: &Prompt,
     yes: bool,
 ) -> Result<bool, Halt> {
+    if let Some(hat_box) = prompt.hat_box {
+        let ask = crate::treasure::WearAsk {
+            hat_box,
+            page: prompt.page,
+            name: prompt.question,
+        };
+        let done = crate::treasure::answer_wear(vm, host, &ask, yes)?;
+        if done {
+            host.world.last_yes = None;
+        }
+        return Ok(done);
+    }
     if !up(vm, host.world).is_some_and(|p| same(&p, prompt)) {
         return Ok(false);
     }
@@ -865,6 +916,7 @@ mod tests {
             text: None,
             yes_first: true,
             page: Value::Int(2),
+            hat_box: None,
         };
         let (his, other) = (ask(7), ask(8));
         assert!(

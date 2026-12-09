@@ -173,7 +173,7 @@ fn ask_and_answer(
         .iter()
         .map(|b| (b.hero.pivot.x, b.hero.pivot.z))
         .collect();
-    let mut now = prompt::up(&runtime.vm, &world);
+    let mut now = prompt::up_or_hat(&runtime.vm, &world);
     let asks = now.clone();
     with_host(
         &mut runtime,
@@ -631,6 +631,7 @@ mod tests {
             text: Some(LINE.into()),
             yes_first,
             page: Value::Entity(ui + 1),
+            hat_box: None,
         }
     }
 
@@ -837,6 +838,38 @@ mod tests {
                 .as_ref()
                 .map(|(p, yes)| (p.ui, *yes)),
             Some((Value::Entity(0x50), false))
+        );
+    }
+
+    /// openspec AS.2105: a hat box's wear question goes on the same modal
+    /// in the TV's own line, the focus on Yes, and South answers it yes for
+    /// the box that asked; the answer carries the box, so the run answers
+    /// it through the box's own page.
+    #[test]
+    fn a_hats_wear_question_is_asked_on_the_modal_and_answered_by_the_pad() {
+        let (mut app, presses) = asking_app();
+        let hat = Prompt {
+            ui: Value::Entity(0x44),
+            question: Value::Null,
+            text: Some(guacamole::prompt::wear_line(None)),
+            yes_first: true,
+            page: Value::Null,
+            hat_box: Some(9),
+        };
+        app.world_mut().resource_mut::<Asked>().0 = Some(hat.clone());
+        shows(&mut app, Value::Entity(0x44), PROMPT_YES);
+        assert_eq!(
+            lines(&mut app),
+            [guacamole::prompt::wear_line(None).as_str(), "Yes", "No"]
+        );
+        presses.push(TestPress::South);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Answer>().0, Some((hat, true)));
+        assert_eq!(
+            guacamole::prompt::wear_line(Some(" Test Hat ")),
+            "Wear Test Hat now?"
         );
     }
 

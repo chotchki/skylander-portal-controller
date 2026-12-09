@@ -309,6 +309,7 @@ impl Rig {
         let over = playing(world, actor, &self.palette);
         let base = [(&self.model.idle, idle, 1.0)];
         let nodes = posed(&self.model.skeleton, &self.nodes, &base, &over, self.scale);
+        world.name_nodes(actor, &self.nodes);
         world.set_nodes(actor, nodes);
     }
 }

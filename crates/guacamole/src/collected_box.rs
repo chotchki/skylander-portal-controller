@@ -76,7 +76,10 @@ impl Plugin for CollectedBoxPlugin {
 
 /// After the scripts' step: the box they hold the level on, if any.
 fn read_box(runtime: Res<ScriptRuntime>, world: Res<ScriptWorld>, mut up: ResMut<BoxUp>) {
-    let now = collected::up(&runtime.vm, &world);
+    // A hat box's report (openspec AS.2105) on the same box: nothing else
+    // tells a kid the press that passes it.
+    let now = collected::up(&runtime.vm, &world)
+        .or_else(|| guacamole::treasure::hat_report_box(&runtime.vm, &world));
     if up.0 != now {
         match (&up.0, &now) {
             (_, Some(c)) => info!(

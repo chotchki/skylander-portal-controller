@@ -133,8 +133,13 @@ pub fn lessons(vm: &Vm, world: &ScriptWorld) -> Vec<Line> {
 }
 
 /// The hats a box is reporting (openspec AU.39), each by its name, in place
-/// of the report's bar ([`crate::treasure::hats_shown`]).
+/// of the report's bar ([`crate::treasure::hats_shown`]); none while a
+/// hat's report waits on its press, which the TV's collected box names it
+/// on with its Continue (openspec AS.2105, [`crate::treasure::hat_report_box`]).
 pub fn hat_reports(vm: &Vm, world: &ScriptWorld) -> Vec<Line> {
+    if crate::treasure::hat_report_waiting(vm, world).is_some() {
+        return Vec::new();
+    }
     crate::treasure::hats_shown(vm, world)
         .into_iter()
         .map(|string| Line {
