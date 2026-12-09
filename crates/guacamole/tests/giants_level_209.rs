@@ -3687,7 +3687,13 @@ fn the_board_won(run: &mut Run, stops: &mut Vec<String>, lock_name: &str) -> Opt
             _ => [false; 4],
         };
         let push = if k < 8 { 1.0 } else { 0.0 };
-        step(run, stops, Stick::new(0.0, push), Stick::new(0.0, 0.0), press);
+        step(
+            run,
+            stops,
+            Stick::new(0.0, push),
+            Stick::new(0.0, 0.0),
+            press,
+        );
         if run
             .world
             .lock_puzzles
@@ -3705,7 +3711,11 @@ fn the_board_won(run: &mut Run, stops: &mut Vec<String>, lock_name: &str) -> Opt
     let way = {
         let live = run.world.lock_puzzles.live.as_ref().unwrap();
         println!("{lock_name}'s board: {:?}", live.name);
-        live.puzzle.as_ref().unwrap().solve().expect("the board wins")
+        live.puzzle
+            .as_ref()
+            .unwrap()
+            .solve()
+            .expect("the board wins")
     };
     println!("the board's turns: {way:?}");
     for t in &way {
@@ -3715,7 +3725,13 @@ fn the_board_won(run: &mut Run, stops: &mut Vec<String>, lock_name: &str) -> Opt
             -1.0
         };
         for _ in 0..8 {
-            step(run, stops, Stick::new(x, 0.0), Stick::new(0.0, 0.0), [false; 4]);
+            step(
+                run,
+                stops,
+                Stick::new(x, 0.0),
+                Stick::new(0.0, 0.0),
+                [false; 4],
+            );
         }
         for _ in 0..8 {
             still(run, stops, [false; 4]);
@@ -3815,9 +3831,7 @@ fn level_209s_lobbers_sticky_bomb_blows_on_a_still_hero_and_shakes_off() {
         }
     }
     assert!(
-        blasts
-            .iter()
-            .any(|(b, a)| a.is_none_or(|a| a < *b)),
+        blasts.iter().any(|(b, a)| a.is_none_or(|a| a < *b)),
         "a stuck bomb let blow hurt him: {blasts:?}"
     );
     let b = blow(&mut run, &mut stops, true);

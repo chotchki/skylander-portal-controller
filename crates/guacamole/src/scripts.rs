@@ -11674,7 +11674,10 @@ mod tests {
         for other in ["level_202_arkeyancopter", "level_212"] {
             assert_eq!(jump_pads(other).count(), 0, "{other}");
             let off = level_config(Mode::Play, &files, 5, other);
-            assert!(!off.whitelist.lists("PvP_JumpPad_NORMAL(1)", pad), "{other}");
+            assert!(
+                !off.whitelist.lists("PvP_JumpPad_NORMAL(1)", pad),
+                "{other}"
+            );
         }
     }
 }

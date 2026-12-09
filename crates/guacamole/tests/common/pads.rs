@@ -107,7 +107,12 @@ impl Throw {
 /// thrown him), then eight headings from where he landed. Asserted per pad:
 /// thrown, up more than 3 m, landed, and walking on from there; one under 80
 /// degrees that lands him back by it is printed. Each pad's line printed.
-pub fn throw_each(run: &mut Run, stops: &mut Vec<String>, pads: &[String], full: i32) -> Vec<Throw> {
+pub fn throw_each(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    pads: &[String],
+    full: i32,
+) -> Vec<Throw> {
     let mut out = Vec::new();
     for pad in pads {
         let (h, _) = run.placed(pad);
@@ -171,11 +176,12 @@ pub fn throw_each(run: &mut Run, stops: &mut Vec<String>, pads: &[String], full:
         println!("{}", t.line());
         assert!(t.thrown.is_some(), "{pad} threw him");
         assert!(t.top > at.y + 3.0, "{pad} up: {}", t.top - at.y);
-        let l = t
-            .landed
-            .unwrap_or_else(|| panic!("{pad}: never landed"));
+        let l = t.landed.unwrap_or_else(|| panic!("{pad}: never landed"));
         if t.angle.unwrap_or(90.0) < 80.0 && flat(l, at) <= 3.0 {
-            println!("{pad}: landed back by it ({:.1} m), the stick held", flat(l, at));
+            println!(
+                "{pad}: landed back by it ({:.1} m), the stick held",
+                flat(l, at)
+            );
         }
         assert!(t.walks, "{pad}: lands where he can walk on, {l}");
         out.push(t);

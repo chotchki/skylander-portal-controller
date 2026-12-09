@@ -228,7 +228,11 @@ pub(super) fn the_climbs_door(file_y: f32) -> Vec<Leg> {
     // (9) stands on the path's first bend: shot from 10 m he stood at the
     // path's foot and the way on to (8) doubled back down, 397 steps, past the
     // countdown (`d3.log`); from 6 m he's on the path already.
-    for ((eye, name), within) in EYES_2_UP.into_iter().zip(names).zip([6.0, 10.0, 10.0, 10.0, 10.0]) {
+    for ((eye, name), within) in EYES_2_UP
+        .into_iter()
+        .zip(names)
+        .zip([6.0, 10.0, 10.0, 10.0, 10.0])
+    {
         legs.push(Leg::new(
             name,
             Goal::Press {
@@ -299,11 +303,7 @@ pub(super) fn the_lock() -> Vec<Leg> {
             4000,
         ),
         Leg::custom("its board", "second lock", 4000),
-        Leg::until(
-            "the lock bursts",
-            Cond::removed("Lock_Template_4"),
-            900,
-        ),
+        Leg::until("the lock bursts", Cond::removed("Lock_Template_4"), 900),
     ]
 }
 
