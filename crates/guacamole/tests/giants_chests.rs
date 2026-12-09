@@ -1629,13 +1629,25 @@ fn every_landed_levels_hat_box_reveals_its_hat() {
             .map(|(a, _)| *a)
             .filter(|a| guacamole::hats::is_hat(a))
             .collect();
-        println!("{level}: boxes {boxes:?}; hats linked {linked:?}");
-        assert_eq!(linked.len(), {
-            let mut ids: Vec<i32> = boxes.iter().map(|b| b.1).collect();
-            ids.sort_unstable();
-            ids.dedup();
-            ids.len()
-        });
+        println!(
+            "{level}: boxes {boxes:?}; hats linked {}, first {:?}",
+            linked.len(),
+            &linked[..boxes.len().min(linked.len())]
+        );
+        // The boxes' own hats first, then every other hat of the disc's
+        // (openspec AS.2105: a figure's own hat joins at his join).
+        let mut ids: Vec<i32> = boxes.iter().map(|b| b.1).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let own: Vec<&str> = ids
+            .iter()
+            .map(|&i| guacamole::hats::archives()[i as usize])
+            .collect();
+        assert!(
+            own.iter().all(|h| linked[..own.len()].contains(h)),
+            "{level}: its boxes' hats not first"
+        );
+        assert_eq!(linked.len(), guacamole::hats::archives().len(), "{level}");
         past_the_intro(&mut s);
         // The first box still standing: 203's two are off by the time its
         // intro's over (their elements' gates').
@@ -2034,6 +2046,115 @@ fn the_landed_levels_hats_buffs_read_off_the_scripts_table() {
             assert!(b.iter().any(|v| *v != 0.0), "hat {id}: no buff");
         }
     }
+    println!(
+        "{:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+}
+
+/// Steps until he wears hat `id` (a clone of its unit's template), at most
+/// `cap`: the hat, and the steps he wore another first (the last figure's,
+/// which his own spawn's equip puts on at a swap's join until his own
+/// loads).
+fn wears_within(s: &mut Story, id: i32, cap: u32) -> Option<(Handle, u32)> {
+    let unit = hat_unit(s, id);
+    let mut other = 0;
+    for _ in 0..cap {
+        match worn(s) {
+            Some(e)
+                if s.run
+                    .world
+                    .actor(e)
+                    .and_then(|a| a.template)
+                    .map(|t| t.unit)
+                    == Some(unit) =>
+            {
+                return Some((e, other));
+            }
+            Some(_) => other += 1,
+            None => {}
+        }
+        s.step([false; 4]);
+    }
+    None
+}
+
+/// openspec AS.2105: a figure whose saved values hold a hat wears it from
+/// his join on any level, its box's or not (the TV's join loads it into his
+/// slot and his spawn's equip hangs it), with its buffs: Eruptor joining
+/// level 205 with chapter 1's hat 65, then swapped for Tree Rex holding
+/// 205's hat 52 (a Giant's own `hat` node), then back, bare where his
+/// values say bare. A minute or so.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_figure_joining_with_his_saved_hat_wears_it_through_a_swap() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut s = Story::on_with(
+        "level_205_piratecards",
+        Session::new(Some(HOST.into())),
+        Setup {
+            spare: Some(TREE_REX),
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        s.step([false; 4]);
+    }
+    let hat_of = |id: i32| guacamole::figure::Values {
+        hat: id as u32 + 1,
+        ..Default::default()
+    };
+    s.run
+        .join_with(hat_of(65))
+        .unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..120 {
+        s.step([false; 4]);
+    }
+    past_the_intro(&mut s);
+    let (e, _) = wears_within(&mut s, 65, 600).expect("Eruptor: his saved hat not on him");
+    hung(&s, e, 65, "Eruptor joined");
+    let table = table_buffs(&mut s, 65);
+    assert_eq!(hat_added(&s), table, "Eruptor's hat's buffs");
+    println!(
+        "Eruptor with hat 65: scale {:?}, buffs {:?}",
+        s.run.world.actor(e).unwrap().scale,
+        table
+    );
+
+    s.run
+        .swap_to_with(hat_of(52))
+        .unwrap_or_else(|h| panic!("{h}"));
+    let (g, stale) = wears_within(&mut s, 52, 600).expect("Tree Rex: his saved hat not on him");
+    assert_ne!(g, e);
+    println!("Tree Rex wore the last figure's hat {stale} steps first");
+    assert!(stale < 30, "Tree Rex: the last figure's hat {stale} steps");
+    hung(&s, g, 52, "Tree Rex");
+    assert_eq!(
+        hat_added(&s),
+        table_buffs(&mut s, 52),
+        "Tree Rex's hat's buffs"
+    );
+    println!(
+        "Tree Rex with hat 52: scale {:?}",
+        s.run.world.actor(g).unwrap().scale
+    );
+
+    s.run
+        .swap_back_with(hat_of(65))
+        .unwrap_or_else(|h| panic!("{h}"));
+    let (back, _) = wears_within(&mut s, 65, 600).expect("Eruptor back: no hat");
+    hung(&s, back, 65, "Eruptor back");
+
+    s.run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..300 {
+        s.step([false; 4]);
+    }
+    assert_eq!(worn(&s), None, "Tree Rex bare: a hat on him");
+    assert_eq!(hat_added(&s), [0.0; 4], "Tree Rex bare: buffs");
+    left_free(&mut s, "Tree Rex bare");
+    assert!(s.stops.is_empty(), "{:#?}", s.stops);
     println!(
         "{:.1} s, load at end: {}",
         started.elapsed().as_secs_f64(),

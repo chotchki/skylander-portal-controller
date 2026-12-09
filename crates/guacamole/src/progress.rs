@@ -64,6 +64,12 @@ pub struct Earner {
     /// session, as a toy's own serial is one per toy.
     pub serial: u32,
     pub progress: FigureProgress,
+    /// The hat his figure wears (`pp_Hat`'s word, openspec AS.2105): what a
+    /// yes at a hat box writes into his words, read back as the experience
+    /// is, and put in his words at every join so his spawn equips it. Kept
+    /// beside the server's values, which hold none (AS.2106 keeps it in the
+    /// store).
+    pub hat: u32,
     /// What the server was last handed.
     sent: FigureProgress,
     /// Its playtime as it arrived, and its time on the portal since while a
@@ -84,6 +90,7 @@ impl Earner {
                 xp: self.progress.xp,
                 gold: self.progress.gold,
                 playtime_secs: self.progress.playtime_secs,
+                hat: self.hat,
             },
         }
     }
@@ -98,6 +105,11 @@ pub struct Earning {
     /// of the row it was placed from; a newer generation (an edit or a reset)
     /// starts from the row.
     held: HashMap<(String, FigureId), FigureProgress>,
+    /// The hat each (profile, figure) last wore, under the generation it
+    /// wore it in (openspec AS.2105): put back with it, so a hat stays on
+    /// through a lift, a swap and a new level for the session; an edit or a
+    /// reset since starts it bare.
+    held_hats: HashMap<(String, FigureId), (u32, i64)>,
     /// Each (profile or none, figure)'s serial for the session.
     serials: HashMap<(Option<String>, FigureId), u32>,
     /// What a hero whose figure came off under a scene's lock earned, to
@@ -118,6 +130,10 @@ impl Earning {
         if let Some(out) = out {
             out.send_final(&profile_id, &e.figure_id, e.progress);
         }
+        self.held_hats.insert(
+            (profile_id.clone(), e.figure_id.clone()),
+            (e.hat, e.progress.generation),
+        );
         self.held.insert((profile_id, e.figure_id), e.progress);
     }
 
@@ -134,6 +150,15 @@ impl Earning {
             // Fresh for the session alone.
             None => FigureProgress::default(),
         };
+        let hat = placement
+            .owner
+            .as_ref()
+            .and_then(|o| {
+                self.held_hats
+                    .get(&(o.profile_id.clone(), placement.figure_id.clone()))
+                    .filter(|(_, generation)| *generation == o.progress.generation)
+            })
+            .map_or(0, |(hat, _)| *hat);
         let next = self.serials.len() as u32 + 1;
         let serial = *self
             .serials
@@ -146,6 +171,7 @@ impl Earning {
             subtype: u32::from(placement.variant.0),
             serial,
             progress,
+            hat,
             sent: progress,
             playtime_at: progress.playtime_secs,
             played: Duration::ZERO,
@@ -161,6 +187,7 @@ impl Earning {
             Some(e) if e.progress.generation == generation => {
                 e.progress.xp = values.xp;
                 e.progress.gold = values.gold;
+                e.hat = values.hat;
                 true
             }
             _ => false,
@@ -202,6 +229,7 @@ impl Earning {
         let key = (owner.profile_id.clone(), placement.figure_id.clone());
         match self.held.get_mut(&key) {
             Some(held) if held.generation == generation => {
+                self.held_hats.insert(key.clone(), (values.hat, generation));
                 if (held.xp, held.gold) != (values.xp, values.gold) {
                     held.xp = values.xp;
                     held.gold = values.gold;
@@ -455,6 +483,7 @@ mod tests {
                 xp,
                 gold: 3,
                 playtime_secs: 0,
+                hat: 0,
             };
             let ok = tv
                 .app
@@ -614,6 +643,7 @@ mod tests {
             xp,
             gold: 12,
             playtime_secs: 0,
+            hat: 0,
         };
         assert!(
             !earning.earned_off(&alice, values(70), 4),

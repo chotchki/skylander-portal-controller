@@ -1974,9 +1974,9 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
                 false => Vec::new(),
             }
             .into_iter()
-            // The hats its boxes give (openspec AS.2104), as the TV's
-            // load links them.
-            .chain(guacamole::hats::file_boxes_hats(&igz).unwrap())
+            // The hats its boxes give (openspec AS.2104), then every other
+            // (AS.2105), as the TV's load links them.
+            .chain(guacamole::hats::file_hats(&igz).unwrap())
             .collect()
         }
     };

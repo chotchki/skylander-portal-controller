@@ -445,10 +445,12 @@ fn card_streams_for(dir: &Path, level_rel: &str) -> Result<Vec<&'static str>, St
         true => held,
         false => Vec::new(),
     };
-    // The hats the level's boxes give (openspec AS.2104), each the hats
-    // part holds, after the card game's: the same join takes their asks.
+    // The hats the level's boxes give (openspec AS.2104) and then every
+    // other (AS.2105: a hat a figure wears joins at his join), each the
+    // hats part holds, after the card game's: the same join takes their
+    // asks.
     out.extend(
-        crate::hats::file_boxes_hats(&igz)
+        crate::hats::file_hats(&igz)
             .map_err(|e| format!("{level_rel}: {e}"))?
             .into_iter()
             .filter(|a| dir.join(scripts::script_path(a)).is_file()),
@@ -847,8 +849,9 @@ mod tests {
 
     /// openspec AS.2104: a level placing a hat box links the hat its id
     /// numbers after its own, from the hats part, on a level with no pirate;
-    /// an extract without that hat's entry, or a level with no box, links
-    /// none.
+    /// an extract without that hat's entry links none. Since AS.2105 a level
+    /// with no box links every hat the part holds too (a figure's own hat
+    /// joins at his join).
     #[test]
     fn a_boxs_level_links_its_hat_after_its_own() {
         let tmp = extract();
@@ -887,12 +890,10 @@ mod tests {
             &guac_formats::level::builder::stage_sample(),
         );
         std::fs::write(&path, &plain).unwrap();
-        assert!(
-            load(tmp.path(), LEVEL)
-                .unwrap()
-                .card_streams
-                .units
-                .is_empty()
+        assert_eq!(
+            load(tmp.path(), LEVEL).unwrap().card_streams.units,
+            [(hat, 5)],
+            "a level with no box links the hats the part holds"
         );
     }
 

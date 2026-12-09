@@ -405,9 +405,149 @@ pub fn equip_respawned(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<usiz
             vm.call_for(pm, CALC_STATS, &[("for minion data", desc)], &[], host)?;
         }
         vm.call_for(pm, EQUIP, &[("use joined data", data)], &[], host)?;
+        if let Some(pp_hat) = global(vm, PP_HAT).filter(|v| *v != Value::Null)
+            && let Some(tag) = vm
+                .field(data, "loaded data")
+                .map(|v| vm.value(v))
+                .and_then(|l| vm.field(l, "tag data").map(|v| vm.value(v)))
+                .filter(|t| *t != Value::Null)
+        {
+            read_saved_hat(vm, host, pm, pp_hat, tag)?;
+        }
         equipped += 1;
     }
     Ok(equipped)
+}
+
+/// The portal's slot load of a figure's saved hat.
+const LOAD_HAT: &str = "Portal - Load Hat";
+use crate::figure::{PP_HAT, SAVE_VAL};
+
+/// The hat `tag`'s saved values hold as the TV last read it (its number and
+/// one; 0 bare), at his join ([`wear_at_join`]) or after a yes
+/// ([`equip_respawned`]); none before either. What the TV keeps for his
+/// figure ([`crate::figure::Values::hat`]).
+pub fn saved_hat(world: &ScriptWorld, tag: Value) -> Option<u32> {
+    world
+        .saved_hats
+        .iter()
+        .rev()
+        .find(|(t, _)| *t == tag)
+        .map(|(_, h)| *h)
+}
+
+/// `tag`'s saved hat through the scripts' own getter, noted for
+/// [`saved_hat`].
+fn read_saved_hat(
+    vm: &mut Vm,
+    host: &mut WorldHost<'_, '_>,
+    pm: PlacementId,
+    pp_hat: Value,
+    tag: Value,
+) -> Result<u32, Halt> {
+    let (_, saved) = vm.call_for(
+        pm,
+        SAVE_VAL,
+        &[
+            ("tag data", tag),
+            ("save param info", pp_hat),
+            ("set", Value::Int(0)),
+        ],
+        &["val"],
+        host,
+    )?;
+    let hat = saved
+        .first()
+        .copied()
+        .flatten()
+        .and_then(|v| v.as_i32())
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0);
+    host.world.saved_hats.retain(|(t, _)| *t != tag);
+    host.world.saved_hats.push((tag, hat));
+    Ok(hat)
+}
+
+/// A joined player's figure's saved hat put on him at his join (openspec
+/// AS.2105; stand-in ledger: `hats`): the original's portal, as a tag
+/// loads, asks `Portal - Load Hat` for the figure's slot (its stream into
+/// the slot's outfit) and his spawn then equips it. The TV's join stands in
+/// for that portal and runs neither, so once per join (his minion and his
+/// tag data) the saved hat is read through the scripts' own `Save - Get/Set
+/// Minion Save Val`; a hat there is asked for his slot through `Portal -
+/// Load Hat` each step until it reads loaded, and then put on as a yes's
+/// respawn puts it ([`equip_respawned`]). So a hat stays on through a swap,
+/// a lift, a defeat's new hero and a new level. A bare figure is read once
+/// and left. How many joins asked one this step.
+pub fn wear_at_join(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<usize, Halt> {
+    let Some(pm) = crate::scripts::running(vm, host.world, PORTAL_MANAGER) else {
+        return Ok(0);
+    };
+    let Some(pp_hat) = global(vm, PP_HAT).filter(|v| *v != Value::Null) else {
+        return Ok(0);
+    };
+    let joined: Vec<Value> = global(vm, "portal control data")
+        .and_then(|p| vm.field(p, "player joined data").map(|v| vm.value(v)))
+        .and_then(|s| vm.set(s).map(<[Value]>::to_vec))
+        .unwrap_or_default();
+    let field = |vm: &Vm, v: Value, name: &str| {
+        vm.field(v, name)
+            .map(|f| vm.value(f))
+            .filter(|x| *x != Value::Null)
+    };
+    let mut asked = 0;
+    for data in joined {
+        let (Some(minion), Some(loaded)) =
+            (field(vm, data, "minion"), field(vm, data, "loaded data"))
+        else {
+            continue;
+        };
+        let Some(tag) = field(vm, loaded, "tag data") else {
+            continue;
+        };
+        let key = (minion, tag);
+        let loading = host.world.hats_loading.contains(&key);
+        if !loading {
+            if host.world.hats_read.contains(&key) {
+                continue;
+            }
+            host.world.hats_read.push(key);
+            // Whatever he came in wearing: his spawn's own equip runs at
+            // the join on what his slot held then (the last figure's hat
+            // after a swap), so the saved hat is loaded and put on all the
+            // same, the equip taking off what he wears first.
+            let hat = read_saved_hat(vm, host, pm, pp_hat, tag)?;
+            if hat == 0 {
+                continue;
+            }
+            // As the portal's tag load leaves a slot it asks a hat for (1:
+            // to load), so a slot holding another figure's finished hat
+            // load asks this one's anew rather than reading that one done.
+            vm.set_field(loaded, "load state", Value::Int(1));
+        }
+        // Off the list while it's asked, so a stop in the load leaves it
+        // read and asked no more.
+        host.world.hats_loading.retain(|k| *k != key);
+        // His slot's (the level's hat number -1, as a box's yes passes it:
+        // a parameter a host's call leaves out binds 0, the level's path).
+        let (_, done) = vm.call_for(
+            pm,
+            LOAD_HAT,
+            &[
+                ("input loaded data", loaded),
+                ("load hat index for level", Value::Int(-1)),
+            ],
+            &["hat load complete"],
+            host,
+        )?;
+        if done.first().copied().flatten().and_then(|v| v.as_i32()) == Some(1) {
+            host.world.hat_respawns.push(minion);
+            asked += 1;
+        } else {
+            host.world.hats_loading.push(key);
+        }
+    }
+    Ok(asked)
 }
 
 /// The outfit record a hat box reads once its stream is in, registered with

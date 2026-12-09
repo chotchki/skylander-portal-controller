@@ -103,12 +103,18 @@ pub struct Layout {
 }
 
 /// A figure's values as the TV and the store hold them: experience as a
-/// total, gold, playtime.
+/// total, gold, playtime, and the hat he wears.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Values {
     pub xp: u32,
     pub gold: u32,
     pub playtime_secs: u32,
+    /// The hat he wears (`pp_Hat`, openspec AS.2105): the hat's number and
+    /// one, 0 bare. Not in the layout: the scripts keep a hat past the
+    /// param's limit (45) in a mirror field of their own, so it goes in and
+    /// out through their own `Save - Get/Set Minion Save Val`
+    /// ([`put_on_portal`], `treasure::saved_hat`), never by bits here.
+    pub hat: u32,
 }
 
 impl Layout {
@@ -201,6 +207,7 @@ impl Layout {
             xp: self.experience.get(words).saturating_add(spill),
             gold: self.gold.get(words),
             playtime_secs: self.playtime.get(words),
+            hat: 0,
         }
     }
 }
@@ -218,6 +225,9 @@ pub struct Tag {
 
 /// What finds a toy's entry in the toy table by its id.
 const LEVEL_INFO: &str = "Portal - Get Object Level Info";
+/// What reads and writes one of a figure's saved values, and the hat's.
+pub const SAVE_VAL: &str = "Save - Get/Set Minion Save Val";
+pub const PP_HAT: &str = "pp_Hat";
 
 /// The figure's tag on the portal, handed to the first player's slot (the
 /// module docs): returns its `Portal - Tag Data`, which [`read`] reads back.
@@ -277,6 +287,29 @@ pub fn put_on_portal(
         ("initial load complete", 1),
     ] {
         vm.set_field(data, name, Value::Int(v as i32));
+    }
+    // The hat he wears, through the scripts' own setter (openspec AS.2105):
+    // `pp_Hat` mirrors a hat past its limit into a field of its own.
+    if tag.values.hat != 0
+        && vm.program().macro_named(SAVE_VAL).is_some()
+        && let Some(pp_hat) = vm
+            .program()
+            .global_named(PP_HAT)
+            .and_then(|g| vm.global_peek(g))
+            .map(|v| vm.value(v))
+    {
+        vm.call_with(
+            None,
+            SAVE_VAL,
+            &[
+                ("tag data", data),
+                ("save param info", pp_hat),
+                ("set", Value::Int(1)),
+                ("val", Value::Int(tag.values.hat as i32)),
+            ],
+            &[],
+            host,
+        )?;
     }
     // Its toy table entry, as the tag header's read leaves it: what an
     // elemental wall reads his element off (openspec AS.153).
@@ -487,6 +520,7 @@ mod tests {
                 xp,
                 gold: 65_000,
                 playtime_secs: 0x0123_4567,
+                hat: 0,
             };
             let mut words = vec![0u32; 44];
             words[5] = 0xDEAD_BEEF;
@@ -523,6 +557,7 @@ mod tests {
                 xp: 200_000,
                 gold: 70_000,
                 playtime_secs: u32::MAX,
+                hat: 0,
             },
             &mut words,
         );

@@ -600,8 +600,12 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<Option<Ended>, 
     if crate::treasure::answer_hat_load(vm, host)? {
         info!("a hat box's level: an empty outfit registered until a hat joins");
     }
-    // A hat box's yes: his hat hung on his head as his spawn hangs it
-    // (openspec AS.2105); a stop costs the hat alone.
+    // His figure's saved hat at his join, then a hat box's yes: his hat
+    // hung on his head as his spawn hangs it (openspec AS.2105); a stop
+    // costs the hat alone.
+    if let Err(h) = crate::treasure::wear_at_join(vm, host) {
+        warn!(%h, "a joined hero's saved hat stopped loading: he walks on without it");
+    }
     match crate::treasure::equip_respawned(vm, host) {
         Ok(0) => {}
         Ok(n) => info!(heroes = n, "a hat put on as the box's yes asked"),

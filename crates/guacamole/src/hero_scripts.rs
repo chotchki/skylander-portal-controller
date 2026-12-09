@@ -1935,8 +1935,18 @@ pub(crate) fn step_scripts(
         source.as_ref().and_then(|s| s.layout.as_ref()),
         earning.as_deref_mut(),
     ) && let Some((data, generation)) = r.figure
-        && let Some(values) = figure::read(vm, layout, data)
+        && let Some(mut values) = figure::read(vm, layout, data)
     {
+        // The hat his figure wears as the scripts last said it (openspec
+        // AS.2105): not in the words the layout reads, so the slot's own is
+        // kept until a join or a yes reads it.
+        values.hat = guacamole::treasure::saved_hat(&world, data).unwrap_or_else(|| {
+            earning
+                .slots
+                .get(r.slot.as_usize())
+                .and_then(Option::as_ref)
+                .map_or(0, |e| e.hat)
+        });
         // Off the portal under a scene's lock (openspec AS.112) his slot isn't
         // his: what his words hold is his own figure's all the same.
         let lifted = play
@@ -3524,6 +3534,7 @@ mod tests {
                 xp: 999,
                 gold: 4_321,
                 playtime_secs: 60,
+                hat: 0,
             },
         };
         let data = run
@@ -4202,6 +4213,7 @@ mod tests {
             xp: 10,
             gold: 5,
             playtime_secs: 0,
+            hat: 0,
         };
         let data = run.joined_holding(&layout, start);
         let (barrel_obj, barrel) = run.placed(SMASH_BARREL);

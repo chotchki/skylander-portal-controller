@@ -659,6 +659,15 @@ pub struct ScriptWorld {
     /// answer_respawn`]) and equipped at the step's end
     /// ([`crate::treasure::equip_respawned`], openspec AS.2105).
     pub(crate) hat_respawns: Vec<Value>,
+    /// Each join whose figure's saved hat the TV has read (its minion and
+    /// its tag data), and those whose hat is still loading into their slot
+    /// ([`crate::treasure::wear_at_join`], openspec AS.2105).
+    pub(crate) hats_read: Vec<(Value, Value)>,
+    pub(crate) hats_loading: Vec<(Value, Value)>,
+    /// Each figure's tag data and the hat its saved values hold, as the TV
+    /// last read it through the scripts' own getter, at a join or a yes
+    /// ([`crate::treasure::saved_hat`], openspec AS.2105).
+    pub(crate) saved_hats: Vec<(Value, u32)>,
     /// Whether the TV passes a legendary treasure's report for the player
     /// (stand-in ledger `ship-parts`, `treasure::pass_legendary_reports`);
     /// off, the report waits on the player's own accept (openspec AS.670). A
@@ -1187,6 +1196,9 @@ impl ScriptWorld {
             hat_load_answered: false,
             hat_stream_held: None,
             hat_respawns: Vec::new(),
+            hats_read: Vec::new(),
+            hats_loading: Vec::new(),
+            saved_hats: Vec::new(),
             treasure_reports_passed: true,
             ship_parts: Default::default(),
             card_streams: Default::default(),
