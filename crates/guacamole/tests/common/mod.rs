@@ -9,6 +9,7 @@
 
 pub mod cards;
 pub mod drive;
+pub mod pads;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1181,6 +1182,12 @@ impl Run {
     /// his unit. His body in the seam is his own from the join on
     /// ([`Run::take_solid`]).
     pub fn swap_to(&mut self) -> Result<(), Halt> {
+        self.swap_to_with(Values::default())
+    }
+
+    /// [`Run::swap_to`] with the spare's figure holding `values` (its
+    /// experience as a kid's figure brings it; openspec AS.2376's start).
+    pub fn swap_to_with(&mut self, values: Values) -> Result<(), Halt> {
         let (c, unit, template, rig) = self.spare.clone().expect("a spare linked");
         if self.minion.is_some() {
             self.deactivate()?;
@@ -1198,13 +1205,18 @@ impl Run {
         self.template = template;
         self.toy = c.toy;
         self.load_file = c.load_file;
-        self.join()
+        self.join_with(values)
     }
 
     /// The hero [`Run::swap_to`] took off put back on in the spare's place,
     /// as a kid swaps his figure back (openspec AS.1940: 205's tests past
     /// the galleon put Eruptor back after a Giant's pull).
     pub fn swap_back(&mut self) -> Result<(), Halt> {
+        self.swap_back_with(Values::default())
+    }
+
+    /// [`Run::swap_back`] with the figure put back holding `values`.
+    pub fn swap_back_with(&mut self, values: Values) -> Result<(), Halt> {
         let (toy, load_file, unit, template, rig) =
             self.swapped_from.take().expect("a hero swapped off");
         if self.minion.is_some() {
@@ -1216,7 +1228,7 @@ impl Run {
         self.template = template;
         self.toy = toy;
         self.load_file = load_file;
-        self.join()
+        self.join_with(values)
     }
 
     /// The hero set down at `at` (dropped onto what's under it) facing
@@ -1651,6 +1663,26 @@ pub struct Setup {
 /// openspec AS.2196), steps: 20 s of the game clock, far past any death's
 /// own (an Ice Chompy's 51 steps on the floor).
 pub const DEATH_BOUND: u32 = 1200;
+
+/// Whether a lobber's sticky bomb is stuck on him now (openspec AS.2390): a
+/// live clone of `PandoranLobber_BombSticky`, which only ever spawns stuck on
+/// a hero (one hero on the bench).
+pub fn sticky_on_him(run: &Run) -> bool {
+    run.world.clones().into_iter().any(|h| {
+        run.world.name(h) == "PandoranLobber_BombSticky"
+            && run.world.actor(h).is_some_and(|a| !a.removed)
+    })
+}
+
+/// `actions` with a kid's answer to a stuck bomb's prompt (openspec AS.2390):
+/// while one is on him the top face mashed, four steps on and four off, the
+/// gesture its manager asks; otherwise as given.
+pub fn shaking(run: &Run, mut actions: [bool; 4]) -> [bool; 4] {
+    if sticky_on_him(run) {
+        actions[3] = run.steps % 8 < 4;
+    }
+    actions
+}
 
 /// Whether `behaviour` is a creature's death by its name (a Cyclops's
 /// isn't: [`Run::census_deaths`] also counts `disabled` with contact off).

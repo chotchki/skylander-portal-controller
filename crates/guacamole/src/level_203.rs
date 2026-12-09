@@ -720,11 +720,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.1695",
     },
     crate::off_list::Excused {
-        what: "PvP_JumpPad_start_hidden",
-        why: "a hidden jump pad the intro holds",
-        owner: "AV.32",
-    },
-    crate::off_list::Excused {
         what: "Spyro_LevelInitializer",
         why: "the level initializer, unread",
         owner: "AS.2411",

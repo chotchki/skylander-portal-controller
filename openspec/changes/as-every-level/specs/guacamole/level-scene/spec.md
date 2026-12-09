@@ -943,6 +943,20 @@ A listed puzzle lock SHALL keep a hero out of what it guards until its board is 
 - **WHEN** a hero walks at the game room's door with its lock untouched or quit
 - **THEN** he stops short of the door, and after a win he walks in
 
+### Requirement: Every played level's jump pads
+Every level the TV plays SHALL run its jump pads by their script, a pad no area names included: one a hero walks onto throws him along his facing at its own angle and speed onto ground he walks on from, and one a script takes off throws nobody till it's put back. On 209 the pad in the notch under Setup_007's ring is that notch's only way back up.
+
+#### Scenario: The notch under Setup_007's ring
+- **WHEN** a hero drops into the notch and walks onto its pad with the stick held west
+- **THEN** it throws him back up onto the ring
+
+### Requirement: Level 209's way past Setup_006
+Past Setup_006 level 209 SHALL run on its scripts to the third war machine: the climb's timer door opens once its five eyes are shot inside one countdown each, Setup_007's three grunts fought down open spike gate (2), the lock on the tower past it is won on its board in a build that plays locks, and the area's controller plays the second dam's scene, takes the fences off and wakes the third machine.
+
+#### Scenario: To the third machine
+- **WHEN** a hero shoots the eyes up the climb, fights Setup_007 and wins the lock's board
+- **THEN** the scene plays, the fences go and the third machine is woken, nothing stopping
+
 ### Requirement: A hat box shows its hat at the reveal
 
 A hat box's hat SHALL be linked with its level and joined when the box asks for it, so the box's clone of the hat is drawn on the hat's own model where and at the size the box's script moves it, and goes at the box's give.

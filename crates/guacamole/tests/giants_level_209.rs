@@ -97,6 +97,13 @@ fn step_shoulders(
     actions: [bool; 4],
     shoulders: [bool; 4],
 ) {
+    // A stuck bomb shaken off as a kid does (openspec AS.2390), unless the
+    // test lets it blow.
+    let actions = if LET_BOMBS_BLOW.get() {
+        actions
+    } else {
+        shaking(run, actions)
+    };
     run.bench.pads[0] = Pad {
         stick,
         actions,
@@ -108,6 +115,15 @@ fn step_shoulders(
         ..PadRest::default()
     };
     stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+}
+
+thread_local! {
+    /// Set by a test that lets a stuck bomb blow on him (openspec AS.2390),
+    /// or for every walk by `GUAC_TEST_LET_BOMBS_BLOW` (a kid who never
+    /// shakes one off); otherwise every step shakes one off as a kid does
+    /// ([`shaking`]).
+    static LET_BOMBS_BLOW: std::cell::Cell<bool> =
+        std::cell::Cell::new(std::env::var_os("GUAC_TEST_LET_BOMBS_BLOW").is_some());
 }
 
 fn still(run: &mut Run, stops: &mut Vec<String>, actions: [bool; 4]) {
@@ -3509,5 +3525,327 @@ fn level_209s_setup_006_wakes_at_its_trigger_and_its_six_fight() {
     assert!(homing, "an enemy Giant's homing charge ran");
     assert!(chompies, "the spawner's Chompies ran");
     assert!(stops.is_empty(), "{stops:?}");
+    println!("load at end: {}", load());
+}
+
+/// The experience a figure holds at level 8 by the disc's table (openspec
+/// AS.2392: what the story gives by 209 isn't counted; the as-209-west2
+/// review won Setup_006 5 of 5 at level 8 and none at level 1, AS.2375).
+const XP_LEVEL_8: u32 = 18_200;
+
+/// The figure values of a level-8 figure ([`XP_LEVEL_8`]).
+fn level_8() -> guacamole::figure::Values {
+    guacamole::figure::Values {
+        xp: XP_LEVEL_8,
+        ..Default::default()
+    }
+}
+
+/// The test's start for the way past Setup_006 (openspec AS.2376), with
+/// [`to_setup_006s_end`]: the level's real start, playing locks, both
+/// figures (Eruptor, and Tree Rex the spare) put on at level 8
+/// ([`XP_LEVEL_8`]). This half: the run joined, `stream` its draws.
+fn joined_at_level_8(stops: &mut Vec<String>, stream: Option<u32>) -> Run {
+    println!("load at start: {}", load());
+    let values = level_8();
+    let locks: &'static [&'static str] = Box::leak(
+        guacamole::lock_puzzle::listed(LEVEL_209)
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    );
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_209,
+        Setup {
+            placements: locks,
+            spare: Some(TREE_REX),
+            stream,
+            ..setup()
+        },
+    );
+    run.world.lock_puzzles.play();
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join_with(values).unwrap_or_else(|h| panic!("{h}"));
+    run
+}
+
+/// [`joined_at_level_8`]'s walk from the level's start to Setup_006's end:
+/// to the second set-down as [`setup_005_won_run`], Tree Rex swapped in there;
+/// Setup_005 fought, its timer door, the second coil and the corridor, the
+/// pizza, and Setup_006 fought, Eruptor put back on where Tree Rex falls if he
+/// does. Its six beaten, its controller off and spike gate (1) open,
+/// asserted. Nothing put, no health written.
+fn to_setup_006s_end(run: &mut Run, stops: &mut Vec<String>) {
+    let values = level_8();
+    opening(run, stops, true);
+    calibrate(run, stops);
+    ride(run, stops, Play::Fight);
+    set_down(run, stops);
+    coil_and_way_west(run, stops);
+    through_the_key_door(run, stops);
+    won_the_first_lock(run, stops);
+    handed_to_the_second_machine(run, stops);
+    calibrate(run, stops);
+    let r = ride_2(run, stops, true, true, false, 12_000);
+    assert_eq!(r.lost, 0, "ride 2 kept");
+    set_down_2(run, stops);
+    run.swap_to_with(values).unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..90 {
+        still(run, stops, [false; 4]);
+    }
+    println!("Tree Rex on at level 8 with {:?}", run.health());
+    for by in [
+        Vec3::new(124.0, 34.3, -124.0),
+        Vec3::new(140.0, 35.5, -113.0),
+    ] {
+        let f = fight_to(run, stops, &[], &[], by, 900, &|r: &Run| {
+            flat(r.hero().pivot, by) < 1.5
+        });
+        assert!(f.ended, "to {by}: at {}", run.hero().pivot);
+    }
+    let ctl5 = "Setup_005_Controller";
+    fight_to(
+        run,
+        stops,
+        &SETUP_005_FOES,
+        &[ctl5],
+        Vec3::new(150.0, 35.9, -134.0),
+        9000,
+        &|r: &Run| r.health().is_none() || behaviour(r, ctl5) == "removed",
+    );
+    assert_eq!(behaviour(run, ctl5), "removed", "Setup_005 won");
+    door_4_through(run, stops);
+    coil_2_and_the_corridor(run, stops, false);
+    let pizza = run.at("food_pizza_slice(1)");
+    let f = fight_to(run, stops, &[], &[], pizza, 1500, &|r: &Run| {
+        flat(r.hero().pivot, pizza) < 1.0
+    });
+    assert!(f.ended, "at the pizza: {}", run.hero().pivot);
+    let ctl = "Setup_006_Controller";
+    let gate = "Spike_Gate_Metal_Template(1)";
+    let trigger = run.at("Setup_006_Trigger(1)");
+    for leg in 0..2 {
+        let f = fight_to(
+            run,
+            stops,
+            &SETUP_006_FOES,
+            &[ctl, gate],
+            trigger,
+            9000,
+            &|r: &Run| r.health().is_none() || behaviour(r, ctl) == "removed",
+        );
+        println!(
+            "Setup_006: {} steps from {} to {:?}",
+            f.played,
+            f.health.0,
+            run.health()
+        );
+        if run.health().is_some() || leg == 1 {
+            break;
+        }
+        for _ in 0..120 {
+            still(run, stops, [false; 4]);
+        }
+        run.swap_back_with(values).unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..90 {
+            still(run, stops, [false; 4]);
+        }
+        println!("Eruptor on at level 8 with {:?}", run.health());
+    }
+    assert_eq!(behaviour(run, ctl), "removed", "Setup_006 won");
+    assert_eq!(behaviour(run, gate), "lower spikes", "spike gate (1) open");
+    println!(
+        "Setup_006's end at step {}, {} with {:?}",
+        run.steps,
+        run.hero().pivot,
+        run.health()
+    );
+}
+
+/// A puzzle lock talked to by △ from where he stands (the stick pushed at
+/// it 8 steps, △ and the bottom face in turn every 20 steps till its board
+/// is up), then its board won by its fewest turns posted as a pad posts
+/// them, as [`won_the_first_lock`] plays the first. Whether the board came
+/// up and the turns it took.
+fn the_board_won(run: &mut Run, stops: &mut Vec<String>, lock_name: &str) -> Option<usize> {
+    let lock_at = run.at(lock_name);
+    let lock = run.placed(lock_name).0;
+    let mut up = false;
+    for k in 0..900u32 {
+        run.bench.view = heading_to(run.hero().pivot, lock_at);
+        run.bench.hold_view = true;
+        let press = match k % 40 {
+            0 => [false, false, false, true],
+            20 => [true, false, false, false],
+            _ => [false; 4],
+        };
+        let push = if k < 8 { 1.0 } else { 0.0 };
+        step(
+            run,
+            stops,
+            Stick::new(0.0, push),
+            Stick::new(0.0, 0.0),
+            press,
+        );
+        if run
+            .world
+            .lock_puzzles
+            .live
+            .as_ref()
+            .is_some_and(|l| l.puzzle.is_some() && l.lock == Some(lock))
+        {
+            up = true;
+            break;
+        }
+    }
+    if !up {
+        return None;
+    }
+    let way = {
+        let live = run.world.lock_puzzles.live.as_ref().unwrap();
+        println!("{lock_name}'s board: {:?}", live.name);
+        live.puzzle
+            .as_ref()
+            .unwrap()
+            .solve()
+            .expect("the board wins")
+    };
+    println!("the board's turns: {way:?}");
+    for t in &way {
+        let x = if *t == guacamole::lock_rules::Turn::Right {
+            1.0
+        } else {
+            -1.0
+        };
+        for _ in 0..8 {
+            step(
+                run,
+                stops,
+                Stick::new(x, 0.0),
+                Stick::new(0.0, 0.0),
+                [false; 4],
+            );
+        }
+        for _ in 0..8 {
+            still(run, stops, [false; 4]);
+        }
+    }
+    Some(way.len())
+}
+
+/// openspec AS.2480: every jump pad 209 places awake, found by its script
+/// and not its name (`PvP_JumpPad_NORMAL(1)`, `(2)`, `(3)` and `(5)` stood
+/// inert before, named by no list; `(4)`, woken by its activator past
+/// Setup_003, has no range of its own and is the key ledge's test's), met
+/// from the first area's set-down: walked over along its own facing, it
+/// throws him up and lands him on ground he walks on from. Where each sends
+/// him printed.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_every_jump_pad_throws() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area(None, &mut stops);
+    let pads = pads::placed_running(&run, "/PR_PvP_jumpPad.ai");
+    println!("{} pads standing awake: {pads:?}", pads.len());
+    for n in [1, 2, 3, 5] {
+        let name = format!("PvP_JumpPad_NORMAL({n})");
+        assert!(pads.contains(&name), "{name} in {pads:?}");
+    }
+    let full = run.health().unwrap() as i32;
+    let met = pads::throw_each(&mut run, &mut stops, &pads, full);
+    assert_eq!(met.len(), pads.len());
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.2390: Setup_001's lobber's bombs that meet him stick
+/// (`PandoranLobber_BombSticky`, listed on 209 as on 203). From the first
+/// area's set-down, its five Chompies fought down first (any bomb on him
+/// shaken off meanwhile); then standing still in the lobber's sight with his
+/// health set full, a bomb that sticks is let blow, and it hurts him; then
+/// the next is shaken off by the top face mashed, as a kid answers its
+/// prompt, and goes without hurting him. Unlisted, a bomb that met him stood
+/// on him inert and none hurt him.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_lobbers_sticky_bomb_blows_on_a_still_hero_and_shakes_off() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area(None, &mut stops);
+    let chompies = &SETUP_001_FOES[1..];
+    let lobber = SETUP_001_FOES[0];
+    let at = Vec3::new(134.0, 19.8, 705.0);
+    let f = fight_to(
+        &mut run,
+        &mut stops,
+        chompies,
+        &[lobber],
+        at,
+        6000,
+        &|r: &Run| chompies.iter().all(|n| behaviour(r, n) == "removed"),
+    );
+    assert!(f.ended, "the Chompies beaten: {:?}", run.health());
+    let full = 290;
+    let blow = |run: &mut Run, stops: &mut Vec<String>, shake: bool| {
+        LET_BOMBS_BLOW.set(!shake);
+        if let Some(m) = run.minion {
+            guacamole::scripts::set_health(&mut run.vm, m, full);
+        }
+        let mut was_stuck = false;
+        let mut out = None;
+        let (mut stuck_steps, mut prompted) = (0u32, 0u32);
+        for _ in 0..4000u32 {
+            let before = run.health();
+            // Turned to the lobber, standing: its throws come in.
+            run.bench.view = heading_to(run.hero().pivot, run.at(lobber));
+            run.bench.hold_view = true;
+            still(run, stops, [false; 4]);
+            let now = sticky_on_him(run);
+            if now {
+                stuck_steps += 1;
+                // Its prompt on the TV while it's on him (the gesture
+                // manager's, AU.39's reader).
+                if !guacamole::announcements::gesture_prompts(&run.vm, &run.world).is_empty() {
+                    prompted += 1;
+                }
+            }
+            if was_stuck && !now {
+                println!("on him {stuck_steps} steps, its prompt up {prompted} of them");
+                assert!(prompted > 0, "no prompt while the bomb was on him");
+                out = Some((before, run.health()));
+                break;
+            }
+            was_stuck = now;
+        }
+        LET_BOMBS_BLOW.set(false);
+        out
+    };
+    // Let blow, until one hurts (his armour can turn a blast, AS.992).
+    let mut blasts = Vec::new();
+    for _ in 0..3 {
+        let b = blow(&mut run, &mut stops, false);
+        println!("let blow: {b:?} at step {}", run.steps);
+        let Some((Some(before), after)) = b else {
+            panic!("a bomb stuck on him and went: {b:?}")
+        };
+        blasts.push((before, after));
+        if after.is_none_or(|a| a < before) {
+            break;
+        }
+    }
+    assert!(
+        blasts.iter().any(|(b, a)| a.is_none_or(|a| a < *b)),
+        "a stuck bomb let blow hurt him: {blasts:?}"
+    );
+    let b = blow(&mut run, &mut stops, true);
+    println!("shaken off: {b:?} at step {}", run.steps);
+    let Some((Some(before), Some(after))) = b else {
+        panic!("a bomb stuck on him and went: {b:?}")
+    };
+    assert_eq!(before, after, "the shaken-off bomb didn't hurt him");
+    assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }

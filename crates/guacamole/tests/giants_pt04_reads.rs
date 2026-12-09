@@ -474,3 +474,123 @@ fn level_205s_round_room_pinata_scatters_fading_candy_and_its_coin_is_picked_up(
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// The round room's trunk furthest from its middle (openspec AS.2451).
+const SECOND_TRUNK: &str = "mabu_trunk(19)";
+
+/// openspec AS.2451, AS.2331: Chill faces [`SECOND_TRUNK`] from each of
+/// eight sides, walked on the floor from 2.4 m out toward 3.6 m out (let go
+/// 0.9 m short, she slides on; or as far as the room's wall lets her), and
+/// her first throw breaks it. Her spear
+/// touches by its capsule laid along it; stood upright over the spear, the
+/// capsule passed over the trunk from four sides.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn chills_javelin_breaks_the_second_trunk_from_every_side() {
+    println!("load at start: {}", load());
+    let mut missed = Vec::new();
+    for heading in [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+        let mut stops = Vec::new();
+        let mut run = in_the_room(&mut stops, hero("106_IceSorc", 106));
+        let trunk = run.at(SECOND_TRUNK);
+        let out = Vec3::new(heading.to_radians().sin(), 0.0, heading.to_radians().cos());
+        run.put(trunk + out * 2.4, heading);
+        for _ in 0..30 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let to = trunk + out * 3.6;
+        for _ in 0..240 {
+            let me = run.hero().pivot;
+            let left = Vec3::new(to.x - me.x, 0.0, to.z - me.z);
+            if left.length() < 0.9 {
+                break;
+            }
+            run.bench.view = left.x.atan2(left.z).to_degrees();
+            run.bench.hold_view = true;
+            step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        }
+        for _ in 0..20 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let me = run.hero().pivot;
+        let face = (trunk.x - me.x).atan2(trunk.z - me.z).to_degrees();
+        run.put(me, face);
+        for _ in 0..12 {
+            run.bench.view = face;
+            run.bench.hold_view = true;
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let from = run.hero().pivot;
+        let gap = Vec3::new(from.x - trunk.x, 0.0, from.z - trunk.z).length();
+        assert!(
+            (from.y - trunk.y).abs() < 0.3,
+            "on the trunk's floor from {heading}: {from}"
+        );
+        assert!(!taken(&run, SECOND_TRUNK), "standing before the throw");
+        let broke = (0..40u32).find(|k| {
+            run.bench.view = face;
+            run.bench.hold_view = true;
+            still(&mut run, &mut stops, [*k < 4, false, false, false]);
+            taken(&run, SECOND_TRUNK)
+        });
+        println!("from {heading}: {gap:.2} m off at {from}, broken at {broke:?}");
+        assert!(stops.is_empty(), "{stops:#?}");
+        if broke.is_none() {
+            missed.push(heading);
+        }
+    }
+    assert!(missed.is_empty(), "her first throw missed from {missed:?}");
+    println!("load at end: {}", load());
+}
+
+const LEVEL_213: &str = "level_213_tutotial";
+
+/// openspec AS.2331, the oracle's reads (2026-12-08, the as-fly-oracle
+/// lane): Chill's first throw on 213 from where the oracle stood her, real
+/// timing, three boots each, breaks `gourd_01(10)` and `pottery_2(5)` from
+/// anchor A and `gourd_01(12)` from 2.4 m north-north-east of it. Her
+/// spear's touch capsule lies along it; stood upright over it, ours missed
+/// both from anchor A. (From 2.24 m west of `gourd_01(12)` the oracle
+/// leaves it standing 8 boots of 9 and ours breaks it: AS.2525.)
+#[test]
+#[ignore = "reads the Giants dump"]
+fn chills_first_throws_on_213_break_as_the_oracles() {
+    println!("load at start: {}", load());
+    let throws: [(&str, [f32; 3], f32, bool); 3] = [
+        ("gourd_01(10)", [31.156, 51.453, -73.036], 164.46, true),
+        ("pottery_2(5)", [31.138, 51.457, -73.021], 210.08, true),
+        ("gourd_01(12)", [22.996, 53.081, -77.624], 202.87, true),
+    ];
+    for (target, at, facing, breaks) in throws {
+        let mut stops = Vec::new();
+        let (mut run, _) =
+            run_on_level(Mode::Play, LEVEL_213, setup(Some(hero("106_IceSorc", 106))));
+        for _ in 0..2 {
+            stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+        }
+        run.join().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..60 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let at = Vec3::from_array(at);
+        run.put(at + Vec3::Y * 0.3, facing);
+        for _ in 0..40 {
+            run.bench.view = facing;
+            run.bench.hold_view = true;
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let (h, _) = run.placed(target);
+        let gone = |run: &Run| run.world.actor(h).is_none_or(|a| a.removed);
+        assert!(!gone(&run), "{target} standing before the throw");
+        let broke = (0..50u32).find(|k| {
+            run.bench.view = facing;
+            run.bench.hold_view = true;
+            still(&mut run, &mut stops, [*k < 6, false, false, false]);
+            gone(&run)
+        });
+        println!("{target} from {at}: broken at {broke:?}, the oracle's {breaks}");
+        assert!(stops.is_empty(), "{stops:#?}");
+        assert_eq!(broke.is_some(), breaks, "{target} from {at}: {broke:?}");
+    }
+    println!("load at end: {}", load());
+}

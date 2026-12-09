@@ -508,13 +508,14 @@ pub fn snowman_parts(level: &str) -> impl Iterator<Item = &'static str> {
 /// ([`KEYS`]' three traps, [`UNDER_RIVER`]'s, [`YARD_PADS`]', [`ARENA_EXIT`]'s
 /// and [`SET_5`]'s pads), the other 19 traps were boxes that did nothing and
 /// pads (1), (2), (6), (16) and the fire area's (8) to (14) threw nobody. No other played level places `Ice_Trap.ai`; the pads the others
-/// leave unnamed are their own box (AS.2480).
-pub const TRAPS_AND_PADS: [&str; 2] = ["/Ice_Trap.ai", "/PR_PvP_jumpPad.ai"];
+/// leave unnamed are every played level's since AS.2480: the pad's script is
+/// on [`crate::scripts::JUMP_PAD`]'s rule, this list the traps' alone.
+pub const TRAPS: [&str; 1] = ["/Ice_Trap.ai"];
 
-/// [`TRAPS_AND_PADS`] on 208 alone.
-pub fn traps_and_pads(level: &str) -> impl Iterator<Item = &'static str> {
+/// [`TRAPS`] on 208 alone.
+pub fn traps(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
-    TRAPS_AND_PADS.iter().copied().filter(move |_| on)
+    TRAPS.iter().copied().filter(move |_| on)
 }
 
 /// What fights on level 208 (openspec AS.345), walked as creatures: the
@@ -1255,8 +1256,9 @@ mod tests {
     }
 
     /// openspec AS.2466: every ice trap and jump pad on 208 runs its own
-    /// script, by the script's path, the ones no area names among them; on
-    /// no other level by that rule.
+    /// script, by the script's path, the ones no area names among them; the
+    /// traps on no other level by that rule (the pads are every played
+    /// level's, AS.2480).
     #[test]
     fn level_208s_traps_and_pads_are_on_its_listing_by_script() {
         let files = Files::default();
@@ -1277,15 +1279,11 @@ mod tests {
             !on.whitelist
                 .lists("Ice_Trap_Large(1)", "C:/l/Ice_Trap.ai.bak")
         );
-        assert_eq!(traps_and_pads(LEVEL).collect::<Vec<_>>(), TRAPS_AND_PADS);
+        assert_eq!(traps(LEVEL).collect::<Vec<_>>(), TRAPS);
         for other in ["level_202", "level_205_piratecards", "level_209_giantrobot"] {
-            assert_eq!(traps_and_pads(other).count(), 0, "{other}");
+            assert_eq!(traps(other).count(), 0, "{other}");
             let off = level_config(Mode::Play, &files, 5, other);
             assert!(!off.whitelist.lists("Ice_Trap_Large(1)", trap), "{other}");
-            assert!(
-                !off.whitelist.lists("PvP_JumpPad_NORMAL(1)", pad),
-                "{other}"
-            );
         }
     }
 
