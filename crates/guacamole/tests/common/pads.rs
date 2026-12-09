@@ -78,20 +78,30 @@ pub struct Throw {
     pub top: f32,
     pub landed: Option<Vec3>,
     pub walks: bool,
+    /// Whether it threw him only once set down on it (no throw walking at
+    /// it from behind), and the farthest he flew from it, flat.
+    pub from_on: bool,
+    pub far: f32,
 }
 
 impl Throw {
     /// Its line for the box's note.
     pub fn line(&self) -> String {
         format!(
-            "{} at {} facing {:.0}, angle {:?} speed {:?}: thrown {:?}, top {:.1} m over it, landed {:?} ({:.1} m off, {:.1} m up), walks on {}",
+            "{} at {} facing {:.0}, angle {:?} speed {:?}: thrown {:?}{}, top {:.1} m over it, {:.1} m out at most, landed {:?} ({:.1} m off, {:.1} m up), walks on {}",
             self.pad,
             self.at,
             self.facing,
             self.angle,
             self.speed,
             self.thrown,
+            if self.from_on {
+                " (set down on it)"
+            } else {
+                ""
+            },
             self.top - self.at.y,
+            self.far,
             self.landed,
             self.landed.map_or(0.0, |l| flat(l, self.at)),
             self.landed.map_or(0.0, |l| l.y - self.at.y),
@@ -130,23 +140,39 @@ pub fn throw_each(
         }
         // A pad a script holds asleep (a scene's or an area's set parks it,
         // range 0, till it wakes it) isn't standing awake: named, not met.
+        // Parked means a script took it off (removed) or took its range away;
+        // one with its range and him beside it that stays asleep is the wake
+        // rule broken, not a parked pad.
         let id = run.placement(pad);
         if run.vm.asleep(id) {
-            println!("{pad} at {at}: parked (asleep with him beside it)");
+            let a = run.world.actor(h).unwrap();
+            let (removed, range, buffer) = (a.removed, a.range, a.buffer);
+            println!(
+                "{pad} at {at}: parked (asleep with him beside it; removed {removed}, range {range}, buffer {buffer})"
+            );
+            assert!(
+                removed || range <= 0.0,
+                "{pad}: asleep beside him with its range {range}"
+            );
             continue;
         }
         let (mut thrown, mut top, mut landed) = (None, f32::MIN, None);
+        let (mut from_on, mut far) = (false, 0.0f32);
         // From behind it along its facing; with no throw by then, set down on
         // it (a pad on a ledge's lip has no floor behind it).
         for k in 0..1200u32 {
             if k == 600 && thrown.is_none() {
                 run.put(at + Vec3::new(0.0, 0.5, 0.0), f);
                 top = f32::MIN;
+                from_on = true;
             }
             let me = run.hero().pivot;
             top = top.max(me.y);
             if thrown.is_none() && me.y > at.y + 1.0 && !run.hero().footing.supported {
                 thrown = Some(run.steps);
+            }
+            if thrown.is_some() {
+                far = far.max(flat(me, at));
             }
             if let Some(t) = thrown
                 && run.steps > t + 10
@@ -172,6 +198,8 @@ pub fn throw_each(
             top,
             landed,
             walks,
+            from_on,
+            far,
         };
         println!("{}", t.line());
         assert!(t.thrown.is_some(), "{pad} threw him");
