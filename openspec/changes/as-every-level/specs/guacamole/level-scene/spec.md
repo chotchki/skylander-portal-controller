@@ -342,7 +342,7 @@ Level 208's fourth ice block SHALL melt by set 3's push block taken back to its 
 - **THEN** the fourth block melts, both fights' foes fall to his attacks and a Giant walks into Setup_004's yard, with nothing stopped
 
 ### Requirement: Level 208's ledge bombers and big battle
-Level 208's ledge bombers SHALL fall to their own bombs and its big battle SHALL run on its own controller: a bomber's grenade lands as a bomb a hero walks into and throws with △ at the bombers; with the yard's set gone two jump pads come on, each throwing him along his facing; brick wall (4) breaks to his attacks; the arena's controller sends its 28 foes in waves, at most 12 awake at once, and then a pad lifts him back up (headless Eruptor: off at step 16,094, 9 top-ups).
+Level 208's ledge bombers SHALL fall to their own bombs and its big battle SHALL run on its own controller: a bomber's grenade lands as a bomb a hero walks into and throws with △ at the bombers; with the yard's set gone two jump pads come on, each throwing him along his facing; brick wall (4) breaks to his attacks; the arena's controller sends its 28 foes in waves, at most 12 awake at once, and then a pad lifts him back up (headless Eruptor topped up under half: off at step 14,934, 2 top-ups).
 
 #### Scenario: From the yard's ledges to the plateau
 - **WHEN** a hero beats Setup_004's floor, throws the bombers' bombs back, rides pads (4) and (5) facing north, breaks the wall, drops into the arena and fights there
@@ -361,6 +361,13 @@ Level 208 SHALL bring a hero who goes over the frozen river's north edge back up
 #### Scenario: Over the edge and back
 - **WHEN** a hero holds the stick north over the gap and then walks onto the jump pad below
 - **THEN** he lands back on the frozen river
+
+### Requirement: Level 208's ice traps and jump pads
+Level 208 SHALL run every ice trap and jump pad it places by its script: a trap a hero touches hurts him 2 to 5 and knocks him back, at most once a second, and a pad throws whoever stands on it along his own facing at its angle and speed, onto ground he walks on from (headless: 21 of the 22 awake traps met, the 22nd on a lip with no floor at its height; all 13 awake pads, 6-33 m up).
+
+#### Scenario: Into a trap and onto a pad
+- **WHEN** a hero holds the stick into an ice trap, then walks over a jump pad with the stick held on
+- **THEN** he's hit about once a second, each hit 2 to 5, and the pad lands him on ground he walks on from
 
 ### Requirement: Level 205's way off its start island
 Level 205's crane SHALL lay its boat east from the Giant Pirate Head's stage to the far pier, its hint pan to the wheel at the pier's south end, and the wheel's talk button swing the crane and its mast 90° so the boat lies from the pier's end to Setup_001's yard, a second press swinging them back.

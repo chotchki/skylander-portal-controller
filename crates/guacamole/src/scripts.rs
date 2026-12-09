@@ -5230,6 +5230,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // Level 205's enemy doors, its shop and its undead area (openspec
         // AS.1335-1337).
         placements.extend(crate::level_205::past_setup_003(name).map(str::to_owned));
+        // Level 205's third crane, by the air gate (openspec AV.30).
+        placements.extend(crate::level_205::air_crane(name).map(str::to_owned));
         // Level 205's people and scenes (openspec AS.286).
         placements.extend(crate::level_205::listed(name).map(str::to_owned));
         // The other levels' breakables' archetype setups (openspec AS.1346).
@@ -5317,6 +5319,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         );
         // Level 208's snowmen's parts (openspec AS.1021).
         scripts.extend(crate::level_208::snowman_parts(name).map(str::to_owned));
+        // Level 208's ice traps and jump pads (openspec AS.2466).
+        scripts.extend(crate::level_208::traps_and_pads(name).map(str::to_owned));
         // Level 205's music (openspec AS.289).
         scripts.extend(
             crate::level_205::music(name)

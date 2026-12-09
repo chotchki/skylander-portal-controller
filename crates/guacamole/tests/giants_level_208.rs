@@ -2284,15 +2284,21 @@ fn big_battle_won() -> (Run, Vec<String>) {
     let (mut log, mut last, mut scenes) = (Vec::new(), HashMap::new(), Vec::new());
     let (mut lowest, mut quiet, mut top_ups) = (full, 0, 0u32);
     let done = |run: &Run| removed(run, SETUP_005_CONTROLLER);
-    for _ in 0..40 {
-        top_ups += u32::from(top_up(&mut run, full));
+    // Rounds of 150 steps, his health set back once it's under half (as a
+    // kid eats the battle's food when low), not on the clock: the clock's
+    // 600-step round let a wave fell him inside one once 208's traps drew
+    // their facings from the session's dice (as-loud-meets, AS.2466).
+    for _ in 0..160 {
+        if run.health().is_some_and(|h| h < full * 0.5) {
+            top_ups += u32::from(top_up(&mut run, full));
+        }
         let f = fight_to(
             &mut run,
             &mut stops,
             &SETUP_005_FOES,
             &[SETUP_005_CONTROLLER],
             place,
-            600,
+            150,
             &done,
         );
         lowest = lowest.min(f.health.1);
@@ -2310,11 +2316,12 @@ fn big_battle_won() -> (Run, Vec<String>) {
         }
         assert!(
             run.health().is_some_and(|h| h > 0.0),
-            "he fell at {}",
-            run.steps
+            "he fell at {} at {}",
+            run.steps,
+            run.hero().pivot
         );
         quiet = if changed { 0 } else { quiet + 1 };
-        assert!(quiet < 4, "the big battle stalled: {log:?}");
+        assert!(quiet < 16, "the big battle stalled: {log:?}");
     }
     for (step, n, b) in &log {
         println!("  {step} {n} {b}");
@@ -4078,5 +4085,268 @@ fn its_intros_heavy_biclops_hold_a_wind_up_only_a_moment() {
             .all(|n| *n > guacamole::hands::SCENE_HOLD_STEPS),
         "counted past the bound: {most:?}"
     );
+    println!("load at end: {}", load());
+}
+
+/// The level's own placements running `script`, placed awake (activity
+/// state 4) with a range a hero can wake them by, by name.
+fn placed_running(run: &Run, script: &str) -> Vec<String> {
+    let mut names: Vec<String> = run
+        .files
+        .placed
+        .iter()
+        .filter(|p| p.obj.unit == LEVEL)
+        .filter(|p| p.activity_state == 4 && p.range > 0.0)
+        .filter(|p| p.script.as_deref().is_some_and(|s| s.ends_with(script)))
+        .map(|p| p.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Whether a stick held 40 steps on one of eight headings moves him a metre
+/// from where he stands: ground he can walk on from.
+fn walks_from(run: &mut Run, stops: &mut Vec<String>) -> bool {
+    let at = run.hero().pivot;
+    for k in 0..8 {
+        run.put(at, 0.0);
+        for _ in 0..5 {
+            still(run, stops, [false; 4]);
+        }
+        for _ in 0..40 {
+            run.bench.view = k as f32 * 45.0;
+            run.bench.hold_view = true;
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+        }
+        run.bench.hold_view = false;
+        let moved = flat(at, run.hero().pivot);
+        if moved > 1.0 && run.hero().footing.supported {
+            run.put(at, 0.0);
+            return true;
+        }
+    }
+    run.put(at, 0.0);
+    false
+}
+
+/// openspec AS.2466: every ice trap and jump pad 208 places awake, by its
+/// script and not by name, met by a hero once the intro has handed the
+/// level over (it parks them for its scene and gives each its range back
+/// at its end). A trap walked into from 4 m off (2.5 m where only that has
+/// floor), from the first of eight sides he stands on its own floor at: as
+/// `Ice_Trap.ai` asks, its bump (its debounce timer set anew) hurts him 2
+/// to 5 and knocks him back from it (one trap, `Ice_Trap_Small(8)` on a
+/// lip over Setup_004's yard, has no such side, as-loud-meets); held into
+/// `Ice_Trap_Large(1)`, he's hit again no sooner than its wait of a second
+/// allows (as-loud-meets-review). A pad walked
+/// over along its own facing, the stick held on as a kid rides one: he goes
+/// up off it and lands supported on ground he can walk on from, away from
+/// it where its angle is under 80 degrees. Unlisted, a trap was a box that
+/// held him unhurt and a pad left him standing on it. Where each pad sends
+/// him is printed for the box's note.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_every_ice_trap_hurts_and_every_jump_pad_throws() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = joined_208(&mut stops);
+    for k in 0..6000u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if k > 200 && scene_of(&run).is_none() && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    assert!(intro_off(&run), "the intro over");
+    let full = run.health().unwrap();
+    let traps = placed_running(&run, "/Ice_Trap.ai");
+    assert!(traps.len() >= 20, "{traps:?}");
+    let mut unreachable = Vec::new();
+    for trap in &traps {
+        let t = run.at(trap);
+        let (mut met, mut stood) = (Vec::new(), false);
+        for side in 0..16 {
+            // Eight sides from 4 m off, then from 2.5 m (a trap on a ledge's
+            // lip has floor only close by).
+            let f = (side % 8) as f32 * 45.0;
+            let off = if side < 8 { 4.0 } else { 2.5 };
+            let back = Vec3::new(-f.to_radians().sin(), 0.0, -f.to_radians().cos()) * off;
+            run.put(t + back + Vec3::new(0.0, 0.5, 0.0), f);
+            set_health(&mut run, full);
+            for _ in 0..30 {
+                still(&mut run, &mut stops, [false; 4]);
+            }
+            // A side off a ledge drops him away: not a side he meets it from.
+            if flat(run.hero().pivot, t) > 5.0
+                || !run.hero().footing.supported
+                || (run.hero().pivot.y - t.y).abs() > 2.0
+            {
+                println!(
+                    "{trap} side {side}: set down off it at {}",
+                    run.hero().pivot
+                );
+                continue;
+            }
+            stood = true;
+            let (mut last, mut hurt, mut nearest) = (run.health().unwrap(), None, f32::MAX);
+            let mut after = 0.0f32;
+            // The trap's own bump: its debounce timer set anew as it hurts.
+            let id = run.placement(trap);
+            let mut bump = run.vm.local(id, "bump debounce timer");
+            for k in 0..160u32 {
+                run.bench.view = f;
+                run.bench.hold_view = true;
+                let push = if hurt.is_none() { 1.0 } else { 0.0 };
+                step(&mut run, &mut stops, Stick::new(0.0, push), [false; 4]);
+                let d = flat(run.hero().pivot, t);
+                nearest = nearest.min(d);
+                let hp = run.health().unwrap();
+                let bumped = run.vm.local(id, "bump debounce timer");
+                if hurt.is_none() && bumped != bump && hp < last {
+                    hurt = Some((k, last - hp, d));
+                }
+                if let Some((h, _, _)) = hurt
+                    && k <= h + 30
+                {
+                    after = after.max(d);
+                }
+                (last, bump) = (hp, bumped);
+            }
+            run.bench.hold_view = false;
+            if hurt.is_none() {
+                println!(
+                    "{trap} side {side}: unhurt, nearest {nearest:.2}, ends {}",
+                    run.hero().pivot
+                );
+            }
+            if let Some((k, by, at)) = hurt {
+                met.push((side, k, by, at, after, nearest));
+                // A wall at his back holds him: the next side shows the throw.
+                if after > at + 0.3 {
+                    break;
+                }
+            }
+        }
+        println!("{trap} at {t}: (side, step, hurt by, from, back to, nearest) {met:?}");
+        if !stood {
+            // No floor beside it at its own height on any side: printed, and
+            // counted below, never passed over silently.
+            unreachable.push(trap.clone());
+            continue;
+        }
+        assert!(!met.is_empty(), "{trap} never hurt him");
+        for (_, _, by, _, _, _) in &met {
+            assert!((2.0..=5.0).contains(by), "{trap}: hurt by {by}");
+        }
+        assert!(
+            met.iter().any(|m| m.4 > m.3 + 0.3),
+            "{trap} knocked him back: {met:?}"
+        );
+    }
+    println!("traps with no floor beside them at their height: {unreachable:?}");
+    assert!(unreachable.len() <= 1, "{unreachable:?}");
+    // The wait between hits (`time between bumps`, 1 s): a kid who holds
+    // the stick into `Ice_Trap_Large(1)` from its south side for 4 s is hit
+    // again and again, never twice inside 55 steps (as-loud-meets-review:
+    // 4 hits 60-61 steps apart). Without the wait he was hit at every touch.
+    let wait = "Ice_Trap_Large(1)";
+    let (t, id) = (run.at(wait), run.placement(wait));
+    run.put(t + Vec3::new(0.0, 0.5, -4.0), 0.0);
+    set_health(&mut run, full);
+    for _ in 0..30 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let (mut hits, mut bump, mut last) = (
+        Vec::new(),
+        run.vm.local(id, "bump debounce timer"),
+        run.health().unwrap(),
+    );
+    for k in 0..240u32 {
+        run.bench.view = 0.0;
+        run.bench.hold_view = true;
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        let (b, hp) = (
+            run.vm.local(id, "bump debounce timer"),
+            run.health().unwrap(),
+        );
+        if b != bump && hp < last {
+            hits.push(k);
+        }
+        (bump, last) = (b, hp);
+    }
+    run.bench.hold_view = false;
+    println!("{wait} held into 240 steps: hit at {hits:?}");
+    assert!(
+        hits.len() >= 3,
+        "{wait} hit again while held into: {hits:?}"
+    );
+    assert!(
+        hits.windows(2).all(|w| w[1] - w[0] >= 55),
+        "{wait} hit twice inside its wait: {hits:?}"
+    );
+    let pads = placed_running(&run, "/PR_PvP_jumpPad.ai");
+    for name in [
+        "PvP_JumpPad_NORMAL(1)",
+        "PvP_JumpPad_NORMAL(2)_dont tilt",
+        "PvP_JumpPad_NORMAL(6)",
+        "PvP_JumpPad_NORMAL(16)",
+    ] {
+        assert!(pads.iter().any(|p| p == name), "{name} in {pads:?}");
+    }
+    for pad in &pads {
+        let (h, _) = run.placed(pad);
+        let (at, f) = {
+            let a = run.world.actor(h).unwrap();
+            (a.position, a.angles.facing)
+        };
+        let fwd = Vec3::new(f.to_radians().sin(), 0.0, f.to_radians().cos());
+        run.put(at - fwd * 2.5 + Vec3::new(0.0, 0.5, 0.0), f);
+        set_health(&mut run, full);
+        for _ in 0..10 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let (mut thrown, mut top, mut landed) = (None, f32::MIN, None);
+        for _ in 0..900u32 {
+            let me = run.hero().pivot;
+            top = top.max(me.y);
+            if thrown.is_none() && me.y > at.y + 1.0 && !run.hero().footing.supported {
+                thrown = Some(run.steps);
+            }
+            if let Some(t) = thrown
+                && run.steps > t + 10
+                && run.hero().footing.supported
+            {
+                landed = Some(me);
+                break;
+            }
+            run.bench.view = f;
+            run.bench.hold_view = true;
+            // Onto it and on along its facing while it throws him, as a kid
+            // rides one (`ride`): let go, the throw's run is lost in the air.
+            let push = 1.0;
+            step(&mut run, &mut stops, Stick::new(0.0, push), [false; 4]);
+        }
+        run.bench.hold_view = false;
+        let walks = landed.is_some() && walks_from(&mut run, &mut stops);
+        // What its script made of its id (or its own pitch and velocity).
+        let id = run.placement(pad);
+        let angle = run.vm.local(id, "jump_angle").and_then(|v| v.as_f32());
+        let speed = run.vm.local(id, "jump_magnitude").and_then(|v| v.as_f32());
+        println!(
+            "{pad} at {at} facing {f:.0}, angle {angle:?} speed {speed:?}: thrown {thrown:?}, top {:.1} m over it, landed {landed:?} ({:.1} m off, {:.1} m up), walks on {walks}",
+            top - at.y,
+            landed.map_or(0.0, |l| flat(l, at)),
+            landed.map_or(0.0, |l| l.y - at.y)
+        );
+        assert!(thrown.is_some(), "{pad} threw him");
+        assert!(top > at.y + 3.0, "{pad} up: {}", top - at.y);
+        let l = landed.unwrap_or_else(|| panic!("{pad}: never landed"));
+        // A pad under 80 degrees throws him on along his facing; a steeper
+        // one mostly up, back down by it unless he steers.
+        if angle.unwrap_or(90.0) < 80.0 {
+            assert!(flat(l, at) > 3.0, "{pad} off it: {l}");
+        }
+        assert!(walks, "{pad}: lands where he can walk on, {l}");
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
