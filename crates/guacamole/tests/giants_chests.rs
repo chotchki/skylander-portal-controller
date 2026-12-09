@@ -45,7 +45,11 @@ struct Story {
 
 impl Story {
     fn on(level: &'static str, session: Session) -> Self {
-        let (run, _found) = run_on_level(Mode::Play, level, setup());
+        Self::on_with(level, session, setup())
+    }
+
+    fn on_with(level: &'static str, session: Session, setup: Setup) -> Self {
+        let (run, _found) = run_on_level(Mode::Play, level, setup);
         Self {
             run,
             session,
@@ -1073,6 +1077,62 @@ fn every_box_in_a_run_leaves_each_hero_walking() {
     );
 }
 
+/// AS.2104's review: a box whose hat never joins (no hat linked: an extract
+/// the hats part hasn't reached, an archive that didn't read, an id off the
+/// disc's) still opens, gives and leaves the hero walking. Before the empty
+/// outfit registered at the run's start (AS.158's `answer_hat_load`, kept),
+/// its clone copied the hero out of a stale scratch and its give took him
+/// off.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_box_whose_hat_never_joins_leaves_the_hero_walking() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut s = Story::on_with(
+        CHAPTER_1,
+        Session::new(Some(HOST.into())),
+        Setup {
+            no_card_streams: true,
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        s.step([false; 4]);
+    }
+    s.run.join().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..120 {
+        s.step([false; 4]);
+    }
+    assert!(
+        !s.run
+            .world
+            .card_streams
+            .units
+            .iter()
+            .any(|(a, _)| guacamole::hats::is_hat(a)),
+        "no hat linked"
+    );
+    past_the_intro(&mut s);
+    let (h, at) = s
+        .run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.obj.unit == LEVEL && p.name == HAT_BOX)
+        .map(|p| (s.run.handles[&p.obj], Vec3::from_array(p.position)))
+        .expect("the box");
+    let took = mash_off(&mut s, h, at, 2400);
+    println!("{HAT_BOX}: off after {took:?} steps");
+    assert!(took.is_some(), "{HAT_BOX} stayed");
+    left_free(&mut s, HAT_BOX);
+    assert!(s.stops.is_empty(), "{:#?}", s.stops);
+    println!(
+        "{:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+}
+
 /// AS.151's review: every story level's legendary treasure, a hero set down
 /// by it. Its scene ends, it pays once, the hero's left free and nothing
 /// stops: no level's treasure waits on the menu the TV doesn't have.
@@ -1504,4 +1564,160 @@ fn a_hats_report_passes_on_the_players_accept_alone() {
         load()
     );
     assert!(s.stops.is_empty(), "{:?}", s.stops);
+}
+
+/// The levels a kid plays today (chapter 1, 214, 201, 203, 205, 208, 209
+/// and the hub's first stage), for the hats' reveal (openspec AS.2104).
+const LANDED: [&str; 8] = [
+    CHAPTER_1,
+    LEVEL_214,
+    "level_201",
+    "level_203_the_machine",
+    "level_205_piratecards",
+    "level_208_ice",
+    "level_209_giantrobot",
+    "level_hub_2_stage_1",
+];
+
+/// The box's `my hat` as an actor of the run: its handle, the template's
+/// object and model path, its uniform scale and whether it's off.
+fn my_hat(s: &Story, h: Handle) -> Option<(Handle, guac_script::Obj, String, f32, bool)> {
+    let Value::Entity(e) = s.local(h, "my hat")? else {
+        return None;
+    };
+    let act = s.run.world.actor(e)?;
+    let t = act.template?;
+    let model = s.run.world.template(t).and_then(|p| p.model.clone())?;
+    Some((e, t, model, act.scale[0], s.run.world.removed(e)))
+}
+
+/// openspec AS.2104: every landed level's boxes, each with the hat its id
+/// numbers, and the first opened: its `my hat` a live clone of the hat's own
+/// stream's template (the unit the box's hat links as), on that template's
+/// model, grown past the 50 % the box clones it at, never the hero, and gone
+/// with the box's give. A level placing no box is listed as such.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn every_landed_levels_hat_box_reveals_its_hat() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut with_boxes = 0;
+    for level in LANDED {
+        let t = std::time::Instant::now();
+        let mut s = Story::joined(level, Session::new(Some(HOST.into())));
+        let boxes: Vec<(String, i32)> = s
+            .run
+            .files
+            .placed
+            .iter()
+            .filter(|p| p.obj.unit == LEVEL && p.activity_state != 5)
+            .filter(|p| {
+                p.script
+                    .as_deref()
+                    .is_some_and(|x| x.ends_with("/Hat_Pickup.ai"))
+            })
+            .map(|p| (p.name.clone(), p.id))
+            .collect();
+        let linked: Vec<&str> = s
+            .run
+            .world
+            .card_streams
+            .units
+            .iter()
+            .map(|(a, _)| *a)
+            .filter(|a| guacamole::hats::is_hat(a))
+            .collect();
+        println!("{level}: boxes {boxes:?}; hats linked {linked:?}");
+        assert_eq!(linked.len(), {
+            let mut ids: Vec<i32> = boxes.iter().map(|b| b.1).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            ids.len()
+        });
+        past_the_intro(&mut s);
+        // The first box still standing: 203's two are off by the time its
+        // intro's over (their elements' gates').
+        let standing = s
+            .run
+            .files
+            .placed
+            .iter()
+            .filter(|p| p.obj.unit == LEVEL && p.activity_state == 4 && p.range > 0.0)
+            .filter(|p| {
+                p.script
+                    .as_deref()
+                    .is_some_and(|x| x.ends_with("/Hat_Pickup.ai"))
+            })
+            .filter(|p| !s.run.world.removed(s.run.handles[&p.obj]))
+            .min_by_key(|p| p.name.clone())
+            .map(|p| {
+                (
+                    s.run.handles[&p.obj],
+                    Vec3::from_array(p.position),
+                    p.name.clone(),
+                )
+            });
+        let Some((h, at, name)) = standing else {
+            println!("  no box standing past the intro");
+            continue;
+        };
+        with_boxes += 1;
+        let id = s.run.world.actor(h).unwrap().id;
+        let hat = guacamole::hats::archives()[id as usize];
+        let unit = s
+            .run
+            .world
+            .card_streams
+            .units
+            .iter()
+            .find(|(a, _)| *a == hat)
+            .map(|(_, u)| *u)
+            .unwrap_or_else(|| panic!("{level}: {hat} not linked"));
+        let by = beside(&mut s, at);
+        s.run.put(by, 0.0);
+        let start = s.run.steps;
+        let (mut seen, mut grown, mut gone_with_box) = (None, 0.0f32, false);
+        let mut passed: Vec<String> = Vec::new();
+        while !s.run.world.removed(h) {
+            if let Some(b) = s.behaviour(h)
+                && passed.last() != Some(&b)
+            {
+                passed.push(b);
+            }
+            let k = s.run.steps - start;
+            assert!(k < 2400, "{level} {name}: still up, {:?}", s.behaviour(h));
+            s.step(mash(k));
+            if let Some((e, obj, model, scale, off)) = my_hat(&s, h) {
+                assert_ne!(e, s.run.hero, "{level}: the hero");
+                assert_eq!(obj.unit, unit, "{level} {name}: a clone of another unit's");
+                if !off {
+                    grown = grown.max(scale);
+                }
+                seen.get_or_insert((e, model));
+            }
+            if let Some((e, _)) = &seen
+                && s.behaviour(h).as_deref() == Some("show player")
+            {
+                gone_with_box |= s.run.world.removed(*e);
+            }
+        }
+        let (_, model) =
+            seen.unwrap_or_else(|| panic!("{level} {name}: no hat cloned; it passed {passed:?}"));
+        println!(
+            "  {name} (hat {id:03}): cloned {} grown to {grown} %, off at the give {gone_with_box}; box off {} steps on; stops {}, {:.1} s",
+            model.rsplit('/').next().unwrap_or(&model),
+            s.run.steps - start,
+            s.stops.len(),
+            t.elapsed().as_secs_f64()
+        );
+        assert!(grown > 50.0, "{level}: the hat never grew: {grown}");
+        assert!(gone_with_box, "{level}: the hat outlived its give");
+        assert!(s.stops.is_empty(), "{level}: {:#?}", s.stops);
+    }
+    assert!(with_boxes >= 5, "{with_boxes} levels opened a box");
+    println!(
+        "{with_boxes} levels' boxes; {:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
 }

@@ -32,6 +32,7 @@ pub mod dump;
 mod error;
 pub mod extract;
 pub mod ffmpeg;
+pub mod hats;
 pub mod interface;
 pub mod intros;
 pub mod known;
@@ -80,9 +81,9 @@ pub const LAYOUT_VERSION: u32 = 4;
 /// progression, AH.22's palettes, script entries and spawn models, AS.53's
 /// screen scripts, AS.364's card game scripts, AS.366's card game stones, AS.483's card game palettes, AS.365's card game art, AH.50's attach nodes, AH.87's emitters, AR.5's sounds,
 /// AT.8's interface, AT.30's models, AU.37's spawn rigs, AS.196's random
-/// networks, AS.661's spawn nodes. A start is current only once every one is, so an extract made
+/// networks, AS.661's spawn nodes, AS.2103's hats. A start is current only once every one is, so an extract made
 /// before one resumes for it alone.
-pub const PARTS: [&str; 18] = [
+pub const PARTS: [&str; 19] = [
     roster::PORTRAITS,
     progression::PART,
     models::PART,
@@ -101,4 +102,5 @@ pub const PARTS: [&str; 18] = [
     particles::PART,
     sounds::PART,
     interface::PART,
+    hats::PART,
 ];

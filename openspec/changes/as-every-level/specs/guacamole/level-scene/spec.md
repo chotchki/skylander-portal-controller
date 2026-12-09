@@ -956,3 +956,12 @@ Past Setup_006 level 209 SHALL run on its scripts to the third war machine: the 
 #### Scenario: To the third machine
 - **WHEN** a hero shoots the eyes up the climb, fights Setup_007 and wins the lock's board
 - **THEN** the scene plays, the fences go and the third machine is woken, nothing stopping
+
+### Requirement: A hat box shows its hat at the reveal
+
+A hat box's hat SHALL be linked with its level and joined when the box asks for it, so the box's clone of the hat is drawn on the hat's own model where and at the size the box's script moves it (50 to 200 %), and goes at the box's give, the box off 538-603 steps after it wakes. A box whose hat never joins SHALL still open and give, cloning nothing, its hero left walking.
+
+#### Scenario: Opening a hat box
+
+- **WHEN** a hero mashes a hat box open on any level a kid plays
+- **THEN** the hat the box's number names rises out of the box, turns, and goes as the box gives it

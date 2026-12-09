@@ -2915,6 +2915,26 @@ mod music_tests {
 
     const MUSIC: &str = "C:/tfb/Content/Levels/Level_213/Scripts/Music_Level_Controller.ai";
 
+    /// openspec AS.2104's review: the level's unit is the last of the start
+    /// order, never the highest unit holding a placement: a box's hat and
+    /// the card game's streams link after the level, and the music, the
+    /// walkers, the camera and the save's level name read the level by it.
+    #[test]
+    fn the_levels_unit_is_its_start_orders_not_the_highest_linked() {
+        let program = Arc::new(Program::link(&[]).unwrap());
+        let at = |unit| Obj { unit, index: 1 };
+        let files = Files {
+            placed: vec![
+                Placed::named(at(0), "global", None, 4),
+                Placed::named(at(2), "the level's", None, 4),
+                Placed::named(at(5), "a hat's register", None, 4),
+            ],
+            ..Files::default()
+        };
+        let source = ScriptSource::of(program, files, vec![0, 1, 2]);
+        assert_eq!(source.level_unit(), Some(2));
+    }
+
     /// openspec AR.23, AR.30: an install over a part with no sounds yet
     /// while they're on their way (a first run's hand-off, its extraction
     /// short of the sounds stage's end) holds the placement running the

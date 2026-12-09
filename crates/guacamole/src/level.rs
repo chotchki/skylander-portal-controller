@@ -966,12 +966,21 @@ fn read_card(
     archive: &str,
     formats: CompressedImageFormats,
 ) -> Result<FigureRead, String> {
-    let rel = guac_extract::screens::card_model_path(source.ir, archive);
+    // A hat's models are the hats part's (openspec AS.2104), static: no
+    // palette, no rig.
+    let hat = guacamole::hats::is_hat(archive);
+    let rel = match hat {
+        true => guac_extract::hats::model_path(source.ir, archive),
+        false => guac_extract::screens::card_model_path(source.ir, archive),
+    };
     let spawns = read_ir::<guac_ir::spawn::SpawnModels>(source.ir, &source.dir.join(&rel))?;
     if spawns.identity != source.identity {
         return Err(format!("{rel} is another dump's"));
     }
-    let rigs = card_rigs(source, archive, &spawns);
+    let rigs = match hat {
+        true => None,
+        false => card_rigs(source, archive, &spawns),
+    };
     read_spawned(source, &rel, &spawns, rigs.as_ref(), Vec::new(), formats)
 }
 
@@ -1860,9 +1869,10 @@ impl Level {
     /// run, for this level alone. An archive the art part doesn't name is
     /// ignored.
     pub(crate) fn ask_card(&mut self, archive: &str) {
-        if guac_extract::screens::card_art_archives()
-            .iter()
-            .any(|a| a == archive)
+        if guacamole::hats::is_hat(archive)
+            || guac_extract::screens::card_art_archives()
+                .iter()
+                .any(|a| a == archive)
         {
             self.cards
                 .entry(archive.to_owned())
@@ -2390,7 +2400,12 @@ fn receive_level(
                 linked.palettes = level_scripts::palettes_with_streams(&dir, &name, &streams, ir);
                 // The card game's templates' clips (openspec AS.483): the
                 // board times its flips by them.
-                if !linked.card_streams.units.is_empty() {
+                if linked
+                    .card_streams
+                    .units
+                    .iter()
+                    .any(|(a, _)| !guacamole::hats::is_hat(a))
+                {
                     linked.card_palettes = level_scripts::card_palettes(&dir, ir).unwrap_or_else(|why| {
                         warn!(reason = %why, "the card game's palettes didn't read: its templates' clips play nothing");
                         Vec::new()
@@ -4110,6 +4125,59 @@ mod tests {
         take_down_run(&mut world);
         assert!(world.get_entity(live).is_err() && world.get_entity(retired).is_err());
         assert!(world.get_entity(other).is_ok());
+    }
+
+    /// openspec AS.2104: a hat's models read off the hats part's own place
+    /// (`hats/models/<stem>`), with no rig, and a level asks for them as
+    /// the box's clone of the hat first draws; the card art part's place
+    /// for the same stem isn't where a hat reads.
+    #[test]
+    fn a_hats_models_read_off_the_hats_part() {
+        use guac_ir::spawn::SpawnModels;
+        let tmp = tempfile::tempdir().unwrap();
+        let identity = guac_ir::DumpIdentity {
+            title_id: "BLUS30968".into(),
+            app_ver: "01.00".into(),
+            manifest_hash: Sha256([7; 32]),
+        };
+        let source = LevelSource::chapter_1(tmp.path().into(), IrFormat::Ron, identity.clone());
+        let hat = guacamole::hats::archives()[52];
+        let models = SpawnModels {
+            identity: identity.clone(),
+            archive: hat.into(),
+            props: vec![guac_ir::level::Prop {
+                path: "hat_minion_x.mdl".into(),
+                skeleton: None,
+                materials: Vec::new(),
+                segments: Vec::new(),
+                idle: None,
+            }],
+            refused: Vec::new(),
+        };
+        let formats = CompressedImageFormats::BC;
+        let card = tmp
+            .path()
+            .join(guac_extract::screens::card_model_path(IrFormat::Ron, hat));
+        std::fs::create_dir_all(card.parent().unwrap()).unwrap();
+        std::fs::write(&card, guac_ir::to_ron(&models).unwrap()).unwrap();
+        assert!(
+            read_card(&source, hat, formats).is_err(),
+            "off the card art's place"
+        );
+        let path = tmp
+            .path()
+            .join(guac_extract::hats::model_path(IrFormat::Ron, hat));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, guac_ir::to_ron(&models).unwrap()).unwrap();
+        let read = read_card(&source, hat, formats).ok().unwrap();
+        assert_eq!(read.models.len(), 1);
+        assert_eq!(read.models[0].0, "hat_minion_x.mdl");
+        assert!(read.creatures.is_empty(), "no rig");
+        let mut level = Level::new(false);
+        level.ask_card(hat);
+        assert!(level.card_asked(hat));
+        level.ask_card("outfit/hat_999.bld");
+        assert!(!level.card_asked("outfit/hat_999.bld"));
     }
 
     /// A card game archive's models (openspec AS.531) read off the art

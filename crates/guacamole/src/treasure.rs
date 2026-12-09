@@ -25,11 +25,13 @@
 //!   are AK's: the TV shows the hat's name as a hint for the report's own
 //!   stages, passes its continue and answers the question no ([`answer_hats`];
 //!   stand-in ledger: `hats`), so a taken hat is kept in the collection and
-//!   worn by nobody, its buffs off, and no hat model draws in the box. The
-//!   hat's stream registers nothing here, so the TV registers an outfit with
-//!   no actor in its place ([`answer_hat_load`], openspec AS.158): the box's
-//!   clone of it is skipped, where a stale scratch reference once cloned the
-//!   hero and the box's `Remove` of its hat took him off.
+//!   worn by nobody, its buffs off. The hat itself is the box's clone of its
+//!   stream's template, joined as the box asks for it ([`crate::hats`],
+//!   openspec AS.2104) and drawn at the reveal. Before any hat joins, the
+//!   TV registers an outfit with no actor once a run ([`answer_hat_load`],
+//!   openspec AS.158), so a box whose hat never joins (its stream not in the
+//!   extract, its archive unreadable, an id off the disc's) clones nothing
+//!   and never the hero; a hat that joins registers over it.
 //! - A legendary treasure (`Loot_Specials.ai`, openspec AS.151) is a prop till
 //!   a hero comes within 15 ft, when it takes itself into the collection
 //!   (its STARTUP takes it off once it's there, so it waits for the save as
@@ -224,11 +226,13 @@ pub fn answer_hats(vm: &mut Vm, world: &ScriptWorld) -> usize {
 }
 
 /// The outfit record a hat box reads once its stream is in, registered with
-/// no actor, once a run on a level placing a box (openspec AS.158). With no
-/// record the box's two reads through it drop, so its clone copies whatever
-/// `Actor Scratch G1` last held, the hero as often as not, and its `my hat`
-/// is him: it hid him and took him off. With this one the scratch reads
-/// nothing, the clone is skipped and `my hat` stays nothing.
+/// no actor, once a run on a level placing a box (openspec AS.158), before
+/// any box asks for its hat. With no record the box's two reads through it
+/// drop, so its clone copies whatever `Actor Scratch G1` last held, the hero
+/// as often as not, and its `my hat` is him: it hid him and took him off.
+/// With this one the scratch reads nothing and the clone is skipped. A hat
+/// that joins (openspec AS.2104, [`crate::hats`]) registers its own template
+/// over it, so only a box whose hat never joins is left with it.
 ///
 /// Whether it did, this step. A stop in the macro isn't tried again.
 pub fn answer_hat_load(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<bool, Halt> {
@@ -359,8 +363,9 @@ mod tests {
         answer_hat_load(vm, &mut host).unwrap()
     }
 
-    /// openspec AS.158: a level placing a box registers the hat's empty
-    /// outfit once a run, and one placing none registers nothing.
+    /// openspec AS.158, kept past AS.2104: a level placing a box registers
+    /// the hat's empty outfit once a run, before any hat joins, and one
+    /// placing none registers nothing.
     #[test]
     fn a_box_has_its_empty_outfit_registered_once() {
         let (mut vm, mut world, _) = hat_box();

@@ -2712,8 +2712,14 @@ fn level_205s_way_on_from_the_first_yard_ends_setup_002() {
     assert_eq!(stood_in, 1, "his game stood in once");
     // The card game's streams link beside 205 (openspec AS.364), and the
     // TV's quit the stand-in turned asked none of them (AS.364's review).
+    // The level's two hats link beside them (openspec AS.2104).
     assert_eq!(
-        run.world.card_streams.units.len(),
+        run.world
+            .card_streams
+            .units
+            .iter()
+            .filter(|(a, _)| !guacamole::hats::is_hat(a))
+            .count(),
         guacamole::card_game::STREAMS.len() + guacamole::card_game::stones().len()
     );
     assert!(
@@ -3365,8 +3371,14 @@ fn on_to_setup_002s_end_with(setup: Setup) -> AtSetup002sEnd {
     assert_eq!(stood_in, 1, "his game stood in once");
     // The card game's streams link beside 205 (openspec AS.364), and the
     // TV's quit the stand-in turned asked none of them (AS.364's review).
+    // The level's two hats link beside them (openspec AS.2104).
     assert_eq!(
-        run.world.card_streams.units.len(),
+        run.world
+            .card_streams
+            .units
+            .iter()
+            .filter(|(a, _)| !guacamole::hats::is_hat(a))
+            .count(),
         guacamole::card_game::STREAMS.len() + guacamole::card_game::stones().len()
     );
     assert!(

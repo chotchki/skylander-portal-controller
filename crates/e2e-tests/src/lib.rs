@@ -1755,6 +1755,10 @@ impl IntroFixture {
         opened
             .dir
             .record_part(guac_extract::screens::CARD_STONES_PART, Vec::new())?;
+        // AS.2103's hats: likewise, so no box's hat joins or draws.
+        opened
+            .dir
+            .record_part(guac_extract::hats::PART, Vec::new())?;
         // AS.483's card game palettes: likewise, so no template has one.
         opened
             .dir
