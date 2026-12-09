@@ -878,6 +878,10 @@ mod tests {
         assert_eq!(hat, "outfit/hat_052.bld");
         assert_eq!(linked.card_streams.units, [(hat, 5)]);
         assert_eq!(linked.files, 6);
+        // The level's own unit stays last of the start order, never the hat
+        // linked after it (the TV's music, walkers, camera and save read
+        // the level by it, `ScriptSource::level_unit`).
+        assert_eq!(*linked.order.last().unwrap(), 4, "the level's own unit");
         assert!(linked.placements.placed.iter().any(|p| p.obj.unit == 5));
         let plain = guac_formats::level::builder::stage_level(
             &guac_formats::level::builder::stage_sample(),
