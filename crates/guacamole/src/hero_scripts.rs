@@ -112,7 +112,7 @@ use guacamole::figure::{self, Layout};
 use guacamole::frame::Frame;
 use guacamole::script_engine::{Engine, Pad};
 use guacamole::scripts::{
-    self, Files, ScriptClone, ScriptRuntime, ScriptWorld, WalkerScripts, WorldHost,
+    self, Files, RetiredClone, ScriptClone, ScriptRuntime, ScriptWorld, WalkerScripts, WorldHost,
 };
 #[cfg(feature = "unmodel")]
 use guacamole::unmodel::{UNMODEL_KEY, Unmodel, take_out};
@@ -2458,12 +2458,6 @@ pub(crate) fn draw_clones(
         }
     }
 }
-
-/// A clone the scripts took off, out of the step's walks
-/// ([`ScriptWorld::walk_changes`], openspec AV.15): its entity keeps its
-/// handle and the template to wake with, nothing it was drawn or placed by.
-#[derive(Component, Debug)]
-pub(crate) struct RetiredClone(Value);
 
 /// Clones out of the walks whose emitter hasn't been looked at yet
 /// ([`crate::emitters::Looked`]): a clone made and taken off in one step

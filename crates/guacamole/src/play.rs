@@ -3677,7 +3677,7 @@ mod tests {
         // took it out of the walks (openspec AV.15).
         let retired = app
             .world_mut()
-            .query::<&crate::hero_scripts::RetiredClone>()
+            .query::<&guacamole::scripts::RetiredClone>()
             .iter(app.world())
             .count();
         assert!(!hidden.is_empty() || retired > 0, "gone, hidden");

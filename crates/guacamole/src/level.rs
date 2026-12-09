@@ -2434,10 +2434,17 @@ fn take_down_run(world: &mut World) {
     use crate::emitters::ParticleReport;
     use crate::sound_player::{Heard, SoundReport};
     use bevy::audio::AudioSink;
-    use guacamole::scripts::{ScriptClone, ScriptObject, ScriptPlacement, ScriptRuntime};
+    use guacamole::scripts::{
+        RetiredClone, ScriptClone, ScriptObject, ScriptPlacement, ScriptRuntime,
+    };
     let had = world.contains_resource::<ScriptRuntime>();
     let old: Vec<Entity> = world
-        .query_filtered::<Entity, Or<(With<ScriptPlacement>, With<ScriptClone>, With<ScriptObject>)>>()
+        .query_filtered::<Entity, Or<(
+            With<ScriptPlacement>,
+            With<ScriptClone>,
+            With<RetiredClone>,
+            With<ScriptObject>,
+        )>>()
         .iter(world)
         .collect();
     for e in old {
@@ -4088,6 +4095,22 @@ mod tests {
     use guacamole::character::warm::MeshShape;
     use guacamole::level_scene::level_lights;
     use std::path::Path;
+
+    /// openspec AV.15's review: the level's take-down despawns the clones
+    /// the run retired as it does its live ones. A retired clone has no
+    /// `ScriptClone` to be found by; without its own filter each stay's
+    /// retired clones outlived the level for the session.
+    #[test]
+    fn the_levels_take_down_despawns_its_retired_clones() {
+        use guacamole::scripts::{RetiredClone, ScriptClone};
+        let mut world = World::new();
+        let live = world.spawn(ScriptClone(guac_script::Value::Int(1))).id();
+        let retired = world.spawn(RetiredClone(guac_script::Value::Int(2))).id();
+        let other = world.spawn(Name::new("not the run's")).id();
+        take_down_run(&mut world);
+        assert!(world.get_entity(live).is_err() && world.get_entity(retired).is_err());
+        assert!(world.get_entity(other).is_ok());
+    }
 
     /// A card game archive's models (openspec AS.531) read off the art
     /// part's own place (`card_game/models/<stem>`), as a walker's are: the

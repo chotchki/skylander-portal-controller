@@ -7005,6 +7005,14 @@ pub struct ScriptPlacement(pub Obj);
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct ScriptClone(pub Value);
 
+/// A clone the scripts took off, out of the step's walks
+/// ([`ScriptWorld::walk_changes`], openspec AV.15): its entity keeps its
+/// handle and the template to wake with, nothing it was drawn or placed by.
+/// A run's install and the level's take-down despawn it with the run's other
+/// entities: it has no [`ScriptClone`] to be found by.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct RetiredClone(pub Value);
+
 /// An object the scripts name through a member: a pad or the portal.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScriptObject(pub &'static str);
@@ -7075,7 +7083,12 @@ pub fn install_with(
     config: Config,
 ) {
     let old: Vec<Entity> = world
-        .query_filtered::<Entity, Or<(With<ScriptPlacement>, With<ScriptClone>, With<ScriptObject>)>>()
+        .query_filtered::<Entity, Or<(
+            With<ScriptPlacement>,
+            With<ScriptClone>,
+            With<RetiredClone>,
+            With<ScriptObject>,
+        )>>()
         .iter(world)
         .collect();
     for e in old {
@@ -10485,6 +10498,15 @@ mod tests {
             scripts_installed(&mut app, &files);
             assert_eq!(objects(&mut app), (1, 7));
         }
+        // The last run's clones go with it, retired ones too (openspec
+        // AV.15's review: they have no `ScriptClone` left to be found by).
+        app.world_mut().spawn(ScriptClone(Value::Int(1)));
+        app.world_mut().spawn(RetiredClone(Value::Int(2)));
+        scripts_installed(&mut app, &files);
+        let w = app.world_mut();
+        let clones = w.query::<&ScriptClone>().iter(w).count();
+        let retired = w.query::<&RetiredClone>().iter(w).count();
+        assert_eq!((clones, retired), (0, 0), "the last run's clones gone");
         for _ in 0..3 {
             app.world_mut().run_schedule(FixedUpdate);
         }

@@ -205,7 +205,7 @@ fn census(
     materials: Option<Res<Assets<guacamole::character::CharacterMaterial>>>,
     sinks: Query<(), With<bevy::audio::AudioSink>>,
     nodes: Query<(), With<Node>>,
-    retired: Query<(), With<crate::hero_scripts::RetiredClone>>,
+    retired: Query<(), With<guacamole::scripts::RetiredClone>>,
     world: Option<Res<guacamole::scripts::ScriptWorld>>,
 ) {
     if !watch.summed {
