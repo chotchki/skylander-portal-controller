@@ -600,8 +600,15 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<Option<Ended>, 
     if crate::treasure::answer_hat_load(vm, host)? {
         info!("a hat box's level: an empty outfit registered until a hat joins");
     }
-    if crate::treasure::answer_hats(vm, host.world) > 0 {
-        info!("a hat the TV can't put on: kept, and left off");
+    // A hat box's yes: his hat hung on his head as his spawn hangs it
+    // (openspec AS.2105); a stop costs the hat alone.
+    match crate::treasure::equip_respawned(vm, host) {
+        Ok(0) => {}
+        Ok(n) => info!(heroes = n, "a hat put on as the box's yes asked"),
+        Err(h) => warn!(%h, "a hat's equip stopped: he walks on without it"),
+    }
+    if crate::treasure::pass_legendary_reports(vm, host.world) > 0 {
+        info!("a legendary treasure's report passed");
     }
     // A legendary treasure's ship part equipped as it's collected (openspec
     // AS.157; stand-in ledger: `ship-parts`): a stop costs the part alone.

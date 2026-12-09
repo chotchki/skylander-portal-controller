@@ -358,6 +358,13 @@ pub struct Run {
     /// on (208's bombers on stream 8, the av-drive-core review). None
     /// outside a piece.
     pub piece_cap: Option<(&'static str, u32)>,
+    /// What the kid at the pad does at a hat box (openspec AS.2105): the TV
+    /// no longer passes its report or answers its question, so a run that
+    /// opens a box presses through them as he would.
+    pub hat_kid: HatKid,
+    /// The kid pressed accept for a hat's report last step: a press is a
+    /// press, so the next step lets go.
+    hat_kid_pressed: bool,
     /// The hero whose entry beam hasn't activated him yet (openspec AS.218):
     /// the TV's step runs the beams with him waiting, so his join takes its
     /// own minion and an enemy minion's beam landing then still gets its AI.
@@ -390,6 +397,23 @@ pub struct Run {
 /// doesn't excuse (openspec AV.1): every row named, so one run shows a
 /// level's whole backlog. A test already failing keeps its own message, the
 /// rows printed beside it.
+/// What the kid at the pad does at a hat box ([`Run::hat_kid`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HatKid {
+    /// Nothing: the report and the question wait on the test.
+    Off,
+    /// Presses accept at the report and answers the question.
+    Answers { yes: bool },
+}
+
+impl Default for HatKid {
+    /// He passes the report and says no: the hat kept, worn by nobody, as
+    /// the TV's own answer had it before openspec AS.2105.
+    fn default() -> Self {
+        Self::Answers { yes: false }
+    }
+}
+
 impl Drop for Run {
     fn drop(&mut self) {
         if self.vm.config().reach_members {
@@ -689,7 +713,14 @@ impl Run {
         {
             panic!("{piece} past its leg's cap at step {end}");
         }
-        let pads = self.bench.pads;
+        let mut pads = self.bench.pads;
+        // A hat's report waiting: the kid's press, one step down and one up.
+        self.hat_kid_pressed = !self.hat_kid_pressed
+            && self.hat_kid != HatKid::Off
+            && guacamole::treasure::hat_report_waiting(&self.vm, &self.world).is_some();
+        if self.hat_kid_pressed {
+            pads[0].actions[0] = true;
+        }
         // A lock's board takes the pads as the TV's modal does, the level
         // none (openspec AS.1690).
         if self.world.lock_puzzles.holds() {
@@ -725,6 +756,14 @@ impl Run {
         // The heroes a hit's knock set going this step (openspec AS.1562).
         self.with_host(|vm, host| guacamole::knock::note_knocks(vm, host));
         if let Err(h) = self.with_host(guacamole::level_end::step) {
+            stopped.push(h);
+        }
+        // The wear question up: the kid's answer, as the TV's modal runs it.
+        if let HatKid::Answers { yes } = self.hat_kid
+            && let Some(ask) = guacamole::treasure::wear_asked(&self.vm, &self.world)
+            && let Err(h) =
+                self.with_host(|vm, host| guacamole::treasure::answer_wear(vm, host, &ask, yes))
+        {
             stopped.push(h);
         }
         // Only on a run that plays lock puzzles: each host made takes a
@@ -2295,6 +2334,8 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             hangs: Default::default(),
             deaths: Default::default(),
             piece_cap: None,
+            hat_kid: HatKid::default(),
+            hat_kid_pressed: false,
             entering: None,
             toy: setup.character.map_or(9, |c| c.toy),
             load_file: setup.character.map_or("009_Eruptor", |c| c.load_file),

@@ -1524,7 +1524,7 @@ fn a_hats_report_passes_on_the_players_accept_alone() {
     let started = std::time::Instant::now();
     println!("load at start: {}", load());
     let mut s = Story::joined(CHAPTER_1, Session::new(Some(HOST.into())));
-    s.run.world.pass_hat_reports(false);
+    s.run.hat_kid = HatKid::Off;
     past_the_intro(&mut s);
     let (h, at, name) = first_ranged(&s, "/Hat_Pickup.ai").expect("a hat box");
     let by = beside(&mut s, at);

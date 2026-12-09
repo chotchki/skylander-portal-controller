@@ -646,10 +646,21 @@ pub struct ScriptWorld {
     pub(crate) skipped_cutscene: Option<Value>,
     /// A hat's outfit registered for this run (`treasure::answer_hat_load`).
     pub(crate) hat_load_answered: bool,
-    /// Whether the TV passes a hat's and a legendary treasure's report for
-    /// the player (stand-in ledger `hats`, `treasure::answer_hats`); off, the
-    /// report waits on the player's own accept (openspec AS.670).
-    pub(crate) hat_reports_passed: bool,
+    /// A hat's stream request held one step past its join (openspec
+    /// AS.2105, [`ScriptWorld::end_step`]): the request a script asked for a
+    /// hat with, read as loading until the hat's own placement has stepped.
+    pub(crate) hat_stream_held: Option<Value>,
+    /// The minions a hat box's yes asked the portal to bring in again
+    /// (`Portal - Respawn Player`), answered by the TV ([`crate::treasure::
+    /// answer_respawn`]) and equipped at the step's end
+    /// ([`crate::treasure::equip_respawned`], openspec AS.2105).
+    pub(crate) hat_respawns: Vec<Value>,
+    /// Whether the TV passes a legendary treasure's report for the player
+    /// (stand-in ledger `ship-parts`, `treasure::pass_legendary_reports`);
+    /// off, the report waits on the player's own accept (openspec AS.670). A
+    /// hat box's report is never passed since openspec AS.2105: the TV draws
+    /// its Continue.
+    pub(crate) treasure_reports_passed: bool,
     /// The ship part streams the run links and what's been done with them
     /// (openspec AS.157, [`crate::ship_parts`]).
     pub ship_parts: crate::ship_parts::ShipParts,
@@ -1169,7 +1180,9 @@ impl ScriptWorld {
             streams: Default::default(),
             skipped_cutscene: None,
             hat_load_answered: false,
-            hat_reports_passed: true,
+            hat_stream_held: None,
+            hat_respawns: Vec::new(),
+            treasure_reports_passed: true,
             ship_parts: Default::default(),
             card_streams: Default::default(),
             lock_puzzles: Default::default(),
@@ -1908,6 +1921,19 @@ impl ScriptWorld {
             self.rig_held.clear();
         }
         let load = self.load_level;
+        // A hat's stream reads loaded the step after its placement joined
+        // (openspec AS.2105): that placement has stepped by then, so its
+        // `Portal - Register Outfit Item` has put the hat where the portal
+        // asked (a player's slot), as the original's load runs an archive's
+        // startup before it reads complete. Read loaded at once, the slot's
+        // load saw it complete first, let go of its slot, and the hat went
+        // to the level's outfit instead.
+        if let Some(held) = self.hat_stream_held.take() {
+            if held == load {
+                self.load_level = Value::Null;
+                return;
+            }
+        }
         if load == Value::Null
             || self.level_change.as_ref().is_some_and(|c| c.value == load)
             || self
@@ -1953,11 +1979,17 @@ impl ScriptWorld {
                 );
                 // A card game's stream joins the run (openspec AS.364).
                 self.card_streams.take_request(text.as_deref());
+                let hat = text.as_deref().and_then(crate::hats::asked).is_some()
+                    && self.card_streams.pending.iter().any(|a| crate::hats::is_hat(a));
                 if self.streams.len() == STREAMS_KEPT {
                     self.streams.pop_front();
                 }
                 self.streams.push_back(text);
-                self.load_level = Value::Null;
+                if hat {
+                    self.hat_stream_held = Some(load);
+                } else {
+                    self.load_level = Value::Null;
+                }
             }
         }
     }
@@ -2178,11 +2210,11 @@ impl ScriptWorld {
         self.cancel = cancel;
     }
 
-    /// Whether the TV passes hat and legendary treasure reports for the
-    /// player ([`crate::treasure::answer_hats`]); a test turns it off to see
-    /// the report pass on the player's own accept (openspec AS.670).
-    pub fn pass_hat_reports(&mut self, on: bool) {
-        self.hat_reports_passed = on;
+    /// Whether the TV passes legendary treasure reports for the player
+    /// ([`crate::treasure::pass_legendary_reports`]); a test turns it off to
+    /// see the report pass on the player's own accept (openspec AS.670).
+    pub fn pass_treasure_reports(&mut self, on: bool) {
+        self.treasure_reports_passed = on;
     }
 
     /// Whether pad `pad` holds named button `b` as the scripts read it this
@@ -3477,6 +3509,7 @@ impl Host for WorldHost<'_, '_> {
         crate::prompt::answer_screen(self.world, name)
             || crate::interiors::answer(self.world, name, args)
             || crate::lock_puzzle::answer(self.world, name, args)
+            || crate::treasure::answer_respawn(self.world, name, args)
     }
 }
 
@@ -3642,6 +3675,9 @@ pub fn hero_config(mode: Mode) -> Config {
     // A lock's start, taken by a run that plays lock puzzles and run as the
     // original's by any other (openspec AS.1690).
     c.answered.push(crate::lock_puzzle::START.to_owned());
+    // A hat box's yes bringing his figure in again: the TV's (openspec
+    // AS.2105, `treasure::answer_respawn`; stand-in ledger: `hats`).
+    c.answered.push(crate::treasure::RESPAWN.to_owned());
     c
 }
 
