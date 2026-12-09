@@ -81,8 +81,9 @@ pub enum Event {
         done: usize,
         total: usize,
     },
-    /// `done` of `total` hats read (openspec AS.2631), inside the script
-    /// stage, sent only while the hats part reads (a family's first start
+    /// `done` of `total` (each hat twice: read, then written) of the hats
+    /// part (openspec AS.2631), inside the script stage, sent only while
+    /// the hats part reads (a family's first start
     /// after it lands): its line and its bar on the TV, where the scripts'
     /// half-way report sat for its whole read.
     Hats {
@@ -1502,8 +1503,10 @@ pub fn hat_part_with(
     // Every hat read before anything is written, so one that won't read
     // leaves the part unrecorded and nothing of it half in.
     let mut read = Vec::with_capacity(present.len());
-    let total = present.len();
-    // A dump with no hat reports none: nothing to name on the TV.
+    // Each hat counted twice, as it's read and as its files are written
+    // (the writing is most of the part's time). A dump with no hat reports
+    // none: nothing to name on the TV.
+    let total = 2 * present.len();
     let report = |e: Event| {
         if total > 0 {
             send(e);
@@ -1528,10 +1531,13 @@ pub fn hat_part_with(
             }
         }
     }
-    report(Event::Hats { done: total, total });
     let mut files: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    for hat in &read {
+    for (i, hat) in read.iter().enumerate() {
+        report(Event::Hats {
+            done: read.len() + i,
+            total,
+        });
         let line = crate::hats::HatEntry::of(hat);
         let mut put_once = |dir: &mut IdentityDir, rel: &str, bytes: &[u8]| -> Result<()> {
             if seen.insert(rel.to_owned()) {
@@ -1563,6 +1569,7 @@ pub fn hat_part_with(
         );
         record.hats.push(line);
     }
+    report(Event::Hats { done: total, total });
     part.textures = files
         .iter()
         .filter(|f| f.starts_with(crate::models::TEXTURE_DIR))

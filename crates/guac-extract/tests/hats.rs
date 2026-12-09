@@ -171,8 +171,8 @@ fn no_hats_record_nothing_and_a_broken_one_fails_the_part_alone() {
     assert!(!dir.path().join("scripts/hat_000.igz").exists(), "half in");
 }
 
-/// openspec AS.2631: the part reports each hat as it reads them, from none
-/// to all of the dump's, so the TV's getting-ready line names it on a bar of
+/// openspec AS.2631: the part reports each hat as it reads it and as it
+/// writes its files, from none to all of the dump's, so the TV's getting-ready line names it on a bar of
 /// its own; a part kept reports nothing.
 #[test]
 fn the_hats_part_reports_each_hat_it_reads_and_nothing_kept() {
@@ -194,7 +194,11 @@ fn the_hats_part_reports_each_hat_it_reads_and_nothing_kept() {
     let mut st = ScriptStage::default();
     hat_part_with(&mut dir, &usr, IrFormat::Ron, &mut st, &send).unwrap();
     assert!(st.hats.read);
-    assert_eq!(*seen.lock().unwrap(), [(0, 2), (1, 2), (2, 2)]);
+    // Each hat as it's read, then as its files are written, then done.
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]
+    );
     seen.lock().unwrap().clear();
     let mut again = ScriptStage::default();
     hat_part_with(&mut dir, &usr, IrFormat::Ron, &mut again, &send).unwrap();
