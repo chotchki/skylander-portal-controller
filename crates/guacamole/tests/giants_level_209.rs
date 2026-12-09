@@ -3530,20 +3530,6 @@ fn level_209s_setup_006_wakes_at_its_trigger_and_its_six_fight() {
 /// review won Setup_006 5 of 5 at level 8 and none at level 1, AS.2375).
 const XP_LEVEL_8: u32 = 18_200;
 
-/// The test's start for the way past Setup_006 (openspec AS.2376): from the
-/// level's real start, playing locks, both figures (Eruptor, and Tree Rex the
-/// spare) put on at level 8 ([`XP_LEVEL_8`]); to the second set-down as
-/// [`setup_005_won_run`], Tree Rex swapped in there; Setup_005 fought, its
-/// timer door, the second coil and the corridor, the pizza, and Setup_006
-/// fought, Eruptor put back on where Tree Rex falls if he does. Its six
-/// beaten, its controller off and spike gate (1) open, asserted. Nothing put,
-/// no health written; `stream` the run's draws.
-fn setup_006_won(stops: &mut Vec<String>, stream: Option<u32>) -> Run {
-    let mut run = joined_at_level_8(stops, stream);
-    to_setup_006s_end(&mut run, stops);
-    run
-}
-
 /// The figure values of a level-8 figure ([`XP_LEVEL_8`]).
 fn level_8() -> guacamole::figure::Values {
     guacamole::figure::Values {
@@ -3552,8 +3538,10 @@ fn level_8() -> guacamole::figure::Values {
     }
 }
 
-/// [`setup_006_won`]'s run at the level's start: playing locks, Eruptor
-/// joined at level 8 with Tree Rex the spare, `stream` its draws.
+/// The test's start for the way past Setup_006 (openspec AS.2376), with
+/// [`to_setup_006s_end`]: the level's real start, playing locks, both
+/// figures (Eruptor, and Tree Rex the spare) put on at level 8
+/// ([`XP_LEVEL_8`]). This half: the run joined, `stream` its draws.
 fn joined_at_level_8(stops: &mut Vec<String>, stream: Option<u32>) -> Run {
     println!("load at start: {}", load());
     let values = level_8();
@@ -3580,8 +3568,12 @@ fn joined_at_level_8(stops: &mut Vec<String>, stream: Option<u32>) -> Run {
     run
 }
 
-/// [`setup_006_won`]'s walk from [`joined_at_level_8`]'s start to Setup_006's
-/// end, asserted won.
+/// [`joined_at_level_8`]'s walk from the level's start to Setup_006's end:
+/// to the second set-down as [`setup_005_won_run`], Tree Rex swapped in there;
+/// Setup_005 fought, its timer door, the second coil and the corridor, the
+/// pizza, and Setup_006 fought, Eruptor put back on where Tree Rex falls if he
+/// does. Its six beaten, its controller off and spike gate (1) open,
+/// asserted. Nothing put, no health written.
 fn to_setup_006s_end(run: &mut Run, stops: &mut Vec<String>) {
     let values = level_8();
     opening(run, stops, true);
