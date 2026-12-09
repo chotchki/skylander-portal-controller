@@ -307,6 +307,21 @@ fn level_205s_long_stay_walks_no_clone_it_took_off() {
         );
         counts.push((walked, clones));
     }
+    // What the stay made and took off, by template: the clones a kid sees
+    // come and go.
+    let mut made: HashMap<String, (usize, usize)> = HashMap::new();
+    for c in run.world.clones() {
+        let name = run.world.name(c);
+        let e = made.entry(name).or_default();
+        e.0 += 1;
+        e.1 += usize::from(run.world.removed(c));
+    }
+    let mut made: Vec<(String, (usize, usize))> = made.into_iter().collect();
+    made.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(&b.0)));
+    println!(
+        "made (taken off) by template: {:?}",
+        &made[..made.len().min(12)]
+    );
     let (first, last) = (counts[0], counts[counts.len() - 1]);
     assert!(
         last.1 >= first.1 + 300 * (minutes as usize - 1),
