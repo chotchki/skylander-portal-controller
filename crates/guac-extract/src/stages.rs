@@ -1468,7 +1468,7 @@ pub fn hat_part(
 }
 
 /// [`hat_part`], each hat read reported as [`Event::Hats`] (openspec
-/// AS.2631); a part kept reports nothing.
+/// AS.2631); a part kept, or a dump with no hat, reports nothing.
 pub fn hat_part_with(
     dir: &mut IdentityDir,
     usrdir: &Path,
@@ -1503,8 +1503,14 @@ pub fn hat_part_with(
     // leaves the part unrecorded and nothing of it half in.
     let mut read = Vec::with_capacity(present.len());
     let total = present.len();
+    // A dump with no hat reports none: nothing to name on the TV.
+    let report = |e: Event| {
+        if total > 0 {
+            send(e);
+        }
+    };
     for (done, archive) in present.iter().enumerate() {
-        send(Event::Hats { done, total });
+        report(Event::Hats { done, total });
         match crate::hats::read(usrdir, archive, identity.clone()) {
             Ok(h) => read.push(h),
             Err(reason) => {
@@ -1522,7 +1528,7 @@ pub fn hat_part_with(
             }
         }
     }
-    send(Event::Hats { done: total, total });
+    report(Event::Hats { done: total, total });
     let mut files: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for hat in &read {

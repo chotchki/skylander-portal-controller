@@ -201,3 +201,22 @@ fn the_hats_part_reports_each_hat_it_reads_and_nothing_kept() {
     assert!(again.hats.kept);
     assert!(seen.lock().unwrap().is_empty(), "a kept part reported");
 }
+
+/// openspec AS.2631: a dump with no hat reports no hat line.
+#[test]
+fn a_dump_without_hats_reports_no_hat_line() {
+    use guac_extract::stages::{Event, hat_part_with};
+    let tmp = tempfile::tempdir().unwrap();
+    let dump = dump_with(tmp.path(), |_| {});
+    let usr = dump.join("PS3_GAME/USRDIR");
+    let mut dir = opened(tmp.path(), &dump);
+    let seen = std::sync::Mutex::new(0);
+    let send = |e: Event| {
+        if matches!(e, Event::Hats { .. }) {
+            *seen.lock().unwrap() += 1;
+        }
+    };
+    let mut st = ScriptStage::default();
+    hat_part_with(&mut dir, &usr, IrFormat::Ron, &mut st, &send).unwrap();
+    assert_eq!(*seen.lock().unwrap(), 0);
+}
