@@ -2072,9 +2072,10 @@ impl ScriptWorld {
             {
                 let clip = recv.ok_or(HostFault::Nothing)?;
                 let s = self
-                    .sequences
-                    .iter()
+                    .sequences_on(at.placement)
+                    .into_iter()
                     .rev()
+                    .map(|i| &self.sequences[i])
                     .find(|s| s.actor == at.placement && s.template == clip)
                     .ok_or(HostFault::Nothing)?;
                 match m {
@@ -3538,6 +3539,7 @@ impl ScriptWorld {
         }
         s.actor = actor;
         s.restart();
+        self.seq_index.restarted(&self.sequences, i);
         self.restarts.push(i as u32);
         self.whole_replaces(i);
         // A sound's copy started over is a new play (openspec AR.9).
@@ -3565,7 +3567,7 @@ impl ScriptWorld {
             return;
         }
         let actor = new.actor;
-        let old = (0..self.sequences.len()).find(|&j| {
+        let old = self.sequences_on(actor).into_iter().find(|&j| {
             let s = &self.sequences[j];
             j != i && s.actor == actor && s.plays() && whole(self, s)
         });
@@ -3598,10 +3600,10 @@ impl ScriptWorld {
             return answer;
         }
         if matches!(self.object(Some(template)), Some(Object::Clip { .. }))
-            && let Some(i) = self
-                .sequences
-                .iter()
-                .rposition(|s| s.actor == actor && s.template == template && s.plays())
+            && let Some(i) = self.sequences_on(actor).into_iter().rev().find(|&i| {
+                let s = &self.sequences[i];
+                s.actor == actor && s.template == template && s.plays()
+            })
         {
             return self.start_again(i, actor);
         }

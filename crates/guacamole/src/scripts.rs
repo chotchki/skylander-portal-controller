@@ -506,6 +506,9 @@ pub struct ScriptWorld {
     pub(crate) view_asks: std::collections::HashSet<guac_script::OpId>,
     pub(crate) objs: Objects,
     pub(crate) sequences: Vec<Sequence>,
+    /// Which of them a reader of one actor's or of the running ones walks
+    /// (openspec AV.15).
+    pub(crate) seq_index: crate::script_engine::SeqIndex,
     /// Each sequence a play started again (its clip's copy on its actor
     /// handed back, openspec AH.184), by its index, in the order started:
     /// a start the list of sequences doesn't show.
@@ -1116,6 +1119,7 @@ impl ScriptWorld {
             view_asks: Default::default(),
             objs,
             sequences: Vec::new(),
+            seq_index: Default::default(),
             restarts: Vec::new(),
             palettes: HashMap::new(),
             in_scene: false,
@@ -2284,8 +2288,9 @@ impl ScriptWorld {
     /// sequence of a palette clip on it that hasn't played out or been
     /// stopped, additive ones among them, by its name and slot.
     pub fn clips_on(&self, h: Handle) -> Vec<ClipPlay> {
-        self.sequences
-            .iter()
+        self.sequences_on(h)
+            .into_iter()
+            .map(|i| &self.sequences[i])
             .filter(|s| s.actor == h && s.plays())
             .filter_map(|s| {
                 let (template, slot) = self.clip_of(s)?;
@@ -2580,12 +2585,17 @@ impl ScriptWorld {
     /// moving.
     pub fn advance(&mut self, dt: f32, engine: &mut dyn Engine) {
         self.walk_written.clear();
-        for s in &mut self.sequences {
+        // The running ones alone: a done or stopped one advances nothing
+        // (openspec AV.15).
+        self.seq_index.catch_up(&self.sequences);
+        for i in self.seq_index.running(&self.sequences) {
+            let s = &mut self.sequences[i];
             // A clip on an actor the pause lets rest holds (openspec AS.205).
             if !self.resting.contains(&s.actor) {
                 s.advance(dt);
             }
         }
+        self.seq_index.settle(&self.sequences);
         self.move_actors(dt, engine);
         crate::interiors::land(self, dt, engine);
         self.advance_sounds(engine);
@@ -2693,6 +2703,18 @@ impl ScriptWorld {
     /// The sequences started so far, in the order started.
     pub fn sequences(&self) -> &[Sequence] {
         &self.sequences
+    }
+
+    /// Those on `actor` a reader of his can find, by index in the order
+    /// started (openspec AV.15, [`crate::script_engine::SeqIndex`]): each
+    /// template's latest copy on him and any older one still running.
+    pub fn sequences_on(&self, actor: Handle) -> Vec<usize> {
+        self.seq_index.on(&self.sequences, actor)
+    }
+
+    /// Those not done or stopped, by index in the order started.
+    pub fn running_sequences(&self) -> Vec<usize> {
+        self.seq_index.running(&self.sequences)
     }
 
     /// The sequences a play started again since the run began, by index
@@ -9080,6 +9102,74 @@ mod tests {
         world.advance(1.0 / 60.0, &mut NoEngine);
         assert!(!world.walks(pod));
         assert_eq!(world.scripted_placements(), [pod], "taken off too");
+    }
+
+    /// openspec AV.15: an actor's sequences as a reader of his finds them
+    /// hold to each template's latest copy and any older one still running,
+    /// and a step advances the running ones alone; what each reader answers
+    /// is the whole list's answer. On the base every clip and sound a stay
+    /// started (about a thousand a minute on 205) was walked by every pose,
+    /// sound limit and locomotion read, and by each step's advance.
+    #[test]
+    fn an_actors_sequences_hold_to_each_templates_latest_copy() {
+        let mut world = ScriptWorld::new(
+            &Files::default(),
+            &HashMap::new(),
+            headless_objects(&HashMap::new()),
+        );
+        let seq = |actor: Handle, template: i32, looping: bool| Sequence {
+            actor,
+            template: Value::Int(template),
+            length: 1.0,
+            time: 0.0,
+            rate: 100.0,
+            looping,
+            stopped: false,
+            done: false,
+            blend: 100.0,
+            kind: 0,
+            layered: false,
+            allow_restart: false,
+            ping_pong: false,
+            back: false,
+        };
+        // His idle loops all along; a one-shot played a thousand times, each
+        // a copy of its own once the last played out; another actor's beside.
+        world.sequences.push(seq(7, 1, true));
+        for k in 0..1000 {
+            world.sequences.push(seq(7, 2, false));
+            world.sequences.push(seq(8, 2, false));
+            for _ in 0..70 {
+                world.advance(1.0 / 60.0, &mut NoEngine);
+            }
+            let on = world.sequences_on(7);
+            assert!(on.len() <= 2, "copy {k}: {on:?}");
+            assert!(world.seq_index.running_count() <= 1, "copy {k}");
+        }
+        let full = |a: Handle| -> Vec<usize> {
+            (0..world.sequences.len())
+                .filter(|&i| world.sequences[i].actor == a)
+                .collect()
+        };
+        // The readers' answers: the latest copy of each template on him.
+        let latest = |a: Handle, t: i32| {
+            full(a)
+                .into_iter()
+                .rev()
+                .find(|&i| world.sequences[i].template == Value::Int(t))
+        };
+        assert_eq!(world.sequences_on(7), [0, latest(7, 2).unwrap()]);
+        assert_eq!(world.running_sequences(), [0], "his idle alone runs");
+        assert!(
+            world.sequences[0].time < 1.0,
+            "the idle advanced as it loops"
+        );
+        // A one-shot started again (a script's handle to an old copy) runs
+        // and is found again.
+        world.sequences[4].restart();
+        world.seq_index.restarted(&world.sequences, 4);
+        assert_eq!(world.running_sequences(), [0, 4]);
+        assert!(world.sequences_on(8).contains(&4));
     }
 
     /// openspec AS.54: a level's first encounter walks its placements that

@@ -107,8 +107,9 @@ impl Picked {
     /// on him (no locomotion of his scripts runs: AG.30's picker then).
     pub fn read(world: &ScriptWorld, actor: Handle, four: Four, speed: f32) -> Option<Picked> {
         let clips: Vec<Weighted> = world
-            .sequences()
-            .iter()
+            .sequences_on(actor)
+            .into_iter()
+            .map(|i| &world.sequences()[i])
             .filter(|s| s.actor == actor && s.plays() && s.weighted())
             .filter_map(|s| {
                 let (_, slot) = world.clip_of(s)?;

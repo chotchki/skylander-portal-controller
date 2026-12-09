@@ -845,6 +845,99 @@ impl Objects {
     }
 }
 
+/// Which sequences a reader of one actor's, or of those still running, has
+/// to look at (openspec AV.15). A sequence's handle is its place in the
+/// list, so none leaves it; but a stay starts about a thousand a minute
+/// (every clip and sound) and every pose, sound limit and locomotion read
+/// walked them all. Per actor this keeps, of each template, the latest copy
+/// and any older one still running (what "the last clip he played", "the
+/// latest copy of this clip on him" and "his whole clip playing" read);
+/// and the list of those not yet done or stopped. Sequences pushed since
+/// the last [`SeqIndex::catch_up`] are read off the list's tail.
+#[derive(Debug, Clone, Default)]
+pub struct SeqIndex {
+    indexed: usize,
+    by_actor: HashMap<Handle, Vec<u32>>,
+    running: Vec<u32>,
+}
+
+impl SeqIndex {
+    fn add(&mut self, seqs: &[Sequence], i: usize) {
+        let s = &seqs[i];
+        let list = self.by_actor.entry(s.actor).or_default();
+        list.retain(|&j| {
+            let o = &seqs[j as usize];
+            j as usize == i
+                || (o.actor == s.actor && (o.template != s.template || !(o.done || o.stopped)))
+        });
+        let at = i as u32;
+        if let Err(k) = list.binary_search(&at) {
+            list.insert(k, at);
+        }
+    }
+
+    /// The sequences pushed since the last catch-up, indexed.
+    pub fn catch_up(&mut self, seqs: &[Sequence]) {
+        for i in self.indexed..seqs.len() {
+            self.add(seqs, i);
+            self.running.push(i as u32);
+        }
+        self.indexed = seqs.len();
+    }
+
+    /// Sequence `i` started again, perhaps on another actor.
+    pub fn restarted(&mut self, seqs: &[Sequence], i: usize) {
+        if i >= self.indexed {
+            return;
+        }
+        self.add(seqs, i);
+        if !self.running.contains(&(i as u32)) {
+            self.running.push(i as u32);
+        }
+    }
+
+    /// Those done or stopped out of the running list.
+    pub fn settle(&mut self, seqs: &[Sequence]) {
+        self.running.retain(|&i| {
+            let s = &seqs[i as usize];
+            !s.done && !s.stopped
+        });
+    }
+
+    /// `actor`'s, in the order started: every one a reader of his could
+    /// find (the module's rule above).
+    pub fn on(&self, seqs: &[Sequence], actor: Handle) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .by_actor
+            .get(&actor)
+            .into_iter()
+            .flatten()
+            .map(|&i| i as usize)
+            .filter(|&i| seqs[i].actor == actor)
+            .collect();
+        out.extend((self.indexed..seqs.len()).filter(|&i| seqs[i].actor == actor));
+        out
+    }
+
+    /// Those not done or stopped, in the order started.
+    pub fn running(&self, seqs: &[Sequence]) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .running
+            .iter()
+            .map(|&i| i as usize)
+            .filter(|&i| !seqs[i].done && !seqs[i].stopped)
+            .collect();
+        out.sort_unstable();
+        out.extend((self.indexed..seqs.len()).filter(|&i| !seqs[i].done && !seqs[i].stopped));
+        out
+    }
+
+    /// The running list's length: what a step advances.
+    pub fn running_count(&self) -> usize {
+        self.running.len()
+    }
+}
+
 /// A sequence a script started: a clip of an actor's palette (or a sound,
 /// which plays nothing here), its time and its rate. A clip's is its copy
 /// on the actor: one per clip and actor while it plays, which a play of the
