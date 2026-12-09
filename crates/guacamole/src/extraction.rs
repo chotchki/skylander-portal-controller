@@ -148,6 +148,12 @@ pub enum ExtractStatus {
         done: usize,
         total: usize,
     },
+    /// `done` of `total` hats (openspec AS.2631), while the hats part
+    /// reads within the scripts' stage.
+    Hats {
+        done: usize,
+        total: usize,
+    },
     /// `done` of `total` archives' emitters (AH.87, AT.26).
     Particles {
         done: usize,
@@ -196,6 +202,7 @@ impl ExtractStatus {
             Self::Models { .. } => "Models",
             Self::Level { .. } => "Level",
             Self::Scripts { .. } => "Scripts",
+            Self::Hats { .. } => "Hats",
             Self::Particles { .. } => "Particles",
             Self::Sprites { .. } => "Sprites",
             Self::Sounds { .. } => "Sounds",
@@ -354,6 +361,10 @@ pub fn band(status: &ExtractStatus) -> Option<Band> {
                 Some(pct),
             )
         }
+        ExtractStatus::Hats { done, total } => {
+            let pct = percent(*done as u64, *total as u64);
+            progress(format!("Reading the hats off your disc… {pct}%"), Some(pct))
+        }
         ExtractStatus::Particles { done, total } => {
             let pct = percent(*done as u64, *total as u64);
             progress(
@@ -455,6 +466,7 @@ pub fn band_after(status: &ExtractStatus, running_for: Duration) -> Option<Band>
             | ExtractStatus::Models { .. }
             | ExtractStatus::Level { .. }
             | ExtractStatus::Scripts { .. }
+            | ExtractStatus::Hats { .. }
             | ExtractStatus::Particles { .. }
             | ExtractStatus::Sprites { .. }
             | ExtractStatus::Sounds { .. }
@@ -491,6 +503,11 @@ pub enum ExtractEvent {
     },
     /// The script stage: `done` of `total` parts (AH.22).
     Scripts {
+        done: usize,
+        total: usize,
+    },
+    /// The hats: `done` of `total` (openspec AS.2631).
+    Hats {
         done: usize,
         total: usize,
     },
@@ -566,6 +583,10 @@ pub fn step(event: &ExtractEvent) -> ExtractStatus {
             total: *total,
         },
         ExtractEvent::Scripts { done, total } => ExtractStatus::Scripts {
+            done: *done,
+            total: *total,
+        },
+        ExtractEvent::Hats { done, total } => ExtractStatus::Hats {
             done: *done,
             total: *total,
         },
@@ -679,6 +700,7 @@ pub fn run(
             }
             Event::Level { done, total } => send(ExtractEvent::Level { done, total }),
             Event::Scripts { done, total } => send(ExtractEvent::Scripts { done, total }),
+            Event::Hats { done, total } => send(ExtractEvent::Hats { done, total }),
             Event::Particles { done, total } => send(ExtractEvent::Particles { done, total }),
             // Chapter 1's parts the TV reads are in: it loads while the
             // rest reads (AT.26).
@@ -1463,6 +1485,38 @@ mod tests {
         assert_eq!((b.percent, b.code.as_deref()), (Some(50), None));
         assert_eq!(band_after(&scripts, QUIET_START / 2), None);
         assert_eq!(band_after(&scripts, QUIET_START), Some(b));
+    }
+
+    /// openspec AS.2631: the hats part, read inside the scripts' stage at a
+    /// family's first start after it lands, names itself and counts its
+    /// hats on a bar of its own, where the scripts' half-way line used to
+    /// sit for its whole read.
+    #[test]
+    fn the_hats_part_names_itself_and_counts_its_hats() {
+        let hats = step(&ExtractEvent::Hats {
+            done: 24,
+            total: 96,
+        });
+        assert_eq!(
+            hats,
+            ExtractStatus::Hats {
+                done: 24,
+                total: 96
+            }
+        );
+        assert_eq!(hats.kind(), "Hats");
+        let b = band(&hats).unwrap();
+        assert_eq!(b.title, GETTING_READY);
+        assert_eq!(b.detail, "Reading the hats off your disc… 25%");
+        assert_eq!((b.percent, b.code.as_deref()), (Some(25), None));
+        assert_eq!(band_after(&hats, QUIET_START / 2), None);
+        assert_eq!(band_after(&hats, QUIET_START), Some(b));
+        let done = band(&step(&ExtractEvent::Hats {
+            done: 96,
+            total: 96,
+        }))
+        .unwrap();
+        assert_eq!(done.percent, Some(100));
     }
 
     /// AT.26: each part after the fight's scripts names itself on the band
