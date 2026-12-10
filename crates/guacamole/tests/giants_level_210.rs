@@ -301,6 +301,84 @@ fn level_210s_first_post_swaps_the_world_real() {
     );
 }
 
+/// The first stretch's eight houses (seven on the street, one on the
+/// terrace), in the order a kid passes them.
+const HOUSES: [&str; 8] = [
+    "Interior_controller_First_Village_Left_1",
+    "Interior_controller_First_Village_Left_2",
+    "Interior_controller_First_Village_Left_3",
+    "Interior_controller_First_Village_right_1",
+    "Interior_controller_First_Village_right_2",
+    "Interior_controller_First_Village_right_3",
+    "Interior_controller_First_Village_End",
+    "Interior_controller_Far_back_on_hill",
+];
+
+/// openspec AS.2848: past the first post's swap, each of the first
+/// stretch's eight houses set down in its door's box takes him into its
+/// room (y under -250) and a full stick back to the door's side takes him
+/// out again (y over -100), the HUD up. Each room's people, furniture,
+/// shopkeeper and music watcher run listed. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_houses_take_him_in_and_out() {
+    let mut stops = Vec::new();
+    let mut run = joined_210(&mut stops);
+    let o = opening(&mut run, &mut stops, true, &mut |_, _| {});
+    assert!(o.ended.is_some(), "the opening ends");
+    run.put(Vec3::new(80.8, -15.5, -149.0), 180.0);
+    let mut asked = 0;
+    for k in 0..2400u32 {
+        asked = answer_after(&mut run, asked, 90);
+        let tri =
+            k % 20 == 10 && cutscene_name(&run).is_none() && !run.vm.removed(run.placement(POST));
+        still(&mut run, &mut stops, [false, false, false, tri]);
+        if run.vm.removed(run.placement(POST))
+            && cutscene_name(&run).is_none()
+            && !guacamole::anchors::scene_holds(&run.vm)
+        {
+            break;
+        }
+    }
+    assert_eq!(global(&run, "Global_World_State"), Some(Value::Int(0)));
+    for house in HOUSES {
+        let door = run.at(house);
+        run.put(door, 0.0);
+        let mut inside = false;
+        for _ in 0..300 {
+            still(&mut run, &mut stops, [false; 4]);
+            if run.hero().pivot.y < -250.0 {
+                inside = true;
+                break;
+            }
+        }
+        assert!(inside, "{house}: into its room from {door}");
+        for _ in 0..200 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let mut out = false;
+        for _ in 0..300 {
+            run.bench.view = 45.0;
+            run.bench.hold_view = true;
+            step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+            if run.hero().pivot.y > -100.0 {
+                out = true;
+                break;
+            }
+        }
+        assert!(out, "{house}: back out, at {}", run.hero().pivot);
+        for _ in 0..200 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        assert!(
+            !guacamole::scripts::player_hud_hidden(&run.vm),
+            "{house}: the HUD up"
+        );
+        println!("{house}: in and out by {}", run.hero().pivot);
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
 /// The run [`drive_lists`] plays: as [`joined_210`], with the host's story
 /// session served from the first step and a stored save loaded at its
 /// start holding the six story adventures before 210 done, as a save past

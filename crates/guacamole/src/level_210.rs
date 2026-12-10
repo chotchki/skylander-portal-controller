@@ -55,6 +55,33 @@ pub const OPENING_SCRIPTS: [&str; 9] = [
     "GameElement_WoodFence/Scripts/Brace.ai",
 ];
 
+/// The village's houses' rooms (openspec AS.2848), by their scripts' paths:
+/// the eight houses a kid can walk into on the first stretch (seven on the
+/// street, one on the terrace) take him by the interior rule
+/// ([`crate::scripts::INTERIOR_SCRIPTS`]) to three rooms whose controllers
+/// wake their furniture (`Indestructible.ai`: beds, hutches, stoves, a
+/// clock), the Wilikins living there (each family's own script, the orphans,
+/// the haunted one) and the rooms' music watcher.
+pub const ROOM_SCRIPTS: [&str; 11] = [
+    "Destructibles/scripts/Indestructible.ai",
+    "Level_210/Scripts/NPC_Chestnut.ai",
+    "Level_210/Scripts/NPC_Juniper.ai",
+    "Level_210/Scripts/NPC_maple.ai",
+    "Level_210/Scripts/NPC_OrphanAcorn.ai",
+    "Level_210/Scripts/NPC_OrphanMatron.ai",
+    "Level_210/Scripts/NPC_OrphanNut.ai",
+    "Level_210/Scripts/NPC_Sequoia.ai",
+    "Level_210/Scripts/OtherWilikin.ai",
+    "Level_210/Scripts/Wilikin_haunted.ai",
+    "Level_210/Scripts/snd_interior_watcher_210.ai",
+];
+
+/// The shopkeeper in the rooms the terrace house and the street's second
+/// houses share (`Auric.ai`, the store actor the level's definition names),
+/// by name as 205's shop lists its own ([`crate::level_205::SHOP`]); his
+/// counter runs by [`ROOM_SCRIPTS`]' furniture.
+pub const SHOP: [&str; 1] = ["Auric- Store"];
+
 /// [`OPENING`] on 210 alone: `Cali_Start` and `Flynn_Start` name other
 /// levels' own.
 pub fn opening(level: &str) -> impl Iterator<Item = &'static str> {
@@ -104,17 +131,22 @@ pub const WAY: Encounter = Encounter {
     steered: &[],
 };
 
-/// [`POST`] and [`SETUP_1`] on 210 alone.
+/// [`POST`], [`SETUP_1`] and [`SHOP`] on 210 alone.
 pub fn first_stretch(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
-    POST.iter().chain(&SETUP_1).copied().filter(move |_| on)
+    POST.iter()
+        .chain(&SETUP_1)
+        .chain(&SHOP)
+        .copied()
+        .filter(move |_| on)
 }
 
-/// [`OPENING_SCRIPTS`] and [`POST_SCRIPTS`] on 210 alone.
+/// [`OPENING_SCRIPTS`], [`ROOM_SCRIPTS`] and [`POST_SCRIPTS`] on 210 alone.
 pub fn own_scripts(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     OPENING_SCRIPTS
         .iter()
+        .chain(&ROOM_SCRIPTS)
         .chain(&POST_SCRIPTS)
         .copied()
         .filter(move |_| on)
@@ -123,11 +155,6 @@ pub fn own_scripts(level: &str) -> impl Iterator<Item = &'static str> {
 /// What Level 210 leaves off the list on purpose, each with its box
 /// ([`crate::off_list`], openspec AV.1).
 pub const OFF_LIST: &[crate::off_list::Excused] = &[
-    crate::off_list::Excused {
-        what: "Auric- Store",
-        why: "the shop template, read not run",
-        owner: "AS.2411",
-    },
     crate::off_list::Excused {
         what: "Bird_template_Blue",
         why: "an ambient bird a swap clones",
@@ -140,13 +167,23 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     },
     crate::off_list::Excused {
         what: "CardGame_Template(1)",
-        why: "the card game template, read not run",
-        owner: "AS.364",
+        why: "a card player in a house, not on 210's list",
+        owner: "AS.2853",
     },
     crate::off_list::Excused {
         what: "CardGame_Template(2)",
-        why: "the card game template, read not run",
-        owner: "AS.364",
+        why: "a card player in a house, not on 210's list",
+        owner: "AS.2853",
+    },
+    crate::off_list::Excused {
+        what: "GateWatcher",
+        why: "the card gate's watcher, its card players not on 210's list",
+        owner: "AS.2853",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Template(1)",
+        why: "a lock in a house, not played on 210",
+        owner: "AS.2853",
     },
     crate::off_list::Excused {
         what: "Spyro_LevelInitializer",
@@ -174,10 +211,13 @@ mod tests {
     #[test]
     fn each_list_is_210s_alone() {
         assert_eq!(opening(LEVEL).collect::<Vec<_>>(), OPENING);
-        assert_eq!(first_stretch(LEVEL).count(), POST.len() + SETUP_1.len());
+        assert_eq!(
+            first_stretch(LEVEL).count(),
+            POST.len() + SETUP_1.len() + SHOP.len()
+        );
         assert_eq!(
             own_scripts(LEVEL).count(),
-            OPENING_SCRIPTS.len() + POST_SCRIPTS.len()
+            OPENING_SCRIPTS.len() + ROOM_SCRIPTS.len() + POST_SCRIPTS.len()
         );
         for other in ["level_209_giantrobot", "level_214_tutotial_2", "level_201"] {
             assert_eq!(opening(other).count(), 0, "{other}");

@@ -13,6 +13,8 @@ use super::*;
 const AT_POST: Vec3 = Vec3::new(80.8, -15.5, -149.0);
 /// The town square, where Setup_001's foes stand when its scene ends.
 const SQUARE: Vec3 = Vec3::new(85.0, -15.5, -212.0);
+/// West of the end house, clear of its door's box, on the way to the pad.
+const PAST_END_HOUSE: Vec3 = Vec3::new(64.0, -15.5, -220.0);
 
 /// From the level's start: the opening watched, the first post talked to
 /// and its swap answered yes, Setup_001's trigger, its scene, its seven
@@ -59,6 +61,10 @@ fn to_the_terrace() -> Vec<Leg> {
             12_000,
         ),
         Leg::new("its exit", Goal::Until(Cond::removed(SETUP_001)), 4000).must(Cond::seen(EXIT)),
+        // North of the end house's door (its box spans z -230 to -225
+        // round x 74), which a straight line from the square to the pad
+        // crosses: walked into, it warps him into its room (stream 1).
+        Leg::reach("round the end house's door", Place::At(PAST_END_HOUSE), 900),
         Leg::new(
             "to the jump pad",
             Goal::Reach {
