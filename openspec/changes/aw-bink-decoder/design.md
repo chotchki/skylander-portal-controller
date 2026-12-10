@@ -1,0 +1,109 @@
+# Design
+
+## Context
+
+Five things shape the approach (the motivation and the counts are in [`proposal.md`](proposal.md)):
+
+- **Today's path.** `guac-extract` runs ffmpeg once a movie (Bink 1 in, H.264 and MP3 out), and guacamole's player decodes the copy with openh264. `guac_formats::bink` reads a Bink 1 header and nothing past it. The player's own seam is a thread that sends frames down a channel, so a different source of frames drops in later without touching the clock, the overlay or the skip rules.
+- **The licences.** FFmpeg's Bink 1 and Bink Audio decoders are LGPL-2.1-or-later. The complete Bink 2 decoders are GPL-3-or-later (librempeg) and AGPL-3 (NihAV), neither of which this GPL-2.0-only repo can take code from. The MIT one (ByroRedux) covers revisions `g` and `j`.
+- **What the discs need** is narrow: one Bink 1 revision, three Bink 2 revisions, DCT audio only, no alpha ([`docs/native/bink/README.md`](../../../docs/native/bink/README.md)).
+- **The Mac is busy.** Three AS lanes hold guacamole and the lane worktrees, and the load cap binds.
+- **No game bytes in the repo.** A decoder's natural test data is a movie, and no Bink encoder exists to make one.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- Decode every Bink file on the six discs, with each frame and each sample checked against a reference.
+- Code that is ours: written from pages in our own words, with the provenance of every rule on the page.
+- A crate small and plain enough that a hostile file can only produce an error: no `unsafe`, no dependencies, memory bounded by the declared picture.
+- Tests that need no disc for every syntax element, and disc tests for the whole corpus.
+
+**Non-Goals:**
+
+- Guacamole's player, the transcode's removal and anything a kid sees (the backlog line, after AW).
+- Speed past real time. No SIMD, no threads inside the crate: a caller may decode Bink 2 slices in parallel later.
+- A Bink encoder. The test writer emits the few shapes the tests need and makes no attempt at compression.
+- Formats no disc carries (the proposal's refused list).
+
+## Decisions
+
+### 1. Two parties and a wall between them
+
+The spec's authors read the sources on the allowed list in the bink README and write `docs/native/bink/*.md` and `tables/*.tables`. The decoder's authors read those pages and run reference binaries as black boxes; they never open a decoder's source, forbidden or allowed. A question the pages don't answer goes back through the orchestrating session to the page's author, who fixes the PAGE: the answer is never passed sideways as a hint, so the page stays the whole of what the decoder knows.
+
+- *Why not port FFmpeg's LGPL code:* a translation would start bit-exact on Bink 1, but the result is copyleft for good and it does nothing for Bink 2, where the LGPL material is an unmerged patch of unknown completeness.
+- *Why not adopt the MIT crates:* `mercs2_bink` and ByroRedux's `bink2` cover Bink 1 and revision `g`, with `unsafe` AVX2 kernels and no fuzzing, and leave revisions `i` and `f` to write anyway on someone else's structure.
+- *What it is not:* a legal clean room. The README says so and why.
+
+### 2. A crate of its own, not a module of guac-formats
+
+The backlog line said `guac-formats`. A decoder carries what none of its parsers do: per-frame state, transforms, a test writer and a speed profile of its own. In `guac-bink` it builds in seconds with nothing else, lanes gate on it alone, and if the provenance is ever judged not enough, one crate is everything that has to be rewritten. `guac_formats::bink` stays as it is until the player change replaces its one caller.
+
+### 3. Pure and pull-shaped
+
+- The container reader takes a prefix of the file and answers with a parsed header or with how many bytes it still needs, then gives each frame's byte range. The caller reads the file, so an 80 MB cinematic streams and the crate does no I/O.
+- A frame's bytes split into one audio packet a track and the video packet.
+- A video decoder holds its reference frame and takes one packet and its keyframe bit; the answer borrows the decoded frame as three planes with their strides and the picture's own width and height.
+- An audio decoder takes one packet and appends samples.
+- One error type, written by hand, naming the layer, the field and the offset.
+
+### 4. Bounded on any input
+
+- Limits come before allocation: frames up to 1,000,000 and tracks up to 256 (the container's own bounds), width and height up to 4096.
+- Every allocation is sized by the declared picture or the track's declared packet size, never by a count read from a packet.
+- Every loop over a packet ends at the packet's end.
+- A property test per layer feeds random, truncated and mutated synthetic streams and asserts no panic and no allocation past the bound. A cargo-fuzz target a layer goes in `fuzz/`; its run waits for a quiet Mac, since no fuzzer runs beside a build.
+
+### 5. Three rungs of checking
+
+1. **Unit tests on synthetic streams**, one syntax element at a time, with the expected planes or samples worked out by hand. Each must fail with its code mutated.
+2. **Disc tests**, `#[ignore]`d: walk every Bink file under the dumps folder and compare each decode with the reference's output streamed over a pipe. Nothing decoded is written anywhere. A mismatch reports the file, frame, plane, position and both values, with the block it falls in, since that is what a lane fixes from.
+3. **The judge.** RAD's own converter under Wine, on runs of frames sampled from each revision, where the reference and ours disagree or where the reference's own exactness is the question.
+
+What "matches" means, by layer: Bink 1 and Bink 2 revisions `g` and `i` are integer codecs, so equal bytes. Sound goes through a float transform, so equal sample counts and 16-bit samples within 1. Revision `f` uses a float transform for pictures: within 1, with no drift along a run of frames. The delta spec carries these and the apply phase replaces each with what was measured.
+
+### 6. References live outside the tree
+
+Stock FFmpeg comes from the existing `GUAC_FFMPEG` key. The Bink 2 reference is a minimal librempeg build under the research folder's `bink-ref/`, named by a new key, `GUAC_BINK2_REF`. RAD's tools and their Wine prefix sit beside it. None is linked, vendored or needed by anything but the `#[ignore]`d tests. The disc tests find the dumps through the existing `GUAC_DUMP_DIRS`.
+
+### 7. Tables
+
+`docs/native/bink/tables/*.tables` holds every table as plain numbers, lifted from the sources by script. The crate's arrays are generated from those files, and a unit test parses each file with `include_str!` and asserts the arrays equal it, so a retyped digit can't survive.
+
+### 8. Movies built in code
+
+A `test-fixtures` feature exposes a bit writer and a small writer a layer: a container with a real index, silent and tonal DCT audio packets, a Bink 1 keyframe of filled and raw blocks with an inter frame of skips and motion, a Bink 2 intra frame. That is what the unit tests stand on, and what the player's tests and the e2e will need in place of their openh264 clip. Nothing with a Bink magic is ever committed, so the game-magic guard has nothing to find.
+
+### 9. Speed
+
+`guac-bink` gets `opt-level = 3` in the dev profile, as dependencies have, since the workspace's own crates sit at 1 and a decoder there would not keep up in a dev run. Disc tests run under `--profile disc`. AW measures milliseconds a frame for each family and size on one thread, with the load beside each number, against FFmpeg's 1.1 ms and a frame's 33.4 ms. If a family misses real time on one thread, the fix is a box of its own, not `unsafe`.
+
+### 10. Colour matrix and range
+
+The decoder's output is planes. Today's picture is those planes read as limited-range BT.601, because that is what openh264's conversion does. RAD's converter writes RGB, so its frames say which matrix and range RAD means: AW compares them under the candidates and the crate's RGBA conversion takes the one that fits.
+
+### 11. Conversion
+
+`guac-extract bink info <file>` prints the header. `guac-extract bink convert <file> --video <y4m> --audio <wav> [--track <id>]` writes Y4M with the rate as its exact fraction and 4:2:0 planes, and 16-bit WAV. Both refuse an output path inside a git working tree, the same rule the extract root has.
+
+### 12. Lanes and their gate
+
+Lanes work in worktrees of their own under the lanes folder (branched from `aw-bink`) and touch only `crates/guac-bink`, the bink docs and this change. Their gate is the crate's: `cargo fmt --check`, `cargo clippy -p guac-bink --all-targets -- -D warnings`, `cargo test -p guac-bink`, `openspec validate --strict`, plus the disc tests their box names. The full pre-push gate runs once, on `aw-bink` merged with 2.0, before it lands. Lanes take new task ids from AW.40 up, in blocks the session hands out.
+
+## Risks / Trade-offs
+
+- [The Bink 2 reference may not be exact against RAD's decoder] → the judge (decision 5). If librempeg drifts on a revision, that revision's requirement is restated against RAD's frames, with the measured distance.
+- [No allowed source may hold the whole Bink 2 loop filter for revision `i`] → ByroRedux's MIT crate has it for `g` and `j`; what `i` changes is found by experiment against the reference, one flag at a time. A gap that survives is a split box naming the frames it costs.
+- [Revision `f`'s float transform may not reproduce to within 1] → it comes last and is 18 files (five of them placeholders). Its requirement states what was measured.
+- [A page can be wrong or thin] → each author runs a throwaway prototype from their own page outside the tree before handing it over, and the question loop of decision 1 repairs the rest.
+- [Models have seen FFmpeg] → disclosed in the README; the process controls what is read, not what is remembered.
+- [Wine may not run RAD's converter without a window] → Part B of the reference work stops and reports; Bink 2 is then checked against librempeg alone and the box says so.
+- [Three other lanes share the Mac] → pure-crate builds, `nice`, four jobs, the whole-corpus disc runs held while the load is over 32.
+- [Change id AW is taken on a branch, where another session can't see it] → `aw-bink` merges with 2.0 early for its planning commit's sake if another change is proposed first.
+
+## Open Questions
+
+- Whether Bink 2's slices decode independently enough for a caller to run them in parallel. Nothing in AW depends on it.
+- What the extra header word of revision `i` means (`0x02040c00`, `0x02040300` on Trap Team). The decoder may not need it.
+- When the fuzz runs go. The session starts them once no lane is building and the 1-minute load is under 8, and AW's exit names them.

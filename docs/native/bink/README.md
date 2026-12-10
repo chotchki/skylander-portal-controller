@@ -1,0 +1,94 @@
+# Bink, as guacamole reads it
+
+The discs' movies are RAD Game Tools' Bink: Bink 1 on Spyro's Adventure and Giants, Bink 2 on the four
+later games. `crates/guac-bink` decodes them itself (openspec AW), so nothing has to be converted and no
+ffmpeg has to be installed. These pages are the format written in our own words, and
+[where it comes from](#where-the-format-comes-from-provenance) says who read what.
+
+| Page | Covers | Tables |
+|---|---|---|
+| [container.md](container.md) | the file: header, audio track tables, frame index, how a frame splits into audio and video packets (both families) | none |
+| [audio.md](audio.md) | Bink Audio, the DCT variant | [tables/audio.tables](tables/audio.tables) |
+| [video1.md](video1.md) | Bink 1 video, revision `i` | [tables/video1.tables](tables/video1.tables) |
+| [video2.md](video2.md) | Bink 2 video, the integer bitstream of revisions `g` and `i` | [tables/video2.tables](tables/video2.tables) |
+
+## What the six discs hold
+
+Counted off every file's header on 2026-12-10 (494 files, nothing decoded):
+
+| Game | Bink 1 `BIKi` | `KB2f` | `KB2g` | `KB2i` |
+|---|---|---|---|---|
+| Spyro's Adventure | 66 | | | |
+| Giants | 61 | | | |
+| Swap Force | 5 | 17 | 72 | |
+| Trap Team | | | | 52 |
+| SuperChargers | | 1 | | 86 |
+| Imaginators | 1 | | | 133 |
+| frames | 138,936 | 19,916 | 93,269 | 317,519 |
+
+- Every Bink 1 file is revision `i` with video flags 0 and ONE keyframe, the first frame.
+- No file of either family has an alpha plane.
+- Every audio track is the DCT variant (flags `0x5000` mono, `0x7000` stereo) at 48,000 or 44,100 Hz, with
+  one 32,000 Hz track. No RDFT track exists, so the decoder refuses RDFT by name instead of carrying
+  code nothing can test.
+- Sizes: 1280×720 mostly, then 1024×576, 1040×620, 1280×704, 1024×608, 1024×640, one 640×480 and six
+  32×32 placeholders. 1040×620 is the one that isn't a whole number of blocks in either family.
+- A file's extension says nothing: Giants' and Trap Team's are `.mov`, and five `.bk2` files are Bink 1.
+  The first four bytes decide.
+
+## Where the format comes from (provenance)
+
+The decoder is written SPEC-FIRST (chotchki's call, 2026-12-10): one party reads the sources and writes
+these pages, another writes the Rust from these pages and never opens a decoder's source. It's the
+oracle rule (observe, write it down in our own words, implement from that) applied to a codec. The
+reason is the licences: Bink is proprietary, RAD publishes no bitstream description, and every complete
+public description is somebody's decoder, most under a licence this repo can't take code from.
+
+Read for these pages, and nothing else:
+
+1. MultimediaWiki's Bink pages and Kostya Shishkov's posts on codecs.multimedia.cx.
+2. FFmpeg's Bink 1 video, Bink Audio and Bink container code (LGPL-2.1-or-later), and the Bink 2
+   decoder patches posted to ffmpeg-devel in 2019 and 2020 under the same header.
+3. ByroRedux's `bink2` and `binkaudio` crates (MIT), written from the wiki and black-box probes of RAD's
+   own DLL and measured bit-exact against it, and `mercs2_bink` (MIT).
+4. codingkoala/bink2-decoder's documents (Apache-2.0), as a lead to check and never as an authority.
+5. Our own experiments: the discs' files read in place, and reference decoders run as black boxes.
+
+Never read, by the spec's authors or the decoder's: librempeg's Bink 2 source (GPL-3-or-later, which a
+GPL-2.0-only repo can't combine with), NihAV (AGPL-3), bink2enc (AGPL-3), binko (no licence), any game
+engine's Bink code, RAD's SDK. RAD's binaries are run as documented and never disassembled.
+
+Each rule in a page carries the tag of where it came from (`[ffmpeg:bink.c]`, `[wiki:Bink_Video_2]`,
+`[byroredux]`, `[probe:…]`), and an `OPEN:` line marks what no source settled.
+
+The tables are the codec's own constants. They are lifted from the sources above by script, kept in
+`tables/*.tables` as plain numbers and compared against the decoder's arrays by a unit test, so nobody
+retypes one.
+
+What this is and isn't, said plainly:
+
+- It's a PROCEDURAL clean room, not a legal one. Both parties are AI models, and models like them were
+  very probably trained on FFmpeg's source. The decoder's authors work from these pages alone, but
+  nobody can rule out that prior knowledge shaped a guess.
+- One forbidden source was read once, and we did not use it. A summariser read librempeg's `bink2.c`
+  before any rule existed (the options were still being weighed) and reported a handful of facts: how
+  the slice count depends on the revision, four frame flag bits, when the loop filter runs. The
+  orchestrating session kept them out of every brief, and the Bink 2 page establishes each from a
+  source on the list above or from an experiment.
+- Whether that is enough for a relicence one day is a question for counsel. Today the crate is
+  GPL-2.0-only with the rest of the repo.
+
+## What the decoder is checked against
+
+A page is right when the decoder written from it agrees with a reference on real files.
+
+| Reference | Covers | How exact a match is asked for |
+|---|---|---|
+| Stock FFmpeg (`/opt/homebrew/bin/ffmpeg`) | Bink 1 video, every audio track of both families | video bit-exact, audio to float rounding |
+| A librempeg build outside the tree | Bink 2 video | bit-exact where it agrees with RAD |
+| RAD's own Video Tools under Wine | any file | the judge where the two above and ours disagree |
+
+The reference binaries, their versions and how each is run are in `REFERENCE.md` under the research
+folder's `bink-ref/notes/` (outside the tree, with everything they decode). The disc tests are
+`#[ignore]`d and take the references from the environment
+([`guacamole-dev-env.md`](../guacamole-dev-env.md)).
