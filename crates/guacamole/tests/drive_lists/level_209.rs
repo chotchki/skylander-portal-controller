@@ -523,6 +523,8 @@ pub(super) struct Ride3 {
     /// mark was drawn in (`AttackButton_Sprite_PS3`).
     pub windows: u32,
     pub marked: u32,
+    /// Steps the punch mark was drawn with no boss's wind-up open.
+    pub stray: u32,
 }
 
 /// The third machine from his hanging in it to its set-down (or `cap` ride
@@ -575,16 +577,17 @@ pub(super) fn third_ride(
             out.windows += 1;
             window_marked = false;
         }
-        if open
-            && !window_marked
-            && run
-                .world
-                .drawn_sprites()
-                .iter()
-                .any(|q| q.sprite == "AttackButton_Sprite_PS3")
-        {
+        let mark = run
+            .world
+            .drawn_sprites()
+            .iter()
+            .any(|q| q.sprite == "AttackButton_Sprite_PS3");
+        if open && !window_marked && mark {
             window_marked = true;
             out.marked += 1;
+        }
+        if mark && !open {
+            out.stray += 1;
         }
         let mut right = c;
         let mut punch = false;
@@ -814,12 +817,19 @@ fn level_209s_third_ride_beats_its_bosses_and_sets_him_down_driven() {
         r.marked,
         r.windows
     );
+    // And only then: it goes with the wind-up (a step either side).
+    assert!(
+        r.stray <= 2 * r.windows,
+        "the punch mark drawn {} steps with no wind-up open ({} wind-ups)",
+        r.stray,
+        r.windows
+    );
     for b in BOSSES_3 {
         assert_eq!(behaviour(&run, b), "removed", "{b} beaten: {:?}", r.beaten);
         assert_eq!(local_f(&run, b, "dead"), Some(1.0), "{b} died");
     }
     let me = run.hero().pivot;
-    assert!(me.distance(AREA_3) < 1.5, "set down by the vault: {me}");
+    assert!(me.distance(AREA_3) < 0.5, "set down by the vault: {me}");
     for _ in 0..120 {
         still(&mut run, &mut stops, [false; 4]);
     }
