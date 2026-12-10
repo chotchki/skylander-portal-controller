@@ -56,13 +56,17 @@ pub const NOTICE_STEPS: u32 = 240;
 /// says its line as a player nears the lock; and its second area's lock,
 /// `LP_209_Medium_1` by the level's puzzle ids, on the story's way past
 /// Setup_007, AS.2376, with its casing).
-pub const LISTED: [(&str, &str); 6] = [
+pub const LISTED: [(&str, &str); 10] = [
     ("level_hub_2_stage_1", "PuzzleLock"),
     ("level_203_the_machine", "Lock_Template_control_room"),
     ("level_209_giantrobot", "Lock_Template_2"),
     ("level_209_giantrobot", "Lock_Casing01"),
     ("level_209_giantrobot", "Lock_Template_4"),
     ("level_209_giantrobot", "Lock_Casing02"),
+    ("level_209_giantrobot", "Lock_Template_6"),
+    ("level_209_giantrobot", "Lock_Casing03"),
+    ("level_209_giantrobot", "Lock_Template_7"),
+    ("level_209_giantrobot", "Lock_Casing04"),
 ];
 
 /// The placements [`LISTED`] for `level`.

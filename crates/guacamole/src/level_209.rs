@@ -729,6 +729,112 @@ pub const WAY_5: Encounter = Encounter {
     steered: &["TreeRex_special_homing_actor"],
 };
 
+/// The third area's controller, its vault and its arrival (openspec AS.2661),
+/// listed and never walked. The controller (`AreaSetup_3_Vault`,
+/// `209_AreaSetup_3.ai`) stands by the third machine's set-down and wakes as he
+/// lands: it wakes the vault's doors and ring, plays the arrival
+/// (`209_VaultArrival`: the vault's war machine prop, `209_DamRobot.ai`, carries
+/// both players to the vault floor), sets them on `_Init_Temp(3)`'s waypoints
+/// and waits on the area's lock (`Lock_Template_7`); won, it turns the ring
+/// again, takes the vault's fences off and spawns the outro ([`END`]). The ring's
+/// controller (`209_VaultRingController.ai`) clones its ring platforms and turns
+/// the next pair each time it's told to, first when the fence lock's startup is
+/// done ([`AREA_3_WAY`]), then at the area's lock.
+pub const AREA_3: [&str; 5] = [
+    "AreaSetup_3_Vault",
+    "VaultDoor_Left",
+    "VaultDoor_Right",
+    "Vault_Ring_Controller",
+    "Prop_CS_WarMachine_Vault",
+];
+
+/// The third area's way to its lock (openspec AS.2661), listed and never
+/// walked: the third coil and its fence's startup (`209_ElectricFence_1.ai`,
+/// which picks coil (3) and fence (4) by its own name, as the first two), the
+/// fourth startup (the same script: it waits on the fence lock,
+/// `Lock_Template_6`, then pans to the rings and sets fence (7) going), the
+/// vault's five fences, the runner the arrival wakes, the teleporter's starter
+/// and its pads, and Setup_008's controller and trigger (its fight wakes
+/// Setup_009's twelve too: [`WAY_8`], [`WAY_9`]).
+pub const AREA_3_WAY: [&str; 18] = [
+    "Shake_Coil_Template(3)",
+    "ThirdFenceStartup",
+    "FourthFenceStartup",
+    "ElectricFence(4)",
+    "ElectricFence(5)",
+    "ElectricFence(7)",
+    "ElectricFence(8)",
+    "ElectricFence(9)",
+    "PandoranGrunt_PWM(6)",
+    "Teleporterchecker_209",
+    "TeleporterStart(1)",
+    "TeleporterStart(2)",
+    "TeleporterEnd(1)",
+    "TeleporterEnd(2)",
+    "Setup_008_Controller",
+    "Setup_008_Trigger(1)",
+    "Kaos_Robot2",
+    "ClosingIGC_Boulders",
+];
+
+/// The level's end (openspec AS.1805): the outro the area's controller spawns
+/// at the lock's win, and the boulders its closing throws (`209_Boulder.ai`).
+pub const END: [&str; 5] = [
+    "209_Outro_IGC",
+    "BoulderProp01",
+    "BoulderProp02",
+    "BoulderProp03",
+    "BoulderProp04",
+];
+
+/// [`AREA_3`], [`AREA_3_WAY`] and [`END`] on 209 alone.
+pub fn area_3(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    AREA_3
+        .iter()
+        .chain(&AREA_3_WAY)
+        .chain(&END)
+        .copied()
+        .filter(move |_| on)
+}
+
+/// Setup_008's foes, walked (openspec AS.2661): the enemy Giant, a grunt and
+/// two lobbers (`Setup_008_Enemies`), west of the vault by the fence lock.
+pub const WAY_8: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_TreeRex(3)",
+        "PandoranGrunt(10)",
+        "Enemy_PandoranLobber(7)",
+        "Enemy_PandoranLobber(8)",
+    ],
+    clones: &[],
+    steered: &["TreeRex_special_homing_actor"],
+};
+
+/// Setup_009's foes, walked (openspec AS.2661): the twelve Setup_008's
+/// controller wakes at range 200, the heavy, five Chompies and two lobbers on
+/// the ledges east of the vault and four lobbers by the area's lock.
+pub const WAY_9: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_Arkeyan_Heavy(2)",
+        "Enemy_Chompy(12)",
+        "Enemy_Chompy(13)",
+        "Enemy_Chompy(14)",
+        "Enemy_Chompy(15)",
+        "Enemy_Chompy(16)",
+        "Enemy_PandoranLobber(6)",
+        "Enemy_PandoranLobber(9)",
+        "Enemy_PandoranLobber(10)",
+        "Enemy_PandoranLobber(11)",
+        "Enemy_PandoranLobber(12)",
+        "Enemy_PandoranLobber(13)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
 /// What Level 209 leaves off the list on purpose, each with its box
 /// ([`crate::off_list`], openspec AV.1).
 pub const OFF_LIST: &[crate::off_list::Excused] = &[
@@ -789,8 +895,8 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     },
     crate::off_list::Excused {
         what: "Lock_Casing04",
-        why: "a lock casing not played",
-        owner: "AS.1804",
+        why: "played with the lock feature",
+        owner: "AS.2661",
     },
     crate::off_list::Excused {
         what: "Lock_Template_2",
@@ -799,8 +905,8 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     },
     crate::off_list::Excused {
         what: "Lock_Template_7",
-        why: "a lock not played",
-        owner: "AS.1804",
+        why: "played with the lock feature",
+        owner: "AS.2661",
     },
     crate::off_list::Excused {
         what: "Lock_Template_LegTreasure",
@@ -831,21 +937,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         what: "StoryTabletPickup(2)",
         why: "a story tablet, unbuilt collectible",
         owner: "AS.2405",
-    },
-    crate::off_list::Excused {
-        what: "VaultDoor_Left",
-        why: "the opening's vault",
-        owner: "AS.2413",
-    },
-    crate::off_list::Excused {
-        what: "VaultDoor_Right",
-        why: "the opening's vault",
-        owner: "AS.2413",
-    },
-    crate::off_list::Excused {
-        what: "Vault_Ring_Controller",
-        why: "the opening's vault",
-        owner: "AS.2413",
     },
     crate::off_list::Excused {
         what: "_Init_Temp(1)",
