@@ -1462,7 +1462,7 @@ async fn a_first_placement_makes_the_row_fresh_and_a_second_leaves_it_alone() {
         .state
         .profiles
         .instances()
-        .write(&alice, ERUPTOR, earned, true, Caps::NONE);
+        .write(&alice, ERUPTOR, earned, None, true, Caps::NONE);
     assert!(wrote.await.unwrap().is_some());
     let clear = n.send("POST", "/api/portal/slot/1/clear", "", Some(sid));
     assert_eq!(clear.await, StatusCode::ACCEPTED);
@@ -1652,11 +1652,11 @@ async fn the_stats_read_the_row_with_the_games_caps() {
         playtime_secs: 61,
         ..row
     };
-    let wrote = n
-        .state
-        .profiles
-        .instances()
-        .write(&alice, ERUPTOR, earned, true, giants().caps());
+    let wrote =
+        n.state
+            .profiles
+            .instances()
+            .write(&alice, ERUPTOR, earned, None, true, giants().caps());
     assert!(wrote.await.unwrap().is_some());
     let (_, body) = n.stats(&alice, ERUPTOR).await;
     assert_eq!(body["level"], 2);
@@ -1681,11 +1681,14 @@ async fn the_stats_read_the_experience_toward_the_cap_and_none_past_it() {
         (96_518, 15, None, 96_500),
     ] {
         let earned = FigureProgress { xp, ..row };
-        let wrote =
-            n.state
-                .profiles
-                .instances()
-                .write(&alice, ERUPTOR, earned, true, giants().caps());
+        let wrote = n.state.profiles.instances().write(
+            &alice,
+            ERUPTOR,
+            earned,
+            None,
+            true,
+            giants().caps(),
+        );
         assert!(wrote.await.unwrap().is_some());
         let (_, body) = n.stats(&alice, ERUPTOR).await;
         assert_eq!(body["level"], level, "{xp}");
@@ -1732,11 +1735,11 @@ async fn an_edit_sets_the_levels_threshold_and_the_gold_under_a_new_generation()
         playtime_secs: 120,
         ..first
     };
-    let wrote = n
-        .state
-        .profiles
-        .instances()
-        .write(&alice, ERUPTOR, played, true, giants().caps());
+    let wrote =
+        n.state
+            .profiles
+            .instances()
+            .write(&alice, ERUPTOR, played, None, true, giants().caps());
     assert!(wrote.await.unwrap().is_some());
 
     let mut generation = first.generation;
@@ -1879,11 +1882,11 @@ async fn a_reset_drops_the_row_and_the_next_placement_is_fresh() {
         xp: 34_000,
         ..edited
     };
-    let wrote = n
-        .state
-        .profiles
-        .instances()
-        .write(&alice, ERUPTOR, late, true, giants().caps());
+    let wrote =
+        n.state
+            .profiles
+            .instances()
+            .write(&alice, ERUPTOR, late, None, true, giants().caps());
     assert!(wrote.await.unwrap().is_none());
 
     n.place(sid, 1, ERUPTOR).await;

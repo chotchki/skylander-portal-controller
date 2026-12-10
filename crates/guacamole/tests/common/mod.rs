@@ -2432,6 +2432,7 @@ pub fn row_after(sent: &[Values]) -> FigureProgress {
                     playtime_secs: v.playtime_secs,
                     generation: fresh.progress.generation,
                 },
+                (v.hat != 0).then_some(v.hat),
             );
         }
         drainer.drain().await;
