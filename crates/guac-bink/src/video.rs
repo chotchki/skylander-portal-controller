@@ -7,12 +7,22 @@ use crate::error::{Error, Family, Kind, Layer};
 use crate::frame::Frame;
 
 /// A decoder holds its reference frame between packets, so packets go in file
-/// order from a keyframe.
+/// order from a keyframe. After a seek to a keyframe
+/// ([`Header::is_keyframe`]) the same decoder carries on: a keyframe needs no
+/// reference and resets nothing else (video2.md sections 7 and 16; Bink 1's
+/// decoder never sees the bit, video1.md, The reference frame). To start
+/// anywhere else, drop the decoder and [`open`] another: a fresh one has no
+/// reference, and the video pages say what it does with a frame that reads one,
+/// where a reused decoder would read the wrong picture.
 pub trait VideoDecoder: Send {
     /// Decodes one video packet (what [`crate::container::FrameParts::video`]
     /// gives) with its frame's keyframe bit. The answer borrows the decoder's
     /// frame until the next call. An error names no frame number: the caller
     /// knows it and adds it ([`Error::in_frame`]).
+    ///
+    /// On `Err`, the reference stays the last frame that decoded, so the next
+    /// packet decodes as if the refused one never came (video1.md, The
+    /// reference frame; video2.md sections 16 and 17).
     fn decode(&mut self, packet: &[u8], keyframe: bool) -> Result<&Frame, Error>;
 }
 
@@ -56,7 +66,7 @@ mod tests {
             let bytes = Movie::new(family, rev, 16, 16)
                 .frame(FrameSpec::new(true, vec![], vec![0; 4]))
                 .build();
-            let h = Header::read(&bytes).unwrap();
+            let h = Header::read(&bytes, bytes.len() as u64).unwrap();
             let Err(e) = open(&h) else {
                 panic!("a decoder opened for {name}")
             };

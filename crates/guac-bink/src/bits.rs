@@ -174,11 +174,16 @@ impl BitWriter {
         self.len += 1;
     }
 
-    /// Zero bits up to the next multiple of `step` bits (0 taken as 1).
+    /// Zero bits up to the next multiple of `step` bits (0 taken as 1), by the
+    /// reader's arithmetic, so losing the clamp divides by zero rather than
+    /// looping.
     pub fn align_to(&mut self, step: u64) {
         let step = step.max(1);
-        while !self.len.is_multiple_of(step) {
-            self.put_bit(false);
+        let rem = self.len % step;
+        if rem != 0 {
+            for _ in rem..step {
+                self.put_bit(false);
+            }
         }
     }
 
@@ -233,6 +238,12 @@ mod tests {
             let mut r = reader(&bytes);
             r.skip(u64::from(shift)).unwrap();
             let all = u64::from_le_bytes([0x78, 0x56, 0x34, 0x12, 0xab, 0, 0, 0]);
+            assert_eq!(
+                r.peek(32).unwrap(),
+                (all >> shift) as u32,
+                "peek, shift {shift}"
+            );
+            assert_eq!(r.position(), u64::from(shift));
             assert_eq!(r.bits(32).unwrap(), (all >> shift) as u32, "shift {shift}");
         }
     }
@@ -283,6 +294,22 @@ mod tests {
         let mut r = reader(&bytes);
         r.skip(6).unwrap();
         assert_eq!(r.peek(12).unwrap(), 0b11);
+        // a 32-bit window past the end: 19 real bits, then 13 zeros
+        let bytes = [0x78, 0x56, 0x34];
+        let mut r = reader(&bytes);
+        r.skip(5).unwrap();
+        assert_eq!(r.peek(32).unwrap(), 0x34_5678 >> 5);
+    }
+
+    #[test]
+    fn the_writers_align_to_0_is_a_no_op() {
+        let mut w = BitWriter::new();
+        w.put(3, 0b101);
+        w.align_to(0);
+        assert_eq!(w.len_bits(), 3);
+        w.align_to(1);
+        assert_eq!(w.len_bits(), 3);
+        assert_eq!(w.finish(), vec![0b101]);
     }
 
     #[test]

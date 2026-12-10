@@ -185,6 +185,8 @@ impl Movie {
         }
     }
 
+    /// # Panics
+    /// As [`build`](Self::build) does.
     pub fn layout(&self) -> Layout {
         let fixed = self.fixed_len() as u64;
         let index_at = fixed + 12 * self.tracks.len() as u64;
@@ -192,8 +194,14 @@ impl Movie {
         let frames = self
             .frames
             .iter()
-            .map(|f| {
+            .enumerate()
+            .map(|(i, f)| {
                 let len = f.bytes(self.tracks.len()).len() as u64;
+                assert!(
+                    len.is_multiple_of(2),
+                    "frame {i} is {len} bytes: an odd length puts the next offset's low bit on \
+                     the keyframe bit (container.md, Frame index)"
+                );
                 let r = at..at + len;
                 at += len;
                 r
@@ -211,7 +219,9 @@ impl Movie {
     /// the index come from the frames; a test breaks one with [`put_u32`].
     ///
     /// # Panics
-    /// On a file past 4 GiB or a frame with more audio packets than tracks.
+    /// On a file past 4 GiB, a frame with more audio packets than tracks or a
+    /// frame of odd length (the reader would take the next offset's low bit
+    /// as a keyframe bit and the movie would not read back as written).
     pub fn build(&self) -> Vec<u8> {
         let n = self.tracks.len();
         let frames: Vec<Vec<u8>> = self.frames.iter().map(|f| f.bytes(n)).collect();
@@ -346,20 +356,20 @@ mod tests {
             .frame(FrameSpec::new(
                 true,
                 vec![Some(AudioSpec::new(64, vec![7, 7]))],
-                vec![1, 2, 3],
+                vec![1, 2, 3, 4],
             ))
-            .frame(FrameSpec::new(false, vec![None], vec![4]));
+            .frame(FrameSpec::new(false, vec![None], vec![4, 5]));
         let b = m.build();
         assert_eq!(&b[..4], b"KB2i");
         let words: Vec<u32> = (4..48).step_by(4).map(|at| le32(&b, at)).collect();
-        // size-8, frames, largest (length, decoded, 2 bytes of audio and 3 of
-        // video: 13), frames, width, height, rate, flags, tracks, extra
+        // size-8, frames, largest (length, decoded, 2 bytes of audio and 4 of
+        // video: 14), frames, width, height, rate, flags, tracks, extra
         assert_eq!(
             words,
             vec![
                 b.len() as u32 - 8,
                 2,
-                13,
+                14,
                 2,
                 320,
                 240,
@@ -376,13 +386,46 @@ mod tests {
         let layout = m.layout();
         assert_eq!(layout.fixed_len, 48);
         assert_eq!(layout.index_at, 60);
-        assert_eq!(layout.frames, vec![72..85, 85..90]);
+        assert_eq!(layout.frames, vec![72..86, 86..92]);
         assert_eq!(layout.file_size, b.len() as u64);
         assert_eq!(le32(&b, 60), 72 | 1);
-        assert_eq!(le32(&b, 64), 85);
-        assert_eq!(le32(&b, 68), 90);
-        assert_eq!(&b[72..85], &[6, 0, 0, 0, 64, 0, 0, 0, 7, 7, 1, 2, 3]);
-        assert_eq!(&b[85..], &[0, 0, 0, 0, 4]);
+        assert_eq!(le32(&b, 64), 86);
+        assert_eq!(le32(&b, 68), 92);
+        assert_eq!(&b[72..86], &[6, 0, 0, 0, 64, 0, 0, 0, 7, 7, 1, 2, 3, 4]);
+        assert_eq!(&b[86..], &[0, 0, 0, 0, 4, 5]);
+        // and it reads back as written
+        let h = crate::Header::read(&b, b.len() as u64).unwrap();
+        let read: Vec<_> = h
+            .frames()
+            .map(|f| f.map(|f| (f.range, f.keyframe)))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            read,
+            layout
+                .frames
+                .into_iter()
+                .zip([true, false])
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "audio packets in a movie of")]
+    fn one_more_audio_packet_than_tracks_is_a_bug() {
+        Movie::new(Family::Bink2, b'g', 8, 8)
+            .track(TrackSpec::new(0x5000, 48_000, 0, 8))
+            .frame(FrameSpec::new(true, vec![None, None], vec![0; 4]))
+            .build();
+    }
+
+    #[test]
+    #[should_panic(expected = "frame 1 is 11 bytes")]
+    fn a_frame_of_odd_length_is_a_bug() {
+        Movie::new(Family::Bink2, b'g', 8, 8)
+            .frame(FrameSpec::raw(true, vec![0; 4]))
+            .frame(FrameSpec::raw(false, vec![0; 11]))
+            .layout();
     }
 
     #[test]

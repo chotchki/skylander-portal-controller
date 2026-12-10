@@ -107,7 +107,7 @@ fn parse_int(token: &str) -> Option<i64> {
         Some(b'+') => (false, &token[1..]),
         _ => (false, token),
     };
-    let magnitude = if let Some(hex) = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
+    let magnitude = if let Some(hex) = body.strip_prefix("0x") {
         if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
@@ -346,7 +346,7 @@ mod tests {
     const SAMPLE: &str = "\
 # a comment
 table small u8 4
-1 2, 3,4
+1\t2, 3,4
 end
 
   # an indented comment
@@ -423,7 +423,10 @@ end
 
     #[test]
     fn malformed_numbers_are_refused() {
-        for bad in ["1.5", "0x", "x10", "--1", "1e3", "0xg", "12a", "-"] {
+        // A sign after the `0x` and an upper-case `0X` aren't the format's.
+        for bad in [
+            "1.5", "0x", "x10", "--1", "1e3", "0xg", "12a", "-", "0x+5", "0x-5", "-0x-5", "0X1f",
+        ] {
             let e = refusal(&format!("table t i32 1\n{bad}\nend\n"));
             assert!(matches!(e.kind(), Kind::Inconsistent(_)), "{bad}: {e}");
         }
@@ -459,10 +462,24 @@ end
             "table t u8 -2\nend\n",
             "1 2 3\n",
             "end\n",
-            "table t u8 1\n1\nend\ntable t u8 1\n1\nend\n",
         ] {
             refusal(bad);
         }
+        // dims are digits joined by x: a sign is no count
+        for bad in ["table t u8 +2\n1 2\nend\n", "table t u8 2x+1\n1 2\nend\n"] {
+            assert_eq!(refusal(bad).field(), "dims", "{bad}");
+        }
+        // a name used twice, next to its first or not
+        let e = refusal("table t u8 1\n1\nend\ntable t u8 1\n1\nend\n");
+        assert_eq!(
+            (e.field(), e.at()),
+            ("table name", Some(crate::error::At::Line(4)))
+        );
+        let e = refusal("table a u8 1\n1\nend\ntable b u8 1\n1\nend\ntable a u8 1\n1\nend\n");
+        assert_eq!(
+            (e.field(), e.at()),
+            ("table name", Some(crate::error::At::Line(7)))
+        );
         let e = refusal("table t u8 2\n1 2\n");
         assert_eq!(e.kind(), &Kind::Truncated);
         assert_eq!(e.at(), Some(crate::error::At::Line(1)));
@@ -501,6 +518,16 @@ end
         )
         .unwrap_err();
         assert_eq!(e, "table grid[1][1]: the file has 32767, the array 32766");
+        // the first value is compared too
+        assert_eq!(
+            check(
+                SAMPLE,
+                "grid",
+                [[-2i16, 16, -8], [7, 32_767, -32_768]].as_flattened()
+            )
+            .unwrap_err(),
+            "table grid[0][0]: the file has -1, the array -2"
+        );
         let e = check(SAMPLE, "cube", &[u32::MAX, 0, 1, 3]).unwrap_err();
         assert!(e.contains("cube[1][0][1]"), "{e}");
         let e = check(SAMPLE, "small", &[1i8, 2, 3, 4]).unwrap_err();
@@ -520,24 +547,42 @@ end
         assert_table(SAMPLE, "small", &[1u8, 2, 9, 4]);
     }
 
-    /// Every `.tables` file the pages have so far parses: the decoder lanes'
-    /// checks stand on these. Read at test time, so a page author's file
-    /// joins the check the day it lands.
+    /// Each Markdown link target `](tables/<name>)`'s name, in order; no
+    /// Markdown parse, so a bare `(tables/…)` isn't one.
+    fn linked_tables(readme: &str) -> Vec<&str> {
+        readme
+            .match_indices("](tables/")
+            .filter_map(|(i, m)| {
+                let rest = &readme[i + m.len()..];
+                rest.find(')').map(|end| &rest[..end])
+            })
+            .collect()
+    }
+
+    /// Every `.tables` file the bink README links exists, parses and holds a
+    /// table: the decoder lanes' checks stand on these. The README is the list,
+    /// so a page's file joins the check the day the README links it, and a
+    /// file nobody links (one a page author is still writing) stays out.
     #[test]
     fn the_pages_tables_files_parse() {
-        let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/native/bink/tables");
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return;
-        };
-        for entry in entries {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "tables") {
-                let text = std::fs::read_to_string(&path).unwrap();
-                if let Err(e) = parse(&text) {
-                    panic!("{}: {e}", path.display());
-                }
-            }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/native/bink");
+        let readme = std::fs::read_to_string(root.join("README.md"))
+            .unwrap_or_else(|e| panic!("{}: {e}", root.display()));
+        let linked = linked_tables(&readme);
+        assert!(linked.len() >= 3, "the README links {linked:?}");
+        for name in linked {
+            let path = root.join("tables").join(name);
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let tables = parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(!tables.is_empty(), "{}: no tables", path.display());
         }
+    }
+
+    #[test]
+    fn the_readme_links_are_read_whole() {
+        let readme = "| [a](a.md) | x | [tables/audio.tables](tables/audio.tables) |\n\
+                      [tables/v1.tables](tables/v1.tables) and (tables/not-a-link)";
+        assert_eq!(linked_tables(readme), vec!["audio.tables", "v1.tables"]);
     }
 }

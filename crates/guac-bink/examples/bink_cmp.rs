@@ -7,20 +7,22 @@
 //! ```
 //!
 //! A folder means every Bink file under it, found by its first bytes. One line
-//! a file (a track, for sound), then a total. Exit status: 0 when everything
-//! compared equal, 1 on any difference or error, 2 when nothing differed or
-//! failed but something was unsupported (a decoder not written yet), 64 on bad
-//! arguments. Nothing decoded is written anywhere.
+//! a file (a track, for sound), then a total. Exit status: 0 when something
+//! compared equal and nothing differed, failed or was unsupported, 1 on any
+//! difference or error, 2 when nothing differed or failed but something was
+//! unsupported (a decoder not written yet) or nothing compared at all (every
+//! track skipped), 64 on bad arguments. Nothing decoded is written anywhere.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use guac_bink::compare::tolerance_ok;
 use guac_bink::harness::{
-    self, AudioOutcome, BinkFile, DEFAULT_TOLERANCE, Options, Verdict, bink_files,
+    self, AudioOutcome, BinkFile, DEFAULT_STALL, DEFAULT_TOLERANCE, Options, Verdict, bink_files,
 };
 
 const USAGE: &str = "\
@@ -33,10 +35,14 @@ usage: bink_cmp <video|audio> <file or folder> [options]
   --track N         sound: only the track at position N (default every track)
   --tolerance F     sound: the largest difference still equal, in float units
                     (default 2e-5)
+  --stall N         seconds the reference may write nothing before it is
+                    stopped and called stalled (default 60)
   --reference-only  video: read the reference's frames without decoding ours
 
 References: GUAC_FFMPEG (default /opt/homebrew/bin/ffmpeg) for Bink 1 pictures
-and all sound, GUAC_BINK2_REF for Bink 2 pictures (no default).";
+and all sound, GUAC_BINK2_REF for Bink 2 pictures (no default), each from the
+environment or the repo's .env.dev. A picture that differs on a movie only RAD
+judges is marked so (the reference isn't the measure there).";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -66,7 +72,10 @@ fn parse(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
         jobs: 2,
         only: Vec::new(),
         track: None,
-        opts: Options::default(),
+        opts: Options {
+            env: harness::dev_env,
+            ..Options::default()
+        },
     };
     while let Some(flag) = raw.next() {
         let flag = flag.to_string_lossy().into_owned();
@@ -112,10 +121,17 @@ fn parse(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 args.opts.tolerance = value
                     .parse::<f64>()
                     .ok()
-                    .filter(|t| t.is_finite() && *t >= 0.0)
+                    .filter(|t| tolerance_ok(*t))
                     .ok_or_else(|| {
-                        format!("--tolerance takes a number of 0 or more, not {value:?}")
+                        format!("--tolerance takes a finite number of 0 or more, not {value:?}")
                     })?;
+            }
+            "--stall" => {
+                let n = number("--stall")?;
+                if n == 0 {
+                    return Err("--stall takes 1 or more".into());
+                }
+                args.opts.stall = Duration::from_secs(n as u64);
             }
             _ => {
                 return Err(format!(
@@ -166,7 +182,11 @@ fn run(args: &Args, file: &BinkFile, name: &str) -> Vec<(String, Verdict, u64)> 
     match args.mode {
         Mode::Video => {
             let r = harness::compare_video(&file.path, &args.opts);
-            vec![(r.line(name), r.verdict(), u64::from(r.compared))]
+            let mut line = r.line(name);
+            if r.for_rad() {
+                line.push_str(" (for RAD to judge: the reference isn't the measure here)");
+            }
+            vec![(line, r.verdict(), u64::from(r.compared))]
         }
         Mode::Audio => {
             let one = |track| {
@@ -247,6 +267,9 @@ fn main() -> ExitCode {
     if args.mode == Mode::Audio && args.opts.tolerance != DEFAULT_TOLERANCE {
         println!("tolerance {:e}", args.opts.tolerance);
     }
+    if args.opts.stall != DEFAULT_STALL {
+        println!("stall {} s", args.opts.stall.as_secs());
+    }
 
     let start = Instant::now();
     let next = AtomicUsize::new(0);
@@ -269,37 +292,41 @@ fn main() -> ExitCode {
         }
     });
     let t = tally.into_inner().unwrap_or_else(|p| p.into_inner());
-    let units = match args.mode {
-        Mode::Video => String::new(),
-        Mode::Audio => format!(", {} tracks", t.units),
-    };
-    // Reference only compares nothing: its "equal" is a frame count that held.
-    let equal = if args.opts.reference_only {
-        "counted right"
-    } else {
-        "equal"
-    };
     println!(
-        "total: {} files{units}: {} {equal}, {} differ, {} unsupported, {} skipped, {} errors; \
-         {} frames compared; {:.1} s",
-        files.len(),
-        t.equal,
-        t.differs,
-        t.unsupported,
-        t.skipped,
-        t.errors,
-        t.frames,
+        "{}; {:.1} s",
+        total_line(&t, files.len(), args.mode, args.opts.reference_only),
         start.elapsed().as_secs_f64()
     );
     ExitCode::from(exit_code(&t))
 }
 
-/// 1 on any difference or error, else 2 when something was unsupported, else
-/// 0. Skipped tracks count for nothing.
+/// The total, but its time.
+fn total_line(t: &Tally, files: usize, mode: Mode, reference_only: bool) -> String {
+    let units = match mode {
+        Mode::Video => String::new(),
+        Mode::Audio => format!(", {} tracks", t.units),
+    };
+    // Reference only compares nothing: its "equal" is a frame count that held,
+    // and its frames were only read.
+    let (equal, frames) = if reference_only {
+        ("counted right", "frames read")
+    } else {
+        ("equal", "frames compared")
+    };
+    format!(
+        "total: {files} files{units}: {} {equal}, {} differ, {} unsupported, {} skipped, {} \
+         errors; {} {frames}",
+        t.equal, t.differs, t.unsupported, t.skipped, t.errors, t.frames
+    )
+}
+
+/// 1 on any difference or error; else 2 when something was unsupported or
+/// nothing compared at all (every unit skipped, say a `--track` no file has);
+/// else 0. A skipped track beside an equal one counts for nothing.
 fn exit_code(t: &Tally) -> u8 {
     if t.differs + t.errors > 0 {
         1
-    } else if t.unsupported > 0 {
+    } else if t.unsupported > 0 || t.equal == 0 {
         2
     } else {
         0
@@ -348,6 +375,12 @@ mod tests {
         assert_eq!((a.jobs, a.track, a.opts.frames), (2, None, None));
         assert!(a.only.is_empty() && !a.opts.reference_only && a.opts.reference.is_none());
         assert_eq!(a.opts.tolerance, DEFAULT_TOLERANCE);
+        assert_eq!(a.opts.stall, DEFAULT_STALL);
+        // The usage text spells the defaults out, so it can't drift from them.
+        let shown = format!("(default {DEFAULT_TOLERANCE:e})");
+        assert!(USAGE.contains(&shown), "{shown}");
+        let shown = format!("(default {})", DEFAULT_STALL.as_secs());
+        assert!(USAGE.contains(&shown), "{shown}");
     }
 
     #[test]
@@ -362,9 +395,12 @@ mod tests {
             "--only",
             "KB2i,BIK",
             "--reference-only",
+            "--stall",
+            "5",
         ])
         .unwrap();
         assert_eq!((a.jobs, a.opts.frames), (6, Some(40)));
+        assert_eq!(a.opts.stall, Duration::from_secs(5));
         assert_eq!(a.only, vec!["KB2i".to_string(), "BIK".to_string()]);
         assert!(a.opts.reference_only);
         let a = args(&[
@@ -397,7 +433,12 @@ mod tests {
             &["audio", "x", "--reference-only"],
             &["audio", "x", "--tolerance", "-1"],
             &["audio", "x", "--tolerance", "NaN"],
+            &["audio", "x", "--tolerance", "inf"],
+            // a plain decimal that parses to infinity
+            &["audio", "x", "--tolerance", "1e309"],
             &["audio", "x", "--bogus", "1"],
+            &["video", "x", "--stall", "0"],
+            &["video", "x", "--stall", "1.5"],
         ] {
             assert!(args(bad).is_err(), "{bad:?} was taken");
         }
@@ -455,6 +496,33 @@ mod tests {
             (4, 1, 1, 1, 1, 9)
         );
         assert_eq!((d.differs, d.frames), (1, 3));
+        // Nothing compared, every unit skipped: no success.
+        let mut k = Tally::default();
+        k.add(Verdict::Skipped, 0);
+        k.add(Verdict::Skipped, 0);
+        assert_eq!(exit_code(&k), 2);
+    }
+
+    #[test]
+    fn the_total_says_compared_or_read() {
+        let mut t = Tally::default();
+        t.add(Verdict::Equal, 9);
+        t.add(Verdict::Unsupported, 0);
+        assert_eq!(
+            total_line(&t, 2, Mode::Video, false),
+            "total: 2 files: 1 equal, 0 differ, 1 unsupported, 0 skipped, 0 errors; 9 frames \
+             compared"
+        );
+        assert_eq!(
+            total_line(&t, 2, Mode::Video, true),
+            "total: 2 files: 1 counted right, 0 differ, 1 unsupported, 0 skipped, 0 errors; 9 \
+             frames read"
+        );
+        assert_eq!(
+            total_line(&t, 1, Mode::Audio, false),
+            "total: 1 files, 2 tracks: 1 equal, 0 differ, 1 unsupported, 0 skipped, 0 errors; 9 \
+             frames compared"
+        );
     }
 
     #[test]
@@ -481,6 +549,9 @@ mod tests {
         let files = bink_files(&s.0).unwrap();
         assert_eq!(files.len(), 2);
         let mut a = args(&["audio", "x"]).unwrap();
+        // Sound and pictures from Homebrew's FFmpeg (or GUAC_FFMPEG), not the
+        // repo's .env.dev: every answer here comes before a reference starts.
+        a.opts.env = harness::process_env;
         let lines = run(&a, &files[1], "two.bk2");
         assert_eq!(lines.len(), 2);
         assert!(

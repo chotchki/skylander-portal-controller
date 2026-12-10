@@ -5,8 +5,9 @@
 //!
 //! The file is read one frame's range at a time and the reference's stdout one
 //! frame (or one packet's samples) at a time, so neither is ever whole in
-//! memory, and nothing decoded is written anywhere. The comparing itself is
-//! [`crate::compare`]'s. Two front ends call [`compare_video`] and
+//! memory, and nothing decoded is written anywhere. A reference that goes quiet
+//! is stopped after [`Options::stall`], so no run waits forever. The comparing
+//! itself is [`crate::compare`]'s. Two front ends call [`compare_video`] and
 //! [`compare_audio`]: the `#[ignore]`d disc tests and `examples/bink_cmp.rs`.
 
 use std::ffi::{OsStr, OsString};
@@ -15,12 +16,15 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::audio::{self, AudioDecoder};
 use crate::compare::{FrameDiff, RawLayout, ShapeMismatch, SoundCompare, SoundDiff, compare_frame};
 use crate::container::{FrameParts, Header};
-use crate::error::{Error, Family, Kind, Layer};
+use crate::error::{Error, Family, Kind};
 use crate::video::{self, VideoDecoder};
 
 /// Names stock FFmpeg, the reference for Bink 1 pictures and for every audio
@@ -39,6 +43,13 @@ const STDERR_KEPT: usize = 4096;
 /// Bytes of sound drained past our stream's end before the count is called a
 /// lower bound: 16 million values, far past any plausible overrun.
 const AUDIO_DRAIN_CAP: u64 = 64 << 20;
+/// How long a reference may write nothing, or linger once its output ends,
+/// before it is stopped and called stalled. A bound between bytes, not on the
+/// whole run: a slow reference that keeps writing never meets it.
+pub const DEFAULT_STALL: Duration = Duration::from_secs(60);
+/// The most the stdout reader hands over at once; with two in the channel and
+/// one being read, the reader holds at most three.
+const CHUNK: usize = 64 << 10;
 
 /// A reference program and its arguments, run directly (never through a
 /// shell, so a path with spaces stays one argument).
@@ -132,6 +143,26 @@ pub fn process_env(key: &str) -> Option<OsString> {
     std::env::var_os(key)
 }
 
+/// The repo's dev convention (docs/native/guacamole-dev-env.md): the process
+/// environment, else `.env.dev` at the repo root. The front ends' [`Env`]; the
+/// library's default stays [`process_env`], so it reads no file of its own.
+pub fn dev_env(key: &str) -> Option<OsString> {
+    process_env(key).or_else(|| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.env.dev");
+        let text = std::fs::read_to_string(path).ok()?;
+        dotenv_value(&text, key).map(OsString::from)
+    })
+}
+
+/// `key`'s value in `.env.dev` text as the repo's other disc tests read it:
+/// the first `key=value` line, both sides trimmed, double quotes taken off.
+fn dotenv_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (k, v) = line.trim().split_once('=')?;
+        (k.trim() == key).then(|| v.trim().trim_matches('"').to_owned())
+    })
+}
+
 fn key(env: Env, name: &str) -> Option<OsString> {
     env(name).filter(|v| !v.is_empty())
 }
@@ -168,8 +199,12 @@ pub struct Options {
     /// Video only: read the reference's frames without decoding ours, which
     /// checks the reference and the harness's framing on a real file.
     pub reference_only: bool,
-    /// Sound only: the largest difference, in float units, still equal.
+    /// Sound only: the largest difference, in float units, still equal; a
+    /// finite number of 0 or more ([`crate::compare::tolerance_ok`]).
     pub tolerance: f64,
+    /// How long the reference may write nothing, or linger once its output
+    /// ends, before it is stopped and the run answers that it stalled.
+    pub stall: Duration,
 }
 
 impl Default for Options {
@@ -180,6 +215,7 @@ impl Default for Options {
             env: process_env,
             reference_only: false,
             tolerance: DEFAULT_TOLERANCE,
+            stall: DEFAULT_STALL,
         }
     }
 }
@@ -240,6 +276,37 @@ impl fmt::Display for MovieInfo {
     }
 }
 
+/// What a movie's pictures are measured against, by family, revision and size
+/// (docs/native/bink/README.md, What the decoder is checked against; design
+/// decision 5, as AW.2 measured the references).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Measure {
+    /// The reference program's planes, byte for byte: every Bink 1 movie
+    /// (stock FFmpeg), Bink 2 revision `g` but the 32 by 32 placeholders and
+    /// `i` at 1280 by 720 (the Bink 2 reference).
+    Reference,
+    /// The Bink 2 reference's keyframes and nothing after: revision `f`,
+    /// whose inter frames it gets wrong.
+    KeyframesOnly,
+    /// RAD's converter alone (AW.13, AW.14): every other Bink 2 shape, `i`
+    /// at 1024 by 576 and the 32 by 32 `g` among them, and any size no disc
+    /// has measured. A first difference from the reference is where to look,
+    /// not a failure.
+    Rad,
+}
+
+impl MovieInfo {
+    pub fn measure(&self) -> Measure {
+        match (self.family, self.revision, self.width, self.height) {
+            (Family::Bink1, ..) => Measure::Reference,
+            (Family::Bink2, b'f', ..) => Measure::KeyframesOnly,
+            (Family::Bink2, b'g', w, h) if (w, h) != (32, 32) => Measure::Reference,
+            (Family::Bink2, b'i', 1280, 720) => Measure::Reference,
+            _ => Measure::Rad,
+        }
+    }
+}
+
 fn refused_by_name(e: &Error) -> bool {
     matches!(
         e.kind(),
@@ -285,25 +352,42 @@ pub enum VideoOutcome {
         shape: ShapeMismatch,
     },
     /// The reference's stream ended `partial` bytes into frame `frames`,
-    /// `expected` having been asked for.
+    /// `expected` having been asked for. A difference when it exited cleanly,
+    /// an error when it didn't (`clean`): a crash is the reference failing.
     ReferenceShort {
         frames: u32,
         partial: usize,
         expected: u32,
+        clean: bool,
         exit: String,
         stderr: String,
     },
     /// The reference gave this much more after the header's last frame; at
-    /// least this much when `at_least` (it was stopped).
+    /// least this much when `at_least` (it was stopped, which counts as
+    /// clean). Named by frame count either way; an error when it then exited
+    /// badly (`clean`), as [`ReferenceShort`](Self::ReferenceShort).
     ReferenceLong {
         frames: u32,
         extra_frames: u64,
         extra_bytes: u64,
         at_least: bool,
+        clean: bool,
+        exit: String,
+        stderr: String,
     },
-    /// The reference gave every frame, then exited with an error.
+    /// The reference gave every frame and nothing more, then exited with an
+    /// error.
     ReferenceFailed {
         exit: String,
+        stderr: String,
+    },
+    /// The reference wrote nothing, or wouldn't exit once its output ended,
+    /// for `after` ([`Options::stall`]) once it had given `frames` whole
+    /// frames and `partial` bytes of another; it was stopped.
+    ReferenceStalled {
+        frames: u64,
+        partial: u64,
+        after: Duration,
         stderr: String,
     },
     /// No reference to run: its key is unset or the program wouldn't start.
@@ -323,16 +407,31 @@ impl VideoOutcome {
             VideoOutcome::Equal { .. } | VideoOutcome::Counted { .. } => Verdict::Equal,
             VideoOutcome::Unsupported(_) => Verdict::Unsupported,
             VideoOutcome::Ours(e) if refused_by_name(e) => Verdict::Unsupported,
+            VideoOutcome::ReferenceShort { clean: false, .. }
+            | VideoOutcome::ReferenceLong { clean: false, .. } => Verdict::Error,
             VideoOutcome::Differs { .. }
             | VideoOutcome::Shape { .. }
             | VideoOutcome::ReferenceShort { .. }
             | VideoOutcome::ReferenceLong { .. } => Verdict::Differs,
             VideoOutcome::ReferenceFailed { .. }
+            | VideoOutcome::ReferenceStalled { .. }
             | VideoOutcome::NoReference(_)
             | VideoOutcome::Ours(_)
             | VideoOutcome::Container(_)
             | VideoOutcome::Io(_) => Verdict::Error,
         }
+    }
+}
+
+fn seconds(after: Duration) -> String {
+    format!("{:.1} s", after.as_secs_f64())
+}
+
+fn frames_and_bytes(frames: u64, partial: u64) -> String {
+    if partial > 0 {
+        format!("{frames} frames and {partial} bytes of another")
+    } else {
+        format!("{frames} frames")
     }
 }
 
@@ -358,12 +457,13 @@ impl fmt::Display for VideoOutcome {
                 expected,
                 exit,
                 stderr,
+                ..
             } => {
-                write!(f, "the reference ended after {frames} frames")?;
-                if *partial > 0 {
-                    write!(f, " and {partial} bytes of another")?;
-                }
-                write!(f, " where {expected} were asked for ({exit})")?;
+                write!(
+                    f,
+                    "the reference ended after {} where {expected} were asked for ({exit})",
+                    frames_and_bytes(u64::from(*frames), *partial as u64)
+                )?;
                 with_stderr(f, stderr)
             }
             VideoOutcome::ReferenceLong {
@@ -371,6 +471,9 @@ impl fmt::Display for VideoOutcome {
                 extra_frames,
                 extra_bytes,
                 at_least,
+                clean,
+                exit,
+                stderr,
             } => {
                 let more = if *at_least { "at least " } else { "" };
                 write!(
@@ -381,10 +484,29 @@ impl fmt::Display for VideoOutcome {
                 if *extra_bytes > 0 {
                     write!(f, " and {extra_bytes} bytes")?;
                 }
-                write!(f, " where the header has {frames}")
+                write!(f, " where the header has {frames}")?;
+                if !clean {
+                    write!(f, " ({exit})")?;
+                    with_stderr(f, stderr)?;
+                }
+                Ok(())
             }
             VideoOutcome::ReferenceFailed { exit, stderr } => {
                 write!(f, "the reference gave every frame, then {exit}")?;
+                with_stderr(f, stderr)
+            }
+            VideoOutcome::ReferenceStalled {
+                frames,
+                partial,
+                after,
+                stderr,
+            } => {
+                write!(
+                    f,
+                    "the reference stalled: nothing for {} after {}, so it was stopped",
+                    seconds(*after),
+                    frames_and_bytes(*frames, *partial)
+                )?;
                 with_stderr(f, stderr)
             }
             VideoOutcome::NoReference(why) => write!(f, "no reference: {why}"),
@@ -409,6 +531,24 @@ pub struct VideoReport {
 impl VideoReport {
     pub fn verdict(&self) -> Verdict {
         self.outcome.verdict()
+    }
+
+    /// A picture differing where the reference can't settle it: any frame of
+    /// a movie [`Measure::Rad`] judges, or past frame 0 of a
+    /// [`Measure::KeyframesOnly`] one. It says where to look; RAD's frames say
+    /// which side is right (AW.13, AW.14). Frame 0 stands for the keyframes,
+    /// since the run stops at the first difference and frame 0 is a keyframe
+    /// on every disc file; a later keyframe of an `f` movie that differs is
+    /// excused too.
+    pub fn for_rad(&self) -> bool {
+        let Some(m) = self.movie else {
+            return false;
+        };
+        match (&self.outcome, m.measure()) {
+            (VideoOutcome::Differs { .. }, Measure::Rad) => true,
+            (VideoOutcome::Differs { frame, .. }, Measure::KeyframesOnly) => *frame > 0,
+            _ => false,
+        }
     }
 
     /// One line: `name`, the movie's tag and size, frames compared of the
@@ -448,6 +588,14 @@ pub enum AudioOutcome {
         exit: String,
         stderr: String,
     },
+    /// The reference wrote nothing, or wouldn't exit once its output ended,
+    /// for `after` ([`Options::stall`]) once it had given `values` whole
+    /// values; it was stopped.
+    ReferenceStalled {
+        values: u64,
+        after: Duration,
+        stderr: String,
+    },
     NoReference(String),
     /// The file has no track at that position.
     NoTrack {
@@ -468,6 +616,7 @@ impl AudioOutcome {
             AudioOutcome::NoTrack { .. } => Verdict::Skipped,
             AudioOutcome::Differs { .. } => Verdict::Differs,
             AudioOutcome::ReferenceFailed { .. }
+            | AudioOutcome::ReferenceStalled { .. }
             | AudioOutcome::NoReference(_)
             | AudioOutcome::Ours(_)
             | AudioOutcome::Container(_)
@@ -510,6 +659,19 @@ impl fmt::Display for AudioOutcome {
             }
             AudioOutcome::ReferenceFailed { exit, stderr } => {
                 write!(f, "the reference {exit}")?;
+                with_stderr(f, stderr)
+            }
+            AudioOutcome::ReferenceStalled {
+                values,
+                after,
+                stderr,
+            } => {
+                write!(
+                    f,
+                    "the reference stalled: nothing for {} after {values} values, so it was \
+                     stopped",
+                    seconds(*after)
+                )?;
                 with_stderr(f, stderr)
             }
             AudioOutcome::NoReference(why) => write!(f, "no reference: {why}"),
@@ -590,17 +752,14 @@ impl Movie {
                 .take(want)
                 .read_to_end(&mut head)
                 .map_err(io)?;
-            match Header::read(&head) {
+            match Header::read(&head, len) {
                 Ok(h) => break h,
+                // The reader asks only past what it holds and never past the
+                // file's length (a cut-off file is its own refusal); a read
+                // that came back short asks again for the same.
                 Err(e) => match e.needs_more() {
-                    Some(total) if total <= len && total > head.len() as u64 => want = total,
-                    // The file is shorter than its own header says.
-                    Some(_) => {
-                        return Err(Stop::Refused(
-                            Error::new(Layer::Container, e.field(), Kind::Truncated).at_byte(len),
-                        ));
-                    }
-                    None => return Err(Stop::Refused(e)),
+                    Some(total) if total > head.len() as u64 => want = total,
+                    _ => return Err(Stop::Refused(e)),
                 },
             }
         };
@@ -611,14 +770,12 @@ impl Movie {
         })
     }
 
-    /// Frame `i`'s packets, read from its range alone. A file cut short gives
-    /// fewer bytes, which the split refuses naming the frame.
+    /// Frame `i`'s packets, read from its range alone. A frame the file is cut
+    /// inside is refused by its range, naming the frame; a read that comes back
+    /// short (the file shrank) by the split.
     fn frame(&mut self, i: u32) -> Result<FrameParts<'_>, Stop> {
         let io = |e: io::Error| Stop::Io(e.to_string());
-        let range = self
-            .header
-            .frame_range(i)
-            .expect("the runner asks only for frames the header has");
+        let range = self.header.frame_range(i).map_err(Stop::Refused)?;
         self.file.seek(SeekFrom::Start(range.start)).map_err(io)?;
         self.buf.clear();
         self.file
@@ -634,6 +791,9 @@ impl Movie {
 struct Finished {
     status: Option<ExitStatus>,
     stderr: String,
+    /// It hadn't exited within the stall bound of its output ending, and was
+    /// stopped.
+    stalled: bool,
 }
 
 impl Finished {
@@ -650,32 +810,94 @@ impl Finished {
     }
 }
 
-/// A running reference: its stdout read here, its stderr on a thread so a
-/// chatty reference never blocks. Dropped unfinished, it is killed.
+/// One piece of the reference's stdout, from its reader thread.
+enum Chunk {
+    Data(Vec<u8>),
+    End,
+    Failed(io::Error),
+}
+
+/// Why a read of the reference's output came back short of what was asked,
+/// other than the stream's end.
+enum Halt {
+    Io(io::Error),
+    /// Nothing arrived for the stall bound, `got` bytes into this read.
+    Stalled {
+        got: u64,
+    },
+}
+
+/// A running reference, its stdout and stderr each read on a thread of their
+/// own, so a quiet reference is waited for with a deadline and a chatty one
+/// never blocks. On unix it runs in a process group of its own, so stopping it
+/// stops what it started too (a wrapper's decoder, a child holding the pipe).
+/// Its threads are never joined, each ending with the last holder of its pipe,
+/// and dropped unfinished it is stopped.
 struct Reference {
     child: Child,
-    stdout: Option<ChildStdout>,
-    stderr: Option<JoinHandle<Vec<u8>>>,
+    stdout: Option<Receiver<Chunk>>,
+    /// The chunk being handed out and how much of it went already.
+    carry: Vec<u8>,
+    carry_at: usize,
+    ended: bool,
+    /// The first [`STDERR_KEPT`] bytes of stderr, as they arrive.
+    stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_reader: JoinHandle<()>,
+    stall: Duration,
     done: bool,
 }
 
+/// The stdout reader: chunks over a channel two deep, so a stalled reader
+/// holds at most three and the reference blocks once we stop taking them.
+fn pump(mut out: ChildStdout, tx: SyncSender<Chunk>) {
+    loop {
+        let mut chunk = vec![0u8; CHUNK];
+        let sent = match out.read(&mut chunk) {
+            Ok(0) => {
+                let _ = tx.send(Chunk::End);
+                return;
+            }
+            Ok(n) => {
+                chunk.truncate(n);
+                tx.send(Chunk::Data(chunk))
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => {
+                let _ = tx.send(Chunk::Failed(e));
+                return;
+            }
+        };
+        if sent.is_err() {
+            // The run is over and nobody reads; dropping `out` closes the pipe.
+            return;
+        }
+    }
+}
+
 impl Reference {
-    fn start(cmd: &RefCommand) -> io::Result<Reference> {
-        let mut child = Command::new(&cmd.program)
+    fn start(cmd: &RefCommand, stall: Duration) -> io::Result<Reference> {
+        let mut command = Command::new(&cmd.program);
+        command
             .args(&cmd.args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let stdout = child.stdout.take();
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn()?;
+        let out = child.stdout.take().expect("stdout is piped");
+        let (tx, rx) = mpsc::sync_channel(2);
+        thread::spawn(move || pump(out, tx));
         let mut err = child.stderr.take().expect("stderr is piped");
-        let stderr = thread::spawn(move || {
-            let mut kept = Vec::new();
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&stderr);
+        let stderr_reader = thread::spawn(move || {
             let mut chunk = [0u8; 4096];
             loop {
                 match err.read(&mut chunk) {
                     Ok(0) => break,
                     Ok(n) => {
+                        let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
                         let room = STDERR_KEPT.saturating_sub(kept.len());
                         kept.extend_from_slice(&chunk[..n.min(room)]);
                     }
@@ -683,78 +905,144 @@ impl Reference {
                     Err(_) => break,
                 }
             }
-            kept
         });
         Ok(Reference {
             child,
-            stdout,
-            stderr: Some(stderr),
+            stdout: Some(rx),
+            carry: Vec::new(),
+            carry_at: 0,
+            ended: false,
+            stderr,
+            stderr_reader,
+            stall,
             done: false,
         })
     }
 
     /// Reads until `buf` is full or the stream ends; answers the bytes read.
-    fn read_full(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let Some(out) = self.stdout.as_mut() else {
-            return Ok(0);
-        };
+    /// Waits at most the stall bound for each piece.
+    fn read_full(&mut self, buf: &mut [u8]) -> Result<usize, Halt> {
         let mut got = 0;
         while got < buf.len() {
-            match out.read(&mut buf[got..]) {
-                Ok(0) => break,
-                Ok(n) => got += n,
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
+            if self.carry_at < self.carry.len() {
+                let n = (self.carry.len() - self.carry_at).min(buf.len() - got);
+                buf[got..got + n].copy_from_slice(&self.carry[self.carry_at..self.carry_at + n]);
+                self.carry_at += n;
+                got += n;
+                continue;
+            }
+            if self.ended {
+                break;
+            }
+            let Some(rx) = self.stdout.as_ref() else {
+                break;
+            };
+            match rx.recv_timeout(self.stall) {
+                Ok(Chunk::Data(d)) => {
+                    self.carry = d;
+                    self.carry_at = 0;
+                }
+                Ok(Chunk::End) | Err(RecvTimeoutError::Disconnected) => self.ended = true,
+                Ok(Chunk::Failed(e)) => return Err(Halt::Io(e)),
+                Err(RecvTimeoutError::Timeout) => return Err(Halt::Stalled { got: got as u64 }),
             }
         }
         Ok(got)
     }
 
     /// Reads and drops what is left, up to `cap` bytes: how many there were,
-    /// and whether the cap came first.
-    fn drain(&mut self, cap: u64) -> io::Result<(u64, bool)> {
+    /// and whether the cap came first. A stall counts every byte drained.
+    fn drain(&mut self, cap: u64) -> Result<(u64, bool), Halt> {
         let mut scratch = vec![0u8; 1 << 16];
         let mut total = 0u64;
+        let stalled = |total: u64| {
+            move |h| match h {
+                Halt::Stalled { got } => Halt::Stalled { got: total + got },
+                h => h,
+            }
+        };
         while total < cap {
             let n = scratch.len().min((cap - total) as usize);
-            let got = self.read_full(&mut scratch[..n])?;
+            let got = self.read_full(&mut scratch[..n]).map_err(stalled(total))?;
             total += got as u64;
             if got < n {
                 return Ok((total, false));
             }
         }
         // At the cap: one byte more says whether the stream really ends here.
-        let more = self.read_full(&mut scratch[..1])?;
+        let more = self.read_full(&mut scratch[..1]).map_err(stalled(total))?;
         Ok((total, more > 0))
     }
 
-    /// Waits for the reference, whose stdout has ended or which was killed.
+    /// The stderr kept so far, without waiting for more.
+    fn stderr_now(&self) -> String {
+        let kept = self.stderr.lock().unwrap_or_else(PoisonError::into_inner);
+        String::from_utf8_lossy(&kept).into_owned()
+    }
+
+    /// Kills the reference's process group and the reference, which isn't
+    /// reaped yet, so its id still names its group.
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", "--", &format!("-{}", self.child.id())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = self.child.kill();
+    }
+
+    /// Waits for a reference whose stdout has ended, within the stall bound;
+    /// past it the reference is stopped and called stalled. Then waits for its
+    /// stderr to end within the bound again, and keeps what came if it
+    /// doesn't (a child of the reference may hold it).
     fn finish(mut self) -> Finished {
         self.stdout = None;
-        let status = self.child.wait().ok();
-        let stderr = self
-            .stderr
-            .take()
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
+        let deadline = Instant::now() + self.stall;
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(s)) => break Some(s),
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                Ok(None) => {
+                    self.kill();
+                    let status = self.child.wait().ok();
+                    self.done = true;
+                    return Finished {
+                        status,
+                        stderr: self.stderr_now(),
+                        stalled: true,
+                    };
+                }
+                Err(_) => break None,
+            }
+        };
         self.done = true;
+        let deadline = Instant::now() + self.stall;
+        while !self.stderr_reader.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         Finished {
             status,
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            stderr: self.stderr_now(),
+            stalled: false,
         }
     }
 
-    /// Stops a reference that may still be writing.
-    fn stop(mut self) {
-        let _ = self.child.kill();
-        let _ = self.finish();
+    /// Stops a reference that may still be writing, or that stalled, and
+    /// answers the stderr it gave.
+    fn stop(mut self) -> String {
+        self.kill();
+        let _ = self.child.wait();
+        self.done = true;
+        self.stderr_now()
     }
 }
 
 impl Drop for Reference {
     fn drop(&mut self) {
         if !self.done {
-            let _ = self.child.kill();
+            self.kill();
             let _ = self.child.wait();
         }
     }
@@ -818,9 +1106,10 @@ fn run_video(
         }
     }
     let layout = RawLayout::yuv420p(info.width as usize, info.height as usize);
+    let len = layout.frame_len() as u64;
     let want = opts.frames.map_or(info.frames, |n| n.min(info.frames));
     let stopped = want < info.frames;
-    let mut reference = match Reference::start(&cmd) {
+    let mut reference = match Reference::start(&cmd, opts.stall) {
         Ok(r) => r,
         Err(e) => {
             return VideoOutcome::NoReference(format!(
@@ -828,6 +1117,13 @@ fn run_video(
                 cmd.program.to_string_lossy()
             ));
         }
+    };
+    // `bytes` given past frame `frames`'s start when it went quiet.
+    let stalled = |reference: Reference, frames: u64, bytes: u64| VideoOutcome::ReferenceStalled {
+        frames: frames + bytes / len,
+        partial: bytes % len,
+        after: opts.stall,
+        stderr: reference.stop(),
     };
     let mut theirs = vec![0u8; layout.frame_len()];
     for i in 0..want {
@@ -848,14 +1144,26 @@ fn run_video(
         };
         let got = match reference.read_full(&mut theirs) {
             Ok(n) => n,
-            Err(e) => return VideoOutcome::NoReference(format!("reading its output: {e}")),
+            Err(Halt::Io(e)) => {
+                return VideoOutcome::NoReference(format!("reading its output: {e}"));
+            }
+            Err(Halt::Stalled { got }) => return stalled(reference, u64::from(i), got),
         };
         if got < theirs.len() {
             let end = reference.finish();
+            if end.stalled {
+                return VideoOutcome::ReferenceStalled {
+                    frames: u64::from(i),
+                    partial: got as u64,
+                    after: opts.stall,
+                    stderr: end.stderr,
+                };
+            }
             return VideoOutcome::ReferenceShort {
                 frames: i,
                 partial: got,
                 expected: want,
+                clean: end.ok(),
                 exit: end.exit(),
                 stderr: end.stderr,
             };
@@ -880,29 +1188,45 @@ fn run_video(
         reference.stop();
         return done(true);
     }
-    let len = layout.frame_len() as u64;
     let cap = len * u64::from(info.frames.max(16));
     let (extra, at_least) = match reference.drain(cap) {
         Ok(d) => d,
-        Err(e) => return VideoOutcome::NoReference(format!("reading its output: {e}")),
+        Err(Halt::Io(e)) => return VideoOutcome::NoReference(format!("reading its output: {e}")),
+        Err(Halt::Stalled { got }) => return stalled(reference, u64::from(info.frames), got),
     };
-    if at_least {
-        reference.stop();
+    let (clean, exit, stderr) = if at_least {
+        // Stopped at the cap by us: its exit says nothing.
+        let stderr = reference.stop();
+        (true, "was stopped".to_string(), stderr)
     } else {
         let end = reference.finish();
+        if end.stalled {
+            return VideoOutcome::ReferenceStalled {
+                frames: u64::from(info.frames) + extra / len,
+                partial: extra % len,
+                after: opts.stall,
+                stderr: end.stderr,
+            };
+        }
         if extra == 0 && !end.ok() {
             return VideoOutcome::ReferenceFailed {
                 exit: end.exit(),
                 stderr: end.stderr,
             };
         }
-    }
+        (end.ok(), end.exit(), end.stderr)
+    };
     if extra > 0 {
+        // Named by frame count whatever the exit (AW.8's Verify); the exit
+        // decides only the verdict.
         return VideoOutcome::ReferenceLong {
             frames: info.frames,
             extra_frames: extra / len,
             extra_bytes: extra % len,
             at_least,
+            clean,
+            exit,
+            stderr,
         };
     }
     done(false)
@@ -967,9 +1291,11 @@ fn run_audio(
         Err(e) if refused_by_name(&e) => return AudioOutcome::Unsupported(e),
         Err(e) => return AudioOutcome::Ours(e),
     };
+    // Before the reference starts, so a tolerance it refuses spawns nothing.
+    let mut cmp = SoundCompare::new(decoder.channels(), opts.tolerance);
     let want = opts.frames.map_or(info.frames, |n| n.min(info.frames));
     let stopped = want < info.frames;
-    let mut reference = match Reference::start(&cmd) {
+    let mut reference = match Reference::start(&cmd, opts.stall) {
         Ok(r) => r,
         Err(e) => {
             return AudioOutcome::NoReference(format!(
@@ -978,7 +1304,11 @@ fn run_audio(
             ));
         }
     };
-    let mut cmp = SoundCompare::new(decoder.channels(), opts.tolerance);
+    let stalled = |reference: Reference, values: u64| AudioOutcome::ReferenceStalled {
+        values,
+        after: opts.stall,
+        stderr: reference.stop(),
+    };
     let (mut ours, mut bytes, mut theirs) = (Vec::new(), Vec::new(), Vec::new());
     let (mut ours_total, mut theirs_total) = (0u64, 0u64);
     let (mut first_frame, mut ended_in, mut stray) = (None, None, 0u64);
@@ -998,8 +1328,11 @@ fn run_audio(
                 bytes.resize(ours.len() * 4, 0);
                 let got = match reference.read_full(&mut bytes) {
                     Ok(n) => n,
-                    Err(e) => {
+                    Err(Halt::Io(e)) => {
                         return AudioOutcome::NoReference(format!("reading its output: {e}"));
+                    }
+                    Err(Halt::Stalled { got }) => {
+                        return stalled(reference, theirs_total + got / 4);
                     }
                 };
                 let whole = got / 4;
@@ -1027,7 +1360,10 @@ fn run_audio(
         if ended_in.is_none() {
             let (extra, cut) = match reference.drain(AUDIO_DRAIN_CAP) {
                 Ok(d) => d,
-                Err(e) => return AudioOutcome::NoReference(format!("reading its output: {e}")),
+                Err(Halt::Io(e)) => {
+                    return AudioOutcome::NoReference(format!("reading its output: {e}"));
+                }
+                Err(Halt::Stalled { got }) => return stalled(reference, theirs_total + got / 4),
             };
             theirs_total += extra / 4;
             stray = extra % 4;
@@ -1037,6 +1373,13 @@ fn run_audio(
             reference.stop();
         } else {
             let end = reference.finish();
+            if end.stalled {
+                return AudioOutcome::ReferenceStalled {
+                    values: theirs_total,
+                    after: opts.stall,
+                    stderr: end.stderr,
+                };
+            }
             if !end.ok() {
                 return AudioOutcome::ReferenceFailed {
                     exit: end.exit(),
@@ -1088,7 +1431,8 @@ impl BinkFile {
 
 /// Every file under the folder `root` whose first three bytes are `BIK` or
 /// `KB2`, whatever its name (a `.mov`, a `.bk2` or an `.avi` on the discs),
-/// sorted by path, symlinks not followed. A `root` that is a file is taken
+/// sorted by path. Symlinks are not followed: a loop or a dangling link under
+/// a dump folder would otherwise end the walk. A `root` that is a file is taken
 /// whatever it holds, so a single non-Bink file gets the header reader's
 /// refusal instead of silence.
 pub fn bink_files(root: &Path) -> io::Result<Vec<BinkFile>> {
@@ -1122,6 +1466,7 @@ mod tests {
     use super::*;
     use crate::compare::{Mismatch, PlaneDiff, PlaneName};
     use crate::container::AudioPacket;
+    use crate::error::Layer;
     use crate::fixtures::{AudioSpec, FrameSpec, Movie as MovieSpec, TrackSpec};
     use crate::frame::{Frame, Plane};
 
@@ -1394,7 +1739,10 @@ mod tests {
                 frames: 5,
                 extra_frames: 2,
                 extra_bytes: 7,
-                at_least: false
+                at_least: false,
+                clean: true,
+                exit: "exited cleanly".into(),
+                stderr: String::new(),
             },
             "{}",
             r.line("m")
@@ -1427,13 +1775,48 @@ mod tests {
                 frames: 5,
                 extra_frames: 16,
                 extra_bytes: 0,
-                at_least: true
+                at_least: true,
+                clean: true,
+                exit: "was stopped".into(),
+                stderr: String::new(),
             },
             "{}",
             r.line("m")
         );
+        assert_eq!(r.verdict(), Verdict::Differs);
         assert!(
             r.line("m").contains("at least 21 frames"),
+            "{}",
+            r.line("m")
+        );
+    }
+
+    #[test]
+    fn a_reference_exactly_at_the_drain_cap_is_counted_exactly() {
+        // Video's cap is the frame length times max(frames, 16): 16 extra
+        // frames fill it exactly, and the probe byte past it finds the end.
+        let mut refs = reference_frames(&SEEDS);
+        refs.extend(reference_frames(&[9; 16]));
+        let (_s, movie, opts) = setup(&refs);
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        assert!(
+            matches!(
+                r.outcome,
+                VideoOutcome::ReferenceLong {
+                    frames: 5,
+                    extra_frames: 16,
+                    extra_bytes: 0,
+                    at_least: false,
+                    clean: true,
+                    ..
+                }
+            ),
+            "{}",
+            r.line("m")
+        );
+        assert!(
+            r.line("m")
+                .ends_with("the reference ran long: 21 frames where the header has 5"),
             "{}",
             r.line("m")
         );
@@ -1533,6 +1916,271 @@ mod tests {
         assert!(r.line("m").ends_with(": it broke"), "{}", r.line("m"));
     }
 
+    /// `/bin/sh -c script sh <file>`: a reference that is a shell script over
+    /// prepared bytes.
+    fn script_ref(script: &str, file: &Path) -> RefCommand {
+        RefCommand::new(
+            "/bin/sh",
+            [
+                OsStr::new("-c"),
+                OsStr::new(script),
+                OsStr::new("sh"),
+                file.as_os_str(),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_reference_that_fails_short_is_an_error_not_a_difference() {
+        // A Bink 2 reference that isn't one: it says so and gives nothing. The
+        // count is still named, but a crash is the reference failing, the same
+        // verdict sound gives it.
+        let s = Scratch::new();
+        let movie = s.put("m.bik", &video_movie(Family::Bink1, b'i', &SEEDS));
+        let refs = s.put("r", &reference_frames(&SEEDS));
+        for (script, frames) in [
+            ("echo 'Decoder (codec bink2) not found' >&2; exit 1", 0),
+            (
+                "head -c $(( 2 * 2160 )) \"$1\"; echo 'Decoder (codec bink2) not found' >&2; exit 3",
+                2,
+            ),
+        ] {
+            let opts = Options {
+                reference: Some(script_ref(script, &refs)),
+                ..Options::default()
+            };
+            let r = compare_video_with(&movie, &opts, &open_fake);
+            let VideoOutcome::ReferenceShort {
+                frames: got, clean, ..
+            } = &r.outcome
+            else {
+                panic!("{}", r.line("m"))
+            };
+            assert_eq!((*got, *clean), (frames, false));
+            assert_eq!(r.verdict(), Verdict::Error);
+            assert!(
+                r.line("m").ends_with(": Decoder (codec bink2) not found"),
+                "{}",
+                r.line("m")
+            );
+        }
+        let (_s, amovie, mut opts) = audio_setup(&[], None);
+        opts.reference = Some(script_ref(
+            "echo 'Decoder (codec bink2) not found' >&2; exit 1",
+            &refs,
+        ));
+        let r = compare_audio_with(&amovie, 1, &opts, &open_fake_audio);
+        assert!(
+            matches!(r.outcome, AudioOutcome::ReferenceFailed { .. }),
+            "{}",
+            r.line("m")
+        );
+        assert_eq!(r.verdict(), Verdict::Error);
+    }
+
+    #[test]
+    fn a_long_reference_that_then_fails_is_named_long_and_an_error() {
+        // Named by frame count (AW.8's Verify); the failed exit decides the
+        // verdict.
+        let s = Scratch::new();
+        let movie = s.put("m.bik", &video_movie(Family::Bink1, b'i', &SEEDS));
+        let mut refs = reference_frames(&SEEDS);
+        refs.extend(reference_frames(&[9]));
+        let refs = s.put("r", &refs);
+        let opts = Options {
+            reference: Some(script_ref("cat \"$1\"; echo it broke >&2; exit 3", &refs)),
+            ..Options::default()
+        };
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        let VideoOutcome::ReferenceLong {
+            frames,
+            extra_frames,
+            extra_bytes,
+            at_least,
+            clean,
+            ..
+        } = &r.outcome
+        else {
+            panic!("{}", r.line("m"))
+        };
+        assert_eq!(
+            (*frames, *extra_frames, *extra_bytes, *at_least, *clean),
+            (5, 1, 0, false, false)
+        );
+        assert_eq!(r.verdict(), Verdict::Error);
+        assert!(
+            r.line("m").ends_with(
+                "the reference ran long: 6 frames where the header has 5 (exited with exit \
+                 status: 3): it broke"
+            ),
+            "{}",
+            r.line("m")
+        );
+    }
+
+    #[test]
+    fn a_short_reference_under_a_limit_names_the_limit_and_its_first_said_line() {
+        let s = Scratch::new();
+        let movie = s.put("m.bik", &video_movie(Family::Bink1, b'i', &SEEDS));
+        let refs = s.put("r", &reference_frames(&SEEDS[..2]));
+        let opts = Options {
+            reference: Some(script_ref(
+                "cat \"$1\"; printf '\\n   \\nreal complaint\\n' >&2; exit 1",
+                &refs,
+            )),
+            frames: Some(3),
+            ..Options::default()
+        };
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        let VideoOutcome::ReferenceShort {
+            frames,
+            partial,
+            expected,
+            ..
+        } = &r.outcome
+        else {
+            panic!("{}", r.line("m"))
+        };
+        assert_eq!((*frames, *partial, *expected), (2, 0, 3));
+        assert!(
+            r.line("m").ends_with(
+                "the reference ended after 2 frames where 3 were asked for (exited with exit \
+                 status: 1): real complaint"
+            ),
+            "{}",
+            r.line("m")
+        );
+    }
+
+    // A reference that goes quiet. The bound is 1 s and each script sleeps 5,
+    // so a runner that waited it out answers late and wrong rather than never.
+
+    fn stall_opts(script: &str, file: &Path) -> Options {
+        Options {
+            reference: Some(script_ref(script, file)),
+            stall: Duration::from_secs(1),
+            ..Options::default()
+        }
+    }
+
+    /// Runs `f`, asserting it took under 4 s: a stall bound of 1 s with room
+    /// for a loaded Mac.
+    fn quickly<T>(what: &str, f: impl FnOnce() -> T) -> T {
+        let t = Instant::now();
+        let out = f();
+        assert!(
+            t.elapsed() < Duration::from_secs(4),
+            "{what} took {:.1} s",
+            t.elapsed().as_secs_f64()
+        );
+        out
+    }
+
+    #[test]
+    fn a_reference_that_goes_quiet_is_stopped_and_called_stalled() {
+        let s = Scratch::new();
+        let movie = s.put("m.bik", &video_movie(Family::Bink1, b'i', &SEEDS));
+        let refs = s.put("r", &reference_frames(&SEEDS));
+        let frame = frame_len() as u64;
+        for (what, script, frames, partial) in [
+            ("quiet after the last frame", "cat \"$1\"; sleep 5", 5, 0),
+            (
+                "quiet inside a frame",
+                "head -c 100 \"$1\"; sleep 5",
+                0,
+                100,
+            ),
+            ("stdout closed, still running", "exec 1>&-; sleep 5", 0, 0),
+            ("a child holding the pipe", "cat \"$1\"; sleep 5 &", 5, 0),
+            (
+                "quiet after a frame and a half",
+                "head -c $(( 2160 * 3 / 2 )) \"$1\"; sleep 5",
+                1,
+                frame / 2,
+            ),
+        ] {
+            let opts = stall_opts(script, &refs);
+            let r = quickly(what, || compare_video_with(&movie, &opts, &open_fake));
+            assert_eq!(
+                r.outcome,
+                VideoOutcome::ReferenceStalled {
+                    frames,
+                    partial,
+                    after: Duration::from_secs(1),
+                    stderr: String::new(),
+                },
+                "{what}: {}",
+                r.line("m")
+            );
+            assert_eq!(r.verdict(), Verdict::Error, "{what}");
+        }
+        let opts = stall_opts("head -c 100 \"$1\"; sleep 5", &refs);
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        assert!(
+            r.line("m").ends_with(
+                "the reference stalled: nothing for 1.0 s after 0 frames and 100 bytes of \
+                 another, so it was stopped"
+            ),
+            "{}",
+            r.line("m")
+        );
+    }
+
+    #[test]
+    fn a_sound_reference_that_goes_quiet_is_stalled() {
+        // 24 values of track 1's first packet, then 10 and silence.
+        let refs = f32le(&reference_sound()[..34]);
+        let (s, movie, _) = audio_setup(&[], None);
+        let refs = s.put("q", &refs);
+        for (what, script, values) in [
+            ("inside the track", "head -c 120 \"$1\"; sleep 5", 30),
+            ("after the track", "cat \"$1\"; sleep 5", 34),
+        ] {
+            let opts = stall_opts(script, &refs);
+            let r = quickly(what, || {
+                compare_audio_with(&movie, 1, &opts, &open_fake_audio)
+            });
+            assert_eq!(
+                r.outcome,
+                AudioOutcome::ReferenceStalled {
+                    values,
+                    after: Duration::from_secs(1),
+                    stderr: String::new(),
+                },
+                "{what}: {}",
+                r.line("m")
+            );
+            assert_eq!(r.verdict(), Verdict::Error);
+        }
+    }
+
+    #[test]
+    fn a_slow_reference_that_keeps_writing_is_not_stalled() {
+        // A byte every 0.2 s for 1.6 s past the last frame, at a 1 s bound:
+        // the bound is between bytes, not on the run.
+        let s = Scratch::new();
+        let movie = s.put("m.bik", &video_movie(Family::Bink1, b'i', &SEEDS));
+        let refs = s.put("r", &reference_frames(&SEEDS));
+        let opts = stall_opts(
+            "cat \"$1\"; for i in 1 2 3 4 5 6 7 8; do sleep 0.2; printf x; done",
+            &refs,
+        );
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        assert!(
+            matches!(
+                r.outcome,
+                VideoOutcome::ReferenceLong {
+                    extra_frames: 0,
+                    extra_bytes: 8,
+                    clean: true,
+                    ..
+                }
+            ),
+            "{}",
+            r.line("m")
+        );
+    }
+
     #[test]
     fn planes_of_another_size_are_a_shape_mismatch_at_their_frame() {
         let (_s, movie, opts) = setup(&reference_frames(&SEEDS));
@@ -1578,12 +2226,22 @@ mod tests {
                 VideoOutcome::ReferenceShort {
                     frames: 4,
                     partial: 0,
+                    clean: true,
                     ..
                 }
             ),
             "{}",
             r.line("m")
         );
+        // On a frame boundary there are no bytes of another to name.
+        assert!(
+            r.line("m").ends_with(
+                "the reference ended after 4 frames where 5 were asked for (exited cleanly)"
+            ),
+            "{}",
+            r.line("m")
+        );
+        assert_eq!(r.verdict(), Verdict::Differs);
     }
 
     #[test]
@@ -1607,8 +2265,19 @@ mod tests {
         );
     }
 
+    /// An opener that refuses by name, as an unwritten decoder does.
+    fn refuse_video(_: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
+        Err(Error::new(
+            Layer::Video2,
+            "decoder",
+            Kind::Unsupported("not written"),
+        ))
+    }
+
     #[test]
     fn a_bink2_comparison_without_its_key_says_the_key_is_missing() {
+        // Named before our decoder's refusal too, so a run without the key
+        // says so (an error) rather than answering unsupported.
         let s = Scratch::new();
         let movie = s.put("m.bk2", &video_movie(Family::Bink2, b'g', &SEEDS));
         for env in [no_env as Env, empty_env] {
@@ -1616,13 +2285,235 @@ mod tests {
                 env,
                 ..Options::default()
             };
-            let r = compare_video_with(&movie, &opts, &open_fake);
-            let VideoOutcome::NoReference(why) = &r.outcome else {
-                panic!("{}", r.line("m"))
-            };
-            assert!(why.starts_with("GUAC_BINK2_REF is unset"), "{why}");
-            assert_eq!(r.verdict(), Verdict::Error);
+            for open in [&open_fake as &OpenVideo, &refuse_video as &OpenVideo] {
+                let r = compare_video_with(&movie, &opts, open);
+                let VideoOutcome::NoReference(why) = &r.outcome else {
+                    panic!("{}", r.line("m"))
+                };
+                assert!(why.starts_with("GUAC_BINK2_REF is unset"), "{why}");
+                assert_eq!(r.verdict(), Verdict::Error);
+            }
         }
+    }
+
+    #[test]
+    fn a_revision_without_a_page_is_unsupported_before_the_reference_starts() {
+        let s = Scratch::new();
+        let movie = s.put("j.bk2", &video_movie(Family::Bink2, b'j', &SEEDS));
+        // A missing reference: had anything started, the answer would be
+        // "would not start".
+        let opts = Options {
+            reference: Some(RefCommand::new("/nonexistent/guac-bink-ref", ["x"])),
+            ..Options::default()
+        };
+        let named = |e: &Error| {
+            e.kind()
+                == &Kind::UnsupportedRevision {
+                    family: Family::Bink2,
+                    revision: b'j',
+                }
+        };
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        assert!(
+            matches!(&r.outcome, VideoOutcome::Unsupported(e) if named(e)),
+            "{}",
+            r.line("m")
+        );
+        assert_eq!(
+            (r.verdict(), r.movie, r.compared),
+            (Verdict::Unsupported, None, 0)
+        );
+        let r = compare_audio_with(&movie, 0, &opts, &open_fake_audio);
+        assert!(
+            matches!(&r.outcome, AudioOutcome::Unsupported(e) if named(e)),
+            "{}",
+            r.line("m")
+        );
+        assert_eq!(r.verdict(), Verdict::Unsupported);
+    }
+
+    #[test]
+    fn the_verdict_of_every_outcome() {
+        let e = || Error::new(Layer::Container, "x", Kind::Truncated);
+        let named = || Error::new(Layer::Video2, "x", Kind::Unsupported("alpha plane"));
+        let diff = FrameDiff::default();
+        let shape = ShapeMismatch {
+            ours: [(1, 1); 3],
+            theirs: [(2, 2); 3],
+        };
+        let short = |clean| VideoOutcome::ReferenceShort {
+            frames: 2,
+            partial: 0,
+            expected: 5,
+            clean,
+            exit: "x".into(),
+            stderr: String::new(),
+        };
+        let long = |clean| VideoOutcome::ReferenceLong {
+            frames: 5,
+            extra_frames: 1,
+            extra_bytes: 0,
+            at_least: false,
+            clean,
+            exit: "x".into(),
+            stderr: String::new(),
+        };
+        let video = [
+            (VideoOutcome::Equal { stopped: false }, Verdict::Equal),
+            (VideoOutcome::Counted { stopped: true }, Verdict::Equal),
+            (VideoOutcome::Unsupported(e()), Verdict::Unsupported),
+            (VideoOutcome::Ours(named()), Verdict::Unsupported),
+            (VideoOutcome::Ours(e()), Verdict::Error),
+            (VideoOutcome::Differs { frame: 1, diff }, Verdict::Differs),
+            (VideoOutcome::Shape { frame: 1, shape }, Verdict::Differs),
+            (short(true), Verdict::Differs),
+            (short(false), Verdict::Error),
+            (long(true), Verdict::Differs),
+            (long(false), Verdict::Error),
+            (
+                VideoOutcome::ReferenceFailed {
+                    exit: "x".into(),
+                    stderr: String::new(),
+                },
+                Verdict::Error,
+            ),
+            (
+                VideoOutcome::ReferenceStalled {
+                    frames: 0,
+                    partial: 0,
+                    after: Duration::from_secs(1),
+                    stderr: String::new(),
+                },
+                Verdict::Error,
+            ),
+            (VideoOutcome::NoReference("k".into()), Verdict::Error),
+            (VideoOutcome::Container(e()), Verdict::Error),
+            (VideoOutcome::Io("gone".into()), Verdict::Error),
+        ];
+        for (o, v) in video {
+            assert_eq!(o.verdict(), v, "{o}");
+        }
+        let sound = compare_sound_diff();
+        let audio = [
+            (
+                AudioOutcome::Equal {
+                    diff: sound,
+                    stopped: false,
+                },
+                Verdict::Equal,
+            ),
+            (AudioOutcome::Unsupported(e()), Verdict::Unsupported),
+            (AudioOutcome::Ours(named()), Verdict::Unsupported),
+            (AudioOutcome::Ours(e()), Verdict::Error),
+            (AudioOutcome::NoTrack { tracks: 0 }, Verdict::Skipped),
+            (
+                AudioOutcome::Differs {
+                    diff: sound,
+                    first_frame: None,
+                    reference_ended_in: None,
+                    stray_bytes: 0,
+                    at_least: false,
+                },
+                Verdict::Differs,
+            ),
+            (
+                AudioOutcome::ReferenceFailed {
+                    exit: "x".into(),
+                    stderr: String::new(),
+                },
+                Verdict::Error,
+            ),
+            (
+                AudioOutcome::ReferenceStalled {
+                    values: 0,
+                    after: Duration::from_secs(1),
+                    stderr: String::new(),
+                },
+                Verdict::Error,
+            ),
+            (AudioOutcome::NoReference("k".into()), Verdict::Error),
+            (AudioOutcome::Container(e()), Verdict::Error),
+            (AudioOutcome::Io("gone".into()), Verdict::Error),
+        ];
+        for (o, v) in audio {
+            assert_eq!(o.verdict(), v, "{o}");
+        }
+    }
+
+    fn compare_sound_diff() -> SoundDiff {
+        crate::compare::compare_sound(&[0.0], &[0.0], 1, 0.0)
+    }
+
+    #[test]
+    fn the_measure_follows_family_revision_and_size() {
+        let m = |family, revision, width, height| MovieInfo {
+            family,
+            revision,
+            width,
+            height,
+            frames: 1,
+            tracks: 0,
+        };
+        for (info, want) in [
+            (m(Family::Bink1, b'i', 1280, 720), Measure::Reference),
+            (m(Family::Bink1, b'i', 32, 32), Measure::Reference),
+            (m(Family::Bink2, b'g', 1040, 620), Measure::Reference),
+            (m(Family::Bink2, b'g', 1280, 720), Measure::Reference),
+            (m(Family::Bink2, b'g', 32, 32), Measure::Rad),
+            (m(Family::Bink2, b'g', 32, 64), Measure::Reference),
+            (m(Family::Bink2, b'i', 1280, 720), Measure::Reference),
+            (m(Family::Bink2, b'i', 1024, 576), Measure::Rad),
+            (m(Family::Bink2, b'i', 1280, 576), Measure::Rad),
+            (m(Family::Bink2, b'i', 1024, 720), Measure::Rad),
+            (m(Family::Bink2, b'f', 1280, 704), Measure::KeyframesOnly),
+            (m(Family::Bink2, b'f', 32, 32), Measure::KeyframesOnly),
+        ] {
+            assert_eq!(info.measure(), want, "{info}");
+        }
+        // Which differences RAD settles: a picture's, on a RAD movie or past
+        // an `f` movie's first frame; nothing else.
+        let report = |info: MovieInfo, outcome| VideoReport {
+            movie: Some(info),
+            compared: 0,
+            outcome,
+        };
+        let differs = |frame| VideoOutcome::Differs {
+            frame,
+            diff: FrameDiff::default(),
+        };
+        let rad = m(Family::Bink2, b'i', 1024, 576);
+        let f = m(Family::Bink2, b'f', 1280, 704);
+        let exact = m(Family::Bink2, b'g', 1040, 620);
+        assert!(report(rad, differs(0)).for_rad());
+        assert!(report(f, differs(1)).for_rad());
+        assert!(!report(f, differs(0)).for_rad());
+        assert!(!report(exact, differs(5)).for_rad());
+        assert!(!report(rad, VideoOutcome::Io("x".into())).for_rad());
+        assert!(
+            !VideoReport {
+                movie: None,
+                compared: 0,
+                outcome: differs(1)
+            }
+            .for_rad()
+        );
+    }
+
+    #[test]
+    fn a_dotenv_value_is_read_as_the_repo_reads_it() {
+        let text = "# a comment\nGUAC_DUMP_DIRS = \"/a b/c\"\nGUAC_FFMPEG=/x/ffmpeg\n\
+                    GUAC_FFMPEG=/second\nNOT_EQUALS\n";
+        assert_eq!(
+            dotenv_value(text, "GUAC_DUMP_DIRS").as_deref(),
+            Some("/a b/c")
+        );
+        assert_eq!(
+            dotenv_value(text, "GUAC_FFMPEG").as_deref(),
+            Some("/x/ffmpeg")
+        );
+        assert_eq!(dotenv_value(text, "GUAC_BINK2_REF"), None);
+        assert_eq!(dotenv_value(text, "NOT_EQUALS"), None);
+        assert_eq!(dotenv_value(text, "GUAC"), None);
     }
 
     #[test]
@@ -1636,17 +2527,19 @@ mod tests {
             r.line("x")
         );
         assert_eq!(r.movie, None);
+        assert_eq!(r.verdict(), Verdict::Error);
         assert_eq!(r.line("x.mov"), format!("x.mov  {}", r.outcome));
-        // Cut inside the index: the header asks for more than the file has.
+        // Cut inside the index: the header needs more than the file has.
         let whole = video_movie(Family::Bink1, b'i', &SEEDS);
         let r = compare_video_with(&s.put("cut.bik", &whole[..60]), &opts, &open_fake);
         let VideoOutcome::Container(e) = &r.outcome else {
             panic!("{}", r.line("m"))
         };
         assert_eq!(
-            (e.kind(), e.at()),
-            (&Kind::Truncated, Some(crate::At::Byte(60)))
+            (e.field(), e.kind(), e.at()),
+            ("frame index", &Kind::Truncated, Some(crate::At::Byte(60)))
         );
+        assert_eq!(r.verdict(), Verdict::Error);
         // Cut inside frame 3: frames 0 to 2 compare, frame 3 is named.
         let layout = video_spec(Family::Bink1, b'i', &SEEDS).layout();
         let end = layout.frames[3].start as usize + 2;
@@ -1662,6 +2555,7 @@ mod tests {
         };
         assert_eq!(e.frame(), Some(3));
         assert_eq!(r.compared, 3);
+        assert_eq!(r.verdict(), Verdict::Error);
     }
 
     #[test]
@@ -1733,8 +2627,8 @@ mod tests {
         assert_eq!(audio_program(no_env), DEFAULT_FFMPEG);
     }
 
-    // Sound. Track 1 is stereo and the one compared; track 0's packets
-    // would give other counts, so comparing the wrong track shows.
+    // Sound. Track 1 is stereo and the one most tests compare; track 0 is
+    // mono, with other counts, so comparing the wrong track shows.
 
     fn sound(seed: u8, i: usize) -> f32 {
         (f32::from(seed) * 0.37 + i as f32 * 0.011).sin() * 0.5
@@ -1892,6 +2786,61 @@ mod tests {
         };
         let r = compare_audio_with(&movie, 1, &tight, &open_fake_audio);
         assert_eq!(r.verdict(), Verdict::Differs, "{}", r.line("m"));
+        // The default's other side: 3e-5, past AW.3's 2e-5, differs under it.
+        let mut theirs = reference_sound();
+        theirs[30] += 3.0e-5;
+        let (_s, movie, opts) = audio_setup(&f32le(&theirs), None);
+        let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
+        assert_eq!(r.verdict(), Verdict::Differs, "{}", r.line("m"));
+    }
+
+    #[test]
+    fn a_mono_track_names_its_sample_by_one_channel() {
+        // Track 0: mono, 5 values a frame from seed 9, in every frame.
+        let mut theirs: Vec<f32> = (0..5).flat_map(|_| (0..5).map(|i| sound(9, i))).collect();
+        theirs[7] += 0.5;
+        let (_s, movie, opts) = audio_setup(&f32le(&theirs), None);
+        let r = compare_audio_with(&movie, 0, &opts, &open_fake_audio);
+        let AudioOutcome::Differs {
+            diff, first_frame, ..
+        } = &r.outcome
+        else {
+            panic!("{}", r.line("m"))
+        };
+        let m = diff.first_over.unwrap();
+        assert_eq!((m.index, m.sample(), m.channel()), (7, 7, 0));
+        assert_eq!((diff.channels, *first_frame), (1, Some(1)));
+        assert_eq!(diff.samples_per_channel(), (25, 25));
+        assert!(
+            r.line("m").contains("sample 7 of channel 0"),
+            "{}",
+            r.line("m")
+        );
+    }
+
+    #[test]
+    fn sound_opens_our_decoder_before_the_reference_starts() {
+        // The reference is missing; were it started first the answer would be
+        // "would not start".
+        let (_s, movie, mut opts) = audio_setup(&[], None);
+        opts.reference = Some(RefCommand::new("/nonexistent/guac-bink-ref", ["x"]));
+        let refuse = |_: &Header, _: usize| -> Result<Box<dyn AudioDecoder>, Error> {
+            Err(Error::new(
+                Layer::Audio,
+                "track",
+                Kind::Unsupported("not written yet"),
+            ))
+        };
+        let r = compare_audio_with(&movie, 1, &opts, &refuse);
+        assert!(
+            matches!(&r.outcome, AudioOutcome::Unsupported(e) if e.layer() == Layer::Audio),
+            "{}",
+            r.line("m")
+        );
+        assert_eq!(
+            (r.verdict(), r.id, r.frames_read),
+            (Verdict::Unsupported, Some(3), 0)
+        );
     }
 
     #[test]
@@ -1973,6 +2922,15 @@ mod tests {
         assert!(*stopped);
         assert_eq!((diff.ours, diff.theirs), (34, 34));
         assert_eq!(r.frames_read, 3);
+        // A limit past the file is the file.
+        opts.frames = Some(50);
+        let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
+        let AudioOutcome::Equal { diff, stopped } = &r.outcome else {
+            panic!("{}", r.line("m"))
+        };
+        assert!(!*stopped);
+        assert_eq!((diff.ours, diff.theirs), (40, 40));
+        assert_eq!(r.frames_read, 5);
     }
 
     #[test]
@@ -1995,6 +2953,7 @@ mod tests {
             "{}",
             r.line("m")
         );
+        assert_eq!(r.verdict(), Verdict::Error);
         opts.reference = Some(RefCommand::new("/nonexistent/guac-bink-ref", ["x"]));
         let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
         assert!(
@@ -2002,6 +2961,7 @@ mod tests {
             "{}",
             r.line("m")
         );
+        assert_eq!(r.verdict(), Verdict::Error);
     }
 
     #[test]
@@ -2035,6 +2995,23 @@ mod tests {
         let one = bink_files(&s.0.join("c.bik")).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(&one[0].magic, b"RIFF");
+    }
+
+    #[test]
+    fn symlinks_are_not_followed() {
+        // Followed, the loop would be an error, the link to a.mov a second
+        // copy and the dangling one an error.
+        let s = Scratch::new();
+        s.put("a.mov", b"BIKi");
+        std::os::unix::fs::symlink(&s.0, s.0.join("loop")).unwrap();
+        std::os::unix::fs::symlink(s.0.join("a.mov"), s.0.join("b.bk2")).unwrap();
+        std::os::unix::fs::symlink(s.0.join("gone"), s.0.join("dangling")).unwrap();
+        let found = bink_files(&s.0).unwrap();
+        let names: Vec<_> = found
+            .iter()
+            .map(|f| f.path.strip_prefix(&s.0).unwrap().to_path_buf())
+            .collect();
+        assert_eq!(names, vec![PathBuf::from("a.mov")]);
     }
 
     #[test]

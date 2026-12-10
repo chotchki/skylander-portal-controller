@@ -6,12 +6,20 @@
 use crate::container::{AudioPacket, Header};
 use crate::error::{Error, Kind, Layer};
 
-/// A decoder carries its overlap from one packet to the next, so a track's
-/// packets go in file order.
+/// A decoder carries its overlap from one packet to the next, so it takes a
+/// track's packets in file order. A frame with no packet for the track is no
+/// gap, and neither is a packet the decoder refused. Any other jump (a seek, a
+/// loop back to frame 0): drop the decoder and [`open`] another, which is in
+/// the state audio.md section 8 asks for after a jump (the first-block flag
+/// set, the tails never read).
 pub trait AudioDecoder: Send {
     /// Decodes one packet (what [`crate::container::FrameParts::audio`] gives)
     /// and appends its samples to `out`, channels interleaved, in the reference
     /// decoder's float scale. Answers how many it appended (all channels).
+    ///
+    /// On `Err`, `out` holds exactly what it held before the call and the
+    /// tails and the first-block flag are as before the packet (audio.md
+    /// section 8: a refused packet outputs nothing).
     fn decode(&mut self, packet: &AudioPacket<'_>, out: &mut Vec<f32>) -> Result<usize, Error>;
 
     fn channels(&self) -> u16;
@@ -24,15 +32,15 @@ pub trait AudioDecoder: Send {
 /// by id with [`Header::track_by_id`]).
 pub fn open(header: &Header, track: usize) -> Result<Box<dyn AudioDecoder>, Error> {
     let Some(t) = header.tracks().get(track) else {
-        return Err(Error::new(
-            Layer::Audio,
-            "track",
-            Kind::OutOfRange {
-                value: track as i64,
+        let kind = match header.tracks().len() {
+            0 => Kind::Inconsistent("the movie has no audio tracks"),
+            n => Kind::OutOfRange {
+                value: i64::try_from(track).unwrap_or(i64::MAX),
                 min: 0,
-                max: header.tracks().len() as i64 - 1,
+                max: n as i64 - 1,
             },
-        ));
+        };
+        return Err(Error::new(Layer::Audio, "track", kind));
     };
     if !t.is_dct() {
         return Err(Error::new(
@@ -48,12 +56,14 @@ pub fn open(header: &Header, track: usize) -> Result<Box<dyn AudioDecoder>, Erro
     ))
 }
 
-/// Appends `samples` to `out` as 16-bit: times 32,768, rounded to the nearest
-/// (ties to even), clamped to -32,768..=32,767. NaN becomes 0.
+/// Appends `samples` to `out` as 16-bit by audio.md's rule (section 7, 16-bit
+/// output): times 32,768, rounded to the nearest with ties to even, clamped to
+/// -32,768..=32,767, on the crossfaded floats. NaN becomes 0, this crate's
+/// choice (the page doesn't cover it).
 ///
-/// The scale and the rounding are this crate's assumption until the audio page
-/// states the reference's (a question is open with its author); the disc tests
-/// allow a difference of 1, which covers the rounding but not the scale.
+/// No reference pins 16-bit output down (the same section), so the disc tests
+/// compare the floats (within 2e-5, design decision 5) and only the unit test
+/// below guards this.
 pub fn to_i16(samples: &[f32], out: &mut Vec<i16>) {
     out.reserve(samples.len());
     // A float-to-int `as` saturates at the type's bounds and maps NaN to 0,
@@ -76,7 +86,36 @@ mod tests {
             .track(TrackSpec::new(0x4000, 48_000, 4, 8))
             .frame(FrameSpec::new(true, vec![], vec![0; 4]))
             .build();
-        Header::read(&bytes).unwrap()
+        Header::read(&bytes, bytes.len() as u64).unwrap()
+    }
+
+    #[test]
+    fn a_movie_without_tracks_says_so() {
+        let bytes = Movie::new(crate::error::Family::Bink2, b'g', 16, 16)
+            .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+            .build();
+        let silent = Header::read(&bytes, bytes.len() as u64).unwrap();
+        let Err(e) = open(&silent, 0) else {
+            panic!("opened a track of a silent movie")
+        };
+        assert_eq!(
+            e.kind(),
+            &Kind::Inconsistent("the movie has no audio tracks")
+        );
+        let Err(e) = open(&header(), usize::MAX) else {
+            panic!("opened track usize::MAX")
+        };
+        assert!(
+            matches!(
+                e.kind(),
+                Kind::OutOfRange {
+                    value: i64::MAX,
+                    max: 1,
+                    ..
+                }
+            ),
+            "{e}"
+        );
     }
 
     #[test]

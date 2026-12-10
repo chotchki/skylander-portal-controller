@@ -3,20 +3,23 @@
 //!
 //! `#[ignore]`d: they read the dumps (`GUAC_DUMP_DIRS`, colon-separated) and
 //! run the references (`GUAC_FFMPEG`, default `/opt/homebrew/bin/ffmpeg`;
-//! `GUAC_BINK2_REF` for Bink 2 pictures). Run with `--profile disc`. Nothing
-//! decoded is written anywhere: the reference's output is read from a pipe.
+//! `GUAC_BINK2_REF` for Bink 2 pictures), each from the process environment
+//! or the repo's `.env.dev`. Run with `--profile disc`. Nothing decoded is
+//! written anywhere: the reference's output is read from a pipe.
 
 use std::path::{Path, PathBuf};
 
 use guac_bink::harness::{
-    self, AudioOutcome, BINK2_KEY, Options, Verdict, VideoOutcome, bink_files,
+    self, AudioOutcome, BINK2_KEY, Options, Verdict, VideoOutcome, bink_files, dev_env,
 };
 
 fn dump_dirs() -> Vec<PathBuf> {
-    let dirs = std::env::var("GUAC_DUMP_DIRS").expect(
-        "GUAC_DUMP_DIRS is unset: name the folder(s) holding the disc dumps, colon-separated",
+    let dirs = dev_env("GUAC_DUMP_DIRS").expect(
+        "GUAC_DUMP_DIRS is unset (process env or .env.dev): name the folder(s) holding the disc \
+         dumps, colon-separated",
     );
-    dirs.split(':')
+    dirs.to_string_lossy()
+        .split(':')
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .collect()
@@ -25,15 +28,23 @@ fn dump_dirs() -> Vec<PathBuf> {
 /// Every file answers video and every audio track, and each answer is equal
 /// or unsupported; a Bink 2 file's pictures may also answer that
 /// `GUAC_BINK2_REF` is unset when it is. Today every answer is unsupported,
-/// since no decoder is written; as AW.9 to AW.14 land, their files' answers
-/// turn to equal (each a whole-file decode beside the reference), and any
-/// difference or error fails this.
+/// since no decoder is written. As AW.9 to AW.14 land, a file measured against
+/// its reference (Bink 1, every track, `KB2g` but the 32 by 32 placeholders,
+/// `KB2i` at 1280 by 720) turns equal, and any difference or error fails this.
+/// A movie only RAD judges (`KB2i` at 1024 by 576, the 32 by 32 `KB2g`, `KB2f`
+/// past its first frame) prints its first difference for AW.13 and AW.14
+/// instead, since the reference is known wrong there; a crash, a short or long
+/// stream or a shape still fails it.
 #[test]
 #[ignore = "reads every Bink file under GUAC_DUMP_DIRS and runs the references"]
 fn every_bink_file_answers_the_harness() {
-    let key_set = std::env::var_os(BINK2_KEY).is_some_and(|v| !v.is_empty());
-    let opts = Options::default();
+    let key_set = dev_env(BINK2_KEY).is_some_and(|v| !v.is_empty());
+    let opts = Options {
+        env: dev_env,
+        ..Options::default()
+    };
     let mut bad = Vec::new();
+    let mut for_rad = Vec::new();
     let mut tally: std::collections::BTreeMap<(String, &str, Verdict), u64> = Default::default();
     for dir in dump_dirs() {
         for file in bink_files(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
@@ -41,7 +52,9 @@ fn every_bink_file_answers_the_harness() {
             let v = harness::compare_video(&file.path, &opts);
             let no_key =
                 matches!(&v.outcome, VideoOutcome::NoReference(w) if w.starts_with(BINK2_KEY));
-            if !(matches!(v.verdict(), Verdict::Equal | Verdict::Unsupported)
+            if v.for_rad() {
+                for_rad.push(v.line(&name));
+            } else if !(matches!(v.verdict(), Verdict::Equal | Verdict::Unsupported)
                 || (no_key && !key_set))
             {
                 bad.push(v.line(&name));
@@ -59,6 +72,10 @@ fn every_bink_file_answers_the_harness() {
     }
     for ((tag, what, verdict), n) in &tally {
         println!("{tag} {what}: {n} {verdict:?}");
+    }
+    println!("{} first differences for RAD to judge", for_rad.len());
+    for line in &for_rad {
+        println!("  {line}");
     }
     assert!(
         tally.values().sum::<u64>() > 0,
@@ -87,6 +104,7 @@ fn stock_ffmpeg_gives_a_giants_intro_at_the_harness_frame_size() {
     assert!(intro.to_string_lossy().contains(' '), "{}", intro.display());
     let opts = Options {
         reference_only: true,
+        env: dev_env,
         ..Options::default()
     };
     let r = harness::compare_video(&intro, &opts);

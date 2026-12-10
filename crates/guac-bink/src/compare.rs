@@ -342,9 +342,25 @@ pub struct SoundCompare {
     first_over: Option<SoundMismatch>,
 }
 
+/// Whether `t` can be a sound tolerance: finite and 0 or more. A NaN or an
+/// infinity would call any two sounds of one length equal, a negative one any
+/// two different.
+pub fn tolerance_ok(t: f64) -> bool {
+    t.is_finite() && t >= 0.0
+}
+
 impl SoundCompare {
     /// `tolerance` in float units: a value further than it is a mismatch.
+    /// `channels` 0 is taken as 1 wherever it divides.
+    ///
+    /// # Panics
+    /// On a tolerance [`tolerance_ok`] refuses: the caller passed it, so that
+    /// is a harness bug (the front ends refuse one at their arguments).
     pub fn new(channels: u16, tolerance: f64) -> Self {
+        assert!(
+            tolerance_ok(tolerance),
+            "the sound tolerance is {tolerance}: a finite number of 0 or more"
+        );
         SoundCompare {
             channels,
             tolerance,
@@ -526,12 +542,14 @@ mod tests {
         assert_eq!(d.planes[0].largest, 0x80);
         // The other planes' first samples of a row, so a mismatch at x 0 of a
         // later row also counts.
+        // V row 16 is luma row 32: the first chroma row of macroblock row 1.
         let mut theirs = raw(&f);
-        theirs[80 * 72 + 40 * 36 + 40 * 5] ^= 1;
+        theirs[80 * 72 + 40 * 36 + 40 * 16] ^= 1;
         let d = compare_frame(&f, &theirs, RawLayout::yuv420p(80, 72)).unwrap();
         let m = d.first.unwrap();
-        assert_eq!((m.plane, m.x, m.y), (PlaneName::V, 0, 5));
-        assert_eq!(m.macroblock(), (0, 0));
+        assert_eq!((m.plane, m.x, m.y), (PlaneName::V, 0, 16));
+        assert_eq!(m.block(), (0, 2));
+        assert_eq!(m.macroblock(), (0, 1), "V row 16 is luma row 32");
         assert_eq!(d.planes[2].differing, 1);
     }
 
@@ -616,13 +634,59 @@ mod tests {
         );
         let d = compare_sound(&[0.1], &[0.1, 0.0], 1, 0.0);
         assert_eq!((d.ours, d.theirs), (1, 2));
+        assert_eq!(d.samples_per_channel(), (1, 2), "mono: a value a sample");
     }
 
     #[test]
     fn a_nan_is_infinitely_far() {
         let d = compare_sound(&[0.0, f32::NAN], &[0.0, 0.0], 1, 1.0);
         assert_eq!(d.largest, f64::INFINITY);
-        assert_eq!(d.first_over.unwrap().index, 1);
+        let m = d.first_over.unwrap();
+        assert_eq!((m.index, m.sample(), m.channel()), (1, 1, 0), "mono");
+    }
+
+    #[test]
+    fn no_channels_is_taken_as_one() {
+        let d = compare_sound(&[0.0; 6], &[0.0, 0.0, 0.0, 0.0, 0.0, 0.5], 0, 0.0);
+        assert_eq!(d.samples_per_channel(), (6, 6));
+        let m = d.first_over.unwrap();
+        assert_eq!((m.index, m.sample(), m.channel()), (5, 5, 0));
+        assert_eq!(
+            d.to_string(),
+            "6 samples a channel each, largest difference 16384.000 of a 16-bit step, \
+             first past 0e0: sample 5 of channel 0: ours 0e0, theirs 5e-1"
+        );
+    }
+
+    #[test]
+    fn a_tolerance_is_finite_and_not_negative() {
+        for (t, ok) in [
+            (0.0, true),
+            (2.0e-5, true),
+            (f64::NAN, false),
+            (-1.0, false),
+            (f64::INFINITY, false),
+        ] {
+            assert_eq!(tolerance_ok(t), ok, "{t}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the sound tolerance is NaN")]
+    fn a_nan_tolerance_is_a_harness_bug() {
+        SoundCompare::new(1, f64::NAN);
+    }
+
+    #[test]
+    #[should_panic(expected = "the sound tolerance is -1")]
+    fn a_negative_tolerance_is_a_harness_bug() {
+        SoundCompare::new(1, -1.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "the sound tolerance is inf")]
+    fn an_infinite_tolerance_is_a_harness_bug() {
+        SoundCompare::new(1, f64::INFINITY);
     }
 
     #[test]

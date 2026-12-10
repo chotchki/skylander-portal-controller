@@ -4,13 +4,14 @@
 //! says what that is and isn't).
 //!
 //! Pure and pull-shaped (design decision 3). The caller reads the file:
-//! [`Header::read`] takes a prefix and answers with the header or the prefix
-//! length it needs, [`Header::frame_range`] says which bytes make frame `i`,
-//! and [`Header::split_frame`] cuts them into one audio packet a track and the
-//! video packet, which go to a decoder from [`video::open`] or [`audio::open`].
-//! No I/O, no `unsafe`, no dependencies; every allocation is bounded by the
-//! input or by the declared picture (design decision 4), and anything else is
-//! an [`Error`] naming the layer, the field and where.
+//! [`Header::read`] takes a prefix and the file's length and answers with the
+//! header or the prefix length it needs, [`Header::frame_range`] says which
+//! bytes make frame `i` (always inside the file), and [`Header::split_frame`]
+//! cuts them into one audio packet a track and the video packet, which go to a
+//! decoder from [`video::open`] or [`audio::open`]. No I/O, no `unsafe`, no
+//! dependencies; every allocation is bounded by the input or by the declared
+//! picture (design decision 4), and so is every range the API hands out.
+//! Anything else is an [`Error`] naming the layer, the field and where.
 //!
 //! What exists today is the scaffold (AW.7): the container, the bit reader, the
 //! frame type, the decoder seams (both refuse every stream until their lanes

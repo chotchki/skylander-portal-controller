@@ -3,14 +3,20 @@
 //! header read and every frame split. Read in place and never written; one
 //! frame in memory at a time, so the 4 GiB of movies never load at once.
 //!
+//! It asserts what docs/native/bink/container.md cites `[probe:container]` and
+//! this test for: the layout on every file and frame, and the counts. Each
+//! check names the file (and frame) it fails on.
+//!
 //! `#[ignore]`d: it needs the dumps. Run with `GUAC_DUMP_DIRS` (colon-separated
-//! folders, the game_discs folder on the Mac) and `--profile disc`.
+//! folders, the game_discs folder on the Mac; the process environment or the
+//! repo's `.env.dev`) and `--profile disc`.
 
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use guac_bink::harness::dev_env;
 use guac_bink::{Family, Header};
 
 /// Every regular file under `root`, symlinks not followed.
@@ -30,13 +36,16 @@ fn walk(root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The file's first `n` bytes, or all of a shorter file, which the reader then
-/// refuses by what's missing.
+/// The file's first `n` bytes, or all of a shorter file.
 fn prefix(file: &mut File, n: u64) -> Vec<u8> {
     file.seek(SeekFrom::Start(0)).unwrap();
     let mut buf = Vec::new();
     file.by_ref().take(n).read_to_end(&mut buf).unwrap();
     buf
+}
+
+fn le32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
 }
 
 #[derive(Default)]
@@ -45,27 +54,24 @@ struct Tally {
     frames: u64,
     keyframes: u64,
     multi_keyframe_files: u64,
-    first_not_key: u64,
     audio_packets: u64,
-    empty_video: u64,
-    unaligned_packets: u64,
-    over_largest_decoded: u64,
-    largest_frame_off: u64,
 }
 
 #[test]
 #[ignore = "reads every Bink file under GUAC_DUMP_DIRS"]
 fn every_bink_file_on_the_discs_reads_and_splits() {
-    let dirs = std::env::var("GUAC_DUMP_DIRS").expect(
-        "GUAC_DUMP_DIRS is unset: name the folder(s) holding the disc dumps, colon-separated",
+    let dirs = dev_env("GUAC_DUMP_DIRS").expect(
+        "GUAC_DUMP_DIRS is unset (process env or .env.dev): name the folder(s) holding the disc \
+         dumps, colon-separated",
     );
     let mut paths = Vec::new();
-    for dir in dirs.split(':').filter(|d| !d.is_empty()) {
+    for dir in dirs.to_string_lossy().split(':').filter(|d| !d.is_empty()) {
         walk(Path::new(dir), &mut paths);
     }
     paths.sort();
 
     let mut by_kind: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut extra_words: BTreeMap<Option<u32>, u64> = BTreeMap::new();
     let mut buf = Vec::new();
     for path in &paths {
         let mut file = File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -73,22 +79,22 @@ fn every_bink_file_on_the_discs_reads_and_splits() {
         if file.read_exact(&mut magic).is_err() || !(&magic == b"BIK" || &magic == b"KB2") {
             continue;
         }
+        let p = path.display();
         let len = file.metadata().unwrap().len();
         let mut head = prefix(&mut file, 64);
         let header = loop {
-            match Header::read(&head) {
+            match Header::read(&head, len) {
                 Ok(h) => break h,
                 Err(e) => match e.needs_more() {
-                    Some(total) if total <= len => head = prefix(&mut file, total),
-                    _ => panic!("{}: {e}", path.display()),
+                    Some(total) if total > head.len() as u64 => head = prefix(&mut file, total),
+                    _ => panic!("{p}: {e}"),
                 },
             }
         };
         assert_eq!(
             header.file_size(),
             len,
-            "{}: the header's size isn't the file's",
-            path.display()
+            "{p}: the size field isn't the file's"
         );
         let family = match header.family() {
             Family::Bink1 => "BIK",
@@ -99,74 +105,125 @@ fn every_bink_file_on_the_discs_reads_and_splits() {
             .or_default();
         t.files += 1;
 
-        let mut longest = 0;
+        // The header's words the reader keeps no field for, from the prefix
+        // it read them from (which holds the whole index).
+        let n = header.tracks().len();
+        let frames = header.frame_count();
+        assert_eq!(le32(&head, 16), frames, "{p}: the second frame count");
+        let index_at = if header.extra().is_some() { 48 } else { 44 } + 12 * n;
+        let end_word = le32(&head, index_at + 4 * frames as usize);
+        assert_eq!(end_word & 1, 0, "{p}: the end entry has the keyframe bit");
+        assert!(n <= 15, "{p}: {n} tracks");
+        for (k, track) in header.tracks().iter().enumerate() {
+            assert_ne!(
+                track.flags() & 0x4000,
+                0,
+                "{p}: track {k}'s flags {:#x}",
+                track.flags()
+            );
+        }
+        assert!(
+            matches!(header.extra(), None | Some(0x0204_0c00 | 0x0204_0300)),
+            "{p}: extra word {:#x?}",
+            header.extra()
+        );
+        *extra_words.entry(header.extra()).or_default() += 1;
+
+        assert_eq!(
+            header.is_keyframe(0),
+            Some(true),
+            "{p}: frame 0 isn't a keyframe"
+        );
         t.multi_keyframe_files += u64::from(header.keyframe_count() > 1);
-        t.first_not_key += u64::from(header.is_keyframe(0) != Some(true));
+        let mut longest = 0u64;
         for f in header.frames() {
-            let n = (f.range.end - f.range.start) as usize;
-            longest = longest.max(n);
-            buf.resize(n, 0);
+            let f = f.unwrap_or_else(|e| panic!("{p}: {e}"));
+            let i = f.index;
+            let len = f.range.end - f.range.start;
+            longest = longest.max(len);
+            buf.resize(len as usize, 0);
             file.seek(SeekFrom::Start(f.range.start)).unwrap();
             file.read_exact(&mut buf).unwrap();
             let parts = header
-                .split_frame(f.index, &buf)
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                .split_frame(i, &buf)
+                .unwrap_or_else(|e| panic!("{p}: {e}"));
             t.frames += 1;
             t.keyframes += u64::from(f.keyframe);
-            if parts.video().is_empty() {
-                t.empty_video += 1;
-            }
-            if parts.video().len() % 4 != 0 {
-                t.unaligned_packets += 1;
-            }
-            for (k, p) in parts.audio_packets().iter().enumerate() {
-                let Some(p) = p else { continue };
+            assert!(!parts.video().is_empty(), "{p} frame {i}: no video packet");
+            assert_eq!(
+                parts.video().len() % 4,
+                0,
+                "{p} frame {i}: video not whole words"
+            );
+            for (k, a) in parts.audio_packets().iter().enumerate() {
+                let Some(a) = a else { continue };
                 t.audio_packets += 1;
-                if (p.data().len() + 4) % 4 != 0 {
-                    t.unaligned_packets += 1;
-                }
-                if p.decoded_bytes() > header.tracks()[k].largest_decoded_packet() {
-                    t.over_largest_decoded += 1;
-                }
+                assert_eq!(
+                    a.bytes().len() % 4,
+                    0,
+                    "{p} frame {i}: track {k} not whole words"
+                );
+                assert!(
+                    a.decoded_bytes() <= header.tracks()[k].largest_decoded_packet(),
+                    "{p} frame {i}: track {k} decodes past its track's largest"
+                );
             }
         }
-        if longest as u64 != u64::from(header.largest_frame()) {
-            t.largest_frame_off += 1;
-        }
+        assert_eq!(
+            longest,
+            u64::from(header.largest_frame()),
+            "{p}: largest-frame field"
+        );
+        assert_eq!(longest, header.longest_frame(), "{p}: the longest frame");
     }
 
     let mut files = 0;
     let mut frames = 0;
     for (kind, t) in &by_kind {
         println!(
-            "{kind}: {} files, {} frames, {} keyframes, {} files with more than one, \
-             {} audio packets; {} files whose frame 0 isn't a keyframe, \
-             {} empty video packets, {} packets not whole words, \
-             {} audio packets over their track's largest, \
-             {} files whose largest-frame field isn't their longest frame",
-            t.files,
-            t.frames,
-            t.keyframes,
-            t.multi_keyframe_files,
-            t.audio_packets,
-            t.first_not_key,
-            t.empty_video,
-            t.unaligned_packets,
-            t.over_largest_decoded,
-            t.largest_frame_off
+            "{kind}: {} files, {} frames, {} keyframes, {} files with more than one, {} audio \
+             packets",
+            t.files, t.frames, t.keyframes, t.multi_keyframe_files, t.audio_packets
         );
         files += t.files;
         frames += t.frames;
     }
     println!("total: {files} files, {frames} frames");
-    let count = |k: &str| by_kind.get(k).map_or((0, 0), |t| (t.files, t.frames));
-    // Measured by this walk on 2026-12-10 (AW.7). docs/native/bink/README.md
-    // says 494 files, 569,640 frames and 271 KB2i files of 317,519 frames: its
-    // count missed Trap Team's movies/beenoxlogo.avi (KB2i, 201 frames), and
-    // AW.40 restates the page.
-    assert_eq!(count("BIKi"), (133, 138_936));
-    assert_eq!(count("KB2f"), (18, 19_916));
-    assert_eq!(count("KB2g"), (72, 93_269));
-    assert_eq!(count("KB2i"), (272, 317_720));
+    for (word, n) in &extra_words {
+        let word = word.map_or("none".to_string(), |w| format!("{w:#010x}"));
+        println!("extra word {word}: {n} files");
+    }
+    let count = |k: &str| {
+        by_kind.get(k).map_or((0, 0, 0, 0, 0), |t| {
+            (
+                t.files,
+                t.frames,
+                t.keyframes,
+                t.multi_keyframe_files,
+                t.audio_packets,
+            )
+        })
+    };
+    // Measured by this walk, 2026-12-10 (AW.7, AW.50): files, frames,
+    // keyframes, files with more than one keyframe, audio packets. AW.1's
+    // count (494 files, 569,640 frames, 271 KB2i files of 317,519) walked by
+    // extension and missed Trap Team's movies/beenoxlogo.avi (KB2i, 201
+    // frames); AW.40 restated the pages from this walk.
+    assert_eq!(count("BIKi"), (133, 138_936, 133, 0, 999_451));
+    assert_eq!(count("KB2f"), (18, 19_916, 149, 9, 227_943));
+    assert_eq!(count("KB2g"), (72, 93_269, 240, 59, 1_143_576));
+    assert_eq!(count("KB2i"), (272, 317_720, 510, 139, 2_666_681));
     assert_eq!((files, frames), (495, 569_841));
+    // container.md: 207 of the 362 Bink 2 files can be sought into.
+    let multi: u64 = ["KB2f", "KB2g", "KB2i"].map(|k| count(k).3).iter().sum();
+    assert_eq!(multi, 207);
+    // container.md's extra word: present only for KB2i, one of two values.
+    assert_eq!(
+        extra_words,
+        BTreeMap::from([
+            (None, 223),
+            (Some(0x0204_0300), 54),
+            (Some(0x0204_0c00), 218)
+        ])
+    );
 }
