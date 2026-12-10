@@ -9128,3 +9128,652 @@ fn turn_of(a: f32, b: f32) -> f32 {
     let d = (a - b).rem_euclid(360.0);
     d.min(360.0 - d)
 }
+
+/// A music play as a step reads it (openspec AS.2243): a `mu_` bed's or the
+/// card game's board music, its name and its volume percent as the scripts
+/// have set it (the hand select's slide is a volume write).
+fn music_now(run: &Run) -> Vec<(String, f32)> {
+    let mut now: Vec<(String, f32)> = run
+        .world
+        .plays()
+        .iter()
+        .filter_map(|p| {
+            let name = p.name.as_deref()?;
+            (name.starts_with("mu_") || name == CARD_MUSIC)
+                .then(|| (name.to_owned(), run.world.play_params(p).volume_percent))
+        })
+        .collect();
+    now.sort_by(|a, b| a.0.cmp(&b.0));
+    now
+}
+
+/// How long the driver looks at the hand select before taking the
+/// recommended hand (openspec AS.2243): six seconds, past the starter's
+/// 5 s fade of the music.
+const HAND_LOOK: u32 = 360;
+
+/// The card game's board music (`CardGame_Setup.ai`'s, in
+/// `cardgame_streaming`'s sounds part).
+const CARD_MUSIC: &str = "snd_ph_card_game_music";
+
+/// Whether `name` plays in `now` ([`music_now`]), and at what volume.
+fn playing(now: &[(String, f32)], name: &str) -> Option<f32> {
+    now.iter().find(|(n, _)| n == name).map(|m| m.1)
+}
+
+/// What the music did through a card pirate's games ([`pirates_games`]),
+/// read every step: at the first hand select offered, at the first board,
+/// the step the board music first played, each game's start and end steps
+/// and last board, and the music at the run's last step.
+#[derive(Debug, Default)]
+struct GameMusic {
+    at_offer: Option<(u32, Vec<(String, f32)>)>,
+    /// The music at each step the hand select's offer stood.
+    offer_trail: Vec<(u32, Vec<(String, f32)>)>,
+    at_board: Option<(u32, Vec<(String, f32)>)>,
+    card_music_from: Option<u32>,
+    games: Vec<(u32, u32, Option<String>)>,
+    /// Every step's music from the first game's start, by step.
+    trail: Vec<(u32, Vec<(String, f32)>)>,
+}
+
+/// Which game a card pirate deals ([`pirates_games`]): with the starter
+/// stones given, a game dealt through the hand select; or Fangs' first
+/// game on a fresh save, the tutorial, in a story session (no hand select).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum GameKind {
+    Dealt,
+    Tutorial,
+}
+
+/// A card pirate's games on `run`, the hero already in his room
+/// (`CardStreams::play_games`): walked to `by` (x, z) and his talk pressed,
+/// each question answered yes as the TV's modal answers it ([`scene_step`]);
+/// each of `plans` a game, a quit by the board's own confirm at the player's
+/// first pick, else played by its policy to the board's report, accepted;
+/// seeded as the board starts; the hand select's recommended hand taken.
+/// Over 120 steps after the last game's end (a quit or a win: the board
+/// gone; a loss: the replay's start), or stalled `STALL` steps.
+fn pirates_games(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    pirate: &str,
+    by: Vec3,
+    plans: &[(Option<cards::Policy>, u32)],
+    kind: GameKind,
+) -> GameMusic {
+    run.world.card_streams.play_games();
+    run.world.card_streams.answer_hands_on_screen();
+    if kind == GameKind::Dealt {
+        // The starter stones collected, so his game isn't the tutorial and
+        // deals through the hand select (openspec AS.1385's).
+        let given = run
+            .with_host(guacamole::card_game::give_starter_stones)
+            .unwrap_or_else(|h| panic!("the starter stones: {h}"));
+        assert!(given, "the starter stones given");
+    }
+    // The story session served as the TV serves it (`fangs_games_with`'s),
+    // for Fangs' first game, the tutorial.
+    let mut session = (kind == GameKind::Tutorial)
+        .then(|| guacamole::story_save::Session::new(Some("01FANGSHOST".into())));
+    let mut serve = |run: &mut Run| {
+        let Some(session) = session.as_mut() else {
+            return;
+        };
+        run.with_host(|vm, host| guacamole::story_save::serve(vm, host, session, LEVEL_205))
+            .unwrap_or_else(|h| panic!("the story's session: {h}"));
+        if session.take_write().is_some() {
+            session.written(&mut run.world.save, Ok(()));
+        }
+    };
+    let mut music = GameMusic::default();
+    let (mut scenes, mut stood_in) = (Vec::new(), 0);
+    let mut player = cards::Player::new(cards::Policy::Naive);
+    let (mut was, mut last_board, mut quit_sent) = (None::<String>, None::<String>, false);
+    let start = run.steps;
+    let mut last_end = start;
+    let mut ended_at = None::<u32>;
+    let mut finished = false;
+    while run.steps - last_end < STALL {
+        let on = music.games.iter().position(|g| g.1 == 0);
+        let plan = plans.get(on.unwrap_or(music.games.len())).copied();
+        let board = cards::board(run);
+        if guacamole::card_game::hand_offer(&run.vm).is_some() {
+            let offered = music.at_offer.get_or_insert((run.steps, music_now(run))).0;
+            music.offer_trail.push((run.steps, music_now(run)));
+            // A kid's look at his hand: the offer held `HAND_LOOK` steps,
+            // as long as the starter's fade, before the recommended hand.
+            if run.steps < offered + HAND_LOOK {
+                still(run, stops, [false; 4]);
+                continue;
+            }
+            let played = run
+                .with_host(|vm, host| {
+                    guacamole::card_game::play_hand(
+                        vm,
+                        host,
+                        &guacamole::card_game::HandChoice::Recommended,
+                    )
+                })
+                .unwrap_or_else(|h| panic!("the hand select's answer: {h}"));
+            assert!(played, "the hand select answered");
+        }
+        if board.is_some() {
+            if music.at_board.is_none() {
+                music.at_board = Some((run.steps, music_now(run)));
+            }
+            player.policy = plan.and_then(|p| p.0).unwrap_or(cards::Policy::Naive);
+            run.bench.pads[0] = player.pad(run);
+            stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+        } else if LOOT_WAITS.contains(&behaviour(run, pirate).as_str()) {
+            // His loot's reports, each passed on the player's accept.
+            let press = run.steps % 20 < 2;
+            still(run, stops, [press, false, false, false]);
+        } else if cutscene_name(run).is_some_and(|c| c.ends_with("Prompt")) {
+            // His game's prompt scene (the card house's `Casino Prompt`)
+            // waits on the talk button.
+            let press = plan.is_some() && run.steps.is_multiple_of(20);
+            still(run, stops, [false, false, false, press]);
+        } else if !scene_step(run, stops, &mut scenes, &mut stood_in) {
+            let me = run.hero().pivot;
+            let (dx, dz) = (by.x - me.x, by.z - me.z);
+            let press = plan.is_some() && run.steps.is_multiple_of(20);
+            if dx.hypot(dz) < 1.0 || ended_at.is_some() {
+                still(run, stops, [false, false, false, press]);
+            } else {
+                run.bench.view = dx.atan2(dz).to_degrees();
+                step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+            }
+        }
+        cards::hero_back(run);
+        serve(run);
+        let now = cards::board(run);
+        if !music.games.is_empty() {
+            let m = music_now(run);
+            if music.card_music_from.is_none() && playing(&m, CARD_MUSIC).is_some() {
+                music.card_music_from = Some(run.steps);
+            }
+            music.trail.push((run.steps, m));
+        }
+        if let Some(i) = on {
+            let replay =
+                was.as_deref() == Some(cards::LOST) && now.as_deref() == Some(cards::GAME_START);
+            if (was.is_some() && now.is_none()) || replay {
+                music.games[i].1 = run.steps;
+                music.games[i].2 = last_board.clone();
+                last_end = run.steps;
+                ended_at = Some(run.steps);
+            }
+        }
+        if now.as_deref() == Some(cards::GAME_START)
+            && was.as_deref() != now.as_deref()
+            && let Some(&(_, seed)) = plans.get(music.games.len())
+        {
+            cards::seed(run, seed);
+            music.games.push((run.steps, 0, None));
+            quit_sent = false;
+        }
+        if music.games.last().is_some_and(|g| g.1 == 0)
+            && plans[music.games.len() - 1].0.is_none()
+            && now.as_deref() == Some(cards::PICK_STONE)
+            && !quit_sent
+        {
+            quit_sent = run
+                .with_host(guacamole::card_game::quit)
+                .unwrap_or_else(|h| panic!("the quit: {h}"));
+        }
+        if now.is_some() {
+            last_board.clone_from(&now);
+        }
+        // A quit or a win ends what a run can play: no replay follows (a
+        // loss's board may go a step before its replay's comes).
+        if was.is_some() && now.is_none() && last_board.as_deref() != Some(cards::LOST) {
+            finished = true;
+        }
+        was = now;
+        if (finished || music.games.len() == plans.len())
+            && music.games.iter().all(|g| g.1 > 0)
+            && ended_at.is_some_and(|e| run.steps > e + 120)
+            && !LOOT_WAITS.contains(&behaviour(run, pirate).as_str())
+        {
+            break;
+        }
+    }
+    println!(
+        "games {:?}; at the hand select {:?}; at the board {:?}; board music from {:?}; {} stops",
+        music.games,
+        music.at_offer,
+        music.at_board,
+        music.card_music_from,
+        stops.len()
+    );
+    music
+}
+
+/// The hero walked out of the room whose controller `unit`'s file places as
+/// `controller`: on the stick to its arrival point (its second waypoint),
+/// then into its exit's box (its third) until he stands out of the rooms
+/// (over -100 m), then still `settle` steps. The step he came out at.
+fn out_of_the_room(run: &mut Run, stops: &mut Vec<String>, controller: &str, settle: u32) -> u32 {
+    let [arrival, exit] = run
+        .files
+        .placed
+        .iter()
+        .find(|p| p.name == controller && p.obj.unit == LEVEL)
+        .map(|p| [1, 2].map(|i| run.files.points[&p.waypoints[i]]))
+        .expect("the room's arrival and exit waypoints");
+    let mut to = arrival;
+    let mut out = None;
+    for _ in 0..2400u32 {
+        if run.hero().pivot.y > -100.0 {
+            out = Some(run.steps);
+            break;
+        }
+        let mut scenes = Vec::new();
+        if scene_step(run, stops, &mut scenes, &mut 0) {
+            continue;
+        }
+        let me = run.hero().pivot;
+        if (to.x - me.x).hypot(to.z - me.z) < 1.0 {
+            to = exit;
+        }
+        run.bench.view = (to.x - me.x).atan2(to.z - me.z).to_degrees();
+        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    let out = out.unwrap_or_else(|| panic!("never out of {controller}: {}", run.hero().pivot));
+    for _ in 0..settle {
+        still(run, stops, [false; 4]);
+    }
+    out
+}
+
+/// Where a card pirate's games are played for their music (openspec
+/// AS.2243): the card house's Fangs, or the boathouse pirate
+/// (`CardGame_Chance`) in the room through the dock's door
+/// (`Interior_Controller_7`, the one chotchki warped in by), before Cali's
+/// galleon scene takes him off (`205_Kali.ai` sets `BoatmasterState` 2,
+/// which his room's scene removes him on).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CardRoom {
+    House,
+    Boathouse,
+}
+
+/// What a kid hears round a card game in `room` ([`CardRoom`]): the music
+/// through `plans` ([`pirates_games`]); then, given back and 600 steps
+/// still, the music in the room; then walked out by the room's exit, the
+/// step he came out, the music 600 steps on, the dynamic controller's
+/// flags as he came out (`key picked up`, `in combat`, `intro music
+/// switch`, `interior switcher`) and the beds started from 60 steps before
+/// he came out.
+struct RoundAGame {
+    music: GameMusic,
+    inside: Vec<(String, f32)>,
+    out: u32,
+    outside: Vec<(String, f32)>,
+    flags: [Option<i32>; 4],
+    beds_out: Vec<(u32, String)>,
+    stops: Vec<String>,
+    kind: GameKind,
+    leave: bool,
+}
+
+fn round_a_game(
+    room: CardRoom,
+    plans: &[(Option<cards::Policy>, u32)],
+    kind: GameKind,
+    leave: bool,
+) -> RoundAGame {
+    BEDS.with_borrow_mut(Vec::clear);
+    let (mut run, mut stops, pirate, controller) = match room {
+        CardRoom::House => {
+            let AtTheCardHouse {
+                mut run, mut stops, ..
+            } = to_the_card_house();
+            // Into the house at its door, as Fangs' games walk in.
+            for _ in 0..600 {
+                if run.hero().pivot.y < -300.0 {
+                    break;
+                }
+                run.bench.view = (38.7f32 - run.hero().pivot.x)
+                    .atan2(51.2 - run.hero().pivot.z)
+                    .to_degrees();
+                step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+            }
+            (
+                run,
+                stops,
+                guacamole::level_205::CARD_HOUSE_PIRATE,
+                "Interior_Controller_4",
+            )
+        }
+        CardRoom::Boathouse => {
+            let AtSetup002sEnd {
+                mut run, mut stops, ..
+            } = on_to_setup_002s_end_with(setup());
+            // Set down at the dock's door, in its box.
+            let (_, door) = run.placed("Interior_Controller_7");
+            run.put(door, 0.0);
+            for _ in 0..600 {
+                if run.hero().pivot.y < -250.0 {
+                    break;
+                }
+                still(&mut run, &mut stops, [false; 4]);
+            }
+            (run, stops, "CardGame_Chance", "Interior_Controller_7")
+        }
+    };
+    assert!(
+        run.hero().pivot.y < -250.0,
+        "in the room: {}",
+        run.hero().pivot
+    );
+    let by = match room {
+        CardRoom::House => Vec3::new(377.0, -304.4, 288.3),
+        CardRoom::Boathouse => run.placed(pirate).1 + Vec3::new(1.5, 0.0, 0.0),
+    };
+    let music = pirates_games(&mut run, &mut stops, pirate, by, plans, kind);
+    // Given back as the TV gives him back, and let go by his spawn's hold.
+    let mut scenes = Vec::new();
+    let free = (0..3000).any(|_| {
+        cards::hero_back(&mut run);
+        if run.minion.is_some_and(|m| {
+            !run.vm.removed(m) && run.vm.behaviour(m).is_some_and(|b| b != "disabled")
+        }) {
+            return true;
+        }
+        if !scene_step(&mut run, &mut stops, &mut scenes, &mut 0) {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        false
+    });
+    assert!(free, "given back: {}", behaviour(&run, pirate));
+    for _ in 0..600 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let inside = music_now(&run);
+    if leave && room == CardRoom::House {
+        // The house's key taken, as the walk on from Fangs' win takes it:
+        // its gate's killer (`Gate_Killer(1)`) goes with it and the spike
+        // gate across the house's way out with that.
+        let key = Vec3::new(357.5, -304.3, 286.2);
+        let mut scenes = Vec::new();
+        for _ in 0..1200 {
+            let me = run.hero().pivot;
+            if (key.x - me.x).hypot(key.z - me.z) < 1.5 {
+                break;
+            }
+            if !scene_step(&mut run, &mut stops, &mut scenes, &mut 0) {
+                run.bench.view = (key.x - me.x).atan2(key.z - me.z).to_degrees();
+                step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+            }
+        }
+        for _ in 0..60 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        assert!(key_held(&run), "the card house's key taken");
+    }
+    let flags = [
+        "key picked up",
+        "in combat",
+        "intro music switch",
+        "interior switcher",
+    ]
+    .map(|f| sound_flag(&run, f));
+    let (out, outside, beds_out) = match leave {
+        true => {
+            let out = out_of_the_room(&mut run, &mut stops, controller, 600);
+            (out, music_now(&run), beds_from(out.saturating_sub(60)))
+        }
+        false => (0, Vec::new(), Vec::new()),
+    };
+    println!(
+        "{room:?} {plans:?}: inside after {inside:?}; out at {out} with flags {flags:?}, beds {beds_out:?}, then {outside:?}; load {}",
+        load()
+    );
+    RoundAGame {
+        music,
+        inside,
+        out,
+        outside,
+        flags,
+        beds_out,
+        stops,
+        kind,
+        leave,
+    }
+}
+
+/// The bed 205's interior watcher plays as a hero leaves `room`, by its
+/// SHUTDOWN's own picks (`snd_interior_watcher_205.ai`, by the watcher's
+/// id: the card house's 2, the boathouse's 4) off the dynamic controller's
+/// flags ([`RoundAGame::flags`]).
+fn bed_going_out(room: CardRoom, flags: [Option<i32>; 4]) -> &'static str {
+    let [key, combat, intro, interior] = flags.map(|f| f.unwrap_or(0));
+    match room {
+        CardRoom::House if key == 1 => "mu_205_v2_combat_percussive",
+        CardRoom::Boathouse if interior != 0 => "mu_205_v2_town_combat",
+        _ if combat == 1 && intro == 0 => "mu_205_v2_intro_gameplay",
+        _ => "mu_205_v2_explore_thin",
+    }
+}
+
+/// openspec AS.2243's reads of one round ([`round_a_game`]) a kid ends by
+/// leaving: the hand select fading the house's bed and keeping it; the
+/// board music from the first game's board; after the game, given back,
+/// the room's own bed and no board music or deck bed; out of the room, the
+/// watcher's own bed started as he came out and not before, the room's bed
+/// gone.
+fn assert_round(room: CardRoom, r: &RoundAGame) {
+    const INSIDE: &str = "mu_205_v2_inside";
+    assert!(r.stops.is_empty(), "{:#?}", r.stops);
+    if r.kind == GameKind::Tutorial {
+        assert!(
+            r.music.at_offer.is_none(),
+            "the tutorial deals with no hand select"
+        );
+    } else {
+        assert_hand_select(r);
+    }
+    assert_board_and_after(room, r);
+}
+
+/// The hand select fading the room's bed and keeping it ([`assert_round`]).
+fn assert_hand_select(r: &RoundAGame) {
+    const INSIDE: &str = "mu_205_v2_inside";
+    let (offered, at_offer) = r.music.at_offer.as_ref().expect("a hand select");
+    assert!(playing(at_offer, INSIDE).is_some(), "{at_offer:?}");
+    // Faded, not stopped: the bed plays through the whole offer, its volume
+    // slid to 0 by the starter.
+    assert!(
+        r.music
+            .offer_trail
+            .iter()
+            .all(|(_, m)| playing(m, INSIDE).is_some()),
+        "the bed stopped under the hand select"
+    );
+    let least = r
+        .music
+        .offer_trail
+        .iter()
+        .filter_map(|(_, m)| playing(m, INSIDE))
+        .fold(f32::MAX, f32::min);
+    assert!(least < 1.0, "faded to {least} by step {offered}");
+}
+
+/// The board music from the board, the room's bed after, the deck's once
+/// he's out ([`assert_round`]).
+fn assert_board_and_after(room: CardRoom, r: &RoundAGame) {
+    const INSIDE: &str = "mu_205_v2_inside";
+    let first = r.music.games.first().expect("a game").0;
+    let from = r.music.card_music_from.expect("the board music played");
+    assert!((first..first + 10).contains(&from), "{from} for {first}");
+    let (_, at_board) = r.music.at_board.as_ref().expect("a board");
+    assert!(playing(at_board, INSIDE).is_some(), "{at_board:?}");
+    assert_eq!(playing(&r.inside, CARD_MUSIC), None, "{:?}", r.inside);
+    assert!(
+        playing(&r.inside, INSIDE).is_some_and(|v| v > 50.0),
+        "the room's bed back up: {:?}",
+        r.inside
+    );
+    assert!(
+        r.inside.iter().all(|(n, _)| n == INSIDE),
+        "only the room's bed: {:?}",
+        r.inside
+    );
+    if !r.leave {
+        return;
+    }
+    let deck = bed_going_out(room, r.flags);
+    assert_eq!(playing(&r.outside, INSIDE), None, "{:?}", r.outside);
+    assert!(
+        playing(&r.outside, deck).is_some(),
+        "{deck}: {:?}",
+        r.outside
+    );
+    let started = r
+        .beds_out
+        .iter()
+        .find(|(_, n)| n == deck)
+        .map(|b| b.0)
+        .expect("started as he came out");
+    assert!(
+        (r.out.saturating_sub(2)..r.out + 30).contains(&started),
+        "{deck} from {started}, out at {}",
+        r.out
+    );
+}
+
+/// openspec AS.2243: Fangs' game in the card house (dealt, the starter
+/// stones given) quit at the player's first pick, the music a kid hears
+/// round it by the plays list: the house's bed faded under the hand select,
+/// the board music from the board, the house's bed back after (the base
+/// bench, missing the card streams' sounds, played the deck's bed inside).
+/// He isn't walked out: the house's spike gate
+/// (`Spike_Gate_Wooden_Template(5)`) stands across its way out until Fangs'
+/// outro after his first game won wakes its killer.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn card_house_music_round_a_quit_game() {
+    println!("load at start: {}", load());
+    let r = round_a_game(
+        CardRoom::House,
+        &[(None, FANGS_SEEDS[0])],
+        GameKind::Dealt,
+        false,
+    );
+    assert_eq!(
+        r.music.games[0].2.as_deref(),
+        Some(cards::PICK_STONE),
+        "{:?}",
+        r.music.games
+    );
+    assert_round(CardRoom::House, &r);
+}
+
+/// openspec AS.2243: as [`card_house_music_round_a_quit_game`], a lost game
+/// whose replay is quit: through the replay the board music plays on and the
+/// house's bed is off (the replay is a game of its own); after it, the
+/// house's bed.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn card_house_music_round_a_lost_game() {
+    println!("load at start: {}", load());
+    let r = round_a_game(
+        CardRoom::House,
+        &[
+            (Some(cards::Policy::Weak), FANGS_SEEDS[1]),
+            (None, FANGS_SEEDS[0]),
+        ],
+        GameKind::Dealt,
+        false,
+    );
+    assert_eq!(r.music.games[0].2.as_deref(), Some(cards::LOST));
+    let replay = &r.music.games[1];
+    let through: Vec<_> = r
+        .music
+        .trail
+        .iter()
+        .filter(|(s, _)| (replay.0 + 120..replay.1).contains(s))
+        .collect();
+    assert!(!through.is_empty());
+    assert!(
+        through.iter().all(|(_, m)| playing(m, CARD_MUSIC).is_some()
+            && playing(m, "mu_205_v2_explore_thin").is_none()),
+        "{:?}",
+        through.first()
+    );
+    assert_round(CardRoom::House, &r);
+}
+
+/// A strong player's games, each loss's replay played again on the next
+/// seed, till one is won ([`pirates_games`] ends at a game won).
+const STRONG_TILL_WON: [(Option<cards::Policy>, u32); 6] = [
+    (Some(cards::Policy::Strong), 4),
+    (Some(cards::Policy::Strong), 2),
+    (Some(cards::Policy::Strong), 3),
+    (Some(cards::Policy::Strong), 5),
+    (Some(cards::Policy::Strong), 7),
+    (Some(cards::Policy::Strong), 11),
+];
+
+/// openspec AS.2243: Fangs' first game on a fresh save, the tutorial (no
+/// hand select), won in a story session and through his loot and outro:
+/// the board music from the board, the house's bed after, and, the house's
+/// key taken (its way out's spike gate goes with it), the bed the watcher
+/// gives going out once the hero walks out (a lost one's replays played on
+/// till one's won).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn card_house_music_round_a_won_game() {
+    println!("load at start: {}", load());
+    let r = round_a_game(CardRoom::House, &STRONG_TILL_WON, GameKind::Tutorial, true);
+    assert_eq!(r.music.games.last().unwrap().2.as_deref(), Some(cards::WON));
+    assert_round(CardRoom::House, &r);
+}
+
+/// openspec AS.2243 (AS.2210's half): the boathouse pirate's game
+/// (`CardGame_Chance`, through the dock's door) quit, the music round it
+/// as [`card_house_music_round_a_quit_game`] reads the card house's: the
+/// room's own bed after, the deck's once he's out.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn boathouse_music_round_a_quit_game() {
+    println!("load at start: {}", load());
+    let r = round_a_game(
+        CardRoom::Boathouse,
+        &[(None, FANGS_SEEDS[0])],
+        GameKind::Dealt,
+        true,
+    );
+    assert_eq!(r.music.games[0].2.as_deref(), Some(cards::PICK_STONE));
+    assert_round(CardRoom::Boathouse, &r);
+}
+
+/// openspec AS.2243: the boathouse pirate's game lost and its replay quit.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn boathouse_music_round_a_lost_game() {
+    println!("load at start: {}", load());
+    let r = round_a_game(
+        CardRoom::Boathouse,
+        &[
+            (Some(cards::Policy::Weak), FANGS_SEEDS[1]),
+            (None, FANGS_SEEDS[0]),
+        ],
+        GameKind::Dealt,
+        true,
+    );
+    assert_eq!(r.music.games[0].2.as_deref(), Some(cards::LOST));
+    assert_round(CardRoom::Boathouse, &r);
+}
+
+/// openspec AS.2243: the boathouse pirate's game won.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn boathouse_music_round_a_won_game() {
+    println!("load at start: {}", load());
+    let r = round_a_game(CardRoom::Boathouse, &STRONG_TILL_WON, GameKind::Dealt, true);
+    assert_eq!(r.music.games.last().unwrap().2.as_deref(), Some(cards::WON));
+    assert_round(CardRoom::Boathouse, &r);
+}
