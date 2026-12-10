@@ -964,6 +964,13 @@ Level 209 SHALL run its enemy war machines and third ride on their scripts: the 
 - **WHEN** he holds fire, punches what stands ahead and each boss's open wind-up
 - **THEN** both bosses die and the machine sets him down by the vault, nothing stopping
 
+### Requirement: Level 209's vault and its end
+Level 209 SHALL run its vault area on its scripts from the third machine's set-down: the arrival, the coil, the hopping fences, Setup_008, the fence lock and the vault's lock, both boards played; the vault lock's win SHALL play the outro and its death scene to the level end, the completion screen and the hub's first stage at one more level done, Flynn then asking for the level after (headless on four streams from the level's start: the change at 77,848-79,051 steps, never fed).
+
+#### Scenario: A kid from the set-down to the hub
+- **WHEN** he works the coil, waits out each fence's beams, fights Setup_008 and wins both boards
+- **THEN** the outro plays, the level ends to the hub with 209 saved done, nothing stopping
+
 ### Requirement: A hat box shows its hat at the reveal
 
 A hat box's hat SHALL be linked with its level and joined when the box asks for it, so the box's clone of the hat is drawn on the hat's own model where and at the size the box's script moves it (50 to 200 %), and goes at the box's give, the box off 538-603 steps after it wakes. A box whose hat never joins SHALL still open and give, cloning nothing, its hero left walking.
