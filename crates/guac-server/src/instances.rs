@@ -100,7 +100,11 @@ impl From<Row> for FigureInstance {
 /// noted by the placement before the TV hears of it. Shared by the store
 /// (which notes) and the progress sink (which the TV reads it through).
 #[derive(Clone, Default, Debug)]
-pub struct PlacedHats(Arc<Mutex<HashMap<(String, String), (u32, i64)>>>);
+pub struct PlacedHats(Arc<Mutex<HatNotes>>);
+
+/// By (profile, figure): the hat word and the row's generation it was read
+/// under.
+type HatNotes = HashMap<(String, String), (u32, i64)>;
 
 impl PlacedHats {
     /// What the row read for `profile_id`'s `figure_id` under `generation`.
@@ -120,7 +124,7 @@ impl PlacedHats {
             .map(|(hat, _)| *hat)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), (u32, i64)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HatNotes> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
