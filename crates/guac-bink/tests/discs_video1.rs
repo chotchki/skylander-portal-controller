@@ -141,7 +141,8 @@ fn every_bink1_frame_equals_stock_ffmpeg() {
 /// already in memory, nothing compared), over every frame of each file
 /// named by `GUAC_BINK1_SPEED` (colon-separated paths), by default Giants'
 /// `eruptor.mov`; the mean and the 95th percentile of three passes, the best
-/// pass's numbers kept.
+/// pass's numbers kept. Run it alone, by name: with `--ignored` and no name
+/// it shares the Mac with the comparison above and its numbers mean less.
 #[test]
 #[ignore = "times the decoder over a Giants intro read in place"]
 fn bink1_milliseconds_a_frame() {
