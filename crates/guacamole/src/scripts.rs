@@ -664,6 +664,12 @@ pub struct ScriptWorld {
     /// ([`crate::treasure::wear_at_join`], openspec AS.2105).
     pub(crate) hats_read: Vec<(Value, Value)>,
     pub(crate) hats_loading: Vec<(Value, Value)>,
+    /// Each tag whose saved hat a join asked into his slot before his spawn
+    /// ([`crate::treasure::load_hat_before_spawn`], openspec AS.2686), and
+    /// those it finished for, which [`crate::treasure::wear_at_join`] then
+    /// leaves to his spawn's own equip.
+    pub(crate) hats_before_spawn: Vec<Value>,
+    pub hats_loaded_before_spawn: Vec<Value>,
     /// Each figure's tag data and the hat its saved values hold, as the TV
     /// last read it through the scripts' own getter, at a join or a yes
     /// ([`crate::treasure::saved_hat`], openspec AS.2105).
@@ -1198,6 +1204,8 @@ impl ScriptWorld {
             hat_respawns: Vec::new(),
             hats_read: Vec::new(),
             hats_loading: Vec::new(),
+            hats_before_spawn: Vec::new(),
+            hats_loaded_before_spawn: Vec::new(),
             saved_hats: Vec::new(),
             treasure_reports_passed: true,
             ship_parts: Default::default(),

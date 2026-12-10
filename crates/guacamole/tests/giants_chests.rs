@@ -2141,7 +2141,8 @@ fn a_figure_joining_with_his_saved_hat_wears_it_through_a_swap() {
     let (g, stale) = wears_within(&mut s, 52, 600).expect("Tree Rex: his saved hat not on him");
     assert_ne!(g, e);
     println!("Tree Rex wore the last figure's hat {stale} steps first");
-    assert!(stale < 30, "Tree Rex: the last figure's hat {stale} steps");
+    // His hat loads into his slot before his spawn (openspec AS.2686).
+    assert_eq!(stale, 0, "Tree Rex: the last figure's hat {stale} steps");
     hung(&s, g, 52, "Tree Rex");
     assert_eq!(
         hat_added(&s),
@@ -2166,6 +2167,98 @@ fn a_figure_joining_with_his_saved_hat_wears_it_through_a_swap() {
     assert_eq!(worn(&s), None, "Tree Rex bare: a hat on him");
     assert_eq!(hat_added(&s), [0.0; 4], "Tree Rex bare: buffs");
     left_free(&mut s, "Tree Rex bare");
+    assert!(s.stops.is_empty(), "{:#?}", s.stops);
+    println!(
+        "{:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+}
+
+/// Which hat he wears now: the unit of his worn clone's template.
+fn worn_unit(s: &Story) -> Option<u16> {
+    worn(s).map(|e| {
+        s.run
+            .world
+            .actor(e)
+            .and_then(|a| a.template)
+            .map_or(u16::MAX, |t| t.unit)
+    })
+}
+
+/// `steps` steps from his join on, each read: none wears a hat but `id`'s
+/// (or none, for `None`); the step his own first shows, if it does.
+fn only_his_hat(s: &mut Story, id: Option<i32>, steps: u32, who: &str) -> Option<u32> {
+    let want = id.map(|id| hat_unit(s, id));
+    let mut first = None;
+    for k in 0..steps {
+        match (worn_unit(s), want) {
+            (None, _) => {}
+            (Some(u), Some(w)) if u == w => {
+                first.get_or_insert(k);
+            }
+            (Some(u), _) => panic!("{who}: step {k} wears unit {u}'s hat, his is {want:?}"),
+        }
+        s.step([false; 4]);
+    }
+    first
+}
+
+/// openspec AS.2686: his figure's saved hat goes into his slot before his
+/// spawn, as the original's tag load holds the spawn for it, so no step of
+/// a join or a swap wears another figure's hat: Eruptor joining level 205
+/// with hat 65, Tree Rex swapped in with 52 (hatted after hatted), Eruptor
+/// back bare (bare after hatted), Tree Rex again with 52 (hatted after
+/// bare). Each figure's own hat shows from his first step. A minute or so.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn no_step_of_a_join_or_a_swap_wears_another_figures_hat() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut s = Story::on_with(
+        "level_205_piratecards",
+        Session::new(Some(HOST.into())),
+        Setup {
+            spare: Some(TREE_REX),
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        s.step([false; 4]);
+    }
+    let hat_of = |id: Option<i32>| guacamole::figure::Values {
+        hat: id.map_or(0, |id| id as u32 + 1),
+        ..Default::default()
+    };
+    s.run
+        .join_with(hat_of(Some(65)))
+        .unwrap_or_else(|h| panic!("{h}"));
+    let first = only_his_hat(&mut s, Some(65), 240, "Eruptor joined");
+    println!("Eruptor joined with 65: his from step {first:?}");
+    assert_eq!(first, Some(0), "Eruptor: his own hat late");
+    past_the_intro(&mut s);
+
+    s.run
+        .swap_to_with(hat_of(Some(52)))
+        .unwrap_or_else(|h| panic!("{h}"));
+    let first = only_his_hat(&mut s, Some(52), 240, "Tree Rex after Eruptor's 65");
+    println!("Tree Rex with 52 after 65: his from step {first:?}");
+    assert_eq!(first, Some(0), "Tree Rex: his own hat late");
+
+    s.run
+        .swap_back_with(hat_of(None))
+        .unwrap_or_else(|h| panic!("{h}"));
+    only_his_hat(&mut s, None, 240, "Eruptor bare after Tree Rex's 52");
+    assert_eq!(hat_added(&s), [0.0; 4], "Eruptor bare: buffs");
+
+    s.run
+        .swap_to_with(hat_of(Some(52)))
+        .unwrap_or_else(|h| panic!("{h}"));
+    let first = only_his_hat(&mut s, Some(52), 240, "Tree Rex after Eruptor bare");
+    println!("Tree Rex with 52 after bare: his from step {first:?}");
+    assert_eq!(first, Some(0), "Tree Rex again: his own hat late");
+    assert_eq!(hat_added(&s), table_buffs(&mut s, 52), "Tree Rex's buffs");
+    left_free(&mut s, "Tree Rex again");
     assert!(s.stops.is_empty(), "{:#?}", s.stops);
     println!(
         "{:.1} s, load at end: {}",

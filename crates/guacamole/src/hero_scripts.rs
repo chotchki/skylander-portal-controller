@@ -775,6 +775,10 @@ pub(crate) struct HeroRun {
     /// His figure's tag data once his scripts join holding it (AH.23), and
     /// the generation its words were made under.
     pub(crate) figure: Option<(Value, i64)>,
+    /// Steps his activation has waited on his figure's saved hat loading
+    /// into his slot (openspec AS.2686, [`guacamole::treasure::
+    /// load_hat_before_spawn`]).
+    pub(crate) hat_wait: u32,
     /// Where his numbers are from (AG.27): a measured walker's scripts
     /// write the numbers he already carries, a scripted walker's are all he
     /// has.
@@ -811,6 +815,7 @@ impl HeroRun {
             join,
             slot,
             figure: None,
+            hat_wait: 0,
             origin: walkers::Origin::Measured,
             shape: guac_motion::tuning::ERUPTOR_SHAPE,
             scale: 1.0,
@@ -888,6 +893,7 @@ pub(crate) fn ask_join(
             join: Join::Asked,
             slot,
             figure: None,
+            hat_wait: 0,
             origin: walk.origin,
             shape: walk.shape,
             scale: walk.scale,
@@ -1698,16 +1704,47 @@ pub(crate) fn step_scripts(
             generator,
             spawn: &mut spawn,
         };
-        match scripts::join_enter(vm, &mut host, handle, entry_stopped.is_none()) {
-            Ok(scripts::Entry::Activated(minion)) => {
-                info!(load_file = %r.load_file, ?minion, "his scripts run");
-                r.join = Join::Joined(minion);
+        // His figure's saved hat into his slot before his spawn, as the
+        // original's tag load holds his spawn for it (openspec AS.2686): his
+        // spawn's own equip then hangs his and never the last figure's. A
+        // load that doesn't finish within its steps lets him in all the same
+        // ([`guacamole::treasure::wear_at_join`] puts it on him later); a stop
+        // costs the hat alone.
+        let hat_ready = match r.figure {
+            Some((tag, _)) if r.hat_wait < guacamole::treasure::HAT_BEFORE_SPAWN_STEPS => {
+                match guacamole::treasure::load_hat_before_spawn(vm, &mut host, tag) {
+                    Ok(true) => true,
+                    Ok(false) => {
+                        r.hat_wait += 1;
+                        false
+                    }
+                    Err(h) => {
+                        warn!(%h, "his saved hat's load before his spawn stopped: he comes in, the hat later");
+                        true
+                    }
+                }
             }
-            Ok(scripts::Entry::Beam) => {
-                info!(load_file = %r.load_file, "his entry beam drops onto his spot");
-                r.join = Join::Entering;
+            Some(_) => {
+                warn!(
+                    steps = r.hat_wait,
+                    "his saved hat didn't load before his spawn: he comes in, the hat later"
+                );
+                true
             }
-            Err(h) => off = Some(format!("his minion didn't activate: {h}")),
+            None => true,
+        };
+        if hat_ready {
+            match scripts::join_enter(vm, &mut host, handle, entry_stopped.is_none()) {
+                Ok(scripts::Entry::Activated(minion)) => {
+                    info!(load_file = %r.load_file, ?minion, "his scripts run");
+                    r.join = Join::Joined(minion);
+                }
+                Ok(scripts::Entry::Beam) => {
+                    info!(load_file = %r.load_file, "his entry beam drops onto his spot");
+                    r.join = Join::Entering;
+                }
+                Err(h) => off = Some(format!("his minion didn't activate: {h}")),
+            }
         }
     }
     // The entry beams each step, as the portal manager's state machine runs

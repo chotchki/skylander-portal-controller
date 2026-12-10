@@ -512,6 +512,12 @@ pub fn wear_at_join(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<usize, 
                 continue;
             }
             host.world.hats_read.push(key);
+            // Loaded before his spawn (AS.2686): his spawn's own equip hung
+            // it; only noted here.
+            if host.world.hats_loaded_before_spawn.contains(&tag) {
+                read_saved_hat(vm, host, pm, pp_hat, tag)?;
+                continue;
+            }
             // Whatever he came in wearing: his spawn's own equip runs at
             // the join on what his slot held then (the last figure's hat
             // after a swap), so the saved hat is loaded and put on all the
@@ -548,6 +554,58 @@ pub fn wear_at_join(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<usize, 
         }
     }
     Ok(asked)
+}
+
+/// Steps a join waits on his hat's load before his spawn (openspec
+/// AS.2686) before it gives up and lets him in, [`wear_at_join`] then
+/// putting the hat on him once it loads: a hat's stream joins in a few
+/// steps, and one that never does (an extract without the hats part, a
+/// word no stream answers) mustn't keep him off the level.
+pub const HAT_BEFORE_SPAWN_STEPS: u32 = 30;
+
+/// His figure's saved hat loaded into his slot before his spawn (openspec
+/// AS.2686), as the original's portal does at a tag's load: `Portal - Load
+/// Hat` on the first player's slot (`tag` his tag data, just put on), its
+/// load state set short of done the first time so a slot holding the last
+/// figure's finished load asks his anew. True once it reads complete (at
+/// once for a bare figure); his spawn's own equip then hangs his hat, and
+/// [`wear_at_join`] leaves the join alone. The TV's and the harness's joins
+/// call it each step between the tag and the activation, holding the
+/// activation while it's false, up to [`HAT_BEFORE_SPAWN_STEPS`].
+pub fn load_hat_before_spawn(
+    vm: &mut Vm,
+    host: &mut WorldHost<'_, '_>,
+    tag: Value,
+) -> Result<bool, Halt> {
+    let Some(pm) = crate::scripts::running(vm, host.world, PORTAL_MANAGER) else {
+        return Ok(true);
+    };
+    if vm.program().macro_named(LOAD_HAT).is_none() {
+        return Ok(true);
+    }
+    let loaded = crate::scripts::slot_zero(vm)?;
+    if vm.field(loaded, "tag data").map(|v| vm.value(v)) != Some(tag) {
+        return Ok(true);
+    }
+    if !host.world.hats_before_spawn.contains(&tag) {
+        host.world.hats_before_spawn.push(tag);
+        vm.set_field(loaded, "load state", Value::Int(1));
+    }
+    let (_, done) = vm.call_for(
+        pm,
+        LOAD_HAT,
+        &[
+            ("input loaded data", loaded),
+            ("load hat index for level", Value::Int(-1)),
+        ],
+        &["hat load complete"],
+        host,
+    )?;
+    let complete = done.first().copied().flatten().and_then(|v| v.as_i32()) == Some(1);
+    if complete && !host.world.hats_loaded_before_spawn.contains(&tag) {
+        host.world.hats_loaded_before_spawn.push(tag);
+    }
+    Ok(complete)
 }
 
 /// The outfit record a hat box reads once its stream is in, registered with
