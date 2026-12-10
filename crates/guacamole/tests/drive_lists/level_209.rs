@@ -971,7 +971,8 @@ fn off_segment(p: Vec3, a: Vec3, b: Vec3) -> (f32, Vec3) {
 /// walks the way the bench plans (replanned each 2 s, round what stands) while
 /// the next 3 m stay 1.2 m clear of every live beam; waits while they don't;
 /// steps back from a beam within 1.5 m. Whether he got within a metre, and
-/// the hits he took.
+/// the hits he took. With `GUAC_TEST_TRAIL` set it prints his place every
+/// quarter second, the trail a Mac driver follows.
 fn past_the_fences(
     run: &mut Run,
     stops: &mut Vec<String>,
@@ -980,8 +981,12 @@ fn past_the_fences(
     cap: u32,
 ) -> (bool, u32) {
     let (mut hits, mut path, mut i) = (0, Vec::new(), 0usize);
+    let trail = std::env::var_os("GUAC_TEST_TRAIL").is_some();
     for k in 0..cap {
         let me = run.hero().pivot;
+        if trail && run.steps.is_multiple_of(15) {
+            println!("trail {} {:.2} {:.2} {:.2}", run.steps, me.x, me.y, me.z);
+        }
         if flat(me, to) < 1.0 {
             run.bench.hold_view = false;
             return (true, hits);
