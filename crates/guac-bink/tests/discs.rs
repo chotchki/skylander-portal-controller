@@ -86,7 +86,9 @@ fn every_bink_file_on_the_discs_reads_and_splits() {
             match Header::read(&head, len) {
                 Ok(h) => break h,
                 Err(e) => match e.needs_more() {
-                    Some(total) if total > head.len() as u64 => head = prefix(&mut file, total),
+                    Some(total) if total > head.len() as u64 && total <= len => {
+                        head = prefix(&mut file, total)
+                    }
                     _ => panic!("{p}: {e}"),
                 },
             }

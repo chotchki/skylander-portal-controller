@@ -283,7 +283,9 @@ impl fmt::Display for MovieInfo {
 pub enum Measure {
     /// The reference program's planes, byte for byte: every Bink 1 movie
     /// (stock FFmpeg), Bink 2 revision `g` but the 32 by 32 placeholders and
-    /// `i` at 1280 by 720 (the Bink 2 reference).
+    /// `i` at 1280 by 720 (the Bink 2 reference). The Bink 2 reference is one
+    /// level off in a few bottom-edge samples of some `g` frames (AW.55), so a
+    /// Bink 2 difference of one level is RAD's to settle.
     Reference,
     /// The Bink 2 reference's keyframes and nothing after: revision `f`,
     /// whose inter frames it gets wrong.
@@ -534,12 +536,14 @@ impl VideoReport {
     }
 
     /// A picture differing where the reference can't settle it: any frame of
-    /// a movie [`Measure::Rad`] judges, or past frame 0 of a
-    /// [`Measure::KeyframesOnly`] one. It says where to look; RAD's frames say
-    /// which side is right (AW.13, AW.14). Frame 0 stands for the keyframes,
-    /// since the run stops at the first difference and frame 0 is a keyframe
-    /// on every disc file; a later keyframe of an `f` movie that differs is
-    /// excused too.
+    /// a movie [`Measure::Rad`] judges, past frame 0 of a
+    /// [`Measure::KeyframesOnly`] one, or by one level at most in every plane
+    /// of a Bink 2 movie measured against the reference (design decision 5:
+    /// where ours and it differ by a level, RAD says which is right). It says
+    /// where to look, RAD's frames which side is right (AW.13, AW.14). Frame
+    /// 0 stands for the keyframes, since the run stops at the first difference
+    /// and frame 0 is a keyframe on every disc file, so a later keyframe of an
+    /// `f` movie that differs is excused too.
     pub fn for_rad(&self) -> bool {
         let Some(m) = self.movie else {
             return false;
@@ -547,6 +551,9 @@ impl VideoReport {
         match (&self.outcome, m.measure()) {
             (VideoOutcome::Differs { .. }, Measure::Rad) => true,
             (VideoOutcome::Differs { frame, .. }, Measure::KeyframesOnly) => *frame > 0,
+            (VideoOutcome::Differs { diff, .. }, Measure::Reference) => {
+                m.family == Family::Bink2 && diff.planes.iter().all(|p| p.largest <= 1)
+            }
             _ => false,
         }
     }
@@ -745,6 +752,11 @@ impl Movie {
         let len = file.metadata().map_err(io)?.len();
         let mut head = Vec::new();
         let mut want = 64;
+        // The reader asks at most twice, past what it holds and inside the
+        // file (a cut-off file is its own refusal). Any other ask, or a third,
+        // ends the run as its refusal rather than reading the same bytes
+        // forever (a reader bug, a file shrinking under the run).
+        let mut asks = 0;
         let header = loop {
             head.clear();
             file.seek(SeekFrom::Start(0)).map_err(io)?;
@@ -754,11 +766,11 @@ impl Movie {
                 .map_err(io)?;
             match Header::read(&head, len) {
                 Ok(h) => break h,
-                // The reader asks only past what it holds and never past the
-                // file's length (a cut-off file is its own refusal); a read
-                // that came back short asks again for the same.
                 Err(e) => match e.needs_more() {
-                    Some(total) if total > head.len() as u64 => want = total,
+                    Some(total) if asks < 2 && total > head.len() as u64 && total <= len => {
+                        asks += 1;
+                        want = total;
+                    }
                     _ => return Err(Stop::Refused(e)),
                 },
             }
@@ -2521,30 +2533,44 @@ mod tests {
         ] {
             assert_eq!(info.measure(), want, "{info}");
         }
-        // Which differences RAD settles: a picture's, on a RAD movie or past
-        // an `f` movie's first frame; nothing else.
+        // Which differences RAD settles: a picture's, on a RAD movie, past an
+        // `f` movie's first frame or by one level on a Bink 2 movie measured
+        // against the reference; nothing else.
         let report = |info: MovieInfo, outcome| VideoReport {
             movie: Some(info),
             compared: 0,
             outcome,
         };
-        let differs = |frame| VideoOutcome::Differs {
-            frame,
-            diff: FrameDiff::default(),
+        // V a level off in every case, so only Y's `luma` decides the
+        // one-level rule.
+        let differs = |frame, luma| {
+            let mut diff = FrameDiff::default();
+            diff.planes[0] = PlaneDiff {
+                differing: 1,
+                largest: luma,
+            };
+            diff.planes[2] = PlaneDiff {
+                differing: 1,
+                largest: 1,
+            };
+            VideoOutcome::Differs { frame, diff }
         };
         let rad = m(Family::Bink2, b'i', 1024, 576);
         let f = m(Family::Bink2, b'f', 1280, 704);
         let exact = m(Family::Bink2, b'g', 1040, 620);
-        assert!(report(rad, differs(0)).for_rad());
-        assert!(report(f, differs(1)).for_rad());
-        assert!(!report(f, differs(0)).for_rad());
-        assert!(!report(exact, differs(5)).for_rad());
+        let bink1 = m(Family::Bink1, b'i', 1040, 620);
+        assert!(report(rad, differs(0, 9)).for_rad());
+        assert!(report(f, differs(1, 9)).for_rad());
+        assert!(!report(f, differs(0, 9)).for_rad());
+        assert!(!report(exact, differs(5, 2)).for_rad());
+        assert!(report(exact, differs(5, 1)).for_rad(), "a level off");
+        assert!(!report(bink1, differs(5, 1)).for_rad(), "FFmpeg is exact");
         assert!(!report(rad, VideoOutcome::Io("x".into())).for_rad());
         assert!(
             !VideoReport {
                 movie: None,
                 compared: 0,
-                outcome: differs(1)
+                outcome: differs(1, 9)
             }
             .for_rad()
         );

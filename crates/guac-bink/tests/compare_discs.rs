@@ -25,16 +25,18 @@ fn dump_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Every file answers video and every audio track, and each answer is equal
-/// or unsupported; a Bink 2 file's pictures may also answer that
-/// `GUAC_BINK2_REF` is unset when it is. Today every answer is unsupported,
-/// since no decoder is written. As AW.9 to AW.14 land, a file measured against
-/// its reference (Bink 1, every track, `KB2g` but the 32 by 32 placeholders,
-/// `KB2i` at 1280 by 720) turns equal, and any difference or error fails this.
-/// A movie only RAD judges (`KB2i` at 1024 by 576, the 32 by 32 `KB2g`, `KB2f`
-/// past its first frame) prints its first difference for AW.13 and AW.14
-/// instead, since the reference is known wrong there; a crash, a short or long
-/// stream or a shape still fails it.
+/// Every file answers video and every audio track, each equal or unsupported
+/// (or, for Bink 2 pictures, that `GUAC_BINK2_REF` is unset when it is); today
+/// all are unsupported, no decoder being written. As AW.9 to AW.14 land, a file
+/// measured against its reference (Bink 1, every track, `KB2g` but the 32 by 32
+/// placeholders, `KB2i` at 1280 by 720) turns equal, and any difference or
+/// error fails this. A difference the reference can't settle prints for AW.13
+/// and AW.14 instead
+/// ([`VideoReport::for_rad`](guac_bink::harness::VideoReport::for_rad)): any on
+/// a movie only RAD judges (`KB2i` at 1024 by 576, the 32 by 32 `KB2g`, `KB2f`
+/// past its first frame) and one of a single level on any other Bink 2 movie,
+/// where the reference is known a level off at some bottom edges (AW.55). A
+/// crash, a short or long stream or a shape still fails it.
 #[test]
 #[ignore = "reads every Bink file under GUAC_DUMP_DIRS and runs the references"]
 fn every_bink_file_answers_the_harness() {
