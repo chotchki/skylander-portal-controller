@@ -16,15 +16,15 @@ Sources: FFmpeg's `libavformat/bink.c` `[ffmpeg:bink.c demuxer]`, MultimediaWiki
 | 3 | 1 | revision | an ASCII letter. On the discs: `i` for Bink 1; `f`, `g`, `i` for Bink 2 |
 | 4 | 4 | file size less 8 | equals the real size less 8 on every disc file `[probe:container]` |
 | 8 | 4 | frame count | at least 1 |
-| 12 | 4 | largest frame | the byte length of the longest frame, audio packets included. Exact on every disc file `[probe:container]` |
+| 12 | 4 | largest frame | the byte length of the longest frame, audio packets included. Exact on every disc file `[probe:container]`. A reader sizes nothing from it: the index gives the longest frame |
 | 16 | 4 | frame count, again | equal to the first on every disc file `[probe:container]`. FFmpeg skips it |
 | 20 | 4 | width | pixels |
 | 24 | 4 | height | pixels |
 | 28 | 4 | rate numerator | frames a second is numerator over denominator; both non-zero |
 | 32 | 4 | rate denominator | |
 | 36 | 4 | video flags | handed to the video decoder; its bits are the video pages' |
-| 40 | 4 | audio track count | 0 to 15 on the discs |
-| 44 | 4 | extra word | present ONLY for `KB2` revisions `i`, `j`, `k` and `BIK` revision `k` `[ffmpeg:bink.c demuxer]`. On the discs `0x02040c00` or `0x02040300`; its meaning, if it has one for decoding, is the Bink 2 page's |
+| 40 | 4 | audio track count | 0 to 15 on the discs `[probe:container]` |
+| 44 | 4 | extra word | present ONLY for `KB2` revisions `i`, `j`, `k` and `BIK` revision `k` `[ffmpeg:bink.c demuxer]`. On the discs `0x02040c00` (218 files) or `0x02040300` (54) `[probe:container]`; the Bink 2 page found nothing it changes |
 
 Call the end of that fixed part `T`: 44, or 48 with the extra word. With `n` tracks, three tables follow:
 
@@ -35,7 +35,7 @@ Call the end of that fixed part `T`: 44, or 48 with the extra word. With `n` tra
 | `T` + 8·n + 4·k | 4 | id |
 
 Track flags `[ffmpeg:bink.c demuxer]`: `0x1000` the DCT variant (clear means RDFT), `0x2000` stereo
-(clear means mono). The discs set `0x4000` on every track; the audio page says what it is.
+(clear means mono). The discs set `0x4000` on every track `[probe:container]`; the audio page says what it is.
 
 A track's id is the game's language key, not its position. The game asks for a track by id, so a reader
 keeps both.
@@ -45,12 +45,24 @@ keeps both.
 At `T` + 12·n: `frames` + 1 words. For entry `i`:
 
 - bit 0 set means frame `i` is a keyframe. Frame 0 is one in every disc file, and the last entry (the
-  end marker) never has the bit `[probe:container]`.
+  end marker) never has the bit `[probe:container]`. Neither is a reason to refuse a file: FFmpeg takes
+  frame 0 as a keyframe whatever its bit says and never reads the end marker `[ffmpeg:bink.c demuxer]`,
+  and a reader does the same.
 - the rest (the word with bit 0 cleared) is the frame's offset from the start of the file.
 
-Frame `i` is the bytes from entry `i`'s offset up to entry `i` + 1's. Offsets strictly increase, the
-first is the byte after the index, and the last entry is the file's size `[probe:container]`. A reader
-refuses a file where any of those four fails, since each would otherwise become a read out of bounds.
+Frame `i` is the bytes from entry `i`'s offset up to entry `i` + 1's. Three rules hold on every disc
+file `[probe:container]`, and a reader refuses a file that breaks one, since each would otherwise become
+a read out of bounds:
+
+1. offsets strictly increase (FFmpeg refuses on this one too `[ffmpeg:bink.c demuxer]`);
+2. the first is the byte after the index;
+3. the last entry is the header's size field plus 8. That is where FFmpeg ends the last frame, and a
+   reader holding only a prefix can check it. An odd size field plus 8 can never match, since an entry's
+   bit 0 is the keyframe flag.
+
+The file's real length is a separate matter. On the discs it equals the size field plus 8. A file cut
+short of that still has a whole header and index if the cut comes later: its frames that lie inside the
+file decode, and the first that doesn't is refused by its number.
 
 Bink 1 files on the discs have exactly one keyframe. 207 of the 362 Bink 2 files have more than one, so
 a Bink 2 player can seek to them.
@@ -92,8 +104,12 @@ By name, before allocating anything sized by the file:
   (FFmpeg's own bounds `[ffmpeg:bink.c demuxer]`);
 - a width or height of 0 or past the decoder's cap (FFmpeg's probe accepts up to 7680×4800; ours is
   set in the crate, well under that, since nothing on the discs passes 1280×720);
-- an index that breaks one of the four rules above;
+- an index that breaks one of the three rules above;
+- a frame the file is too short to hold (the file is cut there), named by its number;
 - a frame whose audio lengths run past its end, or an audio length under 4 that isn't 0.
 
 Not supported, and refused by name: the `SMUS` wrapper `[ffmpeg:bink.c demuxer]` some games put
-around a Bink file (512-byte blocks ahead of the real magic). No disc has one.
+around a Bink 1 file. Such a file's first four bytes are `SMUS`, and the Bink file sits inside it at a
+later multiple of 512 bytes: FFmpeg steps 512 bytes at a time until a block starts with `BIK`, and frame
+offsets then count from that block. No disc has one, so a file starting `SMUS` is refused on those four
+bytes.

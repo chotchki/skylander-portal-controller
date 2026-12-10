@@ -1,8 +1,9 @@
 # Bink, as guacamole reads it
 
 The discs' movies are RAD Game Tools' Bink: Bink 1 on Spyro's Adventure and Giants, Bink 2 on the four
-later games. `crates/guac-bink` decodes them itself (openspec AW), so nothing has to be converted and no
-ffmpeg has to be installed. These pages are the format written in our own words, and
+later games. `crates/guac-bink` decodes them itself (openspec AW). Guacamole's player still plays
+ffmpeg's converted copies until it takes its frames from this crate (the backlog's line), and only then
+does the ffmpeg install go. These pages are the format written in our own words, and
 [where it comes from](#where-the-format-comes-from-provenance) says who read what.
 
 | Page | Covers | Tables |
