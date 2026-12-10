@@ -85,12 +85,18 @@ A page is right when the decoder written from it agrees with a reference on real
 | Reference | Covers | How exact a match is asked for |
 |---|---|---|
 | Stock FFmpeg (`/opt/homebrew/bin/ffmpeg`) | Bink 1 video, every audio track of both families | video byte for byte, audio floats within 2e-5 |
-| A librempeg build outside the tree | Bink 2 revision `g`, and `i` at 1280×720 | byte for byte: RAD agrees with it there |
+| A librempeg build outside the tree | Bink 2 revisions `g` and `i` | byte for byte, with two of its three known faults reproduced behind test-only switches; RAD decides each faulted rule |
 | RAD's own Video Tools under Wine | any file, in RGB only | within its colour-conversion floor (2 of 255) and flat along a run |
 
-librempeg is NOT a measure everywhere (measured 2026-12-10, openspec AW.2): it drifts from RAD on
-revision `i` at 1024×576, diverges on every inter frame of revision `f` and garbles a 32×32 revision `g`
-file. There RAD alone decides.
+librempeg is NOT a measure everywhere: it diverges on every inter frame of revision `f` (openspec AW.2), and on
+`g` and `i` it has three faults, each found where it left RAD's floor and pinned by experiment in
+[video2.md](video2.md)'s verification record. It garbles the 32×32 `g` file (V8), filters the last edge line of the
+1024×576 `i` files whatever the map says (V14: the drift from RAD that AW.2 measured there) and keeps the half pel
+of an odd vertical vector in a `g` padding quadrant where RAD drops it (V18: a 1 to 8 level drift in the bottom
+macroblock row of most `g` files, found by the decoder lane, openspec AW.12). With the 576-line fault reproduced
+all 272 `i` files match it byte for byte (AW.12); with the padding-quadrant one reproduced every `g` file V18
+checked does too, and the whole `g` corpus under that switch is still to run. The rule under each fault, and the
+32×32 file, are RAD's alone.
 
 The reference binaries, their versions and how each is run are in `REFERENCE.md` under the research
 folder's `bink-ref/notes/` (outside the tree, with everything they decode). The disc tests are
