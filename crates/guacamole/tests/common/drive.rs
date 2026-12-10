@@ -30,22 +30,44 @@ pub struct RunSight<'a> {
 
 impl RunSight<'_> {
     /// A placement's handle by its level name, else a walked creature's by
-    /// its name (the lowest handle).
+    /// its name (the lowest handle). A placed template no script runs (210's
+    /// fight foes' `Enemy_Chompy`, standing off the map) gives way to its
+    /// clones walking under its name, the lowest still in first, so a group
+    /// of clones under one name is gone only once every one is (openspec
+    /// AS.2850).
     fn handle(&self, name: &str) -> Option<u64> {
         let run = self.run;
+        let clone = || {
+            let named: Vec<u64> = run
+                .world
+                .creatures()
+                .into_iter()
+                .filter(|h| run.world.name(*h) == name)
+                .collect();
+            let gone = |h: &u64| {
+                run.world.actor(*h).is_none_or(|a| a.removed)
+                    || run.vm.placement_of(*h).is_some_and(|i| run.vm.removed(i))
+            };
+            named
+                .iter()
+                .copied()
+                .filter(|h| !gone(h))
+                .min()
+                .or_else(|| named.iter().copied().min())
+        };
         if let Some(p) = run
             .files
             .placed
             .iter()
             .find(|p| p.name == name && p.obj.unit == LEVEL)
         {
-            return run.handles.get(&p.obj).copied();
+            let h = run.handles.get(&p.obj).copied();
+            if h.is_some_and(|h| run.vm.placement_of(h).is_none()) {
+                return clone().or(h);
+            }
+            return h;
         }
-        run.world
-            .creatures()
-            .into_iter()
-            .filter(|h| run.world.name(*h) == name)
-            .min()
+        clone()
     }
 }
 

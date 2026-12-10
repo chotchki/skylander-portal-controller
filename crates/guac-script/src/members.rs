@@ -2544,6 +2544,39 @@ pub const LEVELS: &[Registered] = &[
         0.0,
         Cell,
     ),
+    // Level 210's drained world (openspec AS.2846): its opening, Flynn at
+    // its start and its switch posts write how far the screen is drained of
+    // colour (60 at the start, slid to 0 as a post turns the world real);
+    // its boss's camera reaches the blur effect. Cells: nothing drains or
+    // blurs the TV's picture (ledger `black-and-white`). Names read by their
+    // hashes; the level's units aren't in the live table, so percent is ours.
+    m(
+        "viewportinfo",
+        "black and white effect",
+        "ReferenceVariant",
+        "",
+        0.0,
+        0.0,
+        Cell,
+    ),
+    m(
+        "viewportblackandwhiteeffectinfo",
+        "level",
+        "FloatMeasurement",
+        "percent",
+        0.0,
+        100.0,
+        Cell,
+    ),
+    m(
+        "viewportinfo",
+        "blur effect",
+        "ReferenceVariant",
+        "",
+        0.0,
+        0.0,
+        Cell,
+    ),
 ];
 
 /// The war machine's controls (openspec AS.1840), the host's: level 209's
@@ -4816,6 +4849,27 @@ mod tests {
         );
         assert_eq!(r.spec().default, Value::Null);
         assert_eq!(convert(&r.spec(), Value::Int(2)), None);
+    }
+
+    /// AS.2846: level 210's drained world, two object cells reading nothing
+    /// and the drain a percent cell held to 0-100, its 60 kept as written.
+    #[test]
+    fn level_210s_drained_world_is_cells() {
+        for name in ["black and white effect", "blur effect"] {
+            let (r, place) = level_member("viewportinfo", name);
+            assert_eq!((r.kind(), place), (Kind::Reference, Place::ValueCell));
+            assert_eq!(r.spec().default, Value::Null, "{name}");
+        }
+        let (r, place) = level_member("viewportblackandwhiteeffectinfo", "level");
+        assert_eq!(
+            (r.units, r.kind(), place),
+            ("percent", Kind::Float, Place::ValueCell)
+        );
+        assert_eq!(convert(&r.spec(), Value::Int(60)), Some(Value::Float(60.0)));
+        assert_eq!(
+            convert(&r.spec(), Value::Int(900)),
+            Some(Value::Float(100.0))
+        );
     }
 
     /// AS.53: what a level's end reaches: the viewport's filter effect an

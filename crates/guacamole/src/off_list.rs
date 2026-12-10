@@ -380,6 +380,7 @@ pub fn allowance(level: &str) -> &'static [Excused] {
         crate::level_205::LEVEL => crate::level_205::OFF_LIST,
         crate::level_208::LEVEL => crate::level_208::OFF_LIST,
         crate::level_209::LEVEL => crate::level_209::OFF_LIST,
+        crate::level_210::LEVEL => crate::level_210::OFF_LIST,
         _ if level.starts_with("level_hub_2_stage_") => HUB,
         _ => &[],
     }
@@ -437,6 +438,7 @@ pub fn every_table() -> Vec<(&'static str, &'static [Excused])> {
         (crate::level_205::LEVEL, crate::level_205::OFF_LIST),
         (crate::level_208::LEVEL, crate::level_208::OFF_LIST),
         (crate::level_209::LEVEL, crate::level_209::OFF_LIST),
+        (crate::level_210::LEVEL, crate::level_210::OFF_LIST),
         ("level_hub_2_stage_1", HUB),
     ]
 }

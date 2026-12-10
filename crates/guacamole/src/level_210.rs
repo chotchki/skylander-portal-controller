@@ -1,0 +1,188 @@
+//! Level 210 (openspec AS.2846-2850), as [`crate::level_209`] lists 209's:
+//! what of the level's own scripts it needs, by placement name or by its
+//! script's path under the level's folder.
+//!
+//! The level is a wooden toy village that starts "flat": its houses, trees
+//! and lamps cardboard cut-outs, the picture drained of colour. Switch posts
+//! swap the world between the flat one and the real one. Each part runs by
+//! its own script:
+//! - **The opening** (`210_Intro_IGC`, on [`crate::scripts::INTROS`] and held
+//!   for the hero like every intro). Woken by the level's definition on a
+//!   first visit, it sets the world flat (`Global_World_State` 1), drains the
+//!   picture (the viewport's black and white cells, `members::LEVELS`), wakes
+//!   the village's people and spawns the flat houses and fences
+//!   ([`OPENING_SCRIPTS`]), then lands the pod with Flynn and Cali and walks
+//!   the players down its plank. Played or skipped by △ it sets him down by
+//!   `_LevelInit` and leaves Flynn and Cali at their start places
+//!   ([`OPENING`]). His start stays the level's own: none of the intro start
+//!   rules ([`crate::level_scene::start_point`]) names 210's places.
+//! - **The first switch post** (`Cutscene_WorldSwapper`, [`POST_SCRIPTS`]).
+//!   A talk within its range asks whether to swap; a yes plays its scene,
+//!   which swaps its three sets of `SpawnSwapper.ai` things (benches, trees,
+//!   birds, planters, the fence, five people) to the real world and sets
+//!   `Global_World_State` 0. The other posts (`WorldSwapper.ai`) swap back
+//!   and forth the same way.
+//! - **Setup_001** ([`SETUP_1`], [`WAY`]). At its trigger south of the post
+//!   its controller plays the town attack scene (three trolls and four
+//!   Chompies, the scene's Livingston a clone), then sets the seven on him;
+//!   with them beaten, the jump pad's activator gone and the world real it
+//!   plays its exit scene and opens Setup_002 onward.
+
+use crate::scripts::Encounter;
+
+/// The archive the story reaches after 209 (openspec AS.2845).
+pub const LEVEL: &str = "level_210_thevillage";
+
+/// Flynn and Cali at the start, by name: Flynn's own script repeats the
+/// opening's first-time set-up when the opening didn't run, then stands him
+/// as a talker by the start; Cali's (level 214's `Cali.ai`) the opening wakes
+/// at its end.
+pub const OPENING: [&str; 2] = ["Flynn_Start", "Cali_Start"];
+
+/// The opening's people and flats, by their scripts' paths: Flynn's, the
+/// village's walking people and Livingston, the flat houses and the street's
+/// end house the opening clones, the wooden fence's spawner and its planks
+/// and braces, and the floating furniture of the flat world.
+pub const OPENING_SCRIPTS: [&str; 9] = [
+    "Level_210/Scripts/Flynn_at_Start.ai",
+    "Level_210/Scripts/Wilikin_Walker.ai",
+    "Level_210/Scripts/Livingston.ai",
+    "Level_210/Scripts/House.ai",
+    "Level_210/Scripts/House_end.ai",
+    "Level_210/Scripts/Floating_Bed.ai",
+    "GameElement_WoodFence/Scripts/WoodFence_Spawner_210.ai",
+    "GameElement_WoodFence/Scripts/Wood_Plank_210.ai",
+    "GameElement_WoodFence/Scripts/Brace.ai",
+];
+
+/// [`OPENING`] on 210 alone: `Cali_Start` and `Flynn_Start` name other
+/// levels' own.
+pub fn opening(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    OPENING.iter().copied().filter(move |_| on)
+}
+
+/// The switch posts and what they swap, by their scripts' paths: the first
+/// post's, every later post's, and the swapped things' own.
+pub const POST_SCRIPTS: [&str; 3] = [
+    "Level_210/Scripts/first_Time_Swapper.ai",
+    "Level_210/Scripts/WorldSwapper.ai",
+    "Level_210/Scripts/SpawnSwapper.ai",
+];
+
+/// The ripple a post's swap clones over the swapped things (its template's
+/// script is level 36's, `Test_ghost_world_effect.ai`), and the village's
+/// manager (`Village_1_Manager.ai`), which the first post tells as it swaps.
+pub const POST: [&str; 2] = ["Ghost_Effect_Ripple", "Village_Manager"];
+
+/// Setup_001's controller, the scene's Livingston (a clone of this
+/// template), the mayor it reads through the fight (`NPC_Mayor.ai`) and the
+/// jump pad's activator it waits on.
+pub const SETUP_1: [&str; 4] = [
+    "Setup_001_Controller",
+    "Setup_001_CS_Livingston(1)",
+    "Wilikin_Mayor",
+    "PVP_Jumpad_Activtor",
+];
+
+/// Setup_001's foes, walked (openspec AS.2850): the town attack scene's
+/// three trolls and four Chompies, which the scene takes off as it ends,
+/// then the fight's own: the clones its four Chompy swappers and three troll
+/// swappers spawn (`SpawnSwapper.ai`), each under its template's name.
+pub const WAY: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_Troll_Near(A)",
+        "Enemy_Troll_Near(B)",
+        "Enemy_Troll_Near(C)",
+        "Enemy_Chompy(D)",
+        "Enemy_Chompy(E)",
+        "Enemy_Chompy(F)",
+        "Enemy_Chompy(G)",
+    ],
+    clones: &["Enemy_Chompy", "Enemy_Troll_Near(0)"],
+    steered: &[],
+};
+
+/// [`POST`] and [`SETUP_1`] on 210 alone.
+pub fn first_stretch(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    POST.iter().chain(&SETUP_1).copied().filter(move |_| on)
+}
+
+/// [`OPENING_SCRIPTS`] and [`POST_SCRIPTS`] on 210 alone.
+pub fn own_scripts(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    OPENING_SCRIPTS
+        .iter()
+        .chain(&POST_SCRIPTS)
+        .copied()
+        .filter(move |_| on)
+}
+
+/// What Level 210 leaves off the list on purpose, each with its box
+/// ([`crate::off_list`], openspec AV.1).
+pub const OFF_LIST: &[crate::off_list::Excused] = &[
+    crate::off_list::Excused {
+        what: "Auric- Store",
+        why: "the shop template, read not run",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue",
+        why: "an ambient bird a swap clones",
+        owner: "AS.2849",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Red",
+        why: "an ambient bird a swap clones",
+        owner: "AS.2849",
+    },
+    crate::off_list::Excused {
+        what: "CardGame_Template(1)",
+        why: "the card game template, read not run",
+        owner: "AS.364",
+    },
+    crate::off_list::Excused {
+        what: "CardGame_Template(2)",
+        why: "the card game template, read not run",
+        owner: "AS.364",
+    },
+    crate::off_list::Excused {
+        what: "Spyro_LevelInitializer",
+        why: "the level initializer, unread",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "combat watcher (village)",
+        why: "a sound watcher",
+        owner: "AS.2409",
+    },
+    crate::off_list::Excused {
+        what: "interior_amb_override",
+        why: "a sound override",
+        owner: "AS.2849",
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No list reaches another level: `Flynn_Start`, `Cali_Start` and
+    /// `Brace.ai` name other levels' own.
+    #[test]
+    fn each_list_is_210s_alone() {
+        assert_eq!(opening(LEVEL).collect::<Vec<_>>(), OPENING);
+        assert_eq!(first_stretch(LEVEL).count(), POST.len() + SETUP_1.len());
+        assert_eq!(
+            own_scripts(LEVEL).count(),
+            OPENING_SCRIPTS.len() + POST_SCRIPTS.len()
+        );
+        for other in ["level_209_giantrobot", "level_214_tutotial_2", "level_201"] {
+            assert_eq!(opening(other).count(), 0, "{other}");
+            assert_eq!(first_stretch(other).count(), 0, "{other}");
+            assert_eq!(own_scripts(other).count(), 0, "{other}");
+        }
+    }
+}
