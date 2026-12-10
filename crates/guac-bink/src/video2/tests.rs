@@ -2,7 +2,9 @@
 //! video2.md. Packets come from the writer; each expectation is the page's
 //! arithmetic done here, not the decoder's.
 
-use super::decode::{Decoder, Geometry, LastEdge, Revision, packet_words, slice_rows};
+use super::decode::{
+    Decoder, Geometry, LastEdge, PaddingQuadrant, Revision, packet_words, slice_rows,
+};
 use super::reader::{Code, Reader};
 use super::syntax::{self, MbType, TYPE_LIST};
 use super::tables::{AC_RUN_CODE0, AC_RUN_CODE1, MV_CODE};
@@ -869,12 +871,19 @@ fn motion_compensation_reads_the_reference_at_the_vector() {
 }
 
 /// SKIP's (0, 0) goes through 13.4 too: a quadrant wholly below H16 fetches
-/// from H16 - 16, in `g` and in `i` alike.
+/// from H16 - 16, in `g` and in `i` alike, and with the reference's
+/// padding-quadrant fault on as well (V18: it moves even components by the
+/// rule).
 #[test]
 fn a_quadrant_below_h16_is_fetched_from_higher_up() {
-    for rev in *b"gi" {
+    for (rev, mode) in [
+        (b'g', PaddingQuadrant::FollowRule),
+        (b'g', PaddingQuadrant::KeepHalfPel),
+        (b'i', PaddingQuadrant::FollowRule),
+    ] {
         // 32 by 48: PH 64, H16 48. Rows 48..63 read rows 32..47.
         let (mut d, r) = textured(rev, 32, 48);
+        d.set_padding_quadrants(mode);
         let geo = d.geometry();
         let flags = if rev == b'i' { PLAIN | 1 << 17 } else { PLAIN };
         let p = inter(rev, 32, 48, flags, vec![MbSpec::Skip, MbSpec::Skip]);
@@ -894,6 +903,89 @@ fn a_quadrant_below_h16_is_fetched_from_higher_up() {
             assert_eq!(px(f, 1, x, y), ref_px(&r, &geo, 1, x, y - 8));
         }
     }
+}
+
+/// The reference's padding-quadrant fault (13.4, V18), behind its test-only
+/// switch. 32 by 48: H16 = 48, N - 19 = 29 and N - 21 = 27 down, 13 and 11
+/// across; MB (0, 1) sits under a SKIP in the one slice, so q0 = d0,
+/// q1 = med(q0, 0, 0) + d1, q2 = med(q0, 0, q1) + d2, q3 = med(q2, q1, q0) +
+/// d3. With d = (0, -5) twice, (27, -32), (0, -30): q0 = q1 = (0, -5),
+/// visible, s = 32 - 3 = 29 down; q2 = (27, -37), padding, s = 13 across and
+/// 48 - 19 = 29 down; q3 = (0, -35), padding, s = 30 down. The rule takes
+/// every start at N - 19 or past it to whole pel at N - 21; the switch keeps
+/// q2's vertical half pel alone, and only in `g`.
+#[test]
+fn the_reference_keeps_a_padding_quadrants_half_pel_at_n_19() {
+    let mbs = || {
+        vec![
+            MbSpec::Skip,
+            MbSpec::Motion(Vectors::Four([[0, -5], [0, -5], [27, -32], [0, -30]])),
+        ]
+    };
+    let decode = |rev: u8, flags: u32, mode| {
+        let (mut d, r) = textured(rev, 32, 48);
+        d.set_padding_quadrants(mode);
+        let f = d
+            .decode_packet(&inter(rev, 32, 48, flags, mbs()), false)
+            .unwrap()
+            .clone();
+        // `i` splits the two rows into two slices (6.3), so its q1 and q3
+        // differ; q2 = q0 + d2 either way.
+        let v = [
+            d.vector(0, 2),
+            d.vector(1, 2),
+            d.vector(0, 3),
+            d.vector(1, 3),
+        ];
+        if rev == b'g' {
+            assert_eq!(v, [[0, -5], [0, -5], [27, -37], [0, -35]]);
+        }
+        assert_eq!(v[2], [27, -37]);
+        (f, r)
+    };
+    let geo = Geometry::new(32, 48);
+    let (rule, r) = decode(b'g', PLAIN, PaddingQuadrant::FollowRule);
+    let (fault, _) = decode(b'g', PLAIN, PaddingQuadrant::KeepHalfPel);
+    let at = |x, y| i32::from(ref_px(&r, &geo, 0, x, y));
+    let mut halves_seen = 0;
+    for j in 0..16 {
+        for x in 0..16 {
+            // q0 visible at N-19: whole pel at 27 in both.
+            for f in [&rule, &fault] {
+                assert_eq!(
+                    i32::from(px(f, 0, x, 32 + j)),
+                    at(x, 27 + j),
+                    "q0 ({x}, {j})"
+                );
+            }
+            // q2 padding at N-19 both ways: across, whole pel at 11 in both;
+            // down, the rule's whole pel at 27 or the fault's half pel at 29.
+            let c = x + 11;
+            assert_eq!(i32::from(px(&rule, 0, x, 48 + j)), at(c, 27 + j));
+            let half = super::motion::six_tap(
+                at(c, 27 + j),
+                at(c, 28 + j),
+                at(c, 29 + j),
+                at(c, 30 + j),
+                at(c, 31 + j),
+                at(c, 32 + j),
+            )
+            .clamp(0, 255);
+            assert_eq!(i32::from(px(&fault, 0, x, 48 + j)), half, "q2 ({x}, {j})");
+            halves_seen += usize::from(half != at(c, 27 + j));
+            // q3 padding at N-18: the rule in both.
+            for f in [&rule, &fault] {
+                assert_eq!(i32::from(px(f, 0, 16 + x, 48 + j)), at(16 + x, 27 + j));
+            }
+        }
+    }
+    assert!(halves_seen > 0, "the fixture tells the half pel from 27");
+    assert_ne!(rule, fault, "the switch changes q2");
+    // Revision `i` without flag 17 takes the `g` rule (6.2) but not the fault.
+    let (i_rule, _) = decode(b'i', PLAIN, PaddingQuadrant::FollowRule);
+    let (i_switch, _) = decode(b'i', PLAIN, PaddingQuadrant::KeepHalfPel);
+    assert_eq!(i_switch, i_rule);
+    assert_eq!(i32::from(px(&i_rule, 0, 0, 48)), at(11, 27));
 }
 
 /// The `g` rule and the flag-17 clamp part on an odd vector at the right

@@ -5,12 +5,13 @@
 //! files whose path holds that text; `GUAC_BINK2_JOBS` sets how many files
 //! run at once (2 by default).
 //!
-//! The open reference is exact for `g` and for `i` at 1280 by 720, and wrong
-//! in two known places (video2.md 15.5 and 6.1, AW.5's note): at 576 lines it
-//! filters the plane's last horizontal edge whatever the edge map says, and
-//! it reads one header word from the one-slice 32 by 32 `g` file. The first
-//! is reproduced here by the decoder's test-only switch, so those files are
-//! compared byte for byte too; the second is listed and left to RAD.
+//! The open reference has three known faults on `g` and `i` (video2.md
+//! section 0): at 576 lines it filters the plane's last horizontal edge
+//! whatever the edge map says (15.5, V14), in a `g` padding quadrant it keeps
+//! the half pel of an odd vertical vector starting at N-19 (13.4, V18), and
+//! it garbles the one-slice 32 by 32 `g` file (6.3, V8). The first two are
+//! reproduced here by the decoder's test-only switches, so every other file
+//! is compared byte for byte; the third is listed and left to RAD (AW.13).
 //!
 //! Nothing decoded is written anywhere, except by
 //! `write_frames_for_the_judge`, which refuses a path inside a git working
@@ -25,10 +26,10 @@ use std::time::Instant;
 
 use guac_bink::harness::{self, BinkFile, Options, Verdict, VideoOutcome, bink_files};
 use guac_bink::video::VideoDecoder;
-use guac_bink::video2::{Decoder, Geometry, LastEdge};
+use guac_bink::video2::{Decoder, Geometry, LastEdge, PaddingQuadrant};
 use guac_bink::{Error, Header};
 
-/// Files whose open-reference decode is known wrong (video2.md 6.1 and V8):
+/// Files whose open-reference decode is known wrong (video2.md 6.3 and V8):
 /// compared with RAD instead (AW.13).
 const REFERENCE_WRONG: &[&str] = &["pvploading.bk2"];
 
@@ -81,12 +82,17 @@ fn name(p: &Path) -> String {
     format!("{game}/{}", p.file_name().unwrap().to_string_lossy())
 }
 
-/// The crate's decoder with the open reference's fault at the last
-/// horizontal edge (video2.md 15.5, V14). It acts only where the edge map's
-/// last line is the plane's last horizontal edge, the 576-line `i` files.
+/// The crate's decoder with the open reference's two reproducible faults:
+/// the last horizontal edge (video2.md 15.5, V14), which acts only where the
+/// edge map's last line is the plane's last horizontal edge (the 576-line
+/// `i` files), and `g`'s padding quadrants (13.4, V18). `GUAC_BINK2_RULES=1`
+/// leaves both off, to see where each acts.
 fn open_like_the_reference(h: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
     let mut d = Decoder::new(h.revision(), h.width(), h.height(), h.video_flags())?;
-    d.set_last_edge(LastEdge::AlwaysFiltered);
+    if std::env::var("GUAC_BINK2_RULES").as_deref() != Ok("1") {
+        d.set_last_edge(LastEdge::AlwaysFiltered);
+        d.set_padding_quadrants(PaddingQuadrant::KeepHalfPel);
+    }
     Ok(Box::new(d))
 }
 
@@ -165,8 +171,8 @@ fn compare_all(opts: &Options, what: &str) -> Vec<String> {
 }
 
 /// AW.12: every frame of every `g` and `i` file equals the open reference's
-/// planes, the 576-line files with the reference's fault reproduced; only
-/// the files the reference is known wrong on may differ.
+/// planes, with its two reproducible faults reproduced; only the file it
+/// garbles may differ.
 #[test]
 #[ignore = "decodes every KB2g and KB2i file beside the open reference"]
 fn every_g_and_i_frame_equals_the_open_reference() {

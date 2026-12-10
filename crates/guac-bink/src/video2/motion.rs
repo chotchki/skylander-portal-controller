@@ -27,6 +27,19 @@ pub fn adjust_g(p0: i64, m: i64, n: i64) -> i64 {
     }
 }
 
+/// The reference binary's padding-quadrant fault (13.4, V18), for comparing
+/// with it only: the vertical axis of a `g` quadrant wholly below H16 keeps
+/// an odd component whose start is exactly N-19, where the rule moves it to
+/// N-21 at whole pel. Every other component takes the rule: the page saw no
+/// odd padding start past N-19 or under 2, so it says nothing of those.
+pub fn adjust_g_padding_fault(p0: i64, m: i64, n: i64) -> i64 {
+    if m & 1 == 1 && p0 + (m >> 1) == n - 19 {
+        m
+    } else {
+        adjust_g(p0, m, n)
+    }
+}
+
 /// The flag-17 clamp of 13.4 (revision `i`): the start clamped, the half pel
 /// kept. `clamp` is section 1's, `min(max(v, lo), hi)`, so a bound under the
 /// floor (an axis under 19 pixels) wins.

@@ -223,6 +223,8 @@ struct State {
     /// difference (set under `test-fixtures`).
     watch: Option<(usize, usize)>,
     log: Vec<String>,
+    /// The decoder's [`PaddingQuadrant`], copied in at each packet.
+    padding: PaddingQuadrant,
 }
 
 impl State {
@@ -256,6 +258,7 @@ impl State {
             res: [vec![0; 32 * 32], vec![0; 16 * 16], vec![0; 16 * 16]],
             watch: None,
             log: Vec::new(),
+            padding: PaddingQuadrant::FollowRule,
         }
     }
 }
@@ -300,6 +303,17 @@ pub enum LastEdge {
     AlwaysFiltered,
 }
 
+/// Whether the reference's fault in `g`'s padding quadrants is on: it keeps
+/// the half pel of an odd vertical component starting at N-19 in a quadrant
+/// wholly below H16, where the rule (and RAD) moves it (video2.md 13.4, V18).
+/// Only a comparison with the open reference wants it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PaddingQuadrant {
+    #[default]
+    FollowRule,
+    KeepHalfPel,
+}
+
 /// A Bink 2 `g` or `i` video decoder, independent of the crate's decoder
 /// trait (a thin adapter in `video2` implements it).
 pub struct Decoder {
@@ -311,6 +325,7 @@ pub struct Decoder {
     state: Option<Box<State>>,
     have_ref: bool,
     last_edge: LastEdge,
+    padding: PaddingQuadrant,
     frame_filters: bool,
     bits: FrameBits,
 }
@@ -373,6 +388,7 @@ impl Decoder {
             state: None,
             have_ref: false,
             last_edge: LastEdge::FollowMap,
+            padding: PaddingQuadrant::FollowRule,
             frame_filters: true,
             bits: FrameBits::default(),
         })
@@ -433,6 +449,14 @@ impl Decoder {
         self.last_edge = mode;
     }
 
+    /// Reproduces the open reference's fault in `g`'s padding quadrants
+    /// (video2.md 13.4, V18) so that its planes can be compared byte for byte
+    /// on the `g` files. Never on by default: RAD follows the rule.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn set_padding_quadrants(&mut self, mode: PaddingQuadrant) {
+        self.padding = mode;
+    }
+
     /// Decodes one video packet with its index keyframe bit. A refused frame
     /// leaves the reference as it was (section 17).
     pub fn decode_packet(&mut self, packet: &[u8], keyframe: bool) -> Result<&Frame, Error> {
@@ -467,6 +491,7 @@ impl Decoder {
         }
         let geo = self.geo;
         let st = self.state.get_or_insert_with(|| Box::new(State::new(&geo)));
+        st.padding = self.padding;
         let mut r = Reader::new(packet, 8 * head as u64);
         let maps = self.rev == Revision::I && flags & flags::EDGE_MAPS != 0;
         if maps {
@@ -897,7 +922,14 @@ impl State {
             let x0 = 32 * mb.x + 16 * (k & 1);
             let y0 = 32 * mb.y + 16 * (k >> 1);
             let mx = adjust(x0 as i64, i64::from(vk[0]), geo.pw as i64);
-            let my = adjust(y0 as i64, i64::from(vk[1]), geo.h16 as i64);
+            let my = if rev == Revision::G
+                && self.padding == PaddingQuadrant::KeepHalfPel
+                && y0 >= geo.h16
+            {
+                motion::adjust_g_padding_fault(y0 as i64, i64::from(vk[1]), geo.h16 as i64)
+            } else {
+                adjust(y0 as i64, i64::from(vk[1]), geo.h16 as i64)
+            };
             let (src, dst) = (&self.prev, &mut self.cur);
             let ys = src.planes()[0].stride();
             let yrows = src.planes()[0].rows();

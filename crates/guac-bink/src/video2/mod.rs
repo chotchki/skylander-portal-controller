@@ -23,7 +23,8 @@ mod tests;
 pub mod writer;
 
 pub use decode::{
-    Decoder, FrameBits, Geometry, LastEdge, Revision, flags, heap_bound, packet_words, slice_rows,
+    Decoder, FrameBits, Geometry, LastEdge, PaddingQuadrant, Revision, flags, heap_bound,
+    packet_words, slice_rows,
 };
 
 use crate::container::Header;
