@@ -238,9 +238,9 @@ pub fn hat_report_waiting(vm: &Vm, world: &ScriptWorld) -> Option<(PlacementId, 
     })
 }
 
-/// The title the TV gives a hat's report, in its own words (the report's
-/// own bar isn't drawn).
-pub const HAT_REPORT_TITLE: &str = "A new hat!";
+/// The title the TV gives a hat's report, in its own words and clear of
+/// the report's (its own bar isn't drawn; the as-hat-wear review).
+pub const HAT_REPORT_TITLE: &str = "Look what was in the box!";
 /// The kind a hat's report goes by on the TV's collected box
 /// (`collected type` 2 is the scripts' own for a hat).
 pub const HAT_REPORT_KIND: i32 = 2;
@@ -735,7 +735,7 @@ mod tests {
         let p = crate::prompt::up_or_hat(&vm, &world).expect("asked");
         assert_eq!(p.hat_box, Some(id));
         assert_eq!(p.ui, Value::Entity(HANDLE));
-        assert_eq!(p.text.as_deref(), Some("Wear the new hat now?"));
+        assert_eq!(p.text.as_deref(), Some("Put it on your head?"));
         assert!(p.yes_first);
         assert!(vm.set_local(id, WEAR_IT, Value::Int(1)));
         assert_eq!(crate::prompt::up_or_hat(&vm, &world), None);

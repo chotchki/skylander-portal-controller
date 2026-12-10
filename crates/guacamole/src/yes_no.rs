@@ -869,7 +869,7 @@ mod tests {
         assert_eq!(app.world().resource::<Answer>().0, Some((hat, true)));
         assert_eq!(
             guacamole::prompt::wear_line(Some(" Test Hat ")),
-            "Wear Test Hat now?"
+            "Put the Test Hat on your head?"
         );
     }
 

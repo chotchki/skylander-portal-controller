@@ -173,11 +173,12 @@ pub fn up(vm: &Vm, world: &ScriptWorld) -> Option<Prompt> {
 
 /// The question the TV asks a hat's wearer in its own words, the hat's name
 /// read at run time where its string reads (openspec AS.2105): the box's
-/// own question isn't drawn.
+/// own question isn't drawn, and ours keeps clear of its words (the
+/// as-hat-wear review).
 pub fn wear_line(name: Option<&str>) -> String {
     match name {
-        Some(n) if !n.trim().is_empty() => format!("Wear {} now?", n.trim()),
-        _ => "Wear the new hat now?".to_owned(),
+        Some(n) if !n.trim().is_empty() => format!("Put the {} on your head?", n.trim()),
+        _ => "Put it on your head?".to_owned(),
     }
 }
 
