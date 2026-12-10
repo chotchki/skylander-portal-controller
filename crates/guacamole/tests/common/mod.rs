@@ -1854,20 +1854,34 @@ pub fn sound_part() -> (Arc<guac_sound::SoundBook>, HashMap<u16, String>) {
 }
 
 /// The sounds part of a part linking `archives` (by unit): `global.bld`'s,
-/// Eruptor's and the level's, read off the dump in memory, uncached: a level
-/// past chapter 1's, whose own sounds the TV reads off its level's record
-/// (openspec AR.30).
+/// Eruptor's and the level's, then every unit linked past the fixed six (a
+/// level's streams, the card game's, the hats', a spare's), read off the dump
+/// in memory, uncached: a level past chapter 1's, whose own sounds the TV
+/// reads off its level's record (openspec AR.30). The TV's load reads a part
+/// for every linked unit (`sounds::load`), so the card game's board music
+/// (`cardgame_streaming`'s) sounds there; the bench read only the first
+/// three until AS.2243, and the card game's music never started headless.
 pub fn sound_part_of(archives: &[String]) -> (Arc<guac_sound::SoundBook>, HashMap<u16, String>) {
     let usr = dump().join("PS3_GAME/USRDIR");
     let exports = guac_extract::sounds::exports(&usr).expect("global's exports");
     let mut stems = HashMap::new();
     let mut parts = Vec::new();
-    for unit in [1u16, ERUPTOR, LEVEL] {
+    let linked = (ARCHIVES.len() as u16..archives.len() as u16).map(|u| (u, false));
+    for (unit, required) in [(1u16, true), (ERUPTOR, true), (LEVEL, true)]
+        .into_iter()
+        .chain(linked)
+    {
         let archive = &archives[unit as usize];
         let bld = std::fs::read(usr.join(archive)).unwrap_or_else(|e| panic!("{archive}: {e}"));
         let arc = std::fs::read(usr.join(archive).with_extension("arc")).ok();
-        let read = guac_extract::sounds::read(archive, &bld, arc.as_deref(), &exports, identity())
-            .unwrap_or_else(|e| panic!("{archive}'s sounds: {e}"));
+        let read =
+            match guac_extract::sounds::read(archive, &bld, arc.as_deref(), &exports, identity()) {
+                Ok(r) => r,
+                Err(e) if required => panic!("{archive}'s sounds: {e}"),
+                // A linked unit whose sounds don't read: the TV's load lists it
+                // missing and plays on, as here.
+                Err(_) => continue,
+            };
         stems.insert(unit, guac_sound::stem(archive));
         parts.push(read.ir);
     }
