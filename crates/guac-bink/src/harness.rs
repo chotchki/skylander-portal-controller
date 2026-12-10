@@ -2155,6 +2155,57 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_reaches_what_the_reference_started() {
+        // The reference leaves a child holding the pipe and exits. Stopping
+        // only the reference would leave the child running; its group goes.
+        let s = Scratch::new();
+        let movie = s.put("m.bik", &video_movie(Family::Bink1, b'i', &SEEDS));
+        let refs = s.put("r", &reference_frames(&SEEDS));
+        let pid_file = s.0.join("pid");
+        let opts = Options {
+            reference: Some(RefCommand::new(
+                "/bin/sh",
+                [
+                    OsStr::new("-c"),
+                    OsStr::new("cat \"$1\"; sleep 30 & echo $! > \"$2\""),
+                    OsStr::new("sh"),
+                    refs.as_os_str(),
+                    pid_file.as_os_str(),
+                ],
+            )),
+            stall: Duration::from_secs(1),
+            ..Options::default()
+        };
+        let r = quickly("a child holding the pipe", || {
+            compare_video_with(&movie, &opts, &open_fake)
+        });
+        assert!(
+            matches!(r.outcome, VideoOutcome::ReferenceStalled { frames: 5, .. }),
+            "{}",
+            r.line("m")
+        );
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        let alive = || {
+            Command::new("/bin/kill")
+                .args(["-0", &pid])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        // Killed is not yet reaped: give its new parent a moment.
+        let t = Instant::now();
+        while alive() && t.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let outlived = alive();
+        let _ = Command::new("/bin/kill").args(["-KILL", &pid]).status();
+        assert!(!outlived, "the reference's child {pid} outlived the stop");
+    }
+
+    #[test]
     fn a_slow_reference_that_keeps_writing_is_not_stalled() {
         // A byte every 0.2 s for 1.6 s past the last frame, at a 1 s bound:
         // the bound is between bytes, not on the run.
