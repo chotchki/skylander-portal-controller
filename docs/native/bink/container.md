@@ -4,9 +4,9 @@ One layout holds both families. A Bink 1 file and a Bink 2 file differ in the ma
 header word and in what the video packet means. Everything here is little-endian.
 
 Sources: FFmpeg's `libavformat/bink.c` `[ffmpeg:bink.c demuxer]`, MultimediaWiki's Bink Container page
-`[wiki:Bink_Container]`, and a probe of all 494 files on the six discs on 2026-12-10
-`[probe:container]` (the header, the whole frame index and five frames a file: 0 files off the layout
-below).
+`[wiki:Bink_Container]`, and the disc walk of all 495 files on the six discs on 2026-12-10
+`[probe:container]` (the header, the whole frame index and every frame, by
+[`tests/discs.rs`](../../../crates/guac-bink/tests/discs.rs): 0 files off the layout below).
 
 ## Header
 
@@ -52,7 +52,7 @@ Frame `i` is the bytes from entry `i`'s offset up to entry `i` + 1's. Offsets st
 first is the byte after the index, and the last entry is the file's size `[probe:container]`. A reader
 refuses a file where any of those four fails, since each would otherwise become a read out of bounds.
 
-Bink 1 files on the discs have exactly one keyframe. 207 of the 361 Bink 2 files have more than one, so
+Bink 1 files on the discs have exactly one keyframe. 207 of the 362 Bink 2 files have more than one, so
 a Bink 2 player can seek to them.
 
 ## A frame

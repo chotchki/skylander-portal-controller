@@ -14,17 +14,17 @@ ffmpeg has to be installed. These pages are the format written in our own words,
 
 ## What the six discs hold
 
-Counted off every file's header on 2026-12-10 (494 files, nothing decoded):
+Counted off every file's header on 2026-12-10 (495 files found by their first bytes, nothing decoded):
 
 | Game | Bink 1 `BIKi` | `KB2f` | `KB2g` | `KB2i` |
 |---|---|---|---|---|
 | Spyro's Adventure | 66 | | | |
 | Giants | 61 | | | |
 | Swap Force | 5 | 17 | 72 | |
-| Trap Team | | | | 52 |
+| Trap Team | | | | 53 |
 | SuperChargers | | 1 | | 86 |
 | Imaginators | 1 | | | 133 |
-| frames | 138,936 | 19,916 | 93,269 | 317,519 |
+| frames | 138,936 | 19,916 | 93,269 | 317,720 |
 
 - Every Bink 1 file is revision `i` with video flags 0 and ONE keyframe, the first frame.
 - No file of either family has an alpha plane.
@@ -33,8 +33,8 @@ Counted off every file's header on 2026-12-10 (494 files, nothing decoded):
   code nothing can test.
 - Sizes: 1280×720 mostly, then 1024×576, 1040×620, 1280×704, 1024×608, 1024×640, one 640×480 and six
   32×32 placeholders. 1040×620 is the one that isn't a whole number of blocks in either family.
-- A file's extension says nothing: Giants' and Trap Team's are `.mov`, and five `.bk2` files are Bink 1.
-  The first four bytes decide.
+- A file's extension says nothing: Giants' and Trap Team's are `.mov`, five `.bk2` files are Bink 1 and
+  one Trap Team movie is named `.avi` (a count by extension missed it). The first four bytes decide.
 
 ## Where the format comes from (provenance)
 
@@ -84,9 +84,13 @@ A page is right when the decoder written from it agrees with a reference on real
 
 | Reference | Covers | How exact a match is asked for |
 |---|---|---|
-| Stock FFmpeg (`/opt/homebrew/bin/ffmpeg`) | Bink 1 video, every audio track of both families | video bit-exact, audio to float rounding |
-| A librempeg build outside the tree | Bink 2 video | bit-exact where it agrees with RAD |
-| RAD's own Video Tools under Wine | any file | the judge where the two above and ours disagree |
+| Stock FFmpeg (`/opt/homebrew/bin/ffmpeg`) | Bink 1 video, every audio track of both families | video byte for byte, audio floats within 2e-5 |
+| A librempeg build outside the tree | Bink 2 revision `g`, and `i` at 1280×720 | byte for byte: RAD agrees with it there |
+| RAD's own Video Tools under Wine | any file, in RGB only | within its colour-conversion floor (2 of 255) and flat along a run |
+
+librempeg is NOT a measure everywhere (measured 2026-12-10, openspec AW.2): it drifts from RAD on
+revision `i` at 1024×576, diverges on every inter frame of revision `f` and garbles a 32×32 revision `g`
+file. There RAD alone decides.
 
 The reference binaries, their versions and how each is run are in `REFERENCE.md` under the research
 folder's `bink-ref/notes/` (outside the tree, with everything they decode). The disc tests are

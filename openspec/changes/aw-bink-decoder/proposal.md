@@ -4,13 +4,13 @@
 
 chotchki, 2026-12-10: "To help with my skylanders portal controller application I will eventually need to support playback / conversion of bink and bink2 video formats. Any chance you could take that on today?" The backlog has carried this since 2026-11-16 as "A Bink decoder of our own, in place of ffmpeg and the transcode", waiting on the first Bink 2 game or the HTPC bring-up. He moved it up.
 
-**Nothing we could ship decodes most of what the discs hold.** Counted off every file's header that day (494 files, nothing decoded, [`docs/native/bink/README.md`](../../../docs/native/bink/README.md)):
+**Nothing we could ship decodes most of what the discs hold.** Counted off every file's header that day (495 files found by their first bytes, nothing decoded, [`docs/native/bink/README.md`](../../../docs/native/bink/README.md)):
 
 | | Files | Frames | Where |
 |---|---|---|---|
 | Bink 1, revision `i` | 133 | 138,936 | Spyro's Adventure, Giants, six strays |
 | Bink 2, revision `g` | 72 | 93,269 | Swap Force |
-| Bink 2, revision `i` | 271 | 317,519 | all of Trap Team, SuperChargers and Imaginators |
+| Bink 2, revision `i` | 272 | 317,720 | all of Trap Team, SuperChargers and Imaginators |
 | Bink 2, revision `f` | 18 | 19,916 | Swap Force and one SuperChargers file |
 
 - Stock FFmpeg (9.0.2, probed 2026-12-10) lists `binkvideo` and no Bink 2 decoder, as the design doc's earlier probe found.

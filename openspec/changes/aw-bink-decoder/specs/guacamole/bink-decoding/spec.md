@@ -7,7 +7,7 @@ What a Bink movie from the user's own disc becomes when guacamole decodes it its
 ## ADDED Requirements
 
 ### Requirement: A movie is known by its content
-guacamole SHALL tell a Bink movie's family and revision from its first four bytes and never from its name: `BIK` and a letter is Bink 1, `KB2` and a letter is Bink 2. The six discs hold 133 Bink 1 movies of revision `i` and 361 Bink 2 movies of revisions `f`, `g` and `i`.
+guacamole SHALL tell a Bink movie's family and revision from its first four bytes and never from its name: `BIK` and a letter is Bink 1, `KB2` and a letter is Bink 2. The six discs hold 133 Bink 1 movies of revision `i` and 362 Bink 2 movies of revisions `f`, `g` and `i`.
 
 #### Scenario: A Giants intro
 - **WHEN** Giants' `eruptor.mov` is opened
@@ -28,23 +28,27 @@ For every frame of every Bink 1 movie on the six discs (133 movies, 138,936 fram
 - **WHEN** a 1040 by 620 Bink 1 movie is decoded
 - **THEN** its right and bottom edges match the reference too
 
-### Requirement: Bink 2 pictures of revisions g and i match the reference exactly
-For every frame of every Bink 2 movie of revisions `g` and `i` on the discs (343 movies, 410,788 frames), guacamole's decoded planes SHALL equal the reference Bink 2 decoder's byte for byte, and on the frames sampled from each revision RAD's own converter SHALL agree with both.
+### Requirement: Bink 2 pictures of revisions g and i match RAD's decoder
+RAD's own converter is the measure for Bink 2. For every movie of revisions `g` and `i` on the discs (344 movies, 410,989 frames), guacamole's frames SHALL sit within RAD's colour-conversion floor of RAD's (2 of 255 a channel) on every sampled run, with no error that grows along a run. Where the open reference decoder agrees with RAD, guacamole's planes SHALL also equal its planes byte for byte.
 
 #### Scenario: Trap Team's movies
-- **WHEN** Trap Team's 52 movies are decoded beside the reference
+- **WHEN** Trap Team's 53 movies, at a size where the open reference agrees with RAD, are decoded beside that reference
 - **THEN** no plane of any frame differs
 
-#### Scenario: The judge
-- **WHEN** runs of frames from a revision `g` movie and a revision `i` movie are converted by RAD's own tool
-- **THEN** guacamole's frames are as close to RAD's as the reference's are, with no error that grows along a run of frames
+#### Scenario: A movie the open reference gets wrong
+- **WHEN** a 1024 by 576 revision `i` movie, where the open reference drifts from RAD by up to 11 of 255, is decoded
+- **THEN** guacamole's frames stay within 2 of RAD's to the end of the run
 
-### Requirement: Bink 2 pictures of revision f match the reference
-For every frame of the 18 Bink 2 movies of revision `f` on the discs (19,916 frames), guacamole's decoded planes SHALL match the reference Bink 2 decoder's with no sample further than 1 from it and no difference that grows from one frame to the next.
+#### Scenario: A one-macroblock movie
+- **WHEN** Swap Force's 32 by 32 revision `g` movie is decoded
+- **THEN** every frame is the black RAD shows, not the checker the open reference shows
+
+### Requirement: Bink 2 pictures of revision f match RAD's decoder
+For the 18 Bink 2 movies of revision `f` on the discs (19,916 frames), guacamole's frames SHALL sit within RAD's colour-conversion floor of RAD's (2 of 255 a channel) on every sampled run, with no error that grows along a run. The open reference decoder is no measure here: only its keyframes agree with RAD.
 
 #### Scenario: A revision f movie
-- **WHEN** a 1280 by 704 revision `f` movie from Swap Force is decoded beside the reference
-- **THEN** every sample of every frame is within 1 of the reference's
+- **WHEN** a 1280 by 704 revision `f` movie from Swap Force is decoded and 40-frame runs from its start, middle and end are set beside RAD's
+- **THEN** every frame is within 2 of RAD's and the last run is no further off than the first
 
 #### Scenario: A placeholder
 - **WHEN** one of the five 32 by 32 revision `f` movies is decoded
@@ -106,7 +110,7 @@ guacamole SHALL refuse, with an error naming what it met, a movie with an alpha 
 - **THEN** an error comes back and nothing crashes or grows without bound
 
 ### Requirement: A decode can start at any keyframe
-A decode started at a keyframe SHALL give the same pictures from there on as a decode from the first frame. On the discs 207 of the 361 Bink 2 movies have more than one keyframe, and every Bink 1 movie has only its first.
+A decode started at a keyframe SHALL give the same pictures from there on as a decode from the first frame. On the discs 207 of the 362 Bink 2 movies have more than one keyframe, and every Bink 1 movie has only its first.
 
 #### Scenario: Starting in the middle
 - **WHEN** a Bink 2 movie with several keyframes is decoded from its second one

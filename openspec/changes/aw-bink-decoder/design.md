@@ -61,11 +61,18 @@ The backlog line said `guac-formats`. A decoder carries what none of its parsers
 2. **Disc tests**, `#[ignore]`d: walk every Bink file under the dumps folder and compare each decode with the reference's output streamed over a pipe. Nothing decoded is written anywhere. A mismatch reports the file, frame, plane, position and both values, with the block it falls in, since that is what a lane fixes from.
 3. **The judge.** RAD's own converter under Wine, on runs of frames sampled from each revision, where the reference and ours disagree or where the reference's own exactness is the question.
 
-What "matches" means, by layer: Bink 1 and Bink 2 revisions `g` and `i` are integer codecs, so equal bytes. Sound goes through a float transform, so equal sample counts and 16-bit samples within 1. Revision `f` uses a float transform for pictures: within 1, with no drift along a run of frames. The delta spec carries these and the apply phase replaces each with what was measured.
+What "matches" means, by layer, as AW.2 measured the references (2026-12-10):
+
+- **Bink 1:** equal bytes with stock FFmpeg, which RAD agrees with to its colour-conversion floor.
+- **Sound:** equal sample counts and floats within 2e-5 of stock FFmpeg's (under one 16-bit step). FFmpeg's own 16-bit output is no reference: it floors stereo.
+- **Bink 2 revision `g`, and `i` at 1280 by 720:** equal bytes with librempeg, which RAD agrees with.
+- **Bink 2 revision `i` at 1024 by 576 (154 files) and revision `f`:** librempeg drifts from RAD on the first and diverges on every inter frame of the second, so RAD is the only measure. RAD's converter writes RGB alone, so the comparison is in RGB against a floor of 2 of 255 (RAD's own colour conversion) that must stay flat along a run. AW.55 fits that conversion exactly, which turns the floor into equality.
+
+The delta spec carries these and the apply phase replaces each with what was measured.
 
 ### 6. References live outside the tree
 
-Stock FFmpeg comes from the existing `GUAC_FFMPEG` key. The Bink 2 reference is a minimal librempeg build under the research folder's `bink-ref/`, named by a new key, `GUAC_BINK2_REF`. RAD's tools and their Wine prefix sit beside it. None is linked, vendored or needed by anything but the `#[ignore]`d tests. The disc tests find the dumps through the existing `GUAC_DUMP_DIRS`.
+Stock FFmpeg comes from the existing `GUAC_FFMPEG` key. The Bink 2 reference is a minimal librempeg build under the research folder's `bink-ref/`, named by a new key, `GUAC_BINK2_REF` (the binary is AGPL-3, a tool like the RPCS3 oracle and never read). RAD's Video Tools sit beside it with a CrossOver bottle of their own, run with the null graphics driver so nothing reaches the desktop. None is linked, vendored or needed by anything but the `#[ignore]`d tests. The disc tests find the dumps through the existing `GUAC_DUMP_DIRS`.
 
 ### 7. Tables
 
@@ -81,7 +88,7 @@ A `test-fixtures` feature exposes a bit writer and a small writer a layer: a con
 
 ### 10. Colour matrix and range
 
-The decoder's output is planes. Today's picture is those planes read as limited-range BT.601, because that is what openh264's conversion does. RAD's converter writes RGB, so its frames say which matrix and range RAD means: AW compares them under the candidates and the crate's RGBA conversion takes the one that fits.
+The decoder's output is planes. Today's picture is those planes read as limited-range BT.601, because that is what openh264's conversion does. RAD's converter says what RAD means (AW.2): BT.601, FULL range when header video flag `0x10` is set and limited range without it, chroma bilinear and centred between luma samples. Every Bink 1 file is unflagged, so Giants' picture today is right, and every `KB2g` and `KB2i` file is flagged, so reading a later game's movie as limited range would wash it out. The crate's RGBA conversion follows the flag.
 
 ### 11. Conversion
 
@@ -93,12 +100,12 @@ Lanes work in worktrees of their own under the lanes folder (branched from `aw-b
 
 ## Risks / Trade-offs
 
-- [The Bink 2 reference may not be exact against RAD's decoder] → the judge (decision 5). If librempeg drifts on a revision, that revision's requirement is restated against RAD's frames, with the measured distance.
+- [The Bink 2 reference is not exact against RAD's decoder everywhere: measured, AW.2] → RAD is the measure for `KB2i` at 1024 by 576 and for revision `f` (decision 5), and those requirements are stated against RAD's frames. A drifting reference still helps: its first difference from ours on such a file is where to look, with RAD saying which of the two is right.
 - [No allowed source may hold the whole Bink 2 loop filter for revision `i`] → ByroRedux's MIT crate has it for `g` and `j`; what `i` changes is found by experiment against the reference, one flag at a time. A gap that survives is a split box naming the frames it costs.
 - [Revision `f`'s float transform may not reproduce to within 1] → it comes last and is 18 files (five of them placeholders). Its requirement states what was measured.
 - [A page can be wrong or thin] → each author runs a throwaway prototype from their own page outside the tree before handing it over, and the question loop of decision 1 repairs the rest.
 - [Models have seen FFmpeg] → disclosed in the README; the process controls what is read, not what is remembered.
-- [Wine may not run RAD's converter without a window] → Part B of the reference work stops and reports; Bink 2 is then checked against librempeg alone and the box says so.
+- [RAD's converter writes RGB alone, so RAD can't confirm a plane byte for byte] → a flat floor of 2 along a whole run is the test, and AW.55 fits RAD's conversion from movies with known planes so that equality in RGB can be asked.
 - [Three other lanes share the Mac] → pure-crate builds, `nice`, four jobs, the whole-corpus disc runs held while the load is over 32.
 - [Change id AW is taken on a branch, where another session can't see it] → `aw-bink` merges with 2.0 early for its planning commit's sake if another change is proposed first.
 
