@@ -2418,17 +2418,15 @@ impl ScriptWorld {
         true
     }
 
-    /// Where `actor`'s attach nodes sit and how each is turned, in its own
-    /// frame (metres, +Z its facing), by index; one past the list, or never
-    /// set, at its pivot. The embedder poses them off the actor's model by
-    /// the clips playing ([`crate::hands`], openspec AH.50), then
-    /// [`ScriptWorld::place_hung`] sets what hangs from them there, turned
-    /// as its node (AH.60).
     /// `actor`'s attach nodes' names off its model's attach list, by
-    /// index, kept until its model's list names others (openspec AS.2105): the object namer reads a node by its
-    /// own name, as `Game - Get Hat Attach Node` finds his `hat` node by
-    /// comparing each node's name checksum with the `hat` object's. Without
-    /// them every node read unnamed and his hat hung past his list's end.
+    /// index, kept until its model's list names others (openspec AS.2105):
+    /// the object namer reads a node by its own name, as `Game - Get Hat
+    /// Attach Node` finds his `hat` node by comparing each node's name
+    /// checksum with the `hat` object's. Without them every node read
+    /// unnamed and his hat hung past his list's end. Every other script's
+    /// search of a posed actor's nodes by name finds them too (Combat's
+    /// state effects' nodes, healing food's head, a Giant's carry node; the
+    /// as-hat-wear review, stand-in ledger `name-extractor`).
     pub fn name_nodes(&mut self, actor: Handle, nodes: &guac_ir::nodes::AttachNodes) {
         let same = self.node_names.get(&actor).is_some_and(|had| {
             had.len() == nodes.nodes.len()
@@ -2440,6 +2438,12 @@ impl ScriptWorld {
         }
     }
 
+    /// Where `actor`'s attach nodes sit and how each is turned, in its own
+    /// frame (metres, +Z its facing), by index; one past the list, or never
+    /// set, at its pivot. The embedder poses them off the actor's model by
+    /// the clips playing ([`crate::hands`], openspec AH.50), then
+    /// [`ScriptWorld::place_hung`] sets what hangs from them there, turned
+    /// as its node (AH.60).
     pub fn set_nodes(&mut self, actor: Handle, nodes: Vec<NodePose>) {
         if self.is_rig(actor)
             && let Some(a) = self.actors.get(&actor)

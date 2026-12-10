@@ -981,8 +981,9 @@ impl Model {
                 if self.name_object == Value::Null {
                     return int(0);
                 }
-                // An object the world can't name (an attach node, a number)
-                // is a path through nothing, as before AS.268 (stand-in
+                // An object the world can't name (a number; an attach node
+                // of an actor not posed, openspec AS.2105) is a path through
+                // nothing, as before AS.268 (stand-in
                 // ledger: `name-extractor`): reading 0
                 // would match every unset save field a script compares it
                 // against.

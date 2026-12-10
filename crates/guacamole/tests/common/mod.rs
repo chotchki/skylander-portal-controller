@@ -393,10 +393,6 @@ pub struct Run {
     pub level: String,
 }
 
-/// A run ends failing on each reach off the list its level's allowance
-/// doesn't excuse (openspec AV.1): every row named, so one run shows a
-/// level's whole backlog. A test already failing keeps its own message, the
-/// rows printed beside it.
 /// What the kid at the pad does at a hat box ([`Run::hat_kid`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HatKid {
@@ -414,6 +410,10 @@ impl Default for HatKid {
     }
 }
 
+/// A run ends failing on each reach off the list its level's allowance
+/// doesn't excuse (openspec AV.1): every row named, so one run shows a
+/// level's whole backlog. A test already failing keeps its own message, the
+/// rows printed beside it.
 impl Drop for Run {
     fn drop(&mut self) {
         if self.vm.config().reach_members {
