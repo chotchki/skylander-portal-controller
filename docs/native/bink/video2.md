@@ -1005,35 +1005,4 @@ Everything that bit the decodes here is settled above; what is left, most likely
 
 ## Appendix A: revision `f`, notes for the next document
 
-Not decoded here; what the sources and the discs say.
-
-- **On the discs** `[probe:V1,V2]`: 18 files (17 Swap Force, 1 SuperChargers), 19,916 frames, 149 keyframes. Sizes
-  1024 x 608 (4), 1280 x 704 (8), 1024 x 640 (1), 32 x 32 (5). Video flags 0x10, except 0 on the five 32 x 32 files
-  and one 1280 x 704. Frame flags only 0x20 (14,751 frames) and 0xc000 (5,165): bit 13 never, consistent with
-  `[kostya:p1727]` (0x2000 selects the newer syntax). No extra header word.
-- **Bitstream** `[wiki:Bink_Video_2]` (its KB2f section) `[ffmpeg-devel:bink2f.c]` `[koala:SPEC §5]` `[kostya:p692]`:
-  two slices, the first `(H/2 + 16) & ~31` lines; two packet words. The block type is a plain 2-bit field (no
-  recency list). Each coded plane has its own quantiser (0..15) reset to 8 at every MB row, coded as a magnitude
-  code (`f_dq_code`) plus a sign; per plane the order is CBP, quantiser delta, DCs, AC. CBP: `11` full reuse, `10`
-  reuse the low bits, `0` new nibbles with a keep bit each, then per-block codebook bits. DCs: a 3-bit width (7
-  extends by 2 bits), four fixed-width values then their signs per group of four, plus an extra start value in a
-  slice's first MB sized from `f_dc_bits_per_q`. AC: the level is a code (`f_ac_level_code`, two tables) read
-  BEFORE the run (`f_ac_run_code`; symbol 12 advances 62); separate luma and chroma scans (`f_scan_luma`,
-  `f_scan_chroma`). Motion: always four vectors, coded like four DCs per component, plus a 5-bit x16 offset in a
-  slice's first MB.
-- **Reconstruction** `[ffmpeg-devel:bink2f.c]` `[koala:SPEC §5.5]` `[wiki:Bink_Video_2]`: float32 throughout; DC and
-  AC scales per quantiser and three 64-entry float matrices (in the patch's source;
-  [video2.tables](tables/video2.tables) carries integers only); the wiki's float IDCT, columns then rows, not
-  transposed, with a 512.5 bias and truncation. Bit-exactness depends on IEEE float32 evaluation order (no fused
-  multiply-add).
-- **References** (the reference lane, `bink-ref/notes/REFERENCE.md`): the librempeg build matches RAD on `f` keyframes
-  and diverges on every inter frame with motion (down to 25 dB by the end of a 300-frame file), so for `f` only RAD's
-  converter can judge. Twelve of the eighteen are real video; the static and stub files compared (a text card, a
-  32 x 32 stub) decode right either way.
-- **Unknown** for `f`: whether the in-loop filters exist and how (koala checked its filter on the integer bitstream
-  only); what frame flag bit 5 does (set on 74 % of `f` frames, never in `g` or `i`); whether flags 14 and 15 mean
-  what they mean in `g`. ByroRedux covers no `f`, and nothing about `f` has been measured against RAD.
-- **What settles it**, for the next document: the same method as [section 19](#19-verification-record). Write
-  the `f` parse first and check it against the slice offset words (exact slice ends need nothing but the
-  bitstream), then compare pixels with a reference decoder on the 0xc000 frames (both edge directions off, so only
-  the transform, the float arithmetic and motion are in play) before the 0x20 ones.
+Moved to its own page: [video2f.md](video2f.md).
