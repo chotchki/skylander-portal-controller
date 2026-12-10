@@ -2,9 +2,9 @@
 
 Draft 2, 2026-12-10. The bitstream of the 18 `KB2f` files on the discs, written so that a decoder built from this
 page, plus the sections of the `g`/`i` page ([video2.md](video2.md)) it names as shared, decodes them; how close
-that gets to RAD is [section 12](#12-verification-record). Every `0xc000` frame tested equals RAD pixel for pixel;
-`0x20` frames do too except where the smoother lands exactly on a half, whose rounding is still OPEN
-([section 13](#13-open-items-ranked)), and those few samples carry forward through prediction. Tables are in
+that gets to RAD is [section 12](#12-verification-record): a prototype written from it equals RAD pixel for pixel on
+every one of the 738 frames of the three test cinematics (`0x20` frames included) and the reference binary's planes
+on all 15 of their keyframes. What is still open is in [section 13](#13-open-items-ranked). Tables are in
 [tables/video2f.tables](tables/video2f.tables) (`code` names here); a script extracted every one from the
 ffmpeg-devel patch and checked those the wiki lists against it (all agree), except the two smoother tables, which
 come from this page's probes (7.1).
@@ -64,7 +64,7 @@ the `g` meanings ([g/i 6.2](video2.md#62-frame-flags)), `0xc000` is "no edge fil
   smoother threshold (7) each do worse than all three at the `g` settings (5).
 - On a `0x20` keyframe the filters are there too: without them `soul_gem_ninjini_mix_360`'s keyframe 11 differs from
   the reference binary (which matches RAD on `f` keyframes) in 255,014 luma samples by up to 19; with `g`'s filters
-  in 80,043 by at most 2 `[probe:F4]`; with 7.1's smoother in its 3 ties only (F1).
+  in 80,043 by at most 2 `[probe:F4]`; with 7.1's smoother it equals it (F1).
 
 (The frame-45 figures above are draft 1's, against RAD's floor of 2 and with `g`'s smoother; they still rank the
 choices, and section 12 has this draft's exact figures.)
@@ -358,34 +358,40 @@ Which blocks are smoothed and the 3 x 3 grid `g[row][col]` of DCs they are smoot
 ([g/i 15.3](video2.md#153-the-flat-block-smoother)): flat blocks, `thr = 8 * (flags & 0xFF)` (256 on every `0x20`
 frame), a neighbour usable when inside the plane's block grid, flat and less than `thr` from `c`, left and right
 replaced by `c`, the rows above and below by the own row's value in their column. The surface is `f`'s own
-`[probe:F8]`, in no source:
+`[probe:F8]` and in no source; RAD computes it in float32 in exactly this order `[probe:F10]`:
 
 ```
+r = float32(1 / 29032)                                 // bit pattern 0x381078C5; 29032 = 8 * 3629
 for each sample (x, y) of the block, x and y in 0 .. 7:
-    S = sum over row j and column i (0 .. 2) of
-            g[j][i] * (box[x][i] * par[y][j] + par[x][i] * box[y][j])        // whole numbers, S >= 0
-    sample = clip8((S + 14516) div 29032)                                    // floor(S / (8 * 3629) + 1/2)
+    acc = 0.0                                          // float32
+    for i in 0, 1, 2:                                  // grid column: left, own, right   (columns OUTER)
+        for j in 0, 1, 2:                              // grid row: above, own, below     (rows inner)
+            W = box[x][i] * par[y][j] + par[x][i] * box[y][j]      // whole number, 0 .. 1340
+            w = float32(W) * r                                      // rounded to float32
+            acc = acc + w * float32(g[j][i])                        // the product, then the sum, each rounded to float32
+    sample = clip8(floor(acc + 0.5))                   // the + 0.5 in float32
 ```
 
-`box` is `f_smooth_box` and `par` is `f_smooth_par` ([tables/video2f.tables](tables/video2f.tables)). That is an
-11 x 11 kernel `50 - dx^2 - dy^2` (`|dx|, |dy| <= 5`, zero at the corners) centred on the sample and run over the
-image in which each of the nine blocks is flat at its grid value: `box[x][i]` counts the taps `x-5 .. x+5` that land
-in block column `i`, `par[x][i]` sums `25 - d^2` over them, and `box * par + par * box` is the kernel summed block by
-block. Its weights sum to 3630; the division is by 3629 (times 8 for DC units). That gain of 3630/3629 is measured,
-not a typo: it is the only gain for which one rounding fits every sample of the probe (unit gain leaves 299,377
-samples off, 1.0002755 or 1.0002757 at least 24), the same 24 that are ties below.
+`box` is `f_smooth_box` and `par` is `f_smooth_par` ([tables/video2f.tables](tables/video2f.tables)); `w` depends
+only on `(x, y, j, i)`, so a decoder builds its 576 values once. In exact arithmetic the result is
+`floor(S / 29032 + 1/2)` with `S` the sum of `W * g[j][i]` over the nine cells, which is how the kernel was found and
+what the float32 evaluation gives everywhere except on exact halves (below).
 
-Ties: when `S / 29032` is exactly `k + 1/2` the formula rounds up. RAD rounds 763 of the probe's 787 such samples
-up and 24 down, and the reference binary rounds the same 24 down. Which ties go down is `OPEN` (section 13): no float
-evaluation order tried (nine weights, 121 taps, the two separable halves, float32 or float64, the gain at each place)
-reproduces them, and the down ones lean to blocks whose neighbourhood varies only vertically, so RAD evaluates the
-kernel in two passes in some float order still unknown.
+The kernel is an 11 x 11 `50 - dx^2 - dy^2` (`|dx|, |dy| <= 5`, zero at the corners) centred on the sample and run over the image in which each of the nine blocks is flat at its grid value. `box[x][i]` counts the taps
+`x-5 .. x+5` that land in block column `i`, `par[x][i]` sums `25 - d^2` over them, and `box * par + par * box` is the
+kernel summed block by block. Its weights sum to 3630 and RAD normalises by 3629 (times 8 for DC units): a gain of
+3630/3629 that is real, not a rounding artefact (unit gain leaves 299,377 of the probe's samples off).
+
+On exact halves the evaluation order is the whole rule. Of 16,672 samples built to land on one (F10), the float32
+evaluation above rounds 1,669 down, and it gets all 16,672 right. Rows outer misses 1,785, the reverse raster order
+2,694; the same order with `W / 29032` rounded once to float32 misses 326; float64 accumulation 5,003.
 
 The kernel came from impulses: `0x20` keyframes with single-block DC steps measured all nine weights at every sample
 to 1e-5, and they are whole multiples of 1/3630 of rank 2 (not separable, so `g`'s product form cannot fit) that
 `box * par + par * box` reproduces exactly. Random DC fields (1 level to past the threshold) and steps at block, MB
 and slice edges then checked it: `g`'s smoother leaves 2.4 million of their 9.4 million samples off by up to 3
-levels, this one the 24 ties. That settles F4's OPEN (`g`'s smoother left `ninjini` keyframe 11 80,043 samples off).
+levels, the float32 rule above none. That settles F4's OPEN (`g`'s smoother left `ninjini` keyframe 11 80,043 samples
+off).
 
 ## 8. Across frames
 
@@ -412,7 +418,7 @@ top out at 10 bits, the vector start offset at +-496.
 | residual add | `prediction + (out - 512.0)`, float32 | integer add |
 | slice-start DC | a value of `10 - b` bits; none when `b >= 10`, and then block 0 starts from 0 | none (1024) |
 | residual chroma | always coded, chroma matrix | behind a bit, residual matrix |
-| smoother | 11 x 11 kernel `50 - dx^2 - dy^2`, gain 3630/3629 | the `filter_b_weight` blend |
+| smoother | 11 x 11 kernel `50 - dx^2 - dy^2`, gain 3630/3629, float32 with grid columns outer | the `filter_b_weight` blend |
 | vectors | always 4, fixed-width, slice-start offset; inner `c2 = med(T2, c0, c1)` | 1 or 4 from a code table; inner `c2 = med(L1, L3, c0)` |
 | frame flags | 0x20 or 0xc000, never bit 13 | bit 13 always; 16-18 in `i` |
 | residual edge filter | none | on with the edge directions |
@@ -429,7 +435,7 @@ Two faults, both in RESIDUAL blocks, found from its planes `[probe:F5]` and pinn
    rounds half up where RAD truncates (600 of the sweep's 1,476 tests differ from RAD on that alone).
 
 Everything else seen it does as RAD does: the add order `prediction + (out - 512.0)` (F7: the patch's order is the one
-off RAD), `f`'s smoother including the 24 ties RAD rounds down (F8), and so every `f` keyframe checked, `0x20` ones
+off RAD), `f`'s smoother including its float32 order (F8, F10), and so every `f` keyframe checked, `0x20` ones
 included (F1). Which dequantiser product order it uses (5.6) no keyframe so far tells apart. On
 built streams it also keeps 1024 when `b >= 10` (F9, 5.4). With both faults the prototype
 reproduced it bit for bit on `brn2_outro` frames 0-2 and `fmv12a` 0-36; fault 1 alone took `fmv12a` 20 levels off RAD
@@ -447,22 +453,23 @@ largest channel difference of 2); this draft compares with `rgb-exact`, RAD's ow
   implementation (`kb2f_parse.rs`): no parse error, every frame ends 0 to 31 bits before its packet's end, and slice 2
   starts on its offset word in all 19,766 two-slice frames (the 150 frames of the five 32 x 32 placeholders have one
   slice and an offset word of 0). The flags histogram is 2.1's (14,751 `0x20`, 5,165 `0xc000`). The 15 keyframes of
-  `brn2_outro`, `fmv12a` and `ninjini` (six `0xc000`, nine `0x20`) equal the reference binary's planes bit for bit
-  when ties follow RAD (F3's oracle); with 7.1's round-up the nine `0x20` ones are off in 1 to 6 samples, all ties.
+  `brn2_outro`, `fmv12a` and `ninjini` (six `0xc000`, nine `0x20`) equal the reference binary's planes bit for bit.
+  (With the rational of 7.1 rounded up in place of its float32 order, the nine `0x20` ones were off in 1 to 6
+  samples each, all exact halves.)
 - **F2 the DC start width**: the wiki's width desynchronises the first `fmv12a` keyframe; the patch's parses every frame.
-- **F3 whole files against RAD**, every frame, pixels off RAD's own RGB, with this page's rules and then with each tie
-  decided by RAD (the oracle: the filters run with ties up and with ties down, and each tie keeps whichever RAD's RGB
-  shows; a `notes/video2-probes` diagnostic, not a rule):
+- **F3 whole files against RAD**, every frame, pixels off RAD's own RGB:
 
-  | File | Frames | This page, ties up | Ties as RAD has them | Ties (RAD's downs) |
+  | File | Frames | This page (7.1 in float32) | 7.1's rational, halves rounded up | Exact halves (RAD's downs) |
   |---|---|---|---|---|
-  | `brn2_outro` | 103 | 26 pixels in 11 frames, largest 1, no growth | equal in every frame | 121 (8) |
-  | `fmv12a` | 300 | 381 pixels in 80 frames, at most 19 in a frame, all by one level, no growth | equal in every frame | 1,171 (50) |
-  | `soul_gem_ninjini_mix_360` (limited range) | 335 | equal to frame 7; the ties then carry, up to 3 % of a frame's pixels from frame 245, largest 5 levels | 9 pixels in 4 frames, largest 2 | 2,976 (212) |
+  | `brn2_outro` | 103 | equal in every frame | 26 pixels in 11 frames, largest 1, no growth | 121 (8) |
+  | `fmv12a` | 300 | equal in every frame | 381 pixels in 80 frames, all by one level, no growth | 1,171 (50) |
+  | `soul_gem_ninjini_mix_360` (limited range) | 335 | equal in every frame | equal to frame 7, then carried, up to 3 % of a frame's pixels from frame 245, largest 5 levels | 2,976 (212) |
 
-  The 9 `ninjini` pixels are each at a tie the oracle could not decide, because flipping it changed no pixel of
-  RAD's frame (a chroma level the RGB hides) or changed as many to right as to wrong; nothing else differs. So,
-  ties apart, this page decodes the three files as RAD does on all 738 frames. Draft 1's figures (the floor-of-2
+  So this page decodes the three files as RAD does on all 738 frames, with nothing growing along a run. The middle
+  column is why 7.1's order matters: an exact half rounded the wrong way becomes a reference sample and an offered
+  DC. Before the order was found, an oracle (the filters run with halves up and with halves down, each keeping
+  whichever RAD's RGB shows; a `notes/video2-probes` diagnostic) had already shown the halves to be the only
+  difference left, and its 4,999 decided halves are part of F10's check. Draft 1's figures (the floor-of-2
   comparison, before 5.4, 5.6, 5.8 and 7.1 were found) were drifts of 7 to 68 levels in the same files.
 
   Variants that were tested and lose against RAD (each named at its rule above): no filters on `0x20`; edge filter, smoother or
@@ -494,37 +501,32 @@ are read off RAD's RGB with `rgb-exact` or with calibration keyframes of flat le
 - **F8 the smoother** (7.1): 40 `0x20` keyframes of impulses on a 3-block lattice, chroma included, against the
   reference binary's planes (the weights); then 48 keyframes of 512 x 256 (random DC fields of 12 spreads up to the
   whole range, steps of 1 to 64 levels in rows and checkerboards) against both. Decoded with 7.1 the 48 equal RAD's
-  RGB in all but 24 of 6,291,456 pixels and the reference binary's planes in all but the same 24 samples outside
-  frame 11 (where it keeps 1024, F9): the 24 ties both of them round down.
+  RGB in all 6,291,456 pixels and the reference binary's planes in every sample outside frame 11 (where it keeps
+  1024, F9). With the rational rounded up they were off in 24, the exact halves both of them round down.
 - **F9 the slice-start value** (5.4): 16 keyframes whose first MB has `b` from 7 to 11 in luma or chroma at quantisers
   0, 5, 7 and 12: 0 pixels off RAD with the `b >= 10` rule; without it the five with `b >= 10` are off in every pixel
   (up to 68). One of the smoother probe's keyframes (a DC field across the whole range) had found it.
+- **F10 the smoother's evaluation order** (7.1): 24 `0x20` keyframes (`mk_tieprobe.py`) of isolated one-directional
+  grids (rows or columns constant, separators 700 DC units away), at DC scales 4, 6, 7 and 8, each built so that
+  one row or column of its block lands exactly on a half at all eight samples: 2,084 such lines, 16,672 samples,
+  decoded by the reference binary (bit-exact with RAD on `f` keyframes). Every non-tie sample of those blocks matches
+  the rational. On the ties the direction varies with the position along the line and with the values (in a block
+  varying only vertically, row 0 at output level 192 goes down at columns 0 and 5 when the row above is darker and at
+  column 3 when it is lighter), which is float rounding, not a positional rule. A search over weight constructions
+  (`float32(W) * float32(1/29032)`, `float32(W / 29032)`, float32 division, the normaliser 3630 with the gain later),
+  value units (DC or levels), accumulation orders (rows outer, columns outer, centre first, reversed, row sums) and
+  final roundings found one fit: the order of 7.1, 16,672 of 16,672. It then reproduces the 48-keyframe smoother
+  probe at every one of its 9,437,184 samples, the 4,999 ties RAD's frames decided in F3's oracle runs, and both
+  tie probes' 4,718,592 samples.
 - **Tables**: `gen_tables_f.py` writes [video2f.tables](tables/video2f.tables) from the patch and checks the wiki's KB2f
   codebooks (quantiser, both level tables, both run tables: all agree) and Kraft sums (all exactly 1); it also writes
   the two smoother tables of 7.1, computed from the kernel.
 
 ## 13. Open items, ranked
 
-1. `OPEN:` which smoother ties RAD rounds down (7.1). It is the only difference left that has been seen (F3: with ties
-   as RAD has them the three files are equal but for 9 undecidable pixels), and it can matter beyond its count: a tie
-   off by one becomes a reference sample and an offered DC. In `brn2_outro` and `fmv12a` the errors stay single
-   samples (26 and 381 pixels in all, one level); in `ninjini`, where RAD rounds 7 % of its ties down, they carry
-   into up to 3 % of a frame's pixels by 5 levels. What is known:
-   - RAD rounds most ties up; the reference binary does exactly what RAD does, so its planes are a tie oracle for
-     keyframes, and RAD's RGB is one for inter frames (F3's oracle runs).
-   - The direction depends on where the sample sits, not only on the value. In the probe, the ties in blocks whose
-     grid varies only vertically go down at column 3 of the block's first and last rows (6) and up at every other
-     column (42); 18 more downs are in blocks that vary both ways. In `fmv12a` frame 54 a block varying only
-     horizontally has eight equal ties down its column 5, and RAD rounds those of rows 2 and 5 down. So RAD
-     evaluates the kernel in two float passes with per-position weights (7.1 lists the orders tried, a few
-     thousand in all).
-   - Samples near a tie are not affected: put to RAD's RGB as well, none of the 2,082 samples of `brn2_outro`
-     frames 0-56 within 1 to 4 units of `S` of a half goes the other way.
-   - Data to fit against: the probe's 787 decided ties and the oracle logs of the three files (TIEDEC lines in
-     `notes/video2-probes/out/fx_Q_*.log`, each with the sample, its 3 x 3 grid and RAD's direction).
-
-   What would settle it: ties placed at every sample position in both one-directional cases (impulse keyframes give
-   them at will), to map the down positions per direction and value, then either the float order that explains the
-   map or the map itself as the rule.
+1. `OPEN:` coverage. Pixel-for-pixel equality with RAD is shown on 3 of the 18 files (738 frames, F3), and
+   for `fmv12b` only around its one `b >= 10` plane (5.4); the other 15 files parse cleanly to the bit (F1) but have
+   not been decoded whole against RAD. Each rule here was found where it first showed, so a file with
+   something new (a quantiser, CBP or vector case no test file reaches) would show it the same way.
 2. `OPEN:` alpha (no `f` file has it; the patch skips alpha in MOTION and RESIDUAL MBs), sizes that need padding, and
    quantisers past 15: none on the discs. Refuse them.
