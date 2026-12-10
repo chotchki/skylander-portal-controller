@@ -1873,6 +1873,9 @@ struct Played {
     /// The board's two chances as his call set them (`best move - 1 %`,
     /// `best move - 2 %`), read off the first game.
     chances: Option<(i32, i32)>,
+    /// The music playing (`mu_` beds and the board music), by name, at each
+    /// step it changed (openspec AS.2243).
+    music: Vec<(u32, Vec<String>)>,
     /// Each card game sound a play started, by its archive's stem and name
     /// (a run given the card game's book, [`card_book`]).
     card_plays: std::collections::BTreeSet<(String, String)>,
@@ -1993,6 +1996,7 @@ fn dreadbeards_games_with(
         }
         None => Default::default(),
     };
+    let mut music: Vec<(u32, Vec<String>)> = Vec::new();
     let mut card_plays = std::collections::BTreeSet::new();
     let mut card_misses = std::collections::BTreeSet::new();
     let mut card_limited = std::collections::BTreeSet::new();
@@ -2326,6 +2330,10 @@ fn dreadbeards_games_with(
         // board stands only while its manager does (a game's end takes the
         // manager, the stones with it, a step before the controller).
         guacamole::card_game::note_board(&run.vm, &mut run.world);
+        let playing = music_playing(&run);
+        if music.last().is_none_or(|(_, m)| *m != playing) {
+            music.push((run.steps, playing));
+        }
         if guacamole::card_game::manager(&run.vm, &run.world).is_none() {
             assert!(
                 !run.world.card_streams.board_up(),
@@ -2435,6 +2443,7 @@ fn dreadbeards_games_with(
         run.steps
     );
     Played {
+        music,
         games,
         sliders,
         misc_clones,
@@ -3595,5 +3604,82 @@ fn a_walk_south_from_calis_spot_takes_her_door_not_a_fall() {
     );
     assert_eq!(calis(&run).as_deref(), Some("3. wait for exit"));
     assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// The card game's board music (`CardGame_Setup.ai`'s).
+const CARD_MUSIC: &str = "snd_ph_card_game_music";
+
+/// The music playing now (openspec AS.2243): the `mu_` beds and the board
+/// music, by name.
+fn music_playing(run: &Run) -> Vec<String> {
+    let mut now: Vec<String> = run
+        .world
+        .plays()
+        .iter()
+        .filter_map(|p| p.name.clone())
+        .filter(|n| n.starts_with("mu_") || n == CARD_MUSIC)
+        .collect();
+    now.sort();
+    now.dedup();
+    now
+}
+
+/// What [`Played::music`] holds at step `at`: the last change at or before
+/// it.
+fn music_at(played: &Played, at: u32) -> Vec<String> {
+    played
+        .music
+        .iter()
+        .take_while(|(s, _)| *s <= at)
+        .last()
+        .map(|m| m.1.clone())
+        .unwrap_or_default()
+}
+
+/// openspec AS.2243: the hub's card table serves its game through the same
+/// `CardGame_Setup.ai`, so its music by the plays list, round a quit, a lost
+/// and a won game of Dreadbeard's: before the first, the hub's own bed;
+/// each game's board music from its board (60 steps on); after each game's
+/// end (120 steps on)
+/// the bed from before the board back and the board music gone, but after a
+/// loss, whose replay is a game of its own and keeps the board music.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn dreadbeards_table_music_round_a_quit_a_loss_and_a_win() {
+    println!("load at start: {}", load());
+    let played = dreadbeards_games(
+        &[
+            (Plan::Quit, DREADBEARDS_SEEDS[0]),
+            (Plan::Play(cards::Policy::Naive), DREADBEARDS_SEEDS[1]),
+            (Plan::Play(cards::Policy::Strong), DREADBEARDS_SEEDS[2]),
+        ],
+        40_000,
+    );
+    for m in &played.music {
+        println!("music {m:?}");
+    }
+    for g in &played.games {
+        println!("game {g:?}");
+    }
+    assert_eq!(played.games.len(), 3, "{:?}", played.games);
+    assert!(played.stops.is_empty(), "{:#?}", played.stops);
+    let before = music_at(&played, played.games[0].started.saturating_sub(1));
+    let bed: Vec<&String> = before.iter().filter(|n| *n != CARD_MUSIC).collect();
+    assert_eq!(bed.len(), 1, "one bed before the board: {before:?}");
+    let bed = bed[0].clone();
+    for g in &played.games {
+        let through = music_at(&played, g.started + 60);
+        assert!(
+            through.iter().any(|n| n == CARD_MUSIC),
+            "{g:?}: {through:?}"
+        );
+        let after = music_at(&played, g.ended + 120);
+        if g.board.as_deref() == Some(cards::LOST) {
+            assert!(after.iter().any(|n| n == CARD_MUSIC), "{g:?}: {after:?}");
+        } else {
+            assert_eq!(after, [bed.clone()], "{g:?}");
+        }
+    }
     println!("load at end: {}", load());
 }
