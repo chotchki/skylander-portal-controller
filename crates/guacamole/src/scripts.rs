@@ -572,6 +572,10 @@ pub struct ScriptWorld {
     /// Each actor's attach nodes where they're set, in its own frame
     /// (metres, +Z its facing); a node not set sits at its pivot.
     pub(crate) nodes: HashMap<Handle, Vec<NodePose>>,
+    /// Each posed actor's attach nodes' own names, by index (openspec
+    /// AS.2105, [`ScriptWorld::name_nodes`]): what the object namer reads
+    /// of a node, so a script finds one by its name.
+    pub(crate) node_names: HashMap<Handle, Vec<Option<String>>>,
     /// The pads as this step reads them, and as the step before did.
     pub(crate) pads: [Pad; 2],
     pub(crate) pads_before: [Pad; 2],
@@ -646,10 +650,30 @@ pub struct ScriptWorld {
     pub(crate) skipped_cutscene: Option<Value>,
     /// A hat's outfit registered for this run (`treasure::answer_hat_load`).
     pub(crate) hat_load_answered: bool,
-    /// Whether the TV passes a hat's and a legendary treasure's report for
-    /// the player (stand-in ledger `hats`, `treasure::answer_hats`); off, the
-    /// report waits on the player's own accept (openspec AS.670).
-    pub(crate) hat_reports_passed: bool,
+    /// A hat's stream request held one step past its join (openspec
+    /// AS.2105, [`ScriptWorld::end_step`]): the request a script asked for a
+    /// hat with, read as loading until the hat's own placement has stepped.
+    pub(crate) hat_stream_held: Option<Value>,
+    /// The minions a hat box's yes asked the portal to bring in again
+    /// (`Portal - Respawn Player`), answered by the TV ([`crate::treasure::
+    /// answer_respawn`]) and equipped at the step's end
+    /// ([`crate::treasure::equip_respawned`], openspec AS.2105).
+    pub(crate) hat_respawns: Vec<Value>,
+    /// Each join whose figure's saved hat the TV has read (its minion and
+    /// its tag data), and those whose hat is still loading into their slot
+    /// ([`crate::treasure::wear_at_join`], openspec AS.2105).
+    pub(crate) hats_read: Vec<(Value, Value)>,
+    pub(crate) hats_loading: Vec<(Value, Value)>,
+    /// Each figure's tag data and the hat its saved values hold, as the TV
+    /// last read it through the scripts' own getter, at a join or a yes
+    /// ([`crate::treasure::saved_hat`], openspec AS.2105).
+    pub(crate) saved_hats: Vec<(Value, u32)>,
+    /// Whether the TV passes a legendary treasure's report for the player
+    /// (stand-in ledger `ship-parts`, `treasure::pass_legendary_reports`);
+    /// off, the report waits on the player's own accept (openspec AS.670). A
+    /// hat box's report is never passed since openspec AS.2105: the TV draws
+    /// its Continue.
+    pub(crate) treasure_reports_passed: bool,
     /// The ship part streams the run links and what's been done with them
     /// (openspec AS.157, [`crate::ship_parts`]).
     pub ship_parts: crate::ship_parts::ShipParts,
@@ -1140,6 +1164,7 @@ impl ScriptWorld {
             clip_state: HashMap::new(),
             hero_templates: HashMap::new(),
             nodes: HashMap::new(),
+            node_names: HashMap::new(),
             pads: [Pad::default(); 2],
             pads_before: [Pad::default(); 2],
             rest: [PadRest::default(); 2],
@@ -1169,7 +1194,12 @@ impl ScriptWorld {
             streams: Default::default(),
             skipped_cutscene: None,
             hat_load_answered: false,
-            hat_reports_passed: true,
+            hat_stream_held: None,
+            hat_respawns: Vec::new(),
+            hats_read: Vec::new(),
+            hats_loading: Vec::new(),
+            saved_hats: Vec::new(),
+            treasure_reports_passed: true,
             ship_parts: Default::default(),
             card_streams: Default::default(),
             lock_puzzles: Default::default(),
@@ -1908,6 +1938,19 @@ impl ScriptWorld {
             self.rig_held.clear();
         }
         let load = self.load_level;
+        // A hat's stream reads loaded the step after its placement joined
+        // (openspec AS.2105): that placement has stepped by then, so its
+        // `Portal - Register Outfit Item` has put the hat where the portal
+        // asked (a player's slot), as the original's load runs an archive's
+        // startup before it reads complete. Read loaded at once, the slot's
+        // load saw it complete first, let go of its slot, and the hat went
+        // to the level's outfit instead.
+        if let Some(held) = self.hat_stream_held.take()
+            && held == load
+        {
+            self.load_level = Value::Null;
+            return;
+        }
         if load == Value::Null
             || self.level_change.as_ref().is_some_and(|c| c.value == load)
             || self
@@ -1953,11 +1996,21 @@ impl ScriptWorld {
                 );
                 // A card game's stream joins the run (openspec AS.364).
                 self.card_streams.take_request(text.as_deref());
+                let hat = text.as_deref().and_then(crate::hats::asked).is_some()
+                    && self
+                        .card_streams
+                        .pending
+                        .iter()
+                        .any(|a| crate::hats::is_hat(a));
                 if self.streams.len() == STREAMS_KEPT {
                     self.streams.pop_front();
                 }
                 self.streams.push_back(text);
-                self.load_level = Value::Null;
+                if hat {
+                    self.hat_stream_held = Some(load);
+                } else {
+                    self.load_level = Value::Null;
+                }
             }
         }
     }
@@ -2178,11 +2231,11 @@ impl ScriptWorld {
         self.cancel = cancel;
     }
 
-    /// Whether the TV passes hat and legendary treasure reports for the
-    /// player ([`crate::treasure::answer_hats`]); a test turns it off to see
-    /// the report pass on the player's own accept (openspec AS.670).
-    pub fn pass_hat_reports(&mut self, on: bool) {
-        self.hat_reports_passed = on;
+    /// Whether the TV passes legendary treasure reports for the player
+    /// ([`crate::treasure::pass_legendary_reports`]); a test turns it off to
+    /// see the report pass on the player's own accept (openspec AS.670).
+    pub fn pass_treasure_reports(&mut self, on: bool) {
+        self.treasure_reports_passed = on;
     }
 
     /// Whether pad `pad` holds named button `b` as the scripts read it this
@@ -2363,6 +2416,26 @@ impl ScriptWorld {
         a.angles.facing = facing;
         a.velocity = velocity;
         true
+    }
+
+    /// `actor`'s attach nodes' names off its model's attach list, by
+    /// index, kept until its model's list names others (openspec AS.2105):
+    /// the object namer reads a node by its own name, as `Game - Get Hat
+    /// Attach Node` finds his `hat` node by comparing each node's name
+    /// checksum with the `hat` object's. Without them every node read
+    /// unnamed and his hat hung past his list's end. Every other script's
+    /// search of a posed actor's nodes by name finds them too (Combat's
+    /// state effects' nodes, healing food's head, a Giant's carry node; the
+    /// as-hat-wear review, stand-in ledger `name-extractor`).
+    pub fn name_nodes(&mut self, actor: Handle, nodes: &guac_ir::nodes::AttachNodes) {
+        let same = self.node_names.get(&actor).is_some_and(|had| {
+            had.len() == nodes.nodes.len()
+                && had.iter().zip(&nodes.nodes).all(|(a, n)| *a == n.name)
+        });
+        if !same {
+            self.node_names
+                .insert(actor, nodes.nodes.iter().map(|n| n.name.clone()).collect());
+        }
     }
 
     /// Where `actor`'s attach nodes sit and how each is turned, in its own
@@ -3477,6 +3550,7 @@ impl Host for WorldHost<'_, '_> {
         crate::prompt::answer_screen(self.world, name)
             || crate::interiors::answer(self.world, name, args)
             || crate::lock_puzzle::answer(self.world, name, args)
+            || crate::treasure::answer_respawn(self.world, name, args)
     }
 }
 
@@ -3642,6 +3716,9 @@ pub fn hero_config(mode: Mode) -> Config {
     // A lock's start, taken by a run that plays lock puzzles and run as the
     // original's by any other (openspec AS.1690).
     c.answered.push(crate::lock_puzzle::START.to_owned());
+    // A hat box's yes bringing his figure in again: the TV's (openspec
+    // AS.2105, `treasure::answer_respawn`; stand-in ledger: `hats`).
+    c.answered.push(crate::treasure::RESPAWN.to_owned());
     c
 }
 

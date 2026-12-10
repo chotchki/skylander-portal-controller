@@ -96,6 +96,7 @@ fn the_scripts_read_and_write_his_figure_as_the_layout_lays_it_out() {
             xp,
             gold: 65_000,
             playtime_secs: 4_321,
+            hat: 0,
         };
         run.join_with(values).unwrap_or_else(|h| panic!("{h}"));
         for _ in 0..10 {
@@ -133,6 +134,7 @@ fn the_scripts_read_and_write_his_figure_as_the_layout_lays_it_out() {
                 xp: to,
                 gold: 64_999,
                 playtime_secs: 4_321,
+                hat: 0,
             },
             "{xp}"
         );

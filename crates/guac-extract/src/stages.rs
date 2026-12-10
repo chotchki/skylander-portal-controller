@@ -81,6 +81,15 @@ pub enum Event {
         done: usize,
         total: usize,
     },
+    /// `done` of `total` (each hat twice: read, then written) of the hats
+    /// part (openspec AS.2631), inside the script stage, sent only while
+    /// the hats part reads (a family's first start
+    /// after it lands): its line and its bar on the TV, where the scripts'
+    /// half-way report sat for its whole read.
+    Hats {
+        done: usize,
+        total: usize,
+    },
     /// `done` of `total` archives' emitters read or kept (AH.87).
     Particles {
         done: usize,
@@ -1132,7 +1141,7 @@ pub fn script_stage(
     stone_part(dir, &usrdir, &mut stage)?;
     card_palette_part(dir, &usrdir, ir, &mut stage)?;
     card_art_part(dir, &usrdir, ir, &mut stage)?;
-    hat_part(dir, &usrdir, ir, &mut stage)?;
+    hat_part_with(dir, &usrdir, ir, &mut stage, send)?;
     send(Event::Scripts { done: 2, total });
     for f in [stage.script_files, stage.spawn_files] {
         stage.files.written += f.written;
@@ -1456,6 +1465,18 @@ pub fn hat_part(
     ir: IrFormat,
     stage: &mut ScriptStage,
 ) -> Result<()> {
+    hat_part_with(dir, usrdir, ir, stage, &|_| {})
+}
+
+/// [`hat_part`], each hat read reported as [`Event::Hats`] (openspec
+/// AS.2631); a part kept, or a dump with no hat, reports nothing.
+pub fn hat_part_with(
+    dir: &mut IdentityDir,
+    usrdir: &Path,
+    ir: IrFormat,
+    stage: &mut ScriptStage,
+    send: &(dyn Fn(Event) + Sync),
+) -> Result<()> {
     const NAME: &str = crate::hats::PART;
     let started = Instant::now();
     let mut part = HatStage::default();
@@ -1482,7 +1503,17 @@ pub fn hat_part(
     // Every hat read before anything is written, so one that won't read
     // leaves the part unrecorded and nothing of it half in.
     let mut read = Vec::with_capacity(present.len());
-    for archive in &present {
+    // Each hat counted twice, as it's read and as its files are written
+    // (the writing is most of the part's time). A dump with no hat reports
+    // none: nothing to name on the TV.
+    let total = 2 * present.len();
+    let report = |e: Event| {
+        if total > 0 {
+            send(e);
+        }
+    };
+    for (done, archive) in present.iter().enumerate() {
+        report(Event::Hats { done, total });
         match crate::hats::read(usrdir, archive, identity.clone()) {
             Ok(h) => read.push(h),
             Err(reason) => {
@@ -1502,7 +1533,11 @@ pub fn hat_part(
     }
     let mut files: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    for hat in &read {
+    for (i, hat) in read.iter().enumerate() {
+        report(Event::Hats {
+            done: read.len() + i,
+            total,
+        });
         let line = crate::hats::HatEntry::of(hat);
         let mut put_once = |dir: &mut IdentityDir, rel: &str, bytes: &[u8]| -> Result<()> {
             if seen.insert(rel.to_owned()) {
@@ -1534,6 +1569,7 @@ pub fn hat_part(
         );
         record.hats.push(line);
     }
+    report(Event::Hats { done: total, total });
     part.textures = files
         .iter()
         .filter(|f| f.starts_with(crate::models::TEXTURE_DIR))

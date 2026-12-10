@@ -173,7 +173,7 @@ fn ask_and_answer(
         .iter()
         .map(|b| (b.hero.pivot.x, b.hero.pivot.z))
         .collect();
-    let mut now = prompt::up(&runtime.vm, &world);
+    let mut now = prompt::up_or_hat(&runtime.vm, &world);
     let asks = now.clone();
     with_host(
         &mut runtime,
@@ -631,6 +631,7 @@ mod tests {
             text: Some(LINE.into()),
             yes_first,
             page: Value::Entity(ui + 1),
+            hat_box: None,
         }
     }
 
@@ -838,6 +839,67 @@ mod tests {
                 .map(|(p, yes)| (p.ui, *yes)),
             Some((Value::Entity(0x50), false))
         );
+    }
+
+    /// openspec AS.2105: a hat box's wear question goes on the same modal
+    /// in the TV's own line, the focus on Yes, and South answers it yes for
+    /// the box that asked; the answer carries the box, so the run answers
+    /// it through the box's own page.
+    #[test]
+    fn a_hats_wear_question_is_asked_on_the_modal_and_answered_by_the_pad() {
+        let (mut app, presses) = asking_app();
+        let hat = Prompt {
+            ui: Value::Entity(0x44),
+            question: Value::Null,
+            text: Some(guacamole::prompt::wear_line(None)),
+            yes_first: true,
+            page: Value::Null,
+            hat_box: Some(9),
+        };
+        app.world_mut().resource_mut::<Asked>().0 = Some(hat.clone());
+        shows(&mut app, Value::Entity(0x44), PROMPT_YES);
+        assert_eq!(
+            lines(&mut app),
+            [guacamole::prompt::wear_line(None).as_str(), "Yes", "No"]
+        );
+        presses.push(TestPress::South);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Answer>().0, Some((hat, true)));
+        assert_eq!(
+            guacamole::prompt::wear_line(Some(" Test Hat ")),
+            "Put the Test Hat on your head?"
+        );
+    }
+
+    /// openspec AS.2105 (the as-hat-wear review): a kid mashing his bottom
+    /// button into a hat box holds it down as the question comes up; that
+    /// held press answers nothing, and only one begun after the modal is up
+    /// does.
+    #[test]
+    fn a_press_held_from_before_the_question_answers_nothing() {
+        let (mut app, _) = asking_app();
+        let pad = crate::test_support::test_pad::connect(&mut app, None, None);
+        crate::test_support::test_pad::button(&mut app, pad, GamepadButton::South, true);
+        app.update();
+        let hat = Prompt {
+            hat_box: Some(9),
+            ..question(0x48, true)
+        };
+        app.world_mut().resource_mut::<Asked>().0 = Some(hat.clone());
+        shows(&mut app, Value::Entity(0x48), PROMPT_YES);
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Answer>().0, None, "a held press");
+        crate::test_support::test_pad::button(&mut app, pad, GamepadButton::South, false);
+        app.update();
+        crate::test_support::test_pad::button(&mut app, pad, GamepadButton::South, true);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Answer>().0, Some((hat, true)));
     }
 
     /// openspec AS.934: B (Back) at a question answers it No, whichever

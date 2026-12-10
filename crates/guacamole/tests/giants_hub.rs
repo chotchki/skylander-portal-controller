@@ -1109,8 +1109,14 @@ fn every_hub_stages_people_stand_talk_and_stop_the_hero() {
                 // The card game's streams link beside every stage (openspec
                 // AS.364), and the TV's quit asks none of them: no game is
                 // counted won in play (AS.364's review).
+                // The card game's own (every hat links too since AS.2105).
                 assert_eq!(
-                    run.world.card_streams.units.len(),
+                    run.world
+                        .card_streams
+                        .units
+                        .iter()
+                        .filter(|(a, _)| !guacamole::hats::is_hat(a))
+                        .count(),
                     guacamole::card_game::STREAMS.len() + guacamole::card_game::stones().len(),
                     "{stage}"
                 );
@@ -3214,7 +3220,14 @@ fn the_card_games_sounds_look_up_on_the_tvs_book_by_their_stems() {
 
     let (stage, _) = STAGES[1];
     let (run, _) = run_on_level(Mode::Play, stage, setup(&[]));
-    let linked = run.world.card_streams.units.len();
+    // The card game's own archives (every hat links too since AS.2105).
+    let linked = run
+        .world
+        .card_streams
+        .units
+        .iter()
+        .filter(|(a, _)| !guacamole::hats::is_hat(a))
+        .count();
     let (_, playable, misses) = card_book(&run, &dir);
     println!(
         "{linked} card archives linked; {playable} of their sounds play off the TV's book, misses {misses:?}"

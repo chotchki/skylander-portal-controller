@@ -582,6 +582,10 @@ impl ScriptWorld {
     /// AS.268): a placement's own, a clone's its template's; none for
     /// anything the file doesn't name.
     pub fn name_of_value(&self, v: Value) -> Option<String> {
+        // An attach node by its own name (openspec AS.2105).
+        if let Some((owner, i)) = self.node_of(v) {
+            return self.node_names.get(&owner)?.get(i as usize)?.clone();
+        }
         let a = self.handle(v).and_then(|h| self.actors.get(&h));
         let obj = match (a, v) {
             (Some(a), _) => a.obj.or(a.template),

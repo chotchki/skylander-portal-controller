@@ -223,6 +223,8 @@ enum Seen {
     Sounds(usize, usize),
     SoundsReady,
     Interface(usize, usize),
+    /// The hats part's read and writes (openspec AS.2631).
+    Hats(usize, usize),
     Indexing,
     Transcode,
 }
@@ -242,6 +244,7 @@ impl Seen {
             }
             Event::Level { done, total } => Self::Level(*done, *total),
             Event::Scripts { done, total } => Self::Scripts(*done, *total),
+            Event::Hats { done, total } => Self::Hats(*done, *total),
             Event::Particles { done, total } => Self::Particles(*done, *total),
             Event::LevelReady => Self::LevelReady,
             Event::Sprites { done, total } => Self::Sprites(*done, *total),

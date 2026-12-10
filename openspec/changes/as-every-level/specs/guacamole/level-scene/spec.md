@@ -972,3 +972,17 @@ A hat box's hat SHALL be linked with its level and joined when the box asks for 
 
 - **WHEN** a hero mashes a hat box open on any level a kid plays
 - **THEN** the hat the box's number names rises out of the box, turns, and goes as the box gives it
+
+### Requirement: A kid answers whether to wear a hat
+
+A hat box's report SHALL show a Continue with the pad's button and pass on the kid's press, and its wear question SHALL be asked on the TV's yes-or-no modal and answered by the box's own page. A yes SHALL put the box's hat on his figure's saved values and hang it on his `hat` node at his size with its buffs on, through a swap, a new hero and a new level; a no SHALL leave him bare, the hat collected.
+
+#### Scenario: Wearing a box's hat
+
+- **WHEN** a kid passes a hat box's report and answers its question yes
+- **THEN** the box's hat sits on his head, walks and fights with him, and its buffs are on his totals
+
+#### Scenario: Leaving it off
+
+- **WHEN** he answers no
+- **THEN** he walks on bare and the hat is in the collection

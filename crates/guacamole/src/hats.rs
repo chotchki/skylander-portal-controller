@@ -108,6 +108,22 @@ pub fn file_boxes_hats(igz: &guac_formats::igz::Igz<'_>) -> Result<Vec<&'static 
     })
 }
 
+/// Every hat a level links (openspec AS.2105): the ones its boxes give
+/// first ([`file_boxes_hats`]), then every other hat of the disc, so a
+/// figure who wears one (his saved hat, put on at his join,
+/// `treasure::wear_at_join`) has its stream to join on any level, his own
+/// box's or not. A hat is one small script entry; its model is read only
+/// when a clone of it first draws.
+pub fn file_hats(igz: &guac_formats::igz::Igz<'_>) -> Result<Vec<&'static str>, String> {
+    let mut hats = file_boxes_hats(igz)?;
+    for &a in archives() {
+        if !hats.contains(&a) {
+            hats.push(a);
+        }
+    }
+    Ok(hats)
+}
+
 #[cfg(test)]
 mod tests {
     use guac_script::Obj;
