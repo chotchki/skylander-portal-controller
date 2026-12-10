@@ -623,6 +623,40 @@ mod tests {
         assert_eq!(earning.slots[1].as_ref().unwrap().progress, row(33_000, 9));
     }
 
+    /// openspec AS.2105 (the as-hat-wear review): the hat a profile's figure
+    /// wears comes back with that profile's figure alone, under the
+    /// generation it was worn in. Bob placing the same figure on the same
+    /// slot starts bare; Alice's back wears hers; after an edit hers is bare.
+    #[test]
+    fn a_worn_hat_comes_back_with_its_own_profiles_figure_alone() {
+        let mut tv = tv();
+        tv.place(0, eruptor(Some(("alice", row(0, 7)))));
+        let worn = |tv: &Tv, n: usize| {
+            tv.app.world().resource::<Earning>().slots[n]
+                .as_ref()
+                .map(|e| e.hat)
+        };
+        let values = Values {
+            hat: 66,
+            ..Values::default()
+        };
+        assert!(
+            tv.app
+                .world_mut()
+                .resource_mut::<Earning>()
+                .earned(0, values, 7)
+        );
+        tv.clear(0);
+        tv.place(0, eruptor(Some(("bob", row(0, 7)))));
+        assert_eq!(worn(&tv, 0), Some(0), "Bob's figure wears Alice's hat");
+        tv.clear(0);
+        tv.place(1, eruptor(Some(("alice", row(0, 7)))));
+        assert_eq!(worn(&tv, 1), Some(66), "Alice's figure lost her hat");
+        tv.clear(1);
+        tv.place(1, eruptor(Some(("alice", row(0, 8)))));
+        assert_eq!(worn(&tv, 1), Some(0), "an edit since keeps the hat");
+    }
+
     /// AS.112: a hero whose figure came off under a scene's lock earns on:
     /// onto what's kept for his own figure and on to the server, under the
     /// generation his words were made from, not onto whoever stands in the
