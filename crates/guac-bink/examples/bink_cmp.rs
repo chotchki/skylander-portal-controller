@@ -285,11 +285,234 @@ fn main() -> ExitCode {
         t.frames,
         start.elapsed().as_secs_f64()
     );
+    ExitCode::from(exit_code(&t))
+}
+
+/// 1 on any difference or error, else 2 when something was unsupported, else
+/// 0. Skipped tracks count for nothing.
+fn exit_code(t: &Tally) -> u8 {
     if t.differs + t.errors > 0 {
-        ExitCode::from(1)
+        1
     } else if t.unsupported > 0 {
-        ExitCode::from(2)
+        2
     } else {
-        ExitCode::SUCCESS
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+
+    use guac_bink::Family;
+    use guac_bink::fixtures::{FrameSpec, Movie, TrackSpec};
+
+    use super::*;
+
+    fn args(list: &[&str]) -> Result<Args, String> {
+        parse(list.iter().map(OsString::from))
+    }
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Scratch {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "guac-bink-cmp-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_defaults() {
+        let a = args(&["video", "some dir"]).unwrap();
+        assert!(a.mode == Mode::Video);
+        assert_eq!(a.root, PathBuf::from("some dir"));
+        assert_eq!((a.jobs, a.track, a.opts.frames), (2, None, None));
+        assert!(a.only.is_empty() && !a.opts.reference_only && a.opts.reference.is_none());
+        assert_eq!(a.opts.tolerance, DEFAULT_TOLERANCE);
+    }
+
+    #[test]
+    fn every_option_is_read() {
+        let a = args(&[
+            "video",
+            "x",
+            "--jobs",
+            "6",
+            "--frames",
+            "40",
+            "--only",
+            "KB2i,BIK",
+            "--reference-only",
+        ])
+        .unwrap();
+        assert_eq!((a.jobs, a.opts.frames), (6, Some(40)));
+        assert_eq!(a.only, vec!["KB2i".to_string(), "BIK".to_string()]);
+        assert!(a.opts.reference_only);
+        let a = args(&[
+            "audio",
+            "x",
+            "--track",
+            "3",
+            "--tolerance",
+            "1e-6",
+            "--jobs",
+            "0",
+        ])
+        .unwrap();
+        assert!(a.mode == Mode::Audio);
+        assert_eq!((a.track, a.opts.tolerance, a.jobs), (Some(3), 1e-6, 1));
+    }
+
+    #[test]
+    fn bad_arguments_are_refused() {
+        for bad in [
+            &["film", "x"][..],
+            &["video"],
+            &["video", "x", "--frames"],
+            &["video", "x", "--frames", "0"],
+            &["video", "x", "--frames", "ten"],
+            &["video", "x", "--only", "MOV"],
+            &["video", "x", "--only", "KB2ii"],
+            &["video", "x", "--track", "1"],
+            &["video", "x", "--tolerance", "1"],
+            &["audio", "x", "--reference-only"],
+            &["audio", "x", "--tolerance", "-1"],
+            &["audio", "x", "--tolerance", "NaN"],
+            &["audio", "x", "--bogus", "1"],
+        ] {
+            assert!(args(bad).is_err(), "{bad:?} was taken");
+        }
+    }
+
+    #[test]
+    fn only_takes_a_family_or_a_family_and_revision() {
+        let f = |m: &[u8; 4]| BinkFile {
+            path: PathBuf::from("x"),
+            magic: *m,
+        };
+        assert!(wanted(&[], &f(b"KB2g")));
+        let tags = vec!["KB2i".to_string(), "BIK".to_string()];
+        assert!(wanted(&tags, &f(b"KB2i")));
+        assert!(wanted(&tags, &f(b"BIKi")));
+        assert!(!wanted(&tags, &f(b"KB2g")));
+        assert!(!wanted(&tags, &f(b"KB2f")));
+    }
+
+    #[test]
+    fn names_are_relative_to_the_root_or_the_file_name() {
+        let root = Path::new("/discs/a b");
+        assert_eq!(
+            display_name(root, Path::new("/discs/a b/m/x.mov")),
+            "m/x.mov"
+        );
+        assert_eq!(
+            display_name(Path::new("/d/x.mov"), Path::new("/d/x.mov")),
+            "x.mov"
+        );
+    }
+
+    #[test]
+    fn the_exit_code_ranks_errors_then_unsupported() {
+        let mut t = Tally::default();
+        t.add(Verdict::Equal, 9);
+        t.add(Verdict::Skipped, 0);
+        assert_eq!(exit_code(&t), 0);
+        t.add(Verdict::Unsupported, 0);
+        assert_eq!(exit_code(&t), 2);
+        let mut d = Tally::default();
+        d.add(Verdict::Differs, 3);
+        assert_eq!(exit_code(&d), 1);
+        t.add(Verdict::Error, 0);
+        assert_eq!(exit_code(&t), 1);
+        assert_eq!(
+            (
+                t.units,
+                t.equal,
+                t.skipped,
+                t.unsupported,
+                t.errors,
+                t.frames
+            ),
+            (4, 1, 1, 1, 1, 9)
+        );
+        assert_eq!((d.differs, d.frames), (1, 3));
+    }
+
+    #[test]
+    fn sound_answers_once_a_track_and_once_for_a_file_without_any() {
+        let s = Scratch::new();
+        let two = s.0.join("two.bk2");
+        std::fs::write(
+            &two,
+            Movie::new(Family::Bink2, b'g', 16, 16)
+                .track(TrackSpec::new(0x5000, 48_000, 7, 8))
+                .track(TrackSpec::new(0x7000, 48_000, 3, 8))
+                .frame(FrameSpec::new(true, vec![None, None], vec![0; 4]))
+                .build(),
+        )
+        .unwrap();
+        let none = s.0.join("none.bik");
+        std::fs::write(
+            &none,
+            Movie::new(Family::Bink1, b'i', 16, 16)
+                .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+                .build(),
+        )
+        .unwrap();
+        let files = bink_files(&s.0).unwrap();
+        assert_eq!(files.len(), 2);
+        let mut a = args(&["audio", "x"]).unwrap();
+        let lines = run(&a, &files[1], "two.bk2");
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0]
+                .0
+                .starts_with("two.bk2  KB2g  track 0 (id 7)  0/1 frames  unsupported"),
+            "{}",
+            lines[0].0
+        );
+        assert!(
+            lines[1].0.starts_with("two.bk2  KB2g  track 1 (id 3)"),
+            "{}",
+            lines[1].0
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.1 == Verdict::Unsupported && l.2 == 0)
+        );
+        let lines = run(&a, &files[0], "none.bik");
+        assert_eq!(
+            lines,
+            vec![("none.bik  no audio tracks".to_string(), Verdict::Skipped, 0)]
+        );
+        a.track = Some(1);
+        let lines = run(&a, &files[1], "two.bk2");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].0.contains("track 1 (id 3)"), "{}", lines[0].0);
+        let v = args(&["video", "x"]).unwrap();
+        let lines = run(&v, &files[0], "none.bik");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].1, Verdict::Unsupported);
+        assert!(
+            lines[0]
+                .0
+                .starts_with("none.bik  BIKi 16x16  0/1 frames  unsupported"),
+            "{}",
+            lines[0].0
+        );
     }
 }

@@ -1563,6 +1563,12 @@ mod tests {
         assert_eq!(r.outcome, VideoOutcome::Counted { stopped: false });
         assert_eq!(r.compared, 5);
         assert_eq!(r.verdict(), Verdict::Equal);
+        assert!(
+            r.line("m")
+                .ends_with("5/5 frames  the reference gave every frame"),
+            "{}",
+            r.line("m")
+        );
         let (_s, movie, mut opts) = setup(&reference_frames(&SEEDS[..4]));
         opts.reference_only = true;
         let r = compare_video_with(&movie, &opts, &refuse);
@@ -2029,5 +2035,211 @@ mod tests {
         let one = bink_files(&s.0.join("c.bik")).unwrap();
         assert_eq!(one.len(), 1);
         assert_eq!(&one[0].magic, b"RIFF");
+    }
+
+    #[test]
+    fn a_frame_larger_than_a_pipes_buffer_is_read_whole() {
+        // 320 by 256 is 122,880 bytes a frame, past what a pipe holds, so
+        // each frame takes several reads.
+        let s = Scratch::new();
+        let movie = MovieSpec::new(Family::Bink1, b'i', 320, 256)
+            .frame(FrameSpec::new(true, vec![], vec![7, 1, 0, 0]))
+            .frame(FrameSpec::new(false, vec![], vec![8, 0, 0, 0]))
+            .build();
+        let movie = s.put("big.bik", &movie);
+        let (mut refs, mut one) = (Vec::new(), Vec::new());
+        for seed in [7, 8] {
+            picture(320, 256, seed).write_i420(&mut one);
+            refs.extend_from_slice(&one);
+        }
+        let refs = s.put("big.yuv", &refs);
+        let opts = Options {
+            reference: Some(RefCommand::new("/bin/cat", [refs])),
+            ..Options::default()
+        };
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        assert_eq!(
+            r.outcome,
+            VideoOutcome::Equal { stopped: false },
+            "{}",
+            r.line("m")
+        );
+        assert_eq!(r.compared, 2);
+    }
+
+    #[test]
+    fn sound_with_stray_bytes_at_its_end_is_not_equal() {
+        let mut bytes = f32le(&reference_sound());
+        bytes.extend_from_slice(&[0, 0]);
+        let (_s, movie, opts) = audio_setup(&bytes, None);
+        let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
+        let AudioOutcome::Differs {
+            diff,
+            reference_ended_in,
+            stray_bytes,
+            ..
+        } = &r.outcome
+        else {
+            panic!("{}", r.line("m"))
+        };
+        assert_eq!((diff.ours, diff.theirs, *stray_bytes), (40, 40, 2));
+        assert_eq!((*reference_ended_in, diff.first_over), (None, None));
+        assert!(
+            r.line("m")
+                .ends_with("; 2 stray bytes at the reference's end"),
+            "{}",
+            r.line("m")
+        );
+    }
+
+    #[test]
+    fn a_refusal_by_name_mid_stream_is_unsupported_not_an_error() {
+        struct Partial(FakeVideo);
+        impl VideoDecoder for Partial {
+            fn decode(&mut self, packet: &[u8], keyframe: bool) -> Result<&Frame, Error> {
+                if packet.first() == Some(&3) {
+                    return Err(Error::new(
+                        Layer::Video1,
+                        "block type",
+                        Kind::Unsupported("a block type not written yet"),
+                    ));
+                }
+                self.0.decode(packet, keyframe)
+            }
+        }
+        let (_s, movie, opts) = setup(&reference_frames(&SEEDS));
+        let open = |h: &Header| -> Result<Box<dyn VideoDecoder>, Error> {
+            let (w, hh) = (h.width() as usize, h.height() as usize);
+            Ok(Box::new(Partial(FakeVideo {
+                w,
+                h: hh,
+                frame: picture(w, hh, 0),
+            })))
+        };
+        let r = compare_video_with(&movie, &opts, &open);
+        assert!(
+            matches!(&r.outcome, VideoOutcome::Ours(e) if e.frame() == Some(2)),
+            "{}",
+            r.line("m")
+        );
+        assert_eq!((r.verdict(), r.compared), (Verdict::Unsupported, 2));
+
+        struct Refusing;
+        impl AudioDecoder for Refusing {
+            fn decode(&mut self, _: &AudioPacket<'_>, _: &mut Vec<f32>) -> Result<usize, Error> {
+                Err(Error::new(
+                    Layer::Audio,
+                    "band",
+                    Kind::Unsupported("not written yet"),
+                ))
+            }
+            fn channels(&self) -> u16 {
+                2
+            }
+            fn sample_rate(&self) -> u32 {
+                48_000
+            }
+        }
+        let (_s, movie, opts) = audio_setup(&f32le(&reference_sound()), None);
+        let open = |_: &Header, _: usize| -> Result<Box<dyn AudioDecoder>, Error> {
+            Ok(Box::new(Refusing))
+        };
+        let r = compare_audio_with(&movie, 1, &opts, &open);
+        assert!(
+            matches!(&r.outcome, AudioOutcome::Ours(e) if e.frame() == Some(0)),
+            "{}",
+            r.line("m")
+        );
+        assert_eq!(r.verdict(), Verdict::Unsupported);
+    }
+
+    thread_local! {
+        static FAKE_FFMPEG: std::cell::RefCell<Option<OsString>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// An environment whose GUAC_FFMPEG is this thread's fake (an [`Env`] is a
+    /// plain function, so it can't capture the path).
+    fn fake_env(k: &str) -> Option<OsString> {
+        match k {
+            FFMPEG_KEY => FAKE_FFMPEG.with(|f| f.borrow().clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_reference_comes_from_the_environment_with_its_arguments_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let (s, movie, _) = setup(&reference_frames(&SEEDS));
+        let amovie = s.put("a movie.bk2", &audio_movie(None));
+        s.put("ref sound.f32", &f32le(&reference_sound()));
+        // Writes its arguments one a line beside itself, then answers like the
+        // reference with the prepared bytes.
+        let script = s.put(
+            "fake ffmpeg",
+            b"#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$@\" > \"$0.args\"\n\
+              case \"$*\" in\n  *f32le*) exec cat \"$d/ref sound.f32\" ;;\n  \
+              *) exec cat \"$d/ref frames.yuv\" ;;\nesac\n",
+        );
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        FAKE_FFMPEG.with(|f| *f.borrow_mut() = Some(script.clone().into()));
+        let opts = Options {
+            env: fake_env,
+            ..Options::default()
+        };
+        let recorded = || {
+            std::fs::read_to_string(s.0.join("fake ffmpeg.args"))
+                .unwrap()
+                .lines()
+                .map(OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        assert_eq!(
+            r.outcome,
+            VideoOutcome::Equal { stopped: false },
+            "{}",
+            r.line("m")
+        );
+        assert_eq!(recorded(), RefCommand::video(&script, &movie).args);
+        let r = compare_audio_with(&amovie, 1, &opts, &open_fake_audio);
+        assert!(
+            matches!(r.outcome, AudioOutcome::Equal { .. }),
+            "{}",
+            r.line("m")
+        );
+        assert_eq!(recorded(), RefCommand::audio(&script, &amovie, 1).args);
+    }
+
+    #[test]
+    fn the_references_stderr_is_kept_to_its_first_4096_bytes() {
+        let s = Scratch::new();
+        let movie = s.put("m.bik", &video_movie(Family::Bink1, b'i', &SEEDS));
+        let refs = s.put("r", &reference_frames(&SEEDS));
+        let script = "cat \"$1\"; i=0; while [ $i -lt 400 ]; do echo \"line $i of noise\" >&2; \
+                      i=$((i+1)); done; exit 3";
+        let opts = Options {
+            reference: Some(RefCommand::new(
+                "/bin/sh",
+                [
+                    OsStr::new("-c"),
+                    OsStr::new(script),
+                    OsStr::new("sh"),
+                    refs.as_os_str(),
+                ],
+            )),
+            ..Options::default()
+        };
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        let VideoOutcome::ReferenceFailed { stderr, .. } = &r.outcome else {
+            panic!("{}", r.line("m"))
+        };
+        assert_eq!(stderr.len(), STDERR_KEPT);
+        assert!(stderr.starts_with("line 0 of noise\nline 1 of noise\n"));
+        assert!(
+            r.line("m").ends_with(": line 0 of noise"),
+            "{}",
+            r.line("m")
+        );
     }
 }

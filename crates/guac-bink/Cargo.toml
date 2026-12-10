@@ -34,3 +34,5 @@ harness = []
 [[example]]
 name = "bink_cmp"
 required-features = ["harness"]
+# Its argument parsing, filter, exit code and track loop have unit tests.
+test = true
