@@ -84,7 +84,7 @@ A page is right when the decoder written from it agrees with a reference on real
 
 | Reference | Covers | How exact a match is asked for |
 |---|---|---|
-| Stock FFmpeg (`/opt/homebrew/bin/ffmpeg`) | Bink 1 video, every audio track of both families | video byte for byte, audio floats within 2e-5 |
+| Stock FFmpeg (`/opt/homebrew/bin/ffmpeg`) | Bink 1 video, every audio track of both families | video byte for byte, audio floats within 2e-5 (1e-4 at a channel's first 4 samples of a track, where FFmpeg's own rounding peaks: [audio.md](audio.md#what-was-checked)) |
 | A librempeg build outside the tree | Bink 2 revision `g`, and `i` at 1280×720 | byte for byte: RAD agrees with it there |
 | RAD's own Video Tools under Wine | any file, in RGB only | within its colour-conversion floor (2 of 255) and flat along a run |
 
