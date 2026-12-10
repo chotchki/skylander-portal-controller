@@ -466,11 +466,16 @@ end
         let e = refusal("table t u8 2\n1 2\n");
         assert_eq!(e.kind(), &Kind::Truncated);
         assert_eq!(e.at(), Some(crate::error::At::Line(1)));
-        // dims whose product runs past the cap, and past usize
-        assert!(matches!(
-            refusal("table t u8 1024x1025\nend\n").kind(),
-            Kind::OutOfRange { .. }
-        ));
+        // dims whose product runs past the cap are refused at the header; the
+        // cap itself passes the header and fails only on its missing values
+        let e = refusal("table t u8 1024x1025\nend\n");
+        assert!(matches!(e.kind(), Kind::OutOfRange { .. }), "{e}");
+        assert_eq!(
+            (e.field(), e.at()),
+            ("dims", Some(crate::error::At::Line(1)))
+        );
+        let e = refusal("table t u8 1024x1024\nend\n");
+        assert_eq!(e.field(), "value count");
         refusal("table t u8 99999999999999999999x2\nend\n");
         refusal("table t u8 4294967296x4294967296x4294967296\nend\n");
         // empty file: no tables
