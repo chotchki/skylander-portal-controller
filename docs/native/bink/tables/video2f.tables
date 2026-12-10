@@ -201,3 +201,29 @@ end
 table f_transform_const u32 7
 1068827891 1072464734 1076313461 1066044372 1140858880 1140850688 1040187392
 end
+
+# Smoother (video2f.md 7.1), per sample column x 0..7: how many of the 11 taps x-5 .. x+5 fall in the left,
+# own and right block. Sum 11. Measured [probe:F8]; no source has it.
+table f_smooth_box u8 8x3
+5 6 0
+4 7 0
+3 8 0
+2 8 1
+1 8 2
+0 8 3
+0 7 4
+0 6 5
+end
+
+# Smoother, per x: the sum of 25 - d^2 over the taps d = -5 .. 5 that fall in the left, own and right block.
+# Sum 165. Measured [probe:F8].
+table f_smooth_par u8 8x3
+70 95 0
+46 119 0
+25 140 0
+9 156 0
+0 156 9
+0 140 25
+0 119 46
+0 95 70
+end
