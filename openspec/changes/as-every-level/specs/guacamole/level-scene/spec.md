@@ -965,7 +965,7 @@ Level 209 SHALL run its enemy war machines and third ride on their scripts: the 
 - **THEN** both bosses die and the machine sets him down by the vault, nothing stopping
 
 ### Requirement: Level 209's vault and its end
-Level 209 SHALL run its vault area on its scripts from the third machine's set-down: the arrival, the coil, the hopping fences, Setup_008, the fence lock and the vault's lock, both boards played; the vault lock's win SHALL play the outro and its death scene to the level end, the completion screen and the hub's first stage at one more level done, Flynn then asking for the level after.
+Level 209 SHALL run its vault area on its scripts from the third machine's set-down: the arrival, the coil, the hopping fences, Setup_008, the fence lock and the vault's lock, both boards played; the vault lock's win SHALL play the outro and its death scene to the level end, the completion screen and the hub's first stage at one more level done, Flynn then asking for the level after (headless on four streams from the level's start: the change at 77,848-79,051 steps, never fed).
 
 #### Scenario: A kid from the set-down to the hub
 - **WHEN** he works the coil, waits out each fence's beams, fights Setup_008 and wins both boards
