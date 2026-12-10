@@ -605,3 +605,392 @@ fn put_scaled(dst: &mut [u8], stride: usize, x: usize, y: usize, t: &Tile) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bits::BitWriter;
+
+    const W: u32 = 10;
+    const REVERSED: [u8; 16] = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+
+    fn state() -> PlaneState {
+        PlaneState::new(&[W; BUNDLES])
+    }
+
+    fn bits(list: &[(u32, u32)]) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        for &(n, v) in list {
+            w.put(n, v);
+        }
+        // trailing ones, so a reader that runs on reads something non-zero
+        w.put(16, 0xffff);
+        w.finish()
+    }
+
+    /// Refills bundle `b` (count width 10) from `stream`: what it queued and
+    /// the bits it read.
+    fn refill(st: &mut PlaneState, b: usize, stream: &[(u32, u32)]) -> (Vec<i16>, u64) {
+        let bytes = bits(stream);
+        let mut r = BitReader::new(&bytes, Layer::Video1);
+        st.refill(&mut r, b, W).unwrap();
+        let bun = &st.bundles[b];
+        (bun.values[bun.next..].to_vec(), r.position())
+    }
+
+    fn refill_err(st: &mut PlaneState, b: usize, stream: &[(u32, u32)]) -> Error {
+        let bytes = bits(stream);
+        let mut r = BitReader::new(&bytes, Layer::Video1);
+        st.refill(&mut r, b, W).unwrap_err()
+    }
+
+    fn take_all(st: &mut PlaneState, b: usize) {
+        let r = BitReader::new(&[], Layer::Video1);
+        while st.take(b, &r).is_ok() {}
+    }
+
+    /// video1.md's table of count-field widths on the discs, row by row:
+    /// TYPES, SUBTYPES, COLOURS, PATTERNS, MOVE_* and *_DC, RUNS.
+    #[test]
+    fn count_field_widths_match_the_pages_table() {
+        let rows: [((usize, usize), bool, [u32; 6]); 8] = [
+            ((1280, 720), true, [10, 10, 14, 11, 10, 13]),
+            ((1280, 720), false, [10, 10, 13, 11, 10, 13]),
+            ((1040, 620), true, [10, 10, 14, 11, 10, 13]),
+            ((1040, 620), false, [10, 10, 13, 11, 10, 12]),
+            ((1024, 576), true, [10, 10, 14, 11, 10, 13]),
+            ((1024, 576), false, [10, 10, 13, 10, 10, 12]),
+            ((640, 480), true, [10, 10, 13, 11, 10, 13]),
+            ((640, 480), false, [10, 10, 12, 10, 10, 12]),
+        ];
+        for ((w, h), luma, want) in rows {
+            let g = if luma {
+                Geom::new(w, w.div_ceil(8), h.div_ceil(8))
+            } else {
+                Geom::new(w >> 1, w.div_ceil(16), h.div_ceil(16))
+            };
+            let got = [
+                g.widths[TYPES],
+                g.widths[SUBTYPES],
+                g.widths[COLOURS],
+                g.widths[PATTERNS],
+                g.widths[MOVE_X],
+                g.widths[RUNS],
+            ];
+            assert_eq!(got, want, "{w}x{h} luma {luma}");
+            for b in [MOVE_Y, INTRA_DC, INTER_DC] {
+                assert_eq!(g.widths[b], want[4], "{w}x{h} luma {luma}");
+            }
+        }
+    }
+
+    /// `Wa` is `max(Wc, 8)` rounded up to a multiple of 8: a count width of
+    /// 12 is taken as 16, so SUBTYPES is fl(1 + 511) + 1 = 10, where 12 / 16
+    /// would give 9; 8 or less gives 9.
+    #[test]
+    fn the_count_width_is_rounded_up_to_eight() {
+        assert_eq!(Geom::new(12, 2, 1).widths[SUBTYPES], 10);
+        assert_eq!(Geom::new(8, 1, 1).widths[SUBTYPES], 9);
+        assert_eq!(Geom::new(2, 1, 1).widths[SUBTYPES], 9);
+        let g = Geom::new(2, 1, 1);
+        assert_eq!(g.widths[TYPES], 10, "fl(1 + 511) + 1");
+        assert_eq!(g.widths[COLOURS], 10, "fl(64 + 511) + 1");
+    }
+
+    #[test]
+    fn types_are_symbols_through_the_map() {
+        let mut st = state();
+        st.coders[C_TYPES] = Coder::with_map(0, REVERSED);
+        // [3, 9, 0, 11, 10] through the reversed map are leaves 12 6 15 4 5
+        let (v, pos) = refill(
+            &mut st,
+            TYPES,
+            &[(W, 5), (1, 0), (4, 12), (4, 6), (4, 15), (4, 4), (4, 5)],
+        );
+        assert_eq!(v, [3, 9, 0, 11, 10]);
+        assert_eq!(pos, 10 + 1 + 20);
+    }
+
+    #[test]
+    fn one_type_for_all_is_raw_and_skips_the_map() {
+        let mut st = state();
+        st.coders[C_SUBTYPES] = Coder::with_map(0, REVERSED);
+        let (v, pos) = refill(&mut st, SUBTYPES, &[(W, 7), (1, 1), (4, 13)]);
+        assert_eq!(v, [13; 7]);
+        assert_eq!(pos, 15);
+    }
+
+    /// Symbols 12 to 15 repeat the last literal 4, 8, 12 and 32 times.
+    #[test]
+    fn type_repeats_queue_the_last_literal() {
+        let mut st = state();
+        let (v, pos) = refill(
+            &mut st,
+            TYPES,
+            &[
+                (W, 58),
+                (1, 0),
+                (4, 5),
+                (4, 12),
+                (4, 13),
+                (4, 2),
+                (4, 15),
+                (4, 14),
+            ],
+        );
+        let mut want = vec![5; 1 + 4 + 8];
+        want.extend([2; 1 + 32 + 12]);
+        assert_eq!(v, want);
+        assert_eq!(pos, 10 + 1 + 24);
+    }
+
+    /// `last` starts at 0 on every refill: a repeat before any literal
+    /// repeats 0, even after a refill that ended on 7.
+    #[test]
+    fn a_repeat_before_any_literal_repeats_zero() {
+        let mut st = state();
+        let (v, _) = refill(&mut st, SUBTYPES, &[(W, 1), (1, 0), (4, 7)]);
+        assert_eq!(v, [7]);
+        take_all(&mut st, SUBTYPES);
+        let (v, _) = refill(&mut st, SUBTYPES, &[(W, 4), (1, 0), (4, 12)]);
+        assert_eq!(v, [0; 4]);
+    }
+
+    #[test]
+    fn a_repeat_past_the_count_is_refused() {
+        for b in [TYPES, SUBTYPES] {
+            let e = refill_err(&mut state(), b, &[(W, 3), (1, 0), (4, 12)]);
+            assert_eq!(e.field(), BUNDLE_NAMES[b]);
+            assert_eq!(
+                e.kind(),
+                &Kind::Inconsistent("a repeat queues more values than the refill's count")
+            );
+        }
+        // exactly the count is fine
+        let (v, _) = refill(&mut state(), TYPES, &[(W, 4), (1, 0), (4, 12)]);
+        assert_eq!(v.len(), 4);
+    }
+
+    /// The high nibble goes through COLOUR_HIGH[context], the context being
+    /// the previous colour's high nibble; it starts at 0 and carries from
+    /// one refill to the next.
+    #[test]
+    fn colours_pick_the_high_coder_by_the_previous_high_nibble() {
+        let mut st = state();
+        let shifted: [u8; 16] = std::array::from_fn(|i| ((i + 1) % 16) as u8);
+        st.coders[C_COLOUR_HIGH + 3] = Coder::with_map(0, REVERSED);
+        st.coders[C_COLOUR_HIGH + 4] = Coder::with_map(0, shifted);
+        // 0x35 (context 0), 0xd1 (context 3: leaf 2 is 13), 0x44 (context 13)
+        let (v, pos) = refill(
+            &mut st,
+            COLOURS,
+            &[
+                (W, 3),
+                (1, 0),
+                (4, 3),
+                (4, 5),
+                (4, 2),
+                (4, 1),
+                (4, 4),
+                (4, 4),
+            ],
+        );
+        assert_eq!(v, [0x35, 0xd1, 0x44]);
+        assert_eq!(pos, 10 + 1 + 24);
+        assert_eq!(st.colour_context, 4);
+        take_all(&mut st, COLOURS);
+        // context 4 carries: leaf 6 is 7 there, so 0x70 (0x60 had it reset)
+        let (v, _) = refill(&mut st, COLOURS, &[(W, 1), (1, 0), (4, 6), (4, 0)]);
+        assert_eq!(v, [0x70]);
+    }
+
+    #[test]
+    fn one_colour_for_all_is_coded_once_and_sets_the_context() {
+        let mut st = state();
+        st.coders[C_COLOUR_LOW] = Coder::with_map(0, REVERSED);
+        let (v, pos) = refill(&mut st, COLOURS, &[(W, 5), (1, 1), (4, 9), (4, 6)]);
+        assert_eq!(v, [0x99; 5]);
+        assert_eq!(pos, 10 + 1 + 8);
+        assert_eq!(st.colour_context, 9);
+    }
+
+    #[test]
+    fn patterns_are_low_nibble_then_high() {
+        let mut st = state();
+        let (v, pos) = refill(
+            &mut st,
+            PATTERNS,
+            &[(W, 2), (4, 0xa), (4, 0x5), (4, 0x0), (4, 0xf)],
+        );
+        assert_eq!(v, [0x5a, 0xf0]);
+        assert_eq!(pos, 10 + 16, "no one-for-all bit");
+    }
+
+    /// A magnitude through the coder, then a sign bit only when it isn't 0.
+    #[test]
+    fn motion_reads_a_sign_only_for_a_magnitude() {
+        let mut st = state();
+        let (v, pos) = refill(
+            &mut st,
+            MOVE_X,
+            &[
+                (W, 4),
+                (1, 0),
+                (4, 3),
+                (1, 1),
+                (4, 0),
+                (4, 15),
+                (1, 0),
+                (4, 7),
+                (1, 1),
+            ],
+        );
+        assert_eq!(v, [-3, 0, 15, -7]);
+        assert_eq!(pos, 10 + 1 + 5 + 4 + 5 + 5);
+        // MOVE_Y uses its own coder
+        st.coders[C_MOVE_Y] = Coder::with_map(0, REVERSED);
+        let (v, _) = refill(&mut st, MOVE_Y, &[(W, 1), (1, 0), (4, 12), (1, 0)]);
+        assert_eq!(v, [3]);
+    }
+
+    #[test]
+    fn one_motion_for_all_is_raw_with_its_sign() {
+        let mut st = state();
+        st.coders[C_MOVE_X] = Coder::with_map(0, REVERSED);
+        let (v, pos) = refill(&mut st, MOVE_X, &[(W, 6), (1, 1), (4, 9), (1, 1)]);
+        assert_eq!(v, [-9; 6]);
+        assert_eq!(pos, 16);
+        take_all(&mut st, MOVE_X);
+        let (v, pos) = refill(&mut st, MOVE_X, &[(W, 2), (1, 1), (4, 0)]);
+        assert_eq!(v, [0, 0]);
+        assert_eq!(pos, 15, "no sign bit after a zero");
+    }
+
+    #[test]
+    fn runs_are_symbols_or_one_raw_value() {
+        let mut st = state();
+        st.coders[C_RUN] = Coder::with_map(0, REVERSED);
+        let (v, pos) = refill(&mut st, RUNS, &[(W, 3), (1, 0), (4, 15), (4, 0), (4, 11)]);
+        assert_eq!(v, [0, 15, 4]);
+        assert_eq!(pos, 10 + 1 + 12);
+        take_all(&mut st, RUNS);
+        let (v, pos) = refill(&mut st, RUNS, &[(W, 5), (1, 1), (4, 11)]);
+        assert_eq!(v, [11; 5]);
+        assert_eq!(pos, 15);
+    }
+
+    /// An 11-bit first value, then groups of up to 8 deltas behind a 4-bit
+    /// width, a sign bit only for a non-zero delta; width 0 repeats.
+    #[test]
+    fn intra_dc_is_a_delta_chain() {
+        let mut st = state();
+        let (v, pos) = refill(
+            &mut st,
+            INTRA_DC,
+            &[
+                (W, 10),
+                (11, 2000),
+                (4, 5),
+                (5, 3),
+                (1, 0),
+                (5, 0),
+                (5, 31),
+                (1, 1),
+                (5, 16),
+                (1, 0),
+                (5, 1),
+                (1, 1),
+                (5, 0),
+                (5, 7),
+                (1, 0),
+                (5, 7),
+                (1, 1),
+                (4, 0),
+            ],
+        );
+        assert_eq!(
+            v,
+            [2000, 2003, 2003, 1972, 1988, 1987, 1987, 1994, 1987, 1987]
+        );
+        assert_eq!(pos, 10 + 11 + 4 + 46 + 4);
+    }
+
+    #[test]
+    fn inter_dc_starts_signed_in_10_bits() {
+        let mut st = state();
+        let (v, pos) = refill(
+            &mut st,
+            INTER_DC,
+            &[(W, 2), (10, 1000), (1, 1), (4, 1), (1, 1), (1, 0)],
+        );
+        assert_eq!(v, [-1000, -999]);
+        assert_eq!(pos, 10 + 11 + 4 + 2);
+        take_all(&mut st, INTER_DC);
+        let (v, pos) = refill(&mut st, INTER_DC, &[(W, 1), (10, 0)]);
+        assert_eq!(v, [0]);
+        assert_eq!(pos, 20, "no sign bit after a zero");
+    }
+
+    #[test]
+    fn a_dc_leaving_16_bits_is_refused() {
+        let e = refill_err(
+            &mut state(),
+            INTRA_DC,
+            &[(W, 2), (11, 2047), (4, 15), (15, 31000), (1, 0)],
+        );
+        assert_eq!(e.field(), "INTRA_DC bundle");
+        assert_eq!(
+            e.kind(),
+            &Kind::OutOfRange {
+                value: 33047,
+                min: -32768,
+                max: 32767
+            }
+        );
+        let e = refill_err(
+            &mut state(),
+            INTER_DC,
+            &[(W, 2), (10, 1023), (1, 1), (4, 15), (15, 32767), (1, 1)],
+        );
+        assert_eq!(e.field(), "INTER_DC bundle");
+        assert!(matches!(e.kind(), Kind::OutOfRange { value: -33790, .. }));
+        // the edge itself is fine
+        let (v, _) = refill(
+            &mut state(),
+            INTRA_DC,
+            &[(W, 2), (11, 2047), (4, 15), (15, 30720), (1, 0)],
+        );
+        assert_eq!(v, [2047, 32767]);
+    }
+
+    /// A refill reads a count only from an empty, open bundle; a count of 0
+    /// closes it for the rest of the plane.
+    #[test]
+    fn the_refill_rule() {
+        let mut st = state();
+        let (v, pos) = refill(&mut st, RUNS, &[(W, 3), (1, 1), (4, 2)]);
+        assert_eq!((v.len(), pos), (3, 15));
+        let r = BitReader::new(&[], Layer::Video1);
+        st.take(RUNS, &r).unwrap();
+        st.take(RUNS, &r).unwrap();
+        // one left: reads nothing
+        let (v, pos) = refill(&mut st, RUNS, &[(W, 9)]);
+        assert_eq!((v, pos), (vec![2], 0));
+        st.take(RUNS, &r).unwrap();
+        // empty: reads a count of 0 and closes
+        let (v, pos) = refill(&mut st, RUNS, &[(W, 0)]);
+        assert_eq!((v.len(), pos), (0, 10));
+        // closed: reads nothing, even with a count waiting
+        let (v, pos) = refill(&mut st, RUNS, &[(W, 4), (1, 1), (4, 1)]);
+        assert_eq!((v.len(), pos), (0, 0));
+        let e = st.take(RUNS, &r).unwrap_err();
+        assert_eq!(e.field(), "RUNS bundle");
+        assert_eq!(
+            e.kind(),
+            &Kind::Inconsistent("a block took from an empty or closed bundle")
+        );
+        // never filled: empty
+        let e = state().take(COLOURS, &r).unwrap_err();
+        assert_eq!(e.field(), "COLOURS bundle");
+    }
+}

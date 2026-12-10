@@ -283,3 +283,362 @@ pub fn idct(c: &[i32; 64]) -> [i32; 64] {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bits::BitWriter;
+    use crate::error::Layer;
+    use crate::video1::tables::{INTER_QUANT, INTRA_QUANT};
+
+    /// Bits from a list of 0s and 1s, first bit first.
+    fn stream(bits: &[u8]) -> Vec<u8> {
+        let mut w = BitWriter::new();
+        for &b in bits {
+            w.put_bit(b == 1);
+        }
+        w.finish()
+    }
+
+    fn reader(bytes: &[u8]) -> BitReader<'_> {
+        BitReader::new(bytes, Layer::Video1)
+    }
+
+    #[test]
+    fn zero_levels_read_four_bits_and_leave_the_dc() {
+        let b = stream(&[0, 0, 0, 0, 1, 1]);
+        let mut r = reader(&b);
+        let mut c = [0i32; 64];
+        c[0] = 77;
+        coefficients(&mut r, &mut c).unwrap();
+        assert_eq!(r.position(), 4);
+        let mut want = [0i32; 64];
+        want[0] = 77;
+        assert_eq!(c, want);
+    }
+
+    /// One level, ONE(1) significant with +1: the three SPAN20s test 0,
+    /// ONE(1) tests 1 and reads its sign, ONE(2) and ONE(3) test 0.
+    #[test]
+    fn a_single_plus_one_at_scan_position_one() {
+        let b = stream(&[
+            1, 0, 0, 0, /* spans */ 0, 0, 0, /* ONE(1) */ 1, 0,
+            /* ONE(2), ONE(3) */ 0, 0,
+        ]);
+        let mut r = reader(&b);
+        let mut c = [0i32; 64];
+        coefficients(&mut r, &mut c).unwrap();
+        assert_eq!(r.position(), 11);
+        let mut want = [0i32; 64];
+        want[1] = 1;
+        assert_eq!(c, want);
+    }
+
+    /// -13 at scan position 1: four levels (13 < 16). At b = 3 ONE(1) tests
+    /// 1 and reads bits(3) = 13 - 8 = 5, then sign 1; every later test is 0.
+    #[test]
+    fn a_magnitude_has_its_top_bit_implied() {
+        let mut list = vec![0, 0, 1, 0]; // levels = 4
+        list.extend([0, 0, 0, 1, /* 5 */ 1, 0, 1, /* sign */ 1, 0, 0]);
+        list.extend([0; 15]); // three levels of S20 S20 S20 ONE(2) ONE(3)
+        let b = stream(&list);
+        let mut r = reader(&b);
+        let mut c = [0i32; 64];
+        coefficients(&mut r, &mut c).unwrap();
+        assert_eq!(r.position(), 29);
+        let mut want = [0i32; 64];
+        want[1] = -13;
+        assert_eq!(c, want);
+    }
+
+    /// Worked by hand from the page's pseudocode, by scan position: 4 is 3,
+    /// 9 is 2, 2 is -2, 7 is +1, 6 is -1; two levels.
+    ///
+    /// Level 1 (threshold 2): S20(4) 1; quad(4): 4 gives (0, bits(1) = 1,
+    /// sign 0), 5, 6, 7 defer (1 1 1) to the front as ONE 7 6 5; still on
+    /// the entry, now S16(8): 1, splitting into Q8 in place and Q12 Q16 Q20
+    /// at the end; Q8: 1, removed; quad(8): 8 defers (1), 9 gives (0, 0,
+    /// sign 0), 10 and 11 defer (1 1); S20(24) 0, S20(44) 0, ONE(1) 0,
+    /// ONE(2) 1 (bits(1) = 0, sign 1), ONE(3) 0, Q12 Q16 Q20 0 0 0.
+    ///
+    /// Level 0 walks the front first, most recent first: ONE 11 10 8 0 0 0,
+    /// ONE 7 1 (sign 0), ONE 6 1 (sign 1), ONE 5 0, then S20 S20 ONE(1)
+    /// ONE(3) Q12 Q16 Q20, all 0.
+    #[test]
+    fn spans_split_quads_defer_and_the_front_is_walked_newest_first() {
+        let mut list = vec![0, 1, 0, 0]; // levels = 2
+        list.extend([1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1]);
+        list.extend([0, 0, 0, 1, 0, 1, 0, 0, 0, 0]);
+        list.extend([0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let b = stream(&list);
+        let mut r = reader(&b);
+        let mut c = [0i32; 64];
+        coefficients(&mut r, &mut c).unwrap();
+        assert_eq!(r.position(), 44, "every bit and no more");
+        // natural positions: coef_scan[4] = 2, [9] = 5, [2] = 8, [7] = 11,
+        // [6] = 10
+        let mut want = [0i32; 64];
+        want[2] = 3;
+        want[5] = 2;
+        want[8] = -2;
+        want[11] = 1;
+        want[10] = -1;
+        assert_eq!(c, want);
+    }
+
+    /// The encoder in the writer and the decoder agree on random blocks,
+    /// every magnitude up to 15 levels, bit for bit.
+    #[test]
+    fn the_writers_encoder_round_trips_random_blocks() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..2000 {
+            let levels = (next() % 16) as u32;
+            let density = next() % 64;
+            let mut by_scan = [0i32; 64];
+            for v in by_scan.iter_mut().skip(1) {
+                if levels > 0 && next() % 64 < density {
+                    let m = (next() % (1 << levels)) as i32;
+                    *v = if next() % 2 == 0 { m } else { -m };
+                }
+            }
+            let mut w = BitWriter::new();
+            crate::video1::writer::coefficient_stream(&mut w, &by_scan);
+            let len = w.len_bits();
+            w.put(8, 0xa5);
+            let b = w.finish();
+            let mut r = reader(&b);
+            let mut c = [0i32; 64];
+            coefficients(&mut r, &mut c).unwrap();
+            assert_eq!(r.position(), len, "case {case}");
+            for k in 1..64 {
+                assert_eq!(
+                    c[COEF_SCAN[k] as usize], by_scan[k],
+                    "case {case}, scan {k}"
+                );
+            }
+        }
+    }
+
+    /// By scan position (and natural): 0 (0) is +3, 1 (1) is -3, 5 (3) is
+    /// +1; start mask 2. Worked by hand:
+    ///
+    /// Mask 2, nothing to refine; S20(4) 0 (|1| < 2), S20(24) 0, S20(44) 0,
+    /// Q(0) 1, removed; quad(0): 0 gives (0, sign 0) +2, 1 gives (0, sign 1)
+    /// -2, 2 and 3 defer (1 1).
+    ///
+    /// Mask 1: refine 0 (3 & 1: 1, to 3) and 1 (1, to -3: away from zero);
+    /// ONE 3 0, ONE 2 0; S20(4) 1, quad(4): 4 defers (1), 5 gives (0, sign
+    /// 0) +1, 6 and 7 defer (1 1); S16(8) 0, S20(24) 0, S20(44) 0.
+    const RESIDUE: [u8; 26] = [
+        1, 0, 0, // start: mask 2
+        0, 0, 0, 1, 0, 0, 0, 1, 1, 1, // mask 2
+        1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, // mask 1
+    ];
+
+    #[test]
+    fn the_residue_refines_then_walks_at_each_mask() {
+        let b = stream(&RESIDUE);
+        let mut r = reader(&b);
+        let res = residue(&mut r, 127).unwrap();
+        assert_eq!(r.position(), 26);
+        let mut want = [0i32; 64];
+        want[0] = 3;
+        want[1] = -3;
+        want[3] = 1;
+        assert_eq!(res, want);
+    }
+
+    /// A budget of n allows n + 1 updates, the last one applied, and then
+    /// not another bit is read.
+    #[test]
+    fn the_residue_stops_after_its_budget_plus_one_updates() {
+        let b = stream(&RESIDUE);
+        // budget 2: +2, -2, then the refinement of position 0 (to 3) ends it
+        let mut r = reader(&b);
+        let res = residue(&mut r, 2).unwrap();
+        assert_eq!(r.position(), 14);
+        let mut want = [0i32; 64];
+        want[0] = 3;
+        want[1] = -2;
+        assert_eq!(res, want);
+        // budget 0: the first start ends it, after its sign bit
+        let mut r = reader(&b);
+        let res = residue(&mut r, 0).unwrap();
+        assert_eq!(r.position(), 3 + 4 + 2);
+        let mut want = [0i32; 64];
+        want[0] = 2;
+        assert_eq!(res, want);
+        // budget 3: the refinement of 1 too, then stop before the walk
+        let mut r = reader(&b);
+        let res = residue(&mut r, 3).unwrap();
+        assert_eq!(r.position(), 15);
+        assert_eq!((res[0], res[1], res[3]), (3, -3, 0));
+    }
+
+    #[test]
+    fn the_writers_residue_encoder_matches_the_hand_worked_stream() {
+        let mut values = [0i16; 64];
+        values[0] = 3;
+        values[1] = -3;
+        values[3] = 1;
+        let mut w = BitWriter::new();
+        let out = crate::video1::writer::residue_stream(
+            &mut w,
+            &crate::video1::writer::Residue {
+                start: 1,
+                budget: 127,
+                values,
+            },
+        );
+        assert_eq!(w.finish(), stream(&RESIDUE));
+        assert_eq!(out.map(|v| v as i16), values);
+    }
+
+    /// The writer's residue encoder and the decoder agree on random residues
+    /// and budgets, the decoder ending where the encoder did.
+    #[test]
+    fn the_writers_residue_encoder_round_trips() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..2000 {
+            let start = (next() % 8) as u8;
+            let mut values = [0i16; 64];
+            for v in &mut values {
+                if next() % 4 == 0 {
+                    let m = (next() % (2 << start)) as i16;
+                    *v = if next() % 2 == 0 { m } else { -m };
+                }
+            }
+            let budget = (next() % 128) as u8;
+            let mut w = BitWriter::new();
+            w.put(7, u32::from(budget));
+            let want = crate::video1::writer::residue_stream(
+                &mut w,
+                &crate::video1::writer::Residue {
+                    start,
+                    budget,
+                    values,
+                },
+            );
+            let len = w.len_bits();
+            w.put(8, 0x5a);
+            let b = w.finish();
+            let mut r = reader(&b);
+            let n = r.bits(7).unwrap();
+            assert_eq!(residue(&mut r, n).unwrap(), want, "case {case}");
+            assert_eq!(r.position(), len, "case {case}");
+        }
+    }
+
+    /// Indexed by SCAN position, the product wrapped to 32 bits, an
+    /// arithmetic shift by 11.
+    #[test]
+    fn dequantisation_by_scan_position_with_the_wrap() {
+        let mut c = [0i32; 64];
+        c[0] = 5; // intra q0 [0] = 0x10000: 5 * 65536 >> 11 = 160
+        c[2] = 10; // natural 2 is scan 4: 0x014E7B = 85627; 856270 >> 11 = 418
+        c[1] = -7; // scan 1: 0x016315 = 90901; -636307 >> 11 = -311
+        dequantise(&mut c, &INTRA_QUANT[0]);
+        assert_eq!((c[0], c[2], c[1]), (160, 418, -311));
+        assert!(c[3..].iter().all(|&v| v == 0), "the rest stay 0");
+        // intra q15 [0] = 0x2C0000: 1000 times it is 2,883,584,000, which
+        // wraps to -1,411,383,296; >> 11 is -689,152, not 1,408,000.
+        let mut c = [0i32; 64];
+        c[0] = 1000;
+        dequantise(&mut c, &INTRA_QUANT[15]);
+        assert_eq!(c[0], -689_152);
+        // inter q7 [0] = 0x050000: -3 * 327680 >> 11 = -480
+        let mut c = [0i32; 64];
+        c[0] = -3;
+        dequantise(&mut c, &INTER_QUANT[7]);
+        assert_eq!(c[0], -480);
+        // inter q0, natural 1 (scan 1): 0x017946 = 96582; 46 * it >> 11 = 2169
+        let mut c = [0i32; 64];
+        c[1] = 46;
+        dequantise(&mut c, &INTER_QUANT[0]);
+        assert_eq!(c[1], 2169);
+    }
+
+    /// A DC alone: every output `(x + 127) >> 8`.
+    #[test]
+    fn the_idct_of_a_dc_alone_rounds_with_127() {
+        for (dc, want) in [
+            (4096, 16),
+            (128, 0),
+            (129, 1),
+            (-1, 0),
+            (-200, -1),
+            (32000, 125),
+        ] {
+            let mut c = [0i32; 64];
+            c[0] = dc;
+            assert_eq!(idct(&c), [want; 64], "dc {dc}");
+        }
+    }
+
+    /// 2048 at natural 1 (row 0, column 1), worked by hand. Columns: column
+    /// 1 is 2048 all the way down. Rows: o2 = o3 = 2048, f0 = 2048, f1 =
+    /// M(3784, 2048) = 3784, f2 = -2048 + 3784 = 1736, f3 = 2896 - 1736 =
+    /// 1160, f4 = 2217 + 1160 - 3784 = -407; y = 2048 1736 1160 407 -407
+    /// -1160 -1736 -2048; rounded 8 7 5 2 -2 -5 -7 -8.
+    #[test]
+    fn the_idct_of_one_ac_coefficient_by_hand() {
+        let row = [8, 7, 5, 2, -2, -5, -7, -8];
+        let mut c = [0i32; 64];
+        c[1] = 2048;
+        let y = idct(&c);
+        for r in 0..8 {
+            assert_eq!(y[8 * r..8 * r + 8], row, "row {r}");
+        }
+        // the same down a column from natural 8 (row 1, column 0)
+        let mut c = [0i32; 64];
+        c[8] = 2048;
+        let y = idct(&c);
+        for r in 0..8 {
+            assert_eq!(y[8 * r..8 * r + 8], [row[r]; 8], "row {r}");
+        }
+    }
+
+    /// The DC 32000 and 2041 at natural 1: columns give 32000 in column 0
+    /// and 2041 in column 1; each row has f1 = 3771, f0 = 2041, f2 = 1730,
+    /// f3 = 2886 - 1730 = 1156, f4 = 2209 + 1156 - 3771 = -406, so y =
+    /// 34041 33730 33156 32406 31594 30844 30270 29959, rounded 133 132 130
+    /// 127 123 120 118 117.
+    #[test]
+    fn the_idct_of_a_dc_and_an_ac_by_hand() {
+        let mut c = [0i32; 64];
+        c[0] = 32000;
+        c[1] = 2041;
+        let y = idct(&c);
+        for r in 0..8 {
+            assert_eq!(
+                y[8 * r..8 * r + 8],
+                [133, 132, 130, 127, 123, 120, 118, 117]
+            );
+        }
+    }
+
+    /// Hostile coefficients wrap, never trap.
+    #[test]
+    fn the_idct_wraps_at_32_bits() {
+        let c = [i32::MAX; 64];
+        let _ = idct(&c);
+        let c = [i32::MIN; 64];
+        let _ = idct(&c);
+        let mut c = [0i32; 64];
+        c[0] = i32::MAX;
+        // (MAX + 127) wraps negative, then >> 8
+        assert_eq!(idct(&c)[0], i32::MAX.wrapping_add(127) >> 8);
+    }
+}

@@ -19,6 +19,8 @@ mod plane;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod stats;
 mod tables;
+#[cfg(test)]
+mod tests;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod writer;
 
