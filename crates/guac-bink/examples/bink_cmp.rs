@@ -363,7 +363,7 @@ mod judge_cmd {
     use guac_bink::harness::judge::{
         self, DEFAULT_RAD_TIMEOUT, JudgeOptions, OurPlanes, PlaneSource, ReferencePlanes,
     };
-    use guac_bink::harness::{self, DEFAULT_STALL, Verdict};
+    use guac_bink::harness::{self, DEFAULT_STALL, Env, Verdict};
 
     use super::USAGE;
 
@@ -447,26 +447,27 @@ mod judge_cmd {
         }
     }
 
-    pub fn main(raw: impl Iterator<Item = OsString>) -> ExitCode {
-        let a = match parse(raw) {
-            Ok(a) => a,
-            Err(why) => {
-                eprintln!("bink_cmp: {why}\n\n{USAGE}");
-                return ExitCode::from(64);
-            }
-        };
-        let opts = JudgeOptions {
-            env: harness::dev_env,
+    // `source`, `options` and `run` take the keys as `env` so a test can point
+    // them at a fake reference and a folder of its own; `main` passes the
+    // process's keys and `.env.dev`.
+    pub fn source(a: &Args, env: Env) -> Box<dyn PlaneSource> {
+        match a.planes {
+            Planes::Reference => Box::new(ReferencePlanes::new(&a.file, env).stall(a.stall)),
+            Planes::Ours => Box::new(OurPlanes::new(&a.file)),
+        }
+    }
+
+    pub fn options(a: &Args, env: Env) -> JudgeOptions {
+        JudgeOptions {
+            env,
             timeout: a.timeout,
             ..JudgeOptions::default()
-        };
-        let mut source: Box<dyn PlaneSource> = match a.planes {
-            Planes::Reference => {
-                Box::new(ReferencePlanes::new(&a.file, harness::dev_env).stall(a.stall))
-            }
-            Planes::Ours => Box::new(OurPlanes::new(&a.file)),
-        };
-        let r = judge::judge(&a.file, a.first, a.count, source.as_mut(), &opts);
+        }
+    }
+
+    pub fn run(a: &Args, env: Env) -> u8 {
+        let mut source = source(a, env);
+        let r = judge::judge(&a.file, a.first, a.count, source.as_mut(), &options(a, env));
         for j in &r.frames {
             println!("{j}");
         }
@@ -475,7 +476,18 @@ mod judge_cmd {
             |n| n.to_string_lossy().into_owned(),
         );
         println!("{}", r.line(&name));
-        ExitCode::from(exit_code(r.verdict()))
+        exit_code(r.verdict())
+    }
+
+    /// The one line no test runs: `ExitCode::from` of `run`'s status.
+    pub fn main(raw: impl Iterator<Item = OsString>) -> ExitCode {
+        match parse(raw) {
+            Ok(a) => ExitCode::from(run(&a, harness::dev_env)),
+            Err(why) => {
+                eprintln!("bink_cmp: {why}\n\n{USAGE}");
+                ExitCode::from(64)
+            }
+        }
     }
 
     #[cfg(test)]
@@ -543,6 +555,110 @@ mod judge_cmd {
             assert_eq!(exit_code(Verdict::Unsupported), 2);
             for v in [Verdict::Differs, Verdict::Error, Verdict::Skipped] {
                 assert_eq!(exit_code(v), 1, "{v:?}");
+            }
+        }
+
+        /// `run` and the two it builds from, against a built movie and fake
+        /// keys (unix: the fake reference is a shell script).
+        #[cfg(unix)]
+        mod wiring {
+            use std::os::unix::fs::PermissionsExt;
+            use std::path::Path;
+            use std::sync::OnceLock;
+            use std::time::Instant;
+
+            use guac_bink::Family;
+            use guac_bink::fixtures::{FrameSpec, Movie};
+            use guac_bink::harness::judge::PlanesError;
+
+            use super::super::*;
+            use super::args;
+
+            /// This test binary's own folder under the system's temp dir: an
+            /// `Env` is a fn pointer, so the keys find it through a static.
+            fn scratch() -> &'static Path {
+                static DIR: OnceLock<PathBuf> = OnceLock::new();
+                DIR.get_or_init(|| {
+                    let d = std::env::temp_dir()
+                        .join(format!("guac-bink-judge-cmd-{}", std::process::id()));
+                    std::fs::create_dir_all(&d).unwrap();
+                    d
+                })
+            }
+
+            struct Cleanup;
+
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(scratch());
+                }
+            }
+
+            fn no_env(_: &str) -> Option<OsString> {
+                None
+            }
+
+            /// The Bink 2 reference writes nothing, RAD's program isn't there and
+            /// RAD's folder is the scratch folder (outside any git tree).
+            fn quiet_env(k: &str) -> Option<OsString> {
+                match k {
+                    harness::BINK2_KEY => Some(scratch().join("quiet.sh").into()),
+                    judge::RAD_FRAMES_KEY => Some("/no/such/rad-frames.sh".into()),
+                    judge::RAD_OUT_KEY => Some(scratch().into()),
+                    _ => None,
+                }
+            }
+
+            #[test]
+            fn judge_hands_planes_stall_timeout_and_the_keys_to_the_run() {
+                let _cleanup = Cleanup;
+                let movie = scratch().join("m.bk2");
+                let built = Movie::new(Family::Bink2, b'g', 16, 16)
+                    .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+                    .build();
+                std::fs::write(&movie, built).unwrap();
+                let quiet = scratch().join("quiet.sh");
+                std::fs::write(&quiet, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+                std::fs::set_permissions(&quiet, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let m = movie.to_str().unwrap();
+                let ours = args(&[m, "0", "1", "--planes", "ours"]).unwrap();
+                let reference = args(&[m, "0", "1", "--stall", "1"]).unwrap();
+                // --planes: ours never asks for the reference's key (today our
+                // decoder refuses revision g by name; a decoder that lands answers
+                // otherwise, still without the key), the reference does.
+                let said = match source(&ours, no_env).frame(0) {
+                    Ok(_) => "planes".to_string(),
+                    Err(e) => e.to_string(),
+                };
+                assert!(!said.contains(harness::BINK2_KEY), "{said}");
+                assert!(
+                    matches!(source(&reference, no_env).frame(0), Err(PlanesError::Failed(w)) if w.starts_with("GUAC_BINK2_REF is unset")),
+                );
+                // --stall reaches the reference: a quiet one is stopped after 1 s,
+                // not the default 60.
+                let t = Instant::now();
+                let said = source(&reference, quiet_env).frame(0).err();
+                assert!(
+                    matches!(&said, Some(PlanesError::Failed(w)) if w.contains("stalled")),
+                    "{said:?}"
+                );
+                assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+                let o = options(&args(&[m, "0", "1", "--timeout", "90"]).unwrap(), quiet_env);
+                assert_eq!(o.timeout, Duration::from_secs(90));
+                assert_eq!(
+                    (o.env)(judge::RAD_FRAMES_KEY),
+                    Some(OsString::from("/no/such/rad-frames.sh"))
+                );
+                // The status is the run's: the quiet reference gives no planes, an
+                // error, and RAD never starts. Ours is 2 while our decoder refuses
+                // the movie by name, else 1 (its planes fail, or RAD's program
+                // isn't there).
+                assert_eq!(run(&reference, quiet_env), 1);
+                let refused = matches!(
+                    source(&ours, no_env).frame(0),
+                    Err(PlanesError::Unsupported(_))
+                );
+                assert_eq!(run(&ours, quiet_env), if refused { 2 } else { 1 });
             }
         }
     }

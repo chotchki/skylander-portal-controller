@@ -142,9 +142,23 @@ fn the_exact_arithmetic_equals_rads_frames_and_the_player_is_within_the_dither()
             let mut planes = ReferencePlanes::new(&path, dev_env);
             let started = Instant::now();
             let r = judge(&path, first, count, &mut planes, &opts);
+            // The run's line over the frames judged alone, so an inter frame
+            // the open reference gets wrong can't read as the run's result;
+            // the failure check below still takes every frame.
+            let mut shown = r.clone();
+            if w.keyframes_only {
+                shown
+                    .frames
+                    .retain(|j| h.is_keyframe(j.frame) == Some(true));
+            }
+            let skipped = if shown.frames.len() < r.frames.len() {
+                "  (keyframes alone; the inter frames shown below, not judged)"
+            } else {
+                ""
+            };
             println!(
-                "{}  ({:.1} s)",
-                r.line(&name),
+                "{}{skipped}  ({:.1} s)",
+                shown.line(&name),
                 started.elapsed().as_secs_f64()
             );
             if r.outcome != JudgeOutcome::Judged || r.frames.len() != count as usize {

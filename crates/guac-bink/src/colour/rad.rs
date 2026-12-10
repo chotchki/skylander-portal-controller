@@ -161,7 +161,8 @@ pub fn to_rgb(frame: &Frame, range: Range, out: &mut [u8]) {
         "an RGB buffer of {} bytes for a {w}x{h} picture",
         out.len()
     );
-    if w == 0 || h == 0 {
+    // No columns, no row to chunk; a picture without rows has an empty buffer.
+    if w == 0 {
         return;
     }
     check_chroma(frame);
@@ -178,7 +179,7 @@ pub fn to_rgb(frame: &Frame, range: Range, out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::colour::tests::{frame, pixel_frame};
+    use crate::colour::tests::{frame, pixel_frame, zeros};
 
     fn rgb(f: &Frame, range: Range) -> Vec<u8> {
         let mut out = vec![0x55; rgb_len(f)];
@@ -455,6 +456,17 @@ mod tests {
                 2
             )
         );
+    }
+
+    #[test]
+    fn an_empty_picture_writes_nothing() {
+        for (w, h) in [(0, 0), (0, 4), (4, 0)] {
+            let f = zeros(w, h);
+            assert_eq!(rgb_len(&f), 0, "{w}x{h}");
+            for range in [Range::Full, Range::Limited] {
+                to_rgb(&f, range, &mut []);
+            }
+        }
     }
 
     #[test]

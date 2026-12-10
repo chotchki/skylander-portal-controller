@@ -156,7 +156,9 @@ pub fn to_rgba(frame: &Frame, range: Range, out: &mut [u8]) {
         "an RGBA buffer of {} bytes for a {w}x{h} picture",
         out.len()
     );
-    if w == 0 || h == 0 {
+    // No columns, no row to chunk. A picture without rows needs no guard: its
+    // buffer is empty, so the row loop never runs.
+    if w == 0 {
         return;
     }
     let (cw, ch) = check_chroma(frame);
@@ -382,6 +384,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_half_rounds_up_and_just_under_rounds_down() {
+        // Sums in 2^-20 of a step, from the doc comment's arithmetic, each
+        // pinning the rounding and y20's exact value (one off moves the row):
+        // full Y 0, cb -2006, cr -1285: G = 22553*2006 + 46802*1285 =
+        // 105,381,888, 100.5 steps exactly, so 101.
+        assert_eq!(one(Range::Full, 0, 42, 763), [0, 101, 0, 255]);
+        // Full Y 0, cb -1935, cr -1252: G = 102,236,159, one under 97.5
+        // steps, so 97 (a +1 anywhere in the sum makes it 98).
+        assert_eq!(one(Range::Full, 0, 113, 796), [0, 97, 0, 255]);
+        // Limited Y 41, cr 1648: R = 76309*16*25 + 104597*1648 = 202,899,456,
+        // 193.5 steps; Y 33, cb 1584: B = 76309*16*17 + 132201*1584 =
+        // 230,162,432, 219.5 steps.
+        assert_eq!(one(Range::Limited, 41, 2048, 3696), [194, 0, 29, 255]);
+        assert_eq!(one(Range::Limited, 33, 3632, 2048), [20, 0, 220, 255]);
+        // Limited Y 99, cr 239: G = 76309*16*83 - 53279*239 = 88,604,671,
+        // one under 84.5 steps, so 84. Limited R and B land one under a half
+        // for no input that rounds inside 0 to 255 (searched over every Y and
+        // chroma sum), so G carries it.
+        assert_eq!(one(Range::Limited, 99, 2048, 2287), [120, 84, 97, 255]);
+    }
+
+    #[test]
     fn each_coefficient_is_the_standard_matrix() {
         // Far from the clamps: Full, Cr 127 levels over: R = 1.402 * 127 =
         // 178.054 from black, G = 128 - 0.714136 * 127 = 37.305 from mid grey.
@@ -518,11 +542,68 @@ pub(crate) mod tests {
         }
     }
 
+    /// A `w` by `h` frame of zeros with chroma half its size, rounded up.
+    pub(crate) fn zeros(w: usize, h: usize) -> Frame {
+        let c = || Plane::new(w.div_ceil(2), h.div_ceil(2));
+        Frame::new(Plane::new(w, h), c(), c())
+    }
+
     #[test]
     fn an_empty_picture_writes_nothing() {
-        let f = Frame::new(Plane::new(0, 0), Plane::new(0, 0), Plane::new(0, 0));
-        to_rgba(&f, Range::Full, &mut []);
-        assert_eq!(rgba_len(&f), 0);
+        // No columns, no rows, or neither: an empty buffer and no panic.
+        for (w, h) in [(0, 0), (0, 4), (4, 0)] {
+            let f = zeros(w, h);
+            assert_eq!(rgba_len(&f), 0, "{w}x{h}");
+            for range in [Range::Full, Range::Limited] {
+                to_rgba(&f, range, &mut []);
+            }
+        }
+    }
+
+    /// What `f` panicked with, or `None`.
+    pub(crate) fn panic_message(f: impl FnOnce()) -> Option<String> {
+        let p = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).err()?;
+        Some(
+            p.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default(),
+        )
+    }
+
+    #[test]
+    fn a_chroma_plane_of_another_size_is_a_decoder_bug_in_either_conversion() {
+        // A 4 by 4 picture wants 2 by 2 chroma. Each plane wrong alone, in
+        // each direction; a short plane keeps its buffer's rows, so a check
+        // that let it through would read padding rather than panic.
+        let short = || Plane::padded(2, 1, 2, 2);
+        for (u_wrong, wrong) in [
+            (true, Plane::new(3, 2)),
+            (true, Plane::new(1, 2)),
+            (true, Plane::new(2, 3)),
+            (true, short()),
+            (false, Plane::new(3, 2)),
+            (false, Plane::new(1, 2)),
+            (false, Plane::new(2, 3)),
+            (false, short()),
+        ] {
+            let (cw, ch) = (wrong.width(), wrong.height());
+            let f = if u_wrong {
+                Frame::new(Plane::new(4, 4), wrong, Plane::new(2, 2))
+            } else {
+                Frame::new(Plane::new(4, 4), Plane::new(2, 2), wrong)
+            };
+            let want = Some(format!(
+                "a 4x4 picture with a {cw}x{ch} chroma plane, not 2x2"
+            ));
+            let plane = if u_wrong { "U" } else { "V" };
+            for range in [Range::Full, Range::Limited] {
+                let player = panic_message(|| to_rgba(&f, range, &mut [0; 64]));
+                assert_eq!(player, want, "to_rgba, {plane} {cw}x{ch}");
+                let exact = panic_message(|| rad::to_rgb(&f, range, &mut [0; 48]));
+                assert_eq!(exact, want, "rad::to_rgb, {plane} {cw}x{ch}");
+            }
+        }
     }
 
     #[test]

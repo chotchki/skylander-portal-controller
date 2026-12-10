@@ -835,7 +835,9 @@ impl Drop for OutDir {
 }
 
 /// The git working tree `dir` (already absolute) lies in, if any: the first
-/// folder at or above it holding a `.git`.
+/// folder at or above it, itself included, holding a `.git` of either kind (a
+/// folder in a checkout, a file naming the gitdir in a linked worktree, which
+/// every lane under guac-lanes is).
 fn git_tree(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|a| a.join(".git").exists())
@@ -845,12 +847,14 @@ fn git_tree(dir: &Path) -> Option<PathBuf> {
 /// A new empty folder under `root`, named `judge-<process>-<n>`.
 fn make_out_dir(root: &Path) -> std::io::Result<OutDir> {
     static N: AtomicU32 = AtomicU32::new(0);
+    make_out_dir_with(root, || N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// [`make_out_dir`] with its numbers from `next`: a name already taken (a run
+/// of the same process id killed before its folder went) is passed over.
+fn make_out_dir_with(root: &Path, mut next: impl FnMut() -> u32) -> std::io::Result<OutDir> {
     loop {
-        let dir = root.join(format!(
-            "judge-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
+        let dir = root.join(format!("judge-{}-{}", std::process::id(), next()));
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok(OutDir(dir)),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
@@ -1294,6 +1298,12 @@ mod tests {
         assert_eq!((m.x, m.y, m.ours), (7, 4, before));
         assert_eq!(m.rad, [before[0], before[1].wrapping_add(3), before[2]]);
         assert_eq!(r.exact_total().differing, 1);
+        // The line counts the frames that equal RAD's, not the frames judged.
+        let line = r.line("m");
+        assert!(
+            line.contains("  frames 0-2  3/3 judged, 2 equal  player: "),
+            "{line}"
+        );
         assert!(
             r.frames[1].to_string().starts_with(&format!(
                 "frame 1: exact 1 of 60 pixels differ (1.667%), largest 3, first at (7, 4): ours \
@@ -1350,6 +1360,15 @@ mod tests {
             let r = judge(&path, 0, 1, &mut fake, &o);
             assert_eq!(r.outcome, JudgeOutcome::NoKey(missing));
             assert_eq!(r.outcome.to_string(), format!("{missing} is unset"));
+            // A run stopped before its first frame: zeros, not NaN.
+            assert_eq!(
+                r.line("m"),
+                format!(
+                    "m  KB2g 10x6 limited  frames 0-0  0/1 judged, 0 equal  player: largest 0, \
+                     0.00% of pixels differ, ours less RAD's R +0.00 G +0.00 B +0.00  {missing} \
+                     is unset"
+                )
+            );
             assert!(fake.asked.is_empty(), "no planes asked for");
             assert_eq!(r.verdict(), Verdict::Error);
         }
@@ -1452,19 +1471,29 @@ mod tests {
 
     #[test]
     fn an_output_folder_inside_a_git_tree_is_refused() {
-        let s = Scratch::new();
-        let path = movie(&s, 0);
-        s.dir(".git");
-        let out = s.dir("out");
-        let prep = s.dir("prep");
-        let r = judge(&path, 0, 1, &mut Fake::new(), &opts(fake_rad(&prep), &out));
-        match &r.outcome {
-            JudgeOutcome::OutInsideGit { repo, .. } => {
-                assert_eq!(repo, &std::fs::canonicalize(&s.0).unwrap());
+        // A checkout's `.git` is a folder and a linked worktree's (every lane
+        // under guac-lanes) a file naming the gitdir; either above the output
+        // root, or in the root itself.
+        for (kind, in_root) in [("folder", false), ("file", false), ("folder", true)] {
+            let s = Scratch::new();
+            let path = movie(&s, 0);
+            let out = s.dir("out");
+            let tree = if in_root { out.clone() } else { s.0.clone() };
+            if kind == "file" {
+                std::fs::write(tree.join(".git"), "gitdir: /elsewhere/.git/worktrees/x\n").unwrap();
+            } else {
+                std::fs::create_dir_all(tree.join(".git")).unwrap();
             }
-            o => panic!("{o:?}"),
+            let prep = s.dir("prep");
+            let r = judge(&path, 0, 1, &mut Fake::new(), &opts(fake_rad(&prep), &out));
+            match &r.outcome {
+                JudgeOutcome::OutInsideGit { repo, .. } => {
+                    assert_eq!(repo, &std::fs::canonicalize(&tree).unwrap(), "a {kind}");
+                }
+                o => panic!(".git a {kind}, in the root {in_root}: {o:?}"),
+            }
+            assert!(!s.0.join("ran").exists(), "RAD ran: .git a {kind}");
         }
-        assert!(!s.0.join("ran").exists());
     }
 
     #[test]
@@ -1473,7 +1502,14 @@ mod tests {
         let path = movie(&s, 0);
         let out = s.dir("out");
         let prep = s.dir("prep");
-        for (first, count) in [(3, 3), (0, 0), (5, 1), (u32::MAX, 2)] {
+        // Each with the last frame its message names: a count of 0 reads as
+        // one frame, and the sum can't overflow.
+        for (first, count, last) in [
+            (3, 3, "5"),
+            (0, 0, "0"),
+            (5, 1, "5"),
+            (u32::MAX, 2, "4294967296"),
+        ] {
             let r = judge(
                 &path,
                 first,
@@ -1488,6 +1524,10 @@ mod tests {
                     count,
                     frames: FRAMES
                 }
+            );
+            assert_eq!(
+                r.outcome.to_string(),
+                format!("frames {first} to {last} asked for, the movie has 5")
             );
         }
         // Frames 3 and 4 end at the last: taken, and RAD (given 4 alone) is
@@ -1535,6 +1575,30 @@ mod tests {
                 header: (W, H)
             }
         );
+        // A chroma plane of another size, U or V alone: a Shape outcome, never
+        // the conversions' panic.
+        for u_wrong in [true, false] {
+            let (good, bad) = (Plane::new(W / 2, H / 2), Plane::new(W / 2 + 1, H / 2));
+            let (u, v) = if u_wrong { (bad, good) } else { (good, bad) };
+            let r = judge(
+                &path,
+                0,
+                1,
+                &mut Small(Frame::new(Plane::new(W, H), u, v)),
+                &opts(fake_rad(&prep), &out),
+            );
+            assert!(
+                matches!(
+                    r.outcome,
+                    JudgeOutcome::Shape {
+                        what: "our planes are",
+                        ..
+                    }
+                ),
+                "U wrong {u_wrong}: {:?}",
+                r.outcome
+            );
+        }
         let odd_chroma = Frame::new(
             Plane::new(W, H),
             Plane::new(W / 2, H / 2 + 1),
@@ -1584,6 +1648,26 @@ mod tests {
         assert!(
             matches!(short.frame(FRAMES), Err(PlanesError::Failed(w)) if w == "the reference ended 0 bytes into frame 5")
         );
+        // Ending inside a frame is named with its byte count: the buffer would
+        // hold the new bytes and the last frame's tail, never to be judged.
+        let len = planes(0).i420_len();
+        for cut in [len / 2, len - 1] {
+            let mut part = packed[..len].to_vec();
+            part.extend_from_slice(&packed[len..len + cut]);
+            let cut_file = s.0.join(format!("cut {cut}.yuv"));
+            std::fs::write(&cut_file, &part).unwrap();
+            let mut cut_ref =
+                ReferencePlanes::with_command(&path, RefCommand::new("/bin/cat", [&cut_file]))
+                    .stall(Duration::from_secs(5));
+            assert!(cut_ref.frame(0).is_ok(), "{cut}");
+            match cut_ref.frame(1) {
+                Err(PlanesError::Failed(w)) => {
+                    assert_eq!(w, format!("the reference ended {cut} bytes into frame 1"));
+                }
+                Err(e) => panic!("{cut}: {e}"),
+                Ok(_) => panic!("{cut}: frame 1 taken from {cut} of its {len} bytes"),
+            }
+        }
         // Without a command it takes GUAC_BINK2_REF, and says so when unset.
         let mut unset = ReferencePlanes::new(&path, no_env);
         assert!(
@@ -1639,6 +1723,209 @@ mod tests {
     }
 
     #[test]
+    fn our_decoder_is_handed_each_frames_index_keyframe_bit() {
+        // Keyframes 0 and 3 of 5, each packet [seed, its keyframe bit, 0, 0].
+        // The decoder refuses a packet whose bit isn't the one it is handed,
+        // so a run through frames 0 to 4 covers both keyframes and the inter
+        // frames between and after them.
+        struct Checks(Frame);
+        impl VideoDecoder for Checks {
+            fn decode(&mut self, packet: &[u8], keyframe: bool) -> Result<&Frame, Error> {
+                if packet[1] != u8::from(keyframe) {
+                    return Err(Error::new(
+                        crate::Layer::Video2,
+                        "keyframe",
+                        crate::Kind::Inconsistent("the index's keyframe bit"),
+                    ));
+                }
+                self.0 = planes(u32::from(packet[0]));
+                Ok(&self.0)
+            }
+        }
+        fn open_checks(_: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
+            Ok(Box::new(Checks(planes(0))))
+        }
+        let s = Scratch::new();
+        let mut m = MovieSpec::new(Family::Bink2, b'g', W as u32, H as u32);
+        for i in 0..FRAMES {
+            let key = i == 0 || i == 3;
+            m = m.frame(FrameSpec::new(
+                key,
+                vec![],
+                vec![i as u8, u8::from(key), 0, 0],
+            ));
+        }
+        let path = s.0.join("keyed.bk2");
+        std::fs::write(&path, m.build()).unwrap();
+        let prep = s.dir("prep");
+        prepare(&prep, Range::Limited, 3..5);
+        let out = s.dir("out");
+        let mut ours = OurPlanes::with_decoder(&path, open_checks);
+        let r = judge(&path, 3, 2, &mut ours, &opts(fake_rad(&prep), &out));
+        assert_eq!(r.verdict(), Verdict::Equal, "{}", r.line("m"));
+    }
+
+    #[test]
+    fn a_movie_refused_by_name_is_unsupported_to_either_source() {
+        // The container refuses both before any decoder or reference starts.
+        fn never(_: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
+            unreachable!("the movie is refused before a decoder opens")
+        }
+        let s = Scratch::new();
+        for magic in [b"SMUS", b"KB2z"] {
+            let mut bytes = vec![0u8; 128];
+            bytes[..4].copy_from_slice(magic);
+            let name = String::from_utf8_lossy(magic).into_owned();
+            let path = s.0.join(&name);
+            std::fs::write(&path, bytes).unwrap();
+            let ours = OurPlanes::with_decoder(&path, never).frame(0).err();
+            assert!(
+                matches!(ours, Some(PlanesError::Unsupported(_))),
+                "{name}, ours: {ours:?}"
+            );
+            let never_runs = RefCommand::new("/bin/true", Vec::<OsString>::new());
+            let theirs = ReferencePlanes::with_command(&path, never_runs)
+                .frame(0)
+                .err();
+            assert!(
+                matches!(theirs, Some(PlanesError::Unsupported(_))),
+                "{name}, the reference: {theirs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_player_distance_is_the_players_conversion_against_rads_frame() {
+        // The built frames tell the two conversions apart (the player differs
+        // from the exact arithmetic on most pixels), so a judge measuring the
+        // player with the exact conversion, or totalling or printing the
+        // exact counts as the player's, shows.
+        for (flags, range) in [(0x10, Range::Full), (0, Range::Limited)] {
+            let s = Scratch::new();
+            let path = movie(&s, flags);
+            let prep = s.dir("prep");
+            prepare(&prep, range, 0..3);
+            let out = s.dir("out");
+            let r = judge(&path, 0, 3, &mut Fake::new(), &opts(fake_rad(&prep), &out));
+            assert_eq!(r.verdict(), Verdict::Equal, "{}", r.line("m"));
+            let mut total = PixelDiff::default();
+            for j in &r.frames {
+                let f = planes(j.frame);
+                let mut theirs = vec![0; rad::rgb_len(&f)];
+                rad::to_rgb(&f, range, &mut theirs);
+                let mut player = vec![0; colour::rgba_len(&f)];
+                colour::to_rgba(&f, range, &mut player);
+                let want = compare_rgb(&player, 4, &theirs, W);
+                assert!(want.differing > 0, "{range:?} frame {}", j.frame);
+                assert_eq!(j.player, want, "{range:?} frame {}", j.frame);
+                let shown = format!(
+                    "; player {} of {} pixels differ",
+                    want.differing, want.pixels
+                );
+                assert!(j.to_string().contains(&shown), "{j}");
+                total.add(&want);
+            }
+            let t = r.player_total();
+            assert_eq!(
+                (t.pixels, t.differing, t.largest, t.signed),
+                (total.pixels, total.differing, total.largest, total.signed)
+            );
+        }
+    }
+
+    #[test]
+    fn rads_output_is_kept_to_its_bound() {
+        // 100,000 bytes on stderr, then a failure: the report keeps the first
+        // OUTPUT_KEPT. The pipe holds 64 KiB, so the reader has taken more than
+        // the bound before the program can exit.
+        let s = Scratch::new();
+        let path = movie(&s, 0);
+        let out = s.dir("out");
+        let chatty = RefCommand::new(
+            "/bin/sh",
+            ["-c", "head -c 100000 /dev/zero | tr '\\0' x >&2; exit 3"],
+        );
+        let r = judge(&path, 0, 1, &mut Fake::new(), &opts(chatty, &out));
+        match &r.outcome {
+            JudgeOutcome::RadFailed { output, .. } => {
+                assert_eq!(output.len(), OUTPUT_KEPT, "kept {}", output.len());
+            }
+            o => panic!("{o:?}"),
+        }
+        assert!(left_behind(&out).is_empty());
+    }
+
+    #[test]
+    fn a_timeout_stops_what_rad_started() {
+        // rad-frames.sh is a wrapper (RAD runs under wine): a program that
+        // leaves a child and waits on it. Stopping the program alone would
+        // leave the child running; its group goes.
+        let s = Scratch::new();
+        let path = movie(&s, 0);
+        let out = s.dir("out");
+        let pid_file = s.0.join("pid");
+        let rad = RefCommand::new(
+            "/bin/sh",
+            [
+                OsString::from("-c"),
+                OsString::from("sleep 30 & echo $! > \"$0\"; wait"),
+                pid_file.as_os_str().to_os_string(),
+            ],
+        );
+        let mut o = opts(rad, &out);
+        o.timeout = Duration::from_secs(1);
+        let r = judge(&path, 0, 1, &mut Fake::new(), &o);
+        assert!(
+            matches!(r.outcome, JudgeOutcome::RadTimedOut { .. }),
+            "{:?}",
+            r.outcome
+        );
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_string();
+        let alive = || {
+            Command::new("/bin/kill")
+                .args(["-0", &pid])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        // Killed is not yet reaped: give its new parent a moment.
+        let t = Instant::now();
+        while alive() && t.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let outlived = alive();
+        let _ = Command::new("/bin/kill").args(["-KILL", &pid]).status();
+        assert!(!outlived, "RAD's child {pid} outlived the timeout");
+        assert!(left_behind(&out).is_empty());
+    }
+
+    #[test]
+    fn a_folder_left_by_a_killed_run_is_passed_over() {
+        let s = Scratch::new();
+        let root = s.dir("out");
+        let name = |n: u32| root.join(format!("judge-{}-{n}", std::process::id()));
+        for n in 0..2 {
+            std::fs::create_dir(name(n)).unwrap();
+        }
+        let mut n = 0;
+        let dir = make_out_dir_with(&root, || {
+            n += 1;
+            n - 1
+        })
+        .unwrap();
+        assert_eq!(dir.0, name(2));
+        assert!(dir.0.is_dir());
+        drop(dir);
+        assert!(!name(2).exists(), "removed when dropped");
+        assert!(name(0).is_dir() && name(1).is_dir(), "the others are left");
+        // Any other failure is the answer, not a reason to try the next name.
+        assert!(make_out_dir_with(&s.0.join("nowhere"), || 0).is_err());
+    }
+
+    #[test]
     fn compare_rgb_counts_pixels_takes_the_largest_channel_and_ignores_alpha() {
         let theirs = [10, 20, 30, 40, 50, 60, 70, 80, 90, 1, 2, 3];
         let ours = [10, 20, 30, 0, 40, 50, 61, 9, 70, 75, 90, 9, 1, 2, 3, 7];
@@ -1665,6 +1952,9 @@ mod tests {
             })
         );
         assert_eq!(d.share(), 0.5);
+        // No pixels: zeros, not NaN.
+        assert_eq!(PixelDiff::default().share(), 0.0);
+        assert_eq!(PixelDiff::default().mean_signed(), [0.0; 3]);
         let same = compare_rgb(&theirs, 3, &theirs, 2);
         assert!(same.is_equal() && same.first.is_none());
         assert_eq!(same.to_string(), "equal");
@@ -1673,6 +1963,12 @@ mod tests {
         later[9] = 0;
         let d = compare_rgb(&theirs, 3, &later, 2);
         assert_eq!(d.first.map(|m| (m.x, m.y)), Some((1, 1)));
+    }
+
+    #[test]
+    #[should_panic(expected = "pixel counts differ")]
+    fn compare_rgb_refuses_unequal_pixel_counts() {
+        compare_rgb(&[0; 8], 4, &[0; 3], 1);
     }
 
     fn rgb_of(w: usize, h: usize) -> Vec<u8> {
@@ -1749,6 +2045,10 @@ mod tests {
         field(
             &with(34, &18u32.to_le_bytes()),
             "image size field is 18, the rows 24",
+        );
+        field(
+            &with(34, &30u32.to_le_bytes()),
+            "image size field is 30, the rows 24",
         );
         // Bit depth, compression, planes, sizes.
         field(&with(28, &32u16.to_le_bytes()), "32 bits a pixel");
