@@ -461,11 +461,12 @@ mod tests {
     fn sound_answers_once_a_track_and_once_for_a_file_without_any() {
         let s = Scratch::new();
         let two = s.0.join("two.bk2");
+        // RDFT tracks, refused by name, so no reference runs.
         std::fs::write(
             &two,
             Movie::new(Family::Bink2, b'g', 16, 16)
-                .track(TrackSpec::new(0x5000, 48_000, 7, 8))
-                .track(TrackSpec::new(0x7000, 48_000, 3, 8))
+                .track(TrackSpec::new(0x4000, 48_000, 7, 8))
+                .track(TrackSpec::new(0x6000, 48_000, 3, 8))
                 .frame(FrameSpec::new(true, vec![None, None], vec![0; 4]))
                 .build(),
         )

@@ -1,7 +1,8 @@
 //! The audio decoders' seam: one trait, [`open`] for a header's track and
-//! [`to_i16`] for 16-bit output. No decoder exists yet: `open` refuses an RDFT
-//! track by name (container.md: track flag `0x1000` clear means RDFT) and every
-//! DCT track as not written yet, until AW.9 fills it in.
+//! [`to_i16`] for 16-bit output. The one decoder is Bink Audio's DCT variant
+//! ([`crate::audio_dct`], AW.9); `open` refuses what audio.md refuses, each by
+//! name (RDFT, an unknown flag bit, a rate of 0, a revision without the page's
+//! bitstream).
 
 use crate::container::{AudioPacket, Header};
 use crate::error::{Error, Kind, Layer};
@@ -18,6 +19,15 @@ pub trait AudioDecoder: Send {
 
     /// Hz.
     fn sample_rate(&self) -> u32;
+
+    /// After a seek or any other jump in the packet sequence: the next packet
+    /// starts afresh, with no overlap from the last one decoded.
+    fn reset(&mut self);
+
+    /// Samples a channel the packets decoded since open or the last reset
+    /// state they hold. Output comes in whole blocks and can run past this at
+    /// a track's end; a player that stops where the track says trims to it.
+    fn stated_samples(&self) -> u64;
 }
 
 /// The decoder for track `track` (its position in [`Header::tracks`]; find one
@@ -34,26 +44,22 @@ pub fn open(header: &Header, track: usize) -> Result<Box<dyn AudioDecoder>, Erro
             },
         ));
     };
-    if !t.is_dct() {
-        return Err(Error::new(
-            Layer::Audio,
-            "track flags",
-            Kind::Unsupported("RDFT audio"),
-        ));
-    }
-    Err(Error::new(
-        Layer::Audio,
-        "decoder",
-        Kind::Unsupported("Bink Audio DCT, not written yet"),
-    ))
+    let params = crate::audio_dct::TrackParams::new(
+        header.family(),
+        header.revision(),
+        t.sample_rate(),
+        t.flags(),
+        t.largest_decoded_packet(),
+    )?;
+    Ok(Box::new(crate::audio_dct::Decoder::new(params)))
 }
 
-/// Appends `samples` to `out` as 16-bit: times 32,768, rounded to the nearest
-/// (ties to even), clamped to -32,768..=32,767. NaN becomes 0.
-///
-/// The scale and the rounding are this crate's assumption until the audio page
-/// states the reference's (a question is open with its author); the disc tests
-/// allow a difference of 1, which covers the rounding but not the scale.
+/// Appends `samples` to `out` as 16-bit by audio.md's rule (section 7, 16-bit
+/// output): times 32,768, rounded to the nearest with ties to even, clamped to
+/// -32,768..=32,767, after the crossfade. NaN, which the page shows can't
+/// arise, becomes 0. Neither reference pins 16-bit down (FFmpeg's depends on
+/// its resampler, RAD rounds before its crossfade), so the disc tests compare
+/// floats.
 pub fn to_i16(samples: &[f32], out: &mut Vec<i16>) {
     out.reserve(samples.len());
     // A float-to-int `as` saturates at the type's bounds and maps NaN to 0,
@@ -89,11 +95,50 @@ mod tests {
     }
 
     #[test]
-    fn a_dct_track_is_not_written_yet() {
-        let Err(e) = open(&header(), 0) else {
-            panic!("opened a decoder that doesn't exist")
+    fn a_dct_track_opens_with_its_rate_and_channels() {
+        let d = open(&header(), 0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            (d.channels(), d.sample_rate(), d.stated_samples()),
+            (1, 48_000, 0)
+        );
+        for (family, rev) in [
+            (crate::error::Family::Bink1, b'i'),
+            (crate::error::Family::Bink2, b'f'),
+            (crate::error::Family::Bink2, b'i'),
+        ] {
+            let bytes = Movie::new(family, rev, 16, 16)
+                .track(TrackSpec::new(0x7000, 32_000, 0, 8))
+                .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+                .build();
+            let d = open(&Header::read(&bytes).unwrap(), 0)
+                .unwrap_or_else(|e| panic!("{family} {}: {e}", rev as char));
+            assert_eq!((d.channels(), d.sample_rate()), (2, 32_000));
+        }
+    }
+
+    #[test]
+    fn an_unknown_flag_bit_and_a_zero_rate_are_refused_by_name_through_open() {
+        let bytes = Movie::new(crate::error::Family::Bink2, b'g', 16, 16)
+            .track(TrackSpec::new(0x5800, 48_000, 0, 8))
+            .track(TrackSpec::new(0x5000, 0, 1, 8))
+            .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+            .build();
+        let h = Header::read(&bytes).unwrap();
+        let Err(e) = open(&h, 0) else {
+            panic!("opened a track with flag 0x0800")
         };
-        assert!(matches!(e.kind(), Kind::Unsupported(w) if w.starts_with("Bink Audio DCT")));
+        assert_eq!(
+            (e.field(), e.kind()),
+            (
+                "track flags",
+                &Kind::Unsupported("a track flag bit outside 0x7000")
+            )
+        );
+        let Err(e) = open(&h, 1) else {
+            panic!("opened a track at 0 Hz")
+        };
+        assert_eq!(e.field(), "sample rate");
+        assert!(matches!(e.kind(), Kind::OutOfRange { value: 0, .. }), "{e}");
     }
 
     #[test]

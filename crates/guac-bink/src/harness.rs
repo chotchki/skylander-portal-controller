@@ -1766,6 +1766,12 @@ mod tests {
         fn sample_rate(&self) -> u32 {
             48_000
         }
+
+        fn reset(&mut self) {}
+
+        fn stated_samples(&self) -> u64 {
+            0
+        }
     }
 
     fn open_fake_audio(h: &Header, track: usize) -> Result<Box<dyn AudioDecoder>, Error> {
@@ -1976,18 +1982,21 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_track_an_unwritten_decoder_and_a_failing_reference() {
+    fn a_missing_track_the_crates_decoder_and_a_failing_reference() {
         let (_s, movie, mut opts) = audio_setup(&f32le(&reference_sound()), None);
         let r = compare_audio_with(&movie, 2, &opts, &open_fake_audio);
         assert_eq!(r.outcome, AudioOutcome::NoTrack { tracks: 2 });
         assert_eq!((r.verdict(), r.id), (Verdict::Skipped, None));
+        // The crate's own decoder opens the track and refuses the fake's
+        // packets (a 4-byte bitstream holds no block), naming frame 0.
         let r = compare_audio(&movie, 1, &opts);
         assert!(
-            matches!(&r.outcome, AudioOutcome::Unsupported(e) if e.layer() == Layer::Audio),
+            matches!(&r.outcome, AudioOutcome::Ours(e)
+                if e.layer() == Layer::Audio && e.frame() == Some(0)),
             "{}",
             r.line("m")
         );
-        assert_eq!(r.verdict(), Verdict::Unsupported);
+        assert_eq!(r.verdict(), Verdict::Error);
         opts.reference = Some(RefCommand::new("/bin/sh", ["-c", "exit 4"]));
         let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
         assert!(
@@ -2138,6 +2147,10 @@ mod tests {
             }
             fn sample_rate(&self) -> u32 {
                 48_000
+            }
+            fn reset(&mut self) {}
+            fn stated_samples(&self) -> u64 {
+                0
             }
         }
         let (_s, movie, opts) = audio_setup(&f32le(&reference_sound()), None);
