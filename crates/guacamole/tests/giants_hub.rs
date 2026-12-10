@@ -3678,7 +3678,7 @@ fn dreadbeards_table_music_round_a_quit_a_loss_and_a_win() {
         if g.board.as_deref() == Some(cards::LOST) {
             assert!(after.iter().any(|n| n == CARD_MUSIC), "{g:?}: {after:?}");
         } else {
-            assert_eq!(after, [bed.clone()], "{g:?}");
+            assert_eq!(after, std::slice::from_ref(&bed), "{g:?}");
         }
     }
     println!("load at end: {}", load());

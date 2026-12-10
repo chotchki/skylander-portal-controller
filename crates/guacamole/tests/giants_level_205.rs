@@ -9565,7 +9565,6 @@ fn bed_going_out(room: CardRoom, flags: [Option<i32>; 4]) -> &'static str {
 /// watcher's own bed started as he came out and not before, the room's bed
 /// gone.
 fn assert_round(room: CardRoom, r: &RoundAGame) {
-    const INSIDE: &str = "mu_205_v2_inside";
     assert!(r.stops.is_empty(), "{:#?}", r.stops);
     if r.kind == GameKind::Tutorial {
         assert!(
