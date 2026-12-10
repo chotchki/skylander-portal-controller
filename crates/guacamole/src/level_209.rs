@@ -910,6 +910,11 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.1690",
     },
     crate::off_list::Excused {
+        what: "Lock_Template_6",
+        why: "played with the lock feature",
+        owner: "AS.2661",
+    },
+    crate::off_list::Excused {
         what: "Lock_Template_7",
         why: "played with the lock feature",
         owner: "AS.2661",
