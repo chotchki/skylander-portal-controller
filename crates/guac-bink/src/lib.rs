@@ -14,17 +14,24 @@
 //!
 //! What exists today is the scaffold (AW.7): the container, the bit reader, the
 //! frame type, the decoder seams (both refuse every stream until their lanes
-//! land) and, under `test-fixtures`, the writers and the tables check.
+//! land) and, under `test-fixtures`, the writers and the tables check. Under
+//! `harness` (AW.8), the comparison against a reference decoder: [`compare`]
+//! is pure, [`harness`] runs the reference and reads the file, the one place
+//! in the crate with I/O, which nothing that ships turns on.
 
 #![forbid(unsafe_code)]
 
 pub mod audio;
 pub mod bits;
+#[cfg(any(test, feature = "harness"))]
+pub mod compare;
 pub mod container;
 mod error;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures;
 pub mod frame;
+#[cfg(feature = "harness")]
+pub mod harness;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod tables;
 pub mod video;

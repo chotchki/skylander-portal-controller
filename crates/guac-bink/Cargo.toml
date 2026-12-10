@@ -7,7 +7,8 @@ publish.workspace = true
 # A Bink decoder of our own (openspec AW), written from docs/native/bink/ and
 # nothing else: the container of both families, Bink Audio's DCT variant, Bink 1
 # and Bink 2 video. Pure: it takes bytes the caller read and does no I/O, no
-# `unsafe` and has no dependencies (design decisions 2 and 3).
+# `unsafe` and has no dependencies (design decisions 2 and 3). The one
+# exception is the `harness` feature below, which nothing that ships turns on.
 [lib]
 name = "guac_bink"
 path = "src/lib.rs"
@@ -15,12 +16,21 @@ path = "src/lib.rs"
 doctest = false
 
 [dev-dependencies]
-# Itself, with the writers on: the integration tests (tests/properties.rs) build
-# their movies with them, and without this `cargo test --workspace` (the
-# pre-push) would skip a test gated on the feature. Nothing outside the crate.
-guac-bink = { path = ".", features = ["test-fixtures"] }
+# Itself, with the writers and the harness on: the integration tests
+# (tests/properties.rs) build their movies with the writers, and without this
+# `cargo test --workspace` (the pre-push) would skip tests gated on either
+# feature. Nothing outside the crate.
+guac-bink = { path = ".", features = ["test-fixtures", "harness"] }
 
 [features]
 # The bit writer, the container writer and the tables check, for tests here and
 # in other crates' tests. Nothing that ships turns it on.
 test-fixtures = []
+# The comparison harness (AW.8): our decode against a reference program's over
+# a pipe. It spawns processes and reads files, so it stays off the shipping
+# path; the disc tests and examples/bink_cmp.rs use it.
+harness = []
+
+[[example]]
+name = "bink_cmp"
+required-features = ["harness"]
