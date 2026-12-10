@@ -2329,8 +2329,11 @@ mod tests {
     #[test]
     fn an_unwritten_decoder_is_unsupported_before_the_reference_starts() {
         // The reference is missing; were it started first the answer would
-        // be "would not start".
-        let (_s, movie, mut opts) = setup(&[]);
+        // be "would not start". Bink 1 opens since AW.10, so the refusal is
+        // its alpha flag's, which stays refused by name.
+        let (s, _, mut opts) = setup(&[]);
+        let alpha = video_spec(Family::Bink1, b'i', &SEEDS).video_flags(1 << 20);
+        let movie = s.put("alpha.bik", &alpha.build());
         opts.reference = Some(RefCommand::new("/nonexistent/guac-bink-ref", ["x"]));
         let r = compare_video(&movie, &opts);
         let VideoOutcome::Unsupported(e) = &r.outcome else {

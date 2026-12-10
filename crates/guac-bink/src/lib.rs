@@ -13,9 +13,12 @@
 //! picture (design decision 4), and so is every range the API hands out.
 //! Anything else is an [`Error`] naming the layer, the field and where.
 //!
-//! What exists today is the scaffold (AW.7): the container, the bit reader, the
-//! frame type, the decoder seams (both refuse every stream until their lanes
-//! land) and, under `test-fixtures`, the writers and the tables check. Under
+//! The scaffold (AW.7) is the container, the bit reader, the frame type, the
+//! decoder seams (each refuses, by name, a revision whose decoder isn't
+//! written yet; `video::open` and `audio::open` are the list) and, under
+//! `test-fixtures`, the writers and the tables check. [`audio_dct`] is Bink
+//! Audio's DCT decoder (AW.9), [`video1`] the Bink 1 revision `i` decoder
+//! (AW.10) and [`colour`] a decoded frame as RGBA for a player (AW.17). Under
 //! `harness` (AW.8), the comparison against a reference decoder: [`compare`]
 //! is pure, [`harness`] runs the reference and reads the file, the one place
 //! in the crate with I/O, which nothing that ships turns on.
@@ -38,6 +41,7 @@ pub mod harness;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod tables;
 pub mod video;
+pub mod video1;
 
 pub use audio::AudioDecoder;
 pub use container::{AudioPacket, FrameEntry, FrameParts, Header, Seconds, Track};

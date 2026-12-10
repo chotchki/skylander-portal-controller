@@ -1,6 +1,7 @@
-//! The video decoders' seam: one trait, and [`open`] picking the decoder a
-//! header's family and revision need. No decoder exists yet, so `open` refuses
-//! every one by name; the decoder lanes (AW.10 to AW.14) fill in their arm.
+//! The video decoders' seam: one trait, and [`open`] handing a header to the
+//! decoder its family and revision need. A revision whose decoder isn't
+//! written yet is refused by name ([`Kind::Unsupported`]); the match arms in
+//! `open` are the list.
 
 use crate::container::Header;
 use crate::error::{Error, Family, Kind, Layer};
@@ -30,7 +31,7 @@ pub trait VideoDecoder: Send {
 /// naming the one that isn't written yet.
 pub fn open(header: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
     let (layer, what) = match (header.family(), header.revision()) {
-        (Family::Bink1, b'i') => (Layer::Video1, "Bink 1 revision i video, not written yet"),
+        (Family::Bink1, b'i') => return crate::video1::open(header),
         (Family::Bink2, b'f') => (Layer::Video2, "Bink 2 revision f video, not written yet"),
         (Family::Bink2, b'g') => (Layer::Video2, "Bink 2 revision g video, not written yet"),
         (Family::Bink2, b'i') => (Layer::Video2, "Bink 2 revision i video, not written yet"),
@@ -56,9 +57,16 @@ mod tests {
     use crate::fixtures::{FrameSpec, Movie};
 
     #[test]
+    fn bink_1_revision_i_opens_its_decoder() {
+        let bytes = Movie::new(Family::Bink1, b'i', 16, 16)
+            .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+            .build();
+        assert!(open(&Header::read(&bytes, bytes.len() as u64).unwrap()).is_ok());
+    }
+
+    #[test]
     fn every_family_and_revision_is_refused_by_name_today() {
         for (family, rev, layer, name) in [
-            (Family::Bink1, b'i', Layer::Video1, "Bink 1 revision i"),
             (Family::Bink2, b'f', Layer::Video2, "Bink 2 revision f"),
             (Family::Bink2, b'g', Layer::Video2, "Bink 2 revision g"),
             (Family::Bink2, b'i', Layer::Video2, "Bink 2 revision i"),
