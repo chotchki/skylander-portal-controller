@@ -3639,14 +3639,14 @@ fn music_at(played: &Played, at: u32) -> Vec<String> {
 
 /// openspec AS.2243: the hub's card table serves its game through the same
 /// `CardGame_Setup.ai`, so its music by the plays list, round a quit, a lost
-/// and a won game of Dreadbeard's: before the first, the hub's own bed;
+/// and a won game of the hub's card pirate's: before the first, the hub's own bed;
 /// each game's board music from its board (60 steps on); after each game's
 /// end (120 steps on)
 /// the bed from before the board back and the board music gone, but after a
 /// loss, whose replay is a game of its own and keeps the board music.
 #[test]
 #[ignore = "reads the Giants dump"]
-fn dreadbeards_table_music_round_a_quit_a_loss_and_a_win() {
+fn the_hub_pirates_table_music_round_a_quit_a_loss_and_a_win() {
     println!("load at start: {}", load());
     let played = dreadbeards_games(
         &[

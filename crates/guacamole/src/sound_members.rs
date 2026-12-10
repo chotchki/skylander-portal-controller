@@ -851,8 +851,10 @@ impl ScriptWorld {
             // Sound info read as a sequence for whether it loops: its
             // record's loop bit, the one its copies play by (openspec
             // AS.2243: `CardGame_Setup.ai` plays the music from before the
-            // board again at the game's end only when it loops). An object
-            // the book doesn't know as a sound goes on to the rest.
+            // board again at the game's end only when it loops; `Combat.ai`
+            // #805 asks it of a creature's `unstoppable sounds` to prune the
+            // finished one-shots). An object the book doesn't know as a sound
+            // goes on to the rest.
             Member::SeqLooping => {
                 let Some(Value::Object(o)) = at.receiver else {
                     return None;

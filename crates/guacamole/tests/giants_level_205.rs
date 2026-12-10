@@ -9178,7 +9178,8 @@ struct GameMusic {
 }
 
 /// Which game a card pirate deals ([`pirates_games`]): with the starter
-/// stones given, a game dealt through the hand select; or Fangs' first
+/// stones given, a game dealt through the hand select; or the card house
+/// pirate's first
 /// game on a fresh save, the tutorial, in a story session (no hand select).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum GameKind {
@@ -9213,7 +9214,7 @@ fn pirates_games(
         assert!(given, "the starter stones given");
     }
     // The story session served as the TV serves it (`fangs_games_with`'s),
-    // for Fangs' first game, the tutorial.
+    // for the card house pirate's first game, the tutorial.
     let mut session = (kind == GameKind::Tutorial)
         .then(|| guacamole::story_save::Session::new(Some("01FANGSHOST".into())));
     let mut serve = |run: &mut Run| {
@@ -9390,7 +9391,7 @@ fn out_of_the_room(run: &mut Run, stops: &mut Vec<String>, controller: &str, set
 /// Where a card pirate's games are played for their music (openspec
 /// AS.2243): the card house's Fangs, or the boathouse pirate
 /// (`CardGame_Chance`) in the room through the dock's door
-/// (`Interior_Controller_7`, the one chotchki warped in by), before Cali's
+/// (`Interior_Controller_7`, the one chotchki warped in by), before the
 /// galleon scene takes him off (`205_Kali.ai` sets `BoatmasterState` 2,
 /// which his room's scene removes him on).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -9430,7 +9431,7 @@ fn round_a_game(
             let AtTheCardHouse {
                 mut run, mut stops, ..
             } = to_the_card_house();
-            // Into the house at its door, as Fangs' games walk in.
+            // Into the house at its door, as the house pirate's games walk in.
             for _ in 0..600 {
                 if run.hero().pivot.y < -300.0 {
                     break;
@@ -9493,7 +9494,7 @@ fn round_a_game(
     }
     let inside = music_now(&run);
     if leave && room == CardRoom::House {
-        // The house's key taken, as the walk on from Fangs' win takes it:
+        // The house's key taken, as the walk on from the house pirate's win takes it:
         // its gate's killer (`Gate_Killer(1)`) goes with it and the spike
         // gate across the house's way out with that.
         let key = Vec3::new(357.5, -304.3, 286.2);
@@ -9609,6 +9610,21 @@ fn assert_board_and_after(room: CardRoom, r: &RoundAGame) {
     assert!((first..first + 10).contains(&from), "{from} for {first}");
     let (_, at_board) = r.music.at_board.as_ref().expect("a board");
     assert!(playing(at_board, INSIDE).is_some(), "{at_board:?}");
+    // No step without music from the first game's start to the games' end:
+    // a stretch a kid hears as the music gone (openspec AS.2243's review).
+    let silent: Vec<u32> = r
+        .music
+        .trail
+        .iter()
+        .filter(|(_, m)| m.is_empty())
+        .map(|(s, _)| *s)
+        .collect();
+    assert!(
+        silent.is_empty(),
+        "no music at {} steps, from {:?}",
+        silent.len(),
+        silent.first()
+    );
     assert_eq!(playing(&r.inside, CARD_MUSIC), None, "{:?}", r.inside);
     assert!(
         playing(&r.inside, INSIDE).is_some_and(|v| v > 50.0),
@@ -9643,13 +9659,13 @@ fn assert_board_and_after(room: CardRoom, r: &RoundAGame) {
     );
 }
 
-/// openspec AS.2243: Fangs' game in the card house (dealt, the starter
+/// openspec AS.2243: the card house pirate's game (dealt, the starter
 /// stones given) quit at the player's first pick, the music a kid hears
 /// round it by the plays list: the house's bed faded under the hand select,
 /// the board music from the board, the house's bed back after (the base
 /// bench, missing the card streams' sounds, played the deck's bed inside).
 /// He isn't walked out: the house's spike gate
-/// (`Spike_Gate_Wooden_Template(5)`) stands across its way out until Fangs'
+/// (`Spike_Gate_Wooden_Template(5)`) stands across its way out until the pirate's
 /// outro after his first game won wakes its killer.
 #[test]
 #[ignore = "reads the Giants dump"]
@@ -9716,7 +9732,7 @@ const STRONG_TILL_WON: [(Option<cards::Policy>, u32); 6] = [
     (Some(cards::Policy::Strong), 11),
 ];
 
-/// openspec AS.2243: Fangs' first game on a fresh save, the tutorial (no
+/// openspec AS.2243: the card house pirate's first game on a fresh save, the tutorial (no
 /// hand select), won in a story session and through his loot and outro:
 /// the board music from the board, the house's bed after, and, the house's
 /// key taken (its way out's spike gate goes with it), the bed the watcher
