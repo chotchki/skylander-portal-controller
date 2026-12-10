@@ -1,0 +1,424 @@
+//! Level 210 on the dump (openspec AS.2846-2850, AS.2854): the opening
+//! played and skipped, a figure lifted and swapped during it, the first
+//! post's swap, and the driven way from the start through Setup_001 to the
+//! terrace its jump pad throws him onto, with the quit's save there.
+
+use guac_motion::seam::Vec3;
+use guac_motion::stick::Stick;
+use guac_script::{Mode, Value};
+use guac_server::saves::SaveValues;
+use guacamole::script_engine::Pad;
+use guacamole::story_save::{self, Session};
+
+mod common;
+#[path = "drive_lists/level_210.rs"]
+mod drive_lists;
+
+use common::*;
+
+const LEVEL: &str = guacamole::level_210::LEVEL;
+const INTRO: &str = "210_Intro_IGC";
+const POST: &str = "Cutscene_WorldSwapper";
+const TRIGGER: &str = "Setup_001_Trigger(1)";
+const SETUP_001: &str = "Setup_001_Controller";
+const ATTACK: &str = "Town Attack CS";
+const EXIT: &str = "Westminster Exit";
+const PAD: &str = "PvP_JumpPad_VIllage_Activate";
+/// The terrace's west side, 13 m on from where the pad sets him down.
+const TERRACE_WEST: Vec3 = Vec3::new(29.4, -9.6, -226.3);
+/// The level's start marker (`_LevelInit`), where the opening hands over.
+const START: Vec3 = Vec3::new(63.732, -12.731, -108.652);
+const HOST: &str = "01HOSTPROFILE";
+
+fn setup() -> Setup {
+    Setup {
+        interface: true,
+        props: true,
+        sounds: true,
+        posed_rigs: true,
+        static_nodes: true,
+        lightning: true,
+        ..Setup::default()
+    }
+}
+
+fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, actions: [bool; 4]) {
+    run.bench.pads[0] = Pad {
+        stick,
+        actions,
+        connected: true,
+    };
+    stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+}
+
+fn still(run: &mut Run, stops: &mut Vec<String>, actions: [bool; 4]) {
+    step(run, stops, Stick::new(0.0, 0.0), actions);
+}
+
+fn joined_210(stops: &mut Vec<String>) -> Run {
+    let (mut run, _) = run_on_level(Mode::Play, LEVEL, setup());
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    run
+}
+
+fn global(run: &Run, name: &str) -> Option<Value> {
+    let g = run.vm.program().global_named(name)?;
+    run.vm.global_peek(g).map(|v| run.vm.value(v))
+}
+
+fn intro_over(run: &Run) -> bool {
+    run.vm.removed(run.placement(INTRO))
+        && cutscene_name(run).is_none()
+        && !guacamole::anchors::scene_holds(&run.vm)
+}
+
+fn on_the_terrace(run: &Run) -> bool {
+    let h = run.hero();
+    h.pivot.y > -10.5 && h.pivot.x < 44.0 && h.footing.supported
+}
+
+/// A question up `asked` steps answered yes as the TV's modal answers it
+/// once a kid has read it for `after`; the count to carry.
+fn answer_after(run: &mut Run, asked: u32, after: u32) -> u32 {
+    let Some(p) = guacamole::prompt::up(&run.vm, &run.world) else {
+        return 0;
+    };
+    if asked + 1 < after {
+        return asked + 1;
+    }
+    assert!(
+        run.with_host(|vm, host| guacamole::prompt::answer(vm, host, &p, true))
+            .unwrap_or_else(|h| panic!("the answer: {h}"))
+    );
+    0
+}
+
+/// The HUD back, him on the ground, and a full stick walks him 3 m or more.
+fn walks_on(run: &mut Run, stops: &mut Vec<String>) {
+    for _ in 0..120 {
+        still(run, stops, [false; 4]);
+    }
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "the HUD back"
+    );
+    assert!(run.hero().footing.supported, "on the ground");
+    let at = run.hero().pivot;
+    for _ in 0..300 {
+        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    let moved = run.hero().pivot.distance(at);
+    println!("walked {moved:.2} m from {at}");
+    assert!(moved > 3.0, "{moved}");
+}
+
+/// What the opening came to: its scenes' cast, how long he hung in them,
+/// the step it ended.
+struct Opening {
+    cast: Vec<String>,
+    hung: u32,
+    ended: Option<u32>,
+}
+
+/// The opening stepped to its end, △ tapped every 20 steps from step 130
+/// when `skip`; `during` run on each step first.
+fn opening(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    skip: bool,
+    during: &mut dyn FnMut(&mut Run, &mut Vec<String>),
+) -> Opening {
+    let mut o = Opening {
+        cast: Vec::new(),
+        hung: 0,
+        ended: None,
+    };
+    for k in 0..6000u32 {
+        during(run, stops);
+        still(
+            run,
+            stops,
+            [false, false, false, skip && k > 130 && k % 20 == 10],
+        );
+        o.hung += u32::from(run.hero().hung);
+        for a in scene_actors(run).into_iter().flatten() {
+            if !o.cast.contains(&a) {
+                o.cast.push(a);
+            }
+        }
+        if k > 200 && intro_over(run) {
+            o.ended = Some(run.steps);
+            break;
+        }
+    }
+    println!(
+        "cast {:?}, hung {} steps, over at {:?}: {}",
+        o.cast,
+        o.hung,
+        o.ended,
+        run.hero().pivot
+    );
+    o
+}
+
+/// openspec AS.2846: the opening (`210_Intro_IGC`, on `scripts::INTROS`)
+/// played to its end: the pod lands Flynn and Cali beside him, the world
+/// flat (`Global_World_State` 1), and it hands him over by the level's
+/// start on his feet with the HUD back; Flynn and Cali stay at their start
+/// places. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_opening_plays_to_its_end_and_hands_him_over() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = joined_210(&mut stops);
+    let o = opening(&mut run, &mut stops, false, &mut |_, _| {});
+    let ended = o.ended.expect("it ends");
+    assert!(ended > 1500, "played, not skipped: {ended}");
+    for who in ["Flynn_NPC", "Cali_NPC", "210_Intro_Lander"] {
+        assert!(o.cast.iter().any(|a| a == who), "{who} in its scenes");
+    }
+    assert!(o.hung > 500, "held in its scenes: {}", o.hung);
+    assert_eq!(global(&run, "Global_World_State"), Some(Value::Int(1)));
+    let at = run.hero().pivot;
+    assert!(at.distance(START) < 6.0, "by the start: {at}");
+    for who in ["Flynn_Start", "Cali_Start"] {
+        assert!(!run.vm.removed(run.placement(who)), "{who} stays");
+    }
+    walks_on(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.2846: the opening skipped by △ hands him over as its end
+/// does, the world flat. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_opening_skipped_by_triangle_hands_him_over() {
+    let mut stops = Vec::new();
+    let mut run = joined_210(&mut stops);
+    let o = opening(&mut run, &mut stops, true, &mut |_, _| {});
+    let ended = o.ended.expect("it ends");
+    assert!(ended < 600, "skipped: {ended}");
+    assert_eq!(global(&run, "Global_World_State"), Some(Value::Int(1)));
+    let at = run.hero().pivot;
+    assert!(at.distance(START) < 6.0, "by the start: {at}");
+    walks_on(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// openspec AS.2846: his figure lifted off the portal 600 steps into the
+/// opening and put back 2 s later, then swapped for another 500 steps on:
+/// the opening plays on to its end and hands the swapped hero over on his
+/// feet. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_figure_lifted_and_swapped_during_the_opening_is_handed_over() {
+    let mut stops = Vec::new();
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL,
+        Setup {
+            spare: Some(HEX),
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let first = run.hero;
+    let mut k = 0u32;
+    let o = opening(&mut run, &mut stops, false, &mut |run, _| {
+        k += 1;
+        match k {
+            600 => run.deactivate().map(drop).unwrap_or_else(|h| panic!("{h}")),
+            720 => run.join().unwrap_or_else(|h| panic!("{h}")),
+            1220 => run.swap_to().unwrap_or_else(|h| panic!("{h}")),
+            _ => {}
+        }
+    });
+    assert!(k > 1220, "the swap made before its end: {k}");
+    assert!(o.ended.is_some(), "it ends");
+    assert_ne!(run.hero, first, "the swapped hero");
+    let at = run.hero().pivot;
+    assert!(at.distance(START) < 8.0, "by the start: {at}");
+    walks_on(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// openspec AS.2849: past the opening (skipped), the first post talked to
+/// from 3.4 m: its question answered yes plays its scene, which swaps the
+/// world real (`Global_World_State` 0, `First_Transition_Done` 1), tells the
+/// village's manager and takes the post off. △ held through the scene
+/// doesn't cut it short (the scene's own `skippable` is 0). Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_first_post_swaps_the_world_real() {
+    let mut lengths = Vec::new();
+    for skip in [false, true] {
+        let mut stops = Vec::new();
+        let mut run = joined_210(&mut stops);
+        let o = opening(&mut run, &mut stops, true, &mut |_, _| {});
+        assert!(o.ended.is_some(), "the opening ends");
+        run.put(Vec3::new(80.8, -15.5, -149.0), 180.0);
+        let (mut asked, mut began, mut ended) = (0, None, None);
+        for k in 0..2400u32 {
+            asked = answer_after(&mut run, asked, 90);
+            let up = cutscene_name(&run).is_some();
+            let tri = if began.is_some() {
+                skip && k % 20 == 10
+            } else {
+                !up && k % 20 == 10
+            };
+            still(&mut run, &mut stops, [false, false, false, tri]);
+            if began.is_none() && cutscene_name(&run).is_some() {
+                began = Some(run.steps);
+            }
+            if began.is_some()
+                && run.vm.removed(run.placement(POST))
+                && !guacamole::anchors::scene_holds(&run.vm)
+                && cutscene_name(&run).is_none()
+            {
+                ended = Some(run.steps);
+                break;
+            }
+        }
+        let (b, e) = (began.expect("its scene"), ended.expect("its end"));
+        println!("skip {skip}: the post's scene {b}..{e}");
+        lengths.push(e - b);
+        assert_eq!(global(&run, "Global_World_State"), Some(Value::Int(0)));
+        assert_eq!(global(&run, "First_Transition_Done"), Some(Value::Int(1)));
+        walks_on(&mut run, &mut stops);
+        assert!(stops.is_empty(), "{stops:#?}");
+    }
+    assert!(
+        lengths[1] + 30 >= lengths[0],
+        "△ didn't shorten it: {lengths:?}"
+    );
+}
+
+/// The run [`drive_lists`] plays: as [`joined_210`], with the host's story
+/// session served from the first step and a stored save loaded at its
+/// start holding the six story adventures before 210 done, as a save past
+/// 209 holds them. The stored save is a first run's quit save with those
+/// six adventures' `level flags` set.
+fn saved_run(stops: &mut Vec<String>) -> (Run, Session) {
+    let (layout, mut values) = {
+        let (mut run, mut session) = served_run(Session::new(Some(HOST.into())), stops);
+        let (layout, values) = quit_save(&mut run, &mut session);
+        (layout, values)
+    };
+    let flags = values.params.get_mut("level flags").expect("level flags");
+    for (i, a) in values.adventures.iter().enumerate() {
+        if BEFORE_210.iter().any(|p| a.starts_with(p)) {
+            flags[i] |= 1;
+        }
+    }
+    let mut session = Session::new(Some(HOST.into()));
+    session.stored = Some((layout, values));
+    let (run, session) = served_run(session, stops);
+    assert_eq!(session.report.start.as_deref(), Some("stored"));
+    (run, session)
+}
+
+/// The six story adventures before 210, by their titles' prefixes.
+const BEFORE_210: [&str; 6] = [
+    "Level_213_",
+    "Level_214_",
+    "Level_201_",
+    "Level_205_",
+    "Level_208_",
+    "Level_209_",
+];
+
+/// 210 started with `session` served from its first step, joined.
+fn served_run(mut session: Session, stops: &mut Vec<String>) -> (Run, Session) {
+    let (mut run, _) = run_on_level(Mode::Play, LEVEL, setup());
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+        serve(&mut run, &mut session);
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..30 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+        serve(&mut run, &mut session);
+    }
+    (run, session)
+}
+
+/// The story session served one step, its writes kept at once.
+fn serve(run: &mut Run, session: &mut Session) {
+    let mut spawn = guacamole::scripts::headless_spawner(1 << 50);
+    let mut engine = guacamole::script_engine::NoEngine;
+    let mut host = guacamole::scripts::WorldHost {
+        world: &mut run.world,
+        engine: &mut engine,
+        generator: &mut run.generator,
+        spawn: &mut spawn,
+    };
+    story_save::serve(&mut run.vm, &mut host, session, LEVEL).unwrap_or_else(|h| panic!("{h}"));
+    if session.take_write().is_some() {
+        session.written(&mut run.world.save, Ok(()));
+    }
+}
+
+/// The phone's quit where he stands: the pause menu's save off the run, and
+/// its layout.
+fn quit_save(run: &mut Run, session: &mut Session) -> (String, SaveValues) {
+    let mut spawn = guacamole::scripts::headless_spawner(1 << 50);
+    let mut engine = guacamole::script_engine::NoEngine;
+    let mut host = guacamole::scripts::WorldHost {
+        world: &mut run.world,
+        engine: &mut engine,
+        generator: &mut run.generator,
+        spawn: &mut spawn,
+    };
+    assert!(
+        story_save::quit_save_run(&mut run.vm, &mut host, session),
+        "the quit's save"
+    );
+    let (who, layout, values) = session.take_write().expect("the quit's save");
+    assert_eq!(who, HOST);
+    (layout, values)
+}
+
+/// The titles of the adventures `values` hold done, in the save's order.
+fn done_titles(values: &SaveValues) -> Vec<&str> {
+    values
+        .adventures
+        .iter()
+        .filter(|a| story_save::done(values, a))
+        .map(String::as_str)
+        .collect()
+}
+
+/// openspec AS.2854: the quit's save made during the opening, with six
+/// adventures done, resumes at hub stage 1 (210 not done), where Flynn
+/// offers 210. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_quit_during_the_opening_resumes_at_the_hub() {
+    let mut stops = Vec::new();
+    let (mut run, mut session) = saved_run(&mut stops);
+    for _ in 0..600 {
+        still(&mut run, &mut stops, [false; 4]);
+        serve(&mut run, &mut session);
+    }
+    assert!(cutscene_name(&run).is_some(), "in the opening");
+    let (_, quit) = quit_save(&mut run, &mut session);
+    println!("the quit's save: done {:?}", done_titles(&quit));
+    assert_eq!(done_titles(&quit).len(), 6, "six done");
+    assert!(
+        !story_save::done(&quit, "Level_210_Wilikins"),
+        "210 not done"
+    );
+    assert_eq!(
+        story_save::resume(Some(&quit)),
+        story_save::Resume::Hub("level_hub_2_stage_1".into())
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
