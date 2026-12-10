@@ -4374,6 +4374,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guac-bink"
+version = "0.1.0"
+dependencies = [
+ "guac-bink",
+]
+
+[[package]]
 name = "guac-drive"
 version = "0.1.0"
 dependencies = [

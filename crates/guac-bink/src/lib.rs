@@ -1,0 +1,36 @@
+//! A Bink decoder of our own (openspec AW): the container both families share,
+//! Bink Audio, Bink 1 video and Bink 2 video, written from the pages under
+//! docs/native/bink/ and from nothing else (design decision 1; the README there
+//! says what that is and isn't).
+//!
+//! Pure and pull-shaped (design decision 3). The caller reads the file:
+//! [`Header::read`] takes a prefix and answers with the header or the prefix
+//! length it needs, [`Header::frame_range`] says which bytes make frame `i`,
+//! and [`Header::split_frame`] cuts them into one audio packet a track and the
+//! video packet, which go to a decoder from [`video::open`] or [`audio::open`].
+//! No I/O, no `unsafe`, no dependencies; every allocation is bounded by the
+//! input or by the declared picture (design decision 4), and anything else is
+//! an [`Error`] naming the layer, the field and where.
+//!
+//! What exists today is the scaffold (AW.7): the container, the bit reader, the
+//! frame type, the decoder seams (both refuse every stream until their lanes
+//! land) and, under `test-fixtures`, the writers and the tables check.
+
+#![forbid(unsafe_code)]
+
+pub mod audio;
+pub mod bits;
+pub mod container;
+mod error;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod fixtures;
+pub mod frame;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod tables;
+pub mod video;
+
+pub use audio::AudioDecoder;
+pub use container::{AudioPacket, FrameEntry, FrameParts, Header, Seconds, Track};
+pub use error::{At, Error, Family, Kind, Layer};
+pub use frame::{Frame, Plane};
+pub use video::VideoDecoder;

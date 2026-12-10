@@ -1,0 +1,1230 @@
+//! The container both families share, as docs/native/bink/container.md lays it
+//! out: the fixed header, the three track tables, the frame index, and a
+//! frame's split into one audio packet a track and the video packet.
+//!
+//! Pull-shaped (design decision 3): [`Header::read`] takes a prefix of the file
+//! and answers with the header or with the prefix length it needs; the caller
+//! reads each frame's bytes from [`Header::frame_range`] and hands them to
+//! [`Header::split_frame`]. Every refusal on the page is checked before anything
+//! sized by the file is allocated, and the one allocation sized by the file
+//! (the track list and the index) waits until the prefix holds those bytes, so
+//! it never exceeds the input.
+
+use std::ops::Range;
+
+use crate::error::{Error, Family, Kind, Layer};
+
+/// Frames a file may declare: FFmpeg's own bound (container.md, What a reader
+/// refuses).
+pub const MAX_FRAMES: u32 = 1_000_000;
+/// Audio tracks a file may declare, same source.
+pub const MAX_TRACKS: u32 = 256;
+/// Width and height cap, ours (design decision 4): nothing on the discs passes
+/// 1280 by 720.
+pub const MAX_DIMENSION: u32 = 4096;
+
+/// Track flag: the DCT variant; clear means RDFT (container.md, track flags).
+pub const TRACK_DCT: u16 = 0x1000;
+/// Track flag: stereo; clear means mono.
+pub const TRACK_STEREO: u16 = 0x2000;
+
+// Byte offsets of the fixed header's fields (container.md, Header), public so
+// a test can break one.
+pub const AT_SIZE: usize = 4;
+pub const AT_FRAMES: usize = 8;
+pub const AT_LARGEST: usize = 12;
+pub const AT_FRAMES_AGAIN: usize = 16;
+pub const AT_WIDTH: usize = 20;
+pub const AT_HEIGHT: usize = 24;
+pub const AT_RATE_NUM: usize = 28;
+pub const AT_RATE_DEN: usize = 32;
+pub const AT_VIDEO_FLAGS: usize = 36;
+pub const AT_TRACKS: usize = 40;
+pub const AT_EXTRA: usize = 44;
+/// The fixed part's length without the extra word.
+pub const FIXED_LEN: usize = 44;
+
+/// Whether a header carries the extra word at byte 44: `KB2` revisions `i`,
+/// `j`, `k` and `BIK` revision `k` (container.md, Header).
+pub fn has_extra_word(family: Family, revision: u8) -> bool {
+    match family {
+        Family::Bink2 => matches!(revision, b'i' | b'j' | b'k'),
+        Family::Bink1 => revision == b'k',
+    }
+}
+
+/// The revisions a page exists for (container.md, What a reader refuses: "a
+/// revision the decoder has no page for"): Bink 1 `i` (video1.md), Bink 2 `f`,
+/// `g` and `i`.
+pub fn is_supported(family: Family, revision: u8) -> bool {
+    match family {
+        Family::Bink1 => revision == b'i',
+        Family::Bink2 => matches!(revision, b'f' | b'g' | b'i'),
+    }
+}
+
+/// One audio track's three table entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Track {
+    largest_decoded: u32,
+    sample_rate: u16,
+    flags: u16,
+    id: u32,
+}
+
+impl Track {
+    /// The largest decoded packet, in bytes of 16-bit PCM over all channels.
+    pub fn largest_decoded_packet(&self) -> u32 {
+        self.largest_decoded
+    }
+
+    /// Hz.
+    pub fn sample_rate(&self) -> u32 {
+        u32::from(self.sample_rate)
+    }
+
+    /// The raw flags; [`is_dct`](Self::is_dct) and [`is_stereo`](Self::is_stereo)
+    /// read the two the container page defines.
+    pub fn flags(&self) -> u16 {
+        self.flags
+    }
+
+    /// The game's language key, not the track's position (container.md).
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn is_dct(&self) -> bool {
+        self.flags & TRACK_DCT != 0
+    }
+
+    pub fn is_stereo(&self) -> bool {
+        self.flags & TRACK_STEREO != 0
+    }
+
+    pub fn channels(&self) -> u16 {
+        if self.is_stereo() { 2 } else { 1 }
+    }
+}
+
+/// A time in seconds as an exact fraction, kept in lowest terms so equal times
+/// compare equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Seconds {
+    num: u64,
+    den: u64,
+}
+
+impl Seconds {
+    fn new(num: u64, den: u64) -> Self {
+        let g = gcd(num, den).max(1);
+        Seconds {
+            num: num / g,
+            den: den / g,
+        }
+    }
+
+    pub fn numerator(&self) -> u64 {
+        self.num
+    }
+
+    pub fn denominator(&self) -> u64 {
+        self.den
+    }
+
+    pub fn as_f64(&self) -> f64 {
+        self.num as f64 / self.den as f64
+    }
+}
+
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// One frame's place in the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameEntry {
+    pub index: u32,
+    /// The frame's bytes in the file, audio packets included.
+    pub range: Range<u64>,
+    pub keyframe: bool,
+}
+
+/// One track's packet in a frame: the decoded-size word and the audio
+/// bitstream after it. audio.md's bit reader starts at the word (it is the
+/// packet's first 32-bit field), so [`bytes`](Self::bytes) keeps it;
+/// [`data`](Self::data) is what follows. Either way a 32-bit alignment lands
+/// on the same bits, the word being 32 bits long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioPacket<'a> {
+    /// From the decoded-size word to the packet's end, at least 4 bytes.
+    bytes: &'a [u8],
+}
+
+impl<'a> AudioPacket<'a> {
+    /// A packet from its bytes, the decoded-size word first; `None` under 4
+    /// bytes.
+    pub fn new(bytes: &'a [u8]) -> Option<Self> {
+        (bytes.len() >= 4).then_some(AudioPacket { bytes })
+    }
+
+    /// Bytes of 16-bit PCM this packet decodes to, all channels together.
+    pub fn decoded_bytes(&self) -> u32 {
+        le32(self.bytes, 0)
+    }
+
+    /// Samples a channel the packet yields: decoded bytes over 2 and over the
+    /// channel count (container.md, A frame).
+    pub fn samples_per_channel(&self, channels: u16) -> u32 {
+        self.decoded_bytes() / 2 / u32::from(channels.max(1))
+    }
+
+    /// The whole packet, the decoded-size word included.
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// The audio bitstream after the decoded-size word.
+    pub fn data(&self) -> &'a [u8] {
+        &self.bytes[4..]
+    }
+}
+
+/// A frame split into its packets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameParts<'a> {
+    audio: Vec<Option<AudioPacket<'a>>>,
+    video: &'a [u8],
+}
+
+impl<'a> FrameParts<'a> {
+    /// Track `k`'s packet (header order), `None` when the frame carries no
+    /// audio for it or there is no track `k`.
+    pub fn audio(&self, k: usize) -> Option<AudioPacket<'a>> {
+        self.audio.get(k).copied().flatten()
+    }
+
+    /// One entry a track, in header order.
+    pub fn audio_packets(&self) -> &[Option<AudioPacket<'a>>] {
+        &self.audio
+    }
+
+    /// What follows the audio packets; may be empty.
+    pub fn video(&self) -> &'a [u8] {
+        self.video
+    }
+}
+
+/// A file's header, track tables and frame index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Header {
+    family: Family,
+    revision: u8,
+    size_less_8: u32,
+    frame_count: u32,
+    largest_frame: u32,
+    width: u32,
+    height: u32,
+    rate_num: u32,
+    rate_den: u32,
+    video_flags: u32,
+    extra: Option<u32>,
+    tracks: Vec<Track>,
+    /// `frame_count + 1` raw entries: bit 0 the keyframe bit, the rest the offset.
+    index: Vec<u32>,
+}
+
+fn le32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+fn le16(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+fn err(field: &'static str, kind: Kind) -> Error {
+    Error::new(Layer::Container, field, kind)
+}
+
+fn out_of_range(field: &'static str, value: u32, min: u32, max: u32, at: usize) -> Error {
+    err(
+        field,
+        Kind::OutOfRange {
+            value: i64::from(value),
+            min: i64::from(min),
+            max: i64::from(max),
+        },
+    )
+    .at_byte(at as u64)
+}
+
+impl Header {
+    /// Reads the header, the track tables and the whole frame index from a
+    /// prefix of the file. A prefix too short answers [`Kind::NeedMore`] with
+    /// the length to read from the start of the file and ask again with (at
+    /// most twice: the fixed part, then the tables and the index). Extra bytes
+    /// past what it needs are ignored.
+    pub fn read(prefix: &[u8]) -> Result<Header, Error> {
+        if prefix.len() < 4 {
+            // The longer fixed part: no valid file is shorter (an index is at
+            // least two words), and asking for 44 could mean asking again.
+            return Err(err(
+                "header",
+                Kind::NeedMore {
+                    total: FIXED_LEN as u64 + 4,
+                },
+            ));
+        }
+        let magic = [prefix[0], prefix[1], prefix[2], prefix[3]];
+        if &magic == b"SMUS" {
+            return Err(err("magic", Kind::Unsupported("SMUS wrapper")).at_byte(0));
+        }
+        let family = match &magic[..3] {
+            b"BIK" => Family::Bink1,
+            b"KB2" => Family::Bink2,
+            _ => return Err(err("magic", Kind::BadMagic { found: magic }).at_byte(0)),
+        };
+        let revision = magic[3];
+        if !is_supported(family, revision) {
+            return Err(err("revision", Kind::UnsupportedRevision { family, revision }).at_byte(3));
+        }
+        let fixed = if has_extra_word(family, revision) {
+            FIXED_LEN + 4
+        } else {
+            FIXED_LEN
+        };
+        if prefix.len() < fixed {
+            return Err(err(
+                "header",
+                Kind::NeedMore {
+                    total: fixed as u64,
+                },
+            ));
+        }
+
+        let frame_count = le32(prefix, AT_FRAMES);
+        if !(1..=MAX_FRAMES).contains(&frame_count) {
+            return Err(out_of_range(
+                "frame count",
+                frame_count,
+                1,
+                MAX_FRAMES,
+                AT_FRAMES,
+            ));
+        }
+        let width = le32(prefix, AT_WIDTH);
+        if !(1..=MAX_DIMENSION).contains(&width) {
+            return Err(out_of_range("width", width, 1, MAX_DIMENSION, AT_WIDTH));
+        }
+        let height = le32(prefix, AT_HEIGHT);
+        if !(1..=MAX_DIMENSION).contains(&height) {
+            return Err(out_of_range("height", height, 1, MAX_DIMENSION, AT_HEIGHT));
+        }
+        let rate_num = le32(prefix, AT_RATE_NUM);
+        if rate_num == 0 {
+            return Err(out_of_range("rate numerator", 0, 1, u32::MAX, AT_RATE_NUM));
+        }
+        let rate_den = le32(prefix, AT_RATE_DEN);
+        if rate_den == 0 {
+            return Err(out_of_range(
+                "rate denominator",
+                0,
+                1,
+                u32::MAX,
+                AT_RATE_DEN,
+            ));
+        }
+        let track_count = le32(prefix, AT_TRACKS);
+        if track_count > MAX_TRACKS {
+            return Err(out_of_range(
+                "audio track count",
+                track_count,
+                0,
+                MAX_TRACKS,
+                AT_TRACKS,
+            ));
+        }
+        let extra = (fixed > FIXED_LEN).then(|| le32(prefix, AT_EXTRA));
+
+        // Both counts are bounded above, so these can't overflow and the
+        // total stays under 4.1 MB.
+        let n = track_count as usize;
+        let index_at = fixed + 12 * n;
+        let index_end = index_at + 4 * (frame_count as usize + 1);
+        if prefix.len() < index_end {
+            return Err(err(
+                "frame index",
+                Kind::NeedMore {
+                    total: index_end as u64,
+                },
+            ));
+        }
+
+        let tracks = (0..n)
+            .map(|k| Track {
+                largest_decoded: le32(prefix, fixed + 4 * k),
+                sample_rate: le16(prefix, fixed + 4 * n + 4 * k),
+                flags: le16(prefix, fixed + 4 * n + 4 * k + 2),
+                id: le32(prefix, fixed + 8 * n + 4 * k),
+            })
+            .collect();
+
+        let size_less_8 = le32(prefix, AT_SIZE);
+        let file_size = u64::from(size_less_8) + 8;
+        let index: Vec<u32> = (0..=frame_count as usize)
+            .map(|i| le32(prefix, index_at + 4 * i))
+            .collect();
+        let entry_at = |i: usize| (index_at + 4 * i) as u64;
+        let offset = |word: u32| u64::from(word & !1);
+
+        if offset(index[0]) != index_end as u64 {
+            return Err(err(
+                "frame index",
+                Kind::Inconsistent("the first frame does not start the byte after the index"),
+            )
+            .in_frame(0)
+            .at_byte(entry_at(0)));
+        }
+        for i in 1..index.len() {
+            if offset(index[i]) <= offset(index[i - 1]) {
+                return Err(err(
+                    "frame index",
+                    Kind::Inconsistent("an offset is not past the one before it"),
+                )
+                .in_frame(i as u32 - 1)
+                .at_byte(entry_at(i)));
+            }
+        }
+        let last = index.len() - 1;
+        if offset(index[last]) != file_size {
+            return Err(err(
+                "frame index",
+                Kind::Inconsistent("the end entry is not the file's size"),
+            )
+            .at_byte(entry_at(last)));
+        }
+
+        Ok(Header {
+            family,
+            revision,
+            size_less_8,
+            frame_count,
+            largest_frame: le32(prefix, AT_LARGEST),
+            width,
+            height,
+            rate_num,
+            rate_den,
+            video_flags: le32(prefix, AT_VIDEO_FLAGS),
+            extra,
+            tracks,
+            index,
+        })
+    }
+
+    pub fn family(&self) -> Family {
+        self.family
+    }
+
+    /// The revision letter as its ASCII byte (`b'i'`).
+    pub fn revision(&self) -> u8 {
+        self.revision
+    }
+
+    pub fn frame_count(&self) -> u32 {
+        self.frame_count
+    }
+
+    /// The header's largest-frame field, as the file states it (audio packets
+    /// included). Not checked against the index.
+    pub fn largest_frame(&self) -> u32 {
+        self.largest_frame
+    }
+
+    /// The file's size by its own header: the size field plus 8, which is also
+    /// the index's end entry.
+    pub fn file_size(&self) -> u64 {
+        u64::from(self.size_less_8) + 8
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Frames a second as (numerator, denominator), both non-zero.
+    pub fn rate(&self) -> (u32, u32) {
+        (self.rate_num, self.rate_den)
+    }
+
+    /// The video flags, for the video decoder; their bits are the video pages'.
+    pub fn video_flags(&self) -> u32 {
+        self.video_flags
+    }
+
+    /// The word at byte 44, for the revisions that carry it.
+    pub fn extra(&self) -> Option<u32> {
+        self.extra
+    }
+
+    pub fn tracks(&self) -> &[Track] {
+        &self.tracks
+    }
+
+    /// The track with this id and its position, wherever it sits.
+    pub fn track_by_id(&self, id: u32) -> Option<(usize, &Track)> {
+        self.tracks.iter().enumerate().find(|(_, t)| t.id == id)
+    }
+
+    fn offset(&self, entry: usize) -> u64 {
+        u64::from(self.index[entry] & !1)
+    }
+
+    /// Frame `i`'s byte range in the file, `None` past the last frame.
+    pub fn frame_range(&self, i: u32) -> Option<Range<u64>> {
+        let i = i as usize;
+        (i < self.frame_count as usize).then(|| self.offset(i)..self.offset(i + 1))
+    }
+
+    pub fn is_keyframe(&self, i: u32) -> Option<bool> {
+        (i < self.frame_count).then(|| self.index[i as usize] & 1 == 1)
+    }
+
+    pub fn frame(&self, i: u32) -> Option<FrameEntry> {
+        Some(FrameEntry {
+            index: i,
+            range: self.frame_range(i)?,
+            keyframe: self.is_keyframe(i)?,
+        })
+    }
+
+    pub fn frames(&self) -> impl Iterator<Item = FrameEntry> + '_ {
+        (0..self.frame_count).filter_map(|i| self.frame(i))
+    }
+
+    pub fn keyframe_count(&self) -> u32 {
+        self.index[..self.frame_count as usize]
+            .iter()
+            .filter(|w| *w & 1 == 1)
+            .count() as u32
+    }
+
+    /// When frame `i` is shown: `i` times the rate's denominator over its
+    /// numerator (container.md, Time), exact.
+    pub fn frame_time(&self, i: u32) -> Seconds {
+        Seconds::new(
+            u64::from(i) * u64::from(self.rate_den),
+            u64::from(self.rate_num),
+        )
+    }
+
+    pub fn frame_seconds(&self, i: u32) -> f64 {
+        self.frame_time(i).as_f64()
+    }
+
+    /// The end of the last frame: the frame count's time.
+    pub fn duration(&self) -> Seconds {
+        self.frame_time(self.frame_count)
+    }
+
+    /// Splits frame `i`'s bytes (exactly [`frame_range`](Self::frame_range)'s
+    /// length) into one optional audio packet a track and the video packet
+    /// (container.md, A frame). Fewer bytes than the range is a cut-off file
+    /// and names the frame; more is refused too.
+    pub fn split_frame<'a>(&self, i: u32, bytes: &'a [u8]) -> Result<FrameParts<'a>, Error> {
+        let Some(range) = self.frame_range(i) else {
+            return Err(err(
+                "frame number",
+                Kind::OutOfRange {
+                    value: i64::from(i),
+                    min: 0,
+                    max: i64::from(self.frame_count) - 1,
+                },
+            ));
+        };
+        let start = range.start;
+        let len = range.end - range.start;
+        let have = bytes.len() as u64;
+        if have < len {
+            return Err(err("frame", Kind::Truncated)
+                .in_frame(i)
+                .at_byte(start + have));
+        }
+        if have > len {
+            return Err(err(
+                "frame",
+                Kind::Inconsistent("more bytes were given than the index gives the frame"),
+            )
+            .in_frame(i)
+            .at_byte(start));
+        }
+
+        let mut audio = Vec::with_capacity(self.tracks.len());
+        let mut pos = 0usize;
+        for _ in &self.tracks {
+            let at = start + pos as u64;
+            if bytes.len() - pos < 4 {
+                return Err(err("audio length", Kind::Truncated).in_frame(i).at_byte(at));
+            }
+            let length = le32(bytes, pos);
+            pos += 4;
+            if length == 0 {
+                audio.push(None);
+                continue;
+            }
+            if length < 4 {
+                return Err(err(
+                    "audio length",
+                    Kind::Inconsistent("under 4 and not 0, so it can't hold its decoded size"),
+                )
+                .in_frame(i)
+                .at_byte(at));
+            }
+            let left = bytes.len() - pos;
+            if length as usize > left {
+                return Err(err(
+                    "audio length",
+                    Kind::OutOfRange {
+                        value: i64::from(length),
+                        min: 0,
+                        max: left as i64,
+                    },
+                )
+                .in_frame(i)
+                .at_byte(at));
+            }
+            audio.push(AudioPacket::new(&bytes[pos..pos + length as usize]));
+            pos += length as usize;
+        }
+        Ok(FrameParts {
+            audio,
+            video: &bytes[pos..],
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{AudioSpec, FrameSpec, Movie, TrackSpec, put_u32};
+
+    fn two_track_bink2() -> Movie {
+        Movie::new(Family::Bink2, b'i', 1280, 720)
+            .rate(1_087_911, 33_250)
+            .video_flags(0x0400_0000)
+            .extra(0x0204_0c00)
+            .track(TrackSpec::new(0x5000, 48_000, 7, 1920 * 2))
+            .track(TrackSpec::new(0x7000, 44_100, 0, 1920 * 4))
+            .frame(FrameSpec::new(
+                true,
+                vec![
+                    Some(AudioSpec::new(36_480 * 2, vec![1, 2, 3, 4])),
+                    Some(AudioSpec::new(8, vec![9; 8])),
+                ],
+                vec![0xaa; 12],
+            ))
+            .frame(FrameSpec::new(false, vec![None, None], vec![0xbb; 4]))
+            .frame(FrameSpec::new(
+                true,
+                vec![None, Some(AudioSpec::new(16, vec![]))],
+                vec![],
+            ))
+    }
+
+    fn read_ok(bytes: &[u8]) -> Header {
+        Header::read(bytes).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn reads_every_header_field() {
+        let movie = two_track_bink2();
+        let bytes = movie.build();
+        let h = read_ok(&bytes);
+        assert_eq!(h.family(), Family::Bink2);
+        assert_eq!(h.revision(), b'i');
+        assert_eq!(h.frame_count(), 3);
+        assert_eq!(h.width(), 1280);
+        assert_eq!(h.height(), 720);
+        assert_eq!(h.rate(), (1_087_911, 33_250));
+        assert_eq!(h.video_flags(), 0x0400_0000);
+        assert_eq!(h.extra(), Some(0x0204_0c00));
+        assert_eq!(h.file_size(), bytes.len() as u64);
+        let longest = movie
+            .layout()
+            .frames
+            .iter()
+            .map(|r| r.end - r.start)
+            .max()
+            .unwrap();
+        assert_eq!(u64::from(h.largest_frame()), longest);
+        assert_eq!(h.tracks().len(), 2);
+        let t = h.tracks()[1];
+        assert_eq!(t.largest_decoded_packet(), 1920 * 4);
+        assert_eq!(t.sample_rate(), 44_100);
+        assert_eq!(t.flags(), 0x7000);
+        assert_eq!(t.id(), 0);
+        assert!(t.is_dct() && t.is_stereo());
+        assert_eq!(t.channels(), 2);
+        let t = h.tracks()[0];
+        assert_eq!((t.id(), t.sample_rate(), t.channels()), (7, 48_000, 1));
+        assert!(t.is_dct() && !t.is_stereo());
+    }
+
+    #[test]
+    fn the_track_tables_are_read_from_their_own_offsets() {
+        // Distinct values in each table so a table read from another's offset
+        // shows.
+        let movie = Movie::new(Family::Bink1, b'i', 64, 32)
+            .track(TrackSpec::new(0x1000, 32_000, 11, 100))
+            .track(TrackSpec::new(0x3000, 44_100, 22, 200))
+            .track(TrackSpec::new(0x5000, 48_000, 33, 300))
+            .frame(FrameSpec::new(true, vec![], vec![0; 4]));
+        let h = read_ok(&movie.build());
+        let got: Vec<_> = h
+            .tracks()
+            .iter()
+            .map(|t| {
+                (
+                    t.largest_decoded_packet(),
+                    t.sample_rate(),
+                    t.flags(),
+                    t.id(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (100, 32_000, 0x1000, 11),
+                (200, 44_100, 0x3000, 22),
+                (300, 48_000, 0x5000, 33)
+            ]
+        );
+        assert!(!h.tracks()[0].is_stereo());
+        assert!(h.tracks()[1].is_stereo());
+        assert!(
+            !Track {
+                flags: 0x2000,
+                ..h.tracks()[0]
+            }
+            .is_dct()
+        );
+    }
+
+    #[test]
+    fn the_extra_word_is_read_only_where_the_page_puts_it() {
+        for (family, rev, has) in [
+            (Family::Bink2, b'i', true),
+            (Family::Bink2, b'j', true),
+            (Family::Bink2, b'k', true),
+            (Family::Bink1, b'k', true),
+            (Family::Bink2, b'g', false),
+            (Family::Bink2, b'f', false),
+            (Family::Bink1, b'i', false),
+            (Family::Bink2, b'h', false),
+        ] {
+            assert_eq!(has_extra_word(family, rev), has, "{family} {}", rev as char);
+        }
+        let g = Movie::new(Family::Bink2, b'g', 32, 32)
+            .track(TrackSpec::new(0x5000, 48_000, 1, 8))
+            .frame(FrameSpec::new(true, vec![None], vec![1; 4]));
+        let h = read_ok(&g.build());
+        assert_eq!(h.extra(), None);
+        assert_eq!(h.tracks()[0].id(), 1);
+        let b1 =
+            Movie::new(Family::Bink1, b'i', 32, 32).frame(FrameSpec::new(true, vec![], vec![0; 4]));
+        assert_eq!(read_ok(&b1.build()).extra(), None);
+    }
+
+    #[test]
+    fn the_index_gives_each_frame_its_range_and_keyframe_bit() {
+        let movie = two_track_bink2();
+        let bytes = movie.build();
+        let h = read_ok(&bytes);
+        let layout = movie.layout();
+        let got: Vec<_> = h.frames().collect();
+        assert_eq!(got.len(), 3);
+        for (i, f) in got.iter().enumerate() {
+            assert_eq!(f.index, i as u32);
+            assert_eq!(f.range, layout.frames[i]);
+        }
+        assert_eq!(
+            got.iter().map(|f| f.keyframe).collect::<Vec<_>>(),
+            vec![true, false, true]
+        );
+        assert_eq!(h.keyframe_count(), 2);
+        assert_eq!(h.frame_range(3), None);
+        assert_eq!(h.is_keyframe(3), None);
+        assert_eq!(h.frame(3), None);
+        assert_eq!(h.frame_range(2).unwrap().end, bytes.len() as u64);
+    }
+
+    #[test]
+    fn a_track_is_found_by_id_not_position() {
+        let h = read_ok(&two_track_bink2().build());
+        let (k, t) = h.track_by_id(0).unwrap();
+        assert_eq!(k, 1);
+        assert_eq!(t.sample_rate(), 44_100);
+        assert_eq!(h.track_by_id(7).unwrap().0, 0);
+        assert!(h.track_by_id(1).is_none());
+    }
+
+    #[test]
+    fn time_is_the_exact_fraction() {
+        let h = read_ok(&two_track_bink2().build());
+        assert_eq!(h.frame_time(0), Seconds::new(0, 1));
+        let t = h.frame_time(1);
+        assert_eq!((t.numerator(), t.denominator()), (33_250, 1_087_911));
+        let t = h.frame_time(2);
+        assert_eq!((t.numerator(), t.denominator()), (66_500, 1_087_911));
+        let d = h.duration();
+        // 99,750 / 1,087,911 in lowest terms
+        assert_eq!((d.numerator(), d.denominator()), (33_250, 362_637));
+        assert!((h.frame_seconds(1) - 33_250.0 / 1_087_911.0).abs() < 1e-15);
+        // Lowest terms: 30000/1001 at frame 1001 is exactly 1001*1001/30000.
+        let ntsc = Movie::new(Family::Bink1, b'i', 32, 32)
+            .rate(30_000, 1_001)
+            .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+            .frame(FrameSpec::new(false, vec![], vec![0; 4]));
+        let h = read_ok(&ntsc.build());
+        let t = h.frame_time(30);
+        assert_eq!((t.numerator(), t.denominator()), (1_001, 1_000));
+        assert_eq!(h.duration().as_f64(), 2.0 * 1_001.0 / 30_000.0);
+    }
+
+    #[test]
+    fn a_frame_splits_into_one_packet_a_track_and_the_video() {
+        let movie = two_track_bink2();
+        let bytes = movie.build();
+        let h = read_ok(&bytes);
+        let frame = |i: u32| {
+            let r = h.frame_range(i).unwrap();
+            &bytes[r.start as usize..r.end as usize]
+        };
+        let p = h.split_frame(0, frame(0)).unwrap();
+        let a = p.audio(0).unwrap();
+        assert_eq!(a.decoded_bytes(), 36_480 * 2);
+        assert_eq!(a.samples_per_channel(1), 36_480);
+        assert_eq!(a.data(), &[1, 2, 3, 4]);
+        assert_eq!(a.bytes(), &[0x00, 0x1d, 0x01, 0x00, 1, 2, 3, 4]);
+        let b = p.audio(1).unwrap();
+        assert_eq!((b.decoded_bytes(), b.data()), (8, &[9u8; 8][..]));
+        assert_eq!(b.bytes().len(), 12);
+        assert_eq!(b.samples_per_channel(2), 2);
+        assert_eq!(p.video(), &[0xaa; 12]);
+        assert_eq!(p.audio_packets().len(), 2);
+        assert_eq!(p.audio(2), None);
+
+        let p = h.split_frame(1, frame(1)).unwrap();
+        assert_eq!(p.audio_packets(), &[None, None]);
+        assert_eq!(p.video(), &[0xbb; 4]);
+
+        // A packet of length 4 is a decoded size and no bitstream; an empty
+        // video packet is handed on, not refused.
+        let p = h.split_frame(2, frame(2)).unwrap();
+        assert_eq!(p.audio(0), None);
+        assert_eq!(p.audio(1).unwrap().data(), &[] as &[u8]);
+        assert_eq!(p.audio(1).unwrap().decoded_bytes(), 16);
+        assert!(p.video().is_empty());
+    }
+
+    #[test]
+    fn an_audio_packet_is_at_least_its_decoded_size_word() {
+        for n in 0..4 {
+            assert_eq!(AudioPacket::new(&[1, 2, 3][..n.min(3)]), None);
+        }
+        let p = AudioPacket::new(&[0x10, 0, 0, 0]).unwrap();
+        assert_eq!(
+            (p.decoded_bytes(), p.data(), p.samples_per_channel(2)),
+            (16, &[][..], 4)
+        );
+        assert_eq!(p.samples_per_channel(0), 8, "0 channels is taken as 1");
+    }
+
+    #[test]
+    fn a_short_frame_names_itself_and_where_it_ends() {
+        let bytes = two_track_bink2().build();
+        let h = read_ok(&bytes);
+        let r = h.frame_range(1).unwrap();
+        let short = &bytes[r.start as usize..r.end as usize - 1];
+        let e = h.split_frame(1, short).unwrap_err();
+        assert_eq!(e.kind(), &Kind::Truncated);
+        assert_eq!(e.frame(), Some(1));
+        assert_eq!(e.at(), Some(crate::error::At::Byte(r.end - 1)));
+        let long = &bytes[r.start as usize - 1..r.end as usize];
+        let e = h.split_frame(1, long).unwrap_err();
+        assert!(matches!(e.kind(), Kind::Inconsistent(_)), "{e}");
+        let e = h.split_frame(3, &[]).unwrap_err();
+        assert_eq!(
+            e.kind(),
+            &Kind::OutOfRange {
+                value: 3,
+                min: 0,
+                max: 2
+            }
+        );
+    }
+
+    fn one_frame(raw: Vec<u8>, tracks: usize) -> (Header, Vec<u8>) {
+        let mut movie = Movie::new(Family::Bink2, b'g', 32, 32);
+        for k in 0..tracks {
+            movie = movie.track(TrackSpec::new(0x5000, 48_000, k as u32, 64));
+        }
+        let movie = movie.frame(FrameSpec::raw(true, raw.clone()));
+        let h = read_ok(&movie.build());
+        (h, raw)
+    }
+
+    fn words(ws: &[u32]) -> Vec<u8> {
+        ws.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn an_audio_length_under_4_that_isnt_0_is_refused() {
+        for bad in 1..4u32 {
+            let (h, raw) = one_frame(words(&[bad, 0, 0]), 1);
+            let e = h.split_frame(0, &raw).unwrap_err();
+            assert!(matches!(e.kind(), Kind::Inconsistent(_)), "{bad}: {e}");
+            assert_eq!(e.field(), "audio length");
+            assert_eq!(e.frame(), Some(0));
+        }
+        let (h, raw) = one_frame(words(&[4, 0]), 1);
+        assert!(h.split_frame(0, &raw).is_ok());
+    }
+
+    #[test]
+    fn audio_lengths_running_past_the_frame_are_refused() {
+        // length 12 with 8 bytes left after it
+        let (h, raw) = one_frame(words(&[12, 0, 0]), 1);
+        let e = h.split_frame(0, &raw).unwrap_err();
+        assert_eq!(
+            e.kind(),
+            &Kind::OutOfRange {
+                value: 12,
+                min: 0,
+                max: 8
+            }
+        );
+        // exactly what is left is fine, leaving an empty video packet
+        let (h, raw) = one_frame(words(&[8, 0, 0]), 1);
+        let p = h.split_frame(0, &raw).unwrap();
+        assert!(p.video().is_empty());
+        // a second track's length word cut off
+        let mut raw = words(&[4, 0]);
+        raw.extend([0, 0]);
+        let (h, raw) = one_frame(raw, 2);
+        let e = h.split_frame(0, &raw).unwrap_err();
+        assert_eq!(e.kind(), &Kind::Truncated);
+        assert_eq!(e.field(), "audio length");
+        // the second track's length word missing outright
+        let (h, raw) = one_frame(words(&[4, 0]), 2);
+        let e = h.split_frame(0, &raw).unwrap_err();
+        assert_eq!(e.kind(), &Kind::Truncated);
+        let first = h.frame_range(0).unwrap().start;
+        assert_eq!(e.at(), Some(crate::error::At::Byte(first + 8)));
+        // a huge length doesn't overflow anything
+        let (h, raw) = one_frame(words(&[u32::MAX, 0]), 1);
+        assert!(h.split_frame(0, &raw).is_err());
+    }
+
+    // The refusals, each on an otherwise valid file.
+
+    fn refused(bytes: &[u8]) -> Error {
+        match Header::read(bytes) {
+            Ok(_) => panic!("read a file it should refuse"),
+            Err(e) => e,
+        }
+    }
+
+    fn valid() -> (Movie, Vec<u8>) {
+        let m = two_track_bink2();
+        let b = m.build();
+        (m, b)
+    }
+
+    #[test]
+    fn a_family_that_isnt_bik_or_kb2_is_refused() {
+        let (_, mut bytes) = valid();
+        bytes[0] = b'X';
+        let e = refused(&bytes);
+        assert_eq!(e.kind(), &Kind::BadMagic { found: *b"XB2i" });
+        assert_eq!(e.at(), Some(crate::error::At::Byte(0)));
+        for magic in [b"KB1", b"BIk", b"bik", b"\0\0\0"] {
+            bytes[..3].copy_from_slice(magic);
+            assert!(matches!(refused(&bytes).kind(), Kind::BadMagic { .. }));
+        }
+    }
+
+    #[test]
+    fn the_smus_wrapper_is_refused_by_name() {
+        let mut bytes = vec![0u8; 600];
+        bytes[..4].copy_from_slice(b"SMUS");
+        bytes[512..516].copy_from_slice(b"BIKi");
+        let e = refused(&bytes);
+        assert_eq!(e.kind(), &Kind::Unsupported("SMUS wrapper"));
+    }
+
+    #[test]
+    fn a_revision_without_a_page_is_refused_by_name() {
+        for (magic, ok) in [
+            (*b"BIKi", true),
+            (*b"KB2f", true),
+            (*b"KB2g", true),
+            (*b"KB2i", true),
+            (*b"BIKh", false),
+            (*b"BIKk", false),
+            (*b"BIKb", false),
+            (*b"KB2a", false),
+            (*b"KB2h", false),
+            (*b"KB2j", false),
+            (*b"KB2k", false),
+            (*b"KB2I", false),
+        ] {
+            let family = if &magic[..3] == b"BIK" {
+                Family::Bink1
+            } else {
+                Family::Bink2
+            };
+            assert_eq!(is_supported(family, magic[3]), ok, "{:?}", magic);
+            if ok {
+                let m = Movie::new(family, magic[3], 16, 16).frame(FrameSpec::new(
+                    true,
+                    vec![],
+                    vec![0; 4],
+                ));
+                read_ok(&m.build());
+            } else {
+                let mut bytes = magic.to_vec();
+                bytes.resize(64, 0);
+                let e = refused(&bytes);
+                assert_eq!(
+                    e.kind(),
+                    &Kind::UnsupportedRevision {
+                        family,
+                        revision: magic[3]
+                    }
+                );
+                assert_eq!(e.at(), Some(crate::error::At::Byte(3)));
+            }
+        }
+    }
+
+    fn set(bytes: &mut [u8], at: usize, v: u32) {
+        put_u32(bytes, at, v);
+    }
+
+    #[test]
+    fn frame_counts_outside_1_to_a_million_are_refused() {
+        // The index is read only after the counts, so the frame count alone
+        // decides; 1,000,000 itself passes this check and asks for its index.
+        for (count, ok) in [
+            (0u32, false),
+            (1_000_001, false),
+            (u32::MAX, false),
+            (1_000_000, true),
+        ] {
+            let (_, mut bytes) = valid();
+            set(&mut bytes, AT_FRAMES, count);
+            let e = refused(&bytes);
+            if ok {
+                assert!(e.needs_more().is_some(), "{count}: {e}");
+            } else {
+                assert_eq!(
+                    e.kind(),
+                    &Kind::OutOfRange {
+                        value: i64::from(count),
+                        min: 1,
+                        max: 1_000_000
+                    },
+                    "{count}"
+                );
+                assert_eq!(e.field(), "frame count");
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_rate_is_refused() {
+        for at in [AT_RATE_NUM, AT_RATE_DEN] {
+            let (_, mut bytes) = valid();
+            set(&mut bytes, at, 0);
+            let e = refused(&bytes);
+            assert!(
+                matches!(
+                    e.kind(),
+                    Kind::OutOfRange {
+                        value: 0,
+                        min: 1,
+                        ..
+                    }
+                ),
+                "{e}"
+            );
+            assert_eq!(e.at(), Some(crate::error::At::Byte(at as u64)));
+        }
+    }
+
+    #[test]
+    fn more_than_256_tracks_is_refused() {
+        let (_, mut bytes) = valid();
+        set(&mut bytes, AT_TRACKS, 257);
+        let e = refused(&bytes);
+        assert_eq!(
+            e.kind(),
+            &Kind::OutOfRange {
+                value: 257,
+                min: 0,
+                max: 256
+            }
+        );
+        // 256 passes the count and goes on to want its tables.
+        set(&mut bytes, AT_TRACKS, 256);
+        assert!(refused(&bytes).needs_more().is_some());
+    }
+
+    #[test]
+    fn a_width_or_height_of_0_or_past_4096_is_refused() {
+        for at in [AT_WIDTH, AT_HEIGHT] {
+            for (v, ok) in [
+                (0, false),
+                (4097, false),
+                (u32::MAX, false),
+                (4096, true),
+                (1, true),
+            ] {
+                let (_, mut bytes) = valid();
+                set(&mut bytes, at, v);
+                if ok {
+                    read_ok(&bytes);
+                } else {
+                    let e = refused(&bytes);
+                    assert_eq!(
+                        e.kind(),
+                        &Kind::OutOfRange {
+                            value: i64::from(v),
+                            min: 1,
+                            max: 4096
+                        }
+                    );
+                    assert_eq!(e.at(), Some(crate::error::At::Byte(at as u64)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_frame_must_start_the_byte_after_the_index() {
+        let (m, bytes) = valid();
+        let at = m.layout().index_at as usize;
+        for delta in [-4i64, 4] {
+            let mut b = bytes.clone();
+            let first = le32(&b, at) as i64 + delta;
+            set(&mut b, at, first as u32);
+            let e = refused(&b);
+            assert!(matches!(e.kind(), Kind::Inconsistent(_)), "{e}");
+            assert_eq!(e.frame(), Some(0));
+            assert_eq!(e.at(), Some(crate::error::At::Byte(at as u64)));
+        }
+    }
+
+    #[test]
+    fn offsets_must_strictly_increase() {
+        let (m, bytes) = valid();
+        let at = m.layout().index_at as usize;
+        // entry 2 equal to entry 1: frame 1 empty
+        let mut b = bytes.clone();
+        let e1 = le32(&b, at + 4) & !1;
+        set(&mut b, at + 8, e1 | 1);
+        let e = refused(&b);
+        assert!(matches!(e.kind(), Kind::Inconsistent(_)), "{e}");
+        assert_eq!(e.frame(), Some(1));
+        assert_eq!(e.at(), Some(crate::error::At::Byte(at as u64 + 8)));
+        // entry 2 before entry 1
+        let mut b = bytes.clone();
+        set(&mut b, at + 8, e1 - 4);
+        assert_eq!(refused(&b).frame(), Some(1));
+        // the keyframe bit is not part of the offset: entry 1 one past entry 0
+        // only by its keyframe bit is still an empty frame 0
+        let mut b = bytes;
+        let e0 = le32(&b, at);
+        set(&mut b, at + 4, e0 | 1);
+        assert_eq!(refused(&b).frame(), Some(0));
+    }
+
+    #[test]
+    fn the_end_entry_must_be_the_files_size() {
+        let (m, bytes) = valid();
+        let layout = m.layout();
+        let end_at = (layout.index_at + 4 * 3) as usize;
+        let mut b = bytes.clone();
+        set(&mut b, end_at, bytes.len() as u32 + 4);
+        let e = refused(&b);
+        assert!(matches!(e.kind(), Kind::Inconsistent(_)), "{e}");
+        assert_eq!(e.at(), Some(crate::error::At::Byte(end_at as u64)));
+        // the size field moved instead
+        let mut b = bytes.clone();
+        set(&mut b, AT_SIZE, bytes.len() as u32 - 4);
+        assert!(matches!(refused(&b).kind(), Kind::Inconsistent(_)));
+        // the size field at its top: no overflow in adding 8
+        let mut b = bytes;
+        set(&mut b, AT_SIZE, u32::MAX);
+        assert!(matches!(refused(&b).kind(), Kind::Inconsistent(_)));
+    }
+
+    #[test]
+    fn a_short_prefix_asks_for_the_length_it_needs() {
+        let (m, bytes) = valid();
+        let layout = m.layout();
+        let index_end = layout.frames[0].start;
+        // too short for the magic: the longer fixed part
+        for n in 0..4 {
+            assert_eq!(refused(&bytes[..n]).needs_more(), Some(48), "{n}");
+        }
+        // KB2i carries the extra word: 48
+        for n in 4..48 {
+            assert_eq!(refused(&bytes[..n]).needs_more(), Some(48), "{n}");
+        }
+        for n in 48..index_end as usize {
+            assert_eq!(refused(&bytes[..n]).needs_more(), Some(index_end), "{n}");
+        }
+        // the index's end is enough; no frame bytes are needed
+        read_ok(&bytes[..index_end as usize]);
+        // a family without the word wants 44
+        let g =
+            Movie::new(Family::Bink2, b'g', 32, 32).frame(FrameSpec::new(true, vec![], vec![1; 4]));
+        let gb = g.build();
+        assert_eq!(refused(&gb[..43]).needs_more(), Some(44));
+        assert_eq!(refused(&gb[..44]).needs_more(), Some(44 + 8));
+    }
+
+    #[test]
+    fn refusals_in_the_fixed_part_come_before_asking_for_the_index() {
+        // A file that declares a million frames and a zero width says what is
+        // wrong rather than asking for 4 MB.
+        let (_, mut bytes) = valid();
+        set(&mut bytes, AT_FRAMES, 1_000_000);
+        set(&mut bytes, AT_WIDTH, 0);
+        let e = refused(&bytes[..48]);
+        assert_eq!(e.field(), "width");
+        set(&mut bytes, AT_WIDTH, 16);
+        assert_eq!(
+            refused(&bytes[..48]).needs_more(),
+            Some(48 + 2 * 12 + 4 * 1_000_001)
+        );
+    }
+
+    #[test]
+    fn the_largest_frame_field_is_reported_as_written() {
+        let (_, mut bytes) = valid();
+        set(&mut bytes, AT_LARGEST, 3);
+        set(&mut bytes, AT_FRAMES_AGAIN, 99);
+        let h = read_ok(&bytes);
+        assert_eq!(h.largest_frame(), 3);
+        assert_eq!(h.frame_count(), 3);
+    }
+}

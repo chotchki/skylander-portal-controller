@@ -1,0 +1,26 @@
+[package]
+name = "guac-bink"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A Bink decoder of our own (openspec AW), written from docs/native/bink/ and
+# nothing else: the container of both families, Bink Audio's DCT variant, Bink 1
+# and Bink 2 video. Pure: it takes bytes the caller read and does no I/O, no
+# `unsafe` and has no dependencies (design decisions 2 and 3).
+[lib]
+name = "guac_bink"
+path = "src/lib.rs"
+# No doctests here, so `cargo test` skips the empty doc-test run (openspec AQ.36).
+doctest = false
+
+[dev-dependencies]
+# Itself, with the writers on: the integration tests (tests/properties.rs) build
+# their movies with them, and without this `cargo test --workspace` (the
+# pre-push) would skip a test gated on the feature. Nothing outside the crate.
+guac-bink = { path = ".", features = ["test-fixtures"] }
+
+[features]
+# The bit writer, the container writer and the tables check, for tests here and
+# in other crates' tests. Nothing that ships turns it on.
+test-fixtures = []

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/guac-bink",
     "crates/guac-drive",
     "crates/guac-extract",
     "crates/guac-formats",
@@ -79,6 +80,11 @@ walkdir = "2"
 opt-level = 1
 
 [profile.dev.package."*"]
+opt-level = 3
+
+# The Bink decoder at the dependencies' level (openspec AW, design decision 9):
+# at the workspace's 1 a decoder would not keep up with a movie in a dev run.
+[profile.dev.package.guac-bink]
 opt-level = 3
 
 # The disc tests' own (openspec AQ.159): release with incremental compilation
