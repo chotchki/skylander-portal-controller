@@ -4330,3 +4330,137 @@ fn level_209s_end_saves_it_done_and_flynn_offers_the_next_level() {
         load()
     );
 }
+
+/// openspec AS.2795: 209's ship part's pit, by the vault's teleporters, from
+/// the vault list's start ([`at_the_vaults_set_down`]'s put). The pot over
+/// the first start (`pottery_3(7)_Teleporter`) broken by his swings from
+/// where the bench's way to it ends; `Teleporterchecker_209` then wakes
+/// `TeleporterStart(1)`, which, walked onto, carries him down to
+/// `TeleporterEnd(1)` in the pit by the part. Back up: PUT on
+/// `TeleporterStart(2)` (the bench's way to it climbs the pit's side
+/// instead), it carries him to `TeleporterEnd(2)` by the third coil. Off the
+/// listing the start's `TeleporterHelper` never ran and neither start
+/// carried him. The part's pickup waits for a story save the bench doesn't
+/// start (`treasure::waits_for_the_save`, as 208's paint): taking it is the
+/// TV's. A stall (no carry in 900 steps) ends it.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_ship_part_teleporters_carry_him_down_and_back_up() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = at_the_vaults_set_down(&mut stops, 5489);
+    for _ in 0..3000 {
+        if behaviour(&run, "AreaSetup_3_Vault") == "wait" {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_eq!(
+        behaviour(&run, "AreaSetup_3_Vault"),
+        "wait",
+        "the arrival over"
+    );
+    let pot = run.placed("pottery_3(7)_Teleporter").0;
+    let pot_at = run.at("pottery_3(7)_Teleporter");
+    let gone = |run: &Run| run.world.actor(pot).is_none_or(|a| a.removed);
+    // The bench's way to the pot, then his swings at it.
+    let path = way_to(&run, run.hero().pivot, pot_at);
+    for p in path {
+        for _ in 0..120 {
+            let me = run.hero().pivot;
+            if flat(me, p) < 1.0 {
+                break;
+            }
+            run.bench.view = heading_to(me, p);
+            run.bench.hold_view = true;
+            step(
+                &mut run,
+                &mut stops,
+                Stick::new(0.0, 1.0),
+                Stick::new(0.0, 0.0),
+                [false; 4],
+            );
+        }
+    }
+    println!(
+        "by the pot at {} ({:.2} m)",
+        run.hero().pivot,
+        flat(run.hero().pivot, pot_at)
+    );
+    for k in 0..600u32 {
+        if gone(&run) {
+            break;
+        }
+        run.bench.view = heading_to(run.hero().pivot, pot_at);
+        run.bench.hold_view = true;
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, if k % 60 < 6 { 0.6 } else { 0.0 }),
+            Stick::new(0.0, 0.0),
+            [k % 8 < 4, false, false, false],
+        );
+    }
+    run.bench.hold_view = false;
+    assert!(gone(&run), "the pot broken");
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_eq!(
+        behaviour(&run, "TeleporterStart(1)"),
+        "teleport start - ready and waiting",
+        "the first start woken"
+    );
+    // Onto the first start: carried down to the pit.
+    let (start_1, end_1) = (run.at("TeleporterStart(1)"), run.at("TeleporterEnd(1)"));
+    let mut down = None;
+    for k in 0..900u32 {
+        let me = run.hero().pivot;
+        if flat(me, end_1) < 3.0 {
+            down = Some(k);
+            break;
+        }
+        let stick = if flat(me, start_1) > 0.4 { 1.0 } else { 0.0 };
+        run.bench.view = heading_to(me, start_1);
+        run.bench.hold_view = true;
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, stick),
+            Stick::new(0.0, 0.0),
+            [false; 4],
+        );
+    }
+    run.bench.hold_view = false;
+    println!("down in {down:?} steps, at {}", run.hero().pivot);
+    assert!(
+        down.is_some(),
+        "carried down to the pit: {}",
+        run.hero().pivot
+    );
+    let part = run.at("Legendary_Treasure_Skull_Paint(1)");
+    assert!(flat(run.hero().pivot, part) < 12.0, "by the part");
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    // Back up: put on the second start.
+    let (start_2, end_2) = (run.at("TeleporterStart(2)"), run.at("TeleporterEnd(2)"));
+    run.put(start_2, 0.0);
+    let mut up = None;
+    for k in 0..900u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        let me = run.hero().pivot;
+        if flat(me, end_2) < 3.0 && (me.y - end_2.y).abs() < 3.0 {
+            up = Some(k);
+            break;
+        }
+    }
+    println!("up in {up:?} steps, at {}", run.hero().pivot);
+    assert!(up.is_some(), "carried back up: {}", run.hero().pivot);
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(run.hero().footing.supported, "on his feet");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
