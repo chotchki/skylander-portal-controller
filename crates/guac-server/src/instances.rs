@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use skylander_rpcs3_control::FigureProgress;
-use sqlx::{Pool, Sqlite, SqliteConnection};
+use sqlx::{Connection, Pool, Sqlite, SqliteConnection};
+use tracing::warn;
 
 use crate::profiles::ProfileStore;
 
@@ -226,16 +227,30 @@ impl Instances<'_> {
             return Ok(None);
         }
         if let Some(hat) = hat {
-            sqlx::query(
+            // In a savepoint of its own: a hat that won't write costs the
+            // hat alone, never the experience and gold beside it (the
+            // returned row's hat then isn't the one sent, and the drainer
+            // keeps it for the next drain).
+            let mut part = tx.begin().await?;
+            let hat_written = sqlx::query(
                 "INSERT INTO figure_hats (profile_id, figure_id, hat) VALUES (?1, ?2, ?3) \
                  ON CONFLICT (profile_id, figure_id) DO UPDATE SET hat = excluded.hat",
             )
             .bind(profile_id)
             .bind(figure_id)
             .bind(i64::from(hat))
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("write {profile_id}'s {figure_id}'s hat"))?;
+            .execute(&mut *part)
+            .await;
+            match hat_written {
+                Ok(_) => part.commit().await?,
+                Err(e) => {
+                    warn!(
+                        profile_id,
+                        figure_id, hat, "write the figure's hat: {e:#}; the rest kept"
+                    );
+                    part.rollback().await?;
+                }
+            }
         }
         let row = select(&mut tx, profile_id, figure_id).await?;
         tx.commit().await?;

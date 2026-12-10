@@ -376,12 +376,18 @@ impl Drainer {
         } else {
             p.playtime_secs >= row.playtime_secs.saturating_add(PLAYTIME_WRITE_SECS)
         };
+        let mut hat_missed = false;
         if earned || playtime {
             let after = match instances
                 .write(profile_id, figure_id, p, sent.hat, playtime, caps)
                 .await
             {
-                Ok(Some(after)) => after.progress,
+                Ok(Some(after)) => {
+                    // A hat the store wouldn't take stays for the next
+                    // drain; the values beside it are in.
+                    hat_missed = sent.hat.is_some_and(|h| h != after.hat);
+                    after.progress
+                }
                 Ok(None) => {
                     debug!(profile_id, figure_id, "the row moved on mid-write; dropped");
                     self.pending.remove(&key);
@@ -402,7 +408,7 @@ impl Drainer {
             }
         }
         // Playtime short of the next minute waits; the rest is in.
-        let waits = !whole && !playtime && p.playtime_secs != row.playtime_secs;
+        let waits = hat_missed || (!whole && !playtime && p.playtime_secs != row.playtime_secs);
         if !waits {
             self.pending.remove(&key);
         }

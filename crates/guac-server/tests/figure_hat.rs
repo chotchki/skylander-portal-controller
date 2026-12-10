@@ -336,3 +336,190 @@ fn a_placed_hat_is_read_under_its_own_generation() {
     assert_eq!(sink.placed_hats().get("alice", ERUPTOR, 8), None);
     assert_eq!(sink.placed_hats().get("bob", ERUPTOR, 7), None);
 }
+
+/// A hat the store won't take costs the hat alone: the experience and gold
+/// sent with it are written, and the hat waits in the drainer for the next
+/// drain, where it lands once the store takes it (the review of AS.2106).
+#[tokio::test]
+async fn a_hat_that_wont_write_never_costs_the_values_beside_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ProfileStore::open(&tmp.path().join("db.sqlite"), &guac_server::setup::MIGRATOR)
+        .await
+        .unwrap();
+    let alice = store.create("Alice", "1234", "#e63946").await.unwrap();
+    let row = store.instances().fresh(&alice, ERUPTOR).await.unwrap();
+    sqlx::query(
+        "CREATE TRIGGER no_hats BEFORE INSERT ON figure_hats \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    let earned = FigureProgress {
+        xp: 500,
+        gold: 7,
+        ..row.progress
+    };
+    let written = store
+        .instances()
+        .write(&alice, ERUPTOR, earned, Some(HAT_52), false, Caps::NONE)
+        .await
+        .unwrap()
+        .expect("the values written");
+    assert_eq!(
+        (written.progress.xp, written.progress.gold, written.hat),
+        (500, 7, 0)
+    );
+
+    let (tx, _rx) = tokio::sync::broadcast::channel(64);
+    let sink = ProgressSink::new();
+    let mut drainer = Drainer::new(sink.clone(), store.clone(), tx, ProgressionSlot::default());
+    let eruptor = FigureId::new(ERUPTOR);
+    let more = FigureProgress { xp: 900, ..earned };
+    sink.send(&alice, &eruptor, more, Some(HAT_65));
+    drainer.drain().await;
+    let read = || async {
+        store
+            .instances()
+            .read(&alice, ERUPTOR)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let now = read().await;
+    assert_eq!((now.progress.xp, now.hat), (900, 0));
+    sqlx::query("DROP TRIGGER no_hats")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    // A later send without a hat still carries the one waiting.
+    let later = FigureProgress { xp: 950, ..more };
+    sink.send(&alice, &eruptor, later, None);
+    drainer.drain().await;
+    let now = read().await;
+    assert_eq!((now.progress.xp, now.hat), (950, HAT_65));
+    store.pool.close().await;
+}
+
+/// The TV's send and the phone's edit of one figure at once, on a file
+/// database: the edit's values stand whichever commits first, and the hat
+/// stands only when the send was in before the edit (the edit keeps it).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phones_edit_wins_over_a_send_racing_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ProfileStore::open(&tmp.path().join("db.sqlite"), &guac_server::setup::MIGRATOR)
+        .await
+        .unwrap();
+    let alice = store.create("Alice", "1234", "#e63946").await.unwrap();
+    for _ in 0..50 {
+        let row = store.instances().fresh(&alice, ERUPTOR).await.unwrap();
+        let sent = FigureProgress {
+            xp: 777,
+            gold: 77,
+            ..row.progress
+        };
+        let (tv, phone) = (store.clone(), store.clone());
+        let (a, b) = (alice.clone(), alice.clone());
+        let tv = tokio::spawn(async move {
+            tv.instances()
+                .write(&a, ERUPTOR, sent, Some(HAT_52), false, Caps::NONE)
+                .await
+                .unwrap()
+                .is_some()
+        });
+        let phone = tokio::spawn(async move {
+            phone
+                .instances()
+                .set(&b, ERUPTOR, 1_000, 5, Caps::NONE)
+                .await
+        });
+        let tv_wrote = tv.await.unwrap();
+        phone.await.unwrap().unwrap();
+        let now = store
+            .instances()
+            .read(&alice, ERUPTOR)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((now.progress.xp, now.progress.gold), (1_000, 5));
+        assert_eq!(now.hat, if tv_wrote { HAT_52 } else { 0 });
+        assert!(store.instances().delete(&alice, ERUPTOR).await.unwrap());
+    }
+    store.pool.close().await;
+}
+
+/// A reset while the figure stands on the portal wearing a hat: what the TV
+/// sends after it, under the old generation, never writes the hat back,
+/// before the next placement or after it.
+#[tokio::test]
+async fn a_send_after_a_reset_never_puts_the_hat_back() {
+    let store = ProfileStore::open_in_memory(&guac_server::setup::MIGRATOR)
+        .await
+        .unwrap();
+    let alice = store.create("Alice", "1234", "#e63946").await.unwrap();
+    let row = store.instances().fresh(&alice, ERUPTOR).await.unwrap();
+    let (tx, _rx) = tokio::sync::broadcast::channel(64);
+    let sink = ProgressSink::new();
+    let mut drainer = Drainer::new(sink.clone(), store.clone(), tx, ProgressionSlot::default());
+    let eruptor = FigureId::new(ERUPTOR);
+    sink.send(&alice, &eruptor, row.progress, Some(HAT_65));
+    drainer.drain().await;
+    assert!(store.instances().delete(&alice, ERUPTOR).await.unwrap());
+    let late = FigureProgress {
+        xp: 12,
+        ..row.progress
+    };
+    sink.send(&alice, &eruptor, late, Some(HAT_65));
+    drainer.drain().await;
+    assert_eq!(store.instances().read(&alice, ERUPTOR).await.unwrap(), None);
+    let again = store.instances().fresh(&alice, ERUPTOR).await.unwrap();
+    sink.send_final(&alice, &eruptor, late, Some(HAT_65));
+    drainer.drain().await;
+    let now = store
+        .instances()
+        .read(&alice, ERUPTOR)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (now.progress.xp, now.hat, now.progress.generation),
+        (0, 0, again.progress.generation)
+    );
+}
+
+/// A yes reaches the store with no flush, the drainer running as boot runs
+/// it: within a second, so a TV killed a second after the yes keeps it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_reaches_the_store_without_a_flush() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ProfileStore::open(&tmp.path().join("db.sqlite"), &guac_server::setup::MIGRATOR)
+        .await
+        .unwrap();
+    let alice = store.create("Alice", "1234", "#e63946").await.unwrap();
+    let row = store.instances().fresh(&alice, ERUPTOR).await.unwrap();
+    let (tx, _rx) = tokio::sync::broadcast::channel(64);
+    let sink = ProgressSink::new();
+    let _drainer = guac_server::progress::spawn_drainer(
+        sink.clone(),
+        store.clone(),
+        tx,
+        ProgressionSlot::default(),
+    );
+    let since = std::time::Instant::now();
+    sink.send(&alice, &FigureId::new(ERUPTOR), row.progress, Some(HAT_52));
+    while store
+        .instances()
+        .read(&alice, ERUPTOR)
+        .await
+        .unwrap()
+        .unwrap()
+        .hat
+        != HAT_52
+    {
+        assert!(
+            since.elapsed() < std::time::Duration::from_secs(1),
+            "not in the store a second after the yes"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+}
