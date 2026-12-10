@@ -288,9 +288,7 @@ fn a_decode_from_the_second_keyframe_equals_the_full_decode() {
     let results = each_file(&files, |f| {
         let mut full = Movie::open(&f.path);
         let n = full.header.frame_count();
-        let Some(second) = (1..n).find(|&i| full.header.is_keyframe(i) == Some(true)) else {
-            return None;
-        };
+        let second = (1..n).find(|&i| full.header.is_keyframe(i) == Some(true))?;
         let mut late = Movie::open(&f.path);
         let (mut a, mut b) = (full.decoder(), late.decoder());
         for i in 0..n {
