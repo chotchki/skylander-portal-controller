@@ -986,3 +986,10 @@ A hat box's report SHALL show a Continue with the pad's button and pass on the k
 
 - **WHEN** he answers no
 - **THEN** he walks on bare and the hat is in the collection
+
+### Requirement: Level 210's opening and first stretch
+Level 210 SHALL be open from the hub at six adventures done and SHALL run on its scripts from its opening to the terrace: the opening hands the hero over on his feet, played or skipped; the first switch post swaps the world real; Setup_001's scene plays at its trigger, its trolls and Chompies fought down end it, its exit scene plays and its jump pad takes him up to the terrace, nothing stopping.
+
+#### Scenario: From Flynn to the terrace
+- **WHEN** a kid at six adventures done answers Flynn yes, talks to the first post, fights Setup_001 and rides its pad
+- **THEN** he stands on the terrace, nothing stopped, and a quit there resumes at the hub
