@@ -445,7 +445,7 @@ mod video2 {
                     dq: if i == 0 { 4 } else { 0 },
                     planes: [
                         PlaneSpec {
-                            dc: Some((0..16).map(|k| (k as i32 % 5) - 2).collect()),
+                            dc: Some((0..16).map(|k: i32| (k % 5) - 2).collect()),
                             ac: vec![(i % 16, vec![(1, 3), (20, -40)])],
                             codebook: i % 2 == 0,
                             reuse: false,
@@ -600,7 +600,7 @@ mod video2 {
             let rev = if rng.below(2) == 0 { b'g' } else { b'i' };
             let (w, h) = (1 + rng.below(200) as u32, 1 + rng.below(200) as u32);
             let mut m = Movie::new(Family::Bink2, rev, w, h)
-                .video_flags(0x10 | rng.below(4) as u32 * u32::from(rev == b'i'));
+                .video_flags(0x10 | (rng.below(4) as u32 * u32::from(rev == b'i')));
             for k in 0..3 {
                 let words = 1 + rng.below(64);
                 let mut p = rng.bytes(4 * words);
