@@ -873,6 +873,35 @@ mod tests {
         );
     }
 
+    /// openspec AS.2105 (the as-hat-wear review): a kid mashing his bottom
+    /// button into a hat box holds it down as the question comes up; that
+    /// held press answers nothing, and only one begun after the modal is up
+    /// does.
+    #[test]
+    fn a_press_held_from_before_the_question_answers_nothing() {
+        let (mut app, _) = asking_app();
+        let pad = crate::test_support::test_pad::connect(&mut app, None, None);
+        crate::test_support::test_pad::button(&mut app, pad, GamepadButton::South, true);
+        app.update();
+        let hat = Prompt {
+            hat_box: Some(9),
+            ..question(0x48, true)
+        };
+        app.world_mut().resource_mut::<Asked>().0 = Some(hat.clone());
+        shows(&mut app, Value::Entity(0x48), PROMPT_YES);
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Answer>().0, None, "a held press");
+        crate::test_support::test_pad::button(&mut app, pad, GamepadButton::South, false);
+        app.update();
+        crate::test_support::test_pad::button(&mut app, pad, GamepadButton::South, true);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Answer>().0, Some((hat, true)));
+    }
+
     /// openspec AS.934: B (Back) at a question answers it No, whichever
     /// button the focus is on, and the modal closes with it, as the
     /// original prompt's back actions run its No; with no question up a
