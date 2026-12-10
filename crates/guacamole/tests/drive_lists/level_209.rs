@@ -842,12 +842,19 @@ fn level_209s_third_ride_beats_its_bosses_and_sets_him_down_driven() {
         still(&mut run, &mut stops, [false; 4]);
     }
     assert!(seen, "the vault's arrival played");
-    assert_eq!(behaviour(&run, "AreaSetup_3_Vault"), "wait", "its controller waits on the lock");
+    assert_eq!(
+        behaviour(&run, "AreaSetup_3_Vault"),
+        "wait",
+        "its controller waits on the lock"
+    );
     for _ in 0..120 {
         still(&mut run, &mut stops, [false; 4]);
     }
     let me = run.hero().pivot;
-    assert!(me.distance(AREA_3) < 2.0, "by the set-down after the arrival: {me}");
+    assert!(
+        me.distance(AREA_3) < 2.0,
+        "by the set-down after the arrival: {me}"
+    );
     assert!(run.hero().footing.supported, "on his feet at {me}");
     for _ in 0..90 {
         step(
@@ -1016,12 +1023,24 @@ fn past_the_fences(
             Some((d, c)) if d < 1.5 && !clear => {
                 run.bench.view = heading_to(c, me);
                 run.bench.hold_view = true;
-                step(run, stops, Stick::new(0.0, 1.0), Stick::new(0.0, 0.0), [false; 4]);
+                step(
+                    run,
+                    stops,
+                    Stick::new(0.0, 1.0),
+                    Stick::new(0.0, 0.0),
+                    [false; 4],
+                );
             }
             _ if clear => {
                 run.bench.view = heading_to(me, aim);
                 run.bench.hold_view = true;
-                step(run, stops, Stick::new(0.0, 1.0), Stick::new(0.0, 0.0), [false; 4]);
+                step(
+                    run,
+                    stops,
+                    Stick::new(0.0, 1.0),
+                    Stick::new(0.0, 0.0),
+                    [false; 4],
+                );
             }
             _ => still(run, stops, [false; 4]),
         }
@@ -1166,11 +1185,7 @@ pub(super) fn vault_piece(
     stops: &mut Vec<String>,
     out: &mut Vault,
 ) -> Option<Outcome> {
-    let unmet = |c: &str| {
-        Some(Outcome::Unmet {
-            cond: c.to_owned(),
-        })
-    };
+    let unmet = |c: &str| Some(Outcome::Unmet { cond: c.to_owned() });
     match piece {
         "floor fences" => {
             let (got, hits) = past_the_fences(run, stops, &FLOOR_FENCES, PAST_FENCE_5, 5000);

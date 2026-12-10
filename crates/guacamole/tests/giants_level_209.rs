@@ -3670,7 +3670,12 @@ fn to_setup_006s_end(run: &mut Run, stops: &mut Vec<String>) {
 /// them, as [`won_the_first_lock`] plays the first. Whether the board came
 /// up and the turns it took.
 fn the_board_won(run: &mut Run, stops: &mut Vec<String>, lock_name: &str) -> Option<usize> {
-    the_board_won_named(run, stops, lock_name, &std::cell::RefCell::new(String::new()))
+    the_board_won_named(
+        run,
+        stops,
+        lock_name,
+        &std::cell::RefCell::new(String::new()),
+    )
 }
 
 /// [`the_board_won`], the board's name as the lock passed it into `name`.
@@ -4077,11 +4082,9 @@ fn level_209s_end_saves_it_done_and_flynn_offers_the_next_level() {
             ..Policy::default()
         },
         &mut |piece, run, stops| {
-            drive_lists::vault_piece(piece, run, stops, &mut vault).unwrap_or(
-                Outcome::Unmet {
-                    cond: format!("no piece {piece}"),
-                },
-            )
+            drive_lists::vault_piece(piece, run, stops, &mut vault).unwrap_or(Outcome::Unmet {
+                cond: format!("no piece {piece}"),
+            })
         },
         &mut |run, _| drive_lists::back_out_of_boards(run),
     );
