@@ -288,6 +288,12 @@ pub struct SoundDiff {
     /// The largest absolute difference over the values both have, in float
     /// units; infinite when either side gave a NaN.
     pub largest: f64,
+    /// Where [`largest`](Self::largest) first occurs; `None` when no value
+    /// differs.
+    pub largest_at: Option<SoundMismatch>,
+    /// The reference's largest magnitude over the values compared: audio.md
+    /// scales its pass by `max(1, peak)` on content louder than the discs'.
+    pub peak: f64,
     pub tolerance: f64,
     /// The first value further than the tolerance.
     pub first_over: Option<SoundMismatch>,
@@ -339,6 +345,8 @@ pub struct SoundCompare {
     tolerance: f64,
     compared: u64,
     largest: f64,
+    largest_at: Option<SoundMismatch>,
+    peak: f64,
     first_over: Option<SoundMismatch>,
 }
 
@@ -350,6 +358,8 @@ impl SoundCompare {
             tolerance,
             compared: 0,
             largest: 0.0,
+            largest_at: None,
+            peak: 0.0,
             first_over: None,
         }
     }
@@ -361,16 +371,19 @@ impl SoundCompare {
         for (&a, &b) in ours.iter().zip(theirs) {
             let d = (f64::from(a) - f64::from(b)).abs();
             let d = if d.is_nan() { f64::INFINITY } else { d };
+            let here = SoundMismatch {
+                index: self.compared,
+                channels: self.channels,
+                ours: a,
+                theirs: b,
+            };
             if d > self.largest {
                 self.largest = d;
+                self.largest_at = Some(here);
             }
+            self.peak = self.peak.max(f64::from(b).abs());
             if d > self.tolerance && self.first_over.is_none() {
-                self.first_over = Some(SoundMismatch {
-                    index: self.compared,
-                    channels: self.channels,
-                    ours: a,
-                    theirs: b,
-                });
+                self.first_over = Some(here);
             }
             self.compared += 1;
         }
@@ -384,6 +397,11 @@ impl SoundCompare {
         self.first_over.as_ref()
     }
 
+    /// The largest difference so far, in float units.
+    pub fn largest(&self) -> f64 {
+        self.largest
+    }
+
     /// The result, given each stream's whole length in values.
     pub fn finish(self, ours: u64, theirs: u64) -> SoundDiff {
         SoundDiff {
@@ -391,6 +409,8 @@ impl SoundCompare {
             theirs,
             channels: self.channels,
             largest: self.largest,
+            largest_at: self.largest_at,
+            peak: self.peak,
             tolerance: self.tolerance,
             first_over: self.first_over,
         }
@@ -588,6 +608,9 @@ mod tests {
         assert_eq!((m.index, m.sample(), m.channel()), (5, 2, 1));
         assert_eq!((m.ours, m.theirs), (0.0, 0.5));
         assert_eq!(d.largest, 0.75);
+        let at = d.largest_at.unwrap();
+        assert_eq!((at.index, at.sample(), at.channel()), (6, 3, 0));
+        assert_eq!(d.peak, 0.75);
         assert_eq!(d.largest_16bit(), 24_576.0);
         assert_eq!(
             d.to_string(),
@@ -619,6 +642,24 @@ mod tests {
     }
 
     #[test]
+    fn the_largest_difference_is_placed_at_its_first_occurrence() {
+        let d = compare_sound(
+            &[0.0, 0.0, 0.5, 0.0, 0.0],
+            &[0.0, -1.25, 0.25, 0.0, 0.25],
+            1,
+            1.0,
+        );
+        assert_eq!(d.largest, 1.25);
+        let at = d.largest_at.unwrap();
+        assert_eq!((at.index, at.ours, at.theirs), (1, 0.0, -1.25));
+        assert_eq!(d.peak, 1.25, "the reference's magnitude, not ours");
+        let d = compare_sound(&[2.0, 0.0], &[0.0, 0.5], 1, 9.0);
+        assert_eq!((d.peak, d.largest_at.unwrap().index), (0.5, 0));
+        let same = compare_sound(&[0.5, -0.5], &[0.5, -0.5], 2, 0.0);
+        assert_eq!((same.largest_at, same.peak), (None, 0.5));
+    }
+
+    #[test]
     fn a_nan_is_infinitely_far() {
         let d = compare_sound(&[0.0, f32::NAN], &[0.0, 0.0], 1, 1.0);
         assert_eq!(d.largest, f64::INFINITY);
@@ -631,12 +672,14 @@ mod tests {
         c.feed(&[0.0; 4], &[0.0; 4]);
         assert!(c.first_over().is_none());
         c.feed(&[0.0, 0.0, 0.0], &[0.0, 0.0, 0.25]);
+        assert_eq!(c.largest(), 0.25);
         c.feed(&[0.0], &[1.0]);
         assert_eq!(c.compared(), 8);
         let m = *c.first_over().unwrap();
         assert_eq!((m.index, m.sample(), m.channel()), (6, 3, 0));
         let d = c.finish(8, 8);
         assert_eq!(d.largest, 1.0);
+        assert_eq!(d.largest_at.unwrap().index, 7, "placed across pieces");
         assert_eq!(d.first_over.unwrap().index, 6, "the first stays first");
     }
 

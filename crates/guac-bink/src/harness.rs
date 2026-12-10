@@ -534,6 +534,8 @@ pub struct AudioReport {
     pub id: Option<u32>,
     /// Frames read before the outcome.
     pub frames_read: u32,
+    /// The frame whose packet held the largest difference, if any differs.
+    pub largest_in_frame: Option<u32>,
     pub outcome: AudioOutcome,
 }
 
@@ -931,6 +933,7 @@ pub fn compare_audio_with(
         track,
         id: None,
         frames_read: 0,
+        largest_in_frame: None,
         outcome: AudioOutcome::NoTrack { tracks: 0 },
     };
     report.outcome = run_audio(path, track, opts, open, &mut report);
@@ -1007,10 +1010,13 @@ fn run_audio(
                 let (values, _) = bytes[..whole * 4].as_chunks::<4>();
                 theirs.extend(values.iter().map(|b| f32::from_le_bytes(*b)));
                 theirs_total += whole as u64;
-                let had = cmp.first_over().is_some();
+                let (had, largest) = (cmp.first_over().is_some(), cmp.largest());
                 cmp.feed(&ours[..whole], &theirs);
                 if !had && cmp.first_over().is_some() {
                     first_frame = Some(i);
+                }
+                if cmp.largest() > largest {
+                    report.largest_in_frame = Some(i);
                 }
                 if got < bytes.len() {
                     ended_in = Some(i);
@@ -1828,6 +1834,7 @@ mod tests {
         assert!(!stopped);
         assert_eq!((diff.ours, diff.theirs, diff.channels), (40, 40, 2));
         assert_eq!(diff.largest, 0.0);
+        assert_eq!(r.largest_in_frame, None);
         assert_eq!(
             (r.id, r.frames_read, r.verdict()),
             (Some(3), 5, Verdict::Equal)
@@ -1859,6 +1866,7 @@ mod tests {
         let m = diff.first_over.unwrap();
         assert_eq!((m.index, m.sample(), m.channel()), (27, 13, 1));
         assert_eq!(*first_frame, Some(2));
+        assert_eq!(r.largest_in_frame, Some(2));
         assert_eq!(
             (*reference_ended_in, *stray_bytes, *at_least),
             (None, 0, false)
@@ -1879,6 +1887,28 @@ mod tests {
     }
 
     #[test]
+    fn the_largest_difference_is_placed_by_frame_apart_from_the_first() {
+        let mut theirs = reference_sound();
+        // Frame 0's packet holds values 0..24, frame 2's 24..34, frame 3's
+        // 34..40.
+        theirs[3] += 1.0e-4;
+        theirs[26] += 0.25;
+        theirs[36] += 0.5;
+        theirs[37] += 0.5;
+        let (_s, movie, opts) = audio_setup(&f32le(&theirs), None);
+        let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
+        let AudioOutcome::Differs {
+            diff, first_frame, ..
+        } = &r.outcome
+        else {
+            panic!("{}", r.line("m"))
+        };
+        assert_eq!(*first_frame, Some(0));
+        assert_eq!(r.largest_in_frame, Some(3));
+        assert_eq!(diff.largest_at.unwrap().index, 36);
+    }
+
+    #[test]
     fn a_difference_within_the_tolerance_is_equal_and_measured() {
         let mut theirs = reference_sound();
         theirs[30] += 1.0e-5;
@@ -1891,6 +1921,10 @@ mod tests {
             diff.largest > 5.0e-6 && diff.largest < 2.0e-5,
             "{}",
             diff.largest
+        );
+        assert_eq!(
+            (r.largest_in_frame, diff.largest_at.map(|m| m.index)),
+            (Some(2), Some(30))
         );
         let tight = Options {
             tolerance: 1.0e-6,
