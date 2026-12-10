@@ -56,11 +56,13 @@ pub fn open(header: &Header, track: usize) -> Result<Box<dyn AudioDecoder>, Erro
 /// allow a difference of 1, which covers the rounding but not the scale.
 pub fn to_i16(samples: &[f32], out: &mut Vec<i16>) {
     out.reserve(samples.len());
-    out.extend(samples.iter().map(|&s| {
-        let v = (s * 32_768.0).round_ties_even();
-        // `as` saturates and maps NaN to 0.
-        v.clamp(-32_768.0, 32_767.0) as i16
-    }));
+    // A float-to-int `as` saturates at the type's bounds and maps NaN to 0,
+    // which is the clamp.
+    out.extend(
+        samples
+            .iter()
+            .map(|&s| (s * 32_768.0).round_ties_even() as i16),
+    );
 }
 
 #[cfg(test)]

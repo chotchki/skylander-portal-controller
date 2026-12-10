@@ -44,6 +44,8 @@ struct Tally {
     files: u64,
     frames: u64,
     keyframes: u64,
+    multi_keyframe_files: u64,
+    first_not_key: u64,
     audio_packets: u64,
     empty_video: u64,
     unaligned_packets: u64,
@@ -98,6 +100,8 @@ fn every_bink_file_on_the_discs_reads_and_splits() {
         t.files += 1;
 
         let mut longest = 0;
+        t.multi_keyframe_files += u64::from(header.keyframe_count() > 1);
+        t.first_not_key += u64::from(header.is_keyframe(0) != Some(true));
         for f in header.frames() {
             let n = (f.range.end - f.range.start) as usize;
             longest = longest.max(n);
@@ -135,14 +139,17 @@ fn every_bink_file_on_the_discs_reads_and_splits() {
     let mut frames = 0;
     for (kind, t) in &by_kind {
         println!(
-            "{kind}: {} files, {} frames, {} keyframes, {} audio packets; \
+            "{kind}: {} files, {} frames, {} keyframes, {} files with more than one, \
+             {} audio packets; {} files whose frame 0 isn't a keyframe, \
              {} empty video packets, {} packets not whole words, \
              {} audio packets over their track's largest, \
              {} files whose largest-frame field isn't their longest frame",
             t.files,
             t.frames,
             t.keyframes,
+            t.multi_keyframe_files,
             t.audio_packets,
+            t.first_not_key,
             t.empty_video,
             t.unaligned_packets,
             t.over_largest_decoded,
@@ -153,10 +160,13 @@ fn every_bink_file_on_the_discs_reads_and_splits() {
     }
     println!("total: {files} files, {frames} frames");
     let count = |k: &str| by_kind.get(k).map_or((0, 0), |t| (t.files, t.frames));
-    // docs/native/bink/README.md, What the six discs hold.
+    // Measured by this walk on 2026-12-10 (AW.7). docs/native/bink/README.md
+    // says 494 files, 569,640 frames and 271 KB2i files of 317,519 frames: its
+    // count missed Trap Team's movies/beenoxlogo.avi (KB2i, 201 frames), and
+    // AW.40 restates the page.
     assert_eq!(count("BIKi"), (133, 138_936));
     assert_eq!(count("KB2f"), (18, 19_916));
     assert_eq!(count("KB2g"), (72, 93_269));
-    assert_eq!(count("KB2i"), (271, 317_519));
-    assert_eq!((files, frames), (494, 569_640));
+    assert_eq!(count("KB2i"), (272, 317_720));
+    assert_eq!((files, frames), (495, 569_841));
 }
