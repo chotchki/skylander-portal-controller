@@ -629,6 +629,44 @@ mod tests {
         }
     }
 
+    /// 2048 at each position of row 0 in turn, worked by hand through the
+    /// page's transform. Column `j` is then 2048 all the way down, so each
+    /// row is the 1-D transform of 2048 at `x_j` alone:
+    ///
+    /// - x2: e2 2048, e3 M(2896, 2048) = 2896; y = 2048 848 -848 -2048 -2048
+    ///   -848 848 2048.
+    /// - x3: o0 2048, o1 -2048; f0 2048, f1 -3784, f2 5352 - 2048 - 3784 =
+    ///   -480, f3 -2896 + 480 = -2416, f4 -2416 + 3784 = 1368.
+    /// - x4: e0 2048, e1 -2048.
+    /// - x5: o0 = o1 = 2048; f0 2048, f1 3784, f2 -5352 - 2048 + 3784 =
+    ///   -3616, f3 -2896 + 3616 = 720, f4 720 - 3784 = -3064.
+    /// - x6: e2 2048, e3 -2896; y1 -4944, y2 4944.
+    /// - x7: o2 2048, o3 -2048; f0 2048, f1 -3784, f2 -5832, f3 2896 + 5832
+    ///   = 8728, f4 -2217 + 8728 + 3784 = 10295.
+    ///
+    /// Then `(y + 127) >> 8`, rounding toward minus infinity.
+    #[test]
+    fn the_idct_of_each_row_position_by_hand() {
+        let rows: [[i32; 8]; 8] = [
+            [8, 8, 8, 8, 8, 8, 8, 8],
+            [8, 7, 5, 2, -2, -5, -7, -8],
+            [8, 3, -3, -8, -8, -3, 3, 8],
+            [8, -2, -9, -5, 5, 9, 2, -8],
+            [8, -8, -8, 8, 8, -8, -8, 8],
+            [8, -14, 3, 12, -12, -3, 14, -8],
+            [8, -19, 19, -8, -8, 19, -19, 8],
+            [8, -23, 34, -40, 40, -34, 23, -8],
+        ];
+        for (j, want) in rows.iter().enumerate() {
+            let mut c = [0i32; 64];
+            c[j] = 2048;
+            let y = idct(&c);
+            for r in 0..8 {
+                assert_eq!(&y[8 * r..8 * r + 8], want, "x{j}, row {r}");
+            }
+        }
+    }
+
     /// Hostile coefficients wrap, never trap.
     #[test]
     fn the_idct_wraps_at_32_bits() {

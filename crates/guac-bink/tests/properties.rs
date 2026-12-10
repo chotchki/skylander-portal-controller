@@ -423,3 +423,247 @@ fn the_harness_passes_a_reader_within_budget() {
     run_random(frugal, 3, 256).unwrap();
     run_mutated(frugal, 4, 256).unwrap();
 }
+
+// ---- Bink 1 video packets (AW.10) -------------------------------------------
+//
+// Hostile packets inside a valid container: the writer's movies, their
+// packets truncated, mutated and replaced by random bytes, each movie rebuilt
+// with the container writer so every case reaches the video decoder. The
+// budget adds the decoder's own bound for the declared picture
+// (`video1::heap_bound`), so a packet that made it allocate would fail.
+
+use guac_bink::fixtures::{FrameSpec, Movie};
+use guac_bink::video1::writer::{
+    self as v1, Block, Coding, Dct, Picture, PlaneSpec, Refill, Residue, Run, RunBlock, Tile,
+};
+
+/// One pass over a whole Bink 1 movie: read it, open its decoder and decode
+/// every frame in order, errors and all.
+fn decode_movie(input: &[u8]) -> Result<Option<u64>, String> {
+    let header = match Header::read(input) {
+        Ok(h) => h,
+        Err(e) => return Err(format!("the container writer's movie didn't read: {e}")),
+    };
+    let Ok(mut dec) = video::open(&header) else {
+        return Ok(None);
+    };
+    for f in header.frames() {
+        let bytes = &input[f.range.start as usize..f.range.end as usize];
+        let parts = header
+            .split_frame(f.index, bytes)
+            .map_err(|e| e.to_string())?;
+        if let Ok(frame) = dec.decode(parts.video(), f.keyframe) {
+            black_box(frame.y().row(0)[0]);
+        }
+    }
+    Ok(None)
+}
+
+/// A movie of these packets for a `w` by `h` picture. The index keeps the
+/// keyframe bit in bit 0 of each offset and refuses an empty frame, so each
+/// packet is zero-padded to a whole number of 32-bit words, at least one, as
+/// every packet on the discs is: a cut packet still ends early, in zeros.
+fn bink1_movie(w: u32, h: u32, packets: &[Vec<u8>]) -> Vec<u8> {
+    let mut m = Movie::new(Family::Bink1, b'i', w, h);
+    for (i, p) in packets.iter().enumerate() {
+        let mut p = p.clone();
+        p.resize(p.len().max(1).next_multiple_of(4), 0);
+        m = m.frame(FrameSpec::new(i == 0, vec![], p));
+    }
+    m.build()
+}
+
+/// Writer-built pictures that between them use every block code, every
+/// scaled sub-type, odd grids and the other codings: (width, height, the
+/// packets in order).
+fn bink1_seeds() -> Vec<(u32, u32, Vec<Vec<u8>>)> {
+    let ramp: [u8; 64] = std::array::from_fn(|i| (i * 3) as u8);
+    let mut ac = Dct::dc(700, 3);
+    ac.coefficients[1] = -9;
+    ac.coefficients[20] = 40;
+    let run = RunBlock {
+        scan: 11,
+        runs: vec![
+            Run::Same { len: 16, colour: 1 },
+            Run::Each((0..16).collect()),
+            Run::Same { len: 16, colour: 2 },
+            Run::Same { len: 15, colour: 3 },
+        ],
+        last: Some(9),
+    };
+    let pattern = Block::Pattern {
+        colours: [4, 250],
+        rows: [1, 2, 4, 8, 16, 32, 64, 128],
+    };
+    let residue = Residue {
+        start: 3,
+        budget: 40,
+        values: std::array::from_fn(|i| (i as i16 % 13) - 6),
+    };
+    // 40 by 40: luma 5 by 5, chroma 3 by 3 (odd both ways)
+    let key = Picture {
+        y: PlaneSpec::new(vec![
+            vec![
+                Block::Scaled(Tile::Raw(ramp)),
+                Block::Run(run.clone()),
+                Block::Intra(ac.clone()),
+                pattern.clone(),
+            ],
+            vec![
+                Block::ScaledLower,
+                Block::Raw(ramp),
+                Block::Fill(7),
+                Block::Fill(8),
+            ],
+            vec![
+                Block::Scaled(Tile::Run(run.clone())),
+                Block::Scaled(Tile::Intra(ac.clone())),
+                Block::Scaled(Tile::Pattern {
+                    colours: [1, 2],
+                    rows: [0xf0; 8],
+                }),
+            ],
+            vec![Block::ScaledLower, Block::ScaledLower, Block::ScaledLower],
+            vec![
+                Block::Fill(1),
+                Block::Fill(2),
+                Block::Scaled(Tile::Fill(3)),
+                Block::Fill(4),
+            ],
+        ]),
+        v: PlaneSpec::new(vec![
+            vec![
+                Block::Scaled(Tile::Fill(90)),
+                Block::Scaled(Tile::Raw(ramp)),
+            ],
+            vec![Block::ScaledLower, Block::ScaledLower],
+            vec![Block::Fill(5), Block::Raw(ramp), Block::Intra(ac.clone())],
+        ]),
+        u: PlaneSpec::grid(3, 3, |bx, by| Block::Fill((bx * 3 + by) as u8)),
+    };
+    let inter = Picture {
+        y: PlaneSpec::grid(5, 5, |bx, by| match (bx + 2 * by) % 5 {
+            0 => Block::Skip,
+            1 => Block::Motion {
+                mx: if bx > 0 { -3 } else { 2 },
+                my: if by > 0 { -1 } else { 4 },
+            },
+            2 => Block::Residue {
+                mx: 0,
+                my: 0,
+                residue: residue.clone(),
+            },
+            3 => Block::Inter {
+                mx: 0,
+                my: 0,
+                dct: ac.clone(),
+            },
+            _ => Block::Fill(200),
+        })
+        .coded(Coding::Repeats)
+        .refill(Refill::Ahead),
+        v: PlaneSpec::grid(3, 3, |_, _| Block::Skip),
+        u: PlaneSpec::grid(3, 3, |bx, _| {
+            if bx == 2 {
+                Block::Motion { mx: -8, my: 0 }
+            } else {
+                Block::Skip
+            }
+        }),
+    };
+    let small = |c: u8| Picture {
+        y: PlaneSpec::grid(2, 2, |_, _| Block::Fill(c)).coded(Coding::OneForAll),
+        v: PlaneSpec::grid(1, 1, |_, _| Block::Fill(c)),
+        u: PlaneSpec::grid(1, 1, |_, _| Block::Fill(c + 1)),
+    };
+    let mut small_inter = small(0);
+    small_inter.v = PlaneSpec::grid(1, 1, |_, _| Block::Skip);
+    small_inter.u = PlaneSpec::grid(1, 1, |_, _| Block::Motion { mx: 0, my: 0 });
+    vec![
+        (
+            40,
+            40,
+            vec![v1::packet(40, 40, &key), v1::packet(40, 40, &inter)],
+        ),
+        (
+            16,
+            16,
+            vec![
+                v1::packet(16, 16, &small(9)),
+                v1::packet(16, 16, &small_inter),
+            ],
+        ),
+    ]
+}
+
+/// Every seed decodes whole, so the hostile cases start from packets the
+/// decoder takes.
+#[test]
+fn bink1_seed_movies_decode() {
+    for (w, h, packets) in bink1_seeds() {
+        let movie = bink1_movie(w, h, &packets);
+        let header = Header::read(&movie).unwrap();
+        let mut dec = video::open(&header).unwrap();
+        for f in header.frames() {
+            let bytes = &movie[f.range.start as usize..f.range.end as usize];
+            let parts = header.split_frame(f.index, bytes).unwrap();
+            dec.decode(parts.video(), f.keyframe)
+                .unwrap_or_else(|e| panic!("{w}x{h} frame {}: {e}", f.index));
+        }
+        check(decode_movie, &movie).unwrap_or_else(|e| panic!("{w}x{h}: {e}"));
+    }
+}
+
+#[test]
+fn bink1_every_truncation_of_every_packet() {
+    for (w, h, packets) in bink1_seeds() {
+        for k in 0..packets.len() {
+            for cut in 0..packets[k].len() {
+                let mut p = packets.clone();
+                p[k].truncate(cut);
+                check(decode_movie, &bink1_movie(w, h, &p))
+                    .unwrap_or_else(|e| panic!("{w}x{h} packet {k} cut at {cut}: {e}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn bink1_mutated_packets() {
+    let seeds = bink1_seeds();
+    let mut rng = Rng(0x5eed_0b1c);
+    for case in 0..cases(4_096) {
+        let which = rng.below(seeds.len());
+        let (w, h, mut packets) = seeds[which].clone();
+        for _ in 0..1 + rng.below(8) {
+            let k = rng.below(packets.len());
+            mutate(&mut rng, &mut packets[k]);
+        }
+        check(decode_movie, &bink1_movie(w, h, &packets))
+            .unwrap_or_else(|e| panic!("mutated case {case} of seed {which}: {e}"));
+    }
+}
+
+/// Random bytes as a whole packet, and a valid packet's tail replaced by
+/// random bytes from a random point (which reaches deeper into the plane).
+#[test]
+fn bink1_random_packets() {
+    let seeds = bink1_seeds();
+    let mut rng = Rng(0x5eed_0b1d);
+    for case in 0..cases(4_096) {
+        let which = rng.below(seeds.len());
+        let (w, h, mut packets) = seeds[which].clone();
+        let k = rng.below(packets.len());
+        if rng.below(2) == 0 {
+            let len = rng.below(1024);
+            packets[k] = rng.bytes(len);
+        } else {
+            let at = rng.below(packets[k].len() + 1);
+            let len = rng.below(256);
+            packets[k].truncate(at);
+            packets[k].extend(rng.bytes(len));
+        }
+        check(decode_movie, &bink1_movie(w, h, &packets))
+            .unwrap_or_else(|e| panic!("random case {case} of seed {which}: {e}"));
+    }
+}
