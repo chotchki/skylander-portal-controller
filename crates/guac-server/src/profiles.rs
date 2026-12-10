@@ -1159,9 +1159,10 @@ mod tests {
     }
 
     /// guacamole's own tables: settings (AA), the figure store (AH.1) and
-    /// the story saves (AU.3).
-    const GUACAMOLE_ONLY: [&str; 4] = [
+    /// its hats (AS.2106), and the story saves (AU.3).
+    const GUACAMOLE_ONLY: [&str; 5] = [
         "figure_generation",
+        "figure_hats",
         "figure_instances",
         "settings",
         "story_saves",

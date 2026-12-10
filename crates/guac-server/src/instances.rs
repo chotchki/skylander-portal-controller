@@ -3,9 +3,10 @@
 //! set has. Every query here runs on guacamole's arm alone (no `FigureFiles`
 //! hook), so the product's database never sees one.
 //!
-//! Each row also keeps the hat the figure wears (openspec AS.2106): the
-//! scripts' `pp_Hat` word, the hat's number and one, 0 bare. A fresh row (a
-//! first placement, a reset) is bare; the phone's edit keeps it.
+//! Each row also has the hat the figure wears (openspec AS.2106): the
+//! scripts' `pp_Hat` word, the hat's number and one, 0 bare, kept in
+//! `figure_hats` beside it (no row there is bare) and gone with it. A fresh
+//! row (a first placement, a reset) is bare; the phone's edit keeps it.
 //!
 //! Each row carries a generation. An edit or a reset moves it on, and values the
 //! TV sends under an older one are dropped, so nothing earned before an edit or
@@ -124,8 +125,13 @@ impl PlacedHats {
     }
 }
 
-const COLUMNS: &str =
-    "profile_id, figure_id, xp, gold, playtime_secs, generation, hat, created_at, updated_at";
+/// A figure's row with its hat (none in `figure_hats` reads bare), by
+/// profile (`?1`) and figure (`?2`).
+const SELECT: &str = "SELECT f.profile_id, f.figure_id, f.xp, f.gold, f.playtime_secs, \
+     f.generation, COALESCE(h.hat, 0) AS hat, f.created_at, f.updated_at \
+     FROM figure_instances f LEFT JOIN figure_hats h \
+     ON h.profile_id = f.profile_id AND h.figure_id = f.figure_id \
+     WHERE f.profile_id = ?1 AND f.figure_id = ?2";
 
 impl ProfileStore {
     /// guacamole's figure rows. Only guacamole's migration set has the table.
@@ -172,13 +178,11 @@ impl Instances<'_> {
     }
 
     pub async fn read(self, profile_id: &str, figure_id: &str) -> Result<Option<FigureInstance>> {
-        let row = sqlx::query_as::<_, Row>(&format!(
-            "SELECT {COLUMNS} FROM figure_instances WHERE profile_id = ?1 AND figure_id = ?2"
-        ))
-        .bind(profile_id)
-        .bind(figure_id)
-        .fetch_optional(self.pool)
-        .await?;
+        let row = sqlx::query_as::<_, Row>(SELECT)
+            .bind(profile_id)
+            .bind(figure_id)
+            .fetch_optional(self.pool)
+            .await?;
         Ok(row.map(Into::into))
     }
 
@@ -198,13 +202,12 @@ impl Instances<'_> {
     ) -> Result<Option<FigureInstance>> {
         let (xp, gold) = caps.clamp(sent.xp, sent.gold);
         let playtime_secs = playtime.then_some(i64::from(sent.playtime_secs));
-        let row = sqlx::query_as::<_, Row>(&format!(
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let written = sqlx::query(
             "UPDATE figure_instances \
-             SET xp = ?1, gold = ?2, playtime_secs = COALESCE(?3, playtime_secs), \
-                 hat = COALESCE(?8, hat), updated_at = ?4 \
-             WHERE profile_id = ?5 AND figure_id = ?6 AND generation <= ?7 \
-             RETURNING {COLUMNS}"
-        ))
+             SET xp = ?1, gold = ?2, playtime_secs = COALESCE(?3, playtime_secs), updated_at = ?4 \
+             WHERE profile_id = ?5 AND figure_id = ?6 AND generation <= ?7",
+        )
         .bind(i64::from(xp))
         .bind(i64::from(gold))
         .bind(playtime_secs)
@@ -212,10 +215,27 @@ impl Instances<'_> {
         .bind(profile_id)
         .bind(figure_id)
         .bind(sent.generation)
-        .bind(hat.map(i64::from))
-        .fetch_optional(self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(row.map(Into::into))
+        if written.rows_affected() == 0 {
+            tx.commit().await?;
+            return Ok(None);
+        }
+        if let Some(hat) = hat {
+            sqlx::query(
+                "INSERT INTO figure_hats (profile_id, figure_id, hat) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (profile_id, figure_id) DO UPDATE SET hat = excluded.hat",
+            )
+            .bind(profile_id)
+            .bind(figure_id)
+            .bind(i64::from(hat))
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("write {profile_id}'s {figure_id}'s hat"))?;
+        }
+        let row = select(&mut tx, profile_id, figure_id).await?;
+        tx.commit().await?;
+        Ok(row)
     }
 
     /// The phone's edit: experience and gold set (clamped at `caps`),
@@ -233,26 +253,28 @@ impl Instances<'_> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let generation = next_generation(&mut tx).await?;
         let now = Utc::now().to_rfc3339();
-        let row = sqlx::query_as::<_, Row>(&format!(
+        sqlx::query(
             "INSERT INTO figure_instances \
              (profile_id, figure_id, xp, gold, playtime_secs, generation, created_at, updated_at) \
              VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?6) \
              ON CONFLICT (profile_id, figure_id) DO UPDATE SET \
                 xp = excluded.xp, gold = excluded.gold, \
-                generation = excluded.generation, updated_at = excluded.updated_at \
-             RETURNING {COLUMNS}"
-        ))
+                generation = excluded.generation, updated_at = excluded.updated_at",
+        )
         .bind(profile_id)
         .bind(figure_id)
         .bind(i64::from(xp))
         .bind(i64::from(gold))
         .bind(generation)
         .bind(&now)
-        .fetch_one(&mut *tx)
+        .execute(&mut *tx)
         .await
         .with_context(|| format!("set {profile_id}'s {figure_id}"))?;
+        let row = select(&mut tx, profile_id, figure_id)
+            .await?
+            .context("the row just set")?;
         tx.commit().await?;
-        Ok(row.into())
+        Ok(row)
     }
 
     /// Drops the row, so the profile's next placement of the figure is
@@ -295,13 +317,11 @@ async fn select(
     profile_id: &str,
     figure_id: &str,
 ) -> Result<Option<FigureInstance>> {
-    let row = sqlx::query_as::<_, Row>(&format!(
-        "SELECT {COLUMNS} FROM figure_instances WHERE profile_id = ?1 AND figure_id = ?2"
-    ))
-    .bind(profile_id)
-    .bind(figure_id)
-    .fetch_optional(conn)
-    .await?;
+    let row = sqlx::query_as::<_, Row>(SELECT)
+        .bind(profile_id)
+        .bind(figure_id)
+        .fetch_optional(conn)
+        .await?;
     Ok(row.map(Into::into))
 }
 

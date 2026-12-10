@@ -13,7 +13,7 @@ use skylander_rpcs3_control::FigureProgress;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Pool, Sqlite};
 
-const THIS: &str = "20261210000001_figure_hat.sql";
+const THIS: &str = "20261210000001_figure_hats.sql";
 const ERUPTOR: &str = "000009-0000";
 const TREE_REX: &str = "000070-0000";
 /// Hat 065's word (its number and one).
@@ -44,26 +44,20 @@ async fn pool_at(db: &Path) -> Pool<Sqlite> {
     SqlitePoolOptions::new().connect_with(opts).await.unwrap()
 }
 
-/// Every table but `_sqlx_migrations`, each row as JSON, `figure_instances`
-/// without the column this migration adds.
+/// Every table but `_sqlx_migrations` and the one this migration adds, each
+/// row as JSON.
 async fn dump(pool: &Pool<Sqlite>) -> Vec<(String, Vec<String>)> {
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' \
-         AND name NOT LIKE '_sqlx%' ORDER BY name",
+         AND name NOT LIKE '_sqlx%' AND name <> 'figure_hats' ORDER BY name",
     )
     .fetch_all(pool)
     .await
     .unwrap();
     let mut out = Vec::new();
     for t in tables {
-        let select = match t.as_str() {
-            "figure_instances" => "profile_id, figure_id, xp, gold, playtime_secs, generation, \
-                                   created_at, updated_at"
-                .to_string(),
-            _ => "*".to_string(),
-        };
         let rows: Vec<String> = sqlx::query_scalar(&format!(
-            "SELECT json_array({select}) FROM \"{t}\" ORDER BY 1"
+            "SELECT json_array(*) FROM (SELECT * FROM \"{t}\") ORDER BY 1"
         ))
         .fetch_all(pool)
         .await
@@ -118,11 +112,11 @@ async fn a_database_at_five_migrations_comes_through_with_every_figure_bare() {
     guac_server::setup::MIGRATOR.run(&pool).await.unwrap();
 
     assert_eq!(dump(&pool).await, was, "a row or a table moved");
-    let hats: Vec<i64> = sqlx::query_scalar("SELECT hat FROM figure_instances")
-        .fetch_all(&pool)
+    let hats: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM figure_hats")
+        .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(hats, [0, 0, 0], "every figure comes through bare");
+    assert_eq!(hats, 0, "every figure comes through bare");
     let s = store_on(&pool);
     let row = s.instances().read("b", ERUPTOR).await.unwrap().unwrap();
     assert_eq!(
@@ -143,6 +137,24 @@ async fn a_database_at_five_migrations_comes_through_with_every_figure_bare() {
         ),
         "{err}"
     );
+
+    // The way back: this migration's row deleted, that build starts; a hat
+    // worn meanwhile stays, and this build runs the migration again over the
+    // table harmlessly, the hat whole.
+    let a = s.instances().read("a", ERUPTOR).await.unwrap().unwrap();
+    s.instances()
+        .write("a", ERUPTOR, a.progress, Some(HAT_65), false, Caps::NONE)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 20261210000001")
+        .execute(&pool)
+        .await
+        .unwrap();
+    before.run(&pool).await.unwrap();
+    guac_server::setup::MIGRATOR.run(&pool).await.unwrap();
+    let back = s.instances().read("a", ERUPTOR).await.unwrap().unwrap();
+    assert_eq!((back.progress.xp, back.hat), (1_000, HAT_65));
     pool.close().await;
 }
 
@@ -228,7 +240,16 @@ async fn the_store_keeps_each_profiles_hat_under_the_generation_rule() {
     assert!(s.instances().delete(&alice, ERUPTOR).await.unwrap());
     let again = s.instances().fresh(&alice, ERUPTOR).await.unwrap();
     assert_eq!(again.hat, 0);
-    assert_eq!(read(bob).await, HAT_52);
+    assert_eq!(read(bob.clone()).await, HAT_52);
+
+    // A profile deleted takes its figures' hats with its rows.
+    assert!(s.delete(&bob).await.unwrap());
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM figure_hats WHERE profile_id = ?1")
+        .bind(&bob)
+        .fetch_one(&s.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 /// The progress path: a hat the TV sends reaches the row at the drain; a
@@ -276,7 +297,7 @@ async fn the_drain_writes_a_moved_hat_and_leaves_an_unmoved_one() {
     assert_eq!(hat(store.clone(), alice.clone()).await, 0);
 
     // A word the disc has no hat for, left by a later game.
-    sqlx::query("UPDATE figure_instances SET hat = 500")
+    sqlx::query("UPDATE figure_hats SET hat = 500")
         .execute(&store.pool)
         .await
         .unwrap();
