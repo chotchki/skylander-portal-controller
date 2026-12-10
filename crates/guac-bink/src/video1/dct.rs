@@ -667,6 +667,54 @@ mod tests {
         }
     }
 
+    /// The same inputs scaled by 256 (2048 · 256 = 524288): every `M(a, v)`
+    /// is then `a · 256` exactly and `(256 y + 127) >> 8` is `y`, so the
+    /// outputs are the unrounded `y` worked out above, and a constant off by
+    /// one moves an output by one. x3 and x5 take 2048 · 128, since
+    /// `5352 · 524288` would wrap: their `y` are even, so each output is
+    /// `y / 2`.
+    #[test]
+    fn the_idct_constants_show_at_a_larger_scale() {
+        let rows: [(usize, i32, [i32; 8]); 8] = [
+            (0, 524_288, [2048; 8]),
+            (
+                1,
+                524_288,
+                [2048, 1736, 1160, 407, -407, -1160, -1736, -2048],
+            ),
+            (2, 524_288, [2048, 848, -848, -2048, -2048, -848, 848, 2048]),
+            (3, 262_144, [1024, -240, -1208, -684, 684, 1208, 240, -1024]),
+            (
+                4,
+                524_288,
+                [2048, -2048, -2048, 2048, 2048, -2048, -2048, 2048],
+            ),
+            (
+                5,
+                262_144,
+                [1024, -1808, 360, 1532, -1532, -360, 1808, -1024],
+            ),
+            (
+                6,
+                524_288,
+                [2048, -4944, 4944, -2048, -2048, 4944, -4944, 2048],
+            ),
+            (
+                7,
+                524_288,
+                [2048, -5832, 8728, -10295, 10295, -8728, 5832, -2048],
+            ),
+        ];
+        for (j, v, want) in rows {
+            let mut c = [0i32; 64];
+            c[j] = v;
+            let y = idct(&c);
+            for r in 0..8 {
+                assert_eq!(y[8 * r..8 * r + 8], want, "x{j}, row {r}");
+            }
+        }
+    }
+
     /// Hostile coefficients wrap, never trap.
     #[test]
     fn the_idct_wraps_at_32_bits() {

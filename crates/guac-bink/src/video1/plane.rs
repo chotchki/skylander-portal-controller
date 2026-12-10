@@ -766,9 +766,19 @@ mod tests {
                 &Kind::Inconsistent("a repeat queues more values than the refill's count")
             );
         }
+        // the check is against what is left of the count: two literals and a
+        // repeat of 4 make 6 of 5
+        let e = refill_err(
+            &mut state(),
+            TYPES,
+            &[(W, 5), (1, 0), (4, 2), (4, 3), (4, 12)],
+        );
+        assert_eq!(e.field(), "TYPES bundle");
         // exactly the count is fine
         let (v, _) = refill(&mut state(), TYPES, &[(W, 4), (1, 0), (4, 12)]);
         assert_eq!(v.len(), 4);
+        let (v, _) = refill(&mut state(), TYPES, &[(W, 5), (1, 0), (4, 2), (4, 12)]);
+        assert_eq!(v, [2; 5]);
     }
 
     /// The high nibble goes through COLOUR_HIGH[context], the context being

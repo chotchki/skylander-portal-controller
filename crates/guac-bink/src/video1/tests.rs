@@ -456,6 +456,70 @@ fn type_1_scaled_with_each_sub_type() {
     }
 }
 
+/// The quantiser tables differ in their AC entries: 100 at natural 1 is
+/// 4715 at inter quantiser 0 (0x017946) and 4438 at intra quantiser 0
+/// (0x016315). Worked by hand, 4715 gives f1 8711, f2 3996, f3 6667 - 3996
+/// = 2671, f4 5104 + 2671 - 8711 = -936, so rows round to 18 16 10 4 -4 -10
+/// -16 -18; 4438 gives f1 8199, f2 3761, f3 6275 - 3761 = 2514, f4 4804 +
+/// 2514 - 8199 = -881, so 17 15 10 3 -3 -10 -15 -17.
+#[test]
+fn inter_and_intra_blocks_take_their_own_quantisers() {
+    let mut ac = Dct::dc(0, 0);
+    ac.coefficients[1] = 100;
+    let f = decode(
+        16,
+        16,
+        &[
+            luma16([[fill(100), fill(0)], [fill(0), fill(0)]]),
+            luma16([
+                [
+                    Block::Inter {
+                        mx: 0,
+                        my: 0,
+                        dct: ac.clone(),
+                    },
+                    Block::Intra(ac),
+                ],
+                [Block::Skip, Block::Skip],
+            ]),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        block(f[1].y(), 0, 0),
+        each_row([118, 116, 110, 104, 96, 90, 84, 82])
+    );
+    assert_eq!(
+        block(f[1].y(), 1, 0),
+        each_row([17, 15, 10, 3, 253, 246, 241, 239])
+    );
+}
+
+/// A type-1 entry at an odd column of an even row passes over two columns
+/// and writes nothing (video1.md, Blocks): those blocks keep what the buffer
+/// held, zeros in the first frame.
+#[test]
+fn a_type_1_at_an_odd_column_writes_nothing() {
+    let pic = Picture {
+        y: PlaneSpec::new(vec![
+            vec![fill(1), Block::ScaledLower, fill(4)],
+            vec![fill(5), fill(6), fill(7), fill(8)],
+        ]),
+        v: PlaneSpec::grid(2, 1, |_, _| fill(9)),
+        u: PlaneSpec::grid(2, 1, |_, _| fill(9)),
+    };
+    let mut d = decoder(32, 16);
+    d.count_into(true);
+    let f = d.decode_packet(&writer::packet(32, 16, &pic)).unwrap();
+    let want = [1, 0, 0, 4];
+    for (bx, &c) in want.iter().enumerate() {
+        assert_eq!(block(f.y(), bx, 0), [c; 64], "block {bx}");
+        assert_eq!(block(f.y(), bx, 1), [5 + bx as u8; 64]);
+    }
+    let s = d.stats().unwrap();
+    assert_eq!((s.scaled_stray, s.blocks[1]), (1, 0));
+}
+
 #[test]
 fn codes_10_to_15_are_refused() {
     for code in 10..=15u8 {

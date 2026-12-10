@@ -491,6 +491,25 @@ fn bink1_seeds() -> Vec<(u32, u32, Vec<Vec<u8>>)> {
         ],
         last: Some(9),
     };
+    // Short runs, so a mutated run length can carry a block past 64.
+    let short = |len| Run::Same { len, colour: len };
+    let short_runs = RunBlock {
+        scan: 3,
+        runs: vec![
+            short(3),
+            Run::Each(vec![1, 2, 3, 4, 5]),
+            short(2),
+            short(4),
+            Run::Each(vec![6, 7, 8]),
+            short(6),
+            short(5),
+            Run::Each(vec![9, 10, 11, 12]),
+            short(7),
+            short(8),
+            short(16),
+        ],
+        last: Some(1),
+    };
     let pattern = Block::Pattern {
         colours: [4, 250],
         rows: [1, 2, 4, 8, 16, 32, 64, 128],
@@ -513,7 +532,7 @@ fn bink1_seeds() -> Vec<(u32, u32, Vec<Vec<u8>>)> {
                 Block::ScaledLower,
                 Block::Raw(ramp),
                 Block::Fill(7),
-                Block::Fill(8),
+                Block::Run(short_runs),
             ],
             vec![
                 Block::Scaled(Tile::Run(run.clone())),
@@ -616,9 +635,11 @@ fn bink1_seed_movies_decode() {
 
 #[test]
 fn bink1_every_truncation_of_every_packet() {
+    let mut cuts = 0;
     for (w, h, packets) in bink1_seeds() {
         for k in 0..packets.len() {
             for cut in 0..packets[k].len() {
+                cuts += 1;
                 let mut p = packets.clone();
                 p[k].truncate(cut);
                 check(decode_movie, &bink1_movie(w, h, &p))
@@ -626,6 +647,7 @@ fn bink1_every_truncation_of_every_packet() {
             }
         }
     }
+    println!("{cuts} truncated packets");
 }
 
 #[test]
