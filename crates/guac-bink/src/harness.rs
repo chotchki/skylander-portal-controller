@@ -27,6 +27,8 @@ use crate::container::{FrameParts, Header};
 use crate::error::{Error, Family, Kind};
 use crate::video::{self, VideoDecoder};
 
+pub mod judge;
+
 /// Names stock FFmpeg, the reference for Bink 1 pictures and for every audio
 /// track (docs/native/bink/README.md, What the decoder is checked against).
 pub const FFMPEG_KEY: &str = "GUAC_FFMPEG";
