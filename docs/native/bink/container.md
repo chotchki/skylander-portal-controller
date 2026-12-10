@@ -108,6 +108,11 @@ By name, before allocating anything sized by the file:
 - a frame the file is too short to hold (the file is cut there), named by its number;
 - a frame whose audio lengths run past its end, or an audio length under 4 that isn't 0.
 
+One refusal is a track's alone, made when that track is opened, and the file still reads without it: a
+track whose largest-decoded-packet word is past the decoder's cap of 4 MiB. The discs reach 145,920 bytes
+`[probe:container]`. The word bounds what one packet may decode to, so an unchecked one would let a
+small file ask for gigabytes.
+
 Not supported, and refused by name: the `SMUS` wrapper `[ffmpeg:bink.c demuxer]` some games put
 around a Bink 1 file. Such a file's first four bytes are `SMUS`, and the Bink file sits inside it at a
 later multiple of 512 bytes: FFmpeg steps 512 bytes at a time until a block starts with `BIK`, and frame
