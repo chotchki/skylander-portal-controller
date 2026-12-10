@@ -16,7 +16,7 @@ use std::panic::{self, AssertUnwindSafe};
 
 use guac_bink::container::{MAX_FRAMES, MAX_TRACKS};
 use guac_bink::fixtures::seeds;
-use guac_bink::{Header, audio, video};
+use guac_bink::{Family, Header, audio, video, video1};
 
 struct Tracking;
 
@@ -81,9 +81,14 @@ fn peak_heap_of(f: impl FnOnce()) -> usize {
 /// The most the reader may hold for an input of `len` bytes: the track list
 /// and the index lie inside the prefix, so together they are under `len`
 /// (12 bytes a track on disk and in memory, 4 a frame); a split holds one
-/// 24-byte entry a declared track, at most 256 of them.
-fn budget(len: usize) -> usize {
-    len + 24 * MAX_TRACKS as usize + 1024
+/// 24-byte entry a declared track, at most 256 of them. A video decoder the
+/// header opens adds its own bound, sized by the declared picture alone.
+fn budget(input: &[u8]) -> usize {
+    let video = match Header::read(input) {
+        Ok(h) if h.family() == Family::Bink1 => video1::heap_bound(h.width(), h.height()),
+        _ => 0,
+    };
+    input.len() + 24 * MAX_TRACKS as usize + 1024 + video
 }
 
 /// The largest prefix a valid fixed part can ask for.
@@ -147,7 +152,7 @@ fn measure(f: Pass, input: &[u8]) -> Result<Option<u64>, String> {
         Some(Ok(r)) => r?,
         _ => return Err(format!("panicked on a {}-byte input", input.len())),
     };
-    let limit = budget(input.len());
+    let limit = budget(input);
     if peak > limit {
         return Err(format!(
             "peaked at {peak} heap bytes on a {}-byte input (budget {limit})",
@@ -343,7 +348,6 @@ fn mutated_movies() {
 /// and mutated bytes never build these.
 #[test]
 fn the_largest_declared_sizes_stay_within_budget() {
-    use guac_bink::Family;
     use guac_bink::fixtures::{AudioSpec, FrameSpec, Movie, TrackSpec};
 
     let mut million = Movie::new(Family::Bink2, b'g', 16, 16);

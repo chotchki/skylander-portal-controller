@@ -471,9 +471,11 @@ mod tests {
         )
         .unwrap();
         let none = s.0.join("none.bik");
+        // An alpha plane, refused by name for good now that Bink 1 opens.
         std::fs::write(
             &none,
             Movie::new(Family::Bink1, b'i', 16, 16)
+                .video_flags(1 << 20)
                 .frame(FrameSpec::new(true, vec![], vec![0; 4]))
                 .build(),
         )

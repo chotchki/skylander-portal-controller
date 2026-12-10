@@ -35,6 +35,7 @@ pub mod harness;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod tables;
 pub mod video;
+pub mod video1;
 
 pub use audio::AudioDecoder;
 pub use container::{AudioPacket, FrameEntry, FrameParts, Header, Seconds, Track};
