@@ -986,3 +986,17 @@ A hat box's report SHALL show a Continue with the pad's button and pass on the k
 
 - **WHEN** he answers no
 - **THEN** he walks on bare and the hat is in the collection
+
+### Requirement: A worn hat stays with his figure
+
+A hat his figure wears SHALL be kept with that figure in guacamole's store, per profile per figure, and SHALL be on his head with its buffs from the first step of every join after, a new session's included, never another figure's or profile's hat even for a step. A reset figure and a figure the profile never hatted SHALL come in bare, and so SHALL a saved hat the disc has none for, nothing stopping.
+
+#### Scenario: The next day
+
+- **WHEN** a kid quits with a hat on and starts again on his profile
+- **THEN** his figure comes in wearing it on the level his save resumes at
+
+#### Scenario: Another kid's copy
+
+- **WHEN** another profile puts the same figure down
+- **THEN** it wears that profile's hat, or none
