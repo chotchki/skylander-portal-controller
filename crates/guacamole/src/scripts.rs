@@ -1945,11 +1945,11 @@ impl ScriptWorld {
         // startup before it reads complete. Read loaded at once, the slot's
         // load saw it complete first, let go of its slot, and the hat went
         // to the level's outfit instead.
-        if let Some(held) = self.hat_stream_held.take() {
-            if held == load {
-                self.load_level = Value::Null;
-                return;
-            }
+        if let Some(held) = self.hat_stream_held.take()
+            && held == load
+        {
+            self.load_level = Value::Null;
+            return;
         }
         if load == Value::Null
             || self.level_change.as_ref().is_some_and(|c| c.value == load)
