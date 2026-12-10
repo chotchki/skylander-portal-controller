@@ -1648,8 +1648,9 @@ mod tests {
         assert_eq!(d.signed, [0, -5, 1]);
         assert_eq!(d.mean_signed(), [0.0, -1.25, 0.25]);
         assert_eq!(bias(&d), "ours less RAD's R +0.00 G -1.25 B +0.25");
+        // A later frame with a smaller largest difference keeps the larger.
         let mut two = d;
-        two.add(&d);
+        two.add(&PixelDiff { largest: 1, ..d });
         assert_eq!(
             (two.pixels, two.differing, two.largest, two.signed),
             (8, 4, 5, [0, -10, 2])
