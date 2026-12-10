@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 pub mod audio;
+pub mod audio_dct;
 pub mod bits;
 pub mod colour;
 #[cfg(any(test, feature = "harness"))]

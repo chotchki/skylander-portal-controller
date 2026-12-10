@@ -6,10 +6,12 @@
 //! both values, the 8 by 8 block and the 32 by 32 macroblock it falls in) plus
 //! how many samples differ and by how much at most, plane by plane. Sound
 //! answers both sample counts, the largest difference and the first sample
-//! past a tolerance.
+//! past a tolerance; a stream's first few samples a channel may have a looser
+//! tolerance of their own (audio.md, What was checked).
 
 use std::fmt;
 
+use crate::audio::sample_to_i16;
 use crate::frame::Frame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -240,8 +242,10 @@ pub fn compare_frame(
     Ok(diff)
 }
 
-/// One step of 16-bit sound in float units: full scale over 32,768, the unit
-/// the delta spec's "within 1" is in.
+/// One step of 16-bit sound in float units: full scale over 32,768. A float
+/// difference in steps is not the delta spec's 16-bit distance ("within 1"):
+/// two values 0.6 of a step apart can round 1 apart, and 1.2 apart, 2.
+/// [`SoundDiff::largest_i16`] is that distance.
 pub const STEP_16: f64 = 1.0 / 32_768.0;
 
 /// One value of interleaved sound past the tolerance.
@@ -288,15 +292,45 @@ pub struct SoundDiff {
     /// The largest absolute difference over the values both have, in float
     /// units; infinite when either side gave a NaN.
     pub largest: f64,
+    /// Where [`largest`](Self::largest) first occurs; `None` when no value
+    /// differs.
+    pub largest_at: Option<SoundMismatch>,
+    /// The largest difference past the head (every value when `head` is 0).
+    pub largest_past_head: f64,
+    pub largest_past_head_at: Option<SoundMismatch>,
+    /// The reference's largest magnitude over the values compared: audio.md
+    /// scales its pass by `max(1, peak)` on content louder than the discs'.
+    pub peak: f64,
     pub tolerance: f64,
-    /// The first value further than the tolerance.
+    /// Samples a channel at the stream's start judged against
+    /// `head_tolerance` instead of `tolerance`.
+    pub head: u64,
+    pub head_tolerance: f64,
+    /// The first value further than its tolerance.
     pub first_over: Option<SoundMismatch>,
+    /// The largest distance between the two as 16-bit samples by audio.md's
+    /// rule ([`crate::audio::sample_to_i16`]), where it first occurs, and how
+    /// many values are more than 1 apart: the delta spec's "within 1". Blind
+    /// past full scale, where both sides clamp; the tolerances aren't.
+    pub largest_i16: u32,
+    pub largest_i16_at: Option<SoundMismatch>,
+    pub over_i16: u64,
 }
 
 impl SoundDiff {
-    /// Same length and nothing past the tolerance.
+    /// Same length and nothing past its tolerance.
     pub fn is_equal(&self) -> bool {
         self.ours == self.theirs && self.first_over.is_none()
+    }
+
+    /// `head_tolerance` for a channel's first `head` samples, `tolerance`
+    /// past them.
+    pub fn tolerance_at(&self, m: &SoundMismatch) -> f64 {
+        if m.sample() < self.head {
+            self.head_tolerance
+        } else {
+            self.tolerance
+        }
     }
 
     /// [`largest`](Self::largest) in steps of 16-bit sound.
@@ -325,7 +359,7 @@ impl fmt::Display for SoundDiff {
             self.largest_16bit()
         )?;
         if let Some(m) = &self.first_over {
-            write!(f, ", first past {:e}: {m}", self.tolerance)?;
+            write!(f, ", first past {:e}: {m}", self.tolerance_at(m))?;
         }
         Ok(())
     }
@@ -337,9 +371,18 @@ impl fmt::Display for SoundDiff {
 pub struct SoundCompare {
     channels: u16,
     tolerance: f64,
+    head: u64,
+    head_tolerance: f64,
     compared: u64,
     largest: f64,
+    largest_at: Option<SoundMismatch>,
+    largest_past_head: f64,
+    largest_past_head_at: Option<SoundMismatch>,
+    peak: f64,
     first_over: Option<SoundMismatch>,
+    largest_i16: u32,
+    largest_i16_at: Option<SoundMismatch>,
+    over_i16: u64,
 }
 
 /// Whether `t` can be a sound tolerance: finite and 0 or more. A NaN or an
@@ -364,10 +407,35 @@ impl SoundCompare {
         SoundCompare {
             channels,
             tolerance,
+            head: 0,
+            head_tolerance: tolerance,
             compared: 0,
             largest: 0.0,
+            largest_at: None,
+            largest_past_head: 0.0,
+            largest_past_head_at: None,
+            peak: 0.0,
             first_over: None,
+            largest_i16: 0,
+            largest_i16_at: None,
+            over_i16: 0,
         }
+    }
+
+    /// The stream's first `samples` samples a channel judged against
+    /// `tolerance` instead: audio.md's pass is looser at a track's first 4,
+    /// where FFmpeg's own rounding peaks (its section 6).
+    ///
+    /// # Panics
+    /// On a tolerance [`tolerance_ok`] refuses, as [`SoundCompare::new`].
+    pub fn with_head(mut self, samples: u64, tolerance: f64) -> Self {
+        assert!(
+            tolerance_ok(tolerance),
+            "the head's sound tolerance is {tolerance}: a finite number of 0 or more"
+        );
+        self.head = samples;
+        self.head_tolerance = tolerance;
+        self
     }
 
     /// # Panics
@@ -377,17 +445,36 @@ impl SoundCompare {
         for (&a, &b) in ours.iter().zip(theirs) {
             let d = (f64::from(a) - f64::from(b)).abs();
             let d = if d.is_nan() { f64::INFINITY } else { d };
+            let here = SoundMismatch {
+                index: self.compared,
+                channels: self.channels,
+                ours: a,
+                theirs: b,
+            };
             if d > self.largest {
                 self.largest = d;
+                self.largest_at = Some(here);
             }
-            if d > self.tolerance && self.first_over.is_none() {
-                self.first_over = Some(SoundMismatch {
-                    index: self.compared,
-                    channels: self.channels,
-                    ours: a,
-                    theirs: b,
-                });
+            let in_head = here.sample() < self.head;
+            if !in_head && d > self.largest_past_head {
+                self.largest_past_head = d;
+                self.largest_past_head_at = Some(here);
             }
+            self.peak = self.peak.max(f64::from(b).abs());
+            let tolerance = if in_head {
+                self.head_tolerance
+            } else {
+                self.tolerance
+            };
+            if d > tolerance && self.first_over.is_none() {
+                self.first_over = Some(here);
+            }
+            let q = (i32::from(sample_to_i16(a)) - i32::from(sample_to_i16(b))).unsigned_abs();
+            if q > self.largest_i16 {
+                self.largest_i16 = q;
+                self.largest_i16_at = Some(here);
+            }
+            self.over_i16 += u64::from(q > 1);
             self.compared += 1;
         }
     }
@@ -400,6 +487,11 @@ impl SoundCompare {
         self.first_over.as_ref()
     }
 
+    /// The largest difference so far, in float units.
+    pub fn largest(&self) -> f64 {
+        self.largest
+    }
+
     /// The result, given each stream's whole length in values.
     pub fn finish(self, ours: u64, theirs: u64) -> SoundDiff {
         SoundDiff {
@@ -407,8 +499,17 @@ impl SoundCompare {
             theirs,
             channels: self.channels,
             largest: self.largest,
+            largest_at: self.largest_at,
+            largest_past_head: self.largest_past_head,
+            largest_past_head_at: self.largest_past_head_at,
+            peak: self.peak,
             tolerance: self.tolerance,
+            head: self.head,
+            head_tolerance: self.head_tolerance,
             first_over: self.first_over,
+            largest_i16: self.largest_i16,
+            largest_i16_at: self.largest_i16_at,
+            over_i16: self.over_i16,
         }
     }
 }
@@ -606,12 +707,77 @@ mod tests {
         assert_eq!((m.index, m.sample(), m.channel()), (5, 2, 1));
         assert_eq!((m.ours, m.theirs), (0.0, 0.5));
         assert_eq!(d.largest, 0.75);
+        let at = d.largest_at.unwrap();
+        assert_eq!((at.index, at.sample(), at.channel()), (6, 3, 0));
+        assert_eq!(d.peak, 0.75);
         assert_eq!(d.largest_16bit(), 24_576.0);
         assert_eq!(
             d.to_string(),
             "3 samples a channel each, largest difference 24576.000 of a 16-bit step, \
              first past 1e-5: sample 2 of channel 1: ours 0e0, theirs 5e-1"
         );
+    }
+
+    #[test]
+    fn a_streams_head_is_judged_against_its_own_tolerance() {
+        // Stereo, a head of 4 samples a channel: values 0 to 7.
+        let (inside, outside) = (2f32.powi(-14), 2f32.powi(-15));
+        let ours = [0.0; 12];
+        let mut theirs = [0.0; 12];
+        theirs[7] = inside;
+        let head = |o: &[f32], t: &[f32]| {
+            let mut c = SoundCompare::new(2, 2.0e-5).with_head(4, 1.0e-4);
+            c.feed(o, t);
+            c.finish(o.len() as u64, t.len() as u64)
+        };
+        let d = head(&ours, &theirs);
+        assert!(d.is_equal(), "{d}");
+        assert_eq!((d.largest, d.largest_past_head), (f64::from(inside), 0.0));
+        assert_eq!(d.largest_past_head_at, None);
+        assert!(!compare_sound(&ours, &theirs, 2, 2.0e-5).is_equal());
+        // Sample 4 of channel 0 is past the head.
+        theirs[8] = outside;
+        let d = head(&ours, &theirs);
+        assert_eq!(d.first_over.unwrap().index, 8, "{d}");
+        assert_eq!(d.largest_at.unwrap().index, 7);
+        assert_eq!(d.largest_past_head, f64::from(outside));
+        assert_eq!(d.largest_past_head_at.unwrap().index, 8);
+        assert!(
+            d.to_string()
+                .ends_with("first past 2e-5: sample 4 of channel 0: ours 0e0, theirs 3.0517578e-5"),
+            "{d}"
+        );
+        // Past the head's own tolerance, the head's tolerance is named.
+        theirs[0] = 2.0e-4;
+        let d = head(&ours, &theirs);
+        assert_eq!(d.first_over.unwrap().index, 0);
+        assert!(d.to_string().contains("first past 1e-4: sample 0"), "{d}");
+        // Without a head every value takes the one tolerance.
+        let d = compare_sound(&ours, &theirs, 2, 2.0e-5);
+        assert_eq!((d.head, d.largest_past_head), (0, 2.0e-4f32 as f64));
+    }
+
+    #[test]
+    fn the_16_bit_distance_is_each_side_rounded_by_the_pages_rule() {
+        let step = 2f32.powi(-15);
+        // In steps, theirs then ours: 0.49 and 1.51 round 0 and 2, though
+        // 1.02 apart; 0.51 and 1.49 both round 1, 0.98 apart; ties go to
+        // even (-0.5 to 0, -1.5 to -2); past full scale both clamp.
+        let theirs = [0.49 * step, 0.51 * step, -0.5 * step, 1.2, 0.0, 0.0];
+        let ours = [1.51 * step, 1.49 * step, -1.5 * step, 1.5, 0.0, step];
+        let d = compare_sound(&ours, &theirs, 2, 1.0);
+        assert_eq!((d.largest_i16, d.over_i16), (2, 2), "{d}");
+        let at = d.largest_i16_at.unwrap();
+        assert_eq!((at.index, at.ours, at.theirs), (0, ours[0], theirs[0]));
+        // 0.3 apart past full scale: the float tolerance sees it, 16-bit can't.
+        assert_eq!(d.largest_at.unwrap().index, 3);
+        // Pieces add up; within 1 counts nothing.
+        let mut c = SoundCompare::new(1, 1.0);
+        c.feed(&ours[1..2], &theirs[1..2]);
+        c.feed(&ours[5..], &theirs[5..]);
+        let d = c.finish(2, 2);
+        assert_eq!((d.largest_i16, d.over_i16), (1, 0));
+        assert_eq!(d.largest_i16_at.unwrap().index, 1);
     }
 
     #[test]
@@ -635,6 +801,24 @@ mod tests {
         let d = compare_sound(&[0.1], &[0.1, 0.0], 1, 0.0);
         assert_eq!((d.ours, d.theirs), (1, 2));
         assert_eq!(d.samples_per_channel(), (1, 2), "mono: a value a sample");
+    }
+
+    #[test]
+    fn the_largest_difference_is_placed_at_its_first_occurrence() {
+        let d = compare_sound(
+            &[0.0, 0.0, 0.5, 0.0, 0.0],
+            &[0.0, -1.25, 0.25, 0.0, 0.25],
+            1,
+            1.0,
+        );
+        assert_eq!(d.largest, 1.25);
+        let at = d.largest_at.unwrap();
+        assert_eq!((at.index, at.ours, at.theirs), (1, 0.0, -1.25));
+        assert_eq!(d.peak, 1.25, "the reference's magnitude, not ours");
+        let d = compare_sound(&[2.0, 0.0], &[0.0, 0.5], 1, 9.0);
+        assert_eq!((d.peak, d.largest_at.unwrap().index), (0.5, 0));
+        let same = compare_sound(&[0.5, -0.5], &[0.5, -0.5], 2, 0.0);
+        assert_eq!((same.largest_at, same.peak), (None, 0.5));
     }
 
     #[test]
@@ -678,6 +862,18 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "the head's sound tolerance is NaN")]
+    fn a_nan_head_tolerance_is_a_harness_bug() {
+        let _ = SoundCompare::new(1, 0.0).with_head(4, f64::NAN);
+    }
+
+    #[test]
+    #[should_panic(expected = "the head's sound tolerance is -1")]
+    fn a_negative_head_tolerance_is_a_harness_bug() {
+        let _ = SoundCompare::new(1, 0.0).with_head(4, -1.0);
+    }
+
+    #[test]
     #[should_panic(expected = "the sound tolerance is -1")]
     fn a_negative_tolerance_is_a_harness_bug() {
         SoundCompare::new(1, -1.0);
@@ -695,12 +891,14 @@ mod tests {
         c.feed(&[0.0; 4], &[0.0; 4]);
         assert!(c.first_over().is_none());
         c.feed(&[0.0, 0.0, 0.0], &[0.0, 0.0, 0.25]);
+        assert_eq!(c.largest(), 0.25);
         c.feed(&[0.0], &[1.0]);
         assert_eq!(c.compared(), 8);
         let m = *c.first_over().unwrap();
         assert_eq!((m.index, m.sample(), m.channel()), (6, 3, 0));
         let d = c.finish(8, 8);
         assert_eq!(d.largest, 1.0);
+        assert_eq!(d.largest_at.unwrap().index, 7, "placed across pieces");
         assert_eq!(d.first_over.unwrap().index, 6, "the first stays first");
     }
 

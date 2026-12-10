@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 
 use guac_bink::compare::tolerance_ok;
 use guac_bink::harness::{
-    self, AudioOutcome, BinkFile, DEFAULT_STALL, DEFAULT_TOLERANCE, Options, Verdict, bink_files,
+    self, AudioOutcome, BinkFile, DEFAULT_HEAD_TOLERANCE, DEFAULT_STALL, DEFAULT_TOLERANCE,
+    Options, Verdict, bink_files,
 };
 
 const USAGE: &str = "\
@@ -42,7 +43,10 @@ usage: bink_cmp <video|audio> <file or folder> [options]
                     BIK, KB2, BIKi, KB2f, KB2g, KB2i
   --track N         sound: only the track at position N (default every track)
   --tolerance F     sound: the largest difference still equal, in float units
-                    (default 2e-5)
+                    (default 2e-5, audio.md's pass)
+  --head-tolerance F
+                    sound: the same at a track's first 4 samples a channel
+                    (default 1e-4, audio.md's pass there)
   --stall N         seconds the reference may write nothing before it is
                     stopped and called stalled (default 60)
   --reference-only  video: read the reference's frames without decoding ours
@@ -133,14 +137,19 @@ fn parse(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 }
             }
             "--track" if mode == Mode::Audio => args.track = Some(number("--track")?),
-            "--tolerance" if mode == Mode::Audio => {
-                args.opts.tolerance = value
+            "--tolerance" | "--head-tolerance" if mode == Mode::Audio => {
+                let t = value
                     .parse::<f64>()
                     .ok()
                     .filter(|t| tolerance_ok(*t))
                     .ok_or_else(|| {
-                        format!("--tolerance takes a finite number of 0 or more, not {value:?}")
+                        format!("{flag} takes a finite number of 0 or more, not {value:?}")
                     })?;
+                if flag == "--tolerance" {
+                    args.opts.tolerance = t;
+                } else {
+                    args.opts.head_tolerance = t;
+                }
             }
             "--stall" => {
                 let n = number("--stall")?;
@@ -284,8 +293,14 @@ fn main() -> ExitCode {
             .frames
             .map_or(String::new(), |n| format!(", up to {n} frames each"))
     );
-    if args.mode == Mode::Audio && args.opts.tolerance != DEFAULT_TOLERANCE {
-        println!("tolerance {:e}", args.opts.tolerance);
+    if args.mode == Mode::Audio
+        && (args.opts.tolerance, args.opts.head_tolerance)
+            != (DEFAULT_TOLERANCE, DEFAULT_HEAD_TOLERANCE)
+    {
+        println!(
+            "tolerance {:e}, {:e} at a track's first 4 samples a channel",
+            args.opts.tolerance, args.opts.head_tolerance
+        );
     }
     if args.opts.stall != DEFAULT_STALL {
         println!("stall {} s", args.opts.stall.as_secs());
@@ -706,9 +721,12 @@ mod tests {
         assert_eq!((a.jobs, a.track, a.opts.frames), (2, None, None));
         assert!(a.only.is_empty() && !a.opts.reference_only && a.opts.reference.is_none());
         assert_eq!(a.opts.tolerance, DEFAULT_TOLERANCE);
+        assert_eq!(a.opts.head_tolerance, DEFAULT_HEAD_TOLERANCE);
         assert_eq!(a.opts.stall, DEFAULT_STALL);
         // The usage text spells the defaults out, so it can't drift from them.
-        let shown = format!("(default {DEFAULT_TOLERANCE:e})");
+        let shown = format!("(default {DEFAULT_TOLERANCE:e}");
+        assert!(USAGE.contains(&shown), "{shown}");
+        let shown = format!("(default {DEFAULT_HEAD_TOLERANCE:e}");
         assert!(USAGE.contains(&shown), "{shown}");
         let shown = format!("(default {})", DEFAULT_STALL.as_secs());
         assert!(USAGE.contains(&shown), "{shown}");
@@ -741,12 +759,17 @@ mod tests {
             "3",
             "--tolerance",
             "1e-6",
+            "--head-tolerance",
+            "3e-6",
             "--jobs",
             "0",
         ])
         .unwrap();
         assert!(a.mode == Mode::Audio);
-        assert_eq!((a.track, a.opts.tolerance, a.jobs), (Some(3), 1e-6, 1));
+        assert_eq!(
+            (a.track, a.opts.tolerance, a.opts.head_tolerance, a.jobs),
+            (Some(3), 1e-6, 3e-6, 1)
+        );
     }
 
     #[test]
@@ -767,6 +790,11 @@ mod tests {
             &["audio", "x", "--tolerance", "inf"],
             // a plain decimal that parses to infinity
             &["audio", "x", "--tolerance", "1e309"],
+            &["audio", "x", "--head-tolerance", "-1"],
+            &["audio", "x", "--head-tolerance", "NaN"],
+            &["audio", "x", "--head-tolerance", "inf"],
+            &["audio", "x", "--head-tolerance", "1e309"],
+            &["video", "x", "--head-tolerance", "1"],
             &["audio", "x", "--bogus", "1"],
             &["video", "x", "--stall", "0"],
             &["video", "x", "--stall", "1.5"],
@@ -860,11 +888,12 @@ mod tests {
     fn sound_answers_once_a_track_and_once_for_a_file_without_any() {
         let s = Scratch::new();
         let two = s.0.join("two.bk2");
+        // RDFT tracks, refused by name, so no reference runs.
         std::fs::write(
             &two,
             Movie::new(Family::Bink2, b'g', 16, 16)
-                .track(TrackSpec::new(0x5000, 48_000, 7, 8))
-                .track(TrackSpec::new(0x7000, 48_000, 3, 8))
+                .track(TrackSpec::new(0x4000, 48_000, 7, 8))
+                .track(TrackSpec::new(0x6000, 48_000, 3, 8))
                 .frame(FrameSpec::new(true, vec![None, None], vec![0; 4]))
                 .build(),
         )
