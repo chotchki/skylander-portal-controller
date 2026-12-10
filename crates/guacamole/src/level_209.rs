@@ -430,13 +430,93 @@ pub const RIDE_2_LEDGES: [&str; 38] = [
     "Timer_Door_Template(5)",
 ];
 
-/// [`RIDE_2`], [`RIDE_2_FOES`] and [`RIDE_2_LEDGES`] on 209 alone.
+/// The second ride's boss (openspec AS.1845), an enemy war machine
+/// (`PWM_Boss.ai`) in `Segment_2`: it wakes as the riding machine comes within
+/// 1075 ft, walks out and waits; the level's controller names it `EnemyRobot`
+/// once the second machine is within 425 ft (with the punch lesson), and only
+/// then it fights. Unlisted, ride 2 rode past it.
+pub const RIDE_2_BOSS: [&str; 1] = ["EndWarMachine(4)"];
+
+/// [`RIDE_2`], [`RIDE_2_FOES`], [`RIDE_2_LEDGES`] and [`RIDE_2_BOSS`] on 209
+/// alone.
 pub fn ride_2(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     RIDE_2
         .iter()
         .chain(&RIDE_2_FOES)
         .chain(&RIDE_2_LEDGES)
+        .chain(&RIDE_2_BOSS)
+        .copied()
+        .filter(move |_| on)
+}
+
+/// The templates an enemy war machine clones (openspec AS.1845): the mark
+/// over it while its wind-up is open (`Attack_Indicator`,
+/// `209_AttackIndicatorScript.ai`) and the automaton its death throws out
+/// (`Automaton_Template`, `Automaton.ai`).
+pub const BOSS_PARTS: [&str; 2] = ["Attack_Indicator", "Automaton_Template"];
+
+/// The third war machine (openspec AS.1845), woken by the second area's
+/// controller once the second lock is won and the second dam's scene is
+/// over; its STARTUP takes him in. It runs the first ride's script, its own
+/// name picking its canyon set (`Segment_3`), and walks its 15 points from
+/// the second dam west to the vault, where its shutdown sets him down at the
+/// exit point nearest, `_Init_Temp(3)`. On the way the level's controller
+/// names its two bosses `EnemyRobot` in turn, (3) then (2), each once it has
+/// woken; while one is named the torso turns to it, and it fights: each
+/// punch it winds up opens it to his fist for a moment (3,500 a punch that
+/// lands then, three a boss), a wind-up he leaves lands on the machine for
+/// the same. Lost, it rides again from its own start with its set reset, the
+/// bosses whole again.
+pub const RIDE_3: [&str; 1] = ["PandoranWarMachine_Base(3)"];
+
+/// The third ride's foes in `Segment_3`: its copters (`209_EnemyCopter.ai`)
+/// and its two bosses (`PWM_Boss.ai`).
+pub const RIDE_3_FOES: [&str; 9] = [
+    "Enemy_Copter(2)",
+    "Enemy_Copter(8)",
+    "Enemy_Copter(9)",
+    "Enemy_Copter(10)",
+    "Enemy_Copter(11)",
+    "Enemy_Copter(12)",
+    "Enemy_Copter(16)",
+    "EndWarMachine(3)",
+    "EndWarMachine(2)",
+];
+
+/// The third ride's ledges, the rest of `Segment_3` with a script: the
+/// platforms, the generators, the arches and the tunnel (`Energizer(9)` and
+/// `Platform_Round(15)` are in the set but never placed). The templates they
+/// clone are [`RIDE_1_LEDGES`]'.
+pub const RIDE_3_LEDGES: [&str; 17] = [
+    "Platform_Bridge(5)",
+    "Platform_Round(6)",
+    "Platform_Round(11)",
+    "Platform_Round(12)",
+    "Platform_Round(13)",
+    "Platform_Round(14)",
+    "Platform_Round(15)",
+    "Platform_Round(16)",
+    "Platform_Round(17)",
+    "Platform_Round(18)",
+    "Platform_Round(19)",
+    "Energizer(7)",
+    "Energizer(9)",
+    "Energizer(10)",
+    "Arch_template(13)",
+    "Arch_template(14)",
+    "Tunnel_01(7)",
+];
+
+/// [`BOSS_PARTS`], [`RIDE_3`], [`RIDE_3_FOES`] and [`RIDE_3_LEDGES`] on 209
+/// alone.
+pub fn ride_3(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    BOSS_PARTS
+        .iter()
+        .chain(&RIDE_3)
+        .chain(&RIDE_3_FOES)
+        .chain(&RIDE_3_LEDGES)
         .copied()
         .filter(move |_| on)
 }
@@ -681,16 +761,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         what: "ElectricFence(3)",
         why: "a fence left standing off",
         owner: "AS.2316",
-    },
-    crate::off_list::Excused {
-        what: "PandoranWarMachine_Base(3)",
-        why: "the third ride's machine, woken at the second area's end",
-        owner: "AS.1845",
-    },
-    crate::off_list::Excused {
-        what: "EndWarMachine(4)",
-        why: "the third ride",
-        owner: "AS.1845",
     },
     crate::off_list::Excused {
         what: "IGCPandoranGrunt_PWM(1)",
@@ -971,12 +1041,12 @@ mod tests {
         let on = level_config(Mode::Play, &files, 5, LEVEL);
         assert_eq!(
             ride_2(LEVEL).count(),
-            RIDE_2.len() + RIDE_2_FOES.len() + RIDE_2_LEDGES.len()
+            RIDE_2.len() + RIDE_2_FOES.len() + RIDE_2_LEDGES.len() + RIDE_2_BOSS.len()
         );
         assert_eq!(area_2(LEVEL).collect::<Vec<_>>(), AREA_2);
         // By name and kind, so a placement dropped from a list fails here:
-        // `Segment_2`'s 52 less its eight copter paths, the never-placed
-        // `Enemy_Copter(4)` and ride 3's `EndWarMachine(4)`.
+        // `Segment_2`'s 52 less its eight copter paths and the never-placed
+        // `Enemy_Copter(4)`; its boss `EndWarMachine(4)` is `RIDE_2_BOSS`.
         assert_eq!(RIDE_2, ["PandoranWarMachine_Base(2)"]);
         for n in [3, 5, 6, 7] {
             let name = format!("Enemy_Copter({n})");
@@ -1000,6 +1070,54 @@ mod tests {
             assert_eq!(ride_2(other).count(), 0, "{other}");
             assert_eq!(area_2(other).count(), 0, "{other}");
             for name in RIDE_2.iter().chain(&AREA_2) {
+                assert!(
+                    !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
+                    "{name} on {other}"
+                );
+            }
+        }
+    }
+
+    /// openspec AS.1845: the second ride's boss and the third ride (its
+    /// machine, `Segment_3`'s copters, bosses and ledges by name and kind, and
+    /// the bosses' parts) on 209's listing, on no other's.
+    #[test]
+    fn the_third_ride_and_the_bosses_are_209s_alone() {
+        use crate::scripts::{Files, level_config};
+        use guac_script::Mode;
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert_eq!(RIDE_2_BOSS, ["EndWarMachine(4)"]);
+        assert!(ride_2(LEVEL).any(|n| n == "EndWarMachine(4)"));
+        assert_eq!(RIDE_3, ["PandoranWarMachine_Base(3)"]);
+        assert_eq!(BOSS_PARTS, ["Attack_Indicator", "Automaton_Template"]);
+        assert_eq!(
+            ride_3(LEVEL).count(),
+            BOSS_PARTS.len() + RIDE_3.len() + RIDE_3_FOES.len() + RIDE_3_LEDGES.len()
+        );
+        // `Segment_3`'s 38 less its eight copter paths and four holders (no
+        // script), by name and kind.
+        for n in [2, 8, 9, 10, 11, 12, 16] {
+            let name = format!("Enemy_Copter({n})");
+            assert!(RIDE_3_FOES.contains(&name.as_str()), "{name}");
+        }
+        for b in ["EndWarMachine(3)", "EndWarMachine(2)"] {
+            assert!(RIDE_3_FOES.contains(&b), "{b}");
+        }
+        let kind = |p: &str| RIDE_3_LEDGES.iter().filter(|n| n.starts_with(p)).count();
+        assert_eq!(kind("Platform_Bridge("), 1);
+        assert_eq!(kind("Platform_Round("), 10);
+        assert_eq!(kind("Energizer("), 3);
+        assert_eq!(kind("Arch_template("), 2);
+        assert_eq!(kind("Tunnel_01("), 1);
+        for name in ride_3(LEVEL).chain(RIDE_2_BOSS) {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert_eq!(ride_3(other).count(), 0, "{other}");
+            assert!(ride_2(other).all(|n| n != "EndWarMachine(4)"), "{other}");
+            for name in RIDE_3.iter().chain(&RIDE_2_BOSS).chain(&BOSS_PARTS) {
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
                     "{name} on {other}"
