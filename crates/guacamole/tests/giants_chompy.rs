@@ -898,6 +898,9 @@ fn fight_swapping(script: Script) -> (Run, Vec<Snap>, Vec<(scripts::Deactivated,
             || script
                 .erupt_every
                 .is_some_and(|s| f >= s as i64 && (f - s as i64) % 120 < 6);
+        if let Some([x, y]) = STICK.with(std::cell::Cell::get) {
+            pad.stick = Stick::new(x, y);
+        }
         run.bench.pads[0] = pad;
         // A dev aid: `AH19_BALLS` prints what flies each step from F0 + 85
         // to F0 + 150 and where the Chompies stand.
@@ -6121,4 +6124,172 @@ fn chapter_1s_chompy_spawner_lets_out_chompies_that_run() {
         println!("{c:#x}: {b}");
         assert!(!b.is_empty(), "a Chompy with no behaviour");
     }
+}
+
+/// What [`the_latch_rides_him_and_lets_go`] saw, step by step from F0.
+#[derive(Default)]
+struct Latched {
+    /// The step the latch state was set, and the Chompy's distance then.
+    forced: Option<(i64, f32)>,
+    /// The first and last step it hung on him.
+    on: Option<(i64, i64)>,
+    /// `Chompies Attached`' count each step it hung on him.
+    counts: Vec<usize>,
+    /// His health the step before it hung on him and the step it let go.
+    health: (Option<f32>, Option<f32>),
+    /// His pivot as it hung on and as it let go.
+    pivots: Option<(Vec3, Vec3)>,
+    /// The Chompy's behaviours over the 5 steps after it let go.
+    after: Vec<String>,
+}
+
+thread_local! {
+    static LATCHED: std::cell::RefCell<Latched> = std::cell::RefCell::new(Latched::default());
+}
+
+/// `Enemy_Chompy(2)`'s own latch (`attack - latch`, `S2_Enemy_Chompy.ai`)
+/// set as its enemy system sets a state, once it's in its fight within
+/// 2.5 m of him, and each step's hold on him noted; the stick full right
+/// while it hangs on (a kid walking off).
+fn latch_each(run: &mut Run, f: i64) {
+    let c = run.placed("Enemy_Chompy(2)").0;
+    let behaviour = run
+        .vm
+        .placement_of(c)
+        .and_then(|id| run.vm.behaviour(id))
+        .map(str::to_owned);
+    let near = (run.at("Enemy_Chompy(2)") - run.hero().pivot).length();
+    let hung = run.world.actor(c).is_some_and(|a| a.attach != Value::Null);
+    let count = run
+        .vm
+        .program()
+        .global_named("Chompies Attached")
+        .and_then(|g| run.vm.global_peek(g))
+        .map(|v| run.vm.value(v))
+        .and_then(|v| run.vm.set(v).map(<[Value]>::len))
+        .unwrap_or(0);
+    let health = run.health();
+    let pivot = run.hero().pivot;
+    let forced = LATCHED.with(|l| l.borrow().forced.is_some());
+    if !forced && near <= 2.5 && matches!(behaviour.as_deref(), Some("battle" | "attack - nip")) {
+        let id = run.vm.placement_of(c).unwrap();
+        let sm = run
+            .vm
+            .local(id, "statemachine")
+            .map(|v| run.vm.value(v))
+            .unwrap();
+        let g = run
+            .vm
+            .program()
+            .global_named("_Enemy_Chompy_State_AttackLatch")
+            .unwrap();
+        let key = run.vm.global_peek(g).map(|v| run.vm.value(v));
+        let states = run.vm.field(sm, "states").map(|v| run.vm.value(v)).unwrap();
+        let latch = run
+            .vm
+            .set(states)
+            .unwrap()
+            .to_vec()
+            .into_iter()
+            .find(|s| run.vm.field(*s, "key").map(|v| run.vm.value(v)) == key)
+            .expect("its latch state");
+        assert!(run.vm.set_reference(sm, "current state", latch));
+        assert!(run.vm.set_field(sm, "changestate", Value::Int(1)));
+        let tracking = run
+            .vm
+            .field(sm, "state tracking")
+            .map(|v| run.vm.value(v))
+            .unwrap();
+        assert!(run.vm.set_field(tracking, "state", Value::Int(0)));
+        LATCHED.with(|l| l.borrow_mut().forced = Some((f, near)));
+    }
+    LATCHED.with(|l| {
+        let mut l = l.borrow_mut();
+        match (hung, l.on) {
+            (true, None) => {
+                l.on = Some((f, f));
+                l.pivots = Some((pivot, pivot));
+            }
+            (true, Some((first, last))) if last + 1 == f => {
+                l.on = Some((first, f));
+                l.pivots = l.pivots.map(|(a, _)| (a, pivot));
+                l.health.1 = health;
+            }
+            (false, Some((_, last))) if f <= last + 5 => {
+                l.after.extend(behaviour.clone());
+            }
+            _ => {}
+        }
+        if hung {
+            l.counts.push(count);
+        } else if l.on.is_none() {
+            l.health.0 = health;
+        }
+    });
+    LATCHED.with(|l| {
+        let l = l.borrow();
+        if hung {
+            STICK.with(|s| s.set(Some([1.0, 0.0])));
+        } else if l.on.is_some() {
+            STICK.with(|s| s.set(None));
+        }
+    });
+}
+
+thread_local! {
+    /// The stick [`latch_each`] asks for next step, over the fight's own.
+    static STICK: std::cell::Cell<Option<[f32; 2]>> = const { std::cell::Cell::new(None) };
+}
+
+/// openspec AS.2765: a Chompy's latch, the path the second hat-wear review
+/// feared the attach nodes' names opened (AS.2725). Nothing in Giants'
+/// scripts but 214's speed reveal (`IGC_Chompy_Speed_Reveal.ai`, its
+/// trigger off our listing) sends a Chompy into it, so it's set here as its
+/// enemy system sets a state. It leaps, hangs on one of his nodes (one in
+/// `Chompies Attached`) and bites; he walks on with it riding him; the shake
+/// prompt's actor isn't made (`ShakeSpriteMaster`, off every listing), so
+/// its first check after the latch's 2 s dot reads him shaken free: it lets
+/// go 120 steps on, its own release hurts it to death, and nothing stays on
+/// him. The names don't decide it: `Game - Get Distance-Ordered Set of
+/// Attach Nodes` keeps a node whose name reads nothing, and with the names
+/// taken away it hangs on the same node.
+#[test]
+#[ignore = "reads GUAC_GIANTS_DUMP"]
+fn the_latch_rides_him_and_lets_go() {
+    LATCHED.with(|l| *l.borrow_mut() = Latched::default());
+    let (run, _) = fight(Script {
+        steps: 600,
+        each: Some(latch_each),
+        interface: true,
+        ..Script::default()
+    });
+    let l = LATCHED.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    let (forced, near) = l.forced.expect("Chompy(2) came within 2.5 m in its fight");
+    println!("latch set at F0 + {forced}, {near:.2} m off");
+    let (first, last) = l.on.expect("it hung on one of his nodes");
+    let (from, to) = l.pivots.unwrap();
+    println!(
+        "hung on him F0 + {first} to F0 + {last}; health {:?} to {:?}; he walked {:.2} m with it; after, {:?}",
+        l.health.0,
+        l.health.1,
+        (to - from).length(),
+        l.after
+    );
+    assert!(l.counts.iter().all(|&c| c == 1), "one Chompy attached");
+    // Its 2 s dot, then the check that frees him (no shake prompt): never
+    // past the latch's own 6 s.
+    assert!(
+        (100..=360).contains(&(last - first)),
+        "held {} steps",
+        last - first
+    );
+    assert!(l.health.1 < l.health.0, "its bite and dot hurt him");
+    assert!((to - from).length() > 2.0, "he walks on while it hangs on");
+    assert!(
+        l.after.iter().any(|b| is_death(b)),
+        "its release kills it: {:?}",
+        l.after
+    );
+    let c = run.placed("Enemy_Chompy(2)").0;
+    assert!(run.world.actor(c).is_none_or(|a| a.attach == Value::Null));
 }
