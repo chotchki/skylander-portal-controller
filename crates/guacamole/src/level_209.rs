@@ -756,7 +756,7 @@ pub const AREA_3: [&str; 5] = [
 /// vault's five fences, the runner the arrival wakes, the teleporter's starter
 /// and its pads, and Setup_008's controller and trigger (its fight wakes
 /// Setup_009's twelve too: [`WAY_8`], [`WAY_9`]).
-pub const AREA_3_WAY: [&str; 18] = [
+pub const AREA_3_WAY: [&str; 16] = [
     "Shake_Coil_Template(3)",
     "ThirdFenceStartup",
     "FourthFenceStartup",
@@ -773,14 +773,20 @@ pub const AREA_3_WAY: [&str; 18] = [
     "TeleporterEnd(2)",
     "Setup_008_Controller",
     "Setup_008_Trigger(1)",
-    "Kaos_Robot2",
-    "ClosingIGC_Boulders",
 ];
 
 /// The level's end (openspec AS.1805): the outro the area's controller spawns
-/// at the lock's win, and the boulders its closing throws (`209_Boulder.ai`).
-pub const END: [&str; 5] = [
+/// at the lock's win (`209_Outro_IGC.ai`: its scene, then the vault opened, the
+/// avalanche it clones, and its death scene, whose last step is the level change
+/// to the village with `Game - Level End`), the two its scene wakes
+/// (`Kaos_Robot2`, `209_KaosRobotClosingIGC.ai`; `ClosingIGC_Boulders`,
+/// `209_ClosingIGC_Controller.ai`) and the boulders the death scene throws
+/// (`209_Boulder.ai`).
+pub const END: [&str; 8] = [
     "209_Outro_IGC",
+    "Avalanche_Controller",
+    "Kaos_Robot2",
+    "ClosingIGC_Boulders",
     "BoulderProp01",
     "BoulderProp02",
     "BoulderProp03",
@@ -1209,6 +1215,73 @@ mod tests {
             assert_eq!(ride_3(other).count(), 0, "{other}");
             assert!(ride_2(other).all(|n| n != "EndWarMachine(4)"), "{other}");
             for name in RIDE_3.iter().chain(&RIDE_2_BOSS).chain(&BOSS_PARTS) {
+                assert!(
+                    !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
+                    "{name} on {other}"
+                );
+            }
+        }
+    }
+
+    /// openspec AS.2661, AS.1805: the vault area's controller, its way to the
+    /// vault's lock and the level's end are on 209's listing, Setup_008's and
+    /// Setup_009's foes walked as 209's encounters, on 209 alone.
+    #[test]
+    fn the_vault_area_and_the_end_are_209s_alone() {
+        use crate::scripts::{Files, encounters, level_config};
+        use guac_script::Mode;
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert_eq!(
+            AREA_3,
+            [
+                "AreaSetup_3_Vault",
+                "VaultDoor_Left",
+                "VaultDoor_Right",
+                "Vault_Ring_Controller",
+                "Prop_CS_WarMachine_Vault",
+            ]
+        );
+        for n in [
+            "Shake_Coil_Template(3)",
+            "ThirdFenceStartup",
+            "FourthFenceStartup",
+            "ElectricFence(4)",
+            "ElectricFence(5)",
+            "ElectricFence(7)",
+            "ElectricFence(8)",
+            "ElectricFence(9)",
+            "Setup_008_Controller",
+            "Setup_008_Trigger(1)",
+        ] {
+            assert!(AREA_3_WAY.contains(&n), "{n}");
+        }
+        for n in [
+            "209_Outro_IGC",
+            "Avalanche_Controller",
+            "Kaos_Robot2",
+            "ClosingIGC_Boulders",
+        ] {
+            assert!(END.contains(&n), "{n}");
+        }
+        assert_eq!(
+            area_3(LEVEL).count(),
+            AREA_3.len() + AREA_3_WAY.len() + END.len()
+        );
+        assert_eq!(WAY_8.placements.len(), 4);
+        assert_eq!(WAY_9.placements.len(), 12);
+        assert!(encounters(LEVEL).any(|e| *e == WAY_8));
+        assert!(encounters(LEVEL).any(|e| *e == WAY_9));
+        for name in area_3(LEVEL)
+            .chain(WAY_8.placements.iter().copied())
+            .chain(WAY_9.placements.iter().copied())
+        {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert_eq!(area_3(other).count(), 0, "{other}");
+            for name in AREA_3.iter().chain(&END) {
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
                     "{name} on {other}"

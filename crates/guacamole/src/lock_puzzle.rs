@@ -55,7 +55,11 @@ pub const NOTICE_STEPS: u32 = 240;
 /// its key door, AS.1982, with its casing, which sets its own size and
 /// says its line as a player nears the lock; and its second area's lock,
 /// `LP_209_Medium_1` by the level's puzzle ids, on the story's way past
-/// Setup_007, AS.2376, with its casing).
+/// Setup_007, AS.2376, with its casing; and the vault's two, AS.2661, each
+/// with its casing: the fence lock by Setup_008, `Lock_Template_6`, whose
+/// win sets the walkway's fence hopping and turns the vault ring, and the
+/// vault's own, `Lock_Template_7`, whose win ends the level; the run reads
+/// their boards as `LP_209_Medium_2` and `LP_209_Medium_Hard_2`).
 pub const LISTED: [(&str, &str); 10] = [
     ("level_hub_2_stage_1", "PuzzleLock"),
     ("level_203_the_machine", "Lock_Template_control_room"),
@@ -554,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hubs_lock_203s_control_room_and_209s_two_locks_are_listed() {
+    fn the_hubs_lock_203s_control_room_and_209s_four_locks_are_listed() {
         assert_eq!(
             listed("level_hub_2_stage_1").collect::<Vec<_>>(),
             vec!["PuzzleLock"]
@@ -564,14 +568,20 @@ mod tests {
             vec!["Lock_Template_control_room"]
         );
         // AS.1982: 209's first lock and its casing; AS.2376: its second
-        // area's lock and casing; its other three stay off.
+        // area's lock and casing; AS.2661: the vault's fence lock and its
+        // casing, and the vault's own lock and casing; the leg treasure's
+        // stays off.
         assert_eq!(
             listed("level_209_giantrobot").collect::<Vec<_>>(),
             vec![
                 "Lock_Template_2",
                 "Lock_Casing01",
                 "Lock_Template_4",
-                "Lock_Casing02"
+                "Lock_Casing02",
+                "Lock_Template_6",
+                "Lock_Casing03",
+                "Lock_Template_7",
+                "Lock_Casing04"
             ]
         );
         assert_eq!(listed("level_hub_2_stage_2").count(), 0);

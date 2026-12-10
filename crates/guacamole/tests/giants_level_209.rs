@@ -3670,6 +3670,16 @@ fn to_setup_006s_end(run: &mut Run, stops: &mut Vec<String>) {
 /// them, as [`won_the_first_lock`] plays the first. Whether the board came
 /// up and the turns it took.
 fn the_board_won(run: &mut Run, stops: &mut Vec<String>, lock_name: &str) -> Option<usize> {
+    the_board_won_named(run, stops, lock_name, &std::cell::RefCell::new(String::new()))
+}
+
+/// [`the_board_won`], the board's name as the lock passed it into `name`.
+fn the_board_won_named(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    lock_name: &str,
+    name: &std::cell::RefCell<String>,
+) -> Option<usize> {
     let lock_at = run.at(lock_name);
     let lock = run.placed(lock_name).0;
     let mut up = false;
@@ -3706,6 +3716,7 @@ fn the_board_won(run: &mut Run, stops: &mut Vec<String>, lock_name: &str) -> Opt
     let way = {
         let live = run.world.lock_puzzles.live.as_ref().unwrap();
         println!("{lock_name}'s board: {:?}", live.name);
+        *name.borrow_mut() = live.name.clone().unwrap_or_default();
         live.puzzle
             .as_ref()
             .unwrap()
@@ -3733,6 +3744,25 @@ fn the_board_won(run: &mut Run, stops: &mut Vec<String>, lock_name: &str) -> Opt
         }
     }
     Some(way.len())
+}
+
+/// The vault list's start (openspec AS.2661), the test's and said where it's
+/// used: both figures at level 8 on the level's real start, playing locks, the
+/// opening skipped, the first machine taken off as its path's end takes it,
+/// and the hero put at `_Init_Temp(3)`, where the third machine sets him
+/// down. The run's draws are `stream`'s.
+fn at_the_vaults_set_down(stops: &mut Vec<String>, stream: u32) -> Run {
+    let mut run = joined_at_level_8(stops, Some(stream));
+    opening(&mut run, stops, true);
+    let first = run.placed(MACHINE).0;
+    assert!(run.vm.remove(first), "the first machine off");
+    for _ in 0..120 {
+        still(&mut run, stops, [false; 4]);
+    }
+    assert!(!run.hero().hung, "let go by the first machine");
+    let (_, set_down) = run.placed("_Init_Temp(3)");
+    run.put(set_down, 0.0);
+    run
 }
 
 /// openspec AS.2480: every jump pad 209 places awake, found by its script
