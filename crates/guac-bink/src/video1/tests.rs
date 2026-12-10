@@ -185,6 +185,32 @@ fn type_3_run_over_all_64_with_another_scan() {
     assert_eq!(block(f.y(), 1, 0), [1; 64]);
 }
 
+/// Every scan choice 0..15 names its own run_scans row: four runs of a
+/// colour a position, the colour 100 + step, each landing at
+/// run_scans[choice][step] (the table itself is pinned by tables.rs).
+#[test]
+fn type_3_run_reads_every_scan_choice() {
+    let colours: Vec<u8> = (100..164).collect();
+    for s in 0..16u8 {
+        let run = RunBlock {
+            scan: s,
+            runs: colours.chunks(16).map(|c| Run::Each(c.to_vec())).collect(),
+            last: None,
+        };
+        let f = &decode(
+            16,
+            16,
+            &[luma16([[Block::Run(run), fill(1)], [fill(2), fill(3)]])],
+        )
+        .unwrap()[0];
+        let got = block(f.y(), 0, 0);
+        for k in 0..64 {
+            let p = tables::RUN_SCANS[usize::from(s)][k] as usize;
+            assert_eq!(got[p], 100 + k as u8, "scan {s}, step {k}");
+        }
+    }
+}
+
 /// DC 1000 at quantiser 0 dequantises to 32000, every output 125; with 46
 /// at natural 1 (2041 dequantised) the rows are 133 132 130 127 123 120
 /// 118 117 (dct.rs works both through).
@@ -454,6 +480,43 @@ fn type_1_scaled_with_each_sub_type() {
         let s = d.stats().unwrap();
         assert_eq!((s.blocks[1], s.scaled_lower_halves), (1, 1), "{name}");
     }
+}
+
+/// Quantisers 8 to 15 through the bitstream's 4-bit field. A DC alone
+/// dequantises to `d · Q[0] >> 11`, every output `(y + 127) >> 8`: intra 100
+/// at q 8 (0x60000) is 19200, so 75 (q 0 would give 12); intra 40 at q 15
+/// (0x2C0000) is 56320, so 220 (q 7: 25); inter 5 at q 8 is 960, +4 on 100
+/// (q 0: +1); inter -3 at q 15 is -4224, -17 on 100 (q 7: -2).
+#[test]
+fn quantisers_8_to_15_are_read_whole() {
+    let f = decode(
+        16,
+        16,
+        &[
+            luma16([[fill(100), fill(100)], [fill(100), fill(100)]]),
+            luma16([
+                [Block::Intra(Dct::dc(100, 8)), Block::Intra(Dct::dc(40, 15))],
+                [
+                    Block::Inter {
+                        mx: 0,
+                        my: 0,
+                        dct: Dct::dc(5, 8),
+                    },
+                    Block::Inter {
+                        mx: 0,
+                        my: 0,
+                        dct: Dct::dc(-3, 15),
+                    },
+                ],
+            ]),
+        ],
+    )
+    .unwrap();
+    let g = f[1].y();
+    assert_eq!(block(g, 0, 0), [75; 64], "intra q 8");
+    assert_eq!(block(g, 1, 0), [220; 64], "intra q 15");
+    assert_eq!(block(g, 0, 1), [104; 64], "inter q 8");
+    assert_eq!(block(g, 1, 1), [83; 64], "inter q 15");
 }
 
 /// The quantiser tables differ in their AC entries: 100 at natural 1 is
@@ -882,6 +945,19 @@ fn motion_at_the_grids_edges() {
             &Kind::Inconsistent("the source block lies outside the plane's grid")
         );
     }
+    // An odd grid's buffer is rounded up to an even block count (mod.rs's
+    // buffer); a source in that padding is still outside the grid (video1.md,
+    // Range). 16 by 16's chroma grid is 1 by 1 in a 2 by 2 buffer.
+    let skips = || [[Block::Skip, Block::Skip], [Block::Skip, Block::Skip]];
+    for (mx, my) in [(1, 0), (8, 0), (0, 1), (0, 8)] {
+        let pic = pic16(skips(), Block::Motion { mx, my }, Block::Skip);
+        let e = decode_err(16, 16, &[key.clone(), pic]);
+        assert_eq!(e.field(), "motion source", "V ({mx}, {my})");
+        assert_eq!(
+            e.kind(),
+            &Kind::Inconsistent("the source block lies outside the plane's grid")
+        );
+    }
     // inter and residue take the same check
     for b in [
         Block::Inter {
@@ -970,6 +1046,30 @@ fn other_revisions_are_refused_by_name() {
             }
         );
         assert_eq!(e.layer(), Layer::Video1);
+    }
+}
+
+/// A Bink 2 header is refused under its own family, through `for_header` and
+/// the module's `open` alike. KB2i with flags 0 is the case `Decoder::new`
+/// alone would take, its revision byte being `i`.
+#[test]
+fn a_bink_2_header_is_refused_by_its_own_family() {
+    use crate::fixtures::{FrameSpec, Movie};
+    for rev in *b"fgi" {
+        let bytes = Movie::new(Family::Bink2, rev, 16, 16)
+            .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+            .build();
+        let h = Header::read(&bytes).unwrap();
+        let want = Kind::UnsupportedRevision {
+            family: Family::Bink2,
+            revision: rev,
+        };
+        let e = Decoder::for_header(&h).unwrap_err();
+        assert_eq!((e.kind(), e.layer()), (&want, Layer::Video1));
+        let Err(e) = open(&h) else {
+            panic!("video1::open took KB2{}", rev as char)
+        };
+        assert_eq!(e.kind(), &want);
     }
 }
 
@@ -1220,7 +1320,235 @@ fn the_heap_bound_covers_the_buffers() {
         let bundles: usize = (0..plane::BUNDLES)
             .map(|b| 2 * ((1usize << d.luma.widths[b]) - 1))
             .sum();
-        assert!(frames + bundles <= heap_bound(w, h), "{w}x{h}");
-        assert!(heap_bound(w, h) <= frames + bundles + 4096, "{w}x{h}");
+        let (w, h) = (w as usize, h as usize);
+        assert!(frames + bundles <= bound(w, h), "{w}x{h}");
+        assert!(bound(w, h) <= frames + bundles + 4096, "{w}x{h}");
     }
+}
+
+/// At the cap, by hand: luma 512 by 512 blocks and chroma 256 by 256 make
+/// two frames of 2 · 64 · (262,144 + 2 · 65,536) = 50,331,648 bytes; the
+/// count widths at 4096 are 10 (six bundles), 16 (COLOURS), 13 (PATTERNS)
+/// and 15 (RUNS), so 2 · (6 · 1023 + 65,535 + 8191 + 32,767) = 225,262; plus
+/// 4096.
+#[test]
+fn the_heap_bound_at_the_cap_by_hand() {
+    use crate::fixtures::{FrameSpec, Movie};
+    let bytes = Movie::new(Family::Bink1, b'i', 4096, 4096)
+        .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+        .build();
+    let h = Header::read(&bytes).unwrap();
+    assert_eq!(heap_bound(&h), 50_561_006);
+}
+
+// ---- The counters behind the disc run's page facts --------------------------
+
+/// The PUT and ADD wraps and the residue's past-127 count, each at its edge.
+///
+/// PUT: 46 at natural 1 (intra q 0) gives rows 8 7 5 2 -2 -5 -7 -8, four
+/// outside 0..255 a row (32); DC 2044 is 255 everywhere and DC 0 is 0
+/// everywhere (none); DC 2047 is 256 everywhere (64). ADD: the same AC at
+/// inter q 0 on 250 gives 258 257 255 ... (two a row, 16), on 3 gives 11 10
+/// 8 5 1 -2 -4 -5 (three a row, 24), and DC -3 at q 7 (-2) on 2 gives exactly
+/// 0 (none). The residue -200, 128 and 127 has two past 127.
+#[test]
+fn the_wrap_counters_count_at_their_edges() {
+    let mut ac = Dct::dc(0, 0);
+    ac.coefficients[1] = 46;
+    let intra = luma16([
+        [Block::Intra(ac.clone()), Block::Intra(Dct::dc(2044, 0))],
+        [Block::Intra(Dct::dc(2047, 0)), Block::Intra(Dct::dc(0, 0))],
+    ]);
+    let mut d = decoder(16, 16);
+    d.count_into(true);
+    let f = d.decode_packet(&writer::packet(16, 16, &intra)).unwrap();
+    assert_eq!(block(f.y(), 1, 0), [255; 64]);
+    assert_eq!(block(f.y(), 0, 1), [0; 64], "256 wraps to 0");
+    assert_eq!(d.stats().unwrap().put_wraps, 32 + 64);
+
+    let mut d = decoder(16, 16);
+    d.count_into(true);
+    let key = luma16([[fill(250), fill(3)], [fill(2), fill(100)]]);
+    d.decode_packet(&writer::packet(16, 16, &key)).unwrap();
+    let inter = |dct| Block::Inter { mx: 0, my: 0, dct };
+    let residue = Residue {
+        start: 7,
+        budget: 127,
+        values: values(&[(0, -200), (1, 128), (2, 127)]),
+    };
+    let pic = luma16([
+        [inter(ac.clone()), inter(ac)],
+        [
+            inter(Dct::dc(-3, 7)),
+            Block::Residue {
+                mx: 0,
+                my: 0,
+                residue,
+            },
+        ],
+    ]);
+    let f = d.decode_packet(&writer::packet(16, 16, &pic)).unwrap();
+    assert_eq!(block(f.y(), 0, 1), [0; 64]);
+    assert_eq!(
+        &f.y().row(8)[8..11],
+        &[156, 228, 227],
+        "100 - 200, + 128, + 127"
+    );
+    let s = d.stats().unwrap();
+    assert_eq!((s.add_wraps, s.put_wraps), (16 + 24, 0));
+    assert_eq!(s.residue_past_127, 2);
+}
+
+/// Refills and their one-for-all path by bundle, coders by how their map
+/// is coded, scaled sub-types, blocks by code. A 32 by 16 picture: luma two
+/// scaled fills of one colour, coded one for all (TYPES twice, SUBTYPES and
+/// COLOURS once each); V a run block of four equal runs coded one for all
+/// (RUNS takes it, TYPES and COLOURS can't) and a fill; U two plain fills
+/// through a 3-pass TYPES coder and a head COLOUR_LOW coder.
+#[test]
+fn the_refill_and_coder_counters() {
+    let run = RunBlock {
+        scan: 0,
+        runs: (0..4)
+            .map(|k| Run::Same {
+                len: 16,
+                colour: 10 + k,
+            })
+            .collect(),
+        last: None,
+    };
+    let pic = Picture {
+        y: PlaneSpec::new(vec![
+            vec![Block::Scaled(Tile::Fill(5)), Block::Scaled(Tile::Fill(5))],
+            vec![Block::ScaledLower, Block::ScaledLower],
+        ])
+        .coded(Coding::OneForAll),
+        v: PlaneSpec::new(vec![vec![Block::Run(run), fill(9)]]).coded(Coding::OneForAll),
+        u: PlaneSpec::new(vec![vec![fill(1), fill(2)]])
+            .coder(
+                writer::CODER_TYPES,
+                CoderSpec::Passes {
+                    table: 2,
+                    passes: 3,
+                    bits: vec![true, false, false, true, true, false, true],
+                },
+            )
+            .coder(
+                writer::CODER_COLOUR_LOW,
+                CoderSpec::Head {
+                    table: 5,
+                    head: vec![2, 1],
+                },
+            ),
+    };
+    let mut d = decoder(32, 16);
+    d.count_into(true);
+    d.decode_packet(&writer::packet(32, 16, &pic)).unwrap();
+    let s = d.stats().unwrap();
+    use plane::{COLOURS, RUNS, SUBTYPES, TYPES};
+    let mut refills = [0; plane::BUNDLES];
+    let mut one = [0; plane::BUNDLES];
+    (refills[TYPES], one[TYPES]) = (4, 2);
+    (refills[SUBTYPES], one[SUBTYPES]) = (1, 1);
+    (refills[COLOURS], one[COLOURS]) = (3, 1);
+    (refills[RUNS], one[RUNS]) = (1, 1);
+    assert_eq!((s.refills, s.one_for_all), (refills, one));
+    assert_eq!(
+        (s.coders_table0, s.coders_head, s.coders_passes),
+        (67, 1, [0, 0, 1, 0])
+    );
+    let mut subtypes = [0; 16];
+    subtypes[6] = 2;
+    assert_eq!(s.subtypes, subtypes);
+    let mut blocks = [0; 16];
+    (blocks[1], blocks[3], blocks[6]) = (2, 1, 3);
+    assert_eq!(s.blocks, blocks);
+    assert_eq!((s.scaled_lower_halves, s.frames, s.planes), (2, 1, 3));
+}
+
+/// Motion sources are counted once they pass the grid check, one a motion,
+/// residue or inter block; a refused one isn't.
+#[test]
+fn the_motion_and_block_counters() {
+    let mut d = decoder(16, 16);
+    d.count_into(true);
+    let key = luma16([[fill(1), fill(2)], [fill(3), fill(4)]]);
+    d.decode_packet(&writer::packet(16, 16, &key)).unwrap();
+    let run = RunBlock {
+        scan: 5,
+        runs: vec![Run::Same { len: 16, colour: 7 }; 4],
+        last: None,
+    };
+    let pic = luma16([
+        [
+            Block::Motion { mx: 0, my: 0 },
+            Block::Inter {
+                mx: 0,
+                my: 0,
+                dct: Dct::dc(0, 0),
+            },
+        ],
+        [
+            Block::Residue {
+                mx: 0,
+                my: 0,
+                residue: Residue {
+                    start: 0,
+                    budget: 0,
+                    values: [0; 64],
+                },
+            },
+            Block::Run(run),
+        ],
+    ]);
+    d.decode_packet(&writer::packet(16, 16, &pic)).unwrap();
+    let s = d.stats().unwrap();
+    assert_eq!(s.motion_sources, 3);
+    let mut blocks = [0; 16];
+    (blocks[2], blocks[3], blocks[4], blocks[6], blocks[7]) = (1, 1, 1, 4 + 2 + 2, 1);
+    assert_eq!(s.blocks, blocks);
+    let past = luma16([
+        [
+            Block::Motion { mx: 0, my: 0 },
+            Block::Motion { mx: 1, my: 0 },
+        ],
+        [Block::Skip, Block::Skip],
+    ]);
+    d.decode_packet(&writer::packet(16, 16, &past)).unwrap_err();
+    assert_eq!(d.stats().unwrap().motion_sources, 4);
+}
+
+/// A plane whose COLOURS refill sends one value more than its blocks take
+/// ends with it queued, counted; the writer's own packets leave none.
+#[test]
+fn a_value_left_queued_is_counted() {
+    let mut w = crate::bits::BitWriter::new();
+    w.put(32, 0);
+    let mut p = writer::PlaneWriter::new(&mut w, 16, 2, 2);
+    p.coders(&vec![CoderSpec::Table0; 23]);
+    // row 0: two fills, five colours; row 1: two fills from those left
+    p.refill(plane::TYPES, &[6, 6], Coding::Plain);
+    p.count(plane::SUBTYPES, 0);
+    p.refill(plane::COLOURS, &[1, 2, 3, 4, 5], Coding::Plain);
+    for b in 3..9 {
+        p.count(b, 0);
+    }
+    p.refill(plane::TYPES, &[6, 6], Coding::Plain);
+    p.bits().align_to(32);
+    for _ in 0..2 {
+        let mut c = writer::PlaneWriter::new(&mut w, 8, 1, 1);
+        c.plane(&PlaneSpec::new(vec![vec![fill(9)]]));
+    }
+    let bytes = w.finish_words();
+    let mut d = decoder(16, 16);
+    d.count_into(true);
+    let f = d.decode_packet(&bytes).unwrap();
+    assert_eq!(block(f.y(), 1, 1), [4; 64]);
+    let s = d.stats().unwrap();
+    assert_eq!((s.planes, s.planes_with_leftovers), (3, 1));
+    let mut d = decoder(16, 16);
+    d.count_into(true);
+    let pic = luma16([[fill(1), fill(2)], [fill(3), fill(4)]]);
+    d.decode_packet(&writer::packet(16, 16, &pic)).unwrap();
+    assert_eq!(d.stats().unwrap().planes_with_leftovers, 0);
 }

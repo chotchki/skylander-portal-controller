@@ -23,6 +23,13 @@ struct Tracking;
 thread_local! {
     static LIVE: Cell<isize> = const { Cell::new(0) };
     static PEAK: Cell<isize> = const { Cell::new(0) };
+    /// Allocation calls (alloc, alloc_zeroed, realloc), not bytes: a refill
+    /// that allocated and freed would show here and not in the peak.
+    static CALLS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn called() {
+    let _ = CALLS.try_with(|c| c.set(c.get() + 1));
 }
 
 fn note(delta: isize) {
@@ -38,6 +45,7 @@ fn note(delta: isize) {
 // SAFETY: every call forwards to `System` unchanged; the counters only observe.
 unsafe impl GlobalAlloc for Tracking {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        called();
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             note(layout.size() as isize);
@@ -46,6 +54,7 @@ unsafe impl GlobalAlloc for Tracking {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        called();
         let ptr = unsafe { System.alloc_zeroed(layout) };
         if !ptr.is_null() {
             note(layout.size() as isize);
@@ -59,6 +68,7 @@ unsafe impl GlobalAlloc for Tracking {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        called();
         let new = unsafe { System.realloc(ptr, layout, new_size) };
         if !new.is_null() {
             note(new_size as isize - layout.size() as isize);
@@ -78,6 +88,14 @@ fn peak_heap_of(f: impl FnOnce()) -> usize {
     (PEAK.with(Cell::get) - start).max(0) as usize
 }
 
+/// What `f` answers and how many allocation calls this thread made while it
+/// ran.
+fn calls_of<R>(f: impl FnOnce() -> R) -> (R, u64) {
+    let start = CALLS.with(Cell::get);
+    let out = f();
+    (out, CALLS.with(Cell::get) - start)
+}
+
 /// The most the reader may hold for an input of `len` bytes: the track list
 /// and the index lie inside the prefix, so together they are under `len`
 /// (12 bytes a track on disk and in memory, 4 a frame); a split holds one
@@ -85,7 +103,7 @@ fn peak_heap_of(f: impl FnOnce()) -> usize {
 /// header opens adds its own bound, sized by the declared picture alone.
 fn budget(input: &[u8]) -> usize {
     let video = match Header::read(input) {
-        Ok(h) if h.family() == Family::Bink1 => video1::heap_bound(h.width(), h.height()),
+        Ok(h) if h.family() == Family::Bink1 => video1::heap_bound(&h),
         _ => 0,
     };
     input.len() + 24 * MAX_TRACKS as usize + 1024 + video
@@ -430,7 +448,10 @@ fn the_harness_passes_a_reader_within_budget() {
 // packets truncated, mutated and replaced by random bytes, each movie rebuilt
 // with the container writer so every case reaches the video decoder. The
 // budget adds the decoder's own bound for the declared picture
-// (`video1::heap_bound`), so a packet that made it allocate would fail.
+// (`video1::heap_bound`), which a decoder that grew its buffers to a packet's
+// counts could still fit under; so every decode call must also make no
+// allocation call at all (design decision 4: never sized by a count read
+// from a packet).
 
 use guac_bink::fixtures::{FrameSpec, Movie};
 use guac_bink::video1::writer::{
@@ -452,9 +473,14 @@ fn decode_movie(input: &[u8]) -> Result<Option<u64>, String> {
         let parts = header
             .split_frame(f.index, bytes)
             .map_err(|e| e.to_string())?;
-        if let Ok(frame) = dec.decode(parts.video(), f.keyframe) {
-            black_box(frame.y().row(0)[0]);
+        let (decoded, calls) = calls_of(|| {
+            dec.decode(parts.video(), f.keyframe)
+                .map(|frame| black_box(frame.y().row(0)[0]))
+        });
+        if calls != 0 {
+            return Err(format!("frame {} made {calls} allocation calls", f.index));
         }
+        black_box(decoded.ok());
     }
     Ok(None)
 }
@@ -687,5 +713,55 @@ fn bink1_random_packets() {
         }
         check(decode_movie, &bink1_movie(w, h, &packets))
             .unwrap_or_else(|e| panic!("random case {case} of seed {which}: {e}"));
+    }
+}
+
+/// The bound measured where it is largest: at the 4096 cap, and at 4088 and
+/// 4072, odd luma grids (511, 509) and odd chroma grids (255). A fill
+/// keyframe and a skip and fill inter frame, built outside the measurement,
+/// decoded inside it from `Decoder::new` on: the peak stays within
+/// `heap_bound` and the decode calls make no allocation call.
+#[test]
+fn bink1_the_bound_holds_at_the_largest_pictures() {
+    for (w, h) in [(4096u32, 4096u32), (4088, 4088), (4072, 4072), (4080, 4072)] {
+        let (bw, bh) = (w.div_ceil(8) as usize, h.div_ceil(8) as usize);
+        let (cw, ch) = (w.div_ceil(16) as usize, h.div_ceil(16) as usize);
+        let key = Picture {
+            y: PlaneSpec::grid(bw, bh, |bx, by| Block::Fill((bx + by) as u8)),
+            v: PlaneSpec::grid(cw, ch, |_, _| Block::Fill(1)),
+            u: PlaneSpec::grid(cw, ch, |_, _| Block::Fill(2)),
+        };
+        let inter = Picture {
+            y: PlaneSpec::grid(bw, bh, |bx, _| {
+                if bx % 3 == 0 {
+                    Block::Fill(9)
+                } else {
+                    Block::Skip
+                }
+            }),
+            v: PlaneSpec::grid(cw, ch, |_, _| Block::Skip),
+            u: PlaneSpec::grid(cw, ch, |_, _| Block::Skip),
+        };
+        let packets = [
+            v1::packet(w as usize, h as usize, &key),
+            v1::packet(w as usize, h as usize, &inter),
+        ];
+        let movie = bink1_movie(w, h, &packets[..1]);
+        let header = Header::read(&movie).unwrap();
+        let mut calls = 0;
+        let peak = peak_heap_of(|| {
+            let mut dec = video1::Decoder::new(b'i', w, h, 0).unwrap();
+            for p in &packets {
+                let (r, n) = calls_of(|| dec.decode_packet(p).map(|_| ()));
+                r.unwrap_or_else(|e| panic!("{w}x{h}: {e}"));
+                calls += n;
+            }
+        });
+        assert_eq!(calls, 0, "{w}x{h}");
+        assert!(
+            peak <= video1::heap_bound(&header),
+            "{w}x{h}: {peak} of {}",
+            video1::heap_bound(&header)
+        );
     }
 }

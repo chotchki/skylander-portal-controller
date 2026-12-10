@@ -11,7 +11,9 @@
 //! every revision but `i`, every set video flag bit (alpha, grayscale and
 //! scaling named as such), an odd width or height, and in a packet anything
 //! the page calls corruption. A frame that fails leaves the reference as it
-//! was, so the next packet decodes against the last good frame.
+//! was, so the next packet decodes against the last good frame; the failed
+//! frame's partial writes stay in the buffer that next packet decodes into,
+//! seen only where a passed-over type-1 entry writes nothing (plane.rs).
 
 mod coder;
 mod dct;
@@ -117,13 +119,20 @@ fn grids(w: usize, h: usize) -> (Geom, Geom) {
     )
 }
 
-/// The most heap a decoder for a `width` by `height` picture holds (design
-/// decision 4): two frames of whole blocks, each grid rounded up to an even
-/// count, and the nine bundles at the luma plane's count-field widths, plus
-/// 4 KiB for the decoder itself. Nothing a packet says changes it; the
-/// property test holds the decoder to it.
-pub fn heap_bound(width: u32, height: u32) -> usize {
-    let (luma, chroma) = grids(width as usize, height as usize);
+/// The most heap a decoder for this header's picture holds (design decision
+/// 4): two frames of whole blocks, each grid rounded up to an even count, and
+/// the nine bundles at the luma plane's count-field widths, plus 4 KiB for the
+/// decoder itself. Nothing a packet says changes it, and no decode allocates
+/// (the property test holds the decoder to both). Sized by the declared
+/// picture: a [`Header`] holds width and height to 1..=4096, which keeps it
+/// far from overflow (50,561,006 bytes at 4096 by 4096).
+pub fn heap_bound(header: &Header) -> usize {
+    bound(header.width() as usize, header.height() as usize)
+}
+
+/// [`heap_bound`] for a size already held to 1..=[`MAX_DIMENSION`].
+fn bound(width: usize, height: usize) -> usize {
+    let (luma, chroma) = grids(width, height);
     let plane = |g: &Geom| 64 * g.bw.next_multiple_of(2) * g.bh.next_multiple_of(2);
     let frames = 2 * (plane(&luma) + 2 * plane(&chroma));
     let bundles: usize = luma.widths.iter().map(|&b| 2 * ((1usize << b) - 1)).sum();

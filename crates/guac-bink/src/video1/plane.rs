@@ -79,7 +79,7 @@ impl Geom {
 
 /// A queue of decoded values blocks take from in order. Its buffer is
 /// allocated once, for the widest count field the picture has, so a refill
-/// never allocates.
+/// never allocates (tests/properties.rs counts allocation calls per decode).
 #[derive(Debug, Clone)]
 struct Bundle {
     values: Vec<i16>,
@@ -170,6 +170,11 @@ impl PlaneState {
                 if t == 1 && (by % 2 == 1 || bx % 2 == 1) {
                     // The lower half of a scaled block (or a stray copy at an
                     // odd column): advance past its two columns, nothing else.
+                    // Where no scaled block above covers them, those pixels
+                    // keep the buffer's old contents (the frame two decodes
+                    // back, a failed frame's partial writes, zeros before the
+                    // second frame); video1.md leaves them undefined, question
+                    // filed (openspec AW.85).
                     count!(self, |s| s.scaled_entry_skipped(by % 2 == 0));
                     bx += 2;
                     continue;
@@ -388,7 +393,6 @@ impl PlaneState {
         let sx = blk.x as i64 + mx;
         let sy = blk.y as i64 + my;
         let (gw, gh) = (8 * blk.g.bw as i64, 8 * blk.g.bh as i64);
-        count!(self, |s| s.motion_sources += 1);
         if sx < 0 || sx + 8 > gw || sy < 0 || sy + 8 > gh {
             return Err(corrupt(
                 "motion source",
@@ -396,6 +400,7 @@ impl PlaneState {
                 r,
             ));
         }
+        count!(self, |s| s.motion_sources += 1);
         Ok(copy_tile(src, blk.stride, sx as usize, sy as usize))
     }
 
@@ -697,6 +702,25 @@ mod tests {
         assert_eq!(g.widths[COLOURS], 10, "fl(64 + 511) + 1");
     }
 
+    /// The disc rows leave RUNS' 48 free from 45 to 48, COLOURS' 64 from 61
+    /// to 89 and the Wa/8 divisor from 3 to 8. One grid each side of where a
+    /// formula crosses a power of two pins each, worked by hand.
+    #[test]
+    fn count_widths_flip_where_the_formulas_cross_a_power_of_two() {
+        // RUNS: 48·75 + 511 = 4111, so 13 (47·75 + 511 = 4036 would give 12);
+        // bw 160's 8191 in the disc rows bounds it from above.
+        assert_eq!(Geom::new(600, 75, 1).widths[RUNS], 13);
+        // COLOURS: 64·120 + 511 = 8191, so 13; 64·121 + 511 = 8255, so 14.
+        assert_eq!(Geom::new(960, 120, 1).widths[COLOURS], 13);
+        assert_eq!(Geom::new(968, 121, 1).widths[COLOURS], 14);
+        // At the 4096 cap Wa/8 + 511 = 1023 is still 10 (Wa/7 would be 11),
+        // and Wa/16 + 511 = 767 too: both are 10 from Wa 16 to the cap.
+        let g = Geom::new(4096, 512, 1);
+        for b in [TYPES, SUBTYPES, MOVE_X, MOVE_Y, INTRA_DC, INTER_DC] {
+            assert_eq!(g.widths[b], 10, "{}", BUNDLE_NAMES[b]);
+        }
+    }
+
     #[test]
     fn types_are_symbols_through_the_map() {
         let mut st = state();
@@ -941,18 +965,20 @@ mod tests {
         assert_eq!(pos, 20, "no sign bit after a zero");
     }
 
+    /// One past each end of -32768..32767 is refused; both ends themselves
+    /// are fine.
     #[test]
     fn a_dc_leaving_16_bits_is_refused() {
         let e = refill_err(
             &mut state(),
             INTRA_DC,
-            &[(W, 2), (11, 2047), (4, 15), (15, 31000), (1, 0)],
+            &[(W, 2), (11, 2047), (4, 15), (15, 30721), (1, 0)],
         );
         assert_eq!(e.field(), "INTRA_DC bundle");
         assert_eq!(
             e.kind(),
             &Kind::OutOfRange {
-                value: 33047,
+                value: 32768,
                 min: -32768,
                 max: 32767
             }
@@ -960,17 +986,29 @@ mod tests {
         let e = refill_err(
             &mut state(),
             INTER_DC,
-            &[(W, 2), (10, 1023), (1, 1), (4, 15), (15, 32767), (1, 1)],
+            &[(W, 2), (10, 1023), (1, 1), (4, 15), (15, 31746), (1, 1)],
         );
         assert_eq!(e.field(), "INTER_DC bundle");
-        assert!(matches!(e.kind(), Kind::OutOfRange { value: -33790, .. }));
-        // the edge itself is fine
+        assert_eq!(
+            e.kind(),
+            &Kind::OutOfRange {
+                value: -32769,
+                min: -32768,
+                max: 32767
+            }
+        );
         let (v, _) = refill(
             &mut state(),
             INTRA_DC,
             &[(W, 2), (11, 2047), (4, 15), (15, 30720), (1, 0)],
         );
         assert_eq!(v, [2047, 32767]);
+        let (v, _) = refill(
+            &mut state(),
+            INTER_DC,
+            &[(W, 2), (10, 1023), (1, 1), (4, 15), (15, 31745), (1, 1)],
+        );
+        assert_eq!(v, [-1023, -32768]);
     }
 
     /// A refill reads a count only from an empty, open bundle; a count of 0

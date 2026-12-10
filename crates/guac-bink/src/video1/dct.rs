@@ -715,16 +715,244 @@ mod tests {
         }
     }
 
-    /// Hostile coefficients wrap, never trap.
+    /// `M(a, v)` floors: 3784 / 2048 is 1.85, so 1 and -2 (rounding would
+    /// give 2, truncation -1).
+    #[test]
+    fn m_floors() {
+        assert_eq!((mul(3784, 1), mul(3784, -1)), (1, -2));
+        assert_eq!((mul(2896, 150), mul(2896, -150)), (212, -213));
+    }
+
+    /// 2048 at natural `8j` (column 0, row `j`): the column pass gives the
+    /// unrounded 1-D transform of 2048 at `x_j`, and each row is then that
+    /// value alone at `x0`, so output row `r` is `rows[j][r]` across, with
+    /// `rows` from the_idct_of_each_row_position_by_hand. Pins the column
+    /// shortcut to "x1..x7 all zero": a column with any of x2..x7 set takes
+    /// the whole transform.
+    #[test]
+    fn the_idct_of_each_column_position_by_hand() {
+        let rows: [[i32; 8]; 8] = [
+            [8, 8, 8, 8, 8, 8, 8, 8],
+            [8, 7, 5, 2, -2, -5, -7, -8],
+            [8, 3, -3, -8, -8, -3, 3, 8],
+            [8, -2, -9, -5, 5, 9, 2, -8],
+            [8, -8, -8, 8, 8, -8, -8, 8],
+            [8, -14, 3, 12, -12, -3, 14, -8],
+            [8, -19, 19, -8, -8, 19, -19, 8],
+            [8, -23, 34, -40, 40, -34, 23, -8],
+        ];
+        for (j, col) in rows.iter().enumerate() {
+            let mut c = [0i32; 64];
+            c[8 * j] = 2048;
+            let y = idct(&c);
+            for r in 0..8 {
+                assert_eq!(y[8 * r..8 * r + 8], [col[r]; 8], "x{j}, row {r}");
+            }
+        }
+    }
+
+    /// Coefficients off row 0 and column 0, where the pass order and M's
+    /// floor show (video1.md, The inverse DCT: columns unrounded, then rows).
+    ///
+    /// 150 at natural 9 (row 1, column 1). Column 1: f1 = M(3784, 150) =
+    /// 277, f2 = -150 + 277 = 127, f3 = 212 - 127 = 85, f4 = 162 + 85 - 277
+    /// = -30; y = 150 127 85 30 -30 -85 -127 -150. Row r is then y_r at x1
+    /// alone. Row 0 rounds to 1 0 0 0 0 0 0 -1. Row 7 (-150): f1 = -278 (the
+    /// floor of -277.1), f2 = 150 - 278 = -128, f3 = -213 + 128 = -85, f4 =
+    /// -163 - 85 + 278 = 30; y = -150 -128 -85 -30 30 85 128 150, so -1 -1 0
+    /// 0 0 0 0 1. Rows 1-6 stay inside -127..128 and round to 0.
+    ///
+    /// 46 at natural 31 (row 3, column 7). Column 7: o0 = 46, o1 = -46, f1 =
+    /// -85, f2 = 120 - 46 - 85 = -11, f3 = -66 + 11 = -55, f4 = -55 + 85 =
+    /// 30; y = 46 -11 -55 -30 30 55 11 -46. Row r is y_r = v at x7 alone:
+    /// f1 = M(3784, -v), f2 = f1 - v, f3 = M(2896, v) - f2, f4 = M(2217,
+    /// -v) + f3 - f1, outputs v f2 f3 -f4 f4 -f3 -f2 -v. Row 3 (v = -30) has
+    /// y5 = 128 and row 4 (v = 30) y2 = 128, each one short of rounding to 1.
+    ///
+    /// -300 at natural 47 (row 5, column 7). Column 7: -300 528 -104 -451 451
+    /// 104 -528 300. Row 3 (v = -451): f1 = 833, f2 = 1284, f3 = -638 - 1284
+    /// = -1922, so -8 at column 2 and 8 at column 5; row 4 the reverse.
+    #[test]
+    fn the_idct_runs_columns_first_and_floors_m() {
+        let mut c = [0i32; 64];
+        c[9] = 150;
+        let mut want = [0i32; 64];
+        want[..8].copy_from_slice(&[1, 0, 0, 0, 0, 0, 0, -1]);
+        want[56..].copy_from_slice(&[-1, -1, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(idct(&c), want, "150 at 9");
+
+        let mut c = [0i32; 64];
+        c[31] = 46;
+        #[rustfmt::skip]
+        let want = [
+            0, -1, 1, -1, 1, -1, 1, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 1, -1, 1, -1, 1, -1, 0,
+            0, 0, -1, 1, -1, 0, 0, 0,
+            0, 0, 0, -1, 1, -1, 0, 0,
+            0, -1, 1, -1, 1, -1, 1, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 1, -1, 1, -1, 1, -1, 0,
+        ];
+        assert_eq!(idct(&c), want, "46 at 31");
+
+        let mut c = [0i32; 64];
+        c[47] = -300;
+        let y = idct(&c);
+        assert_eq!((y[26], y[29], y[34], y[37]), (-8, 8, 8, -8), "-300 at 47");
+    }
+
+    /// Two coefficients in different rows and columns, neither a multiple of
+    /// 2048, so every M floors and each 1-D sum has two live terms: 600 at
+    /// natural 13 (row 1, column 5) and 1500 at natural 49 (row 6, column 1).
+    ///
+    /// Column 5 (x1 = 600): f0 = 600, f1 = M(3784, 600) = 1108, f2 = 508, f3
+    /// = 848 - 508 = 340, f4 = 649 + 340 - 1108 = -119; y = 600 508 340 119
+    /// -119 -340 -508 -600. Column 1 (x6 = 1500): e2 = 1500, e3 = M(2896,
+    /// -1500) = -2122; y = 1500 -3622 3622 -1500 -1500 3622 -3622 1500.
+    ///
+    /// Row r then has a = column 1's y_r at x1 and b = column 5's at x5: f0
+    /// = a + b, f1 = M(3784, a + b), f2 = M(-5352, b) - f0 + f1, f3 =
+    /// M(2896, a - b) - f2, f4 = M(2217, a) + f3 - f1; outputs f0 f2 f3 -f4
+    /// f4 -f3 -f2 -f0. Each row worked so, for instance row 1 (a = -3622, b =
+    /// 508): f0 -3114, f1 -5754, f2 -1328 + 3114 - 5754 = -3968, f3 -5841 +
+    /// 3968 = -1873, f4 -3921 - 1873 + 5754 = -40.
+    #[test]
+    fn the_idct_of_two_coefficients_by_hand() {
+        let mut c = [0i32; 64];
+        c[13] = 600;
+        c[49] = 1500;
+        #[rustfmt::skip]
+        let want = [
+            8, 1, 4, 5, -5, -4, -1, -8,
+            -12, -16, -7, 0, 0, 7, 15, 12,
+            15, 10, 8, 5, -5, -8, -10, -15,
+            -5, -6, -3, 0, 0, 3, 6, 5,
+            -6, -4, -3, -2, 2, 3, 4, 6,
+            13, 14, 8, 1, -1, -8, -14, -13,
+            -16, -8, -9, -6, 6, 9, 8, 16,
+            4, 9, 2, -2, 2, -3, -9, -4,
+        ];
+        assert_eq!(idct(&c), want);
+    }
+
+    /// The page's wrap32 results, worked by hand: M's product, a sum and the
+    /// final +127.
+    ///
+    /// x3 = 2^19 alone: o0 = 2^19, o1 = -2^19; f1 = M(3784, -2^19) = -968,704;
+    /// -5352 · -2^19 = 2,805,989,376 wraps to -1,488,977,920, so M(-5352, o1)
+    /// = -727,040 (1,370,112 unwrapped) and f2 = -727,040 - 524,288 - 968,704
+    /// = -2,220,032; f3 = -741,376 + 2,220,032 = 1,478,656; f4 = 1,478,656 +
+    /// 968,704 = 2,447,360. Each y is a multiple of 256, so the outputs are
+    /// y / 256.
     #[test]
     fn the_idct_wraps_at_32_bits() {
-        let c = [i32::MAX; 64];
-        let _ = idct(&c);
-        let c = [i32::MIN; 64];
-        let _ = idct(&c);
+        let row = [2048, -8672, 5776, -9560, 9560, -5776, 8672, -2048];
+        // at natural 3 the wrap is in each row's pass
+        let mut c = [0i32; 64];
+        c[3] = 1 << 19;
+        let y = idct(&c);
+        for r in 0..8 {
+            assert_eq!(y[8 * r..8 * r + 8], row, "natural 3, row {r}");
+        }
+        // at natural 24 it is in the column pass
+        let mut c = [0i32; 64];
+        c[24] = 1 << 19;
+        let y = idct(&c);
+        for r in 0..8 {
+            assert_eq!(y[8 * r..8 * r + 8], [row[r]; 8], "natural 24, row {r}");
+        }
+        // A sum: MAX at x0 and 2^30 at x4 of each row make e0 = -2^30 - 1 and
+        // e1 = 2^30 - 1, so every row is n p p n n p p n, rounded.
         let mut c = [0i32; 64];
         c[0] = i32::MAX;
-        // (MAX + 127) wraps negative, then >> 8
-        assert_eq!(idct(&c)[0], i32::MAX.wrapping_add(127) >> 8);
+        c[4] = 1 << 30;
+        let (n, p) = (-4_194_304, 4_194_304);
+        let y = idct(&c);
+        for r in 0..8 {
+            assert_eq!(y[8 * r..8 * r + 8], [n, p, p, n, n, p, p, n], "row {r}");
+        }
+        // All MAX: each column's sums wrap to -2, giving y = -8 6 -6 4 -4 2
+        // -2 0 in every column; a row of a constant k gives at most |8k| =
+        // 64, which rounds to 0. All MIN: every sum wraps to 0.
+        assert_eq!(idct(&[i32::MAX; 64]), [0; 64]);
+        assert_eq!(idct(&[i32::MIN; 64]), [0; 64]);
+        // The DC alone: MAX + 127 wraps to -2^31 + 126, then >> 8.
+        let mut c = [0i32; 64];
+        c[0] = i32::MAX;
+        assert_eq!(idct(&c), [-8_388_608; 64]);
+    }
+
+    /// The page's IDCT transcribed again, plainly: i64 arithmetic with
+    /// wrap32 after every operation, no shortcut. Kept apart from `idct` so
+    /// the comparison below pins every operation's wrap and order.
+    fn page_idct(c: &[i32; 64]) -> [i32; 64] {
+        let w = |x: i64| i64::from(x as i32);
+        let m = |a: i64, v: i64| w(a * v) >> 11;
+        let t = |x: [i64; 8]| -> [i64; 8] {
+            let e0 = w(x[0] + x[4]);
+            let e1 = w(x[0] - x[4]);
+            let e2 = w(x[2] + x[6]);
+            let e3 = m(2896, w(x[2] - x[6]));
+            let o0 = w(x[5] + x[3]);
+            let o1 = w(x[5] - x[3]);
+            let o2 = w(x[1] + x[7]);
+            let o3 = w(x[1] - x[7]);
+            let f0 = w(o0 + o2);
+            let f1 = m(3784, w(o1 + o3));
+            let f2 = w(w(m(-5352, o1) - f0) + f1);
+            let f3 = w(m(2896, w(o2 - o0)) - f2);
+            let f4 = w(w(m(2217, o3) + f3) - f1);
+            [
+                w(w(e0 + e2) + f0),
+                w(w(w(e1 + e3) - e2) + f2),
+                w(w(w(e1 - e3) + e2) + f3),
+                w(w(e0 - e2) - f4),
+                w(w(e0 - e2) + f4),
+                w(w(w(e1 - e3) + e2) - f3),
+                w(w(w(e1 + e3) - e2) - f2),
+                w(w(e0 + e2) - f0),
+            ]
+        };
+        let mut mid = [0i64; 64];
+        for col in 0..8 {
+            let y = t(std::array::from_fn(|r| i64::from(c[8 * r + col])));
+            for r in 0..8 {
+                mid[8 * r + col] = y[r];
+            }
+        }
+        let mut out = [0i32; 64];
+        for row in 0..8 {
+            let y = t(std::array::from_fn(|k| mid[8 * row + k]));
+            for k in 0..8 {
+                out[8 * row + k] = (w(y[k] + 127) >> 8) as i32;
+            }
+        }
+        out
+    }
+
+    /// `idct` against the plain transcription on full-range blocks (every
+    /// sum and product wraps) and on sparse blocks of disc-like size (every
+    /// M floors, the column shortcut taken and not).
+    #[test]
+    fn the_idct_equals_the_pages_arithmetic_on_random_blocks() {
+        let mut seed = 0x1d7c_70a5_3c49_e5b1u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..4000 {
+            let mut c = [0i32; 64];
+            if case % 2 == 0 {
+                c = std::array::from_fn(|_| next() as i32);
+            } else {
+                for _ in 0..1 + next() % 8 {
+                    c[(next() % 64) as usize] = (next() % 8001) as i32 - 4000;
+                }
+            }
+            assert_eq!(idct(&c), page_idct(&c), "case {case}: {c:?}");
+        }
     }
 }

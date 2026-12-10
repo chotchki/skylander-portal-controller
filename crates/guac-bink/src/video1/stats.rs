@@ -27,8 +27,8 @@ pub struct Stats {
     pub scaled_at_right_edge: u64,
     /// Scaled blocks on the last row of an odd-height grid.
     pub scaled_at_bottom_edge: u64,
-    /// Motion sources checked (motion, residue and inter blocks); one
-    /// outside the grid fails the frame, so it is never counted as passed.
+    /// Motion sources (motion, residue and inter blocks) found inside the
+    /// grid; one outside fails the frame and isn't counted.
     pub motion_sources: u64,
     /// Refills that read a non-zero count, by bundle.
     pub refills: [u64; BUNDLES],

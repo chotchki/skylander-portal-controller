@@ -1,6 +1,7 @@
-//! The video decoders' seam: one trait, and [`open`] picking the decoder a
-//! header's family and revision need. No decoder exists yet, so `open` refuses
-//! every one by name; the decoder lanes (AW.10 to AW.14) fill in their arm.
+//! The video decoders' seam: one trait, and [`open`] handing a header to the
+//! decoder its family and revision need. A revision whose decoder isn't
+//! written yet is refused by name ([`Kind::Unsupported`]); the match arms in
+//! `open` are the list.
 
 use crate::container::Header;
 use crate::error::{Error, Family, Kind, Layer};
