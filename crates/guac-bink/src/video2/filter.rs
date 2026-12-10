@@ -378,6 +378,15 @@ mod tests {
             })
             .collect();
         assert_eq!(row, want);
+        // Row 7 takes W[0] = 52 of the row below: its DCs (1024) pull the
+        // last row down, so a smoother that ignored the row below shows here.
+        let last: Vec<u8> = p[(8 + 7) * 24 + 8..(8 + 7) * 24 + 16].to_vec();
+        let want: Vec<u8> = h
+            .iter()
+            .map(|&v: &i32| clip8((v + ((52 * (1024 - v)) >> 7) + 4) >> 3))
+            .collect();
+        assert_eq!(last, want);
+        assert_eq!(last[7], 130);
         // Under thr 64 the right neighbour (64 apart) isn't usable: flat.
         let mut p = flat_plane(3, 3, &dc);
         smooth(&mut p, 24, &v, 64);

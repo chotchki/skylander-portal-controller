@@ -545,12 +545,15 @@ fn edge_maps_plain_and_coded() {
     w.put_bit(false);
     w.put(5, 31);
     w.put_bit(true);
-    w.put_bit(true);
+    w.put_bit(false);
     let bytes = w.finish_words();
     let mut r = Reader::new(&bytes, 0);
     syntax::edge_map(&mut r, 40, &mut off).unwrap();
-    assert!(off[1..39].iter().all(|&o| !o));
-    assert!(off[39]);
+    assert!(
+        off[1..40].iter().all(|&o| !o),
+        "a carry would have made line 39 a 1"
+    );
+    assert_eq!(r.pos(), 10);
     // n = 30: runs carrying the flipped value with base w + 1: 7 ones, 6 + 2
     // zeros, then (left 14, w 4) 5 + 9 ones.
     let mut w = BitWriter::new();
@@ -886,6 +889,10 @@ fn a_quadrant_below_h16_is_fetched_from_higher_up() {
         }
         assert_eq!(px(f, 0, 3, 40), ref_px(&r, &geo, 0, 3, 40));
         assert_ne!(ref_px(&r, &geo, 0, 0, 48), ref_px(&r, &geo, 0, 0, 32));
+        // Chroma follows the adjusted vector: rows 24..31 from 16..23.
+        for (x, y) in [(0, 24), (9, 31)] {
+            assert_eq!(px(f, 1, x, y), ref_px(&r, &geo, 1, x, y - 8));
+        }
     }
 }
 
@@ -895,7 +902,12 @@ fn a_quadrant_below_h16_is_fetched_from_higher_up() {
 /// keeps the half pel.
 #[test]
 fn g_and_i_part_on_a_half_pel_leaving_the_picture() {
-    for (rev, flags) in [(b'g', PLAIN), (b'i', PLAIN | 1 << 17)] {
+    // Flag 17 in a `g` frame changes nothing (the `g` DLL ignores it).
+    for (rev, flags) in [
+        (b'g', PLAIN),
+        (b'g', PLAIN | 1 << 17),
+        (b'i', PLAIN | 1 << 17),
+    ] {
         let (mut d, r) = textured(rev, 64, 32);
         let geo = d.geometry();
         let mbs = vec![MbSpec::Skip, MbSpec::Motion(Vectors::One([1, 0]))];
@@ -913,6 +925,16 @@ fn g_and_i_part_on_a_half_pel_leaving_the_picture() {
         let kept =
             super::motion::six_tap(at(30), at(31), at(32), at(33), at(34), at(35)).clamp(0, 255);
         assert_eq!(i32::from(px(f, 0, 32, 0)), kept);
+        // Chroma takes the ADJUSTED vector in quarter pels: g's m' = -10 reads
+        // from x 24 - 3 = 21 at fraction 2, i's -5 from 22 at fraction 3.
+        let c = |x| i32::from(ref_px(&r, &geo, 1, x, 0));
+        let want = if rev == b'g' {
+            (8 * c(21) + 8 * c(22) + 8) >> 4
+        } else {
+            (4 * c(22) + 12 * c(23) + 8) >> 4
+        };
+        assert_eq!(i32::from(px(f, 1, 24, 0)), want, "{} chroma", rev as char);
+        assert_ne!(c(23), c(24), "the fixture's chroma blocks differ");
     }
 }
 
@@ -966,6 +988,27 @@ fn a_residual_macroblock_adds_a_filtered_residual() {
         vec![136, 136, 136, 136, 136, 136, 136, 136, 144, 144, 144, 144],
         "flag 14"
     );
+    // Chroma present: C1's first block at DC 64 adds 8, C2 adds nothing.
+    let mut d = decoder(b'g', 32, 32);
+    d.decode_packet(
+        &key(b'g', 32, 32, PLAIN, vec![MbSpec::flat(0, 0, 0, 0)]),
+        true,
+    )
+    .unwrap();
+    let mb = MbSpec::Residual {
+        vectors: Vectors::One([0, 0]),
+        dq: 4,
+        luma: PlaneSpec::default(),
+        chroma: Some([PlaneSpec::dc(&[2, 0, 0, 0]), PlaneSpec::default()]),
+    };
+    let f = d
+        .decode_packet(&inter(b'g', 32, 32, PLAIN, vec![mb]), false)
+        .unwrap();
+    assert_eq!(
+        [px(f, 1, 0, 0), px(f, 1, 15, 15), px(f, 2, 0, 0)],
+        [136, 136, 128]
+    );
+    assert_eq!(px(f, 0, 0, 0), 128);
 }
 
 /// Residual DCs clamp to +-1023 and later blocks predict from the clamp: at
@@ -1313,4 +1356,82 @@ fn a_refused_frame_keeps_the_reference() {
         .unwrap();
     assert_eq!(px(f, 0, 9, 9), ref_px(&r, &geo, 0, 9, 9));
     assert_eq!(px(f, 0, 25, 3), ref_px(&r, &geo, 0, 25, 3));
+}
+
+/// SKIP stores (0, 0) over whatever the quadrant held in an earlier frame,
+/// and the next macroblock predicts from it.
+#[test]
+fn skip_stores_zero_vectors() {
+    let (mut d, _) = textured(b'g', 64, 32);
+    let first = vec![MbSpec::Motion(Vectors::One([6, 6])), MbSpec::Skip];
+    d.decode_packet(&inter(b'g', 64, 32, PLAIN, first), false)
+        .unwrap();
+    assert_eq!(d.vector(1, 1), [6, 6]);
+    let second = vec![MbSpec::Skip, MbSpec::Motion(Vectors::One([0, 0]))];
+    d.decode_packet(&inter(b'g', 64, 32, PLAIN, second), false)
+        .unwrap();
+    assert_eq!(d.vector(1, 1), [0, 0]);
+    assert_eq!(d.vector(2, 0), [0, 0], "predicted from the SKIP's (0, 0)");
+}
+
+/// Chroma's fractions are the luma vector's low two bits: (2, 3) half pels
+/// is chroma fraction (2, 3) at the same whole place, weights 2, 2, 6 and 6
+/// over A, B, C, D. On MB row 1's quadrant 0 (the vector stays inside, so no
+/// edge rule moves it), across a block corner where the samples differ.
+#[test]
+fn chroma_reads_quarter_pel_fractions() {
+    let (mut d, r) = textured(b'g', 64, 64);
+    let geo = d.geometry();
+    let mbs = vec![
+        MbSpec::Skip,
+        MbSpec::Skip,
+        MbSpec::Motion(Vectors::One([2, 3])),
+        MbSpec::Skip,
+    ];
+    let f = d
+        .decode_packet(&inter(b'g', 64, 64, PLAIN, mbs), false)
+        .unwrap();
+    for p in [1, 2] {
+        let at = |x, y| i32::from(ref_px(&r, &geo, p, x, y));
+        for (x, y) in [(7, 23), (7, 19), (3, 23), (0, 16)] {
+            let want =
+                (2 * at(x, y) + 2 * at(x + 1, y) + 6 * at(x, y + 1) + 6 * at(x + 1, y + 1) + 8)
+                    >> 4;
+            assert_eq!(i32::from(px(f, p, x, y)), want, "plane {p} ({x}, {y})");
+        }
+        assert_ne!(
+            at(7, 23),
+            at(8, 24),
+            "the fixture's blocks differ at the corner"
+        );
+    }
+    assert_eq!(d.vector(0, 2), [2, 3]);
+}
+
+/// Flag 17 in a `g` frame changes nothing (13.4: the `g` DLL ignores it),
+/// on a reference with texture inside its blocks, where the `g` rule's whole
+/// pel at x 43 and the clamp's half pel at 45 give different pixels.
+#[test]
+fn flag_17_leaves_a_g_frame_alone() {
+    let k = busy(b'g', 64, 32, PLAIN, None);
+    let mbs = vec![MbSpec::Skip, MbSpec::Motion(Vectors::One([1, 0]))];
+    let run = |flags: u32| {
+        let mut d = decoder(b'g', 64, 32);
+        let r: Vec<u8> = d.decode_packet(&k, true).unwrap().y().data().to_vec();
+        let f = d
+            .decode_packet(&inter(b'g', 64, 32, flags, mbs.clone()), false)
+            .unwrap();
+        (r, f.clone())
+    };
+    let (r, plain) = run(PLAIN);
+    let (_, with17) = run(PLAIN | 1 << 17);
+    assert_eq!(plain, with17);
+    let at = |x: usize| i32::from(r[x]);
+    let clamp = super::motion::six_tap(at(43), at(44), at(45), at(46), at(47), at(48));
+    assert_eq!(i32::from(plain.y().data()[48]), at(43));
+    assert_ne!(
+        clamp.clamp(0, 255),
+        at(43),
+        "the fixture tells the rules apart"
+    );
 }

@@ -219,6 +219,10 @@ struct State {
     count: [u8; 24],
     /// A RESIDUAL macroblock's residual per plane: 32 by 32, 16 by 16 twice.
     res: [Vec<i32>; 3],
+    /// A macroblock whose decode is described in `log`, for a lane chasing a
+    /// difference (set under `test-fixtures`).
+    watch: Option<(usize, usize)>,
+    log: Vec<String>,
 }
 
 impl State {
@@ -250,6 +254,8 @@ impl State {
             level: [0; 24],
             count: [0; 24],
             res: [vec![0; 32 * 32], vec![0; 16 * 16], vec![0; 16 * 16]],
+            watch: None,
+            log: Vec::new(),
         }
     }
 }
@@ -305,6 +311,7 @@ pub struct Decoder {
     state: Option<Box<State>>,
     have_ref: bool,
     last_edge: LastEdge,
+    frame_filters: bool,
     bits: FrameBits,
 }
 
@@ -366,6 +373,7 @@ impl Decoder {
             state: None,
             have_ref: false,
             last_edge: LastEdge::FollowMap,
+            frame_filters: true,
             bits: FrameBits::default(),
         })
     }
@@ -392,6 +400,29 @@ impl Decoder {
     /// ended, in bits from the packet's start.
     pub fn frame_bits(&self) -> &FrameBits {
         &self.bits
+    }
+
+    /// Describes macroblock (x, y)'s decode in every later frame, read back
+    /// by [`watched`](Self::watched): a lane's tool for chasing a difference.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn watch(&mut self, mb: Option<(usize, usize)>) {
+        let geo = self.geo;
+        let st = self.state.get_or_insert_with(|| Box::new(State::new(&geo)));
+        st.watch = mb;
+        st.log.clear();
+    }
+
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn watched(&self) -> &[String] {
+        self.state.as_ref().map_or(&[], |s| &s.log)
+    }
+
+    /// Turns the in-loop frame filters off (section 15), so a keyframe can be
+    /// measured against the reference before them (AW.11). Never off by
+    /// default.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn set_frame_filters(&mut self, on: bool) {
+        self.frame_filters = on;
     }
 
     /// Reproduces the open reference's fault at the last horizontal edge
@@ -499,7 +530,9 @@ impl Decoder {
             self.bits.slice_ends.push(r.pos());
         }
         self.bits.end = r.pos();
-        st.filters(&geo, flags, maps, self.last_edge);
+        if self.frame_filters {
+            st.filters(&geo, flags, maps, self.last_edge);
+        }
         std::mem::swap(&mut st.cur, &mut st.prev);
         self.have_ref = true;
         Ok(&st.prev)
@@ -536,12 +569,43 @@ impl State {
         row: &mut Row,
         mb: Mb,
     ) -> Result<(), Error> {
+        let start = r.pos();
         let ty = if mb.key {
             MbType::Intra
         } else {
             syntax::block_type(r, &mut row.types)
         };
         let i = mb.y * geo.mbw + mb.x;
+        let result = self.macroblock_body(codes, geo, rev, r, row, mb, ty, i);
+        if self.watch == Some((mb.x, mb.y)) {
+            let qw = 2 * geo.mbw;
+            let v: Vec<[i32; 2]> = (0..4)
+                .map(|k| self.qvec[(2 * mb.y + (k >> 1)) * qw + 2 * mb.x + (k & 1)])
+                .collect();
+            self.log.push(format!(
+                "{ty:?} bits {start}..{} q (intra {}, residual {}) vectors {v:?} counts {:?} flags {:#x}",
+                r.pos(),
+                self.q_intra[i],
+                self.q_res[i],
+                self.count,
+                mb.flags
+            ));
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn macroblock_body(
+        &mut self,
+        codes: &Codes,
+        geo: &Geometry,
+        rev: Revision,
+        r: &mut Reader<'_>,
+        row: &mut Row,
+        mb: Mb,
+        ty: MbType,
+        i: usize,
+    ) -> Result<(), Error> {
         match ty {
             MbType::Intra => {
                 if !mb.key {

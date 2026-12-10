@@ -419,3 +419,198 @@ fn the_harness_passes_a_reader_within_budget() {
     run_random(frugal, 3, 256).unwrap();
     run_mutated(frugal, 4, 256).unwrap();
 }
+
+// ---- Bink 2 video, revisions g and i (AW.11, AW.12; AW.18's registration) ----
+
+mod video2 {
+    use super::*;
+    use guac_bink::Family;
+    use guac_bink::fixtures::{FrameSpec, Movie};
+    use guac_bink::video2::heap_bound;
+    use guac_bink::video2::writer::{self, FrameSpec as Frame2, MbSpec, PlaneSpec, Vectors};
+
+    /// Seed movies from the writer: `g` and `i`, keyframes with DC and AC,
+    /// inter frames of every macroblock type, `i` frames with edge maps, two
+    /// slices, a padded size.
+    fn seeds() -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for (rev, w, h, vf) in [
+            (b'g', 64, 96, 0x10),
+            (b'i', 80, 72, 0x10),
+            (b'g', 32, 128, 0),
+        ] {
+            let mbs = ((w as usize).div_ceil(32)) * ((h as usize).div_ceil(32));
+            let key: Vec<MbSpec> = (0..mbs)
+                .map(|i| MbSpec::Intra {
+                    dq: if i == 0 { 4 } else { 0 },
+                    planes: [
+                        PlaneSpec {
+                            dc: Some((0..16).map(|k| (k as i32 % 5) - 2).collect()),
+                            ac: vec![(i % 16, vec![(1, 3), (20, -40)])],
+                            codebook: i % 2 == 0,
+                            reuse: false,
+                        },
+                        PlaneSpec::dc(&[1, -1, 2, 0]),
+                        PlaneSpec::default(),
+                    ],
+                })
+                .collect();
+            let inter: Vec<MbSpec> = (0..mbs)
+                .map(|i| match i % 4 {
+                    0 => MbSpec::Skip,
+                    1 => MbSpec::Motion(Vectors::Four([[3, -1], [40, 2], [-9, 0], [1, 77]])),
+                    2 => MbSpec::Residual {
+                        vectors: Vectors::One([-5, 6]),
+                        dq: 1,
+                        luma: PlaneSpec {
+                            dc: Some(vec![2; 16]),
+                            ac: vec![(3, vec![(5, 7)])],
+                            codebook: false,
+                            reuse: false,
+                        },
+                        chroma: Some([PlaneSpec::dc(&[1, 1, 1, 1]), PlaneSpec::default()]),
+                    },
+                    _ => MbSpec::flat(0, 1, 0, -1),
+                })
+                .collect();
+            let mut k = Frame2::new(0x2018, key);
+            let mut m = Frame2::new(0x2018, inter);
+            if rev == b'i' {
+                k.flags |= 1 << 16 | 1 << 17;
+                k.h_map = vec![false, true, false, true, true];
+                k.v_map = vec![false, false, true];
+                m.flags = 0x2e000 | 1 << 16;
+            }
+            let p = |key: bool, f: &Frame2| writer::packet(rev, w, h, vf, key, f);
+            out.push(
+                Movie::new(Family::Bink2, rev, w, h)
+                    .video_flags(vf)
+                    .frame(FrameSpec::new(true, vec![], p(true, &k)))
+                    .frame(FrameSpec::new(false, vec![], p(false, &m)))
+                    .frame(FrameSpec::new(false, vec![], p(false, &m)))
+                    .build(),
+            );
+        }
+        out
+    }
+
+    /// One caller's pass: the header, the decoder, every frame the input
+    /// holds whole, decoded in order. Refusals are fine; a panic or a heap
+    /// past the input plus the declared picture's bound is not.
+    fn decode_all(input: &[u8]) -> Result<(), String> {
+        let Ok(header) = Header::read(input) else {
+            return Ok(());
+        };
+        let Ok(mut d) = video::open(&header) else {
+            return Ok(());
+        };
+        for f in header.frames() {
+            let (start, end) = (f.range.start as usize, f.range.end as usize);
+            if end > input.len() {
+                break;
+            }
+            if let Ok(parts) = header.split_frame(f.index, &input[start..end]) {
+                let _ = black_box(d.decode(parts.video(), f.keyframe));
+            }
+        }
+        Ok(())
+    }
+
+    fn check(input: &[u8]) -> Result<(), String> {
+        let bound = match Header::read(input) {
+            Ok(h) => heap_bound(h.width() as usize, h.height() as usize),
+            Err(_) => 0,
+        };
+        let limit = budget(input.len()) + bound;
+        let mut outcome = None;
+        let peak = peak_heap_of(|| {
+            outcome = Some(panic::catch_unwind(AssertUnwindSafe(|| {
+                decode_all(black_box(input))
+            })));
+        });
+        match outcome {
+            Some(Ok(r)) => r?,
+            _ => return Err(format!("panicked on a {}-byte input", input.len())),
+        }
+        if peak > limit {
+            return Err(format!("peaked at {peak} heap bytes (limit {limit})"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_seed_movies_decode_whole() {
+        for (i, movie) in seeds().iter().enumerate() {
+            let h = Header::read(movie).unwrap();
+            let mut d = video::open(&h).unwrap();
+            for f in h.frames() {
+                let bytes = &movie[f.range.start as usize..f.range.end as usize];
+                let parts = h.split_frame(f.index, bytes).unwrap();
+                d.decode(parts.video(), f.keyframe)
+                    .unwrap_or_else(|e| panic!("seed {i} frame {}: {e}", f.index));
+            }
+            check(movie).unwrap_or_else(|e| panic!("seed {i}: {e}"));
+        }
+    }
+
+    #[test]
+    fn every_truncation_of_every_packet() {
+        for (i, movie) in seeds().iter().enumerate() {
+            let h = Header::read(movie).unwrap();
+            for f in h.frames() {
+                let (s, e) = (f.range.start as usize, f.range.end as usize);
+                for cut in s..e {
+                    let mut short = movie[..cut].to_vec();
+                    short.extend(std::iter::repeat_n(0, e - cut));
+                    // The frame keeps its length with zeros past the cut, so
+                    // every later frame still lines up.
+                    short.extend_from_slice(&movie[e..]);
+                    check(&short).unwrap_or_else(|e| panic!("seed {i} cut at {cut}: {e}"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mutated_movies() {
+        let seeds = seeds();
+        let mut rng = Rng(0x5eed_0b02);
+        for case in 0..cases(4_096) {
+            let which = rng.below(seeds.len());
+            let mut input = seeds[which].clone();
+            // Past the header and index, so most mutations reach the packets.
+            for _ in 0..1 + rng.below(6) {
+                let len = input.len();
+                let at = 100 + rng.below(len.saturating_sub(100).max(1));
+                if at < len {
+                    input[at] ^= 1 << rng.below(8);
+                }
+            }
+            if rng.below(8) == 0 {
+                mutate(&mut rng, &mut input);
+            }
+            check(&input).unwrap_or_else(|e| panic!("case {case} of seed {which}: {e}"));
+        }
+    }
+
+    #[test]
+    fn random_packets_behind_a_real_header() {
+        let mut rng = Rng(0x5eed_0b03);
+        for case in 0..cases(1_024) {
+            let rev = if rng.below(2) == 0 { b'g' } else { b'i' };
+            let (w, h) = (1 + rng.below(200) as u32, 1 + rng.below(200) as u32);
+            let mut m = Movie::new(Family::Bink2, rev, w, h)
+                .video_flags(0x10 | rng.below(4) as u32 * u32::from(rev == b'i'));
+            for k in 0..3 {
+                let words = 1 + rng.below(64);
+                let mut p = rng.bytes(4 * words);
+                // Frame flag 13 set most of the time, so the macroblocks run.
+                if rng.below(4) != 0 {
+                    p[1] |= 0x20;
+                }
+                m = m.frame(FrameSpec::new(k == 0, vec![], p));
+            }
+            check(&m.build()).unwrap_or_else(|e| panic!("case {case}: {e}"));
+        }
+    }
+}
