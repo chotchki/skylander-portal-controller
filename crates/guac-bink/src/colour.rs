@@ -141,8 +141,9 @@ fn to_byte(v: i32) -> u8 {
 /// the end (a half rounds up). No sum passes 2^30. The coefficients are the
 /// standard BT.601 matrix of each range rounded to 1/65536, NOT a measured
 /// rule: colour.md measures the range flag and the chroma siting, and its
-/// matrix is RAD's converter's. Against RAD's own frames this sits within
-/// the reach of RAD's dither (openspec AW.17's note has the measure).
+/// matrix is RAD's converter's (openspec AW.110 asks the page to own this
+/// one). Against RAD's own frames it sits within 2 levels on every channel,
+/// with RAD's R and B about a level lower on average (AW.17's note).
 ///
 /// # Panics
 /// When `out` isn't [`rgba_len`] bytes, or a chroma plane isn't half the
