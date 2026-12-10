@@ -927,12 +927,17 @@ fn a_refused_packet_leaves_the_state_as_it_was() {
         assert_eq!(d.stated_samples(), stated, "{what}");
         assert_eq!(decode(&mut d, &c), want_c, "{what}");
     }
-    // A refusal as the very first packet keeps the first-block flag.
-    let mut d = Decoder::new(p.clone());
+    // A refusal as the very first packet keeps the first-block flag, both
+    // when no block finished and when one did (a block too many).
     let mut cut = a.clone();
     cut.truncate(a.len() - 4);
-    refusal(&mut d, &cut);
-    assert_eq!(decode(&mut d, &c), decode(&mut Decoder::new(p.clone()), &c));
+    let mut first_two = a.clone();
+    first_two.extend_from_slice(&a[4..]);
+    for bad in [cut, first_two] {
+        let mut d = Decoder::new(p.clone());
+        refusal(&mut d, &bad);
+        assert_eq!(decode(&mut d, &c), decode(&mut Decoder::new(p.clone()), &c));
+    }
 }
 
 #[test]
