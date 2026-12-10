@@ -350,3 +350,95 @@ fn a_stereo_48_khz_track_decodes_many_times_real_time_on_one_thread() {
     );
     assert!(seconds / times[2] > 1.0, "slower than real time");
 }
+
+/// Where one track's differences from FFmpeg sit inside their blocks: every
+/// value past 5e-6, counted by its sample's place in the block (a block is
+/// `L` samples a channel, and whole blocks run from the track's start), and
+/// the ten largest. `GUAC_BINK_PROBE` names the file, `GUAC_BINK_TRACK` the
+/// track's position (default 0). For a page question, not a pass.
+#[test]
+#[ignore = "runs stock FFmpeg over the one file GUAC_BINK_PROBE names"]
+fn probe_where_a_tracks_differences_sit() {
+    let Ok(path) = std::env::var("GUAC_BINK_PROBE") else {
+        println!("GUAC_BINK_PROBE is unset: nothing to probe");
+        return;
+    };
+    let path = PathBuf::from(path);
+    let track: usize = std::env::var("GUAC_BINK_TRACK")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let (h, pkts) = packets(&path, track);
+    let mut d = audio::open(&h, track).unwrap();
+    let c = usize::from(d.channels());
+    let l = guac_bink::audio_dct::TrackParams::new(
+        h.family(),
+        h.revision(),
+        h.tracks()[track].sample_rate(),
+        h.tracks()[track].flags(),
+        h.tracks()[track].largest_decoded_packet(),
+    )
+    .unwrap()
+    .block_len();
+    let mut ours = Vec::new();
+    for p in &pkts {
+        d.decode(&guac_bink::AudioPacket::new(p).unwrap(), &mut ours)
+            .unwrap();
+    }
+    let cmd =
+        harness::RefCommand::audio(harness::audio_program(harness::process_env), &path, track);
+    let out = std::process::Command::new(&cmd.program)
+        .args(&cmd.args)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let theirs: Vec<f32> = out
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    assert_eq!(ours.len(), theirs.len());
+    let mut by_place = std::collections::BTreeMap::<usize, (u64, f64)>::new();
+    let mut top: Vec<(f64, usize)> = Vec::new();
+    let peak = theirs.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    for (i, (&a, &b)) in ours.iter().zip(&theirs).enumerate() {
+        let diff = (f64::from(a) - f64::from(b)).abs();
+        if diff > 5e-6 {
+            let place = (i / c) % l;
+            let e = by_place.entry(place).or_default();
+            e.0 += 1;
+            e.1 = e.1.max(diff);
+        }
+        top.push((diff, i));
+        if top.len() > 64 {
+            top.sort_by(|x, y| y.0.total_cmp(&x.0));
+            top.truncate(10);
+        }
+    }
+    top.sort_by(|x, y| y.0.total_cmp(&x.0));
+    top.truncate(10);
+    println!(
+        "{} track {track}: {} channels, L {l}, {} values, peak {peak}",
+        short(&path),
+        c,
+        ours.len()
+    );
+    println!("values past 5e-6 by place in the block (place: count, largest):");
+    for (place, (n, m)) in &by_place {
+        println!("  {place}: {n}, {m:.3e}");
+    }
+    println!("the ten largest:");
+    for (diff, i) in top {
+        let s = i / c;
+        println!(
+            "  {diff:.3e} at sample {s} channel {} (block {}, place {}): ours {:e}, theirs {:e}",
+            i % c,
+            s / l,
+            s % l,
+            ours[i],
+            theirs[i]
+        );
+    }
+}
