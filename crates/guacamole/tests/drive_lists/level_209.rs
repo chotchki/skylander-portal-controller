@@ -712,7 +712,8 @@ fn creature_hp(run: &mut Run, name: &str) -> Option<f32> {
 /// with fire held alone, then the kid's rule ([`Pad3::Kid`]). Every loss
 /// rides again from the machine's start with both bosses whole; the kid's go
 /// beats (3) and (2) by his own punches, and the machine sets him down at
-/// `_Init_Temp(3)`, on his feet and walking. Nothing stops.
+/// `_Init_Temp(3)`; the vault's arrival plays (openspec AS.2661) and leaves him
+/// there on his feet and walking. Nothing stops.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_209s_third_ride_beats_its_bosses_and_sets_him_down_driven() {
@@ -830,10 +831,23 @@ fn level_209s_third_ride_beats_its_bosses_and_sets_him_down_driven() {
     }
     let me = run.hero().pivot;
     assert!(me.distance(AREA_3) < 0.5, "set down by the vault: {me}");
+    // The vault area's controller, by the set-down, plays its arrival and
+    // sets him on `_Init_Temp(3)`'s first waypoint (openspec AS.2661).
+    let mut seen = false;
+    for _ in 0..3000 {
+        seen |= cutscene_name(&run).as_deref() == Some("209_VaultArrival");
+        if seen && behaviour(&run, "AreaSetup_3_Vault") == "wait" {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(seen, "the vault's arrival played");
+    assert_eq!(behaviour(&run, "AreaSetup_3_Vault"), "wait", "its controller waits on the lock");
     for _ in 0..120 {
         still(&mut run, &mut stops, [false; 4]);
     }
     let me = run.hero().pivot;
+    assert!(me.distance(AREA_3) < 2.0, "by the set-down after the arrival: {me}");
     assert!(run.hero().footing.supported, "on his feet at {me}");
     for _ in 0..90 {
         step(
