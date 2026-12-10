@@ -24,6 +24,7 @@
 
 pub mod audio;
 pub mod bits;
+pub mod colour;
 #[cfg(any(test, feature = "harness"))]
 pub mod compare;
 pub mod container;

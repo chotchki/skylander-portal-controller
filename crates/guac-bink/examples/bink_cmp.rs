@@ -12,6 +12,13 @@
 //! difference or error, 2 when nothing differed or failed but something was
 //! unsupported (a decoder not written yet) or nothing compared at all (every
 //! track skipped), 64 on bad arguments. Nothing decoded is written anywhere.
+//!
+//! `bink_cmp judge <file> <first> <count>` (openspec AW.17) runs those frames
+//! through RAD's converter and compares them with the reference's planes (or
+//! ours, `--planes ours`) put through RAD's exact arithmetic: one line a
+//! frame, then the run's. RAD's frames land under `GUAC_BINK_RAD_OUT` and are
+//! removed once read. Exit status 0 when every frame equals RAD's, 2 when our
+//! side refused the movie by name, 1 otherwise.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -27,6 +34,7 @@ use guac_bink::harness::{
 
 const USAGE: &str = "\
 usage: bink_cmp <video|audio> <file or folder> [options]
+       bink_cmp judge <file> <first> <count> [judge options]
 
   --jobs N          files compared at once (default 2)
   --frames N        stop each file after N frames
@@ -42,7 +50,15 @@ usage: bink_cmp <video|audio> <file or folder> [options]
 References: GUAC_FFMPEG (default /opt/homebrew/bin/ffmpeg) for Bink 1 pictures
 and all sound, GUAC_BINK2_REF for Bink 2 pictures (no default), each from the
 environment or the repo's .env.dev. A picture that differs on a movie only RAD
-judges is marked so (the reference isn't the measure there).";
+judges is marked so (the reference isn't the measure there).
+
+judge: frames <first> to <first>+<count>-1 by RAD's converter (the program
+GUAC_BINK_RAD_FRAMES names, writing under GUAC_BINK_RAD_OUT; no defaults)
+against planes put through RAD's exact arithmetic, the player's conversion's
+distance beside it.
+  --planes P        reference (default) or ours
+  --stall N         seconds the reference may write nothing (default 60)
+  --timeout N       seconds RAD may take over the run (default 600)";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -232,7 +248,11 @@ fn display_name(root: &Path, path: &Path) -> String {
 }
 
 fn main() -> ExitCode {
-    let args = match parse(std::env::args_os().skip(1)) {
+    let mut raw = std::env::args_os().skip(1).peekable();
+    if raw.next_if(|a| a == "judge").is_some() {
+        return judge_cmd::main(raw);
+    }
+    let args = match parse(raw) {
         Ok(a) => a,
         Err(why) => {
             eprintln!("bink_cmp: {why}\n\n{USAGE}");
@@ -330,6 +350,201 @@ fn exit_code(t: &Tally) -> u8 {
         2
     } else {
         0
+    }
+}
+
+/// `bink_cmp judge`: one run of one file through the judge (openspec AW.17).
+mod judge_cmd {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+    use std::time::Duration;
+
+    use guac_bink::harness::judge::{
+        self, DEFAULT_RAD_TIMEOUT, JudgeOptions, OurPlanes, PlaneSource, ReferencePlanes,
+    };
+    use guac_bink::harness::{self, DEFAULT_STALL, Verdict};
+
+    use super::USAGE;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Planes {
+        Reference,
+        Ours,
+    }
+
+    #[derive(Debug)]
+    pub struct Args {
+        pub file: PathBuf,
+        pub first: u32,
+        pub count: u32,
+        pub planes: Planes,
+        pub stall: Duration,
+        pub timeout: Duration,
+    }
+
+    pub fn parse(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
+        let file = PathBuf::from(raw.next().ok_or("judge: no file given")?);
+        let mut number = |what: &str| -> Result<u32, String> {
+            let v = raw
+                .next()
+                .ok_or_else(|| format!("judge: no {what} given"))?;
+            let v = v.to_string_lossy();
+            v.parse::<u32>()
+                .map_err(|_| format!("judge: {what} takes a whole number, not {v:?}"))
+        };
+        let first = number("first frame")?;
+        let count = number("count")?;
+        if count == 0 {
+            return Err("judge: count takes 1 or more".into());
+        }
+        let mut args = Args {
+            file,
+            first,
+            count,
+            planes: Planes::Reference,
+            stall: DEFAULT_STALL,
+            timeout: DEFAULT_RAD_TIMEOUT,
+        };
+        while let Some(flag) = raw.next() {
+            let flag = flag.to_string_lossy().into_owned();
+            let value = raw
+                .next()
+                .ok_or_else(|| format!("{flag} needs a value"))?
+                .to_string_lossy()
+                .into_owned();
+            let seconds = || -> Result<Duration, String> {
+                match value.parse::<u64>() {
+                    Ok(n) if n > 0 => Ok(Duration::from_secs(n)),
+                    _ => Err(format!("{flag} takes a whole number of seconds, 1 or more")),
+                }
+            };
+            match flag.as_str() {
+                "--planes" => {
+                    args.planes = match value.as_str() {
+                        "reference" => Planes::Reference,
+                        "ours" => Planes::Ours,
+                        _ => {
+                            return Err(format!("--planes takes reference or ours, not {value:?}"));
+                        }
+                    }
+                }
+                "--stall" => args.stall = seconds()?,
+                "--timeout" => args.timeout = seconds()?,
+                _ => return Err(format!("{flag} isn't an option of judge")),
+            }
+        }
+        Ok(args)
+    }
+
+    /// 0 when every frame equals RAD's, 2 when our side refused the movie by
+    /// name, else 1.
+    pub fn exit_code(v: Verdict) -> u8 {
+        match v {
+            Verdict::Equal => 0,
+            Verdict::Unsupported => 2,
+            _ => 1,
+        }
+    }
+
+    pub fn main(raw: impl Iterator<Item = OsString>) -> ExitCode {
+        let a = match parse(raw) {
+            Ok(a) => a,
+            Err(why) => {
+                eprintln!("bink_cmp: {why}\n\n{USAGE}");
+                return ExitCode::from(64);
+            }
+        };
+        let opts = JudgeOptions {
+            env: harness::dev_env,
+            timeout: a.timeout,
+            ..JudgeOptions::default()
+        };
+        let mut source: Box<dyn PlaneSource> = match a.planes {
+            Planes::Reference => {
+                Box::new(ReferencePlanes::new(&a.file, harness::dev_env).stall(a.stall))
+            }
+            Planes::Ours => Box::new(OurPlanes::new(&a.file)),
+        };
+        let r = judge::judge(&a.file, a.first, a.count, source.as_mut(), &opts);
+        for j in &r.frames {
+            println!("{j}");
+        }
+        let name = a.file.file_name().map_or_else(
+            || a.file.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        println!("{}", r.line(&name));
+        ExitCode::from(exit_code(r.verdict()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn args(list: &[&str]) -> Result<Args, String> {
+            parse(list.iter().map(OsString::from))
+        }
+
+        #[test]
+        fn judge_takes_a_file_a_first_frame_and_a_count() {
+            let a = args(&["a movie.mov", "135", "40"]).unwrap();
+            assert_eq!(a.file, PathBuf::from("a movie.mov"));
+            assert_eq!((a.first, a.count, a.planes), (135, 40, Planes::Reference));
+            assert_eq!((a.stall, a.timeout), (DEFAULT_STALL, DEFAULT_RAD_TIMEOUT));
+            let a = args(&[
+                "m",
+                "0",
+                "1",
+                "--planes",
+                "ours",
+                "--stall",
+                "5",
+                "--timeout",
+                "90",
+            ])
+            .unwrap();
+            assert_eq!(a.planes, Planes::Ours);
+            assert_eq!(a.stall, Duration::from_secs(5));
+            assert_eq!(a.timeout, Duration::from_secs(90));
+            assert_eq!(
+                args(&["m", "0", "1", "--planes", "reference"])
+                    .unwrap()
+                    .planes,
+                Planes::Reference
+            );
+            // The defaults the usage text names.
+            let shown = format!("(default {})", DEFAULT_RAD_TIMEOUT.as_secs());
+            assert!(USAGE.contains(&shown), "{shown}");
+        }
+
+        #[test]
+        fn judge_refuses_bad_arguments() {
+            for bad in [
+                &[][..],
+                &["m"],
+                &["m", "0"],
+                &["m", "x", "1"],
+                &["m", "0", "-1"],
+                &["m", "0", "0"],
+                &["m", "0", "1", "--planes"],
+                &["m", "0", "1", "--planes", "rad"],
+                &["m", "0", "1", "--stall", "0"],
+                &["m", "0", "1", "--timeout", "1.5"],
+                &["m", "0", "1", "--frames", "3"],
+            ] {
+                assert!(args(bad).is_err(), "{bad:?} was taken");
+            }
+        }
+
+        #[test]
+        fn judge_exits_0_on_equal_and_2_on_unsupported() {
+            assert_eq!(exit_code(Verdict::Equal), 0);
+            assert_eq!(exit_code(Verdict::Unsupported), 2);
+            for v in [Verdict::Differs, Verdict::Error, Verdict::Skipped] {
+                assert_eq!(exit_code(v), 1, "{v:?}");
+            }
+        }
     }
 }
 
