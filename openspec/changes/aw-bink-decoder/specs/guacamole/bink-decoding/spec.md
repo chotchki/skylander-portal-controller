@@ -29,7 +29,7 @@ For every frame of every Bink 1 movie on the six discs (133 movies, 138,936 fram
 - **THEN** its right and bottom edges match the reference too
 
 ### Requirement: Bink 2 pictures of revisions g and i match RAD's decoder
-RAD's own converter is the measure for Bink 2. For every movie of revisions `g` and `i` on the discs (344 movies, 410,989 frames), guacamole's frames SHALL sit within RAD's colour-conversion floor of RAD's (2 of 255 a channel) on every sampled run, with no error that grows along a run. Where the open reference decoder agrees with RAD, guacamole's planes SHALL also equal its planes byte for byte.
+RAD's own converter is the measure for Bink 2. For every movie of revisions `g` and `i` on the discs (344 movies, 410,989 frames), guacamole's frames, put through RAD's colour arithmetic, SHALL equal RAD's frames pixel for pixel on every sampled run. Where the open reference decoder agrees with RAD, guacamole's planes SHALL also equal its planes byte for byte.
 
 #### Scenario: Trap Team's movies
 - **WHEN** Trap Team's 53 movies, at a size where the open reference agrees with RAD, are decoded beside that reference
@@ -37,7 +37,7 @@ RAD's own converter is the measure for Bink 2. For every movie of revisions `g` 
 
 #### Scenario: A movie the open reference gets wrong
 - **WHEN** a 1024 by 576 revision `i` movie, where the open reference drifts from RAD by up to 11 of 255, is decoded
-- **THEN** guacamole's frames stay within 2 of RAD's to the end of the run
+- **THEN** guacamole's frames equal RAD's to the end of the run
 
 #### Scenario: A one-macroblock movie
 - **WHEN** Swap Force's 32 by 32 revision `g` movie is decoded

@@ -66,7 +66,7 @@ What "matches" means, by layer, as AW.2 measured the references (2026-12-10):
 - **Bink 1:** equal bytes with stock FFmpeg, which RAD agrees with to its colour-conversion floor.
 - **Sound:** equal sample counts and floats within 2e-5 of stock FFmpeg's (under one 16-bit step). FFmpeg's own 16-bit output is no reference: it floors stereo.
 - **Bink 2 revision `g`, and `i` at 1280 by 720:** equal bytes with librempeg, which RAD agrees with.
-- **Bink 2 revision `i` at 1024 by 576 (154 files) and revision `f`:** librempeg drifts from RAD on the first and diverges on every inter frame of the second, so RAD is the only measure. RAD's converter writes RGB alone, so the comparison is in RGB against a floor of 2 of 255 (RAD's own colour conversion) that must stay flat along a run. AW.55 fits that conversion exactly, which turns the floor into equality.
+- **Bink 2 revision `i` at 1024 by 576 (154 files) and revision `f`:** librempeg drifts from RAD on the first and diverges on every inter frame of the second, so RAD is the only measure. RAD's converter writes RGB alone, so the comparison is in RGB. AW.55 fitted RAD's conversion exactly (a 9/3/3/1 chroma upsample kept at 1/16, per-term rounding to 1/8 step and a 2 by 2 ordered dither: [colour.md](../../../docs/native/bink/colour.md)), so our planes go through that arithmetic and must EQUAL RAD's frame, pixel for pixel. It also showed the open reference one level off in a few bottom-edge samples of some revision `g` frames, which a floor of 2 had hidden: where ours and the open reference differ by a level, RAD through that arithmetic says which is right.
 
 The delta spec carries these and the apply phase replaces each with what was measured.
 
@@ -88,7 +88,7 @@ A `test-fixtures` feature exposes a bit writer and a small writer a layer: a con
 
 ### 10. Colour matrix and range
 
-The decoder's output is planes. Today's picture is those planes read as limited-range BT.601, because that is what openh264's conversion does. RAD's converter says what RAD means (AW.2): BT.601, FULL range when header video flag `0x10` is set and limited range without it, chroma bilinear and centred between luma samples. Every Bink 1 file is unflagged, so Giants' picture today is right, and every `KB2g` and `KB2i` file is flagged, so reading a later game's movie as limited range would wash it out. The crate's RGBA conversion follows the flag.
+The decoder's output is planes. Today's picture is those planes read as limited-range BT.601, because that is what openh264's conversion does. RAD's converter says what RAD means (AW.2): BT.601, FULL range when header video flag `0x10` is set and limited range without it, chroma bilinear and centred between luma samples. Every Bink 1 file is unflagged, so Giants' picture today is right, and every `KB2g` and `KB2i` file is flagged, so reading a later game's movie as limited range would wash it out. The crate's RGBA conversion follows the flag, with plain BT.601 arithmetic. RAD's converter also dithers and rounds each term its own way (colour.md); that exact arithmetic is the judge's ruler in the test harness and not what a player should draw with.
 
 ### 11. Conversion
 
@@ -105,7 +105,7 @@ Lanes work in worktrees of their own under the lanes folder (branched from `aw-b
 - [Revision `f`'s float transform may not reproduce to within 1] → it comes last and is 18 files (five of them placeholders). Its requirement states what was measured.
 - [A page can be wrong or thin] → each author runs a throwaway prototype from their own page outside the tree before handing it over, and the question loop of decision 1 repairs the rest.
 - [Models have seen FFmpeg] → disclosed in the README; the process controls what is read, not what is remembered.
-- [RAD's converter writes RGB alone, so RAD can't confirm a plane byte for byte] → a flat floor of 2 along a whole run is the test, and AW.55 fits RAD's conversion from movies with known planes so that equality in RGB can be asked.
+- [RAD's converter writes RGB alone, so RAD can't confirm a plane byte for byte] → equality in RGB through RAD's exact arithmetic (AW.55, done) is the test. Many planes map to one RGB frame, so it implies equal planes and does not prove them; no single-level plane error tried so far has hidden under it.
 - [Three other lanes share the Mac] → pure-crate builds, `nice`, four jobs, the whole-corpus disc runs held while the load is over 32.
 - [Change id AW is taken on a branch, where another session can't see it] → `aw-bink` merges with 2.0 early for its planning commit's sake if another change is proposed first.
 

@@ -11,6 +11,8 @@ ffmpeg has to be installed. These pages are the format written in our own words,
 | [audio.md](audio.md) | Bink Audio, the DCT variant | [tables/audio.tables](tables/audio.tables) |
 | [video1.md](video1.md) | Bink 1 video, revision `i` | [tables/video1.tables](tables/video1.tables) |
 | [video2.md](video2.md) | Bink 2 video, the integer bitstream of revisions `g` and `i` | [tables/video2.tables](tables/video2.tables) |
+| [video2f.md](video2f.md) | Bink 2 video, the float bitstream of revision `f` (two rules still OPEN) | [tables/video2f.tables](tables/video2f.tables) |
+| [colour.md](colour.md) | what RAD's own converter does to a decoded frame, as exact arithmetic: the judge's ruler | none |
 
 ## What the six discs hold
 
@@ -86,11 +88,13 @@ A page is right when the decoder written from it agrees with a reference on real
 |---|---|---|
 | Stock FFmpeg (`/opt/homebrew/bin/ffmpeg`) | Bink 1 video, every audio track of both families | video byte for byte, audio floats within 2e-5 |
 | A librempeg build outside the tree | Bink 2 revision `g`, and `i` at 1280×720 | byte for byte: RAD agrees with it there |
-| RAD's own Video Tools under Wine | any file, in RGB only | within its colour-conversion floor (2 of 255) and flat along a run |
+| RAD's own Video Tools under Wine | any file, in RGB only | pixel for pixel, our planes put through [colour.md](colour.md)'s arithmetic |
 
-librempeg is NOT a measure everywhere (measured 2026-12-10, openspec AW.2): it drifts from RAD on
-revision `i` at 1024×576, diverges on every inter frame of revision `f` and garbles a 32×32 revision `g`
-file. There RAD alone decides.
+librempeg is NOT a measure everywhere (measured 2026-12-10, openspec AW.2 and AW.55): it drifts from RAD on
+revision `i` at 1024×576, diverges on every inter frame of revision `f`, garbles a 32×32 revision `g`
+file and is one level off in a few bottom-edge samples of some revision `g` frames at 720 and 620 lines.
+There RAD alone decides, and since [colour.md](colour.md) reproduces RAD's RGB exactly (0 differing
+pixels in 3.29 billion where the decode is right), it decides by equality.
 
 The reference binaries, their versions and how each is run are in `REFERENCE.md` under the research
 folder's `bink-ref/notes/` (outside the tree, with everything they decode). The disc tests are
