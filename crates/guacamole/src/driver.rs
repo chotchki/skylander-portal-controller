@@ -359,6 +359,48 @@ mod tests {
         assert_eq!((owner.progress.xp, owner.progress.gold), (0, 0));
     }
 
+    /// AS.2106: a placement notes the hat its owner's row holds, under the
+    /// row's generation, where the TV's arrival reads it; each profile's
+    /// own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_placement_notes_its_owners_hat_for_the_tv() {
+        let w = worker().await;
+        let kaylee = w
+            .profiles
+            .create("Kaylee", "1234", "#e63946")
+            .await
+            .unwrap();
+        let sam = w.profiles.create("Sam", "4321", "#2a9d8f").await.unwrap();
+        let row = w
+            .profiles
+            .instances()
+            .fresh(&kaylee, ERUPTOR)
+            .await
+            .unwrap();
+        w.profiles
+            .instances()
+            .write(
+                &kaylee,
+                ERUPTOR,
+                row.progress,
+                Some(66),
+                false,
+                guac_server::instances::Caps::NONE,
+            )
+            .await
+            .unwrap();
+        w.place(0, ERUPTOR, "Eruptor", Some(&kaylee)).await;
+        let (_, p) = placed(w.next().await);
+        let generation = p.owner.unwrap().progress.generation;
+        let hats = &w.profiles.placed_hats;
+        assert_eq!(hats.get(&kaylee, ERUPTOR, generation), Some(66));
+        w.place(1, ERUPTOR, "Eruptor", Some(&sam)).await;
+        let (_, p) = placed(w.next().await);
+        let sams = p.owner.unwrap().progress.generation;
+        assert_eq!(hats.get(&sam, ERUPTOR, sams), Some(0));
+        assert_eq!(hats.get(&kaylee, ERUPTOR, generation), Some(66));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn the_same_figure_by_two_profiles_is_two_placements_each_with_its_owner() {
         let w = worker().await;
