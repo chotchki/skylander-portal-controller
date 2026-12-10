@@ -273,8 +273,14 @@ fn main() -> ExitCode {
         Mode::Video => String::new(),
         Mode::Audio => format!(", {} tracks", t.units),
     };
+    // Reference only compares nothing: its "equal" is a frame count that held.
+    let equal = if args.opts.reference_only {
+        "counted right"
+    } else {
+        "equal"
+    };
     println!(
-        "total: {} files{units}: {} equal, {} differ, {} unsupported, {} skipped, {} errors; \
+        "total: {} files{units}: {} {equal}, {} differ, {} unsupported, {} skipped, {} errors; \
          {} frames compared; {:.1} s",
         files.len(),
         t.equal,
