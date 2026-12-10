@@ -2433,3 +2433,50 @@ fn a_hat_word_the_disc_lacks_joins_him_bare() {
         load()
     );
 }
+
+/// openspec AS.2686 (the as-hat-keep review): how long the hold before his
+/// spawn keeps each hat's join, on chapter 1 in its opening scene, for the
+/// fifteen hats of the landed levels' boxes and three that draw wrong or
+/// nothing (087, 053, 081): never past the cap, his own hat (or none, for
+/// one that draws nothing) from his first step, nothing stopped. A few
+/// minutes.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn every_hats_join_waits_a_few_steps_and_wears_his_own() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut held = Vec::new();
+    for id in [
+        65, 83, 54, 56, 86, 69, 55, 64, 60, 51, 52, 49, 57, 48, 58, 87, 53, 81,
+    ] {
+        let mut s = Story::on(CHAPTER_1, Session::new(Some(HOST.into())));
+        for _ in 0..2 {
+            s.step([false; 4]);
+        }
+        s.run
+            .request_tag(eruptor_tag(guacamole::figure::Values {
+                hat: id as u32 + 1,
+                ..Default::default()
+            }))
+            .unwrap_or_else(|h| panic!("{h}"));
+        s.run.step().unwrap_or_else(|h| panic!("{h}"));
+        let waited = s.run.hat_before_spawn().unwrap_or_else(|h| panic!("{h}"));
+        s.run.activate().unwrap_or_else(|h| panic!("{h}"));
+        assert!(s.run.minion.is_some(), "hat {id}: no join");
+        // 5 steps for every one of them (the review, 2026-12-10).
+        assert!(waited <= 8, "hat {id}: his join held {waited} steps");
+        let first = only_his_hat(&mut s, Some(id), 120, &format!("hat {id}"));
+        println!("hat {id:03}: held {waited} steps, his own from step {first:?}");
+        if id != 87 {
+            assert_eq!(first, Some(0), "hat {id}: his own hat late");
+        }
+        assert!(s.stops.is_empty(), "hat {id}: {:#?}", s.stops);
+        held.push((id, waited));
+    }
+    println!("held: {held:?}");
+    println!(
+        "{:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+}
