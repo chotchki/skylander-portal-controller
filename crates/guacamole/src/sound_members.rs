@@ -55,7 +55,12 @@
 //! info's `percent remaining` with its copy on the dialogue UI's
 //! placement, is taken off on that wait's first tick while his line plays
 //! on; AG.7's fresh state is past his line either way, and the moment is
-//! AR.28's, for an oracle record.
+//! AR.28's, for an oracle record. Its `looping` is its record's loop bit
+//! (openspec AS.2243), the one its copies play by: `CardGame_Setup.ai` asks
+//! it of the music from before the board to play that music again at the
+//! game's end only if it loops. Before AS.2243 the read faulted and the
+//! check's skip played it again whatever it was (stand-in ledger:
+//! `card-music`).
 
 use guac_ir::sound::{DataHome, DataRef, Sound};
 use guac_script::{Access, Answer, Handle, HostFault, Obj, Value};
@@ -842,6 +847,18 @@ impl ScriptWorld {
                     return None;
                 };
                 return self.sound_info_sequence(o, at.placement, m).map(Ok);
+            }
+            // Sound info read as a sequence for whether it loops: its
+            // record's loop bit, the one its copies play by (openspec
+            // AS.2243: `CardGame_Setup.ai` plays the music from before the
+            // board again at the game's end only when it loops). An object
+            // the book doesn't know as a sound goes on to the rest.
+            Member::SeqLooping => {
+                let Some(Value::Object(o)) = at.receiver else {
+                    return None;
+                };
+                let sound = self.book_sound(o)?;
+                Ok(Value::Int(i32::from(Params::of(sound).looping)))
             }
             Member::SeqActivator => {
                 match self.handle(at.receiver?).and_then(|h| self.objs.get(h)) {
@@ -1775,5 +1792,35 @@ mod tests {
             op: None,
         };
         assert_eq!(w.get(&at, &mut NoEngine), Err(HostFault::Nothing));
+    }
+
+    /// openspec AS.2243: a sound info asked whether it loops answers its
+    /// record's loop bit, the one its copies play by, unplayed or playing
+    /// (`CardGame_Setup.ai` asks it of the music from before the board);
+    /// what the book doesn't know as a sound answers nothing, as before.
+    #[test]
+    fn a_sound_info_answers_whether_it_loops_by_its_record() {
+        let mut w = world();
+        let ask = |w: &mut ScriptWorld, on: Value| {
+            let at = Access {
+                placement: A,
+                receiver: Some(on),
+                member: MemberId::named("sequence", "looping"),
+                other_point: None,
+                via: None,
+                op: None,
+            };
+            w.get(&at, &mut NoEngine)
+        };
+        assert_eq!(ask(&mut w, sound_value(LOOP)), Ok(Value::Int(1)), "a bed");
+        assert_eq!(
+            ask(&mut w, sound_value(ONCE)),
+            Ok(Value::Int(0)),
+            "a stinger"
+        );
+        let _ = started(start(&mut w, A, LOOP));
+        steps(&mut w, 5);
+        assert_eq!(ask(&mut w, sound_value(LOOP)), Ok(Value::Int(1)), "playing");
+        assert_eq!(ask(&mut w, sound_value(99)), Err(HostFault::Nothing));
     }
 }
