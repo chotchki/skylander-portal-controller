@@ -18,6 +18,10 @@ use guac_bink::container::{MAX_FRAMES, MAX_TRACKS};
 use guac_bink::fixtures::seeds;
 use guac_bink::{Header, audio, video};
 
+/// Bink Audio's packets (AW.9), in a folder cargo doesn't take as a test.
+#[path = "properties/audio_packets.rs"]
+mod audio_packets;
+
 struct Tracking;
 
 thread_local! {
