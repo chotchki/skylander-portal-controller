@@ -8,9 +8,11 @@
 //! path contains it. Nothing decoded is written anywhere.
 //!
 //! The pass is audio.md's (What was checked): equal sample counts and every
-//! interleaved float within 2e-5 of FFmpeg's, scaled by `max(1, peak)` for a
-//! track louder than full scale. FFmpeg's 16-bit output is no reference (the
-//! page says why), so floats are compared.
+//! interleaved float within 2e-5 of FFmpeg's, but within 1e-4 at a channel's
+//! samples 0 to 3 of the track's first block, where FFmpeg's own rounding
+//! peaks (section 6); both scaled by `max(1, peak)` for a track louder than
+//! full scale. FFmpeg's 16-bit output is no reference (the page says why), so
+//! floats are compared.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -19,11 +21,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use guac_bink::compare::{SoundCompare, SoundDiff, SoundMismatch};
 use guac_bink::harness::{self, AudioOutcome, AudioReport, BinkFile, Options, bink_files};
 use guac_bink::{Header, audio};
 
-/// audio.md's pass, in float units, before the peak scaling.
+/// audio.md's pass, in float units, before the peak scaling: past a
+/// channel's first [`HEAD`] samples of the track, and at them.
 const PASS: f64 = 2.0e-5;
+const PASS_HEAD: f64 = 1.0e-4;
+const HEAD: u64 = 4;
 
 fn dump_dirs() -> Vec<PathBuf> {
     let dirs = std::env::var("GUAC_DUMP_DIRS").expect(
@@ -61,13 +67,64 @@ struct Track {
     tag: String,
     line: String,
     pass: bool,
+    /// The harness's own verdict, its tolerances unscaled by the peak: what
+    /// `tests/compare_discs.rs` asks of every track.
+    equal: bool,
     /// Samples a channel, ours.
     samples: u64,
     values: u64,
     largest: f64,
+    /// Past a channel's first [`HEAD`] samples.
+    past_head: f64,
     peak: f64,
     /// File, track, sample, channel, frame, ours, theirs.
     at: String,
+    past_head_at: String,
+}
+
+/// audio.md's pass on one comparison: 2e-5 past a channel's first [`HEAD`]
+/// samples of the track, 1e-4 at them, both times `max(1, peak)`.
+fn within_pass(d: &SoundDiff) -> bool {
+    assert_eq!(d.head, HEAD, "the harness's head is the page's");
+    let scale = d.peak.max(1.0);
+    d.largest_past_head <= PASS * scale && d.largest <= PASS_HEAD * scale
+}
+
+/// The judge on built comparisons, so the pass the disc run applies is
+/// checked without the discs.
+#[test]
+fn the_pass_is_the_pages() {
+    // Mono: `off` added at sample `at`, the reference's peak `peak` at
+    // sample 9 (where both sides agree).
+    let diff = |at: usize, off: f32, peak: f32| {
+        let mut theirs = [0.0f32; 10];
+        theirs[9] = peak;
+        let mut ours = theirs;
+        ours[at] += off;
+        let mut cmp = SoundCompare::new(1, PASS).with_head(HEAD, PASS_HEAD);
+        cmp.feed(&ours, &theirs);
+        cmp.finish(10, 10)
+    };
+    // The harness's defaults are the same page's pass, unscaled.
+    assert_eq!(
+        (PASS, PASS_HEAD, HEAD),
+        (
+            harness::DEFAULT_TOLERANCE,
+            harness::DEFAULT_HEAD_TOLERANCE,
+            harness::HEAD_SAMPLES
+        )
+    );
+    let (head, past, over_head) = (2f32.powi(-14), 2f32.powi(-15), 2f32.powi(-13));
+    // 6.1e-5: inside 1e-4 at sample 3, outside 2e-5 at sample 4.
+    assert!(within_pass(&diff(0, head, 0.5)));
+    assert!(within_pass(&diff(3, head, 0.5)));
+    assert!(!within_pass(&diff(4, head, 0.5)));
+    // 1.2e-4 at the head: past 1e-4, inside 1e-4 times a peak of 2.
+    assert!(!within_pass(&diff(0, over_head, 1.0)));
+    assert!(within_pass(&diff(0, over_head, 2.0)));
+    // 3.1e-5 past the head: past 2e-5, inside 2e-5 times a peak of 2.
+    assert!(!within_pass(&diff(5, past, 1.0)));
+    assert!(within_pass(&diff(5, past, 2.0)));
 }
 
 fn judge(file: &BinkFile, r: &AudioReport) -> Track {
@@ -75,7 +132,7 @@ fn judge(file: &BinkFile, r: &AudioReport) -> Track {
     let tag = file.tag();
     let line = r.line(&name);
     let (pass, diff) = match &r.outcome {
-        AudioOutcome::Equal { diff, stopped } => (!stopped, Some(diff)),
+        AudioOutcome::Equal { diff, stopped } => (!stopped && within_pass(diff), Some(diff)),
         AudioOutcome::Differs {
             diff,
             reference_ended_in,
@@ -87,32 +144,33 @@ fn judge(file: &BinkFile, r: &AudioReport) -> Track {
                 && reference_ended_in.is_none()
                 && *stray_bytes == 0
                 && !at_least;
-            (
-                counts && diff.largest <= PASS * diff.peak.max(1.0),
-                Some(diff),
-            )
+            (counts && within_pass(diff), Some(diff))
         }
         _ => (false, None),
     };
+    let equal = r.verdict() == harness::Verdict::Equal;
     let Some(d) = diff else {
         return Track {
             tag,
             line,
             pass,
+            equal,
             samples: 0,
             values: 0,
             largest: f64::INFINITY,
+            past_head: f64::INFINITY,
             peak: 0.0,
             at: String::new(),
+            past_head_at: String::new(),
         };
     };
-    let at = match d.largest_at {
+    let place = |m: Option<SoundMismatch>, frame: Option<u32>| match m {
         Some(m) => format!(
-            "{name} track {} sample {} channel {} frame {} ours {:e} theirs {:e}",
+            "{name} track {} sample {} channel {}{} ours {:e} theirs {:e}",
             r.track,
             m.sample(),
             m.channel(),
-            r.largest_in_frame.map_or("?".into(), |f| f.to_string()),
+            frame.map_or(String::new(), |f| format!(" frame {f}")),
             m.ours,
             m.theirs
         ),
@@ -122,11 +180,14 @@ fn judge(file: &BinkFile, r: &AudioReport) -> Track {
         tag,
         line,
         pass,
+        equal,
         samples: d.samples_per_channel().0,
         values: d.ours,
         largest: d.largest,
+        past_head: d.largest_past_head,
         peak: d.peak,
-        at,
+        at: place(d.largest_at, r.largest_in_frame),
+        past_head_at: place(d.largest_past_head_at, None),
     }
 }
 
@@ -135,11 +196,16 @@ struct Tally {
     files: u64,
     tracks: u64,
     failed: u64,
+    /// Tracks the harness's unscaled verdict calls anything but equal.
+    unequal: u64,
     samples: u64,
     values: u64,
     largest: f64,
     largest_at: String,
+    past_head: f64,
+    past_head_at: String,
     over_1e5: u64,
+    past_head_over_1e5: u64,
     peak: f64,
 }
 
@@ -147,29 +213,42 @@ impl Tally {
     fn add(&mut self, t: &Track) {
         self.tracks += 1;
         self.failed += u64::from(!t.pass);
+        self.unequal += u64::from(!t.equal);
         self.samples += t.samples;
         self.values += t.values;
         self.over_1e5 += u64::from(t.largest > 1e-5);
+        self.past_head_over_1e5 += u64::from(t.past_head > 1e-5);
         self.peak = self.peak.max(t.peak);
         if t.largest > self.largest || self.largest_at.is_empty() {
             self.largest = t.largest;
             self.largest_at = t.at.clone();
         }
+        if t.past_head > self.past_head || self.past_head_at.is_empty() {
+            self.past_head = t.past_head;
+            self.past_head_at = t.past_head_at.clone();
+        }
     }
 
     fn line(&self, what: &str) -> String {
         format!(
-            "{what}: {} files, {} tracks, {} failed, {} samples a channel ({} values), \
-             largest {:.3e} ({:.3} of a 16-bit step) at {}; {} tracks past 1e-5; peak {:.4}",
+            "{what}: {} files, {} tracks, {} failed, {} not equal to the harness, \
+             {} samples a channel ({} values), \
+             largest {:.3e} ({:.3} of a 16-bit step) at {}; {} tracks past 1e-5; \
+             past the first {HEAD} samples largest {:.3e} at {}; {} tracks past 1e-5 there; \
+             peak {:.4}",
             self.files,
             self.tracks,
             self.failed,
+            self.unequal,
             self.samples,
             self.values,
             self.largest,
             self.largest * 32_768.0,
             self.largest_at,
             self.over_1e5,
+            self.past_head,
+            self.past_head_at,
+            self.past_head_over_1e5,
             self.peak
         )
     }

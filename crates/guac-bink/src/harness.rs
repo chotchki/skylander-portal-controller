@@ -31,9 +31,14 @@ pub const DEFAULT_FFMPEG: &str = "/opt/homebrew/bin/ffmpeg";
 /// Names the Bink 2 reference decoder. No default: it is a build outside the
 /// tree (design decision 6).
 pub const BINK2_KEY: &str = "GUAC_BINK2_REF";
-/// Sound's default tolerance in float units: what AW.3's prototype matched
-/// stock FFmpeg within over 34 disc tracks.
+/// Sound's default tolerance in float units, audio.md's pass (What was
+/// checked) past a track's first [`HEAD_SAMPLES`] samples a channel.
 pub const DEFAULT_TOLERANCE: f64 = 2.0e-5;
+/// audio.md's pass at a track's start: a channel's samples 0 to 3 of the
+/// first block sit within [`DEFAULT_HEAD_TOLERANCE`], since FFmpeg's own
+/// rounding peaks there and the unfaded first block shows it (section 6).
+pub const HEAD_SAMPLES: u64 = 4;
+pub const DEFAULT_HEAD_TOLERANCE: f64 = 1.0e-4;
 /// The reference's stderr kept for a report; the rest is read and dropped.
 const STDERR_KEPT: usize = 4096;
 /// Bytes of sound drained past our stream's end before the count is called a
@@ -168,8 +173,11 @@ pub struct Options {
     /// Video only: read the reference's frames without decoding ours, which
     /// checks the reference and the harness's framing on a real file.
     pub reference_only: bool,
-    /// Sound only: the largest difference, in float units, still equal.
+    /// Sound only: the largest difference, in float units, still equal past
+    /// a track's first [`HEAD_SAMPLES`] samples a channel.
     pub tolerance: f64,
+    /// Sound only: the same for those first samples.
+    pub head_tolerance: f64,
 }
 
 impl Default for Options {
@@ -180,6 +188,7 @@ impl Default for Options {
             env: process_env,
             reference_only: false,
             tolerance: DEFAULT_TOLERANCE,
+            head_tolerance: DEFAULT_HEAD_TOLERANCE,
         }
     }
 }
@@ -981,7 +990,9 @@ fn run_audio(
             ));
         }
     };
-    let mut cmp = SoundCompare::new(decoder.channels(), opts.tolerance);
+    // The run starts at frame 0, so the stream's head is the track's.
+    let mut cmp = SoundCompare::new(decoder.channels(), opts.tolerance)
+        .with_head(HEAD_SAMPLES, opts.head_tolerance);
     let (mut ours, mut bytes, mut theirs) = (Vec::new(), Vec::new(), Vec::new());
     let (mut ours_total, mut theirs_total) = (0u64, 0u64);
     let (mut first_frame, mut ended_in, mut stray) = (None, None, 0u64);
@@ -1890,8 +1901,8 @@ mod tests {
     fn the_largest_difference_is_placed_by_frame_apart_from_the_first() {
         let mut theirs = reference_sound();
         // Frame 0's packet holds values 0..24, frame 2's 24..34, frame 3's
-        // 34..40.
-        theirs[3] += 1.0e-4;
+        // 34..40. Value 9 is sample 4 of channel 1, past the head.
+        theirs[9] += 1.0e-4;
         theirs[26] += 0.25;
         theirs[36] += 0.5;
         theirs[37] += 0.5;
@@ -1904,8 +1915,45 @@ mod tests {
             panic!("{}", r.line("m"))
         };
         assert_eq!(*first_frame, Some(0));
+        assert_eq!(diff.first_over.unwrap().index, 9);
         assert_eq!(r.largest_in_frame, Some(3));
         assert_eq!(diff.largest_at.unwrap().index, 36);
+    }
+
+    #[test]
+    fn a_tracks_first_four_samples_take_the_head_tolerance() {
+        let mut theirs = reference_sound();
+        // Stereo: values 0 to 7 are a channel's samples 0 to 3.
+        theirs[7] += 5.0e-5;
+        let (s, movie, opts) = audio_setup(&f32le(&theirs), None);
+        let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
+        let AudioOutcome::Equal { diff, .. } = &r.outcome else {
+            panic!("{}", r.line("m"))
+        };
+        assert_eq!(diff.largest_at.map(|m| m.index), Some(7));
+        assert_eq!(
+            (diff.head, diff.head_tolerance, diff.tolerance),
+            (4, 1.0e-4, 2.0e-5)
+        );
+        assert_eq!(diff.largest_past_head, 0.0);
+        let tight = Options {
+            head_tolerance: 2.0e-5,
+            ..opts.clone()
+        };
+        let r = compare_audio_with(&movie, 1, &tight, &open_fake_audio);
+        assert_eq!(r.verdict(), Verdict::Differs, "{}", r.line("m"));
+        // Sample 4 of channel 0 is past the head.
+        theirs[8] += 5.0e-5;
+        let refs = s.put("ref sound 2.f32", &f32le(&theirs));
+        let opts = Options {
+            reference: Some(RefCommand::new("/bin/cat", [refs])),
+            ..opts
+        };
+        let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
+        let AudioOutcome::Differs { diff, .. } = &r.outcome else {
+            panic!("{}", r.line("m"))
+        };
+        assert_eq!(diff.first_over.map(|m| m.index), Some(8), "{}", r.line("m"));
     }
 
     #[test]

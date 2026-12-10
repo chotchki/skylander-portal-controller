@@ -20,7 +20,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use guac_bink::harness::{
-    self, AudioOutcome, BinkFile, DEFAULT_TOLERANCE, Options, Verdict, bink_files,
+    self, AudioOutcome, BinkFile, DEFAULT_HEAD_TOLERANCE, DEFAULT_TOLERANCE, Options, Verdict,
+    bink_files,
 };
 
 const USAGE: &str = "\
@@ -32,7 +33,10 @@ usage: bink_cmp <video|audio> <file or folder> [options]
                     BIK, KB2, BIKi, KB2f, KB2g, KB2i
   --track N         sound: only the track at position N (default every track)
   --tolerance F     sound: the largest difference still equal, in float units
-                    (default 2e-5)
+                    (default 2e-5, audio.md's pass)
+  --head-tolerance F
+                    sound: the same at a track's first 4 samples a channel
+                    (default 1e-4, audio.md's pass there)
   --reference-only  video: read the reference's frames without decoding ours
 
 References: GUAC_FFMPEG (default /opt/homebrew/bin/ffmpeg) for Bink 1 pictures
@@ -108,14 +112,17 @@ fn parse(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 }
             }
             "--track" if mode == Mode::Audio => args.track = Some(number("--track")?),
-            "--tolerance" if mode == Mode::Audio => {
-                args.opts.tolerance = value
+            "--tolerance" | "--head-tolerance" if mode == Mode::Audio => {
+                let t = value
                     .parse::<f64>()
                     .ok()
                     .filter(|t| t.is_finite() && *t >= 0.0)
-                    .ok_or_else(|| {
-                        format!("--tolerance takes a number of 0 or more, not {value:?}")
-                    })?;
+                    .ok_or_else(|| format!("{flag} takes a number of 0 or more, not {value:?}"))?;
+                if flag == "--tolerance" {
+                    args.opts.tolerance = t;
+                } else {
+                    args.opts.head_tolerance = t;
+                }
             }
             _ => {
                 return Err(format!(
@@ -244,8 +251,14 @@ fn main() -> ExitCode {
             .frames
             .map_or(String::new(), |n| format!(", up to {n} frames each"))
     );
-    if args.mode == Mode::Audio && args.opts.tolerance != DEFAULT_TOLERANCE {
-        println!("tolerance {:e}", args.opts.tolerance);
+    if args.mode == Mode::Audio
+        && (args.opts.tolerance, args.opts.head_tolerance)
+            != (DEFAULT_TOLERANCE, DEFAULT_HEAD_TOLERANCE)
+    {
+        println!(
+            "tolerance {:e}, {:e} at a track's first 4 samples a channel",
+            args.opts.tolerance, args.opts.head_tolerance
+        );
     }
 
     let start = Instant::now();
@@ -348,6 +361,7 @@ mod tests {
         assert_eq!((a.jobs, a.track, a.opts.frames), (2, None, None));
         assert!(a.only.is_empty() && !a.opts.reference_only && a.opts.reference.is_none());
         assert_eq!(a.opts.tolerance, DEFAULT_TOLERANCE);
+        assert_eq!(a.opts.head_tolerance, DEFAULT_HEAD_TOLERANCE);
     }
 
     #[test]
@@ -374,12 +388,17 @@ mod tests {
             "3",
             "--tolerance",
             "1e-6",
+            "--head-tolerance",
+            "3e-6",
             "--jobs",
             "0",
         ])
         .unwrap();
         assert!(a.mode == Mode::Audio);
-        assert_eq!((a.track, a.opts.tolerance, a.jobs), (Some(3), 1e-6, 1));
+        assert_eq!(
+            (a.track, a.opts.tolerance, a.opts.head_tolerance, a.jobs),
+            (Some(3), 1e-6, 3e-6, 1)
+        );
     }
 
     #[test]
@@ -397,6 +416,8 @@ mod tests {
             &["audio", "x", "--reference-only"],
             &["audio", "x", "--tolerance", "-1"],
             &["audio", "x", "--tolerance", "NaN"],
+            &["audio", "x", "--head-tolerance", "-1"],
+            &["video", "x", "--head-tolerance", "1"],
             &["audio", "x", "--bogus", "1"],
         ] {
             assert!(args(bad).is_err(), "{bad:?} was taken");
