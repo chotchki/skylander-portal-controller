@@ -136,9 +136,24 @@ pub fn skinned_models(
                         .is_some_and(crate::scripts::is_hub_person))
         })
         .filter_map(|a| a.model.clone());
+    // A placement the level's listing names by name whose script runs
+    // (openspec AS.1845: level 209's enemy war machines, which nothing walks):
+    // the TV draws a scripted placement's skinned model ([`crate::creatures`]'
+    // `wanted`) only once its model is in this set.
+    let listed = listed_by_name(&placements.level);
+    let scripted = placements
+        .actors
+        .iter()
+        .filter(|a| {
+            a.script.is_some()
+                && a.activity_state != guac_formats::level::ActivityState::Template.raw()
+                && listed.contains(&a.name)
+        })
+        .filter_map(|a| a.model.clone());
     for path in named
         .chain(people)
         .chain(templates.filter_map(|a| a.model.clone()))
+        .chain(scripted)
     {
         if out.iter().any(|(p, _)| *p == path) {
             continue;
@@ -153,6 +168,17 @@ pub fn skinned_models(
         }
     }
     out
+}
+
+/// The placements the TV's listing for the level whose archive is `level`
+/// names by name (its encounters, scenes, rides and the rest; a script
+/// listed by its path names none).
+fn listed_by_name(level: &str) -> Vec<String> {
+    let files = crate::scripts::Files::default();
+    match crate::scripts::level_config(guac_script::Mode::Play, &files, 5, level).whitelist {
+        guac_script::Whitelist::Only { placements, .. } => placements,
+        guac_script::Whitelist::All => Vec::new(),
+    }
 }
 
 /// Each skinned model of a character's spawn part, by its path, as
@@ -286,6 +312,57 @@ mod tests {
             activity_state: 5,
             ..placed(name, Some(model))
         }
+    }
+
+    /// openspec AS.1845: a placement the level's listing names by name whose
+    /// script runs draws its skinned model (level 209's enemy war machines,
+    /// which nothing walks); one the listing doesn't name, or one with no
+    /// script, doesn't add it.
+    #[test]
+    fn a_listed_scripted_placement_draws_its_skinned_model() {
+        let level = "level_209_giantrobot";
+        let boss = |name: &str, model: &str| Placement {
+            script: Some("C:/tfb/Content/Levels/Level_025/scripts/PWM_Boss.ai".into()),
+            ..placed(name, Some(model))
+        };
+        let models = |actors: Vec<Placement>| {
+            let placements = Placements {
+                identity: identity(),
+                level: level.into(),
+                actors,
+                waypoints: Vec::new(),
+            };
+            let props = Props {
+                identity: identity(),
+                level: level.into(),
+                props: vec![
+                    prop("boss.mdl", true),
+                    prop("other.mdl", true),
+                    prop("still.mdl", false),
+                ],
+                refused: Vec::new(),
+            };
+            skinned_models(&placements, &props, &identity())
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            models(vec![boss("EndWarMachine(3)", "boss.mdl")]),
+            ["boss.mdl"]
+        );
+        // A static model is the props' to draw.
+        assert!(models(vec![boss("EndWarMachine(2)", "still.mdl")]).is_empty());
+        // Not named by the listing, or no script (a template's clones are
+        // the templates' rule's).
+        assert!(models(vec![boss("EndWarMachine(9)", "other.mdl")]).is_empty());
+        assert!(
+            models(vec![Placement {
+                script: None,
+                ..boss("EndWarMachine(3)", "other.mdl")
+            }])
+            .is_empty()
+        );
     }
 
     /// AU.37: a character's spawn part gives a model for each skinned prop

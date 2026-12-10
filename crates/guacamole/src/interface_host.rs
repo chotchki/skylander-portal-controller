@@ -63,8 +63,11 @@ impl guac_interface::World for Names<'_> {
 }
 
 /// The sprite templates whose clones the TV draws over a level (openspec
-/// AS.99), by name: a carried bomb's countdown numbers.
-pub const DRAWN_SPRITES: [&str; 1] = ["Bomb_Counter"];
+/// AS.99), by name: a carried bomb's countdown numbers, and the mark level
+/// 209's enemy war machine puts up while its wind-up is open to the war
+/// machine's punch (openspec AS.1845, `209_AttackIndicatorScript.ai`: the
+/// PS3's own, the pad type the TV answers).
+pub const DRAWN_SPRITES: [&str; 2] = ["Bomb_Counter", "AttackButton_Sprite_PS3"];
 
 /// The sprite templates whose whole box the TV draws as the model lays it
 /// out (openspec AS.1930): a timer's clock face (`UI - Create Timer` hangs

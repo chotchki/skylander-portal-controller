@@ -735,8 +735,9 @@ fn the_census_is_the_discs() {
         // every character's keys as the hero took 8 of them; 4 models, 2
         // keys and no glow mask while AG.150's names said which skinned
         // clones draw (AS.63); 21 before AS.573's fading hero took 6 into
-        // the heroes' table.
-        (32, 15, 1),
+        // the heroes' table; 32 models before AS.1845's listed scripted
+        // placements (`Robot_Platform`, whose keys the tables already hold).
+        (33, 15, 1),
         "the first fight's creatures' and the skinned clones' models (the Chompies', Norticus', every skinned template's whose clones draw), their keys past the heroes', their glow masks"
     );
 }
