@@ -753,10 +753,12 @@ pub const AREA_3: [&str; 5] = [
 /// which picks coil (3) and fence (4) by its own name, as the first two), the
 /// fourth startup (the same script: it waits on the fence lock,
 /// `Lock_Template_6`, then pans to the rings and sets fence (7) going), the
-/// vault's five fences, the runner the arrival wakes, the teleporter's starter
-/// and its pads, and Setup_008's controller and trigger (its fight wakes
-/// Setup_009's twelve too: [`WAY_8`], [`WAY_9`]).
-pub const AREA_3_WAY: [&str; 16] = [
+/// vault's five fences, the runner the arrival wakes, the teleporter's starter,
+/// its pads and the helper a start clones to carry him (`Teleporter_Helper.ai`,
+/// as 201's, 203's and 205's teleporters list it; without it a start stood
+/// ready and never carried him, AS.2795), and Setup_008's controller and
+/// trigger (its fight wakes Setup_009's twelve too: [`WAY_8`], [`WAY_9`]).
+pub const AREA_3_WAY: [&str; 17] = [
     "Shake_Coil_Template(3)",
     "ThirdFenceStartup",
     "FourthFenceStartup",
@@ -771,6 +773,7 @@ pub const AREA_3_WAY: [&str; 16] = [
     "TeleporterStart(2)",
     "TeleporterEnd(1)",
     "TeleporterEnd(2)",
+    "TeleporterHelper",
     "Setup_008_Controller",
     "Setup_008_Trigger(1)",
 ];
@@ -1273,6 +1276,9 @@ mod tests {
             area_3(LEVEL).count(),
             AREA_3.len() + AREA_3_WAY.len() + END.len()
         );
+        // AS.2795: the helper a teleporter start clones to carry him.
+        let helper = "C:/tfb/Content/Levels/Includes/Teleporter/scripts/Teleporter_Helper.ai";
+        assert!(on.whitelist.lists("TeleporterHelper", helper));
         assert_eq!(WAY_8.placements.len(), 4);
         assert_eq!(WAY_9.placements.len(), 12);
         assert!(encounters(LEVEL).any(|e| *e == WAY_8));
