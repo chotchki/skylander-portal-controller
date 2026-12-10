@@ -41,13 +41,16 @@ fn read_one(p: &TrackParams, ch: &Channel) -> Result<(Vec<f32>, u64), Error> {
     Ok((x, used))
 }
 
+/// Decodes into a buffer already holding samples, as a player reusing one
+/// would: the count answered is this packet's alone and what was there stays.
 fn decode(d: &mut Decoder, pkt: &[u8]) -> Vec<f32> {
-    let mut out = Vec::new();
+    let mut out = vec![7.0f32; 3];
     let n = d
         .decode_packet(pkt, &mut out)
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(n, out.len());
-    out
+    assert_eq!(n, out.len() - 3, "the count is what this packet appended");
+    assert_eq!(out[..3], [7.0; 3], "what was there stays");
+    out.split_off(3)
 }
 
 fn refusal(d: &mut Decoder, pkt: &[u8]) -> Error {
@@ -145,6 +148,40 @@ fn the_transform_size_follows_the_rate() {
 }
 
 #[test]
+fn every_coefficient_takes_its_bands_scale_at_every_shape() {
+    // The decoder's band cursor (section 5.3) against b(q) at every
+    // coefficient, the last band included, in short runs and in 512-long
+    // runs that cross band starts mid-run. NB 1 at 200 Hz, 18 at 8,000, 23
+    // at 22,050 and 25 at the disc rates.
+    for rate in [48_000, 44_100, 32_000, 22_050, 8_000, 200] {
+        let p = params(rate, MONO);
+        let n = p.transform_size();
+        // Distinct a band, so a wrong band shows as a wrong scale.
+        let index = |b: usize| (3 * b) as u8;
+        let ones: Vec<(usize, i32)> = (2..n).map(|q| (q, 1)).collect();
+        let long: Vec<Run> = (0..(n - 2).div_ceil(512))
+            .map(|i| {
+                let at = 2 + 512 * i;
+                Run::new(RunLength::Long(15), 1, vec![1; (at + 512).min(n) - at])
+            })
+            .collect();
+        for (what, runs) in [("short", short_runs(&p, &ones, 1)), ("long", long)] {
+            let mut ch = silent_channel(&p);
+            ch.scales = (0..p.band_count()).map(index).collect();
+            ch.runs = runs;
+            let (x, _) = read_one(&p, &ch).unwrap();
+            for (q, &v) in x.iter().enumerate().skip(2) {
+                assert_eq!(
+                    v,
+                    p.scale(u32::from(index(p.band_of(q)))),
+                    "{rate} Hz, {what} runs: coefficient {q}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_coefficient_belongs_to_the_last_band_starting_at_or_below_it() {
     let p = params(48_000, MONO);
     assert_eq!(p.band_of(2), 0);
@@ -169,7 +206,9 @@ fn the_gain_and_the_scale_table() {
         "0.15289164787221953823".parse::<f32>().unwrap(),
         "the page's step as the nearest single"
     );
-    // Q[i] is 10^(0.0664 i) times G: a 0.664 dB step.
+    // Q[i] is 10^(0.0664 i) times G: a 0.664 dB step. What the table means,
+    // not how it rounds: an exponent kept in double lands nearer this than
+    // the page's order does, so the next test pins the order.
     for i in [0u32, 1, 17, 60, 94, 95] {
         let want = 10f64.powf(0.0664 * f64::from(i)) * f64::from(p.gain());
         let got = f64::from(p.scale(i));
@@ -184,6 +223,28 @@ fn the_gain_and_the_scale_table() {
         assert_eq!(p.scale(i), p.scale(95), "{i}");
     }
     assert!(p.scale(94) < p.scale(95));
+}
+
+#[test]
+fn the_scale_table_is_the_pages_rounding_order_bit_for_bit() {
+    // Section 2 written out: Q[i] = f32(f32(exp(f32(f32(i) · f32(step)))) · G),
+    // the step parsed from the page's digits. The exp is double rounded once,
+    // which the page allows; both sides call the same one.
+    let step: f32 = "0.15289164787221953823".parse().unwrap();
+    // At N 1024, G is 2^-10 and its product never rounds, so N 2048 and 512
+    // are what pin the last rounding.
+    assert_eq!(params(32_000, MONO).gain(), 1.0 / 1024.0);
+    for rate in [48_000, 32_000, 8_000] {
+        let p = params(rate, MONO);
+        for i in 0..=95u32 {
+            let e = f64::from(i as f32 * step).exp() as f32;
+            assert_eq!(
+                p.scale(i).to_bits(),
+                (e * p.gain()).to_bits(),
+                "Q[{i}] at {rate} Hz"
+            );
+        }
+    }
 }
 
 #[test]
@@ -313,20 +374,27 @@ fn a_decoded_size_over_the_headers_or_of_0_is_refused() {
     let mut d = Decoder::new(p.clone());
     let ok = one_block_packet(&p, silent_block(&p));
     decode(&mut d, &ok);
-    let mut over = ok.clone();
-    over[..4].copy_from_slice(&3_841u32.to_le_bytes());
-    let e = refusal(&mut d, &over);
-    assert_eq!(
-        (e.field(), e.kind()),
-        (
-            "decoded size",
-            &Kind::OutOfRange {
-                value: 3_841,
-                min: 1,
-                max: 3_840
-            }
-        )
-    );
+    // Each word is past 3,840 (0x0f00) in one byte alone: 0, 2 or 3 (byte 1
+    // is the maximum's own, and the packet above reads it). Every byte of the
+    // word counts (section 3).
+    for over_by in [3_841u32, 0x0001_0000 + 3_840, 0x0100_0000 + 3_840] {
+        let mut over = ok.clone();
+        over[..4].copy_from_slice(&over_by.to_le_bytes());
+        let e = refusal(&mut d, &over);
+        assert_eq!(
+            (e.field(), e.kind()),
+            (
+                "decoded size",
+                &Kind::OutOfRange {
+                    value: i64::from(over_by),
+                    min: 1,
+                    max: 3_840
+                }
+            ),
+            "{over_by:#x}"
+        );
+        assert_eq!(d.stated_samples(), 1_920, "{over_by:#x}");
+    }
     let mut zero = ok;
     zero[..4].copy_from_slice(&0u32.to_le_bytes());
     assert_eq!(refusal(&mut d, &zero).field(), "decoded size");
@@ -736,6 +804,40 @@ fn the_crossfade_weights_count_over_interleaved_samples() {
 }
 
 #[test]
+fn the_crossfade_rounds_in_the_pages_order() {
+    // Section 7's written order, f32(f32(f32(T·(W − j)) + f32(y·j)) / W), at
+    // every OV, mono and stereo: pinned for traceability, not accuracy.
+    let mut rng = Rng(0xc055_fade);
+    for ov in [32usize, 64, 128] {
+        let l = 15 * ov;
+        for channels in [1usize, 2] {
+            for c in 0..channels {
+                let y: Vec<f32> = (0..l + ov).map(|_| rng.unit()).collect();
+                let t: Vec<f32> = (0..ov).map(|_| rng.unit()).collect();
+                let mut tail = t.clone();
+                let mut out = vec![f32::NAN; l * channels];
+                crossfade(&y, &mut tail, false, c, channels, &mut out);
+                let w = (ov * channels) as f32;
+                for k in 0..l {
+                    let want = if k < ov {
+                        let j = (c + k * channels) as f32;
+                        ((t[k] * (w - j)) + (y[k] * j)) / w
+                    } else {
+                        y[k]
+                    };
+                    assert_eq!(
+                        out[k * channels + c].to_bits(),
+                        want.to_bits(),
+                        "OV {ov} C {channels} channel {c} sample {k}"
+                    );
+                }
+                assert_eq!(tail[..], y[l..]);
+            }
+        }
+    }
+}
+
+#[test]
 fn the_first_block_passes_through_and_every_block_keeps_its_raw_tail() {
     let ov = 4;
     let y: Vec<f32> = (0..16).map(|i| i as f32 + 0.5).collect();
@@ -886,19 +988,21 @@ fn a_reset_starts_unfaded_and_restarts_the_stated_count() {
     let mut on = Decoder::new(p.clone());
     decode(&mut on, &a);
     assert_ne!(after, decode(&mut on, &b));
-    // Through the trait too.
+    // Through the trait too, into one buffer: each count is what that packet
+    // appended.
     let mut boxed: Box<dyn AudioDecoder> = Box::new(Decoder::new(p.clone()));
     let mut out = Vec::new();
-    boxed
+    let first = boxed
         .decode(&AudioPacket::new(&a).unwrap(), &mut out)
         .unwrap();
+    assert_eq!(first, out.len());
     boxed.reset();
     assert_eq!(boxed.stated_samples(), 0);
-    out.clear();
-    boxed
+    let n = boxed
         .decode(&AudioPacket::new(&b).unwrap(), &mut out)
         .unwrap();
-    assert_eq!(out, after);
+    assert_eq!(n, after.len(), "the count is what this packet appended");
+    assert_eq!(out[first..], after[..]);
     assert_eq!((boxed.channels(), boxed.sample_rate()), (2, 48_000));
 }
 
@@ -942,17 +1046,26 @@ fn a_refused_packet_leaves_the_state_as_it_was() {
 
 #[test]
 fn the_stated_count_sums_each_packets_decoded_word() {
+    // Section 1: a packet stands for decoded / (2·C) samples a channel, so a
+    // word off a whole sample frame counts its whole frames, packet by packet.
+    // The remainder of 3 in a middle packet and the last tells that from a
+    // ceiling, from rounding to nearest and from flooring the summed bytes.
     let p = params(44_100, STEREO);
-    let [a, b, c] = three_packets(&p);
+    let [a, mut b, mut c] = three_packets(&p);
+    b[..4].copy_from_slice(&(decoded_for(&p, 1) - 1).to_le_bytes());
+    c[..4].copy_from_slice(&(4 * 700u32 + 3).to_le_bytes());
     let mut d = Decoder::new(p.clone());
-    let mut last = c.clone();
-    last[..4].copy_from_slice(&(4 * 700u32).to_le_bytes());
     let mut total = 0;
-    for pkt in [&a, &b, &last] {
+    for pkt in [&a, &b, &c] {
         total += decode(&mut d, pkt).len();
     }
     assert_eq!(total, 3 * 1920 * 2, "whole blocks, never trimmed");
-    assert_eq!(d.stated_samples(), 1920 + 1920 + 700);
+    assert_eq!(d.stated_samples(), 1920 + 1919 + 700);
+    // Mono, where 2·C is 2: 1,919 bytes are 959 samples.
+    let p = params(32_000, MONO);
+    let mut d = Decoder::new(p.clone());
+    decode(&mut d, &packet(decoded_for(&p, 1) - 1, &[silent_block(&p)]));
+    assert_eq!(d.stated_samples(), 959);
 }
 
 #[test]

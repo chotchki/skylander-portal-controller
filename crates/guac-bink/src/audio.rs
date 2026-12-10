@@ -62,13 +62,14 @@ pub fn open(header: &Header, track: usize) -> Result<Box<dyn AudioDecoder>, Erro
 /// floats.
 pub fn to_i16(samples: &[f32], out: &mut Vec<i16>) {
     out.reserve(samples.len());
+    out.extend(samples.iter().map(|&s| sample_to_i16(s)));
+}
+
+/// One sample by [`to_i16`]'s rule.
+pub fn sample_to_i16(s: f32) -> i16 {
     // A float-to-int `as` saturates at the type's bounds and maps NaN to 0,
     // which is the clamp.
-    out.extend(
-        samples
-            .iter()
-            .map(|&s| (s * 32_768.0).round_ties_even() as i16),
-    );
+    (s * 32_768.0).round_ties_even() as i16
 }
 
 #[cfg(test)]
@@ -139,6 +140,47 @@ mod tests {
         };
         assert_eq!(e.field(), "sample rate");
         assert!(matches!(e.kind(), Kind::OutOfRange { value: 0, .. }), "{e}");
+    }
+
+    #[test]
+    fn open_bounds_a_packet_by_its_own_tracks_header_word() {
+        use crate::audio_dct::{TrackParams, writer};
+        // Two 48 kHz mono tracks: track 0's word allows one block (3,840
+        // bytes of 16-bit PCM), track 1's four.
+        let bytes = Movie::new(crate::error::Family::Bink2, b'g', 16, 16)
+            .track(TrackSpec::new(0x5000, 48_000, 0, 3_840))
+            .track(TrackSpec::new(0x5000, 48_000, 1, 4 * 3_840))
+            .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+            .build();
+        let h = Header::read(&bytes).unwrap();
+        let p = TrackParams::new(crate::error::Family::Bink2, b'g', 48_000, 0x5000, 0).unwrap();
+        // Two silent blocks stated as two: nothing but the header's word can
+        // refuse it (audio.md section 9).
+        let silent = [writer::silent_block(&p), writer::silent_block(&p)];
+        let bytes = writer::packet(writer::decoded_for(&p, 2), &silent);
+        let pkt = AudioPacket::new(&bytes).unwrap();
+        let mut out = vec![0.5f32];
+        let e = open(&h, 0)
+            .unwrap()
+            .decode(&pkt, &mut out)
+            .expect_err("decoded past track 0's header word");
+        assert_eq!(
+            (e.field(), e.kind()),
+            (
+                "decoded size",
+                &Kind::OutOfRange {
+                    value: 7_680,
+                    min: 1,
+                    max: 3_840
+                }
+            )
+        );
+        assert_eq!(out, [0.5], "a refused packet appends nothing");
+        let n = open(&h, 1)
+            .unwrap()
+            .decode(&pkt, &mut out)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((n, out.len()), (2 * 1_920, 1 + 2 * 1_920));
     }
 
     #[test]

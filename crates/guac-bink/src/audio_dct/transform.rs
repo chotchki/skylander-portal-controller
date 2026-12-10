@@ -2,8 +2,10 @@
 //! O(N log N) route: pre-twiddle by `e^{iπk/(2N)}`, a `2N`-point inverse DFT
 //! with no `1/(2N)` factor (a radix-2 complex FFT of our own), the real part
 //! times `2/N`. Computed in `f64` from the `f32` coefficients and rounded to
-//! `f32` once, which the page measured within 8.1e-6 of FFmpeg's single
-//! precision.
+//! `f32` once, as section 6 prescribes: the exact transform to one rounding.
+//! The gap to FFmpeg is FFmpeg's own single-precision rounding, largest at a
+//! track's first block's first samples; section 6 (`[probe:firstblock]`)
+//! gives its size and the pass in What was checked allows for it.
 //!
 //! The direct sum it replaces lives only in the tests, as the check.
 

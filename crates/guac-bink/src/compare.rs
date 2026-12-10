@@ -11,6 +11,7 @@
 
 use std::fmt;
 
+use crate::audio::sample_to_i16;
 use crate::frame::Frame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -241,8 +242,10 @@ pub fn compare_frame(
     Ok(diff)
 }
 
-/// One step of 16-bit sound in float units: full scale over 32,768, the unit
-/// the delta spec's "within 1" is in.
+/// One step of 16-bit sound in float units: full scale over 32,768. A float
+/// difference in steps is not the delta spec's 16-bit distance ("within 1"):
+/// two values 0.6 of a step apart can round 1 apart, and 1.2 apart, 2.
+/// [`SoundDiff::largest_i16`] is that distance.
 pub const STEP_16: f64 = 1.0 / 32_768.0;
 
 /// One value of interleaved sound past the tolerance.
@@ -305,6 +308,13 @@ pub struct SoundDiff {
     pub head_tolerance: f64,
     /// The first value further than its tolerance.
     pub first_over: Option<SoundMismatch>,
+    /// The largest distance between the two as 16-bit samples by audio.md's
+    /// rule ([`crate::audio::sample_to_i16`]), where it first occurs, and how
+    /// many values are more than 1 apart: the delta spec's "within 1". Blind
+    /// past full scale, where both sides clamp; the tolerances aren't.
+    pub largest_i16: u32,
+    pub largest_i16_at: Option<SoundMismatch>,
+    pub over_i16: u64,
 }
 
 impl SoundDiff {
@@ -370,6 +380,9 @@ pub struct SoundCompare {
     largest_past_head_at: Option<SoundMismatch>,
     peak: f64,
     first_over: Option<SoundMismatch>,
+    largest_i16: u32,
+    largest_i16_at: Option<SoundMismatch>,
+    over_i16: u64,
 }
 
 impl SoundCompare {
@@ -387,6 +400,9 @@ impl SoundCompare {
             largest_past_head_at: None,
             peak: 0.0,
             first_over: None,
+            largest_i16: 0,
+            largest_i16_at: None,
+            over_i16: 0,
         }
     }
 
@@ -430,6 +446,12 @@ impl SoundCompare {
             if d > tolerance && self.first_over.is_none() {
                 self.first_over = Some(here);
             }
+            let q = (i32::from(sample_to_i16(a)) - i32::from(sample_to_i16(b))).unsigned_abs();
+            if q > self.largest_i16 {
+                self.largest_i16 = q;
+                self.largest_i16_at = Some(here);
+            }
+            self.over_i16 += u64::from(q > 1);
             self.compared += 1;
         }
     }
@@ -462,6 +484,9 @@ impl SoundCompare {
             head: self.head,
             head_tolerance: self.head_tolerance,
             first_over: self.first_over,
+            largest_i16: self.largest_i16,
+            largest_i16_at: self.largest_i16_at,
+            over_i16: self.over_i16,
         }
     }
 }
@@ -705,6 +730,29 @@ mod tests {
         // Without a head every value takes the one tolerance.
         let d = compare_sound(&ours, &theirs, 2, 2.0e-5);
         assert_eq!((d.head, d.largest_past_head), (0, 2.0e-4f32 as f64));
+    }
+
+    #[test]
+    fn the_16_bit_distance_is_each_side_rounded_by_the_pages_rule() {
+        let step = 2f32.powi(-15);
+        // In steps, theirs then ours: 0.49 and 1.51 round 0 and 2, though
+        // 1.02 apart; 0.51 and 1.49 both round 1, 0.98 apart; ties go to
+        // even (-0.5 to 0, -1.5 to -2); past full scale both clamp.
+        let theirs = [0.49 * step, 0.51 * step, -0.5 * step, 1.2, 0.0, 0.0];
+        let ours = [1.51 * step, 1.49 * step, -1.5 * step, 1.5, 0.0, step];
+        let d = compare_sound(&ours, &theirs, 2, 1.0);
+        assert_eq!((d.largest_i16, d.over_i16), (2, 2), "{d}");
+        let at = d.largest_i16_at.unwrap();
+        assert_eq!((at.index, at.ours, at.theirs), (0, ours[0], theirs[0]));
+        // 0.3 apart past full scale: the float tolerance sees it, 16-bit can't.
+        assert_eq!(d.largest_at.unwrap().index, 3);
+        // Pieces add up; within 1 counts nothing.
+        let mut c = SoundCompare::new(1, 1.0);
+        c.feed(&ours[1..2], &theirs[1..2]);
+        c.feed(&ours[5..], &theirs[5..]);
+        let d = c.finish(2, 2);
+        assert_eq!((d.largest_i16, d.over_i16), (1, 0));
+        assert_eq!(d.largest_i16_at.unwrap().index, 1);
     }
 
     #[test]

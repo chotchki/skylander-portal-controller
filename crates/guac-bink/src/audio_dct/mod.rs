@@ -396,7 +396,8 @@ impl Decoder {
     }
 
     /// Samples a channel the packets accepted since open or the last
-    /// [`reset`](Self::reset) state by their decoded words (section 1). The
+    /// [`reset`](Self::reset) state by their decoded words: each packet's
+    /// `decoded / (2·C)` rounded down, then summed (section 1). The
     /// output runs in whole blocks, so it passes this by up to `L − 1`
     /// samples a channel at a track's end; a player that stops where RAD does
     /// trims to it.

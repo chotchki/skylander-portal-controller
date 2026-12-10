@@ -11,8 +11,10 @@
 //! interleaved float within 2e-5 of FFmpeg's, but within 1e-4 at a channel's
 //! samples 0 to 3 of the track's first block, where FFmpeg's own rounding
 //! peaks (section 6); both scaled by `max(1, peak)` for a track louder than
-//! full scale. FFmpeg's 16-bit output is no reference (the page says why), so
-//! floats are compared.
+//! full scale. And the delta spec's and AW.9's: every value within 1 of
+//! FFmpeg's as 16-bit, both sides rounded by audio.md's rule (section 7),
+//! since 1e-4 alone lets a head value round 4 apart. FFmpeg's own 16-bit
+//! output is no reference (the page says why), so its floats are compared.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -77,28 +79,37 @@ struct Track {
     /// Past a channel's first [`HEAD`] samples.
     past_head: f64,
     peak: f64,
+    /// For the delta spec's "within 1" in 16-bit, measured rather than
+    /// inferred from the float difference.
+    largest_i16: u32,
+    over_i16: u64,
     /// File, track, sample, channel, frame, ours, theirs.
     at: String,
     past_head_at: String,
+    i16_at: String,
 }
 
 /// audio.md's pass on one comparison: 2e-5 past a channel's first [`HEAD`]
-/// samples of the track, 1e-4 at them, both times `max(1, peak)`.
+/// samples of the track, 1e-4 at them, both times `max(1, peak)`; and every
+/// value within 1 as 16-bit (the delta spec), unscaled. Within 1 bounds a
+/// float difference under 2 steps (6.1e-5), so 1e-4 binds only past full
+/// scale, where both sides clamp.
 fn within_pass(d: &SoundDiff) -> bool {
     assert_eq!(d.head, HEAD, "the harness's head is the page's");
     let scale = d.peak.max(1.0);
-    d.largest_past_head <= PASS * scale && d.largest <= PASS_HEAD * scale
+    d.largest_past_head <= PASS * scale && d.largest <= PASS_HEAD * scale && d.largest_i16 <= 1
 }
 
 /// The judge on built comparisons, so the pass the disc run applies is
 /// checked without the discs.
 #[test]
 fn the_pass_is_the_pages() {
-    // Mono: `off` added at sample `at`, the reference's peak `peak` at
-    // sample 9 (where both sides agree).
-    let diff = |at: usize, off: f32, peak: f32| {
+    // Mono: the reference's `theirs` at sample `at` and ours `off` from it,
+    // its peak `peak` at sample 9 (where both sides agree).
+    let diff = |at: usize, theirs_at: f32, off: f32, peak: f32| {
         let mut theirs = [0.0f32; 10];
         theirs[9] = peak;
+        theirs[at] = theirs_at;
         let mut ours = theirs;
         ours[at] += off;
         let mut cmp = SoundCompare::new(1, PASS).with_head(HEAD, PASS_HEAD);
@@ -114,17 +125,28 @@ fn the_pass_is_the_pages() {
             harness::HEAD_SAMPLES
         )
     );
-    let (head, past, over_head) = (2f32.powi(-14), 2f32.powi(-15), 2f32.powi(-13));
-    // 6.1e-5: inside 1e-4 at sample 3, outside 2e-5 at sample 4.
-    assert!(within_pass(&diff(0, head, 0.5)));
-    assert!(within_pass(&diff(3, head, 0.5)));
-    assert!(!within_pass(&diff(4, head, 0.5)));
-    // 1.2e-4 at the head: past 1e-4, inside 1e-4 times a peak of 2.
-    assert!(!within_pass(&diff(0, over_head, 1.0)));
-    assert!(within_pass(&diff(0, over_head, 2.0)));
-    // 3.1e-5 past the head: past 2e-5, inside 2e-5 times a peak of 2.
-    assert!(!within_pass(&diff(5, past, 1.0)));
-    assert!(within_pass(&diff(5, past, 2.0)));
+    // One 16-bit step, 3.05e-5.
+    let step = 2f32.powi(-15);
+    // A step from 0.49 of one rounds 0 against 1: inside 1e-4 at sample 3,
+    // outside 2e-5 at sample 4.
+    assert!(within_pass(&diff(3, 0.49 * step, step, 0.5)));
+    assert!(!within_pass(&diff(4, 0.49 * step, step, 0.5)));
+    // Inside 1e-4 at the head but 2 apart in 16-bit: 1.2 steps from 0.49
+    // (0 against 2), and 2 steps from 0.
+    assert!(!within_pass(&diff(0, 0.49 * step, 1.2 * step, 0.5)));
+    assert!(!within_pass(&diff(0, 0.0, 2.0 * step, 0.5)));
+    // Past the head: a step is past 2e-5, inside 2e-5 times a peak of 2; and
+    // at that peak 1.3 steps from 0.49 is inside the float bound, 2 apart in
+    // 16-bit.
+    assert!(!within_pass(&diff(5, 0.0, step, 1.0)));
+    assert!(within_pass(&diff(5, 0.0, step, 2.0)));
+    assert!(!within_pass(&diff(5, 0.49 * step, 1.3 * step, 2.0)));
+    // Past full scale both sides clamp to 32,767 and the floats alone judge:
+    // at a peak of 1.5, 1.4e-4 at the head is inside 1e-4 · 1.5 and 1.6e-4
+    // isn't; 2.5e-5 past it is inside 2e-5 · 1.5.
+    assert!(within_pass(&diff(0, 1.2, 1.4e-4, 1.5)));
+    assert!(!within_pass(&diff(0, 1.2, 1.6e-4, 1.5)));
+    assert!(within_pass(&diff(5, 1.2, 2.5e-5, 1.5)));
 }
 
 fn judge(file: &BinkFile, r: &AudioReport) -> Track {
@@ -160,8 +182,11 @@ fn judge(file: &BinkFile, r: &AudioReport) -> Track {
             largest: f64::INFINITY,
             past_head: f64::INFINITY,
             peak: 0.0,
+            largest_i16: u32::MAX,
+            over_i16: 0,
             at: String::new(),
             past_head_at: String::new(),
+            i16_at: String::new(),
         };
     };
     let place = |m: Option<SoundMismatch>, frame: Option<u32>| match m {
@@ -186,8 +211,11 @@ fn judge(file: &BinkFile, r: &AudioReport) -> Track {
         largest: d.largest,
         past_head: d.largest_past_head,
         peak: d.peak,
+        largest_i16: d.largest_i16,
+        over_i16: d.over_i16,
         at: place(d.largest_at, r.largest_in_frame),
         past_head_at: place(d.largest_past_head_at, None),
+        i16_at: place(d.largest_i16_at, None),
     }
 }
 
@@ -207,10 +235,22 @@ struct Tally {
     over_1e5: u64,
     past_head_over_1e5: u64,
     peak: f64,
+    largest_i16: u32,
+    largest_i16_at: String,
+    /// Values more than 1 apart in 16-bit, every track's summed.
+    over_i16: u64,
+    /// Tracks whose 16-bit output isn't FFmpeg's to the bit.
+    tracks_off_by_1: u64,
 }
 
 impl Tally {
     fn add(&mut self, t: &Track) {
+        self.over_i16 += t.over_i16;
+        self.tracks_off_by_1 += u64::from(t.largest_i16 >= 1);
+        if t.largest_i16 > self.largest_i16 || self.largest_i16_at.is_empty() {
+            self.largest_i16 = t.largest_i16;
+            self.largest_i16_at = t.i16_at.clone();
+        }
         self.tracks += 1;
         self.failed += u64::from(!t.pass);
         self.unequal += u64::from(!t.equal);
@@ -235,7 +275,8 @@ impl Tally {
              {} samples a channel ({} values), \
              largest {:.3e} ({:.3} of a 16-bit step) at {}; {} tracks past 1e-5; \
              past the first {HEAD} samples largest {:.3e} at {}; {} tracks past 1e-5 there; \
-             peak {:.4}",
+             peak {:.4}; 16-bit: largest {} at {}, {} values more than 1 apart, \
+             {} tracks not equal to the bit",
             self.files,
             self.tracks,
             self.failed,
@@ -249,7 +290,11 @@ impl Tally {
             self.past_head,
             self.past_head_at,
             self.past_head_over_1e5,
-            self.peak
+            self.peak,
+            self.largest_i16,
+            self.largest_i16_at,
+            self.over_i16,
+            self.tracks_off_by_1
         )
     }
 }
