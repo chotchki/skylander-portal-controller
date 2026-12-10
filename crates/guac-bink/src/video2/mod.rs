@@ -1,0 +1,93 @@
+//! Bink 2 video, the integer bitstream of revisions `g` and `i`, written from
+//! docs/native/bink/video2.md and its tables alone (openspec AW.11, AW.12).
+//!
+//! The core ([`Decoder`]) knows nothing of the crate's decoder trait; [`open`]
+//! wraps it for [`crate::video::open`]. Revisions `h` and `j`, alpha planes,
+//! and frame or video flags the page doesn't list are refused by name.
+//! Every limit of the page's section 17 is enforced; the heap a decoder
+//! holds is bounded by its declared picture ([`heap_bound`]) and allocated on
+//! its first frame, never by a count read from a packet.
+
+mod decode;
+mod filter;
+mod motion;
+mod reader;
+mod recon;
+mod syntax;
+// DC_ROOT is checked against the page, not read: DC_MULT is built from it.
+#[allow(dead_code)]
+mod tables;
+#[cfg(test)]
+mod tests;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod writer;
+
+pub use decode::{
+    Decoder, FrameBits, Geometry, LastEdge, Revision, flags, heap_bound, packet_words, slice_rows,
+};
+
+use crate::container::Header;
+use crate::error::Error;
+use crate::frame::Frame;
+use crate::video::VideoDecoder;
+
+impl VideoDecoder for Decoder {
+    fn decode(&mut self, packet: &[u8], keyframe: bool) -> Result<&Frame, Error> {
+        self.decode_packet(packet, keyframe)
+    }
+}
+
+/// The decoder for a `KB2g` or `KB2i` header, or its refusal by name.
+pub fn open(header: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
+    let d = Decoder::new(
+        header.revision(),
+        header.width(),
+        header.height(),
+        header.video_flags(),
+    )?;
+    Ok(Box::new(d))
+}
+
+#[cfg(test)]
+mod tables_check {
+    use super::tables::*;
+    use crate::tables::assert_table;
+
+    const TEXT: &str = include_str!("../../../../docs/native/bink/tables/video2.tables");
+
+    /// Design decision 7: every array the decoder reads equals the page's
+    /// table, so a digit retyped or a table regenerated wrong fails here.
+    #[test]
+    fn every_table_equals_the_page() {
+        assert_table(TEXT, "luma_block_pos", &LUMA_BLOCK_POS);
+        assert_table(TEXT, "scan", &SCAN);
+        assert_table(
+            TEXT,
+            "ac_mult_intra_luma",
+            AC_MULT_INTRA_LUMA.as_flattened(),
+        );
+        assert_table(
+            TEXT,
+            "ac_mult_intra_chroma",
+            AC_MULT_INTRA_CHROMA.as_flattened(),
+        );
+        assert_table(TEXT, "ac_mult_inter", AC_MULT_INTER.as_flattened());
+        assert_table(TEXT, "dc_root", &DC_ROOT);
+        assert_table(TEXT, "dc_mult", &DC_MULT);
+        assert_table(TEXT, "ac_run_code0", AC_RUN_CODE0.as_flattened());
+        assert_table(TEXT, "ac_run_code1", AC_RUN_CODE1.as_flattened());
+        assert_table(TEXT, "mv_code", MV_CODE.as_flattened());
+        assert_table(TEXT, "chroma_cbp_reuse", &CHROMA_CBP_REUSE);
+        assert_table(TEXT, "filter_b_weight", &FILTER_B_WEIGHT);
+        assert_table(TEXT, "slice_count", &SLICE_COUNT);
+    }
+
+    /// The DC multiplier is the page's formula over its roots (11.1).
+    #[test]
+    fn dc_mult_follows_from_dc_root() {
+        for (q, &m) in DC_MULT.iter().enumerate() {
+            let want = ((DC_ROOT[q & 3] << (q >> 2)) + 256) >> 9;
+            assert_eq!(m, want, "q {q}");
+        }
+    }
+}

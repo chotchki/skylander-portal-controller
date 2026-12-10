@@ -22,8 +22,7 @@ pub fn open(header: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
     let (layer, what) = match (header.family(), header.revision()) {
         (Family::Bink1, b'i') => (Layer::Video1, "Bink 1 revision i video, not written yet"),
         (Family::Bink2, b'f') => (Layer::Video2, "Bink 2 revision f video, not written yet"),
-        (Family::Bink2, b'g') => (Layer::Video2, "Bink 2 revision g video, not written yet"),
-        (Family::Bink2, b'i') => (Layer::Video2, "Bink 2 revision i video, not written yet"),
+        (Family::Bink2, b'g' | b'i') => return crate::video2::open(header),
         // The container refuses every other revision before a header exists.
         (family, revision) => {
             let layer = match family {
@@ -46,24 +45,38 @@ mod tests {
     use crate::fixtures::{FrameSpec, Movie};
 
     #[test]
-    fn every_family_and_revision_is_refused_by_name_today() {
+    fn bink2_g_and_i_open_and_the_rest_are_refused_by_name() {
         for (family, rev, layer, name) in [
-            (Family::Bink1, b'i', Layer::Video1, "Bink 1 revision i"),
-            (Family::Bink2, b'f', Layer::Video2, "Bink 2 revision f"),
-            (Family::Bink2, b'g', Layer::Video2, "Bink 2 revision g"),
-            (Family::Bink2, b'i', Layer::Video2, "Bink 2 revision i"),
+            (
+                Family::Bink1,
+                b'i',
+                Layer::Video1,
+                Some("Bink 1 revision i"),
+            ),
+            (
+                Family::Bink2,
+                b'f',
+                Layer::Video2,
+                Some("Bink 2 revision f"),
+            ),
+            (Family::Bink2, b'g', Layer::Video2, None),
+            (Family::Bink2, b'i', Layer::Video2, None),
         ] {
             let bytes = Movie::new(family, rev, 16, 16)
                 .frame(FrameSpec::new(true, vec![], vec![0; 4]))
                 .build();
             let h = Header::read(&bytes).unwrap();
-            let Err(e) = open(&h) else {
-                panic!("a decoder opened for {name}")
-            };
-            assert_eq!(e.layer(), layer);
-            match e.kind() {
-                Kind::Unsupported(what) => assert!(what.starts_with(name), "{what}"),
-                k => panic!("{k:?}"),
+            match (open(&h), name) {
+                (Ok(_), None) => {}
+                (Err(e), Some(name)) => {
+                    assert_eq!(e.layer(), layer);
+                    match e.kind() {
+                        Kind::Unsupported(what) => assert!(what.starts_with(name), "{what}"),
+                        k => panic!("{k:?}"),
+                    }
+                }
+                (Ok(_), Some(name)) => panic!("a decoder opened for {name}"),
+                (Err(e), None) => panic!("{e}"),
             }
         }
     }
