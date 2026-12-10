@@ -188,18 +188,24 @@ pub fn to_rgba(frame: &Frame, range: Range, out: &mut [u8]) {
 /// side, which together are the 9/3/3/1 weights.
 fn upsample_pass(plane: &Plane, cy: usize, near: usize, c0: usize, c1: usize, out: &mut [i32]) {
     let (own, other) = (plane.row(cy), plane.row(near));
-    let last = plane.width() - 1;
     let column = |c: usize| 3 * i32::from(own[c]) + i32::from(other[c]);
-    // A blended column on each side of the pass, the edge one repeated.
-    let mut left = column(c0.saturating_sub(1));
-    let mut here = column(c0);
-    for (k, c) in (c0..c1).enumerate() {
-        let right = column((c + 1).min(last));
-        out[2 * k] = 3 * here + left;
-        if let Some(odd) = out.get_mut(2 * k + 1) {
-            *odd = 3 * here + right;
-        }
-        (left, here) = (here, right);
+    // The pass's blended columns with one more on each side, the edge column
+    // repeated past an edge, so each output pixel reads a window of three.
+    let n = c1 - c0;
+    let mut cols = [0i32; PASS + 2];
+    cols[0] = column(c0.saturating_sub(1));
+    for ((d, &a), &b) in cols[1..=n].iter_mut().zip(&own[c0..c1]).zip(&other[c0..c1]) {
+        *d = 3 * i32::from(a) + i32::from(b);
+    }
+    cols[n + 1] = column(c1.min(plane.width() - 1));
+    let (pairs, odd) = out.as_chunks_mut::<2>();
+    for (p, w) in pairs.iter_mut().zip(cols.windows(3)) {
+        *p = [3 * w[1] + w[0], 3 * w[1] + w[2]];
+    }
+    // An odd picture's last pixel is the left half of its pair.
+    if let [last] = odd {
+        let k = pairs.len();
+        *last = 3 * cols[k + 1] + cols[k];
     }
 }
 

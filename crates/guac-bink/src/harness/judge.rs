@@ -355,6 +355,9 @@ pub struct PixelDiff {
     pub largest: u8,
     /// The first differing pixel, row by row from the top-left.
     pub first: Option<PixelMismatch>,
+    /// Ours less RAD's, summed over every pixel, R, G and B: a bias shows
+    /// here where the counts alone can't tell it from noise.
+    pub signed: [i64; 3],
 }
 
 impl PixelDiff {
@@ -371,12 +374,26 @@ impl PixelDiff {
         }
     }
 
-    /// Adds another frame's counts and largest difference (not its first
-    /// mismatch).
+    /// Ours less RAD's on average, R, G and B, in levels.
+    pub fn mean_signed(&self) -> [f64; 3] {
+        self.signed.map(|s| {
+            if self.pixels == 0 {
+                0.0
+            } else {
+                s as f64 / self.pixels as f64
+            }
+        })
+    }
+
+    /// Adds another frame's counts, sums and largest difference (not its
+    /// first mismatch).
     pub fn add(&mut self, other: &PixelDiff) {
         self.pixels += other.pixels;
         self.differing += other.differing;
         self.largest = self.largest.max(other.largest);
+        for (s, o) in self.signed.iter_mut().zip(other.signed) {
+            *s += o;
+        }
     }
 }
 
@@ -426,8 +443,9 @@ pub fn compare_rgb(ours: &[u8], channels: usize, theirs: &[u8], width: usize) ->
             continue;
         }
         d.differing += 1;
-        for (p, q) in a.iter().zip(b) {
+        for ((p, q), s) in a.iter().zip(b).zip(&mut d.signed) {
             d.largest = d.largest.max(p.abs_diff(q));
+            *s += i64::from(*p) - i64::from(q);
         }
         if d.first.is_none() {
             d.first = Some(PixelMismatch {
@@ -454,15 +472,22 @@ impl fmt::Display for FrameJudgement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "frame {}: exact {}; player {} of {} pixels differ ({:.2}%), largest {}",
+            "frame {}: exact {}; player {} of {} pixels differ ({:.2}%), largest {}, {}",
             self.frame,
             self.exact,
             self.player.differing,
             self.player.pixels,
             100.0 * self.player.share(),
-            self.player.largest
+            self.player.largest,
+            bias(&self.player)
         )
     }
+}
+
+/// "ours less RAD's R +0.62 G -0.10 B +0.80": the mean signed difference.
+pub fn bias(d: &PixelDiff) -> String {
+    let [r, g, b] = d.mean_signed();
+    format!("ours less RAD's R {r:+.2} G {g:+.2} B {b:+.2}")
 }
 
 /// A 24-bit BMP's pixels, top row first, R, G, B.
@@ -750,12 +775,13 @@ impl JudgeReport {
         let p = self.player_total();
         let mut s = format!(
             "{name}{movie}  frames {}-{last}  {}/{} judged, {equal} equal  player: largest {}, \
-             {:.2}% of pixels differ",
+             {:.2}% of pixels differ, {}",
             self.first,
             self.frames.len(),
             self.count,
             p.largest,
-            100.0 * p.share()
+            100.0 * p.share(),
+            bias(&p)
         );
         if self.outcome != JudgeOutcome::Judged {
             s.push_str(&format!("  {}", self.outcome));
@@ -1618,6 +1644,16 @@ mod tests {
         let ours = [10, 20, 30, 0, 40, 50, 61, 9, 70, 75, 90, 9, 1, 2, 3, 7];
         let d = compare_rgb(&ours, 4, &theirs, 2);
         assert_eq!((d.pixels, d.differing, d.largest), (4, 2, 5));
+        // Ours less theirs: B +1 on pixel 1, G -5 on pixel 2.
+        assert_eq!(d.signed, [0, -5, 1]);
+        assert_eq!(d.mean_signed(), [0.0, -1.25, 0.25]);
+        assert_eq!(bias(&d), "ours less RAD's R +0.00 G -1.25 B +0.25");
+        let mut two = d;
+        two.add(&d);
+        assert_eq!(
+            (two.pixels, two.differing, two.largest, two.signed),
+            (8, 4, 5, [0, -10, 2])
+        );
         assert_eq!(
             d.first,
             Some(PixelMismatch {

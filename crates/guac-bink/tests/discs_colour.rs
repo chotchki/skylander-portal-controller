@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use guac_bink::colour::{Range, rad, rgba_len, to_rgba};
-use guac_bink::harness::judge::{JudgeOptions, PixelDiff, ReferencePlanes, judge, range_name};
-use guac_bink::harness::{Verdict, dev_env};
+use guac_bink::harness::dev_env;
+use guac_bink::harness::judge::{
+    JudgeOptions, JudgeOutcome, PixelDiff, ReferencePlanes, bias, judge, range_name,
+};
 use guac_bink::{Frame, Header, Plane};
 
 fn dump_dirs() -> Vec<PathBuf> {
@@ -40,6 +42,8 @@ struct Wanted {
     range: Range,
     /// (first, count).
     runs: &'static [(u32, u32)],
+    /// Judge keyframes alone: the open reference is right on nothing else.
+    keyframes_only: bool,
 }
 
 const WANTED: [Wanted; 3] = [
@@ -51,6 +55,7 @@ const WANTED: [Wanted; 3] = [
         frames: 310,
         range: Range::Limited,
         runs: &[(0, 40), (135, 40)],
+        keyframes_only: false,
     },
     // Trap Team: KB2i at 1280 by 720, where the open reference agrees with
     // RAD (AW.2), flagged full.
@@ -61,16 +66,19 @@ const WANTED: [Wanted; 3] = [
         frames: 344,
         range: Range::Full,
         runs: &[(0, 40), (152, 40)],
+        keyframes_only: false,
     },
     // Swap Force: an unflagged KB2f, limited, keyframes only (the open
-    // reference is right on those alone, AW.2).
+    // reference is right on those alone, AW.2). Frame 0 goes in a run of two:
+    // rad-frames.sh finds no file when RAD converts a single frame.
     Wanted {
         rel: "PS3_GAME/USRDIR/archives/soul_gem_ninjini_mix_360.bk2",
         tag: "KB2f",
         size: (1280, 704),
         frames: 335,
         range: Range::Limited,
-        runs: &[(0, 1), (11, 2)],
+        runs: &[(0, 2), (11, 2)],
+        keyframes_only: true,
     },
 ];
 
@@ -122,10 +130,11 @@ fn the_exact_arithmetic_equals_rads_frames_and_the_player_is_within_the_dither()
     for w in &WANTED {
         let (path, h) = find(w);
         assert_eq!(Range::of(&h), w.range, "{}", w.rel);
-        if w.tag == "KB2f" {
+        if w.keyframes_only {
             for k in [0, 11, 12] {
                 assert_eq!(h.is_keyframe(k), Some(true), "{} frame {k}", w.rel);
             }
+            assert_eq!(h.is_keyframe(1), Some(false), "{} frame 1", w.rel);
         }
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let mut file_player = PixelDiff::default();
@@ -133,34 +142,48 @@ fn the_exact_arithmetic_equals_rads_frames_and_the_player_is_within_the_dither()
             let mut planes = ReferencePlanes::new(&path, dev_env);
             let started = Instant::now();
             let r = judge(&path, first, count, &mut planes, &opts);
-            for j in &r.frames {
-                println!("  {name} {j}");
-            }
             println!(
                 "{}  ({:.1} s)",
                 r.line(&name),
                 started.elapsed().as_secs_f64()
             );
-            if r.verdict() != Verdict::Equal || r.frames.len() != count as usize {
+            if r.outcome != JudgeOutcome::Judged || r.frames.len() != count as usize {
                 bad.push(r.line(&name));
             }
-            let p = r.player_total();
-            file_player.add(&p);
-            all_player.add(&p);
+            for j in &r.frames {
+                let judged = !w.keyframes_only || h.is_keyframe(j.frame) == Some(true);
+                let note = if judged {
+                    ""
+                } else {
+                    " (not a keyframe: not judged)"
+                };
+                println!("  {name} {j}{note}");
+                if !judged {
+                    continue;
+                }
+                if !j.exact.is_equal() {
+                    bad.push(format!("{name} {j}"));
+                }
+                file_player.add(&j.player);
+                all_player.add(&j.player);
+            }
         }
         println!(
-            "{name} {}: player over every run: largest {}, {:.2}% of {} pixels differ",
+            "{name} {}: player over every frame judged: largest {}, {:.2}% of {} pixels \
+             differ, {}",
             range_name(w.range),
             file_player.largest,
             100.0 * file_player.share(),
-            file_player.pixels
+            file_player.pixels,
+            bias(&file_player)
         );
     }
     println!(
-        "player over all runs: largest {}, {:.2}% of {} pixels differ",
+        "player over all frames judged: largest {}, {:.2}% of {} pixels differ, {}",
         all_player.largest,
         100.0 * all_player.share(),
-        all_player.pixels
+        all_player.pixels,
+        bias(&all_player)
     );
     assert!(bad.is_empty(), "runs not equal to RAD:\n{}", bad.join("\n"));
     assert!(
