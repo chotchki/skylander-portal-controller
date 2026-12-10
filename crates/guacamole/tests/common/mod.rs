@@ -1136,7 +1136,7 @@ impl Run {
         })
     }
 
-    fn request_tag(&mut self, tag: Tag) -> Result<(), Halt> {
+    pub fn request_tag(&mut self, tag: Tag) -> Result<(), Halt> {
         let files = self.files.clone();
         let handles = self.handles.clone();
         let layout = self.layout.clone();
