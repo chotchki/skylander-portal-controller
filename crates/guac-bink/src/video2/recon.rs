@@ -197,14 +197,19 @@ mod tests {
             ((3000 << 2) + 64) >> 7,
             "q 9 shifts by 2"
         );
-        // The hostile corner of section 12.1: 2049 * 13768 << 9 (intra luma
-        // row 0 at q 36) passes 32 bits. The page names 23155, which sits in
-        // row 3 and so only meets q 35's shift of 8.
+        // Section 12.1's two hostile products, both past 32 bits before the
+        // >> 7: 2049 x 13768 << 9 (intra luma row 0 at q 36), and 2049 x
+        // 23155 << 8 (row 3's largest entry, which q 35's shift of 8 meets).
         assert_eq!(
             ac_coef(2049, 13768, 36),
             ((((2049i64 * 13768) << 9) + 64) >> 7) as i32
         );
         assert_eq!(ac_coef(2049, 13768, 36), 112_842_528);
+        assert_eq!(
+            ac_coef(2049, 23155, 35),
+            ((((2049i64 * 23155) << 8) + 64) >> 7) as i32
+        );
+        assert_eq!(ac_coef(2049, 23155, 35), 94_889_190);
     }
 
     /// The +64 at its tie: 1313 << 6 (q 24) and 64 * 1313 (q 0) are 656.5

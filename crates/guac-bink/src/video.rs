@@ -198,4 +198,48 @@ mod tests {
             }
         }
     }
+
+    /// video2.md section 3's refusals reach a caller through [`open`], from a
+    /// header the container read (the spec's "refused by name" names the
+    /// alpha plane): alpha in `g` and `i`, a bit `g` doesn't list, `g`'s
+    /// doubled frame, bit 28 and bit 2 in `i`. And `i`'s slice-count bits
+    /// reach the decoder: a keyframe written with eight header words (video
+    /// flags 0x13, `slice_count[3]`, 6.1) decodes through `open`.
+    #[test]
+    fn bink2_video_flags_are_refused_through_open() {
+        for (rev, flags, name) in [
+            (b'g', 0x10 | 1 << 20, "alpha plane"),
+            (b'i', 0x10 | 1 << 20, "alpha plane"),
+            (b'g', 0x11, "does not list"),
+            (b'g', 0x10 | 1 << 28, "doubled frame"),
+            (b'i', 0x10 | 1 << 28, "does not list"),
+            (b'i', 0x14, "does not list"),
+        ] {
+            let bytes = Movie::new(Family::Bink2, rev, 32, 32)
+                .video_flags(flags)
+                .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+                .build();
+            let header = Header::read(&bytes, bytes.len() as u64).unwrap();
+            let Err(e) = open(&header) else {
+                panic!("{} {flags:#x} opened", rev as char)
+            };
+            assert_eq!((e.layer(), e.field()), (Layer::Video2, "video flags"));
+            match e.kind() {
+                Kind::Unsupported(what) => assert!(what.contains(name), "{what}"),
+                k => panic!("{k:?}"),
+            }
+        }
+        let f = Frame2::new(0x2000 | 1 << 17, vec![MbSpec::flat(0, 0, 0, 0)]);
+        let p = crate::video2::writer::packet(b'i', 32, 32, 0x13, true, &f);
+        let bytes = Movie::new(Family::Bink2, b'i', 32, 32)
+            .video_flags(0x13)
+            .frame(FrameSpec::new(true, vec![], p))
+            .build();
+        let header = Header::read(&bytes, bytes.len() as u64).unwrap();
+        let r = header.frame_range(0).unwrap();
+        let parts = header
+            .split_frame(0, &bytes[r.start as usize..r.end as usize])
+            .unwrap();
+        open(&header).unwrap().decode(parts.video(), true).unwrap();
+    }
 }

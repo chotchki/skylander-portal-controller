@@ -1233,9 +1233,11 @@ fn bink1_the_bound_holds_at_the_largest_pictures() {
 
 mod video2 {
     use super::*;
+    use guac_bink::bits::BitWriter;
     use guac_bink::container::MAX_DIMENSION;
     use guac_bink::video2::writer::{self, FrameSpec as Frame2, MbSpec, PlaneSpec, Vectors};
-    use guac_bink::video2::{Decoder, heap_bound};
+    use guac_bink::video2::{Decoder, Geometry, heap_bound};
+    use guac_bink::{Error, Frame, Layer, VideoDecoder};
 
     /// A seed movie's parts: its header's revision, size and video flags,
     /// and each frame's video packet with its keyframe bit.
@@ -1274,10 +1276,48 @@ mod video2 {
         fn decoder(&self) -> Decoder {
             Decoder::new(self.rev, self.w, self.h, self.vf).unwrap()
         }
+
+        /// A decoder through the player's path: the container's header, then
+        /// [`video::open`].
+        fn open(&self) -> Box<dyn VideoDecoder> {
+            let movie = self.movie(None);
+            video::open(&Header::read(&movie, movie.len() as u64).unwrap()).unwrap()
+        }
+
+        fn name(&self) -> String {
+            format!(
+                "{} {}x{} vf {:#x}",
+                self.rev as char, self.w, self.h, self.vf
+            )
+        }
     }
 
     fn seeds() -> Vec<Vec<u8>> {
         seed_parts().iter().map(|s| s.movie(None)).collect()
+    }
+
+    /// Streams of six packets, K1 M1 M2 K2 M3 M4 ([`writer::seed_stream`]),
+    /// in the shapes the contract tests need: `g` of two slices, of one (32
+    /// by 32) and padded both ways, `i` with two, three and eight slices
+    /// (video flags 0x10, 0x11, 0x13), every `i` frame with both edge maps.
+    fn stream_seeds() -> Vec<Seed> {
+        [
+            (b'g', 64, 128, 0x10),
+            (b'g', 32, 32, 0x10),
+            (b'g', 72, 150, 0x10),
+            (b'i', 80, 72, 0x10),
+            (b'i', 64, 128, 0x11),
+            (b'i', 96, 160, 0x13),
+        ]
+        .into_iter()
+        .map(|(rev, w, h, vf)| Seed {
+            rev,
+            w,
+            h,
+            vf,
+            packets: writer::seed_stream(rev, w, h, vf),
+        })
+        .collect()
     }
 
     /// Seed movies from the writer: `g` and `i`, keyframes with DC and AC,
@@ -1350,10 +1390,27 @@ mod video2 {
 
     /// What one pass decoded: inter frames handed to the decoder, and how
     /// many of them it decoded.
-    #[derive(Default)]
+    #[derive(Debug, Default, Clone, Copy)]
     struct Tally {
         inter: usize,
         inter_ok: usize,
+    }
+
+    impl std::ops::AddAssign for Tally {
+        fn add_assign(&mut self, t: Tally) {
+            self.inter += t.inter;
+            self.inter_ok += t.inter_ok;
+        }
+    }
+
+    /// A pass reached the decoder: at least `inter` inter frames handed
+    /// over and `inter_ok` of them decoded (AW.131's floors, for Bink 2).
+    fn assert_reached(what: &str, t: Tally, inter: usize, inter_ok: usize) {
+        println!("{what}: {t:?}");
+        assert!(
+            t.inter >= inter && t.inter_ok >= inter_ok,
+            "{what}: {t:?}, floors inter {inter}, decoded {inter_ok}"
+        );
     }
 
     /// One caller's pass: the header, the decoder, every frame the input
@@ -1426,6 +1483,7 @@ mod video2 {
     /// cut, which mostly decode without a refusal).
     #[test]
     fn every_zeroed_tail_of_every_packet() {
+        let mut total = Tally::default();
         for (i, movie) in seeds().iter().enumerate() {
             let h = Header::read(movie, movie.len() as u64).unwrap();
             for f in h.frames() {
@@ -1435,10 +1493,14 @@ mod video2 {
                     let mut short = movie[..cut].to_vec();
                     short.extend(std::iter::repeat_n(0, e - cut));
                     short.extend_from_slice(&movie[e..]);
-                    check(&short).unwrap_or_else(|e| panic!("seed {i} cut at {cut}: {e}"));
+                    total += check(&short).unwrap_or_else(|e| panic!("seed {i} cut at {cut}: {e}"));
                 }
             }
         }
+        // Measured 2026-12-11: 1,384 inter frames handed over, 1,024 decoded
+        // (deterministic); a pass that stops before the frames, or zeroing
+        // that starts at the header, falls under half.
+        assert_reached("zeroed tails", total, 692, 512);
     }
 
     /// Each frame's planes, or the field its refusal names.
@@ -1461,16 +1523,19 @@ mod video2 {
 
     /// Every frame cut short at every byte (a true truncation, packet[..cut],
     /// sections 5 and 17): through the container with the heap bound (an odd
-    /// cut padded to even, [`Seed::movie`]), and directly. The cut frame is refused or decodes to the whole packet's
-    /// frame; the frame after it then decodes as if the cut frame had never
-    /// come (refused) or had come whole (decoded), since a refused frame
-    /// keeps the reference. Across the cuts each of the four refusals a
+    /// cut padded to even, [`Seed::movie`]), and directly. The cut frame is
+    /// refused or decodes to the whole packet's frame; the frame after it
+    /// then decodes as if the cut frame had never come (refused) or had come
+    /// whole (decoded), since a refused frame keeps the reference. Over the
+    /// seed movies and the six-packet streams, each of the four refusals a
     /// short packet can meet (its header words, a macroblock, a slice start,
-    /// an edge map) happens at least once.
+    /// an edge map) happens at least once on a frame after the first, where
+    /// a reference exists for a refusal to keep or lose.
     #[test]
     fn every_truncation_of_every_packet() {
         let mut seen = std::collections::BTreeMap::<&str, usize>::new();
-        for (i, s) in seed_parts().iter().enumerate() {
+        let mut total = Tally::default();
+        for (i, s) in seed_parts().iter().chain(&stream_seeds()).enumerate() {
             let n = s.packets.len();
             for f in 0..n {
                 let (whole, key) = (&s.packets[f].0, s.packets[f].1);
@@ -1482,7 +1547,7 @@ mod video2 {
                 let (next_skipped, next_whole) = (next(true), next(false));
                 for cut in 0..whole.len() {
                     let short = &whole[..cut];
-                    check(&s.movie(Some((f, short))))
+                    total += check(&s.movie(Some((f, short))))
                         .unwrap_or_else(|e| panic!("seed {i} frame {f} cut at {cut}: {e}"));
                     let mut d = s.decoder();
                     for k in 0..f {
@@ -1491,7 +1556,8 @@ mod video2 {
                     let got = planes(d.decode_packet(short, key));
                     match &got {
                         Ok(_) => assert_eq!(got, full, "seed {i} frame {f} cut at {cut}"),
-                        Err(field) => *seen.entry(field).or_default() += 1,
+                        Err(field) if f > 0 => *seen.entry(field).or_default() += 1,
+                        Err(_) => {}
                     }
                     if f + 1 < n {
                         let after =
@@ -1506,18 +1572,23 @@ mod video2 {
                 }
             }
         }
+        println!("refused after the first frame: {seen:?}");
         for field in ["packet header", "macroblock", "slice start", "edge map"] {
             assert!(
                 seen.contains_key(field),
-                "no cut refused at the {field}: {seen:?}"
+                "no cut after the first frame refused at the {field}: {seen:?}"
             );
         }
+        // Measured 2026-12-11 through the container: 18,566 inter frames
+        // handed over, 13,404 decoded (deterministic).
+        assert_reached("truncations through the container", total, 9_000, 6_500);
     }
 
     #[test]
     fn mutated_movies() {
         let seeds = seeds();
         let mut rng = Rng(0x5eed_0b02);
+        let mut total = Tally::default();
         for case in 0..cases(4_096) {
             let which = rng.below(seeds.len());
             let mut input = seeds[which].clone();
@@ -1532,8 +1603,12 @@ mod video2 {
             if rng.below(8) == 0 {
                 mutate(&mut rng, &mut input);
             }
-            check(&input).unwrap_or_else(|e| panic!("case {case} of seed {which}: {e}"));
+            total += check(&input).unwrap_or_else(|e| panic!("case {case} of seed {which}: {e}"));
         }
+        // Measured 2026-12-11: 7,890 inter frames handed over and 3,727
+        // decoded over 4,096 cases; flips that miss the packets (landing on
+        // the header) fall far under.
+        assert_reached("mutated movies", total, cases(4_096), cases(4_096) / 2);
     }
 
     /// Random packets behind a real header, shaped so most reach the
@@ -1642,5 +1717,297 @@ mod video2 {
             peak * 10 >= bound * 9,
             "peaked at {peak}, under 90 % of {bound}"
         );
+    }
+
+    // ---- The seam's contracts through the trait (AW.130, AW.54) ----
+
+    /// A decode's answer as it can be compared: the frame, padding included
+    /// (the padding is reference too), or the refusal's layer, field and
+    /// text.
+    type Out = Result<Frame, (Layer, &'static str, String)>;
+
+    fn out(r: Result<&Frame, Error>) -> Out {
+        r.cloned()
+            .map_err(|e| (e.layer(), e.field(), e.to_string()))
+    }
+
+    /// The packets each refusal site of sections 6, 10, 15.5 and 17 turns
+    /// away, built from a stream's own packets, with the field each refusal
+    /// names: a packet shorter than its header words (inter and key), flag
+    /// 13 clear, the flag its revision refuses (16 in `g`, 18 in `i`), the
+    /// last macroblock's quantiser past 36 (inter and key), cuts inside slice
+    /// 1 and inside the last slice, slice 1 whole and slice 2's boundary past
+    /// the end, and in `i` an edge-map run past the lines left in either map
+    /// and maps cut at the header words.
+    fn bad_packets(s: &Seed) -> Vec<(Vec<u8>, bool, &'static str)> {
+        let geo = Geometry::new(s.w as usize, s.h as usize);
+        let n = geo.mbw * geo.mbh;
+        let words = s.decoder().packet_words();
+        let head = 4 * words;
+        let (m1, k2) = (&s.packets[1].0, &s.packets[3].0);
+        let mut out = vec![
+            (m1[..head - 1].to_vec(), false, "packet header"),
+            (k2[..3].to_vec(), true, "packet header"),
+        ];
+        let with_flags = |p: &[u8], f: u32| {
+            let mut p = p.to_vec();
+            p[..4].copy_from_slice(&f.to_le_bytes());
+            p
+        };
+        let f1 = u32::from_le_bytes(m1[..4].try_into().unwrap());
+        out.push((with_flags(m1, f1 & !(1 << 13)), false, "frame flags"));
+        let refused = if s.rev == b'g' { 1 << 16 } else { 1 << 18 };
+        out.push((with_flags(m1, f1 | refused), false, "frame flags"));
+        let frame = |key: bool, mbs, salt| {
+            writer::packet(
+                s.rev,
+                s.w,
+                s.h,
+                s.vf,
+                key,
+                &writer::seed_frame(s.rev, s.w, s.h, mbs, salt),
+            )
+        };
+        // The last macroblock adds 21 to a predicted quantiser of 16 (or of
+        // the keyframe's 23): past 36 after every other macroblock decoded.
+        let mut q = writer::seed_inter(n, 1);
+        q[n - 1] = MbSpec::flat(21, 0, 0, 0);
+        out.push((frame(false, q, 1), false, "quantiser"));
+        let mut q = writer::seed_key(n, 3);
+        q[n - 1] = MbSpec::flat(21, 0, 0, 0);
+        out.push((frame(true, q, 3), true, "quantiser"));
+        let mut d = s.decoder();
+        d.decode_packet(&s.packets[0].0, true).unwrap();
+        d.decode_packet(m1, false).unwrap();
+        let bits = d.frame_bits().clone();
+        let mid = |a: u64, b: u64| ((a + b) / 2 / 8) as usize;
+        out.push((
+            m1[..mid(bits.slice_starts[0], bits.slice_ends[0])].to_vec(),
+            false,
+            "macroblock",
+        ));
+        let last = bits.slice_starts.len() - 1;
+        if last > 0 {
+            out.push((
+                m1[..mid(bits.slice_starts[last], bits.slice_ends[last])].to_vec(),
+                false,
+                "macroblock",
+            ));
+            // A cut short of slice 2's boundary: one ending on it would start
+            // slice 2 at the packet's end, not past it.
+            let end1 = bits.slice_ends[0];
+            if end1.div_ceil(8) * 8 < end1.div_ceil(32) * 32 {
+                out.push((
+                    m1[..end1.div_ceil(8) as usize].to_vec(),
+                    false,
+                    "slice start",
+                ));
+            }
+        }
+        let mut d = s.decoder();
+        d.decode_packet(k2, true).unwrap();
+        let kb = d.frame_bits().clone();
+        out.push((
+            k2[..mid(kb.slice_starts[0], kb.slice_ends[0])].to_vec(),
+            true,
+            "macroblock",
+        ));
+        if s.rev == b'i' {
+            // 15.5's coded form: a run of 0s whose 4-bit length 15 asks for
+            // 6 + 15 lines where fewer are left, in the horizontal map, then
+            // with the horizontal direction off in the vertical one.
+            for (flags, field, lines) in [
+                (0x3_2000, "horizontal edge map", geo.h16 / 8),
+                (0x3_2000 | 1 << 15, "vertical edge map", geo.pw / 8),
+            ] {
+                let mut w = BitWriter::new();
+                w.put(32, flags);
+                for _ in 1..words {
+                    w.put(32, 0);
+                }
+                for b in [1, 1, 0, 1, 1, 1, 1] {
+                    w.put_bit(b == 1);
+                }
+                if lines < 21 {
+                    out.push((w.finish_words(), false, field));
+                }
+            }
+            out.push((with_flags(&m1[..head], f1 | 1 << 16), false, "edge map"));
+        }
+        out
+    }
+
+    /// AW.130 at each refusal site, for `g` and `i`, through the trait
+    /// (video2.md sections 16 and 17): a keyframe (and an inter frame), the
+    /// refused packet, then the stream's next packets, each equal to a
+    /// decoder's that never saw the refused one. Every site is met on both
+    /// revisions, the edge maps' on `i`.
+    #[test]
+    fn a_refused_packet_at_each_site_leaves_the_next_as_if_it_never_came() {
+        let mut seen = std::collections::BTreeMap::<(u8, &str), usize>::new();
+        for s in stream_seeds() {
+            let p = &s.packets;
+            for (bad, bad_key, field) in bad_packets(&s) {
+                for before in [1usize, 2] {
+                    let mut saw = s.open();
+                    let mut never = s.open();
+                    for (pk, k) in &p[..before] {
+                        out(saw.decode(pk, *k)).unwrap();
+                        out(never.decode(pk, *k)).unwrap();
+                    }
+                    let Err(e) = out(saw.decode(&bad, bad_key)) else {
+                        panic!("{}: the {field} packet decoded", s.name())
+                    };
+                    assert_eq!((e.0, e.1), (Layer::Video2, field), "{}: {}", s.name(), e.2);
+                    *seen.entry((s.rev, field)).or_default() += 1;
+                    for (i, (pk, k)) in p.iter().enumerate().skip(before) {
+                        let (a, b) = (out(saw.decode(pk, *k)), out(never.decode(pk, *k)));
+                        assert!(
+                            b.is_ok() && a == b,
+                            "{}: frame {i} after a refused {field} packet (after {before}): {:?}",
+                            s.name(),
+                            a.err().or(b.err())
+                        );
+                    }
+                }
+            }
+        }
+        println!("{seen:?}");
+        for rev in *b"gi" {
+            for field in [
+                "packet header",
+                "frame flags",
+                "quantiser",
+                "macroblock",
+                "slice start",
+            ] {
+                assert!(seen.contains_key(&(rev, field)), "{} {field}", rev as char);
+            }
+        }
+        for field in ["horizontal edge map", "vertical edge map", "edge map"] {
+            assert!(seen.contains_key(&(b'i', field)), "i {field}");
+        }
+    }
+
+    /// AW.130's property: random bit flips (and a cut one case in four) of
+    /// any packet after the first, through the trait. Each refused one is
+    /// followed by the stream's later packets, every one equal to a decoder's
+    /// that never saw the refused packet. At least one case in four is
+    /// refused, and the frames compared after a refusal reach a floor, so the
+    /// property can't pass with nothing refused or nothing after it.
+    #[test]
+    fn a_mutated_packet_refused_mid_stream_leaves_the_rest_as_if_it_never_came() {
+        let mut rng = Rng(0x5eed_0b30);
+        let (mut cases_run, mut refused, mut compared) = (0, 0, 0);
+        for s in stream_seeds() {
+            let p = &s.packets;
+            for _ in 0..cases(400) {
+                let at = 1 + rng.below(p.len() - 1);
+                let mut bad = p[at].0.clone();
+                for _ in 0..1 + rng.below(6) {
+                    let byte = rng.below(bad.len());
+                    bad[byte] ^= 1 << rng.below(8);
+                }
+                if rng.below(4) == 0 {
+                    let cut = rng.below(bad.len());
+                    bad.truncate(cut);
+                }
+                cases_run += 1;
+                let mut saw = s.open();
+                let mut never = s.open();
+                for (pk, k) in &p[..at] {
+                    out(saw.decode(pk, *k)).unwrap();
+                    out(never.decode(pk, *k)).unwrap();
+                }
+                if saw.decode(&bad, p[at].1).is_ok() {
+                    continue;
+                }
+                refused += 1;
+                for (i, (pk, k)) in p.iter().enumerate().skip(at + 1) {
+                    let (a, b) = (out(saw.decode(pk, *k)), out(never.decode(pk, *k)));
+                    assert!(
+                        b.is_ok() && a == b,
+                        "{}: frame {i} after a refused mutation of packet {at}",
+                        s.name()
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        println!("refused {refused} of {cases_run}, {compared} frames compared after them");
+        // Measured 2026-12-11: 1,540 of 2,400 refused, 3,105 frames compared
+        // after them.
+        assert!(refused * 4 >= cases_run, "{refused} of {cases_run} refused");
+        assert!(
+            compared * 8 >= cases_run * 5,
+            "{compared} frames compared after a refusal in {cases_run} cases"
+        );
+    }
+
+    /// Sections 16 and 17 through the trait: a fresh decoder refuses an inter
+    /// frame by name, and after that refusal (and after a refused first
+    /// keyframe) a keyframe decodes and the stream goes on as a fresh
+    /// decoder's that saw neither.
+    #[test]
+    fn a_fresh_decoder_refuses_an_inter_frame_by_name_and_goes_on_after_a_keyframe() {
+        for s in stream_seeds() {
+            let p = &s.packets;
+            let mut d = s.open();
+            let e = d.decode(&p[1].0, false).unwrap_err();
+            assert_eq!((e.layer(), e.field()), (Layer::Video2, "reference"), "{e}");
+            assert!(matches!(e.kind(), Kind::Inconsistent(_)), "{e}");
+            let mut clean = s.open();
+            for (i, (pk, k)) in p.iter().enumerate() {
+                let (a, b) = (out(d.decode(pk, *k)), out(clean.decode(pk, *k)));
+                assert!(b.is_ok() && a == b, "{}: frame {i}", s.name());
+            }
+            let mut d = s.open();
+            assert!(d.decode(&p[0].0[..p[0].0.len() / 2], true).is_err());
+            let e = d.decode(&p[1].0, false).unwrap_err();
+            assert_eq!(e.field(), "reference", "{e}");
+            let mut clean = s.open();
+            for (i, (pk, k)) in p.iter().enumerate().skip(3) {
+                let (a, b) = (out(d.decode(pk, *k)), out(clean.decode(pk, *k)));
+                assert!(
+                    b.is_ok() && a == b,
+                    "{}: frame {i} after a refused first keyframe",
+                    s.name()
+                );
+            }
+        }
+    }
+
+    /// Seeking through the trait (video.rs: a Bink 2 decoder carries on after
+    /// a seek to a keyframe, video2.md sections 7 and 16). One decoder from
+    /// [`video::open`], told the keyframe bit, gives the frames of the decode
+    /// from the start: playing on into K2, starting at K2, going back to K1
+    /// from the end, then K2 again, and seeking to K2 after a refused frame.
+    #[test]
+    fn a_reused_decoder_seeking_to_a_keyframe_gives_the_decode_from_the_start() {
+        for s in stream_seeds() {
+            let p = &s.packets;
+            let mut a = s.open();
+            let full: Vec<Frame> = p
+                .iter()
+                .map(|(pk, k)| a.decode(pk, *k).unwrap().clone())
+                .collect();
+            let check = |d: &mut Box<dyn VideoDecoder>, frames: std::ops::Range<usize>, what| {
+                for i in frames {
+                    let f = d.decode(&p[i].0, p[i].1).unwrap();
+                    assert!(*f == full[i], "{}: {what}, frame {i}", s.name());
+                }
+            };
+            let mut d = s.open();
+            check(&mut d, 0..2, "start");
+            check(&mut d, 3..6, "forward seek to K2");
+            let mut d = s.open();
+            check(&mut d, 3..6, "start at K2");
+            check(&mut d, 0..6, "back to K1");
+            check(&mut d, 3..6, "back to K2 at the end");
+            let mut d = s.open();
+            check(&mut d, 0..2, "start");
+            assert!(d.decode(&p[2].0[..p[2].0.len() / 2], false).is_err());
+            check(&mut d, 3..6, "a seek after a refusal");
+        }
     }
 }

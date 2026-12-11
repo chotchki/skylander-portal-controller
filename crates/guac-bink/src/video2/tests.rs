@@ -243,9 +243,11 @@ fn frame_flags_the_page_refuses_or_ignores() {
         matches!(e.kind(), Kind::Unsupported(w) if w.contains("16")),
         "{e}"
     );
-    // Bits 8-12 and 19-31 are ignored, and 17 and 18 in g.
+    // Bits 8-12 and 19-31 are ignored, and 17 and 18 in g (6.2's Rules).
     with(&mut p, PLAIN | 0x1f00 | 0xfff8_0000 | 3 << 17);
     d.decode_packet(&p, true).unwrap();
+    // 6.2's Rules and section 17 refuse 18 in i: RAD neither ignores it nor
+    // decodes it j's way (V19).
     let mut d = decoder(b'i', 32, 32);
     let mut p = key(b'i', 32, 32, PLAIN, vec![MbSpec::flat(0, 0, 0, 0)]);
     with(&mut p, PLAIN | 1 << 18);
@@ -254,6 +256,41 @@ fn frame_flags_the_page_refuses_or_ignores() {
         matches!(e.kind(), Kind::Unsupported(w) if w.contains("18")),
         "{e}"
     );
+}
+
+/// Section 17 takes the sizes from container.md (1 to 4096 each way): a
+/// direct caller's size out of range is refused a side at a time, naming the
+/// side and the value refused, as the container does.
+#[test]
+fn a_size_out_of_range_is_refused_naming_its_side() {
+    for (w, h, field, value) in [
+        (0, 100, "width", 0),
+        (100, 0, "height", 0),
+        (0, 0, "width", 0),
+        (5000, 100, "width", 5000),
+        (100, 5000, "height", 5000),
+        (4097, 4096, "width", 4097),
+        (4096, 4097, "height", 4097),
+    ] {
+        for rev in *b"gi" {
+            let Err(e) = Decoder::new(rev, w, h, 0x10) else {
+                panic!("{w} by {h} opened")
+            };
+            assert_eq!(e.field(), field, "{w} by {h}");
+            assert_eq!(
+                e.kind(),
+                &Kind::OutOfRange {
+                    value,
+                    min: 1,
+                    max: 4096
+                },
+                "{w} by {h}"
+            );
+        }
+    }
+    for (w, h) in [(1, 1), (4096, 4096), (1, 4096), (4096, 1)] {
+        assert!(Decoder::new(b'g', w, h, 0x10).is_ok(), "{w} by {h}");
+    }
 }
 
 #[test]
@@ -926,7 +963,8 @@ fn slices_start_their_predictions_afresh() {
 /// -487], every column flat, >> 6. The next MB's block 0 (q 8 again) codes
 /// 10 at scan 2 (raster 8, 1432): 448 down the first column, so 8224 + [532,
 /// 448, 308, 112, ...] >> 6 down every column, and nothing of the first
-/// block's 410 left in the coefficients (12.1: an array of the block's own).
+/// block's 410 left in the coefficients (12.1: a coded block's array starts
+/// at zero).
 #[test]
 fn an_intra_block_with_ac_reaches_its_pixels() {
     let ac = |scan: usize| PlaneSpec {
@@ -2219,6 +2257,44 @@ fn a_refused_frame_keeps_the_reference() {
         .unwrap();
     assert_eq!(px(f, 0, 9, 9), ref_px(&r, &geo, 0, 9, 9));
     assert_eq!(px(f, 0, 25, 3), ref_px(&r, &geo, 0, 25, 3));
+}
+
+/// `frame_bits` describes the last frame that decoded (sections 16 and 17: a
+/// refused frame is no decoded predecessor). A refusal inside the slices (a
+/// cut in slice 1, a cut in the last slice, the last macroblock's quantiser
+/// past 36) leaves the keyframe's record whole: two slices of `g` 72 by 150
+/// and eight of `i` 96 by 160 at video flags 0x13.
+#[test]
+fn a_refusal_in_the_slices_keeps_the_last_decoded_record() {
+    for (rev, w, h, vf) in [(b'g', 72u32, 150u32, 0x10u32), (b'i', 96, 160, 0x13)] {
+        let s = writer::seed_stream(rev, w, h, vf);
+        let (k1, m1) = (&s[0].0, &s[1].0);
+        let mut d = Decoder::new(rev, w, h, vf).unwrap();
+        d.decode_packet(k1, true).unwrap();
+        let k1_bits = d.frame_bits().clone();
+        d.decode_packet(m1, false).unwrap();
+        let m1_bits = d.frame_bits().clone();
+        assert_ne!(k1_bits, m1_bits);
+        let last = m1_bits.slice_starts.len() - 1;
+        assert!(last > 0, "{}: more than one slice", rev as char);
+        let mid = |k: usize| ((m1_bits.slice_starts[k] + m1_bits.slice_ends[k]) / 2 / 8) as usize;
+        let geo = Geometry::new(w as usize, h as usize);
+        let n = geo.mbw * geo.mbh;
+        let mut q = writer::seed_inter(n, 1);
+        q[n - 1] = MbSpec::flat(21, 0, 0, 0);
+        let quantiser = writer::packet(rev, w, h, vf, false, &writer::seed_frame(rev, w, h, q, 1));
+        for (bad, field) in [
+            (&m1[..mid(0)], "macroblock"),
+            (&m1[..mid(last)], "macroblock"),
+            (&quantiser[..], "quantiser"),
+        ] {
+            let mut d = Decoder::new(rev, w, h, vf).unwrap();
+            d.decode_packet(k1, true).unwrap();
+            let e = d.decode_packet(bad, false).unwrap_err();
+            assert_eq!(e.field(), field, "{}", rev as char);
+            assert_eq!(d.frame_bits(), &k1_bits, "{} {field}", rev as char);
+        }
+    }
 }
 
 /// SKIP stores (0, 0) over whatever the quadrant held in an earlier frame,

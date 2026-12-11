@@ -35,10 +35,10 @@ pub mod flags {
     pub const EDGE_MAPS: u32 = 1 << 16;
     /// Vectors leaving the picture are clamped (revision `i`).
     pub const CLAMP: u32 = 1 << 17;
-    /// Revision `j`'s switch (6.2's table gives it to `j` alone), never on the
-    /// discs (V2): refused in `i`, ignored in `g`. Neither 6.2's rules nor
-    /// section 17 name the `i` case; the refusal is the reading that guesses
-    /// nothing (20 item 5) and stays open as a page question (openspec AW.105).
+    /// Revision `j`'s switch (6.2's table), never on the discs (V2). Ignored
+    /// in `g`; refused in `i` by 6.2's Rules line and section 17, since RAD's
+    /// converter neither ignores it nor decodes it `j`'s way (V19). What RAD
+    /// parses under it is the page's `OPEN:` (openspec AW.105).
     pub const J_ONLY: u32 = 1 << 18;
 }
 
@@ -217,7 +217,8 @@ struct State {
     h_off: Vec<bool>,
     v_off: Vec<bool>,
     /// One macroblock's coefficients: Y blocks 0-15 in coding order, C1 16-19,
-    /// C2 20-23. Zeroed after use.
+    /// C2 20-23. Zeroed after use, since a coded block's array starts at zero
+    /// (12.1).
     coef: Vec<[i32; 64]>,
     level: [i32; 24],
     count: [u8; 24],
@@ -331,7 +332,11 @@ pub struct Decoder {
     last_edge: LastEdge,
     padding: PaddingQuadrant,
     frame_filters: bool,
+    /// The last decoded frame's record, and the one being written: swapped
+    /// in once a frame's slices all decode, so a refusal leaves the record
+    /// whole (no allocation a frame, a few slices' words each).
     bits: FrameBits,
+    next: FrameBits,
 }
 
 impl Decoder {
@@ -370,15 +375,19 @@ impl Decoder {
                 Kind::Unsupported("video flag bits video2.md does not list"),
             ));
         }
-        if width == 0 || height == 0 || width > 4096 || height > 4096 {
-            return Err(err(
-                "picture size",
-                Kind::OutOfRange {
-                    value: i64::from(width.max(height)),
-                    min: 1,
-                    max: 4096,
-                },
-            ));
+        // Section 17 takes the sizes from container.md: each side on its own.
+        let max = crate::container::MAX_DIMENSION;
+        for (field, v) in [("width", width), ("height", height)] {
+            if !(1..=max).contains(&v) {
+                return Err(err(
+                    field,
+                    Kind::OutOfRange {
+                        value: i64::from(v),
+                        min: 1,
+                        max: i64::from(max),
+                    },
+                ));
+            }
         }
         let geo = Geometry::new(width as usize, height as usize);
         let words = packet_words(rev, video_flags);
@@ -395,6 +404,7 @@ impl Decoder {
             padding: PaddingQuadrant::FollowRule,
             frame_filters: true,
             bits: FrameBits::default(),
+            next: FrameBits::default(),
         })
     }
 
@@ -417,7 +427,8 @@ impl Decoder {
     }
 
     /// Where the last decoded frame's slices started and its macroblocks
-    /// ended, in bits from the packet's start.
+    /// ended, in bits from the packet's start. A refused frame leaves it as
+    /// it was.
     pub fn frame_bits(&self) -> &FrameBits {
         &self.bits
     }
@@ -487,8 +498,8 @@ impl Decoder {
                 Kind::Unsupported("edge maps (flag 16) in revision g"),
             ));
         }
-        // 6.2's table gives flag 18 to `j`; what `i` does with it is unmeasured
-        // and unstated (openspec AW.105).
+        // 6.2's Rules and section 17 refuse flag 18 in `i` (V19); what RAD
+        // parses under it is the page's `OPEN:`.
         if self.rev == Revision::I && flags & flags::J_ONLY != 0 {
             return Err(err(
                 "frame flags",
@@ -524,8 +535,8 @@ impl Decoder {
                 return Err(err("edge map", Kind::Truncated).at_bit(r.len_bits()));
             }
         }
-        self.bits.slice_starts.clear();
-        self.bits.slice_ends.clear();
+        self.next.slice_starts.clear();
+        self.next.slice_ends.clear();
         for k in 0..self.slices.len() - 1 {
             let (first, end) = (self.slices[k], self.slices[k + 1]);
             if first >= end {
@@ -538,7 +549,7 @@ impl Decoder {
             if r.pos() > r.len_bits() {
                 return Err(err("slice start", Kind::Truncated).at_bit(r.pos()));
             }
-            self.bits.slice_starts.push(r.pos());
+            self.next.slice_starts.push(r.pos());
             for y in first..end {
                 let mut row = Row {
                     hist: [0; 6],
@@ -558,9 +569,11 @@ impl Decoder {
                     }
                 }
             }
-            self.bits.slice_ends.push(r.pos());
+            self.next.slice_ends.push(r.pos());
         }
-        self.bits.end = r.pos();
+        self.next.end = r.pos();
+        // Every refusal is behind: the record is this frame's from here.
+        std::mem::swap(&mut self.bits, &mut self.next);
         if self.frame_filters {
             st.filters(&geo, flags, maps, self.last_edge);
         }

@@ -392,6 +392,101 @@ fn put_mb(w: &mut BitWriter, row: &mut Row, key: bool, mb: &MbSpec) {
     }
 }
 
+/// A seed keyframe's macroblocks: DC levels in every block, two AC levels in
+/// one luma block a macroblock (the codebook bit alternating), `salt` moving
+/// the levels and the first quantiser so no two keyframes are alike.
+pub fn seed_key(n: usize, salt: usize) -> Vec<MbSpec> {
+    (0..n)
+        .map(|i| MbSpec::Intra {
+            dq: if i == 0 { 4 + salt as i32 } else { 0 },
+            planes: [
+                PlaneSpec {
+                    dc: Some(
+                        (0..16)
+                            .map(|k| ((k * 5 + i * 3 + salt) % 9) as i32 - 4)
+                            .collect(),
+                    ),
+                    ac: vec![((i + salt) % 16, vec![(1, 3), (9, -7)])],
+                    codebook: (i + salt).is_multiple_of(2),
+                    reuse: false,
+                },
+                PlaneSpec::dc(&[1, -1, (salt % 3) as i32, 0]),
+                PlaneSpec::dc(&[0, 2, -2, (salt % 2) as i32]),
+            ],
+        })
+        .collect()
+}
+
+/// A seed inter frame's macroblocks: SKIP, MOTION of four vectors, RESIDUAL,
+/// INTRA and MOTION of one vector in turn, `salt` shifting the turn and the
+/// vectors.
+pub fn seed_inter(n: usize, salt: usize) -> Vec<MbSpec> {
+    (0..n)
+        .map(|i| match (i + salt) % 5 {
+            0 => MbSpec::Skip,
+            1 => MbSpec::Motion(Vectors::Four([
+                [3 + salt as i32, -1],
+                [9, 2],
+                [-9, salt as i32],
+                [1, 7],
+            ])),
+            2 => MbSpec::Residual {
+                vectors: Vectors::One([-5, 6 - salt as i32]),
+                dq: 1,
+                luma: PlaneSpec {
+                    dc: Some(vec![2; 16]),
+                    ac: vec![(3, vec![(5, 7)])],
+                    codebook: false,
+                    reuse: false,
+                },
+                chroma: Some([PlaneSpec::dc(&[1, 1, 1, 1]), PlaneSpec::default()]),
+            },
+            3 => MbSpec::flat(0, 1, salt as i32, -1),
+            _ => MbSpec::Motion(Vectors::One([salt as i32 * 3 - 4, 5])),
+        })
+        .collect()
+}
+
+/// A seed frame of these macroblocks: the discs' most common flags words
+/// (`g` 0x2018, `i` 0x32018, so `i` carries both edge maps), and in `i` maps
+/// that `salt` moves.
+pub fn seed_frame(rev: u8, width: u32, height: u32, mbs: Vec<MbSpec>, salt: usize) -> FrameSpec {
+    let geo = Geometry::new(width as usize, height as usize);
+    let mut f = FrameSpec::new(if rev == b'g' { 0x2018 } else { 0x32018 }, mbs);
+    if rev == b'i' {
+        f.h_map = (0..geo.h16 / 8).map(|l| (l + salt) % 3 == 1).collect();
+        f.v_map = (0..geo.pw / 8).map(|l| (l + salt) % 4 == 2).collect();
+    }
+    f
+}
+
+/// Six packets with their keyframe bits, K1 M1 M2 K2 M3 M4, each keyframe and
+/// inter frame of its own salt: a stream with a second keyframe to seek to,
+/// for the decoder seam's contracts (openspec AW.130) and seeking.
+pub fn seed_stream(rev: u8, width: u32, height: u32, video_flags: u32) -> Vec<(Vec<u8>, bool)> {
+    let geo = Geometry::new(width as usize, height as usize);
+    let n = geo.mbw * geo.mbh;
+    [
+        (true, 0),
+        (false, 1),
+        (false, 2),
+        (true, 3),
+        (false, 4),
+        (false, 0),
+    ]
+    .into_iter()
+    .map(|(key, salt)| {
+        let mbs = if key {
+            seed_key(n, salt)
+        } else {
+            seed_inter(n, salt)
+        };
+        let f = seed_frame(rev, width, height, mbs, salt);
+        (packet(rev, width, height, video_flags, key, &f), key)
+    })
+    .collect()
+}
+
 /// Two whole movies (video flags 0x10) that the open reference's two
 /// reproducible faults change, for the harness's tests of what it measures:
 ///
