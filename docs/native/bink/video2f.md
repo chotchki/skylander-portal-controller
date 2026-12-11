@@ -1,11 +1,11 @@
 # Bink 2 video: revision `f`, the float bitstream (`KB2f`)
 
-Draft 2, 2026-12-10. The bitstream of the 18 `KB2f` files on the discs, written so that a decoder built from this
+Draft 3, 2026-12-11. The bitstream of the 18 `KB2f` files on the discs, written so that a decoder built from this
 page, plus the sections of the `g`/`i` page ([video2.md](video2.md)) it names as shared, decodes them; how close
-that gets to RAD is [section 12](#12-verification-record): a prototype written from it equals RAD pixel for pixel on
-every one of the 738 frames of the three test cinematics (`0x20` frames included) and the reference binary's planes
-on all 15 of their keyframes. What is still open is in [section 13](#13-open-items-ranked). Tables are in
-[tables/video2f.tables](tables/video2f.tables) (`code` names here); a script extracted every one from the
+that gets to RAD is [section 12](#12-verification-record): the decoder written from draft 2 (openspec AW.14) equals
+RAD pixel for pixel on every frame of 13 of the 18 files, and on the other five it left RAD only at 7.1's last step,
+which this draft restates from a probe (F11). What is still open is in [section 13](#13-open-items-ranked). Tables
+are in [tables/video2f.tables](tables/video2f.tables) (`code` names here); a script extracted every one from the
 ffmpeg-devel patch and checked those the wiki lists against it (all agree), except the two smoother tables, which
 come from this page's probes (7.1).
 
@@ -13,9 +13,9 @@ The patch's `[ffmpeg-devel:bink2f.c]` (LGPL-2.1-or-later, the 2020-03-20 revisio
 description of `f`, and ByroRedux covers no `f` at all; sources and tags are otherwise the `g`/`i` page's
 ([its section 0](video2.md#0-sources-and-tags)). Every rule here rests on the patch, the wiki's KB2f section or
 koala's float section, then on this page's experiments `[probe:Fn]` against the reference binary (planes) and RAD's
-converter (RGB), on disc files and on movies built for one question each (F6-F9). Where an experiment overrode the
+converter (RGB), on disc files and on movies built for one question each (F6-F11). Where an experiment overrode the
 patch the rule says so; five rules are in no source at all (5.4's `b >= 10` start, 5.6's premultiplied dequantiser,
-5.8's DC-only quadrants and add order, 7.1's smoother).
+5.8's DC-only quadrants and add order, 7.1's smoother and its last step).
 
 ## 1. What `f` shares with `g` and `i`
 
@@ -63,8 +63,8 @@ the `g` meanings ([g/i 6.2](video2.md#62-frame-flags)), `0xc000` is "no edge fil
 - Each pass is needed: the edge filter alone (7 by frame 45), the smoother alone (19), luma only (15) or a 32-unit
   smoother threshold (7) each do worse than all three at the `g` settings (5).
 - On a `0x20` keyframe the filters are there too: without them `soul_gem_ninjini_mix_360`'s keyframe 11 differs from
-  the reference binary (which matches RAD on `f` keyframes) in 255,014 luma samples by up to 19; with `g`'s filters
-  in 80,043 by at most 2 `[probe:F4]`; with 7.1's smoother it equals it (F1).
+  the reference binary (which equals RAD on all 13 of that file's keyframes, F12) in 255,014 luma samples by up to
+  19; with `g`'s filters in 80,043 by at most 2 `[probe:F4]`; with 7.1's smoother it equals it (F1).
 
 (The frame-45 figures above are draft 1's, against RAD's floor of 2 and with `g`'s smoother; they still rank the
 choices, and section 12 has this draft's exact figures.)
@@ -240,7 +240,8 @@ The patch multiplies left to right, `(v * f_ac_scale[q]) * M` `[ffmpeg-devel:bin
 `[probe:F7]`: the two orders round differently in a sample now and then, and both whole-file differences left
 once RAD decided the ties (F3's oracle: two intra chroma samples of `fmv12a` frame 61, a residual luma sample of
 `brn2_outro` frame 4, each one level, then carried) go away with the premultiplied table and with nothing else
-tried (the other product order, float64 or fused multiply-adds in the transform).
+tried (the other product order, float64 or fused multiply-adds in the transform). The reference binary multiplies in
+the patch's order, one of the two places it leaves RAD on keyframes (section 11).
 `M` is `f_mat_luma_intra` for intra Y, `f_mat_luma_inter` for residual Y and `f_mat_chroma` for chroma of either kind
 `[ffmpeg-devel:bink2f.c]` `[koala:SPEC §5.3]`. Using the luma residual matrix for residual chroma, as `g` does, leaves
 RAD's floor at once `[probe:F3]`. The float tables hold float32 bit patterns: use them as float32, never via double.
@@ -271,9 +272,10 @@ out = [E0 + s, E1 + o1, E2 + o2, E3 - o3, E3 + o3, E2 - o2, E1 - o1, E0 - s]
 3. Then along each ROW of the result.
 4. The sample at (row r, column c) is `a[8r + c]`: not transposed.
 
-The bias passes through unchanged (the DC gain is 1), so every output is the true value plus 512.5. Every keyframe
-without filters decoded this way equals the reference binary's planes bit for bit `[probe:F1]`, so the pass order, the
-constants and the float32 rounding are right as written.
+The bias passes through unchanged (the DC gain is 1), so every output is the true value plus 512.5. Decoded this way,
+every one of the 19,916 disc frames equals RAD once 7.1's last step is RAD's (F12), so the pass order, the constants
+and the float32 rounding are right as written. Each op rounds on its own: the reference binary fuses three of them
+into multiply-adds, its other place off RAD (section 11).
 
 ### 5.8 Making samples
 
@@ -285,8 +287,9 @@ constants and the float32 rounding are right as written.
     transform: `sample = clip8(trunc(prediction + (out - 512.0)))`, the subtraction first, each step rounded to
     float32 `[probe:F7]`. The patch writes `(prediction + out) - 512.0` `[ffmpeg-devel:bink2f.c]`; that order is
     off RAD by one level in a few samples a frame (8 pixels in `brn2_outro` frame 1), this one is not.
-  - Otherwise (a DC-only quadrant, which includes a block whose CBP bit is set but whose levels were all coded zeros)
-    there is no transform. Each block adds one integer to its 64 prediction samples, `sample = clip8(prediction + R)`:
+  - Otherwise (a DC-only quadrant, which includes a block whose CBP bit is set but whose levels were all coded zeros,
+    a case only built streams have: F6, F12) there is no transform. Each block adds one integer to its 64 prediction
+    samples, `sample = clip8(prediction + R)`:
     ```
     R = trunc(dc / 8 + 1/2)          // toward zero, so -24 gives -2 where the transform path gives -3
     except dc = 4 gives 0 and dc = 12 gives 1
@@ -294,8 +297,10 @@ constants and the float32 rounding are right as written.
     `[probe:F6]`, in no source. `dc` is the block's final residual DC (5.4), a whole number. The two exceptions
     are the only `dc` where `dc/8 + 1/2` is exactly 1 or 2; 3, 4 and up (dc 20, 28, ...) truncate as written.
     Measured for levels -16..16 at every quantiser and for every multiple of 4, 6 or 7 in -1023..1023 (876 values
-    in all); R depends on `dc` alone, not on the plane, the quantiser or the prediction. Intra blocks do not have this path (intra `dc` 4 and
-    12 come out 1 and 2).
+    in all); R depends on `dc` alone, not on the plane, the quantiser or the prediction. Intra blocks do not have this
+    path (intra `dc` 4 and 12 come out 1 and 2). The two exceptions are the constant of 7.1's last step:
+    `R = trunc(dc * 0.125 + half)`, the sum rounded to float32 with 7.1's `half` (0x3EFFFFFD), equals the rule above at
+    every `dc` in -1023..1023 (a script's check of the two forms, `notes/clarify-f/`), so one constant serves both.
 
   There is no residual edge filter (section 7).
 
@@ -369,7 +374,7 @@ for each sample (x, y) of the block, x and y in 0 .. 7:
             W = box[x][i] * par[y][j] + par[x][i] * box[y][j]      // whole number, 0 .. 1340
             w = float32(W) * r                                      // rounded to float32
             acc = acc + w * float32(g[j][i])                        // the product, then the sum, each rounded to float32
-    sample = clip8(floor(acc + 0.5))                   // the + 0.5 in float32
+    sample = clip8(floor(acc + half))                  // half = 0x3EFFFFFD (0.49999991), NOT 0.5; sum in float32
 ```
 
 `box` is `f_smooth_box` and `par` is `f_smooth_par` ([tables/video2f.tables](tables/video2f.tables)); `w` depends
@@ -382,9 +387,18 @@ The kernel is an 11 x 11 `50 - dx^2 - dy^2` (`|dx|, |dy| <= 5`, zero at the corn
 kernel summed block by block. Its weights sum to 3630 and RAD normalises by 3629 (times 8 for DC units): a gain of
 3630/3629 that is real, not a rounding artefact (unit gain leaves 299,377 of the probe's samples off).
 
-On exact halves the evaluation order is the whole rule. Of 16,672 samples built to land on one (F10), the float32
-evaluation above rounds 1,669 down, and it gets all 16,672 right. Rows outer misses 1,785, the reverse raster order
-2,694; the same order with `W / 29032` rounded once to float32 misses 326; float64 accumulation 5,003.
+On exact halves the evaluation order is the whole rule. Of 16,672 samples built to land on one (F10, levels 49.5 to
+214.5), the float32 evaluation above rounds 1,669 down, and it gets all 16,672 right. Rows outer misses 1,785, the
+reverse raster order 2,694; the same order with `W / 29032` rounded once to float32 misses 326; float64 accumulation
+5,003.
+
+The last step's constant is RAD's and in no source `[probe:F11]`: `half` is the float32 three steps under 1/2. Against
+`floor(acc + 0.5)` it changes exactly three float32 sums in 0 .. 256, each by one level down: 0.49999997 and 0.5 give 0,
+and 1.5 gives 1. A sum one step above (0.50000006, 1.5000001) still rounds up, and from 2.5 up `acc + half` rounds back
+onto the whole number, so every half rounds up as with 0.5. Draft 2 had 0.5 here, which put 14 luma samples of the
+discs one level over RAD, each where the float32 sum is exactly 1.5 (`fmv11` frame 1601, Y block (76, 54), sample
+(3, 3), grid [[12, 8, 8], [12, 12, 16], [12, 18, 18]]: `S` = 43,548, draft 2's sample 2, RAD's 1), and carried them
+into the frames predicted from them (F12). F10's halves all lie where `half` and 0.5 agree, so it could not see this.
 
 The kernel came from impulses: `0x20` keyframes with single-block DC steps measured all nine weights at every sample
 to 1e-5, and they are whole multiples of 1/3630 of rank 2 (not separable, so `g`'s product form cannot fit) that
@@ -414,19 +428,20 @@ top out at 10 bits, the vector start offset at +-496.
 | DC | fixed width per plane, signs per group of 4, slice-start value | unary-prefixed per value |
 | AC | level code then run code; zero levels; symbol 12 = advance 62 | run code then unary level |
 | dequantisation and transform | float32, level times a premultiplied scale-and-matrix, column pass first, 512.5 bias, truncation | integer, row pass first |
-| residual quadrant without AC | no transform: `trunc(dc/8 + 1/2)` per block, dc 4 and 12 give 0 and 1 | the transform (its DC-only result is exact) |
+| residual quadrant without AC | no transform: `trunc(dc/8 + 1/2)` per block, dc 4 and 12 give 0 and 1 (7.1's `half` in place of 1/2) | the transform (its DC-only result is exact) |
 | residual add | `prediction + (out - 512.0)`, float32 | integer add |
 | slice-start DC | a value of `10 - b` bits; none when `b >= 10`, and then block 0 starts from 0 | none (1024) |
 | residual chroma | always coded, chroma matrix | behind a bit, residual matrix |
-| smoother | 11 x 11 kernel `50 - dx^2 - dy^2`, gain 3630/3629, float32 with grid columns outer | the `filter_b_weight` blend |
+| smoother | 11 x 11 kernel `50 - dx^2 - dy^2`, gain 3630/3629, float32 with grid columns outer, last step `floor(acc + 0x3EFFFFFD)` | the `filter_b_weight` blend |
 | vectors | always 4, fixed-width, slice-start offset; inner `c2 = med(T2, c0, c1)` | 1 or 4 from a code table; inner `c2 = med(L1, L3, c0)` |
 | frame flags | 0x20 or 0xc000, never bit 13 | bit 13 always; 16-18 in `i` |
 | residual edge filter | none | on with the edge directions |
 | shared | bit reader, geometry, DC neighbours, offered DC, interpolation, vector edge rule, filter order, flat-block choice and grid, frame edge filter | |
 
-## 11. Why the reference binary goes wrong on `f` inter frames
+## 11. Where the reference binary leaves RAD on `f`
 
-Two faults, both in RESIDUAL blocks, found from its planes `[probe:F5]` and pinned on the built sweeps `[probe:F6]`:
+On inter frames, two faults, both in RESIDUAL blocks, found from its planes `[probe:F5]` and pinned on the built
+sweeps `[probe:F6]`:
 
 1. It dequantises residual CHROMA DCs with a fixed scale of 4 (what `f_dc_scale` gives for q 0..4) whatever the
    quantiser. Its value in every one of the sweep's 984 chroma tests (q 0-15) is that of scale 4; its 492 luma tests
@@ -434,12 +449,29 @@ Two faults, both in RESIDUAL blocks, found from its planes `[probe:F5]` and pinn
 2. It has no DC-only quadrant path (5.8): every residual block goes through the transform, so a quadrant without AC
    rounds half up where RAD truncates (600 of the sweep's 1,476 tests differ from RAD on that alone).
 
+On keyframes its float32 arithmetic differs from RAD's in two places, each moving a sample by one level now and then
+`[probe:F13]`:
+
+3. It dequantises in the patch's order, `(v * f_ac_scale[q]) * M`, where RAD premultiplies (5.6).
+4. Its transform fuses three multiply-adds of each 1-D pass, product and sum rounded once to float32:
+   `b = fma(x2 - x6, k1, -a)`, `o1 = fma(h, k3, z2) - s` and `o3 = fma(f, k4, -z2) + o2`, where 5.7 rounds every
+   product on its own.
+
+With both, the prototype equals the reference binary's planes on every one of the 149 `KB2f` keyframes. With neither
+(this page) it equals them on 133; the other 16 are one level off in 1 or 2 samples each (20 samples, one of them
+chroma): `fmv02` 1391 and 1851, `fmv05` 692 and 1541, `fmv06` 1428, `fmv09` 2738, `fmv10` 187, `fmv11` 781 (the
+chroma one), 1214, 2076 and 2716, `fmv12b` 4, 280, 1717, 2313 and 2513, and on each RAD sides with this page (F12).
+Either difference alone leaves some: the patch's order alone matches 5 of the 16 and parts from the reference on
+`fmv05` 1813, the fused multiply-adds alone 11. Why it fuses is not known (its source is not read); a compiler that
+contracts `a * b + c` on arm64, the build here, would.
+
+Flat blocks reach neither (no AC level to dequantise, and a lone DC term leaves every multiply-add at 0), which is why
+its planes are a sound measure of the smoother: it follows 7.1 down to the last step's constant on F11's probes.
+
 Everything else seen it does as RAD does: the add order `prediction + (out - 512.0)` (F7: the patch's order is the one
-off RAD), `f`'s smoother including its float32 order (F8, F10), and so every `f` keyframe checked, `0x20` ones
-included (F1). Which dequantiser product order it uses (5.6) no keyframe so far tells apart. On
-built streams it also keeps 1024 when `b >= 10` (F9, 5.4). With both faults the prototype
-reproduced it bit for bit on `brn2_outro` frames 0-2 and `fmv12a` 0-36; fault 1 alone took `fmv12a` 20 levels off RAD
-by frame 45 and `brn2_outro` 46 by frame 5, compounding through the reference frame.
+off RAD) and `f`'s smoother (F8, F10, F11). On built streams it also keeps 1024 when `b >= 10` (F9, 5.4). With faults
+1 and 2 the prototype reproduced it bit for bit on `brn2_outro` frames 0-2 and `fmv12a` 0-36; fault 1 alone took
+`fmv12a` 20 levels off RAD by frame 45 and `brn2_outro` 46 by frame 5, compounding through the reference frame.
 
 ## 12. Verification record
 
@@ -455,7 +487,8 @@ largest channel difference of 2); this draft compares with `rgb-exact`, RAD's ow
   slice and an offset word of 0). The flags histogram is 2.1's (14,751 `0x20`, 5,165 `0xc000`). The 15 keyframes of
   `brn2_outro`, `fmv12a` and `ninjini` (six `0xc000`, nine `0x20`) equal the reference binary's planes bit for bit.
   (With the rational of 7.1 rounded up in place of its float32 order, the nine `0x20` ones were off in 1 to 6
-  samples each, all exact halves.)
+  samples each, all exact halves.) F1 checked those 15 alone: over all 149 the reference binary leaves this page on
+  16, and RAD sides with this page on each (F12, section 11).
 - **F2 the DC start width**: the wiki's width desynchronises the first `fmv12a` keyframe; the patch's parses every frame.
 - **F3 whole files against RAD**, every frame, pixels off RAD's own RGB:
 
@@ -480,9 +513,9 @@ largest channel difference of 2); this draft compares with `rgb-exact`, RAD's ow
 - **F4 `0x20` keyframes against the reference binary**: `ninjini` keyframe 11 with `g`'s smoother; settled by F8.
 - **F5 the reference binary's `f` rules**: section 11.
 
-F6 to F9 use movies built for the question: `kb2f_writer.py` writes a `KB2f` file from this page's syntax (header, no
-audio track, index, packets of flags word, slice-2 offset and two slices) and RAD's converter took every one. Levels
-are read off RAD's RGB with `rgb-exact` or with calibration keyframes of flat levels 0-255 in the same movie.
+F6 to F11 use movies built for the question: `kb2f_writer.py` writes a `KB2f` file from this page's syntax (header,
+no audio track, index, packets of flags word, slice-2 offset and two slices) and RAD's converter took every one.
+Levels are read off RAD's RGB with `rgb-exact` or with calibration keyframes of flat levels 0-255 in the same movie.
 
 - **F6 residual without AC** (5.8): a flat keyframe, then RESIDUAL MBs with one plane's residual DC set.
   - 1,476 tests, every plane, quantiser 0-15 and level -16..16: RAD departs from the transform path's rounding in 600,
@@ -507,26 +540,79 @@ are read off RAD's RGB with `rgb-exact` or with calibration keyframes of flat le
   0, 5, 7 and 12: 0 pixels off RAD with the `b >= 10` rule; without it the five with `b >= 10` are off in every pixel
   (up to 68). One of the smoother probe's keyframes (a DC field across the whole range) had found it.
 - **F10 the smoother's evaluation order** (7.1): 24 `0x20` keyframes (`mk_tieprobe.py`) of isolated one-directional
-  grids (rows or columns constant, separators 700 DC units away), at DC scales 4, 6, 7 and 8, each built so that
-  one row or column of its block lands exactly on a half at all eight samples: 2,084 such lines, 16,672 samples,
-  decoded by the reference binary (bit-exact with RAD on `f` keyframes). Every non-tie sample of those blocks matches
-  the rational. On the ties the direction varies with the position along the line and with the values (in a block
-  varying only vertically, row 0 at output level 192 goes down at columns 0 and 5 when the row above is darker and at
-  column 3 when it is lighter), which is float rounding, not a positional rule. A search over weight constructions
-  (`float32(W) * float32(1/29032)`, `float32(W / 29032)`, float32 division, the normaliser 3630 with the gain later),
-  value units (DC or levels), accumulation orders (rows outer, columns outer, centre first, reversed, row sums) and
-  final roundings found one fit: the order of 7.1, 16,672 of 16,672. It then reproduces the 48-keyframe smoother
-  probe at every one of its 9,437,184 samples, the 4,999 ties RAD's frames decided in F3's oracle runs, and both
-  tie probes' 4,718,592 samples.
+  grids (rows or columns constant, separators 700 DC units away), at DC scales 4, 6, 7 and 8, each built so that one
+  row or column of its block lands exactly on a half at all eight samples: 2,084 such lines, 16,672 samples, decoded
+  by the reference binary (whose two keyframe differences need AC levels, section 11, so it decides a flat probe as
+  RAD does: F8, F11). Every non-tie sample of those blocks matches the rational. On the ties the direction varies with
+  the position along the line and with the values (in a block varying only vertically, row 0 at output level 192 goes
+  down at columns 0 and 5 when the row above is darker and at column 3 when it is lighter), which is float rounding,
+  not a positional rule. A search over weight constructions (`float32(W) * float32(1/29032)`, `float32(W / 29032)`,
+  float32 division, the normaliser 3630 with the gain later), value units (DC or levels), accumulation orders (rows
+  outer, columns outer, centre first, reversed, row sums) and final roundings found one fit: the order of 7.1, 16,672
+  of 16,672. It then reproduces the 48-keyframe smoother probe at every one of its 9,437,184 samples, the 4,999 ties
+  RAD's frames decided in F3's oracle runs, and both tie probes' 4,718,592 samples.
+- **F11 the smoother's last step** (7.1), scripts in the research folder's `bink-ref/notes/clarify-f/`: 16 `0x20`
+  keyframes of 512 x 256 (`mk_lowhalf.py`, q 0, no AC, so every block is flat) holding 2,048 isolated 3 x 3 groups of
+  small luma DCs (0 to 64 DC units), chosen so that many samples land on an exact half of the rational at 0.5 to 4.5
+  with 7.1's float32 sum on the half or 1 to 3 float32 steps either side. Chroma is flat 128, so RAD's RGB is a
+  function of luma and the pixel's row and column parity, and `read_lowhalf.py` reads RAD's luma back through the
+  inverse of `rgb-exact` on a ramp. Every one of the 2,097,152 samples is read; at the exact halves (`f11_table.py`):
+
+  | float32 sum | samples | RAD's sample | `floor(acc + 0.5)` |
+  |---|---|---|---|
+  | 0.49999997 | 60 | 0 | 1 |
+  | 0.5 | 600 | 0 | 1 |
+  | 0.50000006 | 13 | 1 | 1 |
+  | 1.4999999 | 150 | 1 | 1 |
+  | 1.5 | 500 | 1 | 2 |
+  | 1.5000001 | 153 | 2 | 2 |
+  | 1.5000002 | 43 | 2 | 2 |
+  | 2.4999998 | 101 | 2 | 2 |
+  | 2.5 | 149 | 3 | 3 |
+  | 2.5000002 | 100 | 3 | 3 |
+  | 2.5000005 | 3 | 3 | 3 |
+  | 3.4999998 | 60 | 3 | 3 |
+  | 3.5 | 150 | 4 | 4 |
+  | 3.5000002 | 60 | 4 | 4 |
+  | 3.5000005 | 60 | 4 | 4 |
+  | 4.5 | 6 | 5 | 5 |
+  | 4.5000005 | 1 | 5 | 5 |
+
+  and the other 2,094,943 samples as the rational. 16 more keyframes (`mk_lowhalf_c.py`) put the groups in Cr, then
+  Cb, with luma flat at 255 so that a low Cr shows in R and a low Cb in B, unclipped. Whole planes through `rgb-exact`
+  against RAD (`judge_planes.py`), luma movie and chroma movie: `floor(acc + half)` with `half` the float32 0x3EFFFFFD
+  leaves 0 and 0 pixels off; 0.5 leaves 1,160 and 1,160; the neighbouring constants 0x3EFFFFFF 1,100 and 842,
+  0x3EFFFFFE 500 and 413, 0x3EFFFFFC 13 and 116 (the 0.50000006 sums). One float32 fits, in both planes. The reference
+  binary's planes of both movies equal the 0x3EFFFFFD decode byte for byte.
+- **F12 the decoder written from draft 2** (openspec AW.14, `crates/guac-bink`; its logs under the research folder's
+  `aw-bink/f/`), every frame of all 18 files against RAD through `rgb-exact`: 13 files equal on every frame (the five
+  32 x 32 placeholders and both limited-range files among them) and 19,706 of the 19,916 frames equal. The 210 others
+  (`fmv05` 4 frames, `fmv09` 11, `fmv10` 13, `fmv11` 181 growing to 6 levels from one sample at frame 1601, `fmv12b`
+  1) all go back to 7.1's last step at 14 luma samples (frames `fmv05` 252 and 1024; `fmv09` 678, 1294 and 1637 twice;
+  `fmv10` 191 twice, 207, 239, 245 and 296; `fmv11` 1601; `fmv12b` 394). A diagnostic run that gives 1 at exactly the
+  sums of 1.5, and follows draft 2 elsewhere, equals RAD on all 19,916 frames. F11's rule parts from that run only at
+  sums of 0.49999997 and 0.5, where RAD gives 0, so no disc sample has such a sum and 7.1 as restated decodes every
+  disc frame as RAD does (the decoder's own run is openspec AW.186). Its count of every frame says what the rules meet
+  on the discs: flags as 2.1; every quantiser 0 to 15 in all six plane and kind pairs; macroblocks intra 3,190,577
+  (keyframes' included), skip 2,130,502, motion 1,815,817, residual 9,086,822; residual quadrants with AC 35,288,999
+  and DC-only 19,231,933 (DC-only blocks at dc 4 628,517, at dc 12 55,796); 17,499 slice-first intra planes, one with
+  `b >= 10` (5.4); and NO coded block whose levels are all coded zeros, so 5.8's case of a CBP bit set over all-zero
+  levels occurs only in built streams (F6). Beside the reference binary: its planes equal this page's on 133 of the
+  149 keyframes, and on the other 16 RAD sides with this page (section 11).
+- **F13 the reference binary's keyframe arithmetic** (section 11): the prototype with its diagnostic switches for the
+  patch's dequantiser order and for fused multiply-adds in the transform (`fma(a, b, c)` computed in float64, then
+  rounded to float32), against the reference binary's planes of all 149 keyframes (`allkeys.py`, `variants.py` in
+  `notes/clarify-f/`): this page 133 equal, both switches 149, the dequantiser order alone 5 of the 16 (and
+  `fmv05` 1813 lost), the multiply-adds alone 11 of the 16. With neither switch the prototype leaves the reference
+  binary on the same 16 keyframes as the decoder (F12), by the same sample counts.
 - **Tables**: `gen_tables_f.py` writes [video2f.tables](tables/video2f.tables) from the patch and checks the wiki's KB2f
   codebooks (quantiser, both level tables, both run tables: all agree) and Kraft sums (all exactly 1); it also writes
   the two smoother tables of 7.1, computed from the kernel.
 
 ## 13. Open items, ranked
 
-1. `OPEN:` coverage. Pixel-for-pixel equality with RAD is shown on 3 of the 18 files (738 frames, F3), and
-   for `fmv12b` only around its one `b >= 10` plane (5.4); the other 15 files parse cleanly to the bit (F1) but have
-   not been decoded whole against RAD. Each rule here was found where it first showed, so a file with
-   something new (a quantiser, CBP or vector case no test file reaches) would show it the same way.
-2. `OPEN:` alpha (no `f` file has it; the patch skips alpha in MOTION and RESIDUAL MBs), sizes that need padding, and
+Draft 2's first item, coverage, is closed: every frame of all 18 files has been decoded and judged by RAD (F12), 13
+files equal throughout and the other five off only at 7.1's last step, which F11 settled.
+
+1. `OPEN:` alpha (no `f` file has it; the patch skips alpha in MOTION and RESIDUAL MBs), sizes that need padding, and
    quantisers past 15: none on the discs. Refuse them.
