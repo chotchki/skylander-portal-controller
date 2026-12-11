@@ -8,8 +8,8 @@
 //! writes its conversions under `GUAC_BINK_CONVERT_OUT` (required, no
 //! default; refused where `bink convert` refuses an output: a git working
 //! tree, a dump, the folder holding the movie's dump), in a folder of its
-//! own that it removes after. The `KB2i` test also needs `GUAC_BINK2_REF`
-//! and a branch with the Bink 2 decoder. `the_folder_of_dumps_is_the_dumps_dirs_folder`
+//! own that it removes after. The `KB2g` and `KB2i` tests also need
+//! `GUAC_BINK2_REF`. `the_folder_of_dumps_is_the_dumps_dirs_folder`
 //! only computes: it names no output and needs no other key. Release-built:
 //!
 //! `cargo test -p guac-extract --profile disc --test bink_convert_discs -- --ignored --nocapture --test-threads 1`
@@ -481,10 +481,10 @@ fn the_folder_of_dumps_is_the_dumps_dirs_folder() {
     }
 }
 
-/// AW.16's `KB2i` half, split off as AW.145 until the Bink 2 decoder merges:
-/// on a branch without it the conversion is refused by name and this fails.
+/// AW.16's `KB2i` half (AW.145): 1280 by 720, the one size where the open
+/// Bink 2 reference equals RAD on every frame sampled (video2.md, V15).
 #[test]
-#[ignore = "needs the Bink 2 decoder and GUAC_BINK2_REF; reads Trap Team's soulgem_475.mov"]
+#[ignore = "needs GUAC_BINK2_REF; reads Trap Team's soulgem_475.mov"]
 fn trap_team_kb2i_converts_to_the_bink2_references_frames() {
     check(&Case {
         title: "BLUS31442",
@@ -493,6 +493,26 @@ fn trap_team_kb2i_converts_to_the_bink2_references_frames() {
         rate: "30000/1001",
         range: "pc",
         ids: &[0],
+        bink2: true,
+    });
+}
+
+/// A `KB2g` movie, Swap Force's `brn1_outro.bk2`: the one real `g` file the
+/// open Bink 2 reference decodes as RAD does with no switch (video2.md's
+/// verification record, V15), so its frames are a reference by themselves.
+/// 1040 by 620 is no whole number of Bink 2 blocks either way, so the
+/// ffprobe size check is the picture's own size, not the padded grid's.
+/// Ids 0 (the stereo bed) and 1 (a mono voice) of its 15 tracks.
+#[test]
+#[ignore = "needs GUAC_BINK2_REF; reads Swap Force's brn1_outro.bk2"]
+fn swap_force_kb2g_converts_to_the_bink2_references_frames() {
+    check(&Case {
+        title: "BLUS31076",
+        rel: "PS3_GAME/USRDIR/archives/brn1_outro.bk2",
+        frames: 213,
+        rate: "30/1",
+        range: "pc",
+        ids: &[0, 1],
         bink2: true,
     });
 }
