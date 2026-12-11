@@ -78,7 +78,7 @@ impl ExtractRoot {
 }
 
 /// `path` made absolute with `.` and `..` folded.
-fn absolute(path: &Path) -> Result<PathBuf> {
+pub(crate) fn absolute(path: &Path) -> Result<PathBuf> {
     Ok(normalize(
         &std::path::absolute(path).map_err(ExtractError::io(path))?,
     ))

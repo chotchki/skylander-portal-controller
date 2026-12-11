@@ -121,6 +121,50 @@ pub enum ExtractError {
         reason: String,
     },
 
+    /// guac-bink refused the movie (openspec AW.16): its header, a frame,
+    /// a packet or a decoder, in guac-bink's own words, which name the
+    /// frame where there is one.
+    #[error("GUAC-E-BINK-REFUSED: {}: {source}", path.display())]
+    BinkRefused {
+        path: PathBuf,
+        #[source]
+        source: guac_bink::Error,
+    },
+
+    /// `bink convert --audio` with no track to take: an id no track carries,
+    /// no id where the movie has several, or a movie without sound. `ids`
+    /// are the movie's, in header order.
+    #[error("GUAC-E-BINK-TRACK: {}: {}", path.display(), crate::bink::track_reason(*asked, ids))]
+    BinkTrack {
+        path: PathBuf,
+        asked: Option<u32>,
+        ids: Vec<u32>,
+    },
+
+    /// A conversion's output refused before anything was written.
+    #[error(
+        "GUAC-E-OUTPUT-IN-CHECKOUT: {} is inside the git working tree at {}; a converted movie \
+         is game data and may not live inside a source checkout",
+        path.display(), repo.display()
+    )]
+    OutputInCheckout { path: PathBuf, repo: PathBuf },
+
+    #[error("GUAC-E-BINK-OUTPUT: {}: {reason}", path.display())]
+    BinkOutput { path: PathBuf, reason: &'static str },
+
+    /// The movie's own length makes the WAV pass the 4 GiB its 32-bit sizes
+    /// hold; nothing was written (no RF64 is written).
+    #[error(
+        "GUAC-E-WAV-TOO-LARGE: {}: {samples} samples a channel of {channels}-channel 16-bit PCM \
+         pass the 4 GiB a WAV's sizes hold",
+        path.display()
+    )]
+    WavTooLarge {
+        path: PathBuf,
+        samples: u128,
+        channels: u16,
+    },
+
     #[error("GUAC-E-EXTRACT-IO: {}: {source}", path.display())]
     Io {
         path: PathBuf,
@@ -149,6 +193,11 @@ impl ExtractError {
             Self::LevelUnreadable { .. } => "GUAC-E-LEVEL-UNREADABLE",
             Self::NoSuchLevel { .. } => "GUAC-E-NO-SUCH-LEVEL",
             Self::ScriptsUnreadable { .. } => "GUAC-E-SCRIPTS-UNREADABLE",
+            Self::BinkRefused { .. } => "GUAC-E-BINK-REFUSED",
+            Self::BinkTrack { .. } => "GUAC-E-BINK-TRACK",
+            Self::OutputInCheckout { .. } => "GUAC-E-OUTPUT-IN-CHECKOUT",
+            Self::BinkOutput { .. } => "GUAC-E-BINK-OUTPUT",
+            Self::WavTooLarge { .. } => "GUAC-E-WAV-TOO-LARGE",
             Self::Io { .. } => "GUAC-E-EXTRACT-IO",
         }
     }
@@ -242,6 +291,32 @@ mod tests {
                 part: "scripts".into(),
                 archive: "character/009_eruptor.bld".into(),
                 reason: "x".into(),
+            },
+            ExtractError::BinkRefused {
+                path: "m".into(),
+                source: guac_bink::Error::new(
+                    guac_bink::Layer::Container,
+                    "frame",
+                    guac_bink::Kind::Truncated,
+                ),
+            },
+            ExtractError::BinkTrack {
+                path: "m".into(),
+                asked: Some(3),
+                ids: vec![0, 1, 5],
+            },
+            ExtractError::OutputInCheckout {
+                path: "a".into(),
+                repo: "b".into(),
+            },
+            ExtractError::BinkOutput {
+                path: "a".into(),
+                reason: "x",
+            },
+            ExtractError::WavTooLarge {
+                path: "a".into(),
+                samples: 1,
+                channels: 2,
             },
             ExtractError::io("p")(io::Error::other("x")),
         ];

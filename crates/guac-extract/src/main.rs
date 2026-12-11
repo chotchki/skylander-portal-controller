@@ -26,6 +26,8 @@ usage: guac-extract identify <dump-dir>
        guac-extract intros <dump-dir>
        guac-extract transcode <dump-dir>
        guac-extract extract <dump-dir>
+       guac-extract bink info <movie>
+       guac-extract bink convert <movie> [--video <y4m>] [--audio <wav>] [--track <id>]
        guac-extract [--help | --version]
 
 Extracts what guacamole plays from your own Skylanders disc dump.
@@ -72,7 +74,95 @@ Extracts what guacamole plays from your own Skylanders disc dump.
              models, the levels, the scripts, then ffmpeg and the intros; a
              missing ffmpeg leaves the rest in place and the extract
              unmarked
+  bink info  print a Bink movie's header: family, revision, size, rate,
+             frames, keyframes, length, colour range and a line a track
+             (id, rate, channels, samples a channel to the movie's end)
+  bink convert
+             decode a Bink movie (no ffmpeg) into a Y4M of every frame at
+             its exact rate and a 16-bit WAV of one track, which ends at the
+             movie's end; give either output or both. --track picks the
+             track by its id; without it the movie's only track. Outputs
+             inside a git working tree are refused: a converted movie is
+             game data
 ";
+
+/// `bink convert`'s flags, each at most once; at least one output, and
+/// `--track` only with `--audio`.
+fn parse_convert(movie: &str, rest: &[&str]) -> Result<guac_extract::bink::Request, String> {
+    let mut req = guac_extract::bink::Request {
+        input: PathBuf::from(movie),
+        video: None,
+        audio: None,
+        track: None,
+    };
+    let mut it = rest.iter().copied();
+    while let Some(flag) = it.next() {
+        let given = match flag {
+            "--video" => req.video.is_some(),
+            "--audio" => req.audio.is_some(),
+            "--track" => req.track.is_some(),
+            other => return Err(format!("unknown argument `{other}`")),
+        };
+        if given {
+            return Err(format!("{flag} given twice"));
+        }
+        let Some(value) = it.next() else {
+            return Err(format!("{flag} needs a value"));
+        };
+        match flag {
+            "--video" => req.video = Some(value.into()),
+            "--audio" => req.audio = Some(value.into()),
+            _ => {
+                let id = value.parse().map_err(|_| {
+                    format!(
+                        "--track takes a track id, a whole number from 0 to {}, not `{value}`",
+                        u32::MAX
+                    )
+                })?;
+                req.track = Some(id);
+            }
+        }
+    }
+    if req.video.is_none() && req.audio.is_none() {
+        return Err("nothing to write: give --video, --audio or both".into());
+    }
+    if req.track.is_some() && req.audio.is_none() {
+        return Err("--track picks the --audio track; give --audio too".into());
+    }
+    Ok(req)
+}
+
+fn bink_info(movie: &Path) -> Result<(), guac_extract::ExtractError> {
+    print!("{}", guac_extract::bink::info(movie)?);
+    Ok(())
+}
+
+fn bink_convert(req: &guac_extract::bink::Request) -> Result<(), guac_extract::ExtractError> {
+    let started = Instant::now();
+    let r = guac_extract::bink::convert(req)?;
+    let took = started.elapsed().as_secs_f64();
+    if let Some((path, bytes)) = &r.video {
+        println!(
+            "video       {} ({} frames, {bytes} bytes)",
+            path.display(),
+            r.converted.frames
+        );
+    }
+    if let (Some((path, bytes)), Some(t)) = (&r.audio, &r.converted.audio) {
+        println!(
+            "audio       {} (track id {}, {} Hz, {} channels, {} samples a channel of {} \
+             decoded, {bytes} bytes)",
+            path.display(),
+            t.id,
+            t.rate,
+            t.channels,
+            t.written,
+            t.decoded
+        );
+    }
+    println!("took        {took:.1} s");
+    Ok(())
+}
 
 /// The environment, else `.env.dev` in the current folder.
 fn dev_var(key: &str) -> Option<OsString> {
@@ -585,12 +675,93 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        ["bink", "info", movie] => match bink_info(Path::new(movie)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("guac-extract: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        ["bink", "convert", movie, rest @ ..] => match parse_convert(movie, rest) {
+            Ok(req) => match bink_convert(&req) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("guac-extract: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(why) => {
+                eprint!("guac-extract: bink convert: {why}\n\n{USAGE}");
+                ExitCode::from(2)
+            }
+        },
         _ => {
             eprint!(
                 "guac-extract: unknown arguments `{}`\n\n{USAGE}",
                 args.join(" ")
             );
             ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(rest: &[&str]) -> Result<guac_extract::bink::Request, String> {
+        parse_convert("m.bik", rest)
+    }
+
+    #[test]
+    fn bink_convert_takes_either_output_and_a_track_by_id() {
+        let r = parse(&["--video", "v.y4m", "--audio", "a.wav", "--track", "5"]).unwrap();
+        assert_eq!(r.input, PathBuf::from("m.bik"));
+        assert_eq!(r.video, Some(PathBuf::from("v.y4m")));
+        assert_eq!(r.audio, Some(PathBuf::from("a.wav")));
+        assert_eq!(r.track, Some(5));
+        let r = parse(&["--track", "4294967295", "--audio", "a.wav"]).unwrap();
+        assert_eq!((r.video, r.track), (None, Some(u32::MAX)));
+        let r = parse(&["--video", "v.y4m"]).unwrap();
+        assert_eq!((r.audio, r.track), (None, None));
+    }
+
+    #[test]
+    fn bink_convert_refuses_what_it_cant_run() {
+        for (rest, why) in [
+            (&[][..], "nothing to write: give --video, --audio or both"),
+            (
+                &["--track", "1"],
+                "nothing to write: give --video, --audio or both",
+            ),
+            (
+                &["--video", "v", "--track", "1"],
+                "--track picks the --audio track; give --audio too",
+            ),
+            (&["--video"], "--video needs a value"),
+            (&["--audio", "a", "--track"], "--track needs a value"),
+            (&["--video", "v", "--video", "w"], "--video given twice"),
+            (&["--audio", "a", "--audio", "b"], "--audio given twice"),
+            (
+                &["--audio", "a", "--track", "1", "--track", "2"],
+                "--track given twice",
+            ),
+            (
+                &["--audio", "a", "--track", "-1"],
+                "--track takes a track id, a whole number from 0 to 4294967295, not `-1`",
+            ),
+            (
+                &["--audio", "a", "--track", "4294967296"],
+                "--track takes a track id, a whole number from 0 to 4294967295, not `4294967296`",
+            ),
+            (
+                &["--audio", "a", "--track", "id0"],
+                "--track takes a track id, a whole number from 0 to 4294967295, not `id0`",
+            ),
+            (&["--audio", "a", "v.y4m"], "unknown argument `v.y4m`"),
+            (&["-v", "x"], "unknown argument `-v`"),
+        ] {
+            assert_eq!(parse(rest).unwrap_err(), why, "{rest:?}");
         }
     }
 }
