@@ -126,7 +126,11 @@ struct State {
     /// Quadrant vectors, (2 MBW) by (2 MBH).
     qvec: Vec<[i32; 2]>,
     /// One plane's coefficients, by the scratch index of `local`: Y blocks
-    /// 0-15, C1 16-19, C2 20-23. Zero but where a level is being placed.
+    /// 0-15, C1 16-19, C2 20-23. Zero but where a level is being placed: a
+    /// plane's blocks are each transformed (or found DC-only) and cleared
+    /// before the next plane reads, and a frame is refused only before a
+    /// plane's levels (its quantiser) or after a whole macroblock (a read
+    /// past the end), so no refusal leaves a level behind.
     coef: Box<[[f32; 64]; 24]>,
     /// DC levels, the slice-start value added (5.4).
     level: [i32; 24],
@@ -295,8 +299,6 @@ impl Decoder {
         let st = self.state.get_or_insert_with(|| Box::new(State::new(&geo)));
         let t = self.tables.get_or_insert_with(|| Box::new(Tables::new()));
         t.order = self.order;
-        // A frame refused part way may have left levels in the scratch.
-        st.coef.iter_mut().for_each(|c| c.fill(0.0));
         let mut r = Reader::new(packet, 64);
         self.bits.slice_starts.clear();
         self.bits.slice_ends.clear();
@@ -497,12 +499,12 @@ impl State {
 
     /// One block's 64 transform outputs from its DC and its coefficients,
     /// which are zeroed again. A block with no non-zero level comes out flat
-    /// at its DC term: every other input is 0, so the transform passes it
-    /// through unchanged (5.7: the DC gain is 1).
+    /// at its DC term: every other input is 0 (a coded zero places 0.0), so
+    /// the transform passes it through unchanged (5.7: the DC gain is 1), and
+    /// its coefficients are already zero.
     fn block_out(&mut self, k: usize, dc: i32, out: &mut [f32; 64]) {
         if self.count[k] == 0 {
             out.fill(recon::dc_term(dc));
-            self.coef[k].fill(0.0);
             return;
         }
         let coef = &mut self.coef[k];
@@ -591,8 +593,8 @@ impl State {
                         }
                     }
                 } else {
+                    // No non-zero level: the coefficients are already zero.
                     let add = recon::dc_only(dc_of[k]);
-                    self.coef[k].fill(0.0);
                     let dst = plane_mut(&mut self.cur, p);
                     for y in 0..8 {
                         let line = &mut dst[(y0 + y) * stride + x0..][..8];
