@@ -358,7 +358,6 @@ impl<'w> Wav<'w> {
         self.out.seek(SeekFrom::Start(0))?;
         self.out
             .write_all(&wav_header(self.channels, self.rate, bytes))?;
-        self.out.seek(SeekFrom::End(0))?;
         self.out.flush()?;
         Ok(self.written)
     }
@@ -688,8 +687,9 @@ impl Drop for Partial {
 /// beside it and renamed only once the whole movie converted, so the name
 /// asked for appears only for a whole conversion. A failure part way (a movie
 /// cut short, a packet a decoder refuses, a write that fails) removes the
-/// partial files, leaving nothing, and the error names the frame. Only a
-/// killed process leaves a `.partial-<pid>` file.
+/// partial files and the error names the frame: nothing new is left, and an
+/// earlier file under the name asked for stays as it was. Only a killed
+/// process leaves a `.partial-<pid>` file.
 pub fn convert(req: &Request) -> Result<Report> {
     if req.video.is_none() && req.audio.is_none() {
         return Err(ExtractError::BinkOutput {

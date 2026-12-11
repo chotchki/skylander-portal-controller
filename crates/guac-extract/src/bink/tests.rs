@@ -412,6 +412,9 @@ fn a_wav_past_4_gib_is_refused_before_anything_is_written() {
     assert_eq!(wav_data_bytes(u128::from(max / 4), 2), Some(max - 3));
     assert_eq!(wav_data_bytes(u128::from(max / 4 + 1), 2), None);
     assert_eq!(wav_data_bytes(u128::MAX, 2), None);
+    // Products that wrap to 0 in 128 bits.
+    assert_eq!(wav_data_bytes(1 << 126, 2), None);
+    assert_eq!(wav_data_bytes(1 << 127, 1), None);
     assert_eq!(wav_data_bytes(0, 2), Some(0));
 
     // One frame at a rate of 1 / (2^32 - 1): 206,158,430,160,000 samples a
@@ -662,6 +665,21 @@ fn an_output_in_a_checkout_is_refused_before_anything_is_written() {
         assert_eq!(listing(&repo), [".git", "sub"]);
         assert!(listing(&repo.join("sub")).is_empty());
     }
+    // A relative path is taken from the current folder, which for this test
+    // is the crate's own, inside the repo's working tree.
+    let cwd = std::env::current_dir().unwrap();
+    if let Some(tree) = root::enclosing_git_tree(&cwd) {
+        let name = format!("aw16-relative-{}.y4m", std::process::id());
+        let r = convert(&request(&input, Some(PathBuf::from(&name)), None));
+        let made = cwd.join(&name).exists();
+        let _ = std::fs::remove_file(cwd.join(&name));
+        assert!(!made, "wrote {name} into the checkout");
+        match r {
+            Err(ExtractError::OutputInCheckout { repo: found, .. }) => assert_eq!(found, tree),
+            other => panic!("{other:?}"),
+        }
+    }
+
     // Beside the checkout is fine.
     convert(&request(&input, Some(outside.join("m.y4m")), None)).unwrap();
     assert_eq!(listing(&outside).first().map(String::as_str), Some("link"));
@@ -740,6 +758,12 @@ fn what_the_decoders_refuse_comes_back_named() {
         .build();
     let e = refused(run("alpha.bik", &alpha, true, false));
     assert_eq!(e.kind(), &guac_bink::Kind::Unsupported("alpha plane"));
+    // The movie is refused before any output is opened: into a folder that
+    // doesn't exist, the refusal is still the decoder's, not the folder's.
+    let input = tmp.path().join("alpha.bik");
+    let into_nothing = Some(tmp.path().join("no/such/folder/a.y4m"));
+    let e = refused(convert(&request(&input, into_nothing, None)).unwrap_err());
+    assert_eq!(e.kind(), &guac_bink::Kind::Unsupported("alpha plane"));
 
     // A Bink 2 movie gets what video::open answers for it: on a branch
     // without the Bink 2 decoder, its refusal by name.
@@ -817,17 +841,96 @@ fn a_cut_off_movie_converts_up_to_the_cut_and_names_the_short_frame() {
     let tmp = tempfile::tempdir().unwrap();
     let input = tmp.path().join("cut.bik");
     std::fs::write(&input, cut).unwrap();
-    let e = convert(&request(
-        &input,
-        Some(tmp.path().join("cut.y4m")),
-        Some(tmp.path().join("cut.wav")),
-    ))
-    .unwrap_err();
+    let (v, a) = (tmp.path().join("cut.y4m"), tmp.path().join("cut.wav"));
+    let e = convert(&request(&input, Some(v.clone()), Some(a.clone()))).unwrap_err();
     assert!(
         e.to_string().contains("frame in frame 2"),
         "the message names the frame: {e}"
     );
     assert_eq!(listing(tmp.path()), ["cut.bik"]);
+
+    // An earlier output under the name asked for stays as it was.
+    std::fs::write(&v, "earlier y4m").unwrap();
+    std::fs::write(&a, "earlier wav").unwrap();
+    convert(&request(&input, Some(v.clone()), Some(a.clone()))).unwrap_err();
+    assert_eq!(listing(tmp.path()), ["cut.bik", "cut.wav", "cut.y4m"]);
+    assert_eq!(std::fs::read(&v).unwrap(), b"earlier y4m");
+    assert_eq!(std::fs::read(&a).unwrap(), b"earlier wav");
+}
+
+/// A packet a decoder refuses part way: the error names its frame, the
+/// frames before it are written, and on disk nothing is left.
+#[test]
+fn a_packet_a_decoder_refuses_part_way_names_its_frame() {
+    let t = T::new(0, STEREO, 48_000, 1, &[2, 1, 1, 1]);
+    let p = t.params();
+    let build = |broken_video: bool| {
+        let mut m = Movie::new(Family::Bink1, b'i', W, H)
+            .rate(ERUPTOR.0, ERUPTOR.1)
+            .track(TrackSpec::new(
+                t.flags,
+                t.rate,
+                t.id,
+                aw::decoded_for(&p, 8),
+            ));
+        for f in 0..4 {
+            let mut audio = t.packet(f);
+            let mut video = vw::packet(W as usize, H as usize, &picture(f));
+            if broken_video && f == 2 {
+                // The lead word alone: the luma plane runs out of bits.
+                video = vec![0; 4];
+            }
+            if !broken_video && f == 1 {
+                // Nine blocks' worth stated against a word of eight (audio.md
+                // section 9).
+                audio = Some(AudioSpec::new(
+                    aw::decoded_for(&p, 9),
+                    aw::bitstream(&[t.block()]),
+                ));
+            }
+            m = m.frame(FrameSpec::new(f == 0, vec![audio], video));
+        }
+        m.build()
+    };
+    let whole = movie(&[t.clone()], 4, ERUPTOR);
+    let len = 32 * 24 + 2 * 16 * 12;
+    for (broken_video, frame, layer) in [
+        (true, 2, guac_bink::Layer::Video1),
+        (false, 1, guac_bink::Layer::Audio),
+    ] {
+        let bytes = build(broken_video);
+        let (r, y4m, wav) = convert_mem(&bytes, want_all(None));
+        let e = match r.unwrap_err() {
+            ExtractError::BinkRefused { source, .. } => source,
+            other => panic!("{other}"),
+        };
+        assert_eq!((e.frame(), e.layer()), (Some(frame), layer), "{e}");
+        // A frame's picture goes before its audio, so the frame whose audio
+        // was refused has its picture written.
+        let pictures = if broken_video { frame } else { frame + 1 } as usize;
+        let (_, frames) = y4m_frames(&y4m, len);
+        assert_eq!(frames, own_pictures(&whole)[..pictures]);
+        // Frame 0's two blocks are in the WAV, and frame 1's when the video
+        // broke first.
+        let blocks = if broken_video { 3 } else { 2 };
+        let written = wav[44..].len() / 2;
+        assert_eq!(written, blocks * 1_920 * 2);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("m.bik");
+        std::fs::write(&input, &bytes).unwrap();
+        let e = convert(&request(
+            &input,
+            Some(tmp.path().join("m.y4m")),
+            Some(tmp.path().join("m.wav")),
+        ))
+        .unwrap_err();
+        assert!(
+            e.to_string().contains(&format!(" in frame {frame} ")),
+            "the message names the frame: {e}"
+        );
+        assert_eq!(listing(tmp.path()), ["m.bik"]);
+    }
 }
 
 /// A reader that counts what it is asked for.
