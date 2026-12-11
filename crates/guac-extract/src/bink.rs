@@ -672,10 +672,16 @@ struct Fence {
 }
 
 impl Fence {
-    /// The fence for `input`, read off its physical path: an input reached
-    /// through a link is read from where the link leads. An input in no
-    /// dump adds no folder to the fence. `home` is the real home folder
-    /// (`HOME`; `USERPROFILE` on Windows), which is never a folder of dumps.
+    /// The fence for `input`, read off its physical path (an input reached
+    /// through a link is read where the link leads; one in no dump adds no
+    /// folder). `home`, as `HOME` names it (`USERPROFILE` on Windows), is
+    /// never a folder of dumps.
+    ///
+    /// `home` is canonicalised to be spelled as [`physical`] spells the
+    /// input, which only Windows needs: on unix home is also matched by
+    /// device and inode ([`root::dumps_folder`]), so the Mac's tests pass
+    /// without it, and the text match left on Windows is the bring-up's to
+    /// check.
     fn of(input: &Path) -> Result<Fence> {
         let home = std::env::home_dir().and_then(|h| h.canonicalize().ok());
         let dumps = physical(input)?
@@ -753,6 +759,20 @@ pub fn refuse_output(input: &Path, path: &Path) -> Result<()> {
 /// the dump `input` is read from (openspec AW.155): `None` for an input in
 /// no dump, or one whose dump's parent is a filesystem root, the home folder
 /// or a folder holding it ([`root::dumps_folder`]).
+///
+/// Limits, said and not fixed:
+/// - The home folder is the one `HOME` names (`USERPROFILE` on Windows),
+///   trusted. Set to a missing or wrong path, the real home is no longer
+///   kept out: a dump directly in it makes it the folder of dumps, and for a
+///   dump in a child of it home's children and one level under each are
+///   listed, home becoming the folder when another dump turns up. Knowing
+///   the real home without `HOME` takes the user database (`getpwuid`),
+///   which std doesn't expose: a dependency or `unsafe`.
+/// - Only the folder holding the dumps is fenced, not the folder around it:
+///   on chotchki's Mac an output in `rpcs3/dev_hdd0/`, beside `game_discs/`,
+///   is written.
+/// - A folder of dumps the input is NOT read from is guarded only inside
+///   each dump.
 pub fn dumps_folder(input: &Path) -> Result<Option<PathBuf>> {
     Ok(Fence::of(input)?.dumps.map(|(_, folder)| folder))
 }

@@ -1494,18 +1494,29 @@ fn what_the_decoders_refuse_comes_back_named() {
     let e = refused(convert(&request(&input, into_nothing, None)).unwrap_err());
     assert_eq!(e.kind(), &guac_bink::Kind::Unsupported("alpha plane"));
 
-    // A Bink 2 movie gets what video::open answers for it: on a branch
-    // without the Bink 2 decoder, its refusal by name.
-    let kb2 = Movie::new(Family::Bink2, b'i', W, H)
-        .video_flags(0x10)
+    // Bink 2 with the alpha flag (video2.md section 3): refused by name
+    // whatever revisions open, so the check always runs (openspec AW.216;
+    // the `KB2i` it built opens since the Bink 2 merge).
+    let kb2 = Movie::new(Family::Bink2, b'g', W, H)
+        .video_flags(0x10 | 1 << 20)
         .frame(FrameSpec::new(true, vec![], vec![0; 4]))
         .build();
     let h = Header::read(&kb2, kb2.len() as u64).unwrap();
-    if let Err(want) = video::open(&h) {
-        let e = run("kb2.bk2", &kb2, true, false);
-        assert!(e.to_string().ends_with(&want.to_string()), "{e}");
-        assert_eq!(refused(e), want);
-    }
+    let Err(want) = video::open(&h) else {
+        panic!("KB2g with alpha opened")
+    };
+    let e = run("kb2.bk2", &kb2, true, false);
+    assert!(e.to_string().ends_with(&want.to_string()), "{e}");
+    let e = refused(e);
+    assert_eq!(e, want);
+    assert_eq!(
+        (e.layer(), e.field(), e.kind()),
+        (
+            guac_bink::Layer::Video2,
+            "video flags",
+            &guac_bink::Kind::Unsupported("alpha plane")
+        )
+    );
 
     // An RDFT track and a track whose largest-packet word is 0 (audio.md
     // section 9), each refused when opened.
@@ -1535,6 +1546,78 @@ fn what_the_decoders_refuse_comes_back_named() {
         !["alpha.bik", "kb2.bk2", "rdft.bik", "zero.bik", "not.bik"].contains(&n.as_str())
     });
     assert!(names.is_empty(), "left behind: {names:?}");
+}
+
+/// Revision `f`, the one Bink 2 revision `video::open` still refuses (its
+/// decoder is openspec AW.14's): the refusal reaches `convert`'s error by
+/// its full name, an earlier file under the output's name is kept and
+/// nothing else is left. When `f` opens this fails at its first check, so
+/// it can't go dead the way the `KB2i` check did at the Bink 2 merge: move
+/// it to a pair `video::open` still refuses, or drop it (AW.216).
+#[test]
+fn a_bink_2_revision_with_no_decoder_is_refused_by_name_and_leaves_an_earlier_file() {
+    const NAME: &str = "Bink 2 revision f video, not written yet";
+    let kb2f = Movie::new(Family::Bink2, b'f', W, H)
+        .video_flags(0x10)
+        .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+        .build();
+    let h = Header::read(&kb2f, kb2f.len() as u64).unwrap();
+    let Err(want) = video::open(&h) else {
+        panic!("KB2f opens now (AW.14): move this check to a pair video::open refuses, or drop it")
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("kb2f.bk2");
+    std::fs::write(&input, &kb2f).unwrap();
+    let y4m = tmp.path().join("kb2f.y4m");
+    std::fs::write(&y4m, b"earlier y4m").unwrap();
+    let e = convert(&request(&input, Some(y4m.clone()), None)).unwrap_err();
+    assert!(e.to_string().ends_with(&format!("({NAME})")), "{e}");
+    match e {
+        ExtractError::BinkRefused { source, .. } => {
+            assert_eq!(source, want);
+            assert_eq!(source.kind(), &guac_bink::Kind::Unsupported(NAME));
+        }
+        other => panic!("{other}"),
+    }
+    assert_eq!(std::fs::read(&y4m).unwrap(), b"earlier y4m");
+    assert_eq!(listing(tmp.path()), ["kb2f.bk2", "kb2f.y4m"]);
+}
+
+/// Each frame's keyframe bit off the index reaches the Bink 2 decoder (design
+/// decision 3; video2.md 6.2 reads no block types on a keyframe, section 16
+/// refuses an inter frame with nothing before it). Bink 1 never reads the
+/// bit, so only a Bink 2 movie shows it: `seed_stream`'s K M M K M M, every
+/// picture distinct (64 by 48, four macroblocks, so the last inter frame's
+/// SKIP doesn't repeat the one before), and what `Plan::run` writes must be
+/// the crate's own decode, whose bits come from `Header::frames` (AW.217).
+#[test]
+fn run_hands_bink_2_each_frames_own_keyframe_bit() {
+    use guac_bink::video2::writer::seed_stream;
+    let (w, h) = (64, 48);
+    for rev in *b"gi" {
+        let r = rev as char;
+        let mut m = Movie::new(Family::Bink2, rev, w, h)
+            .rate(ERUPTOR.0, ERUPTOR.1)
+            .video_flags(0x10);
+        for (packet, key) in seed_stream(rev, w, h, 0x10) {
+            m = m.frame(FrameSpec::new(key, vec![], packet));
+        }
+        let bytes = m.build();
+        let own = own_pictures(&bytes);
+        for a in 0..own.len() {
+            for b in a + 1..own.len() {
+                assert_ne!(own[a], own[b], "KB2{r} pictures {a} and {b}");
+            }
+        }
+        let want = Want {
+            video: true,
+            ..Want::default()
+        };
+        let (result, y4m, _) = convert_mem(&bytes, want);
+        assert_eq!(result.unwrap().frames, 6, "KB2{r}");
+        let (_, frames) = y4m_frames(&y4m, 64 * 48 + 2 * 32 * 24);
+        assert!(frames == own, "KB2{r}: not the crate's own decode");
+    }
 }
 
 /// The delta spec's cut-off movie: the frames before the cut convert, the

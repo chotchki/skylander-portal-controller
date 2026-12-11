@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::{ExtractError, Result};
+use allowed::Allowed;
 
 /// How the extract root is chosen. The caller picks by its own build: a dev
 /// build of guacamole has its data root inside the checkout, so it can't
@@ -139,21 +140,33 @@ pub(crate) fn dump_of(physical: &Path) -> Option<PathBuf> {
 /// `None` the dump's own marker still guards it ([`enclosing_dump`]).
 pub(crate) fn dumps_folder(dump: &Path, home: Option<&Path>) -> Option<PathBuf> {
     let parent = Allowed::new(dump.parent()?, home)?;
-    let wide = (parent.0.parent())
+    let wide = (parent.path().parent())
         .and_then(|g| Allowed::new(g, home))
-        .filter(|g| holds_another_dump(g, parent.0));
-    Some(wide.unwrap_or(parent).0.to_path_buf())
+        .filter(|g| holds_another_dump(g, parent.path()));
+    Some(wide.unwrap_or(parent).path().to_path_buf())
 }
 
-/// A folder [`off_limits`] passed: the only kind [`dumps_folder`] answers and
-/// [`holds_another_dump`] lists, so no order of calls lists home or a folder
-/// holding it. Its real child folders can't be either, since a child holding
-/// home makes its parent hold it; a link isn't followed.
-struct Allowed<'a>(&'a Path);
+/// In a module of its own so its field is private there: [`Allowed::new`] is
+/// the only way to make one, which the compiler enforces (openspec AW.215).
+mod allowed {
+    use std::path::Path;
 
-impl<'a> Allowed<'a> {
-    fn new(dir: &'a Path, home: Option<&Path>) -> Option<Self> {
-        (!off_limits(dir, home)).then_some(Self(dir))
+    /// A folder [`off_limits`](super::off_limits) passed: the only kind
+    /// [`dumps_folder`](super::dumps_folder) answers and
+    /// [`holds_another_dump`](super::holds_another_dump) lists, so no order
+    /// of calls lists home or a folder holding it. Its real child folders
+    /// can't be either, since a child holding home makes its parent hold it;
+    /// a link isn't followed.
+    pub(super) struct Allowed<'a>(&'a Path);
+
+    impl<'a> Allowed<'a> {
+        pub(super) fn new(dir: &'a Path, home: Option<&Path>) -> Option<Self> {
+            (!super::off_limits(dir, home)).then_some(Self(dir))
+        }
+
+        pub(super) fn path(&self) -> &'a Path {
+            self.0
+        }
     }
 }
 
@@ -221,7 +234,7 @@ fn holds_another_dump(grand: &Allowed<'_>, parent: &Path) -> bool {
             .map(|e| e.path())
             .collect()
     };
-    folders(grand.0)
+    folders(grand.path())
         .into_iter()
         .filter(|c| c.file_name() != parent.file_name())
         .any(|c| is_dump(&c) || folders(&c).iter().any(|x| is_dump(x)))

@@ -163,7 +163,7 @@ pub enum ExtractError {
     /// the dumps and what sits beside them are read in place.
     #[error(
         "GUAC-E-OUTPUT-IN-DUMPS-FOLDER: {} is inside {}, the folder holding the disc dump {} the \
-         movie is read from; that folder is read in place and never written, so an output goes \
+         movie is read from; that folder holds the dumps and is never written, so an output goes \
          outside it",
         path.display(), folder.display(), dump.display()
     )]
@@ -361,8 +361,9 @@ mod tests {
     }
 
     /// AW.155: the refusal names the folder (not the dump inside it, which a
-    /// check for the folder's text alone would also pass) and sends the
-    /// output outside it.
+    /// check for the folder's text alone would also pass), says what it
+    /// holds (AW.215: "read in place" fits a dump, not a folder of them) and
+    /// sends the output outside it.
     #[test]
     fn the_folder_refusal_names_the_folder_and_sends_the_output_outside_it() {
         let s = ExtractError::OutputInDumpsFolder {
@@ -375,6 +376,12 @@ mod tests {
             s.contains(" is inside /t/discs, the folder holding the disc dump /t/discs/GameA "),
             "{s}"
         );
-        assert!(s.ends_with(", so an output goes outside it"), "{s}");
+        assert!(
+            s.ends_with(
+                " the movie is read from; that folder holds the dumps and is never written, so \
+                 an output goes outside it"
+            ),
+            "{s}"
+        );
     }
 }
