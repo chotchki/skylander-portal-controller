@@ -1,7 +1,8 @@
 //! The integer bitstream's tables, generated from
 //! docs/native/bink/tables/video2.tables by a script outside the tree; never
-//! edited by hand. `tests::every_table_equals_the_page` checks each against the
-//! file, so a retyped digit fails the build's tests (design decision 7).
+//! edited by hand. `tables_check::every_table_equals_the_page` (in `mod.rs`)
+//! checks each against the file, so a retyped digit fails the build's tests
+//! (design decision 7).
 
 pub const LUMA_BLOCK_POS: [u8; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15];
 

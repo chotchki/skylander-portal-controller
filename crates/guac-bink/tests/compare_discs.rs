@@ -27,17 +27,22 @@ fn dump_dirs() -> Vec<PathBuf> {
 
 /// Every file answers video and every audio track, each equal or unsupported
 /// (or, for Bink 2 pictures, that `GUAC_BINK2_REF` is unset when it is), and
-/// any difference or error fails this. Bink 1 pictures (AW.10) and every audio
-/// track (AW.9) must equal their reference; Bink 2 pictures answer unsupported
-/// until AW.11 to AW.14 land, when a file measured against its reference
-/// (`KB2g` but the 32 by 32 placeholders, `KB2i` at 1280 by 720) turns equal.
+/// any difference or error fails this. Bink 1 pictures (AW.10), every audio
+/// track (AW.9) and Bink 2 `g` and `i` pictures (AW.11, AW.12) decode and
+/// must equal their reference where it is the measure (`KB2g` but the 32 by
+/// 32 placeholder, `KB2i` at 1280 by 720); `KB2f` pictures answer unsupported
+/// until AW.14. Nothing here reproduces the reference's faults (video2.md
+/// 13.4 and 15.5): `tests/discs_video2.rs` does, so its comparison is byte for
+/// byte.
 /// A difference the reference can't settle prints for AW.13
 /// and AW.14 instead
 /// ([`VideoReport::for_rad`](guac_bink::harness::VideoReport::for_rad)): any on
 /// a movie only RAD judges (`KB2i` at 1024 by 576, the 32 by 32 `KB2g`, `KB2f`
 /// past its first frame) and one of a single level on any other Bink 2 movie,
 /// where the reference is known a level off at some bottom edges (AW.55). A
-/// crash, a short or long stream or a shape still fails it.
+/// crash, a short or long stream or a shape still fails it. The padding
+/// quadrant fault reaches 8 levels, so three `KB2g` files fail this today
+/// (AW.165).
 #[test]
 #[ignore = "reads every Bink file under GUAC_DUMP_DIRS and runs the references"]
 fn every_bink_file_answers_the_harness() {
