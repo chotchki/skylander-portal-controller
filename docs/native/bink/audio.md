@@ -59,20 +59,26 @@ The frame layout is [container.md's](container.md#a-frame). What the audio decod
   decoder's state alone: the next packet's first block still crossfades with the last block decoded
   `[ffmpeg:bink.c]` (it emits no packet for the track) `[ffmpeg:binkaudio.c]`.
 - FFmpeg decodes without reading `decoded`. It decodes every block in the packet and outputs all of
-  their samples. On the discs `decoded` equals `blocks · L · 2 · C` for every packet except the last of a
-  track, where it states fewer samples than the blocks hold ([census](#what-was-checked)).
+  their samples. On the discs `decoded` equals `blocks · L · 2 · C` for every packet but a track's last,
+  which states fewer samples than its blocks hold on 3,488 of the 4,371 tracks; no middle packet is short
+  ([census](#what-was-checked)).
 - The header's per-track word that [container.md](container.md#header) calls "largest decoded packet"
   equals the largest `decoded` of the track, which is always its first packet's, on all 4,371 disc
   tracks `[probe:maxsz]`. The decoder needs it only as a bound ([Limits](#9-limits-on-hostile-input)).
 
 Time: the track's sample `s` (a channel's `s`-th sample, counting from the first block's first) plays
 at `s / rate` seconds from the movie's time 0. Packet `m`'s first sample is
-`Σ ⌊decoded / (2·C)⌋` over the track's packets before it `[ffmpeg:bink.c]` (its timestamps). For every
-packet but the last that equals the count of samples decoded before it, so a decoder that outputs whole
-blocks stays on that clock. The first packet holds 18 to 25 blocks, the rest 1 (2 in 81 of 5 million):
-the audio is stored AHEAD of the picture ([container.md](container.md#a-frame)). Frames without a packet
-are normal: a 48 kHz block is 1,920 samples against 1,600 a frame at 30 fps, so about one frame in six
-has none, and a track's last few frames (up to 24) have none `[probe:census]`.
+`Σ ⌊decoded / (2·C)⌋` over the track's packets before it `[ffmpeg:bink.c]` (its timestamps). A player
+takes `⌊decoded / (2·C)⌋` samples a channel from EVERY packet, no more, so the next packet starts on that
+clock: one whose `decoded` falls short of its blocks drops the rest of its last block, whose tail still
+crossfades into the next block decoded (section 7). RAD's DLL hands out each frame exactly its packet's
+`decoded` bytes `[byroredux:A1,A8]`, but ByroRedux saw only a file's last packet short, as on the discs
+(above), so for a MIDDLE packet the cut is OUR reader's rule, unexercised ([OPEN](#open)). On the discs a
+decoder that outputs whole blocks stays on the clock for the same reason. The first packet holds 18 to
+25 blocks, the rest 1 (2 in 81 of 5 million): the audio is stored AHEAD of the picture
+([container.md](container.md#a-frame)). Frames without a packet are normal: a 48 kHz block is 1,920
+samples against 1,600 a frame at 30 fps, so about one frame in six has none, and a track's last few
+frames (up to 24) have none `[probe:census]`.
 
 Where a track ends. The decoder outputs whole blocks, as FFmpeg does, and that is what the pass compares.
 A player stops a track at the movie's end in whole samples, `⌊frames · rate · den / num⌋` a channel (the
@@ -87,9 +93,9 @@ after it. No disc track does this (no `decoded` sum is below its floor `[probe:d
 is the rule for other files:
 
 - Its samples run out at the `decoded` sum, `Σ ⌊decoded / (2·C)⌋`, not at the last block's end: RAD's DLL
-  never hands out a sample past a packet's `decoded` count `[byroredux:A8]`. So a track ends at the lesser
-  of `⌊frames · rate · den / num⌋` and that sum, and a WAV written from it holds exactly that many samples
-  a channel.
+  never hands out a sample past a packet's `decoded` count `[byroredux:A8]`, packet by packet (the clock
+  above). So a track ends at the lesser of `⌊frames · rate · den / num⌋` and that sum, and a WAV written
+  from it holds exactly that many samples a channel.
 - No silence is padded on to reach the movie's length. That is OUR rule. FFmpeg adds nothing either (it
   outputs whole blocks and stops: 5,760 samples a channel of a 64,000-sample movie, with `decoded` at
   whole blocks or at 3,940 `[probe:short]`). What RAD's converter writes there is unmeasured; the
@@ -495,8 +501,9 @@ asserts (`tests/discs.rs`: 5,037,651, `KB2i` 2,666,681).
   `KB2i` 2,545 / 2,666,681 / 2,712,575. Tracks by rate: 48 kHz 3,615 mono and 570 stereo, 44.1 kHz 122 and
   62, 32 kHz 2 stereo. Every packet's last block, aligned, ends exactly on its last bit and no read runs
   past a packet. Every packet has `⌈decoded / (2·C·L)⌉` blocks; `decoded` is short of whole blocks only
-  in a track's last packet (3,488 tracks; the other 883 end on a whole block). No head-value exponent
-  above 23, no scale index above 95, widths 0 to 8. Every `length` is 0 or a multiple of 4. Blocks a
+  in a track's last packet (3,488 tracks; the other 883 end on a whole block), never in a middle one
+  (the summary re-run 2026-12-11: `bink-ref/notes/clarify-tools-3/census_summary.log`). No head-value
+  exponent above 23, no scale index above 95, widths 0 to 8. Every `length` is 0 or a multiple of 4. Blocks a
   packet: the first packet 19 at 48 kHz, 18 at 44.1 kHz, 25 on the two 32 kHz tracks; after it 1, or 2 in
   81 packets. Largest packet 33,964 bytes. Every track's first packet is in frame 0; 1,050,085 frames
   between a track's first and last packet have none, and tracks end with up to 24 frames without one.
@@ -609,5 +616,13 @@ clause and the scaling of every track were written out; the corpus run already h
   through RAD's converter, settles it by the WAV's length; the discs don't need it. (Settled 2026-12-11:
   where RAD ends a disc track, section 1. Until then this line asked whether a player should stop at the
   `decoded` sum; reworded the same day to name the padding, once section 1 stated our rule.)
+- OPEN: what RAD's DLL hands out for a MIDDLE packet whose `decoded` falls short of its blocks: section 1's
+  cut (the rest of its last block dropped, the next packet at the running sum, blending with the dropped
+  block's tail) or something else, such as the rest kept and handed out later. ByroRedux saw only a file's
+  last packet short `[byroredux:A8]` and no disc has another `[probe:census]`, so nothing measured tells.
+  A movie built by the crate's own writer with one such packet well before its end, through RAD's
+  converter, settles it: the next packet's samples start at the `decoded` sum if RAD cuts and at the
+  whole-block sum if it keeps the rest, and their first `OV` show which tail they blend with. The discs
+  don't need it.
 - OPEN: what the 2 lead bits of a block mean, if anything. Always 0 here and ignored by every decoder
   seen; a file with them set would be needed.
