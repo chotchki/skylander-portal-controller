@@ -677,15 +677,18 @@ impl VideoReport {
 /// How one audio track compared.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AudioOutcome {
-    /// Same sample count, nothing past the tolerance. `stopped`: the frame
-    /// limit ended the run, so the reference's length went unchecked.
+    /// audio.md's pass ([`SoundDiff::is_equal`]): the same sample count,
+    /// nothing past the tolerance, every value within 1 as 16-bit. `stopped`:
+    /// the frame limit ended the run, so the reference's length went
+    /// unchecked.
     Equal {
         diff: SoundDiff,
         stopped: bool,
     },
     Differs {
         diff: SoundDiff,
-        /// The frame whose packet held the first value past the tolerance.
+        /// The frame whose packet held the first value outside the pass: past
+        /// its tolerance, or more than 1 apart as 16-bit.
         first_frame: Option<u32>,
         /// The frame whose packet the reference's stream ended inside.
         reference_ended_in: Option<u32>,
@@ -1497,9 +1500,10 @@ fn run_audio(
                 let (values, _) = bytes[..whole * 4].as_chunks::<4>();
                 theirs.extend(values.iter().map(|b| f32::from_le_bytes(*b)));
                 theirs_total += whole as u64;
-                let (had, largest) = (cmp.first_over().is_some(), cmp.largest());
+                let outside = |c: &SoundCompare| c.first_over().is_some() || c.over_i16() > 0;
+                let (had, largest) = (outside(&cmp), cmp.largest());
                 cmp.feed(&ours[..whole], &theirs);
-                if !had && cmp.first_over().is_some() {
+                if !had && outside(&cmp) {
                     first_frame = Some(i);
                 }
                 if cmp.largest() > largest {
@@ -3204,8 +3208,9 @@ mod tests {
     #[test]
     fn a_tracks_first_four_samples_take_the_head_tolerance() {
         let mut theirs = reference_sound();
-        // Stereo: values 0 to 7 are a channel's samples 0 to 3.
-        theirs[7] += 5.0e-5;
+        // Stereo: values 0 to 7 are a channel's samples 0 to 3. 2.5e-5 is
+        // past 2e-5 and under one 16-bit step, so as 16-bit it is within 1.
+        theirs[7] += 2.5e-5;
         let (s, movie, opts) = audio_setup(&f32le(&theirs), None);
         let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
         let AudioOutcome::Equal { diff, .. } = &r.outcome else {
@@ -3224,7 +3229,7 @@ mod tests {
         let r = compare_audio_with(&movie, 1, &tight, &open_fake_audio);
         assert_eq!(r.verdict(), Verdict::Differs, "{}", r.line("m"));
         // Sample 4 of channel 0 is past the head.
-        theirs[8] += 5.0e-5;
+        theirs[8] += 2.5e-5;
         let refs = s.put("ref sound 2.f32", &f32le(&theirs));
         let opts = Options {
             reference: Some(RefCommand::new("/bin/cat", [refs])),
@@ -3235,6 +3240,81 @@ mod tests {
             panic!("{}", r.line("m"))
         };
         assert_eq!(diff.first_over.map(|m| m.index), Some(8), "{}", r.line("m"));
+    }
+
+    /// AW.71: inside the head's 1e-4 in float but 2 apart as 16-bit is a
+    /// difference, named by its frame, its place and the clause it fails.
+    #[test]
+    fn a_value_2_apart_as_16_bit_differs_inside_the_head_tolerance() {
+        let ours = reference_sound();
+        let mut theirs = ours.clone();
+        // Sample 3 of channel 1, in frame 0's packet: two whole steps past
+        // ours's 16-bit value, so 2 apart and under 2.5 steps (7.6e-5) in
+        // float.
+        let q = f32::from(crate::audio::sample_to_i16(ours[7]));
+        theirs[7] = (q + 2.0) / 32_768.0;
+        assert!((f64::from(theirs[7]) - f64::from(ours[7])).abs() < 1.0e-4);
+        let (_s, movie, opts) = audio_setup(&f32le(&theirs), None);
+        let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
+        let AudioOutcome::Differs {
+            diff, first_frame, ..
+        } = &r.outcome
+        else {
+            panic!("{}", r.line("m"))
+        };
+        assert_eq!((diff.first_over, diff.largest_i16), (None, 2));
+        assert_eq!(*first_frame, Some(0));
+        assert_eq!(r.verdict(), Verdict::Differs);
+        assert!(
+            r.line("m")
+                .contains("2 apart as 16-bit at sample 3 of channel 1"),
+            "{}",
+            r.line("m")
+        );
+        assert!(
+            r.line("m").contains("in frame 0's packet"),
+            "{}",
+            r.line("m")
+        );
+    }
+
+    /// AW.71: a value exactly 1 apart as 16-bit passes, so a frame holding
+    /// one before the real miss is not the first frame named.
+    #[test]
+    fn a_value_1_apart_before_the_miss_is_not_the_first_frame() {
+        let ours = reference_sound();
+        let mut theirs = ours.clone();
+        // Value 9 (sample 4 of channel 1, frame 0, past the head): moved just
+        // across the rounding edge nearest it, 0.55 of a step past ours's
+        // 16-bit value, so 1 apart and at most 0.55 steps (1.7e-5) in float.
+        let x = f64::from(ours[9]) * 32_768.0;
+        let q = x.round_ties_even();
+        let edge = if x >= q { q + 0.55 } else { q - 0.55 };
+        theirs[9] = (edge / 32_768.0) as f32;
+        let apart = i32::from(crate::audio::sample_to_i16(theirs[9]))
+            - i32::from(crate::audio::sample_to_i16(ours[9]));
+        assert_eq!(apart.abs(), 1);
+        assert!((f64::from(theirs[9]) - f64::from(ours[9])).abs() < 2.0e-5);
+        // The miss, in frame 2.
+        theirs[27] += 0.5;
+        let (_s, movie, opts) = audio_setup(&f32le(&theirs), None);
+        let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
+        let AudioOutcome::Differs {
+            diff, first_frame, ..
+        } = &r.outcome
+        else {
+            panic!("{}", r.line("m"))
+        };
+        assert_eq!(
+            (diff.largest_i16_at.map(|m| m.index), diff.over_i16),
+            (Some(27), 1)
+        );
+        assert_eq!(*first_frame, Some(2), "{}", r.line("m"));
+        assert!(
+            r.line("m").contains("in frame 2's packet"),
+            "{}",
+            r.line("m")
+        );
     }
 
     #[test]

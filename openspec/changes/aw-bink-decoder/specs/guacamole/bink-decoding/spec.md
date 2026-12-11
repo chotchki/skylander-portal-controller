@@ -95,8 +95,24 @@ guacamole SHALL pick a movie's audio track by the id the file gives it, never by
 - **THEN** a stock player given the two files shows every frame FFmpeg's own decode shows, with the same sample count of sound
 
 #### Scenario: Nothing lands in a checkout
-- **WHEN** the output path is inside a git working tree
-- **THEN** the conversion is refused, since a converted movie is game data
+- **WHEN** the output path is inside a git working tree as the file system resolves it, a symbolic link and a `..` after one included
+- **THEN** the conversion is refused before anything is written, since a converted movie is game data
+
+#### Scenario: Nothing lands in a disc dump
+- **WHEN** the output path is inside a disc dump as the file system resolves it
+- **THEN** the conversion is refused before anything is written, since a dump is read in place and never written
+
+#### Scenario: Nothing lands beside the dump the movie came from
+- **WHEN** the movie is read from a disc dump (the outermost one on the movie's path as the file system resolves it) and the output path, as the file system resolves it, is under the folder holding that dump: the dump's parent, widened to the folder above it when that folder holds another dump beside the parent (directly or a level down) and is neither a filesystem root, the home folder nor a folder holding it
+- **THEN** the conversion is refused before the movie is read, naming that folder and saying an output goes outside it
+
+#### Scenario: No folder rule where it would take a whole disk or home
+- **WHEN** the dump's parent is a filesystem root (a disk's own root included), the home folder or a folder holding it, however either is spelled
+- **THEN** no folder beside the dump is refused and nothing there is listed, the dump's own marker still guarding the dump
+
+#### Scenario: A failed conversion leaves the earlier files
+- **WHEN** a conversion fails at any point, its last rename included, with files already under the names asked for
+- **THEN** each name still holds the file it held, and nothing new is left beside it
 
 ### Requirement: What can't be decoded is refused by name
 guacamole SHALL refuse, with an error naming what it met, a movie with an alpha plane, an RDFT audio track, a revision it has no decoder for, the `SMUS` wrapper, a size past its limit, or a header, index or frame that doesn't hold together. No input SHALL make the decoder crash, and its memory SHALL be bounded by the movie's declared size.

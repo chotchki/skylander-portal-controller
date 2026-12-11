@@ -51,7 +51,8 @@ usage: bink_cmp <video|audio> <file or folder> [options]
                     BIK, KB2, BIKi, KB2f, KB2g, KB2i
   --track N         sound: only the track at position N (default every track)
   --tolerance F     sound: the largest difference still equal, in float units
-                    (default 2e-5, audio.md's pass)
+                    (default 2e-5, audio.md's pass); whatever the tolerance,
+                    every value must also be within 1 as 16-bit
   --head-tolerance F
                     sound: the same at a track's first 4 samples a channel
                     (default 1e-4, audio.md's pass there)

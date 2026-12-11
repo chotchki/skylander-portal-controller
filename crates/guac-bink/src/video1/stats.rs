@@ -47,9 +47,10 @@ pub struct Stats {
     pub add_wraps: u64,
     /// Intra IDCT outputs (PUT rule) outside 0..255.
     pub put_wraps: u64,
-    /// Residue values past 127 in magnitude (where RAD's DLL and FFmpeg
-    /// part ways, video1.md, The residue coder).
-    pub residue_past_127: u64,
+    /// Residue starts and refinements that wrapped as signed bytes: where
+    /// RAD's rule, the page's, parts from FFmpeg's 16-bit values (video1.md,
+    /// The residue coder).
+    pub residue_wraps: u64,
 }
 
 impl Stats {
@@ -92,8 +93,8 @@ impl Stats {
         self.put_wraps += y.iter().filter(|v| !(0..=255).contains(*v)).count() as u64;
     }
 
-    pub fn residue(&mut self, r: &[i32; 64]) {
-        self.residue_past_127 += r.iter().filter(|v| v.abs() > 127).count() as u64;
+    pub fn residue(&mut self, wraps: u32) {
+        self.residue_wraps += u64::from(wraps);
     }
 
     /// Merges another decoder's counts (a disc run sums one a file); a new
@@ -118,7 +119,7 @@ impl Stats {
         self.packets_not_ending_at_the_third_plane += other.packets_not_ending_at_the_third_plane;
         self.add_wraps += other.add_wraps;
         self.put_wraps += other.put_wraps;
-        self.residue_past_127 += other.residue_past_127;
+        self.residue_wraps += other.residue_wraps;
     }
 }
 
@@ -172,8 +173,83 @@ impl fmt::Display for Stats {
         )?;
         write!(
             f,
-            "ADD-rule wraps {}, PUT-rule wraps {}, residue values past 127 {}",
-            self.add_wraps, self.put_wraps, self.residue_past_127
+            "ADD-rule wraps {}, PUT-rule wraps {}, residue wraps {}",
+            self.add_wraps, self.put_wraps, self.residue_wraps
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arr<const N: usize>(k: u64, base: u64) -> [u64; N] {
+        std::array::from_fn(|i| k * (base + i as u64))
+    }
+
+    /// Every counter non-zero and unlike every other, `k` times over. The
+    /// literal names each field (no `..`), so a counter added later fails to
+    /// compile here until it has a value, and then fails `add` without its line.
+    fn scaled(k: u64) -> Stats {
+        Stats {
+            frames: k,
+            planes: 2 * k,
+            blocks: arr(k, 100),
+            scaled_lower_halves: 3 * k,
+            subtypes: arr(k, 200),
+            scaled_at_right_edge: 4 * k,
+            scaled_at_bottom_edge: 5 * k,
+            motion_sources: 6 * k,
+            refills: arr(k, 300),
+            one_for_all: arr(k, 400),
+            coders_table0: 7 * k,
+            coders_head: 8 * k,
+            coders_passes: arr(k, 500),
+            planes_with_leftovers: 9 * k,
+            lead_word_mismatches: 10 * k,
+            packets_not_ending_at_the_third_plane: 11 * k,
+            add_wraps: 12 * k,
+            put_wraps: 13 * k,
+            residue_wraps: 14 * k,
+        }
+    }
+
+    /// 1 + 2 = 3 for every counter: a missing line leaves 1, and a line that
+    /// adds another counter's value lands on another number.
+    #[test]
+    fn add_sums_every_counter_into_its_own() {
+        let mut s = scaled(1);
+        s.add(&scaled(2));
+        assert_eq!(s, scaled(3));
+    }
+
+    /// The disc runs print this, so each counter's label and place are
+    /// pinned; the sub-type line prints a zero only for the five valid codes.
+    #[test]
+    fn display_names_every_counter() {
+        assert_eq!(
+            scaled(1).to_string(),
+            "frames 1, planes 2\n\
+             blocks: skip 100 scaled 101 motion 102 run 103 residue 104 intra 105 fill 106 \
+             inter 107 pattern 108 raw 109; codes 10-15 675\n\
+             scaled sub-types: skip 200 scaled 201 motion 202 run 203 residue 204 intra 205 \
+             fill 206 inter 207 pattern 208 raw 209; scaled lower halves 3\n\
+             scaled at the right edge of an odd grid 4, at the bottom edge 5\n\
+             motion sources inside the grid 6\n\
+             refills (one for all): TYPES 300 (400) SUBTYPES 301 (401) COLOURS 302 (402) \
+             PATTERNS 303 (403) MOVE_X 304 (404) MOVE_Y 305 (405) INTRA_DC 306 (406) \
+             INTER_DC 307 (407) RUNS 308 (408)\n\
+             coders: table 0 7, head 8, passes 1/2/3/4 500/501/502/503\n\
+             planes with values left queued 9; lead words off 10; packets not ending at the \
+             third plane 11\n\
+             ADD-rule wraps 12, PUT-rule wraps 13, residue wraps 14"
+        );
+        let zero = Stats::default().to_string();
+        assert!(
+            zero.contains(
+                "\nscaled sub-types: run 0 intra 0 fill 0 pattern 0 raw 0; scaled lower halves 0\n"
+            ),
+            "{zero}"
+        );
     }
 }

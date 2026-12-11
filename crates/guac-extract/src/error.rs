@@ -121,6 +121,74 @@ pub enum ExtractError {
         reason: String,
     },
 
+    /// guac-bink refused the movie (openspec AW.16): its header, a frame,
+    /// a packet or a decoder, in guac-bink's own words, which name the
+    /// frame where there is one.
+    #[error("GUAC-E-BINK-REFUSED: {}: {source}", path.display())]
+    BinkRefused {
+        path: PathBuf,
+        #[source]
+        source: guac_bink::Error,
+    },
+
+    /// `bink convert --audio` with no track to take: an id no track carries,
+    /// no id where the movie has several, or a movie without sound. `ids`
+    /// are the movie's, in header order.
+    #[error("GUAC-E-BINK-TRACK: {}: {}", path.display(), crate::bink::track_reason(*asked, ids))]
+    BinkTrack {
+        path: PathBuf,
+        asked: Option<u32>,
+        ids: Vec<u32>,
+    },
+
+    /// A conversion's output refused before anything was written.
+    #[error(
+        "GUAC-E-OUTPUT-IN-CHECKOUT: {} is inside the git working tree at {}; a converted movie \
+         is game data and may not live inside a source checkout",
+        path.display(), repo.display()
+    )]
+    OutputInCheckout { path: PathBuf, repo: PathBuf },
+
+    /// A conversion's output inside a disc dump, refused before anything
+    /// was written: a dump is read in place and never written.
+    #[error(
+        "GUAC-E-OUTPUT-IN-DUMP: {} is inside the disc dump at {}; a dump is read in place and \
+         never written",
+        path.display(), dump.display()
+    )]
+    OutputInDump { path: PathBuf, dump: PathBuf },
+
+    /// A conversion's output under the folder holding the dump the movie is
+    /// read from (openspec AW.155), refused before anything was written:
+    /// the dumps and what sits beside them are read in place.
+    #[error(
+        "GUAC-E-OUTPUT-IN-DUMPS-FOLDER: {} is inside {}, the folder holding the disc dump {} the \
+         movie is read from; that folder is read in place and never written, so an output goes \
+         outside it",
+        path.display(), folder.display(), dump.display()
+    )]
+    OutputInDumpsFolder {
+        path: PathBuf,
+        folder: PathBuf,
+        dump: PathBuf,
+    },
+
+    #[error("GUAC-E-BINK-OUTPUT: {}: {reason}", path.display())]
+    BinkOutput { path: PathBuf, reason: &'static str },
+
+    /// The movie's own length makes the WAV pass the 4 GiB its 32-bit sizes
+    /// hold; nothing was written (no RF64 is written).
+    #[error(
+        "GUAC-E-WAV-TOO-LARGE: {}: {samples} samples a channel of {channels}-channel 16-bit PCM \
+         pass the 4 GiB a WAV's sizes hold",
+        path.display()
+    )]
+    WavTooLarge {
+        path: PathBuf,
+        samples: u128,
+        channels: u16,
+    },
+
     #[error("GUAC-E-EXTRACT-IO: {}: {source}", path.display())]
     Io {
         path: PathBuf,
@@ -149,6 +217,13 @@ impl ExtractError {
             Self::LevelUnreadable { .. } => "GUAC-E-LEVEL-UNREADABLE",
             Self::NoSuchLevel { .. } => "GUAC-E-NO-SUCH-LEVEL",
             Self::ScriptsUnreadable { .. } => "GUAC-E-SCRIPTS-UNREADABLE",
+            Self::BinkRefused { .. } => "GUAC-E-BINK-REFUSED",
+            Self::BinkTrack { .. } => "GUAC-E-BINK-TRACK",
+            Self::OutputInCheckout { .. } => "GUAC-E-OUTPUT-IN-CHECKOUT",
+            Self::OutputInDump { .. } => "GUAC-E-OUTPUT-IN-DUMP",
+            Self::OutputInDumpsFolder { .. } => "GUAC-E-OUTPUT-IN-DUMPS-FOLDER",
+            Self::BinkOutput { .. } => "GUAC-E-BINK-OUTPUT",
+            Self::WavTooLarge { .. } => "GUAC-E-WAV-TOO-LARGE",
             Self::Io { .. } => "GUAC-E-EXTRACT-IO",
         }
     }
@@ -243,10 +318,63 @@ mod tests {
                 archive: "character/009_eruptor.bld".into(),
                 reason: "x".into(),
             },
+            ExtractError::BinkRefused {
+                path: "m".into(),
+                source: guac_bink::Error::new(
+                    guac_bink::Layer::Container,
+                    "frame",
+                    guac_bink::Kind::Truncated,
+                ),
+            },
+            ExtractError::BinkTrack {
+                path: "m".into(),
+                asked: Some(3),
+                ids: vec![0, 1, 5],
+            },
+            ExtractError::OutputInCheckout {
+                path: "a".into(),
+                repo: "b".into(),
+            },
+            ExtractError::OutputInDump {
+                path: "a".into(),
+                dump: "b".into(),
+            },
+            ExtractError::OutputInDumpsFolder {
+                path: "a".into(),
+                folder: "b".into(),
+                dump: "c".into(),
+            },
+            ExtractError::BinkOutput {
+                path: "a".into(),
+                reason: "x",
+            },
+            ExtractError::WavTooLarge {
+                path: "a".into(),
+                samples: 1,
+                channels: 2,
+            },
             ExtractError::io("p")(io::Error::other("x")),
         ];
         for e in errors {
             assert!(e.to_string().starts_with(&format!("{}: ", e.code())), "{e}");
         }
+    }
+
+    /// AW.155: the refusal names the folder (not the dump inside it, which a
+    /// check for the folder's text alone would also pass) and sends the
+    /// output outside it.
+    #[test]
+    fn the_folder_refusal_names_the_folder_and_sends_the_output_outside_it() {
+        let s = ExtractError::OutputInDumpsFolder {
+            path: "/t/discs/x.y4m".into(),
+            folder: "/t/discs".into(),
+            dump: "/t/discs/GameA".into(),
+        }
+        .to_string();
+        assert!(
+            s.contains(" is inside /t/discs, the folder holding the disc dump /t/discs/GameA "),
+            "{s}"
+        );
+        assert!(s.ends_with(", so an output goes outside it"), "{s}");
     }
 }

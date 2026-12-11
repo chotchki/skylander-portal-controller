@@ -166,22 +166,49 @@ fn quad(
     Ok(false)
 }
 
-/// Type 4's correction (video1.md, The residue coder): 64 signed values at
-/// natural positions, coded as bit planes from a starting mask down to 1,
-/// refining values already started, stopping after `budget + 1` updates.
-pub fn residue(r: &mut BitReader, budget: u32) -> Result<[i32; 64], Error> {
-    let mut res = [0i32; 64];
+/// Type 4's correction, as [`residue`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Correction {
+    /// The 64 values at natural positions, signed bytes.
+    pub values: [i8; 64],
+    /// Starts and refinements that left -128..=127 and wrapped: where FFmpeg's
+    /// 16-bit values part from the page's (only after a start at mask 128).
+    pub wraps: u32,
+}
+
+/// `v` reduced to a signed byte (video1.md, The residue coder: every start
+/// and every refinement wraps), counting a value that had to wrap.
+#[inline]
+fn signed_byte(v: i32, wraps: &mut u32) -> i8 {
+    let b = v as i8;
+    *wraps += u32::from(i32::from(b) != v);
+    b
+}
+
+/// Type 4's correction (video1.md, The residue coder): 64 values at natural
+/// positions, coded as bit planes from a starting mask down to 1, refining
+/// values already started, stopping after `budget + 1` updates. Values are
+/// signed bytes, RAD's rule and the page's: a start of +128 reads as -128,
+/// so its next refinement moves it down, where FFmpeg's 16-bit values keep
+/// going up.
+pub fn residue(r: &mut BitReader, budget: u32) -> Result<Correction, Error> {
+    let mut res = Correction {
+        values: [0; 64],
+        wraps: 0,
+    };
     let mut started = [0u8; 64];
     let mut n_started = 0;
     let mut budget = budget as i32;
     let mut list = WorkList::new(&[(SPAN20, 4), (SPAN20, 24), (SPAN20, 44), (QUAD, 0)]);
     let mut mask = 1i32 << r.bits(3)?;
     loop {
-        // refinement first, of the positions started at a higher mask
+        // refinement first, of the positions started at a higher mask, away
+        // from zero as the signed byte now reads
         for &p in &started[..n_started] {
             if r.bit()? {
-                let v = &mut res[p as usize];
-                *v = if *v < 0 { *v - mask } else { *v + mask };
+                let v = i32::from(res.values[p as usize]);
+                let next = if v < 0 { v - mask } else { v + mask };
+                res.values[p as usize] = signed_byte(next, &mut res.wraps);
                 budget -= 1;
                 if budget < 0 {
                     return Ok(res);
@@ -192,7 +219,8 @@ pub fn residue(r: &mut BitReader, budget: u32) -> Result<[i32; 64], Error> {
             let p = COEF_SCAN[k];
             started[n_started] = p;
             n_started += 1;
-            res[p as usize] = if r.bit()? { -mask } else { mask };
+            let v = if r.bit()? { -mask } else { mask };
+            res.values[p as usize] = signed_byte(v, &mut res.wraps);
             budget -= 1;
             Ok(budget < 0)
         })?;
@@ -447,11 +475,44 @@ mod tests {
         let mut r = reader(&b);
         let res = residue(&mut r, 127).unwrap();
         assert_eq!(r.position(), 26);
-        let mut want = [0i32; 64];
+        let mut want = [0i8; 64];
         want[0] = 3;
         want[1] = -3;
         want[3] = 1;
-        assert_eq!(res, want);
+        assert_eq!((res.values, res.wraps), (want, 0));
+    }
+
+    /// AW.58, video1.md (The residue coder): values are signed bytes, every
+    /// start and every refinement wrapped. Worked by hand, start mask 128:
+    ///
+    /// Mask 128: S20(4) S20(24) S20(44) 0 0 0, Q(0) 1, removed; quad(0): 0
+    /// gives (0, sign 0) +128, which wraps to -128; 1, 2 and 3 defer (1 1 1).
+    ///
+    /// Mask 64: refine 0 (1): -128 reads negative, so it moves down, to -192,
+    /// which wraps to +64; then ONE 3, ONE 2, ONE 1 and the three S20s, all 0.
+    ///
+    /// Mask 32: refine 0 (1): +64 to +96, and a budget of 2 (three updates)
+    /// ends it there. FFmpeg's 16-bit values go 128, 192, 224 (-32 as a byte).
+    /// With a budget of 1 it is the page's `residue128` movie, ending at +64
+    /// (a pixel of 100 becomes 164 where FFmpeg's 192 makes it 36).
+    const RESIDUE_128: [u8; 20] = [
+        1, 1, 1, // start: mask 128
+        0, 0, 0, 1, 0, 0, 1, 1, 1, // mask 128
+        1, 0, 0, 0, 0, 0, 0, // mask 64
+        1, // mask 32
+    ];
+
+    #[test]
+    fn a_residue_started_at_mask_128_wraps_as_a_signed_byte() {
+        let b = stream(&RESIDUE_128);
+        let mut want = [0i8; 64];
+        for (budget, end, value, wraps) in [(2, 20, 96, 2), (1, 13, 64, 2), (0, 9, -128, 1)] {
+            let mut r = reader(&b);
+            let res = residue(&mut r, budget).unwrap();
+            assert_eq!(r.position(), end, "budget {budget}");
+            want[0] = value;
+            assert_eq!((res.values, res.wraps), (want, wraps), "budget {budget}");
+        }
     }
 
     /// A budget of n allows n + 1 updates, the last one applied, and then
@@ -461,22 +522,22 @@ mod tests {
         let b = stream(&RESIDUE);
         // budget 2: +2, -2, then the refinement of position 0 (to 3) ends it
         let mut r = reader(&b);
-        let res = residue(&mut r, 2).unwrap();
+        let res = residue(&mut r, 2).unwrap().values;
         assert_eq!(r.position(), 14);
-        let mut want = [0i32; 64];
+        let mut want = [0i8; 64];
         want[0] = 3;
         want[1] = -2;
         assert_eq!(res, want);
         // budget 0: the first start ends it, after its sign bit
         let mut r = reader(&b);
-        let res = residue(&mut r, 0).unwrap();
+        let res = residue(&mut r, 0).unwrap().values;
         assert_eq!(r.position(), 3 + 4 + 2);
-        let mut want = [0i32; 64];
+        let mut want = [0i8; 64];
         want[0] = 2;
         assert_eq!(res, want);
         // budget 3: the refinement of 1 too, then stop before the walk
         let mut r = reader(&b);
-        let res = residue(&mut r, 3).unwrap();
+        let res = residue(&mut r, 3).unwrap().values;
         assert_eq!(r.position(), 15);
         assert_eq!((res[0], res[1], res[3]), (3, -3, 0));
     }
@@ -497,13 +558,15 @@ mod tests {
             },
         );
         assert_eq!(w.finish(), stream(&RESIDUE));
-        assert_eq!(out.map(|v| v as i16), values);
+        assert_eq!(out.map(i16::from), values);
     }
 
     /// The writer's residue encoder and the decoder agree on random residues
-    /// and budgets, the decoder ending where the encoder did.
+    /// and budgets, the decoder ending where the encoder did; a start at mask
+    /// 128 is one case in eight, so values wrap.
     #[test]
     fn the_writers_residue_encoder_round_trips() {
+        let mut wraps = 0;
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut next = || {
             seed ^= seed << 13;
@@ -536,9 +599,15 @@ mod tests {
             let b = w.finish();
             let mut r = reader(&b);
             let n = r.bits(7).unwrap();
-            assert_eq!(residue(&mut r, n).unwrap(), want, "case {case}");
+            let got = residue(&mut r, n).unwrap();
+            assert_eq!(got.values, want, "case {case}");
             assert_eq!(r.position(), len, "case {case}");
+            wraps += got.wraps;
         }
+        assert!(
+            wraps > 1_300,
+            "{wraps} wraps over the cases (2,596 measured)"
+        );
     }
 
     /// Indexed by SCAN position, the product wrapped to 32 bits, an

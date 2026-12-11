@@ -35,7 +35,8 @@ const SHAPES: [(u32, u16, u64); 7] = [
 const SHORT_PACKET: u64 = 4;
 
 fn params(rate: u32, flags: u16, blocks: u64) -> TrackParams {
-    let probe = TrackParams::new(Family::Bink2, b'g', rate, flags, 0).unwrap();
+    // Any word in range: the probe is for the block's size alone.
+    let probe = TrackParams::new(Family::Bink2, b'g', rate, flags, 1).unwrap();
     let largest = (blocks * probe.block_bytes()) as u32;
     TrackParams::new(Family::Bink2, b'g', rate, flags, largest).unwrap()
 }
