@@ -2973,6 +2973,45 @@ mod tests {
         );
     }
 
+    /// AW.71: a value exactly 1 apart as 16-bit passes, so a frame holding
+    /// one before the real miss is not the first frame named.
+    #[test]
+    fn a_value_1_apart_before_the_miss_is_not_the_first_frame() {
+        let ours = reference_sound();
+        let mut theirs = ours.clone();
+        // Value 9 (sample 4 of channel 1, frame 0, past the head): moved just
+        // across the rounding edge nearest it, 0.55 of a step past ours's
+        // 16-bit value, so 1 apart and at most 0.55 steps (1.7e-5) in float.
+        let x = f64::from(ours[9]) * 32_768.0;
+        let q = x.round_ties_even();
+        let edge = if x >= q { q + 0.55 } else { q - 0.55 };
+        theirs[9] = (edge / 32_768.0) as f32;
+        let apart = i32::from(crate::audio::sample_to_i16(theirs[9]))
+            - i32::from(crate::audio::sample_to_i16(ours[9]));
+        assert_eq!(apart.abs(), 1);
+        assert!((f64::from(theirs[9]) - f64::from(ours[9])).abs() < 2.0e-5);
+        // The miss, in frame 2.
+        theirs[27] += 0.5;
+        let (_s, movie, opts) = audio_setup(&f32le(&theirs), None);
+        let r = compare_audio_with(&movie, 1, &opts, &open_fake_audio);
+        let AudioOutcome::Differs {
+            diff, first_frame, ..
+        } = &r.outcome
+        else {
+            panic!("{}", r.line("m"))
+        };
+        assert_eq!(
+            (diff.largest_i16_at.map(|m| m.index), diff.over_i16),
+            (Some(27), 1)
+        );
+        assert_eq!(*first_frame, Some(2), "{}", r.line("m"));
+        assert!(
+            r.line("m").contains("in frame 2's packet"),
+            "{}",
+            r.line("m")
+        );
+    }
+
     #[test]
     fn a_difference_within_the_tolerance_is_equal_and_measured() {
         let mut theirs = reference_sound();

@@ -34,9 +34,11 @@ pub trait AudioDecoder: Send {
 
     /// Samples a channel the packets decoded since open or the last reset
     /// state they hold: the track's clock, where the next packet's first
-    /// sample plays (audio.md section 1). A player stops the track at
-    /// [`Header::track_length`] instead, which this can pass by a sample or
-    /// two; the output, in whole blocks, by up to a block.
+    /// sample plays (audio.md section 1). Not where a player stops the track,
+    /// which is [`Header::track_length`]: on the discs this is that length or
+    /// 1 to 2 samples past it, and the whole-block output up to `L + 1` past
+    /// it. Off the discs nothing ties the two, since a decoder never sees the
+    /// frame count or the rate.
     fn stated_samples(&self) -> u64;
 }
 
