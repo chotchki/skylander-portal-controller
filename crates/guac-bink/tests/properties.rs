@@ -1691,7 +1691,7 @@ mod video2f {
         PlaneSpec {
             ac: vec![AcSpec {
                 block: seed % n,
-                codebook: seed % 2 == 0,
+                codebook: seed.is_multiple_of(2),
                 levels: vec![(1, 3), (2, 0), (20, -40)],
             }],
             ..PlaneSpec::dc(q, &(0..n).map(|k| (k as i32 % 5) - 2).collect::<Vec<_>>())

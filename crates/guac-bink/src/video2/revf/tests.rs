@@ -1617,7 +1617,7 @@ fn vector_prediction_at_every_place() {
     // A frame of other vectors first, so the SKIP's stored zeros are what a
     // later macroblock reads rather than what was there.
     let prime = (0..9)
-        .map(|mb| MbSpec::Motion(VectorSpec::deltas([[7 + mb as i32, -5]; 4])))
+        .map(|mb| MbSpec::Motion(VectorSpec::deltas([[7 + mb, -5]; 4])))
         .collect();
     d.decode_packet(&inter(w, h, PLAIN, prime), false).unwrap();
     let start = |mb: usize| match mb {
