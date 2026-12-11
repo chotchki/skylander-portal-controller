@@ -109,9 +109,11 @@ By name, before allocating anything sized by the file:
 - a frame whose audio lengths run past its end, or an audio length under 4 that isn't 0.
 
 One refusal is a track's alone, made when that track is opened, and the file still reads without it: a
-track whose largest-decoded-packet word is past the decoder's cap of 4 MiB. The discs reach 145,920 bytes
-`[probe:container]`. The word bounds what one packet may decode to, so an unchecked one would let a
-small file ask for gigabytes.
+track whose largest-decoded-packet word is 0 or past the decoder's cap of 4 MiB. The discs run from
+69,120 to 145,920 bytes over their 4,371 tracks `[probe:container]`. The word bounds what one packet may
+decode to, so an unchecked one would let a small file ask for gigabytes, and a word of 0 leaves no packet
+that fits: the track can't yield a sample, and saying so once at the open beats refusing its every packet.
+That one is our reader's rule and no source's (FFmpeg never reads the word `[ffmpeg:bink.c demuxer]`).
 
 Not supported, and refused by name: the `SMUS` wrapper `[ffmpeg:bink.c demuxer]` some games put
 around a Bink 1 file. Such a file's first four bytes are `SMUS`, and the Bink file sits inside it at a

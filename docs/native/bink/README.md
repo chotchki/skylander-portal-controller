@@ -12,7 +12,7 @@ does the ffmpeg install go. These pages are the format written in our own words,
 | [audio.md](audio.md) | Bink Audio, the DCT variant | [tables/audio.tables](tables/audio.tables) |
 | [video1.md](video1.md) | Bink 1 video, revision `i` | [tables/video1.tables](tables/video1.tables) |
 | [video2.md](video2.md) | Bink 2 video, the integer bitstream of revisions `g` and `i` | [tables/video2.tables](tables/video2.tables) |
-| [video2f.md](video2f.md) | Bink 2 video, the float bitstream of revision `f` (two rules still OPEN) | [tables/video2f.tables](tables/video2f.tables) |
+| [video2f.md](video2f.md) | Bink 2 video, the float bitstream of revision `f` (every rule settled; equal to RAD on 3 of the 18 files so far, the rest wait on its decoder) | [tables/video2f.tables](tables/video2f.tables) |
 | [colour.md](colour.md) | what RAD's own converter does to a decoded frame, as exact arithmetic: the judge's ruler | none |
 
 ## What the six discs hold
@@ -32,12 +32,13 @@ Counted off every file's header on 2026-12-10 (495 files found by their first by
 - Every Bink 1 file is revision `i` with video flags 0 and ONE keyframe, the first frame.
 - No file of either family has an alpha plane.
 - Every audio track is the DCT variant (flags `0x5000` mono, `0x7000` stereo) at 48,000 or 44,100 Hz, with
-  one 32,000 Hz track. No RDFT track exists, so the decoder refuses RDFT by name instead of carrying
-  code nothing can test.
+  two 32,000 Hz tracks (Trap Team's `fmv7.mov` and `beenoxlogo.avi`). No RDFT track exists, so the decoder
+  refuses RDFT by name instead of carrying code nothing can test.
 - Sizes: 1280×720 mostly, then 1024×576, 1040×620, 1280×704, 1024×608, 1024×640, one 640×480 and six
   32×32 placeholders. 1040×620 is the one that isn't a whole number of blocks in either family.
-- A file's extension says nothing: Giants' and Trap Team's are `.mov`, five `.bk2` files are Bink 1 and
-  one Trap Team movie is named `.avi` (a count by extension missed it). The first four bytes decide.
+- A file's extension says nothing: Giants' and Trap Team's are `.mov`, four `.bk2` files are Bink 1 (three
+  of Swap Force's, one of Imaginators', by the same walk) and one Trap Team movie is named `.avi` (a count
+  by extension missed it). The first four bytes decide.
 
 ## Where the format comes from (provenance)
 

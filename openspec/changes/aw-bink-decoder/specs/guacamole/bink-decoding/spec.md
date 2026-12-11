@@ -14,7 +14,7 @@ guacamole SHALL tell a Bink movie's family and revision from its first four byte
 - **THEN** it is read as a Bink 1 movie of revision `i`, 1280 by 720
 
 #### Scenario: A Bink 1 movie under a Bink 2 name
-- **WHEN** one of the five `.bk2` files on the discs whose first bytes are `BIKi` is opened
+- **WHEN** one of the four `.bk2` files on the discs whose first bytes are `BIKi` is opened
 - **THEN** it is decoded as Bink 1
 
 ### Requirement: Bink 1 pictures match the reference exactly

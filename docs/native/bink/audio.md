@@ -403,9 +403,10 @@ end. The decoder is stricter, and every rule below holds on every disc packet `[
 - **Fill:** refuse a packet whose last block's alignment doesn't land exactly on its end (section 4).
 - **Sizes, one chain from the header to the allocation.** Everything a packet may cost follows from
   three checks, made before any decoding or allocating:
-  1. The track's header word (its largest `decoded`) over 4 MiB (4,194,304 bytes) refuses that track
-     when it's opened; the file reads on without it ([container.md](container.md#what-a-reader-refuses)).
-     The discs reach 145,920 `[probe:maxsz]`.
+  1. The track's header word (its largest `decoded`) of 0 or over 4 MiB (4,194,304 bytes) refuses that
+     track when it's opened; the file reads on without it
+     ([container.md](container.md#what-a-reader-refuses)). The discs run from 69,120 to 145,920
+     `[probe:maxsz]`.
   2. A packet's `decoded` over its track's header word refuses the packet.
   3. The packet's block count must be exactly `B = ⌈decoded / (2·C·L)⌉`, and `B` blocks must fit its
      `length` (at most `8·length / minimal block`, the Reads bullet). `B` and that fit come from the first
