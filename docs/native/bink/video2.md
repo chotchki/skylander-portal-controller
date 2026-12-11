@@ -1041,12 +1041,15 @@ V19 are measured. The plane comparisons are bit-exact.
   floor.
 
   A decoder written from this page equals RAD pixel for pixel (through colour.md) on every frame of all 71 real `g`
-  files (92,909 frames), of all 154 `KB2i` 1024 x 576 files (180,867 frames), of 19 sampled runs of 1,080 frames
-  (two of them `KB2i` 1280 x 720) twice over and of all 360 frames of `pvploading` (RAD's full-range black, Y 0 with
-  U and V 128); measured by the g/i decoder lane (openspec AW.92). The reference binary, as it is, against the same
-  RAD frames:
-  - `g`: it leaves RAD in the bottom MB row of 70 of the 72 files, 7,640 frames, through a padding quadrant's half
-    pel vector (V18), and garbles all 360 frames of `pvploading` (V8). It equals RAD on one file, `brn1_outro`.
+  files (92,909 frames), of all 154 `KB2i` 1024 x 576 files (180,867 frames) and of 19 sampled runs, 1,080 frames:
+  three runs of 40 from each of six files (two `g`, two `KB2i` 1280 x 720, two `KB2i` 1024 x 576) and all 360
+  frames of `pvploading` (RAD's full-range black, Y 0 with U and V 128). Measured by the g/i decoder lane (openspec
+  AW.90, AW.93 and AW.13's second round; its first round held the same runs to the floor of 2). The reference
+  binary, as it is, against the same RAD frames:
+  - `g`: it leaves RAD in the bottom MB row of 70 of the 72 files, 7,639 frames, through a padding quadrant's half
+    pel vector (V18), and garbles all 360 frames of `pvploading` (V8). It equals RAD on one file, `brn1_outro`. Its
+    planes differ from a correct decode on 7,640: on `soul_gem_fangirl_mix_360` frame 183 they are off and still
+    convert to RAD's frame.
   - `KB2i` 1024 x 576: off RAD on 133,162 frames in 153 of the 154 files, from frame 0 in 42 of them, by up to 97
     levels (the last edge line, V14).
   - `KB2i` 1280 x 720: equal to RAD on every frame sampled.

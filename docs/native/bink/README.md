@@ -96,7 +96,7 @@ librempeg is NOT a measure everywhere: it diverges on every inter frame of revis
 `g` and `i` it has three faults, each pinned by experiment in [video2.md](video2.md)'s verification record. It
 garbles the 32×32 `g` file (V8), filters the last edge line of the 1024×576 `i` files whatever the map says (V14)
 and keeps the half pel of an odd vertical vector in a `g` padding quadrant where RAD drops it (V18). They aren't
-corner cases: as it is, it leaves RAD on 71 of the 72 `g` files (the bottom macroblock row of 70 of them, 7,640
+corner cases: as it is, it leaves RAD on 71 of the 72 `g` files (the bottom macroblock row of 70 of them, 7,639
 frames, plus all 360 frames of the 32×32 one) and on 133,162 frames of 153 of the 154 1024×576 `i` files (from
 frame 0 in 42 of them, by up to 97 levels). Only on 1280×720 `i` does it equal RAD on every frame sampled. With the
 V14 and V18 faults reproduced the decoder matches it byte for byte on 343 of the 344 files (410,629 frames; the
