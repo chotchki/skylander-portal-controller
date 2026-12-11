@@ -68,11 +68,11 @@ pub fn open(header: &Header, track: usize) -> Result<Box<dyn AudioDecoder>, Erro
 /// output): times 32,768, rounded to the nearest with ties to even, clamped to
 /// -32,768..=32,767, after the crossfade. NaN, which the page shows can't
 /// arise, becomes 0. Neither reference pins 16-bit down (FFmpeg's depends on
-/// its resampler, RAD rounds before its crossfade), so `tests/discs_audio.rs`
-/// judges FFmpeg's floats by audio.md's pass (design decision 5), this rule's
-/// output within 1 of theirs put through it included. `tests/compare_discs.rs`,
-/// on the harness's verdict (`compare::SoundDiff::is_equal`), checks the
-/// floats alone until AW.71's code half gives that verdict the clause.
+/// its resampler, RAD rounds before its crossfade), so the disc tests judge
+/// FFmpeg's floats by audio.md's pass (design decision 5), whose third clause
+/// is this rule's output within 1 of theirs put through it: the harness's
+/// verdict (`compare::SoundDiff::is_equal`, so `tests/compare_discs.rs` and
+/// `bink_cmp`) and `tests/discs_audio.rs` both ask it.
 pub fn to_i16(samples: &[f32], out: &mut Vec<i16>) {
     out.reserve(samples.len());
     out.extend(samples.iter().map(|&s| sample_to_i16(s)));

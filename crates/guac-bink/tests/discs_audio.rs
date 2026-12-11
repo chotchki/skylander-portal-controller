@@ -145,6 +145,19 @@ fn the_pass_is_the_pages() {
     assert!(!within_pass(&diff(5, 0.0, step, 1.0)));
     assert!(within_pass(&diff(5, 0.0, step, 2.0)));
     assert!(!within_pass(&diff(5, 0.49 * step, 1.3 * step, 2.0)));
+    // Up to a peak of 1 the scaling is 1, so the harness's own verdict
+    // (`SoundDiff::is_equal`, unscaled, what `tests/compare_discs.rs` and
+    // `bink_cmp` ask) is the same pass, its 16-bit clause included (AW.71).
+    for (at, theirs_at, off, peak) in [
+        (3, 0.49 * step, step, 0.5),
+        (4, 0.49 * step, step, 0.5),
+        (0, 0.49 * step, 1.2 * step, 0.5),
+        (0, 0.0, 2.0 * step, 0.5),
+        (5, 0.0, step, 1.0),
+    ] {
+        let d = diff(at, theirs_at, off, peak);
+        assert_eq!(d.is_equal(), within_pass(&d), "{d}");
+    }
     // Past full scale both sides clamp to 32,767 and the floats alone judge:
     // at a peak of 1.5, 1.4e-4 at the head is inside 1e-4 · 1.5 and 1.6e-4
     // isn't; 2.5e-5 past it is inside 2e-5 · 1.5.

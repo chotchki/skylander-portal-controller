@@ -5,9 +5,10 @@
 //! A picture answers equal or its first differing sample (plane, position,
 //! both values, the 8 by 8 block and the 32 by 32 macroblock it falls in) plus
 //! how many samples differ and by how much at most, plane by plane. Sound
-//! answers both sample counts, the largest difference and the first sample
-//! past a tolerance; a stream's first few samples a channel may have a looser
-//! tolerance of their own (audio.md, What was checked).
+//! answers both sample counts, the largest difference, the first sample past
+//! a tolerance and the largest distance as 16-bit; a stream's first few
+//! samples a channel may have a looser tolerance of their own, and the verdict
+//! is audio.md's three-clause pass (What was checked).
 
 use std::fmt;
 
@@ -299,7 +300,7 @@ pub struct SoundDiff {
     pub largest_past_head: f64,
     pub largest_past_head_at: Option<SoundMismatch>,
     /// The reference's largest magnitude over the values compared: audio.md
-    /// scales its pass by `max(1, peak)` on content louder than the discs'.
+    /// scales its pass's float bounds by `max(1, peak)` on every track.
     pub peak: f64,
     pub tolerance: f64,
     /// Samples a channel at the stream's start judged against
@@ -318,9 +319,14 @@ pub struct SoundDiff {
 }
 
 impl SoundDiff {
-    /// Same length and nothing past its tolerance.
+    /// audio.md's pass (What was checked), its three clauses: the same
+    /// length, nothing past its float tolerance, and every value within 1 of
+    /// the reference's as 16-bit, each side by section 7's rule. The float
+    /// tolerances are taken as given: the page scales them by `max(1, peak)`,
+    /// which a caller does by passing scaled ones (the harness passes them
+    /// unscaled, stricter on the discs' louder tracks).
     pub fn is_equal(&self) -> bool {
-        self.ours == self.theirs && self.first_over.is_none()
+        self.ours == self.theirs && self.first_over.is_none() && self.largest_i16 <= 1
     }
 
     /// `head_tolerance` for a channel's first `head` samples, `tolerance`
@@ -360,6 +366,9 @@ impl fmt::Display for SoundDiff {
         )?;
         if let Some(m) = &self.first_over {
             write!(f, ", first past {:e}: {m}", self.tolerance_at(m))?;
+        }
+        if let (true, Some(m)) = (self.largest_i16 > 1, &self.largest_i16_at) {
+            write!(f, ", {} apart as 16-bit at {m}", self.largest_i16)?;
         }
         Ok(())
     }
@@ -485,6 +494,12 @@ impl SoundCompare {
 
     pub fn first_over(&self) -> Option<&SoundMismatch> {
         self.first_over.as_ref()
+    }
+
+    /// Values so far more than 1 apart as 16-bit: [`SoundDiff::is_equal`]'s
+    /// third clause, failed once this is past 0.
+    pub fn over_i16(&self) -> u64 {
+        self.over_i16
     }
 
     /// The largest difference so far, in float units.
@@ -714,14 +729,17 @@ mod tests {
         assert_eq!(
             d.to_string(),
             "3 samples a channel each, largest difference 24576.000 of a 16-bit step, \
-             first past 1e-5: sample 2 of channel 1: ours 0e0, theirs 5e-1"
+             first past 1e-5: sample 2 of channel 1: ours 0e0, theirs 5e-1, \
+             24576 apart as 16-bit at sample 3 of channel 0: ours 0e0, theirs -7.5e-1"
         );
     }
 
     #[test]
     fn a_streams_head_is_judged_against_its_own_tolerance() {
-        // Stereo, a head of 4 samples a channel: values 0 to 7.
-        let (inside, outside) = (2f32.powi(-14), 2f32.powi(-15));
+        // Stereo, a head of 4 samples a channel: values 0 to 7. `inside` is
+        // past 2e-5 and inside 1e-4, and 1.4 steps from 0 rounds 1 apart, so
+        // the 16-bit clause holds; `outside` is one step.
+        let (inside, outside) = (1.4 * 2f32.powi(-15), 2f32.powi(-15));
         let ours = [0.0; 12];
         let mut theirs = [0.0; 12];
         theirs[7] = inside;
@@ -767,6 +785,7 @@ mod tests {
         let ours = [1.51 * step, 1.49 * step, -1.5 * step, 1.5, 0.0, step];
         let d = compare_sound(&ours, &theirs, 2, 1.0);
         assert_eq!((d.largest_i16, d.over_i16), (2, 2), "{d}");
+        assert!(!d.is_equal(), "every float inside 1.0, two values 2 apart");
         let at = d.largest_i16_at.unwrap();
         assert_eq!((at.index, at.ours, at.theirs), (0, ours[0], theirs[0]));
         // 0.3 apart past full scale: the float tolerance sees it, 16-bit can't.
@@ -778,13 +797,68 @@ mod tests {
         let d = c.finish(2, 2);
         assert_eq!((d.largest_i16, d.over_i16), (1, 0));
         assert_eq!(d.largest_i16_at.unwrap().index, 1);
+        assert!(d.is_equal(), "{d}");
     }
 
     #[test]
     fn exactly_the_tolerance_is_within_it() {
-        let d = compare_sound(&[0.0], &[0.5], 1, 0.5);
-        assert!(d.is_equal());
-        assert_eq!(d.largest, 0.5);
+        // Half a 16-bit step, which rounds to 0 (a tie, to even) on both sides.
+        let half = 2f32.powi(-16);
+        let d = compare_sound(&[0.0], &[half], 1, f64::from(half));
+        assert!(d.is_equal(), "{d}");
+        assert_eq!((d.largest, d.largest_i16), (f64::from(half), 0));
+    }
+
+    /// AW.71: the verdict is audio.md's pass, its 16-bit clause included
+    /// (section 7's rule on both sides, every value within 1).
+    #[test]
+    fn the_verdict_takes_the_16_bit_clause() {
+        let step = 2f32.powi(-15);
+        let judge = |ours: &[f32], theirs: &[f32]| {
+            let mut c = SoundCompare::new(2, 2.0e-5).with_head(4, 1.0e-4);
+            c.feed(ours, theirs);
+            c.finish(ours.len() as u64, theirs.len() as u64)
+        };
+        // At sample 3 of channel 1, inside the head's 1e-4 in float: 1.6
+        // steps from 0.45 (0 against 2) fails on the 16-bit clause alone, and
+        // the line names it; 1.0 step from 0.45 (0 against 1) passes.
+        let theirs = [0.0f32; 8];
+        let mut ours = theirs;
+        ours[7] = 0.45 * step;
+        let mut two = theirs;
+        two[7] = 2.05 * step;
+        let d = judge(&ours, &two);
+        assert_eq!(
+            (d.first_over, d.largest_i16, d.over_i16),
+            (None, 2, 1),
+            "{d}"
+        );
+        assert!(!d.is_equal(), "{d}");
+        assert!(
+            d.to_string().ends_with(&format!(
+                ", 2 apart as 16-bit at sample 3 of channel 1: ours {:e}, theirs {:e}",
+                ours[7], two[7]
+            )),
+            "{d}"
+        );
+        let mut one = theirs;
+        one[7] = 1.45 * step;
+        let d = judge(&ours, &one);
+        assert_eq!((d.largest_i16, d.over_i16), (1, 0), "{d}");
+        assert!(d.is_equal(), "{d}");
+        assert!(!d.to_string().contains("apart as 16-bit"), "{d}");
+        // Past full scale both sides clamp to 32,767: inside a loose float
+        // tolerance, equal.
+        let d = compare_sound(&[1.5], &[1.2], 1, 0.5);
+        assert_eq!(d.largest_i16, 0);
+        assert!(d.is_equal(), "{d}");
+        // Every clause still binds alone: a short stream, a float past its
+        // tolerance with 16-bit within 1.
+        let d = compare_sound(&[0.0, 0.0], &[0.0], 1, 1.0);
+        assert!(!d.is_equal());
+        let d = compare_sound(&[0.0], &[0.9 * step], 1, 2.0e-5);
+        assert_eq!((d.first_over.map(|m| m.index), d.largest_i16), (Some(0), 1));
+        assert!(!d.is_equal());
     }
 
     #[test]
@@ -838,7 +912,8 @@ mod tests {
         assert_eq!(
             d.to_string(),
             "6 samples a channel each, largest difference 16384.000 of a 16-bit step, \
-             first past 0e0: sample 5 of channel 0: ours 0e0, theirs 5e-1"
+             first past 0e0: sample 5 of channel 0: ours 0e0, theirs 5e-1, \
+             16384 apart as 16-bit at sample 5 of channel 0: ours 0e0, theirs 5e-1"
         );
     }
 
