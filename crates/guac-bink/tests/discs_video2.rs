@@ -644,6 +644,9 @@ fn rad_judges_every_f_frame() {
         let n = Movie::open(&f.path).header.frame_count();
         let mut planes = OurPlanes::new(&f.path);
         let (mut judged, mut equal, mut differing) = (0u64, 0u64, 0u64);
+        // The largest channel difference over the file and the last frame
+        // off RAD, which say whether an error grows along a run.
+        let (mut largest, mut last_off) = (0u8, 0u32);
         let mut first_off: Option<String> = None;
         let mut failed: Option<String> = None;
         let mut first = 0;
@@ -674,6 +677,8 @@ fn rad_judges_every_f_frame() {
                     equal += 1;
                 } else {
                     differing += j.exact.differing;
+                    largest = largest.max(j.exact.largest);
+                    last_off = j.frame;
                     first_off.get_or_insert_with(|| format!("frame {}: {}", j.frame, j.exact));
                 }
             }
@@ -692,7 +697,7 @@ fn rad_judges_every_f_frame() {
             name(&f.path),
             first_off
                 .as_ref()
-                .map(|s| format!(", first {s}"))
+                .map(|s| format!(", largest {largest}, last frame off {last_off}, first {s}"))
                 .unwrap_or_default(),
             failed
                 .as_ref()

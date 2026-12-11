@@ -30,8 +30,9 @@ fn dump_dirs() -> Vec<PathBuf> {
 /// any difference or error fails this. Bink 1 pictures (AW.10), every audio
 /// track (AW.9) and Bink 2 `g` and `i` pictures (AW.11, AW.12) decode and
 /// must equal their reference where it is the measure (`KB2g` but the 32 by
-/// 32 placeholder, `KB2i` at 1280 by 720); `KB2f` pictures answer unsupported
-/// until AW.14. Nothing here reproduces the reference's faults (video2.md
+/// 32 placeholder, `KB2i` at 1280 by 720); `KB2f` pictures (AW.14) decode,
+/// the reference measuring frame 0 alone. Nothing here reproduces the
+/// reference's faults (video2.md
 /// 13.4 and 15.5): `tests/discs_video2.rs` does, so its comparison is byte for
 /// byte.
 /// A difference the reference can't settle prints for AW.13
