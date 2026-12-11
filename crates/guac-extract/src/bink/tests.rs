@@ -567,6 +567,27 @@ fn a_track_is_taken_by_its_id_wherever_it_sits() {
     }
 }
 
+/// container.md, Header (restated 2026-12-11): asked for an id two tracks
+/// carry, the first in header order is taken and the file isn't refused.
+#[test]
+fn a_repeated_id_takes_the_first_track_in_header_order() {
+    let tracks = [
+        T::new(4, MONO, 48_000, 0, &[2, 1]),
+        T::new(0, STEREO, 48_000, 2, &[2, 1]),
+        T::new(0, STEREO, 48_000, -3, &[2, 1]),
+    ];
+    let bytes = movie(&tracks, 2, (30, 1));
+    let (first, second) = (own_samples(&bytes, 1).0, own_samples(&bytes, 2).0);
+    assert!(
+        first[..6_400] != second[..6_400],
+        "the two id-0 tracks decode alike"
+    );
+    let (r, _, wav) = convert_mem(&bytes, want_all(Some(0)));
+    let t = r.unwrap().audio.unwrap();
+    assert_eq!((t.id, t.position), (0, 1));
+    assert_eq!(wav_read(&wav).2, &first[..3_200 * 2]);
+}
+
 #[test]
 fn an_id_the_movie_lacks_is_refused_naming_every_id_in_header_order() {
     let tracks = [

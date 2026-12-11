@@ -461,6 +461,10 @@ mod tests {
             std::os::unix::fs::symlink(&a, t.join("three/link")).unwrap();
             assert_eq!(dumps_folder(&nested, None), Some(t.join("three/Title")));
         }
+        // A dump a level down beside the title folder, and none directly:
+        // looked for under each child, so it widens.
+        make_dump(&t.join("three/Other2/BLUS00004"));
+        assert_eq!(dumps_folder(&nested, None), Some(t.join("three")));
 
         // The home folder, a folder holding it and a filesystem root are
         // never one, and the grandparent home isn't listed to widen into.
