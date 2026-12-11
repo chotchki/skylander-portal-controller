@@ -103,8 +103,12 @@ guacamole SHALL pick a movie's audio track by the id the file gives it, never by
 - **THEN** the conversion is refused before anything is written, since a dump is read in place and never written
 
 #### Scenario: Nothing lands beside the dump the movie came from
-- **WHEN** the movie is read from a disc dump and the output path, as the file system resolves it, is under the folder holding that dump (the dump's parent, or the folder above it when that holds another dump beside the parent, directly or a level down)
-- **THEN** the conversion is refused before the movie is read, naming that folder and saying an output goes outside it, unless the folder is a filesystem root, the home folder or above it
+- **WHEN** the movie is read from a disc dump (the outermost one on the movie's path as the file system resolves it) and the output path, as the file system resolves it, is under the folder holding that dump: the dump's parent, widened to the folder above it when that folder holds another dump beside the parent (directly or a level down) and is neither a filesystem root, the home folder nor a folder holding it
+- **THEN** the conversion is refused before the movie is read, naming that folder and saying an output goes outside it
+
+#### Scenario: No folder rule where it would take a whole disk or home
+- **WHEN** the dump's parent is a filesystem root (a disk's own root included), the home folder or a folder holding it, however either is spelled
+- **THEN** no folder beside the dump is refused and nothing there is listed, the dump's own marker still guarding the dump
 
 #### Scenario: A failed conversion leaves the earlier files
 - **WHEN** a conversion fails at any point, its last rename included, with files already under the names asked for

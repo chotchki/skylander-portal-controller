@@ -1963,7 +1963,8 @@ impl Discs {
 /// `elsewhere/`), for `--video`, `--audio` and both, from a movie in
 /// `GameA`'s dump (the folder is its parent), in `GameB`'s (its parent
 /// widened, since `discs/` holds `GameA` beside it) and through a link into
-/// `GameA`'s. Nothing is written; beside `discs/` is written.
+/// `GameA`'s, plain and with a `..` after it. Nothing is written; beside
+/// `discs/` is written.
 #[test]
 fn the_folder_holding_the_inputs_dump_is_refused_before_anything_is_written() {
     let d = Discs::new();
@@ -1992,6 +1993,13 @@ fn the_folder_holding_the_inputs_dump_is_refused_before_anything_is_written() {
     {
         inputs.push((
             d.link("to-usrdir", usrdir).join("movies/m.bik"),
+            game_a.clone(),
+        ));
+        // A `..` after a link into GameA's dump, which a text fold reads as
+        // `elsewhere/movies/m.bik`, in no dump (AW.160).
+        inputs.push((
+            d.link("in-usrdir", &format!("{usrdir}/movies"))
+                .join("../movies/m.bik"),
             game_a.clone(),
         ));
         // A link to the output's folder (to `discs/` for the one not made).
@@ -2109,6 +2117,37 @@ fn the_folder_of_dumps_is_matched_by_inode_whatever_its_spelling() {
     assert!(d.at("sibling/x.y4m").is_file());
 }
 
+/// AW.160: a movie under a dump nested inside `GameA` is read from `GameA`,
+/// a dump directly in `discs/`, so `discs/` is its folder. Keyed on the
+/// nearest `PS3_GAME/PARAM.SFO`, the fence was `GameA`'s `USRDIR` (inside
+/// the dump, guarded already) and `discs/` was written.
+#[test]
+fn a_dump_inside_a_dump_fences_the_outer_ones_folder() {
+    let d = Discs::new();
+    let inner = d.at("discs/GameA/PS3_GAME/USRDIR/inner");
+    let movies = inner.join("PS3_GAME/USRDIR/movies");
+    std::fs::create_dir_all(&movies).unwrap();
+    std::fs::write(inner.join("PS3_GAME/PARAM.SFO"), b"").unwrap();
+    let input = movies.join("m.bik");
+    std::fs::copy(d.at("discs/GameA/PS3_GAME/USRDIR/movies/m.bik"), &input).unwrap();
+    assert_eq!(dumps_folder(&input).unwrap(), Some(d.at("discs")));
+    let before = tree(&d.t);
+    for out in [d.at("discs/x.y4m"), d.at("discs/Pack/x.y4m")] {
+        for req in [
+            request(&input, Some(out.clone()), None),
+            request(&input, None, Some(out.clone())),
+        ] {
+            match convert(&req) {
+                Err(ExtractError::OutputInDumpsFolder { folder, dump, .. }) => {
+                    assert_eq!((folder, dump), (d.at("discs"), d.at("discs/GameA")))
+                }
+                other => panic!("{}: {other:?}", out.display()),
+            }
+            assert_eq!(tree(&d.t), before, "{}", out.display());
+        }
+    }
+}
+
 /// AW.155's folder is the dump's parent alone when nothing beside that
 /// parent is a dump: a lone dump refuses `games/out/` and writes
 /// `elsewhere/`, and `top/discs/GameA` with nothing but `other/` beside
@@ -2183,10 +2222,16 @@ fn refuse_output_is_converts_rule() {
         ExtractError::BinkOutput { .. }
     ));
     #[cfg(unix)]
-    assert!(matches!(
-        refused(&d.link("in-pack", "discs/Pack/sub").join("../scratch")),
-        ExtractError::OutputInDumpsFolder { .. }
-    ));
+    {
+        assert!(matches!(
+            refused(&d.link("in-pack", "discs/Pack/sub").join("../scratch")),
+            ExtractError::OutputInDumpsFolder { .. }
+        ));
+        // The public answer reads the input's physical path too.
+        let movies = "discs/GameA/PS3_GAME/USRDIR/movies";
+        let spelled = d.link("in-usrdir", movies).join("../movies/m.bik");
+        assert_eq!(dumps_folder(&spelled).unwrap(), Some(d.at("discs")));
+    }
     refuse_output(&input, &d.at("sibling/scratch/new")).unwrap();
     let mut after = tree(&d.t);
     after.retain(|n| !n.starts_with("elsewhere/"));

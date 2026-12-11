@@ -666,14 +666,16 @@ fn physical(path: &Path) -> Result<Option<PathBuf>> {
 /// folder holding the dump the movie is read from ([`root::dumps_folder`],
 /// openspec AW.155). Every check reads physical paths ([`physical`]).
 struct Fence {
-    /// The dump the input is read from, and the folder holding it.
+    /// The dump the input is read from (the outermost on its physical path,
+    /// [`root::dump_of`]), and the folder holding it.
     dumps: Option<(PathBuf, PathBuf)>,
 }
 
 impl Fence {
     /// The fence for `input`, read off its physical path: an input reached
     /// through a link is read from where the link leads. An input in no
-    /// dump adds no folder to the fence.
+    /// dump adds no folder to the fence. `home` is the real home folder
+    /// (`HOME`; `USERPROFILE` on Windows), which is never a folder of dumps.
     fn of(input: &Path) -> Result<Fence> {
         let home = std::env::home_dir().and_then(|h| h.canonicalize().ok());
         let dumps = physical(input)?
@@ -749,8 +751,8 @@ pub fn refuse_output(input: &Path, path: &Path) -> Result<()> {
 
 /// The folder a conversion of `input` may not write under because it holds
 /// the dump `input` is read from (openspec AW.155): `None` for an input in
-/// no dump, or one whose folder would be a filesystem root, the home folder
-/// or above it ([`root::dumps_folder`]).
+/// no dump, or one whose dump's parent is a filesystem root, the home folder
+/// or a folder holding it ([`root::dumps_folder`]).
 pub fn dumps_folder(input: &Path) -> Result<Option<PathBuf>> {
     Ok(Fence::of(input)?.dumps.map(|(_, folder)| folder))
 }
@@ -1069,8 +1071,9 @@ fn put_back(made: &[(PathBuf, Option<PathBuf>)]) {
 /// name under `/dev` (macOS's `/dev/stdout` with stdout redirected to a
 /// file), whose real place no check can read; one inside a git working tree
 /// or a disc dump; one under the folder holding the dump the movie is read
-/// from ([`root::dumps_folder`]: `game_discs/` for any of its dumps,
-/// openspec AW.155), a movie in no dump adding no such folder; the input as
+/// from (the outermost dump on its path; [`root::dumps_folder`]:
+/// `game_discs/` for any of its dumps, openspec AW.155), a movie in no dump
+/// adding no such folder; the input as
 /// an output; both outputs one file. Every check reads the path the kernel
 /// writes ([`physical`]), the input's included. Then [`Plan::prepare`]'s, in
 /// its order: the track (`--track`'s id, or the only one), the WAV's size

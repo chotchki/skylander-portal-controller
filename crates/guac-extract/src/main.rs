@@ -89,9 +89,11 @@ Extracts what guacamole plays from your own Skylanders disc dump.
              to stderr; /dev/stdout redirected to a file is refused, name the
              file). Refused, as a converted movie is game data: outputs inside
              a git working tree or a disc dump, and for a movie read from a
-             dump, anywhere under the folder holding that dump (its parent,
-             or the folder above when that holds other dumps beside it, as
-             game_discs/ does); an output goes outside it
+             dump (the outermost on its path), anywhere under the folder
+             holding that dump: its parent, or the folder above when that
+             holds other dumps, directly or a level down, as game_discs/
+             does; never a filesystem root, the home folder or a folder
+             holding it. An output goes outside that folder
 ";
 
 /// `bink convert`'s flags, each at most once; at least one output, and
