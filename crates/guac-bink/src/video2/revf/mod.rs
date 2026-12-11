@@ -74,8 +74,10 @@ mod tables_check {
     }
 
     /// The float tables' decimals, as the file's comments give them: the
-    /// bit patterns are those decimals rounded to float32.
+    /// bit patterns are those decimals rounded to float32 (k1's decimal is
+    /// the page's, not `SQRT_2`).
     #[test]
+    #[allow(clippy::approx_constant)]
     fn the_float_tables_hold_their_decimals() {
         let dc = [
             4., 4., 4., 4., 4., 6., 7., 8., 10., 12., 16., 24., 32., 48., 64., 128.,

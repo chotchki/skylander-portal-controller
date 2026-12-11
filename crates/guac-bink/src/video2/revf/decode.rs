@@ -118,7 +118,7 @@ impl Mb {
 }
 
 /// Everything sized by the picture, allocated on the first decode so that
-/// opening a decoder costs only its fixed tables.
+/// opening a decoder costs nothing (a hostile header can't make `open` big).
 struct State {
     cur: Frame,
     prev: Frame,
@@ -153,7 +153,8 @@ impl State {
     }
 }
 
-/// The fixed tables a decoder builds when it opens.
+/// The fixed tables a decoder builds on its first decode, with the
+/// dequantiser order copied in at each packet.
 struct Tables {
     codes: Codes,
     deq: Dequant,
@@ -162,11 +163,23 @@ struct Tables {
     order: DequantOrder,
 }
 
+impl Tables {
+    fn new() -> Tables {
+        Tables {
+            codes: Codes::new(),
+            deq: Dequant::new(),
+            smoother: Smoother::new(),
+            order: DequantOrder::Premultiplied,
+        }
+    }
+}
+
 /// A Bink 2 revision `f` video decoder.
 pub struct Decoder {
     geo: Geometry,
     rows: [usize; 3],
-    tables: Tables,
+    tables: Option<Box<Tables>>,
+    order: DequantOrder,
     state: Option<Box<State>>,
     have_ref: bool,
     bits: FrameBits,
@@ -209,12 +222,8 @@ impl Decoder {
         Ok(Decoder {
             geo,
             rows: slice_rows(&geo),
-            tables: Tables {
-                codes: Codes::new(),
-                deq: Dequant::new(),
-                smoother: Smoother::new(),
-                order: DequantOrder::Premultiplied,
-            },
+            tables: None,
+            order: DequantOrder::Premultiplied,
             state: None,
             have_ref: false,
             bits: FrameBits::default(),
@@ -244,7 +253,7 @@ impl Decoder {
     /// on by default.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn set_dequant_order(&mut self, order: DequantOrder) {
-        self.tables.order = order;
+        self.order = order;
     }
 
     /// Turns the decode's counters on (test builds only), from zero.
@@ -284,6 +293,8 @@ impl Decoder {
         }
         let geo = self.geo;
         let st = self.state.get_or_insert_with(|| Box::new(State::new(&geo)));
+        let t = self.tables.get_or_insert_with(|| Box::new(Tables::new()));
+        t.order = self.order;
         // A frame refused part way may have left levels in the scratch.
         st.coef.iter_mut().for_each(|c| c.fill(0.0));
         let mut r = Reader::new(packet, 64);
@@ -315,7 +326,7 @@ impl Decoder {
                     let stats = &mut self.stats;
                     #[cfg(not(any(test, feature = "test-fixtures")))]
                     let stats = &mut ();
-                    st.macroblock(&self.tables, &geo, &mut r, &mut row, mb, stats)?;
+                    st.macroblock(t, &geo, &mut r, &mut row, mb, stats)?;
                     if r.past_end() {
                         return Err(err("macroblock", Kind::Truncated).at_bit(r.len_bits()));
                     }
@@ -324,7 +335,7 @@ impl Decoder {
             self.bits.slice_ends.push(r.pos());
         }
         self.bits.end = r.pos();
-        let smoother = &self.tables.smoother;
+        let smoother = &t.smoother;
         frame_filters(
             &mut st.cur,
             &st.blocks,
