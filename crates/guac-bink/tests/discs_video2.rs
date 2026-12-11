@@ -448,8 +448,10 @@ fn watch_a_macroblock() {
 // ---- Revision f (openspec AW.14, AW.91's f half, AW.20's f row) -------------
 //
 // `GUAC_BINK2F_ONLY` keeps the `KB2f` files whose path holds that text. RAD is
-// the measure for `f` (design decision 5): the open reference is right on
-// `f`'s keyframes only (video2f.md 11), so it is asked about keyframes alone.
+// the measure for `f` (design decision 5): the open reference is wrong on every
+// `f` inter frame (video2f.md 11 items 1 and 2), and on keyframes it equals a
+// decode from the page only through two test switches (items 3 and 4, F13), so
+// it is asked about keyframes alone.
 
 use guac_bink::harness::judge::{JudgeOptions, JudgeOutcome, OurPlanes, judge};
 use guac_bink::video2::revf;
@@ -578,9 +580,11 @@ fn every_f_keyframe_beside_the_open_reference() {
 
 /// AW.14's walk and its page facts: every frame of every `KB2f` file through
 /// the decoder with its counters on. Each frame must decode, start its second
-/// slice on its offset word and end 0 to 31 bits before its packet's end
-/// (video2f.md 2, F1); the counters' sums are what video2f.md leaves open or
-/// measured on fewer files (13 item 1).
+/// slice on its offset word and end 0 to 31 bits before its packet's end, a
+/// re-measure of F1, which the page's own parser found; and no smoothed
+/// sample may land on 0.49999997 or 0.5, with 14 on 1.5 (F12, AW.185), the
+/// discs' answer behind 7.1's last step. The counters' other sums print, the
+/// page facts F12 lists.
 #[test]
 #[ignore = "decodes every frame of every KB2f file and counts what it meets"]
 fn every_f_frame_decodes_with_its_page_facts() {
@@ -627,6 +631,12 @@ fn every_f_frame_decodes_with_its_page_facts() {
         start.elapsed().as_secs_f64()
     );
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+    if std::env::var("GUAC_BINK2F_ONLY")
+        .unwrap_or_default()
+        .is_empty()
+    {
+        assert_eq!(total.smooth_low_sums, [0, 0, 14], "F12's low sums");
+    }
 }
 
 /// AW.14's measure: RAD's frames against ours through colour.md's exact
@@ -746,9 +756,14 @@ fn load() -> String {
 
 /// AW.91's revision f half: over the `KB2f` files with more than one
 /// keyframe, a decoder started at the second keyframe gives the frames of
-/// the decode from frame 0, padding included, from there to the end.
+/// the decode from frame 0, padding included, from there to the end. Beside
+/// it, a fresh decoder at EVERY later keyframe gives the full decode's frames
+/// up to the next keyframe: the second keyframe sits 2 to 4 frames in on
+/// five files, too few for a leak of the last frame's state to show there.
+/// On the whole corpus the counts are asserted (9 files, 131 later keyframes,
+/// 17,827 frames on each arm), so neither arm can come up short and pass.
 #[test]
-#[ignore = "decodes every KB2f file with more than one keyframe twice"]
+#[ignore = "decodes every KB2f file with more than one keyframe three times"]
 fn a_decode_from_the_second_f_keyframe_equals_the_full_decode() {
     let files = f_files();
     let start = Instant::now();
@@ -756,8 +771,10 @@ fn a_decode_from_the_second_f_keyframe_equals_the_full_decode() {
         let mut full = Movie::open(&f.path);
         let n = full.header.frame_count();
         let second = (1..n).find(|&i| full.header.is_keyframe(i) == Some(true))?;
-        let mut late = Movie::open(&f.path);
+        let (mut late, mut each) = (Movie::open(&f.path), Movie::open(&f.path));
         let (mut a, mut b) = (full.decoder_f(), late.decoder_f());
+        let mut fresh: Option<revf::Decoder> = None;
+        let (mut keys, mut each_frames) = (0u32, 0u64);
         for i in 0..n {
             let (p, key) = full.video(i);
             let fa = a.decode_packet(p, key).unwrap().clone();
@@ -771,25 +788,57 @@ fn a_decode_from_the_second_f_keyframe_equals_the_full_decode() {
                     )));
                 }
             }
+            if key && i > 0 {
+                keys += 1;
+                fresh = Some(each.decoder_f());
+            }
+            if let Some(d) = fresh.as_mut() {
+                let (p, key) = each.video(i);
+                if *d.decode_packet(p, key).unwrap() != fa {
+                    return Some(Err(format!(
+                        "{}: frame {i}, from the keyframe before it",
+                        name(&f.path)
+                    )));
+                }
+                each_frames += 1;
+            }
         }
-        Some(Ok((name(&f.path), second, u64::from(n - second))))
+        let tail = u64::from(n - second);
+        Some(Ok((name(&f.path), second, tail, keys, each_frames)))
     });
-    let (mut files_checked, mut frames, mut bad) = (0, 0, Vec::new());
+    let (mut files_checked, mut frames, mut keys, mut each_frames) = (0, 0, 0, 0);
+    let mut bad = Vec::new();
     for r in results.into_iter().flatten() {
         files_checked += 1;
         match r {
-            Ok((file, second, k)) => {
-                println!("{file}: from keyframe {second}, {k} frames equal");
+            Ok((file, second, k, ks, e)) => {
+                println!(
+                    "{file}: from keyframe {second}, {k} frames equal; {ks} later keyframes, {e} frames \
+                     from the keyframe before each equal"
+                );
                 frames += k;
+                keys += ks;
+                each_frames += e;
             }
             Err(e) => bad.push(e),
         }
     }
     println!(
-        "{files_checked} files with a second keyframe, {frames} frames from it compared, {:.1} s",
+        "{files_checked} files with a second keyframe, {frames} frames from it compared; {keys} later \
+         keyframes, {each_frames} frames from the keyframe before each compared, {:.1} s",
         start.elapsed().as_secs_f64()
     );
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+    if std::env::var("GUAC_BINK2F_ONLY")
+        .unwrap_or_default()
+        .is_empty()
+    {
+        assert_eq!(
+            (files_checked, keys, frames, each_frames),
+            (9, 131, 17_827, 17_827),
+            "AW.91's corpus, whole"
+        );
+    }
 }
 
 /// AW.20's revision f row: milliseconds a frame on one thread over a whole

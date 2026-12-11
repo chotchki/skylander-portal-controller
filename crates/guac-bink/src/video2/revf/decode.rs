@@ -53,7 +53,8 @@ pub mod flags {
 /// Video flag bit 4, the display range: no effect on the planes (video2.md
 /// 3, which video2f.md 1 shares).
 pub const VIDEO_FLAG_RANGE: u32 = 0x10;
-/// Video flag bit 20: an alpha plane, refused (video2f.md 13 item 2).
+/// Video flag bit 20: an alpha plane, refused (video2f.md 1's video-flags row
+/// and 13 item 1).
 pub const VIDEO_FLAG_ALPHA: u32 = 1 << 20;
 
 /// Section 2's two slices: the first takes `((H/2 + 16) & ~31) / 32` rows,
@@ -129,8 +130,9 @@ struct State {
     /// 0-15, C1 16-19, C2 20-23. Zero but where a level is being placed: a
     /// plane's blocks are each transformed (or found DC-only) and cleared
     /// before the next plane reads, and a frame is refused only before a
-    /// plane's levels (its quantiser) or after a whole macroblock (a read
-    /// past the end), so no refusal leaves a level behind.
+    /// plane's levels (its quantiser, out of range or read past the end) or
+    /// after a whole macroblock (a read past the end), so no refusal leaves a
+    /// level behind.
     coef: Box<[[f32; 64]; 24]>,
     /// DC levels, the slice-start value added (5.4).
     level: [i32; 24],
@@ -200,7 +202,7 @@ impl Decoder {
     /// A decoder for a `KB2f` picture of `width` by `height` with the
     /// header's video flags, or a refusal by name: alpha, video flags other
     /// than bit 4, and sizes that need padding (no disc file has one, so the
-    /// page leaves padding unmeasured: video2f.md 2 and 13 item 2).
+    /// page leaves padding unmeasured: video2f.md 2 and 13 item 1).
     pub fn new(width: u32, height: u32, video_flags: u32) -> Result<Decoder, Error> {
         if video_flags & VIDEO_FLAG_ALPHA != 0 {
             return Err(err("video flags", Kind::Unsupported("alpha plane")));
@@ -485,6 +487,12 @@ impl State {
         row.hist[k] = cbp;
         let q = row.q[k] + syntax::dq(r, &t.codes);
         if !(0..=15).contains(&q) {
+            // Read past the packet's end: zeros, which `f_dq_code` reads as +8.
+            // That frame is a truncation (video2.md 5 and 17, which video2f.md
+            // 9 keeps), not a coded quantiser.
+            if r.past_end() {
+                return Err(err("macroblock", Kind::Truncated).at_bit(r.len_bits()));
+            }
             return Err(err(
                 "quantiser",
                 Kind::OutOfRange {

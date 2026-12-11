@@ -425,12 +425,18 @@ mod tests {
 
     #[test]
     fn the_smoother_leaves_blocks_with_ac_and_non_intra_neighbours_alone() {
-        let dc = [1024, 2047, 1024, 1024];
+        // Block 3, not intra, at a DC under the threshold from block 2's and
+        // its pixels at 200, where no flat surface through these DCs lands:
+        // smoothed, or used as block 2's neighbour, it would show.
+        let dc = [1024, 2047, 1024, 1088];
         let intra = [true, true, true, false];
         let n = [0u8, 3, 0, 0];
         let vz = |_: usize, _: usize| [0, 0];
         let v = view(2, 2, &intra, &n, &dc, &vz);
         let mut p = flat_plane(2, 2, &dc);
+        for y in 8..16 {
+            p[y * 16 + 8..y * 16 + 16].fill(200);
+        }
         let before = p.clone();
         smooth(&mut p, 16, &v, 8 * 255);
         // Block 1 has AC: not flat, untouched; its DC 2047 isn't usable by

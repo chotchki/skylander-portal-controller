@@ -1,9 +1,11 @@
-//! What a revision `f` decode met, counted for what video2f.md leaves open or
-//! measured on fewer files (its section 13 item 1): the frame flag words, the
-//! quantisers a plane, the macroblock types, vectors the edge rule moves,
-//! DC-only quadrants and 5.8's two rounding exceptions, slice starts with `b
-//! >= 10`, smoother sums where 7.1's `half` parts from 0.5. Test builds only: compiled out without `test-fixtures` and off
-//! until a test turns them on ([`super::Decoder::count_into`]).
+//! What a revision `f` decode met, counted so the disc walk can re-measure
+//! the page facts video2f.md states from its own parser and probes (2.1, 5.4,
+//! 5.8, 7.1, F1, F12): the frame flag words, the quantisers a plane, the
+//! macroblock types, vectors the edge rule moves, DC-only quadrants and 5.8's
+//! two rounding exceptions, slice starts with `b >= 10`, slice offset words
+//! and frame ends, smoother sums where 7.1's `half` parts from 0.5. Test
+//! builds only: compiled out without `test-fixtures` and off until a test
+//! turns them on ([`super::Decoder::count_into`]).
 
 use std::fmt;
 

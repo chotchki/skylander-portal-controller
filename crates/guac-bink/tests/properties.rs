@@ -1841,7 +1841,10 @@ mod video2f {
     /// directly, where the cut frame is refused or decodes to the whole
     /// packet's frame and the frame after it decodes as if the cut one never
     /// came (refused) or came whole. Cuts are refused at the packet's header,
-    /// in a macroblock and at slice 2's start, each at least once.
+    /// in a macroblock and at slice 2's start, each at least once, and never
+    /// at a quantiser: a cut keeps whole bits, so every quantiser read inside
+    /// it is in range, and one read past it is a truncation (the all-zero
+    /// `f_dq_code` is +8).
     #[test]
     fn every_truncation_of_every_packet() {
         let mut seen = std::collections::BTreeMap::<&str, usize>::new();
@@ -1887,6 +1890,8 @@ mod video2f {
                 "no cut refused at the {field}: {seen:?}"
             );
         }
+        println!("revision f cuts refused, by field: {seen:?}");
+        assert!(!seen.contains_key("quantiser"), "{seen:?}");
     }
 
     /// Bit flips past the header and index (and one whole-word edge value in
@@ -2018,6 +2023,254 @@ mod video2f {
             );
         }
         assert!(refused * 4 >= n, "{refused} of {n} mutated packets refused");
+    }
+
+    /// The syntax's extremes the writer was asked for, so the arm below can't
+    /// drift away from them unnoticed.
+    #[derive(Default, Debug)]
+    struct Extremes {
+        dc_width_10: bool,
+        ac_1025: bool,
+        vector_1023: bool,
+        start_496: bool,
+        /// Slice-first intra planes with a start value written (5.4's `b` under
+        /// 10) and with none (`b` 10 or more).
+        start_under_b10: bool,
+        start_from_zero: bool,
+    }
+
+    /// A random coded plane of `n` blocks at quantiser `q`: DC levels up to
+    /// 1023 (width 10), AC in about a third of the blocks at levels up to 1025
+    /// in either codebook, and for an intra plane of a slice's first macroblock
+    /// (`first`) a start value when 5.4's `b` leaves room for one.
+    fn loud_plane(rng: &mut Rng, n: usize, q: i32, first: bool, x: &mut Extremes) -> PlaneSpec {
+        let mag = [0i32, 1, 3, 15, 255, 1023][rng.below(6)];
+        let dc: Vec<i32> = (0..n)
+            .map(|_| match rng.below(8) {
+                0 => mag,
+                1 => -mag,
+                _ => rng.below(2 * mag as usize + 1) as i32 - mag,
+            })
+            .collect();
+        let most = dc.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+        let width = 32 - most.leading_zeros();
+        x.dc_width_10 |= width == 10;
+        let mut start = 0;
+        if first {
+            let b = writer::start_bits(q, width);
+            if b < 10 {
+                let room = (1i32 << (10 - b)) - 1;
+                start = rng.below(2 * room as usize + 1) as i32 - room;
+                x.start_under_b10 |= start != 0;
+            } else {
+                x.start_from_zero = true;
+            }
+        }
+        let mut ac = Vec::new();
+        for block in 0..n {
+            if rng.below(3) != 0 {
+                continue;
+            }
+            let amp = [1i32, 3, 4, 40, 1025][rng.below(5)];
+            let mut levels: Vec<(usize, i32)> = Vec::new();
+            for i in 1..64 {
+                if rng.below(4) != 0 {
+                    continue;
+                }
+                let v = match rng.below(8) {
+                    0 => amp,
+                    1 => -amp,
+                    _ => rng.below(2 * amp as usize + 1) as i32 - amp,
+                };
+                levels.push((i, v));
+            }
+            x.ac_1025 |= levels.iter().any(|l| l.1.abs() == 1025);
+            ac.push(AcSpec {
+                block,
+                codebook: rng.below(2) == 0,
+                levels,
+            });
+        }
+        PlaneSpec {
+            q,
+            dc,
+            dc_width: None,
+            start,
+            ac,
+        }
+    }
+
+    /// Random deltas up to 6.1's 10-bit width (1023) and, in a slice's first
+    /// macroblock, a start offset up to 496 either way.
+    fn loud_vectors(rng: &mut Rng, first: bool, x: &mut Extremes) -> VectorSpec {
+        let mag = [0i32, 1, 7, 64, 1023][rng.below(5)];
+        let mut c = || match rng.below(8) {
+            0 => mag,
+            1 => -mag,
+            _ => rng.below(2 * mag as usize + 1) as i32 - mag,
+        };
+        let deltas = [[c(), c()], [c(), c()], [c(), c()], [c(), c()]];
+        x.vector_1023 |= deltas.as_flattened().iter().any(|v| v.abs() == 1023);
+        let mut start = [0, 0];
+        if first {
+            for s in &mut start {
+                *s = match rng.below(4) {
+                    0 => 496,
+                    1 => -496,
+                    _ => 16 * (rng.below(63) as i32 - 31),
+                };
+                x.start_496 |= s.abs() == 496;
+            }
+        }
+        VectorSpec { deltas, start }
+    }
+
+    /// Writer-built movies on pictures of any size the decoder opens, past
+    /// the seeds' two (AW.18's arm on large pictures): five cases in eight
+    /// have both sides over 224 (up to 1024), one in eight a side of 4096,
+    /// the rest up to 224. A random keyframe, then two inter frames of every
+    /// macroblock type, each with its own flags word (`0xc000`, or any
+    /// smoother threshold and edge bits), quantisers anywhere in 0..15 and
+    /// the syntax's extremes (DC width 10, AC levels of 1025, vector deltas
+    /// of 1023, start offsets of 496, start values on both sides of 5.4's
+    /// `b` 10). Every writer frame decodes, under the heap bound and without
+    /// a panic. Then frame 1 is damaged as `mutate` does: refused, the frame
+    /// after it decodes as on a decoder that never saw it (AW.54, AW.188).
+    #[test]
+    fn random_writer_frames_on_any_size() {
+        let mut rng = Rng(0x5eed_0b11);
+        let mut x = Extremes::default();
+        let (mut inter, mut large, mut at_cap, mut refused) = (0usize, 0usize, 0usize, 0usize);
+        let n_cases = cases(128);
+        for case in 0..n_cases {
+            let side =
+                |rng: &mut Rng, lo: usize, hi: usize| 32 * (lo + rng.below(hi - lo + 1)) as u32;
+            let (w, h) = match case % 8 {
+                0 if case % 16 == 0 => (4096, side(&mut rng, 1, 4)),
+                0 => (side(&mut rng, 1, 4), 4096),
+                1 | 2 => (side(&mut rng, 1, 7), side(&mut rng, 1, 7)),
+                _ => (side(&mut rng, 8, 32), side(&mut rng, 8, 32)),
+            };
+            let vf = if rng.below(4) == 0 { 0 } else { 0x10 };
+            let geo = guac_bink::video2::Geometry::new(w as usize, h as usize);
+            let rows = guac_bink::video2::revf::slice_rows(&geo);
+            let first = |i: usize| i.is_multiple_of(geo.mbw) && rows[..2].contains(&(i / geo.mbw));
+            let n = geo.mbw * geo.mbh;
+            let flags = |rng: &mut Rng| {
+                if rng.below(2) == 0 {
+                    0xc000
+                } else {
+                    rng.below(256) as u32 | (rng.below(4) as u32) << 14
+                }
+            };
+            let q = |rng: &mut Rng| rng.below(16) as i32;
+            let intra = |rng: &mut Rng, i: usize, x: &mut Extremes| {
+                let (a, b, c) = (q(rng), q(rng), q(rng));
+                MbSpec::Intra([
+                    loud_plane(rng, 16, a, first(i), x),
+                    loud_plane(rng, 4, b, first(i), x),
+                    loud_plane(rng, 4, c, first(i), x),
+                ])
+            };
+            let key_mbs: Vec<MbSpec> = (0..n).map(|i| intra(&mut rng, i, &mut x)).collect();
+            let mut packets = vec![writer::packet(
+                w,
+                h,
+                true,
+                &FrameF::new(flags(&mut rng), key_mbs),
+            )];
+            for _ in 0..2 {
+                let mbs: Vec<MbSpec> = (0..n)
+                    .map(|i| match rng.below(4) {
+                        0 => intra(&mut rng, i, &mut x),
+                        1 => MbSpec::Skip,
+                        2 => MbSpec::Motion(loud_vectors(&mut rng, first(i), &mut x)),
+                        _ => {
+                            let v = loud_vectors(&mut rng, first(i), &mut x);
+                            let (a, b, c) = (q(&mut rng), q(&mut rng), q(&mut rng));
+                            MbSpec::Residual(
+                                v,
+                                [
+                                    loud_plane(&mut rng, 16, a, false, &mut x),
+                                    loud_plane(&mut rng, 4, b, false, &mut x),
+                                    loud_plane(&mut rng, 4, c, false, &mut x),
+                                ],
+                            )
+                        }
+                    })
+                    .collect();
+                packets.push(writer::packet(
+                    w,
+                    h,
+                    false,
+                    &FrameF::new(flags(&mut rng), mbs),
+                ));
+            }
+            let movie = |frames: &[Vec<u8>]| {
+                let mut m = Movie::new(Family::Bink2, b'f', w, h).video_flags(vf);
+                for (k, p) in frames.iter().enumerate() {
+                    let mut p = p.clone();
+                    if !p.len().is_multiple_of(2) {
+                        p.push(0);
+                    }
+                    m = m.frame(FrameSpec::new(k == 0, vec![], p));
+                }
+                m.build()
+            };
+            let t =
+                check(&movie(&packets)).unwrap_or_else(|e| panic!("case {case} ({w}x{h}): {e}"));
+            assert_eq!(
+                (t.inter, t.inter_ok),
+                (2, 2),
+                "case {case} ({w}x{h}): a writer frame refused"
+            );
+            inter += t.inter;
+            if w > 224 && h > 224 {
+                large += t.inter_ok;
+            }
+            if w == 4096 || h == 4096 {
+                at_cap += t.inter_ok;
+            }
+            let mut bad = packets[1].clone();
+            mutate(&mut rng, &mut bad);
+            let mut damaged = packets.clone();
+            damaged[1] = bad.clone();
+            check(&movie(&damaged))
+                .unwrap_or_else(|e| panic!("case {case} ({w}x{h}) damaged: {e}"));
+            let fresh = || Decoder::new(w, h, vf).unwrap();
+            let (mut a, mut b) = (fresh(), fresh());
+            a.decode_packet(&packets[0], true).unwrap();
+            b.decode_packet(&packets[0], true).unwrap();
+            if a.decode_packet(&bad, false).is_ok() {
+                continue;
+            }
+            refused += 1;
+            assert_eq!(
+                planes(a.decode_packet(&packets[2], false)),
+                planes(b.decode_packet(&packets[2], false)),
+                "case {case} ({w}x{h}): the frame after a refused one"
+            );
+        }
+        println!(
+            "revision f writer frames on any size: {n_cases} cases, {inter} inter frames decoded, \
+             {large} on pictures over 224 by 224, {at_cap} with a side of 4096; {refused} damaged \
+             frames refused; {x:?}"
+        );
+        assert!(large * 3 >= inter, "{large} of {inter} over 224 by 224");
+        assert!(at_cap >= 1, "no inter frame decoded with a side of 4096");
+        assert!(
+            refused * 4 >= n_cases,
+            "{refused} of {n_cases} damaged frames refused"
+        );
+        let all = [
+            x.dc_width_10,
+            x.ac_1025,
+            x.vector_1023,
+            x.start_496,
+            x.start_under_b10,
+            x.start_from_zero,
+        ];
+        assert!(all.iter().all(|&v| v), "an extreme never written: {x:?}");
     }
 
     /// heap_bound from both sides on a disc-sized picture (1280 by 704, a

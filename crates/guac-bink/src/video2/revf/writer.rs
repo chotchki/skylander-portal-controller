@@ -12,7 +12,9 @@
 
 use super::super::decode::Geometry;
 use super::decode::slice_rows;
-use super::syntax::start_bits;
+/// 5.4's `b` for a quantiser and a DC width, so a caller can ask for a start
+/// value the plane has room for (none at `b >= 10`).
+pub use super::syntax::start_bits;
 use super::tables::{
     F_AC_LEVEL_CODE0, F_AC_LEVEL_CODE1, F_AC_RUN_CODE0, F_AC_RUN_CODE1, F_DQ_CODE,
 };
