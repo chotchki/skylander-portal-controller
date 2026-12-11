@@ -5,9 +5,9 @@
 //! 7's rule. Ignored: it reads the dumps under `GUAC_DUMP_DIRS` in place (a
 //! folder of dumps, or dumps themselves), runs `GUAC_FFMPEG` and ffprobe
 //! (`GUAC_FFPROBE`, else beside ffmpeg, PATH or Homebrew's folders) and
-//! writes its conversions under `GUAC_BINK_CONVERT_OUT` (default: the system
-//! temp folder; refused inside a git working tree), in a folder of its own
-//! that it removes after. The `KB2i` test also needs `GUAC_BINK2_REF` and a
+//! writes its conversions under `GUAC_BINK_CONVERT_OUT` (required, no
+//! default; refused inside a git working tree), in a folder of its own that
+//! it removes after. The `KB2i` test also needs `GUAC_BINK2_REF` and a
 //! branch with the Bink 2 decoder. Release-built:
 //!
 //! `cargo test -p guac-extract --profile disc --test bink_convert_discs -- --ignored --nocapture --test-threads 1`
@@ -82,9 +82,17 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
+        // No default: a decoded movie goes where the runner chose (fmv01's
+        // Y4M is 10.6 GB), never into a temp folder nobody watches.
         let root = env_or_dotenv("GUAC_BINK_CONVERT_OUT")
+            .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
+            .unwrap_or_else(|| {
+                panic!(
+                    "GUAC_BINK_CONVERT_OUT is unset (process env or .env.dev): a folder outside \
+                     any git working tree for the decoded Y4M and WAV"
+                )
+            });
         let dir = root.join(format!("aw16-{}-{name}", std::process::id()));
         bink::refuse_in_checkout(&dir).unwrap_or_else(|e| panic!("{e}"));
         std::fs::create_dir_all(&dir).unwrap();

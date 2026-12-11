@@ -587,109 +587,403 @@ pub struct Report {
     pub audio: Option<(PathBuf, u64)>,
 }
 
-/// Refuses `path` inside a git working tree by the extract root's rule
-/// ([`root::enclosing_git_tree`]: along the path as written and resolved, so
-/// a symlinked parent counts and a parent need not exist yet).
+/// `bink convert`'s lines for what it wrote, keyed as [`info_text`]'s are:
+/// the Y4M's frames and bytes, and the track with its three counts apart
+/// (samples a channel written, the movie's length at the track's rate, and
+/// decoded in whole blocks), since a WAV that stops short shows only there.
+pub fn report_text(r: &Report) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    if let Some((path, bytes)) = &r.video {
+        let _ = writeln!(
+            s,
+            "{:<12}{} ({} frames, {bytes} bytes)",
+            "video",
+            path.display(),
+            r.converted.frames
+        );
+    }
+    if let (Some((path, bytes)), Some(t)) = (&r.audio, &r.converted.audio) {
+        let _ = writeln!(
+            s,
+            "{:<12}{} (track id {}, {} Hz, {} channels, {} samples a channel of the movie's {}, \
+             {} decoded, {bytes} bytes)",
+            "audio",
+            path.display(),
+            t.id,
+            t.rate,
+            t.channels,
+            t.written,
+            t.length,
+            t.decoded
+        );
+    }
+    s
+}
+
+/// `path` as the kernel reads it: absolute, each symlink of its existing
+/// prefix resolved and every `..` taken after the links before it, so
+/// `link/..` is the parent of the link's target. `None` for a `..` after a
+/// folder that doesn't exist, which no write reaches either. A check must
+/// read this: [`root::absolute`] folds `..` by text, which a symlinked parent
+/// makes a different folder from the one the write lands in. (Unix; on
+/// Windows `std::path::absolute` folds `..` by text too.)
+fn physical(path: &Path) -> Result<Option<PathBuf>> {
+    let abs = std::path::absolute(path).map_err(ExtractError::io(path))?;
+    Ok(root::resolved(&abs))
+}
+
+/// Refuses `path` inside a git working tree, by the extract root's walk
+/// ([`root::enclosing_git_tree`]) over the path the kernel would write
+/// ([`physical`]); a path no write reaches is walked folded by text.
 pub fn refuse_in_checkout(path: &Path) -> Result<()> {
-    let path = root::absolute(path)?;
-    match root::enclosing_git_tree(&path) {
-        Some(repo) => Err(ExtractError::OutputInCheckout { path, repo }),
+    let at = match physical(path)? {
+        Some(at) => at,
+        None => root::absolute(path)?,
+    };
+    match root::enclosing_git_tree(&at) {
+        Some(repo) => Err(ExtractError::OutputInCheckout { path: at, repo }),
         None => Ok(()),
     }
 }
 
-/// Whether two paths name one file: the same path once resolved, or (on
-/// unix, where both exist) the same inode, which a hard link shares.
-fn same_file(a: &Path, b: &Path) -> Result<bool> {
-    let (ra, rb) = (
-        root::resolved(&root::absolute(a)?),
-        root::resolved(&root::absolute(b)?),
-    );
-    if ra.is_some() && ra == rb {
-        return Ok(true);
+/// Whether two physical paths are one file: one path, or (on unix, where
+/// both exist) one inode, which a hard link shares and so do two names a
+/// file system folds to one.
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
         if let (Some(x), Some(y)) = (id(a), id(b)) {
-            return Ok(x == y);
+            return x == y;
         }
     }
-    Ok(false)
+    false
 }
 
-/// An output being written under its partial name, removed when dropped
-/// before [`commit`](Self::commit).
-struct Partial {
-    target: PathBuf,
-    tmp: PathBuf,
-    out: Option<BufWriter<File>>,
+/// How an output is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// Under a partial name beside it, renamed over it at the end: nothing
+    /// there yet, a regular file, or a link that leads nowhere.
+    Rename,
+    /// Straight in: a pipe or a character device, read as it comes. A Y4M
+    /// only, since a WAV seeks back to write its sizes.
+    Stream,
 }
 
-impl Partial {
-    fn create(target: &Path) -> Result<Partial> {
-        let Some(name) = target.file_name() else {
-            return Err(ExtractError::BinkOutput {
-                path: target.to_path_buf(),
-                reason: "names no file",
-            });
+#[cfg(unix)]
+fn is_stream(t: &std::fs::FileType) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    t.is_fifo() || t.is_char_device()
+}
+
+#[cfg(not(unix))]
+fn is_stream(_: &std::fs::FileType) -> bool {
+    false
+}
+
+/// An output: the path asked for (what the report and errors name), the
+/// path the kernel writes ([`physical`], what every check reads and the
+/// write uses) and how it is written.
+struct Target {
+    asked: PathBuf,
+    at: PathBuf,
+    how: How,
+}
+
+impl Target {
+    /// Every refusal the path alone decides, so none costs a decode; the
+    /// checkout and dump walks are [`refuse_inside`]'s.
+    fn check(asked: &Path, wav: bool) -> Result<Target> {
+        let refuse = |reason| ExtractError::BinkOutput {
+            path: asked.to_path_buf(),
+            reason,
         };
-        let mut tmp_name = OsString::from(name);
-        tmp_name.push(format!(".partial-{}", std::process::id()));
-        let tmp = target.with_file_name(tmp_name);
-        let file = File::create(&tmp).map_err(ExtractError::io(&tmp))?;
-        Ok(Partial {
-            target: target.to_path_buf(),
+        // `.`, `..` and a trailing separator name a folder; Path::file_name
+        // would read `sub/.` and `sub/` as `sub`.
+        let bytes = asked.as_os_str().as_encoded_bytes();
+        let last = bytes
+            .rsplit(|&b| std::path::is_separator(char::from(b)))
+            .next()
+            .unwrap_or_default();
+        if matches!(last, b"" | b"." | b"..") {
+            return Err(refuse("names no file"));
+        }
+        let at = physical(asked)?
+            .ok_or_else(|| refuse("has a `..` after a folder that does not exist"))?;
+        let how = match std::fs::symlink_metadata(&at) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => How::Rename,
+            Err(e) => return Err(ExtractError::io(asked)(e)),
+            // `at` resolves every link that leads somewhere, so a link here
+            // leads nowhere and the rename replaces it.
+            Ok(m) if m.is_file() || m.is_symlink() => How::Rename,
+            Ok(m) if m.is_dir() => return Err(refuse("is a folder")),
+            Ok(m) if is_stream(&m.file_type()) => {
+                if wav {
+                    return Err(refuse(
+                        "is a pipe or a device, and a WAV writes its sizes last, so it needs a \
+                         file it can seek back in",
+                    ));
+                }
+                How::Stream
+            }
+            Ok(_) => return Err(refuse("is neither a file, a pipe nor a character device")),
+        };
+        Ok(Target {
+            asked: asked.to_path_buf(),
+            at,
+            how,
+        })
+    }
+}
+
+/// Refuses a physical path inside a git working tree (a converted movie is
+/// game data) or inside a disc dump (read in place, never written).
+fn refuse_inside(at: &Path) -> Result<()> {
+    if let Some(repo) = root::enclosing_git_tree(at) {
+        return Err(ExtractError::OutputInCheckout {
+            path: at.to_path_buf(),
+            repo,
+        });
+    }
+    if let Some(dump) = root::enclosing_dump(at) {
+        return Err(ExtractError::OutputInDump {
+            path: at.to_path_buf(),
+            dump,
+        });
+    }
+    Ok(())
+}
+
+/// A file keeping the furthest byte written: an output's size, which a
+/// pipe's or a device's metadata doesn't give.
+struct Counted {
+    file: File,
+    at: u64,
+    end: u64,
+}
+
+impl Write for Counted {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.file.write(buf)?;
+        self.at += n as u64;
+        self.end = self.end.max(self.at);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Seek for Counted {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.at = self.file.seek(to)?;
+        Ok(self.at)
+    }
+}
+
+/// An output being written: a file under its partial name
+/// (`<name>.partial-<pid>` beside where it goes, removed when dropped before
+/// [`commit`]), or a stream written straight in.
+struct Output {
+    target: Target,
+    /// The partial file until it is renamed; `None` for a stream.
+    tmp: Option<PathBuf>,
+    out: Option<BufWriter<Counted>>,
+}
+
+impl Output {
+    /// `first` is the output opened before this one, which a file system
+    /// that folds two names to one can make this one's file too.
+    fn create(target: Target, first: Option<&Output>) -> Result<Output> {
+        let (file, tmp) = match target.how {
+            // A pipe's open waits for its reader, as a pipe does.
+            How::Stream => {
+                let file = File::options()
+                    .write(true)
+                    .open(&target.at)
+                    .map_err(ExtractError::io(&target.asked))?;
+                (file, None)
+            }
+            How::Rename => {
+                let Some(name) = target.at.file_name() else {
+                    return Err(ExtractError::BinkOutput {
+                        path: target.asked,
+                        reason: "names no file",
+                    });
+                };
+                let mut tmp_name = OsString::from(name);
+                tmp_name.push(format!(".partial-{}", std::process::id()));
+                let tmp = target.at.with_file_name(tmp_name);
+                // New or nothing (O_EXCL): a link at the name isn't followed
+                // and a file there isn't truncated.
+                match File::options().write(true).create_new(true).open(&tmp) {
+                    Ok(file) => (file, Some(tmp)),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        let (path, reason) = if first.is_some_and(|o| o.is_partial(&tmp)) {
+                            (target.asked, "is the video output too")
+                        } else {
+                            (
+                                tmp,
+                                "already exists: a killed run's partial file, or a link",
+                            )
+                        };
+                        return Err(ExtractError::BinkOutput { path, reason });
+                    }
+                    Err(e) => return Err(ExtractError::io(&tmp)(e)),
+                }
+            }
+        };
+        let counted = Counted {
+            file,
+            at: 0,
+            end: 0,
+        };
+        Ok(Output {
+            target,
             tmp,
-            out: Some(BufWriter::with_capacity(1 << 20, file)),
+            out: Some(BufWriter::with_capacity(1 << 20, counted)),
         })
     }
 
-    fn out(&mut self) -> &mut BufWriter<File> {
-        self.out
-            .as_mut()
-            .expect("a partial is written before its commit")
+    /// Whether `path` is this output's partial file, by device and inode:
+    /// the kernel decides what two spellings name, not the text.
+    fn is_partial(&self, path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+            let ours = (self.tmp.as_ref())
+                .and(self.out.as_ref())
+                .and_then(|o| o.get_ref().file.metadata().ok())
+                .map(id);
+            ours.is_some() && ours == std::fs::symlink_metadata(path).ok().map(id)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            false
+        }
     }
 
-    /// Flushes and renames to the name asked for; answers the size.
-    fn commit(mut self) -> Result<(PathBuf, u64)> {
-        let file = self
+    /// The writer and the path its errors name.
+    fn sink(&mut self) -> (&mut BufWriter<Counted>, &Path) {
+        let out = self
             .out
-            .take()
-            .expect("committed once")
-            .into_inner()
-            .map_err(|e| ExtractError::io(&self.tmp)(e.into_error()))?;
-        let bytes = file.metadata().map_err(ExtractError::io(&self.tmp))?.len();
-        drop(file);
-        std::fs::rename(&self.tmp, &self.target).map_err(ExtractError::io(&self.target))?;
-        // Renamed: nothing left for drop to remove.
-        self.tmp = PathBuf::new();
-        Ok((self.target.clone(), bytes))
+            .as_mut()
+            .expect("an output is written before its commit");
+        (out, &self.target.asked)
     }
 }
 
-impl Drop for Partial {
+impl Drop for Output {
     fn drop(&mut self) {
         drop(self.out.take());
-        if !self.tmp.as_os_str().is_empty() {
-            let _ = std::fs::remove_file(&self.tmp);
+        if let Some(tmp) = &self.tmp {
+            let _ = std::fs::remove_file(tmp);
         }
     }
 }
 
-/// `bink convert`: every refusal first (nothing to write, an output inside a
-/// git working tree, an output that is the input, both outputs one file,
-/// then [`Plan::prepare`]'s), so a refusal writes nothing; then the movie in
-/// one pass.
+/// Flushes every output, then renames each partial file over its name in
+/// order; answers each output's path asked for and its size. The renames
+/// are a pair: when one fails, the ones made before it are put back, an
+/// earlier file under such a name having been kept aside as
+/// `<name>.earlier-<pid>` until the last rename is made.
+fn commit(mut outputs: Vec<Output>) -> Result<Vec<(PathBuf, u64)>> {
+    let mut sizes = Vec::with_capacity(outputs.len());
+    for o in &mut outputs {
+        let w = o.out.take().expect("committed once");
+        let counted = w
+            .into_inner()
+            .map_err(|e| ExtractError::io(&o.target.asked)(e.into_error()))?;
+        sizes.push(counted.end);
+    }
+    let last = outputs.iter().rposition(|o| o.tmp.is_some());
+    // Each rename made: its name and where an earlier file there waits.
+    let mut made: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    for (i, o) in outputs.iter_mut().enumerate() {
+        let Some(tmp) = o.tmp.clone() else {
+            continue;
+        };
+        let at = o.target.at.clone();
+        let mut aside = None;
+        if Some(i) != last && std::fs::symlink_metadata(&at).is_ok() {
+            let mut name = at.file_name().unwrap_or_default().to_os_string();
+            name.push(format!(".earlier-{}", std::process::id()));
+            let to = at.with_file_name(name);
+            if let Err(e) = std::fs::rename(&at, &to) {
+                put_back(&made);
+                return Err(ExtractError::io(&o.target.asked)(e));
+            }
+            aside = Some(to);
+        }
+        if let Err(e) = std::fs::rename(&tmp, &at) {
+            // This name kept what it held unless it was moved aside.
+            if let Some(a) = &aside {
+                let _ = std::fs::rename(a, &at);
+            }
+            put_back(&made);
+            return Err(ExtractError::io(&o.target.asked)(e));
+        }
+        // Renamed: nothing left for drop to remove.
+        o.tmp = None;
+        made.push((at, aside));
+    }
+    for aside in made.iter().filter_map(|(_, a)| a.as_ref()) {
+        let _ = std::fs::remove_file(aside);
+    }
+    Ok(outputs
+        .iter()
+        .zip(sizes)
+        .map(|(o, n)| (o.target.asked.clone(), n))
+        .collect())
+}
+
+/// Undoes renames, newest first: the earlier file back under its name, or
+/// the new one removed where nothing was there. A failure here leaves the
+/// earlier file as `<name>.earlier-<pid>`.
+fn put_back(made: &[(PathBuf, Option<PathBuf>)]) {
+    for (at, aside) in made.iter().rev() {
+        let _ = match aside {
+            Some(a) => std::fs::rename(a, at),
+            None => std::fs::remove_file(at),
+        };
+    }
+}
+
+/// `bink convert`: every refusal first, then the movie in one pass.
 ///
-/// What a failure leaves: each output is written as `<name>.partial-<pid>`
-/// beside it and renamed only once the whole movie converted, so the name
-/// asked for appears only for a whole conversion. A failure part way (a movie
-/// cut short, a packet a decoder refuses, a write that fails) removes the
-/// partial files and the error names the frame: nothing new is left, and an
-/// earlier file under the name asked for stays as it was. Only a killed
-/// process leaves a `.partial-<pid>` file.
+/// Refused before the movie is opened, so at no decode's cost: nothing to
+/// write; an output naming no file (`.`, `..`, a trailing separator) or
+/// reached only through a `..` after a missing folder; one that is a folder,
+/// or for the WAV a pipe or device (its sizes go in last), or anything but a
+/// file, a pipe or a character device; one inside a git working tree or a
+/// disc dump; the input as an output; both outputs one file. Every check
+/// reads the path the kernel writes ([`physical`]). Then [`Plan::prepare`]'s
+/// refusals; then, as the outputs open, a name the file system takes for
+/// the other output's (APFS folds case) and a partial name already taken.
+///
+/// A file is written as `<name>.partial-<pid>` beside it and renamed over the
+/// name asked for once the whole movie converted, replacing a file there
+/// whatever its mode. A link at the name is followed, as the checks follow
+/// it: the file it leads to is replaced and the link kept. A hard link's
+/// other names keep the earlier bytes. A Y4M into a pipe or character device
+/// is written straight in.
+///
+/// What a failure leaves: part way (a movie cut short, a packet a decoder
+/// refuses, a write that fails) the partial files are removed and the error
+/// names the frame. A rename that fails at the end puts back the one made
+/// before it ([`commit`]). Either way nothing new is left under a name asked
+/// for and an earlier file there stays as it was; a stream's reader keeps
+/// what it was sent. Only a killed process, or a rename that can't be put
+/// back, leaves a `.partial-<pid>` or `.earlier-<pid>` file.
 pub fn convert(req: &Request) -> Result<Report> {
     if req.video.is_none() && req.audio.is_none() {
         return Err(ExtractError::BinkOutput {
@@ -697,21 +991,27 @@ pub fn convert(req: &Request) -> Result<Report> {
             reason: "nothing to write: give --video, --audio or both",
         });
     }
-    let outputs = [req.video.as_deref(), req.audio.as_deref()];
-    for out in outputs.into_iter().flatten() {
-        refuse_in_checkout(out)?;
-        if same_file(&req.input, out)? {
+    let video = (req.video.as_deref())
+        .map(|p| Target::check(p, false))
+        .transpose()?;
+    let audio = (req.audio.as_deref())
+        .map(|p| Target::check(p, true))
+        .transpose()?;
+    for t in video.iter().chain(&audio) {
+        refuse_inside(&t.at)?;
+        // The input exists, so its inode decides however it is spelled.
+        if same_file(&req.input, &t.at) {
             return Err(ExtractError::BinkOutput {
-                path: out.to_path_buf(),
+                path: t.asked.clone(),
                 reason: "is the movie being converted",
             });
         }
     }
-    if let [Some(v), Some(a)] = outputs
-        && same_file(v, a)?
+    if let (Some(v), Some(a)) = (&video, &audio)
+        && same_file(&v.at, &a.at)
     {
         return Err(ExtractError::BinkOutput {
-            path: a.to_path_buf(),
+            path: a.asked.clone(),
             reason: "is the video output too",
         });
     }
@@ -720,27 +1020,29 @@ pub fn convert(req: &Request) -> Result<Report> {
         &req.input,
         src.header(),
         Want {
-            video: req.video.is_some(),
-            audio: req.audio.is_some(),
+            video: video.is_some(),
+            audio: audio.is_some(),
             track: req.track,
         },
     )?;
-    let mut video = req.video.as_deref().map(Partial::create).transpose()?;
-    let mut audio = req.audio.as_deref().map(Partial::create).transpose()?;
-    let v = (video.as_mut())
-        .zip(req.video.as_deref())
-        .map(|(p, at)| (p.out() as &mut dyn Write, at));
-    let a = (audio.as_mut())
-        .zip(req.audio.as_deref())
-        .map(|(p, at)| (p.out() as &mut dyn WavSink, at));
-    // On an error the partials drop here, removing their files.
+    let mut video = video.map(|t| Output::create(t, None)).transpose()?;
+    let mut audio = (audio.map(|t| Output::create(t, video.as_ref()))).transpose()?;
+    let v = video.as_mut().map(|o| {
+        let (w, at) = o.sink();
+        (w as &mut dyn Write, at)
+    });
+    let a = audio.as_mut().map(|o| {
+        let (w, at) = o.sink();
+        (w as &mut dyn WavSink, at)
+    });
+    // On an error the outputs drop here, removing their partial files.
     let converted = plan.run(&mut src, v, a)?;
-    let video = video.map(Partial::commit).transpose()?;
-    let audio = audio.map(Partial::commit).transpose()?;
+    let wants = (video.is_some(), audio.is_some());
+    let mut written = commit(video.into_iter().chain(audio).collect())?.into_iter();
     Ok(Report {
         converted,
-        video,
-        audio,
+        video: wants.0.then(|| written.next()).flatten(),
+        audio: wants.1.then(|| written.next()).flatten(),
     })
 }
 

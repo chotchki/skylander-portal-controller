@@ -79,11 +79,14 @@ Extracts what guacamole plays from your own Skylanders disc dump.
              (id, rate, channels, samples a channel to the movie's end)
   bink convert
              decode a Bink movie (no ffmpeg) into a Y4M of every frame at
-             its exact rate and a 16-bit WAV of one track, which ends at the
-             movie's end; give either output or both. --track picks the
-             track by its id; without it the movie's only track. Outputs
-             inside a git working tree are refused: a converted movie is
-             game data
+             its exact rate and a 16-bit WAV of one track, cut at the
+             movie's end (shorter where the track's blocks run out first);
+             give either output or both. --track picks the track by its id;
+             without it the movie's only track. A file already under an
+             output's name is replaced once the whole movie converts, and
+             --video may name a pipe or a character device. Outputs inside a
+             git working tree or a disc dump are refused: a converted movie
+             is game data
 ";
 
 /// `bink convert`'s flags, each at most once; at least one output, and
@@ -141,25 +144,7 @@ fn bink_convert(req: &guac_extract::bink::Request) -> Result<(), guac_extract::E
     let started = Instant::now();
     let r = guac_extract::bink::convert(req)?;
     let took = started.elapsed().as_secs_f64();
-    if let Some((path, bytes)) = &r.video {
-        println!(
-            "video       {} ({} frames, {bytes} bytes)",
-            path.display(),
-            r.converted.frames
-        );
-    }
-    if let (Some((path, bytes)), Some(t)) = (&r.audio, &r.converted.audio) {
-        println!(
-            "audio       {} (track id {}, {} Hz, {} channels, {} samples a channel of {} \
-             decoded, {bytes} bytes)",
-            path.display(),
-            t.id,
-            t.rate,
-            t.channels,
-            t.written,
-            t.decoded
-        );
-    }
+    print!("{}", guac_extract::bink::report_text(&r));
     println!("took        {took:.1} s");
     Ok(())
 }

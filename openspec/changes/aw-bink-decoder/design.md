@@ -92,7 +92,7 @@ The decoder's output is planes. Today's picture is those planes read as limited-
 
 ### 11. Conversion
 
-`guac-extract bink info <file>` prints the header. `guac-extract bink convert <file> --video <y4m> --audio <wav> [--track <id>]` writes Y4M with the rate as its exact fraction and 4:2:0 planes, and 16-bit WAV. Both refuse an output path inside a git working tree, the same rule the extract root has.
+`guac-extract bink info <file>` prints the header. `guac-extract bink convert <file> --video <y4m> --audio <wav> [--track <id>]` writes Y4M with the rate as its exact fraction and 4:2:0 planes, and 16-bit WAV. Both refuse an output path inside a git working tree, the same rule the extract root has, and one inside a disc dump (the dumps are read in place and never written). Each check reads the path the kernel will write, a link and a `..` after one resolved, since a check on the path folded by text passed a `..` after a link into a checkout (the AW.16 review, 2026-12-11). The two outputs are renamed into place together or not at all.
 
 ### 12. Lanes and their gate
 

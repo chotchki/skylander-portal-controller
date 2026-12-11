@@ -644,6 +644,10 @@ fn an_output_in_a_checkout_is_refused_before_anything_is_written() {
         // A parent that is a symlink into the checkout.
         cases.push(outside.join("link/m.y4m"));
         cases.push(outside.join("link/new/m.y4m"));
+        // A `..` after it: the kernel reads it after the link, so this is
+        // the checkout's own folder, not `outside`.
+        cases.push(outside.join("link").join("..").join("m.y4m"));
+        cases.push(outside.join("link").join("..").join("new/m.y4m"));
     }
     for out in cases {
         for req in [
@@ -699,6 +703,13 @@ fn an_output_that_is_the_input_or_both_outputs_one_file_is_refused() {
         is_input.push(tmp.path().join("sym.bik"));
         is_input.push(tmp.path().join("hard.bik"));
     }
+    // `x/../same.out` is reachable once `x` exists. With `a/l` a link to
+    // `b/sub`, `a/l/../x.out` is `b/x.out` to the kernel.
+    std::fs::create_dir(tmp.path().join("x")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("b/sub")).unwrap();
+    std::fs::create_dir(tmp.path().join("a")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(tmp.path().join("b/sub"), tmp.path().join("a/l")).unwrap();
     let names = listing(tmp.path());
     for out in &is_input {
         for req in [
@@ -717,19 +728,610 @@ fn an_output_that_is_the_input_or_both_outputs_one_file_is_refused() {
         }
     }
     let same = tmp.path().join("same.out");
-    for (v, a) in [
+    let mut pairs = vec![
         (same.clone(), same.clone()),
         (same.clone(), tmp.path().join("x/../same.out")),
-    ] {
-        match convert(&request(&input, Some(v), Some(a.clone()))) {
+    ];
+    if cfg!(unix) {
+        let through = tmp.path().join("a/l").join("..").join("x.out");
+        pairs.push((through.clone(), tmp.path().join("b/x.out")));
+        pairs.push((tmp.path().join("b/x.out"), through));
+    }
+    // A pair the paths show is refused before the movie is opened, so a
+    // movie that doesn't exist gets the same answer.
+    let missing = tmp.path().join("none.bik");
+    for (v, a) in &pairs {
+        match convert(&request(&missing, Some(v.clone()), Some(a.clone()))) {
             Err(ExtractError::BinkOutput { path, reason }) => {
-                assert_eq!((path, reason), (a, "is the video output too"))
+                assert_eq!((&path, reason), (a, "is the video output too"), "{v:?}")
+            }
+            other => panic!("{v:?} and {a:?}: {other:?}"),
+        }
+    }
+    // Two spellings one file system takes as one name (APFS folds case):
+    // only the kernel can say, so the files it opens are compared, after
+    // the movie is opened.
+    if folds_case(tmp.path()) {
+        pairs.push((tmp.path().join("OUT.bin"), tmp.path().join("out.bin")));
+    }
+    for (v, a) in pairs {
+        match convert(&request(&input, Some(v.clone()), Some(a.clone()))) {
+            Err(ExtractError::BinkOutput { path, reason }) => {
+                assert_eq!(
+                    (path, reason),
+                    (a.clone(), "is the video output too"),
+                    "{v:?}"
+                )
+            }
+            other => panic!("{v:?} and {a:?}: {other:?}"),
+        }
+        assert_eq!(listing(tmp.path()), names, "{v:?} and {a:?}");
+        assert!(listing(&tmp.path().join("b")) == ["sub"], "{v:?} and {a:?}");
+    }
+    assert_eq!(std::fs::read(&input).unwrap(), before, "the input changed");
+}
+
+/// APFS's default folds case and most Linux file systems don't, so the
+/// test asks the folder's own.
+fn folds_case(dir: &Path) -> bool {
+    let probe = dir.join("CaseProbe");
+    std::fs::write(&probe, b"").unwrap();
+    let folds = dir.join("caseprobe").exists();
+    std::fs::remove_file(&probe).unwrap();
+    folds
+}
+
+/// The partial file is made new or not at all: a link someone left at its
+/// name (`<name>.partial-<pid>`) is never followed, so nothing lands where
+/// it leads, and the conversion is refused before a frame is read.
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_partial_name_is_not_followed() {
+    let (tmp, input) = on_disk();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    let victim = repo.join("sub/victim.y4m");
+    std::fs::write(&victim, b"precious").unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let planted = outside.join(format!("m.y4m.partial-{}", std::process::id()));
+    std::os::unix::fs::symlink(&victim, &planted).unwrap();
+    match convert(&request(&input, Some(outside.join("m.y4m")), None)) {
+        Err(ExtractError::BinkOutput { path, reason }) => {
+            assert_eq!(path.file_name(), planted.file_name());
+            assert_eq!(
+                reason,
+                "already exists: a killed run's partial file, or a link"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+    assert!(planted.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(
+        listing(&outside),
+        [planted.file_name().unwrap().to_str().unwrap()]
+    );
+
+    // The WAV's partial name taken while the Y4M's is free: the leftover's
+    // refusal, not "the video output too", and the Y4M's partial removed.
+    let wav_planted = outside.join(format!("m.wav.partial-{}", std::process::id()));
+    std::os::unix::fs::symlink(&victim, &wav_planted).unwrap();
+    let req = request(
+        &input,
+        Some(outside.join("ok.y4m")),
+        Some(outside.join("m.wav")),
+    );
+    match convert(&req) {
+        Err(ExtractError::BinkOutput { path, reason }) => {
+            assert_eq!(path.file_name(), wav_planted.file_name());
+            assert_eq!(
+                reason,
+                "already exists: a killed run's partial file, or a link"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+    let names = [&wav_planted, &planted].map(|p| p.file_name().unwrap().to_str().unwrap());
+    assert_eq!(listing(&outside), names);
+}
+
+/// A folder where an output goes, or a pipe or device where the WAV goes,
+/// is refused before the movie is even opened: a folder would otherwise
+/// cost the whole decode and then fail the rename, and a WAV writes its
+/// sizes last, so it needs a file it can seek back in.
+#[test]
+fn a_folder_or_for_the_wav_a_stream_is_refused_before_the_movie_is_read() {
+    let (tmp, input) = on_disk();
+    let missing = tmp.path().join("none.bik");
+    let folder = tmp.path().join("adir");
+    std::fs::create_dir(&folder).unwrap();
+    let (v, a) = (tmp.path().join("v.y4m"), tmp.path().join("a.wav"));
+    std::fs::write(&v, b"earlier y4m").unwrap();
+    std::fs::write(&a, b"earlier wav").unwrap();
+    let names = listing(tmp.path());
+    for (movie, video, audio) in [
+        (&missing, Some(folder.clone()), None),
+        (&input, Some(v.clone()), Some(folder.clone())),
+        (&input, Some(folder.clone()), Some(a.clone())),
+        (&input, None, Some(folder.clone())),
+    ] {
+        match convert(&request(movie, video, audio)) {
+            Err(ExtractError::BinkOutput { path, reason }) => {
+                assert_eq!((path, reason), (folder.clone(), "is a folder"))
             }
             other => panic!("{other:?}"),
         }
+        assert_eq!(listing(tmp.path()), names);
+        assert!(listing(&folder).is_empty());
+        assert_eq!(std::fs::read(&v).unwrap(), b"earlier y4m");
+        assert_eq!(std::fs::read(&a).unwrap(), b"earlier wav");
     }
-    assert_eq!(listing(tmp.path()), names);
-    assert_eq!(std::fs::read(&input).unwrap(), before, "the input changed");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        let fifo = tmp.path().join("pipe.wav");
+        mkfifo(&fifo);
+        for out in [PathBuf::from("/dev/null"), fifo.clone()] {
+            match convert(&request(&missing, None, Some(out.clone()))) {
+                Err(ExtractError::BinkOutput { path, reason }) => assert_eq!(
+                    (path, reason),
+                    (
+                        out.clone(),
+                        "is a pipe or a device, and a WAV writes its sizes last, so it needs a \
+                         file it can seek back in"
+                    )
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo()
+        );
+    }
+}
+
+#[cfg(unix)]
+fn mkfifo(at: &Path) {
+    let ok = std::process::Command::new("mkfifo")
+        .arg(at)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "mkfifo {}", at.display());
+}
+
+/// Clears a file's user-immutable flag when dropped, so the temp folder can
+/// go.
+#[cfg(target_os = "macos")]
+struct Immutable(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Immutable {
+    fn set(path: &Path) -> Immutable {
+        let ok = std::process::Command::new("chflags")
+            .arg("uchg")
+            .arg(path)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "chflags uchg {}", path.display());
+        Immutable(path.to_path_buf())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Immutable {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("chflags")
+            .arg("nouchg")
+            .arg(&self.0)
+            .status();
+    }
+}
+
+/// The two renames are a pair: when the WAV's fails after the Y4M's was
+/// made (a WAV file the user made immutable, which no check before the
+/// decode can see), the Y4M's name gets back what it held, and nothing is
+/// left beside it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failed_second_rename_puts_the_first_output_back() {
+    for earlier in [true, false] {
+        let (tmp, input) = on_disk();
+        let (v, a) = (tmp.path().join("v.y4m"), tmp.path().join("a.wav"));
+        if earlier {
+            std::fs::write(&v, b"earlier y4m").unwrap();
+        }
+        std::fs::write(&a, b"earlier wav").unwrap();
+        let names = listing(tmp.path());
+        let _flag = Immutable::set(&a);
+        match convert(&request(&input, Some(v.clone()), Some(a.clone()))) {
+            Err(ExtractError::Io { path, source }) => {
+                assert_eq!(path, a);
+                assert_eq!(source.kind(), io::ErrorKind::PermissionDenied, "{source}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(listing(tmp.path()), names, "earlier {earlier}");
+        if earlier {
+            assert_eq!(std::fs::read(&v).unwrap(), b"earlier y4m");
+        }
+        assert_eq!(std::fs::read(&a).unwrap(), b"earlier wav");
+    }
+}
+
+/// [`commit`] on its own, a partial file taken away before it runs so its
+/// rename fails while every name holds a plain file: the names asked for
+/// change together or not at all, a file under a name is never removed,
+/// and nothing is left beside them.
+#[cfg(unix)]
+#[test]
+fn the_renames_change_both_names_or_neither() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (v, a) = (tmp.path().join("v.y4m"), tmp.path().join("a.wav"));
+    let run = |earlier: bool, gone: Option<usize>| {
+        for p in [&v, &a] {
+            let _ = std::fs::remove_file(p);
+        }
+        if earlier {
+            std::fs::write(&v, "earlier y4m").unwrap();
+        }
+        std::fs::write(&a, "earlier wav").unwrap();
+        let mut outs: Vec<Output> = Vec::new();
+        for (p, wav, bytes) in [(&v, false, &b"new y4m"[..]), (&a, true, b"new wav!")] {
+            let mut o = Output::create(Target::check(p, wav).unwrap(), outs.first()).unwrap();
+            o.sink().0.write_all(bytes).unwrap();
+            outs.push(o);
+        }
+        if let Some(k) = gone {
+            std::fs::remove_file(outs[k].tmp.as_ref().unwrap()).unwrap();
+        }
+        commit(outs)
+    };
+    let text = |p: &Path| std::fs::read_to_string(p).unwrap();
+    let failed_at = |e: ExtractError, at: &Path| match e {
+        ExtractError::Io { path, source } => {
+            assert_eq!(
+                (path.as_path(), source.kind()),
+                (at, io::ErrorKind::NotFound)
+            )
+        }
+        other => panic!("{other}"),
+    };
+
+    // The WAV's rename fails: the Y4M's name gets its earlier file back
+    // from aside, and the WAV's keeps what it held.
+    failed_at(run(true, Some(1)).unwrap_err(), &a);
+    assert_eq!(
+        (text(&v), text(&a)),
+        ("earlier y4m".into(), "earlier wav".into())
+    );
+    assert_eq!(listing(tmp.path()), ["a.wav", "v.y4m"]);
+    // Nothing was under the Y4M's name: the new one goes.
+    failed_at(run(false, Some(1)).unwrap_err(), &a);
+    assert_eq!(text(&a), "earlier wav");
+    assert_eq!(listing(tmp.path()), ["a.wav"]);
+    // The Y4M's own rename fails: its earlier file comes back from aside.
+    failed_at(run(true, Some(0)).unwrap_err(), &v);
+    assert_eq!(
+        (text(&v), text(&a)),
+        ("earlier y4m".into(), "earlier wav".into())
+    );
+    assert_eq!(listing(tmp.path()), ["a.wav", "v.y4m"]);
+    // Both whole: both replaced, each size what was written, nothing aside.
+    let r = run(true, None).unwrap();
+    assert_eq!(r, [(v.clone(), 7), (a.clone(), 8)]);
+    assert_eq!((text(&v), text(&a)), ("new y4m".into(), "new wav!".into()));
+    assert_eq!(listing(tmp.path()), ["a.wav", "v.y4m"]);
+}
+
+/// A Y4M goes straight into a pipe or a character device, with no partial
+/// file beside it: a player or an encoder can read it as it comes.
+#[cfg(unix)]
+#[test]
+fn a_y4m_streams_into_a_pipe_or_a_device() {
+    use std::os::unix::fs::FileTypeExt;
+    let (tmp, input) = on_disk();
+    let (_, want, _) = convert_mem(
+        &std::fs::read(&input).unwrap(),
+        Want {
+            video: true,
+            ..Want::default()
+        },
+    );
+    let r = convert(&request(&input, Some("/dev/null".into()), None)).unwrap();
+    assert_eq!(r.video, Some(("/dev/null".into(), want.len() as u64)));
+    assert_eq!(listing(tmp.path()), ["m.bik"]);
+
+    let fifo = tmp.path().join("v.y4m");
+    mkfifo(&fifo);
+    let (done, got) = std::sync::mpsc::channel();
+    let reader = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            File::open(&fifo).unwrap().read_to_end(&mut bytes).unwrap();
+            done.send(bytes).unwrap();
+        })
+    };
+    let r = convert(&request(&input, Some(fifo.clone()), None));
+    let bytes = got
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|_| {
+            // The reader still waits for a writer: let it go, then fail.
+            drop(File::options().write(true).open(&fifo));
+            reader.join().unwrap();
+            panic!("nothing was written into the pipe: {r:?}")
+        });
+    assert_eq!(r.unwrap().video, Some((fifo.clone(), want.len() as u64)));
+    assert!(bytes == want, "the pipe read {} bytes", bytes.len());
+    assert!(
+        std::fs::symlink_metadata(&fifo)
+            .unwrap()
+            .file_type()
+            .is_fifo()
+    );
+    assert_eq!(listing(tmp.path()), ["m.bik", "v.y4m"]);
+}
+
+/// A file already under an output's name is replaced once the whole movie
+/// converts, whatever its mode. A symbolic link there is followed, as every
+/// check reads it: the file it leads to is replaced and the link kept. A hard
+/// link's other name keeps the earlier bytes.
+#[test]
+fn an_existing_output_is_replaced_whole_and_a_link_followed() {
+    let (tmp, input) = on_disk();
+    let (_, want, wav) = convert_mem(&std::fs::read(&input).unwrap(), want_all(None));
+    let (v, a) = (tmp.path().join("v.y4m"), tmp.path().join("a.wav"));
+    std::fs::write(&v, b"earlier y4m").unwrap();
+    std::fs::write(&a, b"earlier wav").unwrap();
+    for p in [&v, &a] {
+        let mut perms = std::fs::metadata(p).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(p, perms).unwrap();
+    }
+    convert(&request(&input, Some(v.clone()), Some(a.clone()))).unwrap();
+    assert_eq!(std::fs::read(&v).unwrap(), want);
+    assert_eq!(std::fs::read(&a).unwrap(), wav);
+    assert_eq!(listing(tmp.path()), ["a.wav", "m.bik", "v.y4m"]);
+    #[cfg(unix)]
+    {
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let real = elsewhere.join("real.y4m");
+        std::fs::write(&real, b"earlier y4m").unwrap();
+        let link = tmp.path().join("link.y4m");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let r = convert(&request(&input, Some(link.clone()), None)).unwrap();
+        assert_eq!(r.video, Some((link.clone(), want.len() as u64)));
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), want);
+        assert_eq!(listing(&elsewhere), ["real.y4m"]);
+
+        let (h1, h2) = (tmp.path().join("h1.y4m"), tmp.path().join("h2.y4m"));
+        std::fs::write(&h1, b"earlier y4m").unwrap();
+        std::fs::hard_link(&h1, &h2).unwrap();
+        convert(&request(&input, Some(h1.clone()), None)).unwrap();
+        assert_eq!(std::fs::read(&h1).unwrap(), want);
+        assert_eq!(std::fs::read(&h2).unwrap(), b"earlier y4m");
+
+        // A link that leads nowhere is replaced, not followed: the checks
+        // can't resolve it, so nothing is made where it pointed.
+        let dangling = tmp.path().join("dangling.y4m");
+        std::os::unix::fs::symlink(elsewhere.join("gone/missing.y4m"), &dangling).unwrap();
+        convert(&request(&input, Some(dangling.clone()), None)).unwrap();
+        assert!(dangling.symlink_metadata().unwrap().is_file());
+        assert_eq!(std::fs::read(&dangling).unwrap(), want);
+        assert_eq!(listing(&elsewhere), ["real.y4m"]);
+    }
+}
+
+/// An output whose last part is `.` or `..`, or that ends in a separator,
+/// names a folder, and a `..` after a folder that doesn't exist names
+/// nothing the kernel can reach: each refused before the movie is opened,
+/// so the movie here doesn't exist at all.
+#[test]
+fn an_output_naming_no_file_is_refused_before_the_movie_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("sub")).unwrap();
+    let missing = tmp.path().join("none.bik");
+    let ok = tmp.path().join("ok.y4m");
+    let sep = std::path::MAIN_SEPARATOR;
+    let cases = [
+        (tmp.path().join("sub").join(".."), "names no file"),
+        (
+            PathBuf::from(format!("{}{sep}.", tmp.path().join("sub").display())),
+            "names no file",
+        ),
+        (
+            PathBuf::from(format!("{}{sep}", tmp.path().join("x.y4m").display())),
+            "names no file",
+        ),
+        (PathBuf::new(), "names no file"),
+        (
+            tmp.path().join("y").join("..").join("same.out"),
+            "has a `..` after a folder that does not exist",
+        ),
+    ];
+    for (out, why) in cases {
+        for req in [
+            request(&missing, Some(out.clone()), None),
+            request(&missing, None, Some(out.clone())),
+            request(&missing, Some(ok.clone()), Some(out.clone())),
+        ] {
+            match convert(&req) {
+                Err(ExtractError::BinkOutput { path, reason }) => {
+                    assert_eq!((path, reason), (out.clone(), why))
+                }
+                other => panic!("{out:?}: {other:?}"),
+            }
+        }
+        assert_eq!(listing(tmp.path()), ["sub"]);
+        assert!(listing(&tmp.path().join("sub")).is_empty());
+    }
+}
+
+/// [`Wav::start`] checks its own limit, since `Wav` is public: past what a
+/// WAV's sizes hold it writes nothing. The edge depends on the channels.
+#[test]
+fn wav_start_refuses_a_limit_past_4_gib() {
+    let max = u64::from(u32::MAX - 36);
+    // Mono still fits at the stereo edge's first sample past it.
+    assert!(wav_data_bytes(u128::from(max / 4 + 1), 1).is_some());
+    for (channels, limit) in [(2, max / 4 + 1), (1, max / 2 + 1), (2, u64::MAX)] {
+        let mut sink = Cursor::new(Vec::new());
+        let e = Wav::start(&mut sink, channels, 48_000, limit)
+            .err()
+            .expect("started past 4 GiB");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{channels}: {limit}");
+        assert!(
+            sink.get_ref().is_empty(),
+            "wrote {} bytes",
+            sink.get_ref().len()
+        );
+    }
+    let mut sink = Cursor::new(Vec::new());
+    Wav::start(&mut sink, 2, 48_000, max / 4).unwrap();
+    assert_eq!(le32(sink.get_ref(), 40), (max / 4 * 4) as u32);
+}
+
+/// A decoder that answers one picture for every packet: [`Plan::run`] on a
+/// header [`video::open`] may refuse.
+struct Constant(Frame);
+
+impl VideoDecoder for Constant {
+    fn decode(&mut self, _: &[u8], _: bool) -> std::result::Result<&Frame, guac_bink::Error> {
+        Ok(&self.0)
+    }
+}
+
+/// The Y4M's range comes off the header's video flag 0x10 where the run
+/// writes it, for any family: a `KB2f` both ways (colour.md measures it
+/// with and without), so neither a fixed range nor one by family passes.
+#[test]
+fn run_writes_the_range_off_the_headers_flag() {
+    for (rev, flags, range) in [
+        (b'g', 0x10, "FULL"),
+        (b'f', 0x10, "FULL"),
+        (b'f', 0x4, "LIMITED"),
+    ] {
+        let bytes = Movie::new(Family::Bink2, rev, W, H)
+            .rate(ERUPTOR.0, ERUPTOR.1)
+            .video_flags(flags)
+            .frame(FrameSpec::new(true, vec![], vec![0; 4]))
+            .build();
+        let mut src = source(&bytes);
+        let plan = Plan {
+            video: Some(Box::new(Constant(Frame::new(
+                plane(32, 24, 0),
+                plane(16, 12, 100),
+                plane(16, 12, 200),
+            )))),
+            audio: None,
+        };
+        let mut y4m = Vec::new();
+        let r = plan
+            .run(&mut src, Some((&mut y4m, Path::new("v.y4m"))), None)
+            .unwrap();
+        assert_eq!(r.frames, 1);
+        let (head, frames) = y4m_frames(&y4m, 32 * 24 + 2 * 16 * 12);
+        assert_eq!(
+            head,
+            format!("YUV4MPEG2 W32 H24 F1087911:33250 C420jpeg XCOLORRANGE={range}\n"),
+            "KB2{} flags {flags:#x}",
+            rev as char
+        );
+        assert_eq!(frames.len(), 1);
+    }
+}
+
+/// The 4 GiB check sizes the WAV by its track's channels: one length past a
+/// stereo WAV's edge and inside a mono one's. One frame at a rate of 48,000
+/// over N gives a 48 kHz track exactly N samples a channel (AW.59's rule).
+#[test]
+fn the_size_check_counts_the_tracks_channels() {
+    // (2^32 - 1 - 36) / 4 + 1: a stereo WAV's first length past the edge.
+    let n = 1_073_741_815;
+    let stereo = movie(&[T::new(0, STEREO, 48_000, 1, &[1])], 1, (48_000, n));
+    let (r, y4m, wav) = convert_mem(&stereo, want_all(None));
+    match r.unwrap_err() {
+        ExtractError::WavTooLarge {
+            samples, channels, ..
+        } => assert_eq!((samples, channels), (u128::from(n), 2)),
+        other => panic!("{other}"),
+    }
+    assert!(y4m.is_empty() && wav.is_empty(), "a refusal wrote");
+    // The same length in mono converts: the length is the limit, and the
+    // one block the packet holds is what is written.
+    let mono = movie(&[T::new(0, MONO, 48_000, 1, &[1])], 1, (48_000, n));
+    let (r, _, wav) = convert_mem(&mono, want_all(None));
+    let t = r.unwrap().audio.unwrap();
+    assert_eq!((t.channels, t.length, t.written), (1, u64::from(n), 1_920));
+    assert_eq!(wav_read(&wav).2, own_samples(&mono, 0).0);
+    // Mono one past its own edge.
+    let past = 2_147_483_630;
+    let mono = movie(&[T::new(0, MONO, 48_000, 1, &[1])], 1, (48_000, past));
+    let (r, y4m, wav) = convert_mem(&mono, want_all(None));
+    match r.unwrap_err() {
+        ExtractError::WavTooLarge {
+            samples, channels, ..
+        } => assert_eq!((samples, channels), (u128::from(past), 1)),
+        other => panic!("{other}"),
+    }
+    assert!(y4m.is_empty() && wav.is_empty(), "a refusal wrote");
+}
+
+/// `--audio` alone never opens the video: a movie whose video is refused
+/// (here an alpha plane, which video1.md's Scope refuses for good) still
+/// gives its sound, which is how a Bink 2 movie's sound converts before its
+/// video decoder exists.
+#[test]
+fn audio_alone_converts_when_the_video_is_refused() {
+    let t = T::new(0, STEREO, 48_000, 1, &[2]);
+    let bytes = Movie::new(Family::Bink1, b'i', W, H)
+        .rate(30, 1)
+        .video_flags(guac_bink::video1::FLAG_ALPHA)
+        .track(TrackSpec::new(
+            t.flags,
+            t.rate,
+            t.id,
+            aw::decoded_for(&t.params(), 8),
+        ))
+        .frame(FrameSpec::new(true, vec![t.packet(0)], vec![0; 4]))
+        .build();
+    let audio_only = Want {
+        audio: true,
+        ..Want::default()
+    };
+    let (r, y4m, wav) = convert_mem(&bytes, audio_only);
+    let track = r.unwrap().audio.unwrap();
+    assert!(y4m.is_empty());
+    // 1 frame at 30 fps: 1,600 samples a channel of the 3,840 decoded.
+    assert_eq!((track.written, track.decoded), (1_600, 3_840));
+    let (own, c) = own_samples(&bytes, 0);
+    assert_eq!(wav_read(&wav).2, &own[..1_600 * usize::from(c)]);
+    assert!(own.iter().any(|&v| v != 0), "a silent track proves nothing");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("alpha.bik");
+    std::fs::write(&input, &bytes).unwrap();
+    let out = tmp.path().join("a.wav");
+    convert(&request(&input, None, Some(out.clone()))).unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), wav);
+    // The video is refused when it is asked for.
+    let (r, _, _) = convert_mem(&bytes, want_all(None));
+    match r.unwrap_err() {
+        ExtractError::BinkRefused { source, .. } => {
+            assert_eq!(source.kind(), &guac_bink::Kind::Unsupported("alpha plane"))
+        }
+        other => panic!("{other}"),
+    }
 }
 
 #[test]
@@ -1049,4 +1651,116 @@ track       id=5 rate=32000 channels=2 samples=2934
     assert_eq!(info(&path).unwrap(), text);
     let e = info(&tmp.path().join("missing.bik")).unwrap_err();
     assert!(matches!(e, ExtractError::Io { .. }), "{e}");
+}
+
+/// `bink convert`'s lines: the Y4M's frames and bytes, and the track with
+/// the three counts apart (written, the movie's length and decoded), which
+/// on this movie all differ.
+#[test]
+fn the_report_names_each_output_and_the_tracks_three_counts() {
+    let (tmp, input) = on_disk();
+    let (v, a) = (tmp.path().join("m.y4m"), tmp.path().join("m.wav"));
+    let r = convert(&request(&input, Some(v.clone()), Some(a.clone()))).unwrap();
+    let (y, w) = (
+        std::fs::metadata(&v).unwrap().len(),
+        std::fs::metadata(&a).unwrap().len(),
+    );
+    // 2 + 1 + 1 blocks of 1,920 decoded; the movie ends at 4,401.
+    assert_eq!(
+        report_text(&r),
+        format!(
+            "video       {} (3 frames, {y} bytes)\n\
+             audio       {} (track id 0, 48000 Hz, 2 channels, 4401 samples a channel of the \
+             movie's 4401, 7680 decoded, {w} bytes)\n",
+            v.display(),
+            a.display()
+        )
+    );
+    let short = Report {
+        converted: Converted {
+            frames: 0,
+            audio: Some(Track {
+                id: 5,
+                position: 2,
+                channels: 1,
+                rate: 44_100,
+                length: 4_043,
+                written: 3_840,
+                decoded: 3_840,
+            }),
+        },
+        video: None,
+        audio: Some((PathBuf::from("s.wav"), 7_724)),
+    };
+    assert_eq!(
+        report_text(&short),
+        "audio       s.wav (track id 5, 44100 Hz, 1 channels, 3840 samples a channel of the \
+         movie's 4043, 3840 decoded, 7724 bytes)\n"
+    );
+}
+
+/// The dumps are read in place and never written: an output in one (beside
+/// the movie, anywhere under `PS3_GAME`, at its root, in a folder not made
+/// yet, or through a link into it) is refused before anything is written,
+/// naming the dump. A folder beside the dump is fine.
+#[test]
+fn an_output_inside_a_dump_is_refused_before_anything_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dump = tmp.path().join("dump");
+    let movies = dump.join("PS3_GAME/USRDIR/movies");
+    std::fs::create_dir_all(&movies).unwrap();
+    // An empty PARAM.SFO is enough: its place marks a dump.
+    std::fs::write(dump.join("PS3_GAME/PARAM.SFO"), b"").unwrap();
+    let input = movies.join("m.bik");
+    std::fs::write(
+        &input,
+        movie(&[T::new(0, STEREO, 48_000, 1, &[2, 1, 1])], 3, ERUPTOR),
+    )
+    .unwrap();
+    let mut cases = vec![
+        movies.join("m.y4m"),
+        dump.join("PS3_GAME/m.wav"),
+        dump.join("m.out"),
+        dump.join("PS3_GAME/USRDIR/not/yet/m.out"),
+    ];
+    let beside = tmp.path().join("beside");
+    std::fs::create_dir(&beside).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dump.join("PS3_GAME/USRDIR"), beside.join("link")).unwrap();
+        cases.push(beside.join("link/m.out"));
+    }
+    let walk = |dir: &Path| -> Vec<String> {
+        let mut all = Vec::new();
+        for d in [
+            dir.to_path_buf(),
+            dir.join("PS3_GAME"),
+            dir.join("PS3_GAME/USRDIR"),
+            movies.clone(),
+        ] {
+            all.extend(listing(&d));
+        }
+        all
+    };
+    let before = walk(&dump);
+    for out in cases {
+        for req in [
+            request(&input, Some(out.clone()), None),
+            request(&input, None, Some(out.clone())),
+            request(&input, Some(beside.join("ok.y4m")), Some(out.clone())),
+        ] {
+            match convert(&req) {
+                Err(ExtractError::OutputInDump { dump: found, .. }) => assert_eq!(
+                    found.canonicalize().unwrap(),
+                    dump.canonicalize().unwrap(),
+                    "{}",
+                    out.display()
+                ),
+                other => panic!("{}: {other:?}", out.display()),
+            }
+        }
+        assert_eq!(walk(&dump), before, "{}", out.display());
+    }
+    convert(&request(&input, Some(beside.join("m.y4m")), None)).unwrap();
+    assert!(beside.join("m.y4m").is_file());
 }

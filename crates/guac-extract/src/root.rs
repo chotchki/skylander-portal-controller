@@ -92,6 +92,17 @@ pub fn enclosing_git_tree(path: &Path) -> Option<PathBuf> {
     git_tree_within(path, None)
 }
 
+/// The nearest folder at or above `path` that is a disc dump, one holding
+/// `PS3_GAME/PARAM.SFO` (the file [`crate::dump`] identifies a dump by),
+/// looked for along `path` as written and resolved as [`enclosing_git_tree`]
+/// does. `path` needn't exist. A folder of dumps that isn't one itself
+/// (`game_discs/`) isn't found.
+pub fn enclosing_dump(path: &Path) -> Option<PathBuf> {
+    let is_dump = |dir: &&Path| dir.join("PS3_GAME").join("PARAM.SFO").is_file();
+    let find = |p: &Path| p.ancestors().find(is_dump).map(Path::to_path_buf);
+    find(path).or_else(|| find(&resolved(path)?))
+}
+
 /// [`enclosing_git_tree`], looking no higher than `ceiling` (itself included)
 /// when there is one: along `path` as written up to `ceiling` as written, and
 /// along their resolved forms. The resolved ceiling is the ceiling's parent
@@ -302,6 +313,31 @@ mod tests {
         std::fs::create_dir_all(inner.join("cache")).unwrap();
         symlink(inner.join("cache"), inner.join("extract")).unwrap();
         release(&inner).unwrap();
+    }
+
+    /// A dump is the folder holding `PS3_GAME/PARAM.SFO`, found from a path
+    /// under it as written (folders not made yet included) and through a link
+    /// into it; a folder holding dumps is not one.
+    #[cfg(unix)]
+    #[test]
+    fn a_dump_is_found_as_written_and_through_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dump = tmp.path().join("discs/dump");
+        std::fs::create_dir_all(dump.join("PS3_GAME/USRDIR")).unwrap();
+        std::fs::write(dump.join("PS3_GAME/PARAM.SFO"), b"").unwrap();
+        assert_eq!(
+            enclosing_dump(&dump.join("PS3_GAME/USRDIR/not/yet/x")),
+            Some(dump.clone())
+        );
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(dump.join("PS3_GAME"), outside.join("link")).unwrap();
+        assert_eq!(
+            enclosing_dump(&outside.join("link/x")),
+            Some(dump.canonicalize().unwrap())
+        );
+        assert_eq!(enclosing_dump(&tmp.path().join("discs/x")), None);
+        assert_eq!(enclosing_dump(&outside.join("x")), None);
     }
 
     #[cfg(unix)]

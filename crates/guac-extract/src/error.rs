@@ -149,6 +149,15 @@ pub enum ExtractError {
     )]
     OutputInCheckout { path: PathBuf, repo: PathBuf },
 
+    /// A conversion's output inside a disc dump, refused before anything
+    /// was written: a dump is read in place and never written.
+    #[error(
+        "GUAC-E-OUTPUT-IN-DUMP: {} is inside the disc dump at {}; a dump is read in place and \
+         never written",
+        path.display(), dump.display()
+    )]
+    OutputInDump { path: PathBuf, dump: PathBuf },
+
     #[error("GUAC-E-BINK-OUTPUT: {}: {reason}", path.display())]
     BinkOutput { path: PathBuf, reason: &'static str },
 
@@ -196,6 +205,7 @@ impl ExtractError {
             Self::BinkRefused { .. } => "GUAC-E-BINK-REFUSED",
             Self::BinkTrack { .. } => "GUAC-E-BINK-TRACK",
             Self::OutputInCheckout { .. } => "GUAC-E-OUTPUT-IN-CHECKOUT",
+            Self::OutputInDump { .. } => "GUAC-E-OUTPUT-IN-DUMP",
             Self::BinkOutput { .. } => "GUAC-E-BINK-OUTPUT",
             Self::WavTooLarge { .. } => "GUAC-E-WAV-TOO-LARGE",
             Self::Io { .. } => "GUAC-E-EXTRACT-IO",
@@ -308,6 +318,10 @@ mod tests {
             ExtractError::OutputInCheckout {
                 path: "a".into(),
                 repo: "b".into(),
+            },
+            ExtractError::OutputInDump {
+                path: "a".into(),
+                dump: "b".into(),
             },
             ExtractError::BinkOutput {
                 path: "a".into(),
