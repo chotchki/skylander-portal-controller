@@ -10,10 +10,11 @@ where it's used and says how it's indexed.
 Sources, and the tag each rule carries:
 
 - `[ffmpeg:bink.c]`, `[ffmpeg:binkdsp.c]`, `[ffmpeg:binkdata.h]`, `[ffmpeg:blockdsp.c]`,
-  `[ffmpeg:get_bits.h]`, `[ffmpeg:vlc.c]`, `[ffmpeg:get_buffer.c]`, `[ffmpeg:utils.c]`: FFmpeg's sources
-  (master of 2026-12-10, every file's header LGPL-2.1-or-later), read as a description of the format.
-  `libavcodec/bink.c` at tag `n9.0.2` (the reference binary's version) differs from master only in how it
-  counts the packet's remaining bits; `binkdata.h` and `binkdsp.c` are identical.
+  `[ffmpeg:get_bits.h]`, `[ffmpeg:vlc.c]`, `[ffmpeg:get_buffer.c]`, `[ffmpeg:utils.c]`, `[ffmpeg:decode.c]`:
+  FFmpeg's sources (master of 2026-12-10, `decode.c` at tag `n9.0.2`; every file's header
+  LGPL-2.1-or-later), read as a description of the format. `libavcodec/bink.c` at tag `n9.0.2` (the
+  reference binary's version) differs from master only in how it counts the packet's remaining bits;
+  `binkdata.h` and `binkdsp.c` are identical.
 - `[wiki:Bink_Video]`, `[wiki:Bink_Container]`: MultimediaWiki.
 - `[blog:bundling]`, `[blog:coefficients]`: Kostya Shishkov's "Bink bitstream bundling" and "Bink encoder:
   coefficients coding" (codecs.multimedia.cx, October 2023), an encoder author's description of the same
@@ -21,10 +22,13 @@ Sources, and the tag each rule carries:
 - `[mercs2]`: the `SPEC-video.md` that the MIT crate `mercs2_bink` 0.1.1 ships, a description of RAD's own
   32-bit DLL written by its authors. Used ONLY to cross-check (its source code was not opened); where it and
   FFmpeg disagree the page says so, and FFmpeg wins because FFmpeg is the reference.
-- `[probe:<name>]`: an experiment on the discs' files, under `bink-ref/notes/video1-probes/` in the research
-  folder (outside the tree). [Verification](#verification) lists them with their numbers.
+- `[probe:<name>]`: an experiment on the discs' files (or on movies built for the purpose), under
+  `bink-ref/notes/video1-probes/` in the research folder (outside the tree). `[probe:aw10-walk]` is the
+  count guac-bink's decoder (written from this page) made over EVERY frame of the 133 files (openspec
+  AW.10). [Verification](#verification) lists them all with their numbers.
 
-`OPEN:` marks what no source settled, with what would settle it.
+`OPEN:` marks what no source settled, with what would settle it; since the full walk none is left for
+the discs ([Open](#open)).
 
 ## Notation
 
@@ -100,13 +104,12 @@ packet = lead word (32 bits)
 
 - The lead word is skipped by FFmpeg `[ffmpeg:bink.c]`. It is the byte length of the lead word plus the
   luma plane (after its alignment), so the first chroma plane starts that many bytes into the packet
-  `[wiki:Bink_Video]`, `[mercs2]`, and it agrees with where the luma plane really ends in every sampled
-  disc frame `[probe:lead-word]`. A decoder reads planes in sequence and needs the word only as a
-  cross-check.
+  `[wiki:Bink_Video]`, `[mercs2]`, and it agrees with where the luma plane really ends in every disc
+  frame `[probe:aw10-walk]`. A decoder reads planes in sequence and needs the word only as a cross-check.
 - Each plane starts on a 32-bit boundary counted from the packet's first bit: after a plane's last block,
   skip to the next multiple of 32 bits (nothing to skip if already there) `[ffmpeg:bink.c]`. The 32-bit
-  alignment after the third plane ends the packet: it lands exactly on the packet's end in every sampled
-  disc frame `[probe:packet-end]`.
+  alignment after the third plane ends the packet: it lands exactly on the packet's end in every disc
+  frame `[probe:aw10-walk]`.
 - Plane order for `i`: luma, then the plane FFmpeg outputs as Cr (V), then the one it outputs as Cb (U)
   `[ffmpeg:bink.c]` (it swaps the chroma planes for `h` and later). The wiki names them the other way
   round ("`f` and `g` store Y, V, U; later revisions Y, U, V") `[wiki:Bink_Container]`, while RAD's DLL
@@ -129,7 +132,7 @@ Equivalently: refill from 32-bit little-endian words and take bits from the low 
 - Apart from the 32-bit lead word (which a decoder may just skip), `n` is at most 15.
 - There is no byte alignment inside a plane; the only alignment is the 32-bit step between planes.
 - Reading past the packet's end is corruption. (FFmpeg reads zero bits there `[ffmpeg:get_bits.h]`; no
-  compared or sampled disc packet does it `[probe:prototype]`, `[probe:parse-every10]`.)
+  disc packet does it: guac-bink's decoder refuses it and decoded every disc frame `[probe:aw10-walk]`.)
 
 ## Prefix codes and symbol maps
 
@@ -233,14 +236,15 @@ refill(bundle):
 - A bundle refills only once it has been taken down to exactly empty. In a valid stream every value
   decoded is taken by some block in the plane; taking from an empty or closed bundle is corruption.
   (FFmpeg reads stale memory there `[ffmpeg:bink.c]`; RAD's DLL skips the block or reads garbage
-  `[mercs2]`; no compared or sampled disc frame does it `[probe:prototype]`, `[probe:parse-every10]`.)
+  `[mercs2]`; no disc frame does it: guac-bink's decoder refuses it and decoded every disc frame
+  `[probe:aw10-walk]`.)
 - A refill may decode values for more than one row; the next refill of that bundle then waits until they
   are used up. An encoder decides per bundle how far ahead to send `[blog:bundling]`, and the discs do it
   (Giants' `eruptor.mov` frame 1 refills TYPES once for four block rows,
   [Checkpoints](#checkpoints-for-a-first-bring-up)).
 - Since a refill only happens on an empty queue, a queue never holds more than `2^width - 1` values.
-- Values still queued when the plane ends are dropped; neither reference complains, and no sampled disc
-  frame leaves any `[probe:parse-every10]`.
+- Values still queued when the plane ends are dropped; neither reference complains, and no plane of any
+  disc frame leaves any `[probe:aw10-walk]`.
 
 Count-field widths `[ffmpeg:bink.c]`, with `Wc` from [Planes](#planes-and-the-block-grid),
 `Wa = max(Wc, 8)` rounded up to a multiple of 8, `bw` the plane's grid width, and
@@ -368,20 +372,46 @@ The block row `by` walks `bx` from 0 to `bw - 1`. Block `(bx, by)` covers plane 
 reference frame ([The reference frame](#the-reference-frame)).
 
 ```
+scaled_here = {}                         # columns where this row decoded a scaled block
 bx = 0
 while bx < bw:
     t = take(TYPES)
     if t == 1 and (by is odd or bx is odd):
-        bx = bx + 2                      # the lower half (or a stray copy) of a scaled block: nothing else
+        # a LOWER HALF: valid only on an odd row, at a column where the row above
+        # (by - 1) decoded a scaled block; anything else is a STRAY
+        if by is even or bx not in the row above's scaled_here: corruption
+        bx = bx + 2                      # nothing read, nothing written
         continue
     decode block type t at (bx, by)
+    if t == 1: add bx to scaled_here
     bx = bx + (2 if t == 1 else 1)
 ```
 
 `[ffmpeg:bink.c]`. A scaled block is coded once, on its even row at an even column, and covers two block
 columns of two block rows; the encoder repeats a type-1 entry at the same column on the odd row below,
-where it only advances past the two columns `[mercs2]`. A type-1 entry at an odd column on an even row is
-treated the same way (skip two, nothing written) by FFmpeg; a valid stream doesn't contain one.
+where it only advances past the two columns `[mercs2]`. On the discs every one of the 123,956,139 scaled
+blocks has exactly that one lower-half entry under it, and no other type-1 entry sits on an odd row or an
+odd column `[probe:aw10-walk]`.
+
+A STRAY type-1 entry (one at an odd column of an even row, or one on an odd row where the row above
+decoded no scaled block starting at that column, which takes in every odd column of an odd row) is
+corruption, and the rule above refuses it. What the references do with one:
+
+- FFmpeg treats every type-1 entry on an odd row or at an odd column alike: it steps past two block
+  positions, reads nothing and writes neither `[ffmpeg:bink.c]`. Under a real lower half those pixels were
+  written by the scaled block above. Under a stray they keep whatever FFmpeg's frame buffer already held,
+  and that buffer comes from a pool, recycled without clearing `[ffmpeg:get_buffer.c]`: an older decoded
+  frame (which one depends on how many frames FFmpeg's caller is still holding), or zeros when the pool
+  had to make a new buffer. So FFmpeg's picture for a stray depends on history and on the caller, and a
+  decoder with two buffers in turn would show the frame from two decodes back. Neither is worth
+  reproducing.
+- RAD's DLL never looks at the column: at an odd column of an even row it decodes a scaled block there,
+  and on an odd row it steps 16 pixels and writes nothing whatever is above `[mercs2]`.
+
+Refusing costs nothing measured (no stray on the discs) and keeps the result DETERMINISTIC: one packet
+and one reference frame always give one picture or one refusal. A different block type at a lower-half
+position is not a stray: it decodes over that part of the scaled block like any other block, in FFmpeg
+and in RAD alike `[ffmpeg:bink.c]`, `[mercs2]` (none on the discs).
 
 The sixteen codes `[ffmpeg:bink.c]`, `[wiki:Bink_Video]`, `[mercs2]`:
 
@@ -430,7 +460,9 @@ if i == 63: pixel at order[63] = take(COLOURS)
 ```
 
 `run_scans` (table `run_scans`, `16x64`, index `[choice 0..15][step 0..63]`, value a natural position)
-`[ffmpeg:bink.c]`, `[ffmpeg:binkdata.h]`, `[mercs2]`. The run length is taken from RUNS before the run's
+`[ffmpeg:bink.c]`, `[ffmpeg:binkdata.h]`, `[mercs2]`. No disc frame has an 8×8 run block
+`[probe:aw10-walk]` (the scaled run tile, which shares this whole body, is common); built movies check it
+against FFmpeg and RAD `[probe:built]`. The run length is taken from RUNS before the run's
 bit is read; the stream and the bundles are separate sources, so that order only matters to a decoder that
 interleaves them. When the runs end at exactly 63 positions, the 64th gets its own colour with no run
 value and no bit.
@@ -445,7 +477,8 @@ R = residue(budget)                          # 64 signed values, natural positio
 P[p] = (P[p] + R[p]) mod 256  for every p
 ```
 
-`[ffmpeg:bink.c]`, `[mercs2]`. The residue coder is below.
+`[ffmpeg:bink.c]`, `[mercs2]`. The residue coder is below. No disc frame has a residue block
+`[probe:aw10-walk]`; built movies check it against FFmpeg and RAD `[probe:built]`.
 
 ### Type 5, intra DCT
 
@@ -511,13 +544,15 @@ need care:
   row when `bh` is odd (1280×720 chroma: row 44 of 45; 1040×620 chroma: row 38 of 39), covers 8 pixels
   past the grid. FFmpeg decodes it normally and writes those pixels into its buffer's padding
   `[ffmpeg:bink.c]`, `[ffmpeg:utils.c]` (Bink's buffers are padded to a multiple of 32 luma columns and
-  32 luma rows, so there's always room). RAD's DLL instead takes the type and does NOT decode the block:
-  at the right edge it advances 8 pixels without taking a sub-type, at the bottom it takes the sub-type
-  and advances 8 `[mercs2]`. The two then read the rest of the plane differently, so a file holding one
-  decodes right in at most one of them. No sampled disc frame holds one `[probe:edges]`, and the reference
-  decodes every disc frame without an error `[probe:reference]`. A decoder follows FFmpeg (decode, keep
-  the 8 extra pixels in its store or drop them) or refuses the frame; both agree with the reference on
-  everything compared.
+  32 luma rows, so there's always room). The RULE is FFmpeg's: decode it, and keep the 8 extra pixels in
+  the store or drop them (nothing valid ever reads them back, so either is deterministic). No disc frame
+  holds one `[probe:aw10-walk]`.
+- RAD does NOT decode such a block: it takes the type, at the right edge advances 8 pixels without taking
+  a sub-type, at the bottom takes the sub-type and advances 8 `[mercs2]`. Measured on movies built for it
+  `[probe:built]`: the 8 visible columns (right edge) or rows (bottom edge) the block would have covered
+  are left unwritten, and RAD's frame shows there what its buffer held, the frame from two decodes back,
+  where FFmpeg shows the block. In general the two also read the rest of the plane differently (the built
+  movies were arranged so they don't), so a file holding one decodes right in at most one of them.
 - What the encoder does instead on an odd last row: 8×8 blocks. Giants' `eruptor.mov` frame 0 codes each
   chroma plane as 880 scaled fills over rows 0-43 and 80 plain fills on row 44
   ([Checkpoints](#checkpoints-for-a-first-bring-up)).
@@ -649,8 +684,9 @@ stays well inside 32 bits). `y0..y7` go back to the same column (or row) positio
   full transform, so it's optional `[ffmpeg:binkdsp.c]`, `[mercs2]`.
 - PUT rule (intra and scaled-intra): pixel = `((y + 127) >> 8) mod 256`.
 - ADD rule (inter): pixel = `(pixel + ((y + 127) >> 8)) mod 256`, the pixel being the motion copy.
-- NO CLAMP in either: out-of-range results wrap `[ffmpeg:binkdsp.c]`, `[mercs2]`. The discs do reach it
-  `[probe:wraps]`.
+- NO CLAMP in either: out-of-range results wrap `[ffmpeg:binkdsp.c]`, `[mercs2]`. The discs reach it for
+  ADD (1,264,821 pixels, every frame still equal to the reference) and never for PUT, whose wrap rests on
+  the sources alone `[probe:aw10-walk]`.
 
 ## The residue coder
 
@@ -684,11 +720,16 @@ residue(budget):
 - `return` ends the block's residue at once: no further bit of it is read, and the stream continues with
   the next block. The budget counts updates (starts and refinements alike); the update that takes it below
   zero is still applied, so a budget of `n` allows `n + 1` updates.
-- Values stay within `-255..255`. FFmpeg keeps them as 16-bit `[ffmpeg:bink.c]`; RAD's DLL keeps them as
-  signed BYTES, so a value that passes 127 flips sign for the next refinement's direction test `[mercs2]`.
-  The two differ only when the starting mask is 128 and the value is then refined; this page follows
-  FFmpeg. No sampled disc frame has a residue block at all `[probe:parse-every10]`, so the difference
-  can't show there ([Open](#open)).
+- Values are signed BYTES: every start and every refinement is reduced to a signed byte (wrapping), so a
+  value pushed past 127 reads as negative and its next refinement goes the other way. This is RAD's rule
+  `[mercs2]`, measured `[probe:built]`, and this page's: where two decoders of the same stream part, RAD's
+  is the format's and its result here depends on nothing but the stream.
+- FFmpeg differs: it keeps the values as 16-bit numbers within `-255..255` `[ffmpeg:bink.c]`. The pixel add
+  is mod 256 either way, so the two can differ only when the starting mask is 128 and a value is refined
+  after that. On movies built for it, RAD's frames equal the signed-byte rule on every pixel (16,384 of
+  16,384, where FFmpeg's rule is off on 1,417) and FFmpeg's equal the 16-bit rule. No disc frame has a
+  residue block at all `[probe:aw10-walk]`, so the byte-for-byte comparison with FFmpeg over the discs
+  holds under either rule.
 
 ## Motion and the reference frame
 
@@ -702,15 +743,36 @@ turn).
 Nothing else crosses a frame boundary: coders, bundles and the colour context all start over with every
 plane of every frame.
 
-- A keyframe flag in the frame index changes nothing in the decoder `[ffmpeg:bink.c]` (it never sees it).
-  The first frame of every disc file is the only keyframe, and it uses no block that reads the reference
-  `[probe:keyframes]`.
-- Before the first frame there is no reference. FFmpeg then points the reference at the frame being
-  decoded, which is in a fresh zero-filled buffer `[ffmpeg:bink.c]`, `[ffmpeg:get_buffer.c]`. A decoder
-  treats a skip, motion, residue or inter block in the first frame it decodes as corruption, or uses an
-  all-zero reference; the discs have none, so both agree with the reference there.
-- After a frame that fails to decode, FFmpeg keeps the last good frame as the reference and outputs
-  nothing for the failed one.
+The rule:
+
+- The reference is the frame this decoder decoded immediately before, in file order. A keyframe flag
+  changes nothing: Bink's decoder in FFmpeg never looks at it `[ffmpeg:bink.c]`, and FFmpeg's generic
+  decode path doesn't drop leading non-key packets either `[ffmpeg:decode.c]`.
+- With NO previous frame (the first frame a decoder decodes, or the first after a reset), a skip, motion,
+  residue or inter block is corruption and the frame is refused. That holds for a keyframe and a non-key
+  frame alike. Decoding starts at frame 0, and a seek restarts there (FFmpeg's demuxer only ever seeks
+  back to frame 0 `[ffmpeg:bink.c demuxer]`).
+- A refused frame leaves the reference as it was, the last frame that decoded. (FFmpeg does the same and
+  outputs nothing for the failed frame `[ffmpeg:bink.c]`.)
+
+The discs never meet the second rule: frame 0 is the only keyframe in every file and uses no block that
+reads the reference `[probe:keyframes]`.
+
+Why refuse rather than copy FFmpeg: with no previous frame FFmpeg points the reference at the frame being
+decoded `[ffmpeg:bink.c]`, which gives no rule worth reproducing.
+
+- A skip copies a block onto itself, so it keeps what the buffer held: zeros on a fresh decoder (the
+  pool's first buffer is zero-filled `[ffmpeg:get_buffer.c]`).
+- A motion, residue or inter source is bounds-checked against the missing frame's stride, which is 0, so
+  the check passes only for a source whose top-left lies on the plane's first pixel row at a column up to
+  `8·(bw - 1)`; any other source fails the whole frame. One that passes reads the frame being decoded,
+  where what it sees depends on which blocks are already written and, where source and destination
+  overlap, on the CPU's copy routine.
+- After a seek FFmpeg's flush resets only a frame counter and keeps its last frame `[ffmpeg:bink.c]`, so a
+  reference block right after a seek would read whatever was decoded before it.
+
+An all-zero reference would match FFmpeg for skips on a fresh decoder and for nothing else. Refusal is
+deterministic and costs nothing on the discs.
 
 ### Range
 
@@ -722,7 +784,8 @@ the plane's grid:
 0 <= sx and sx + 8 <= 8·bw and 0 <= sy and sy + 8 <= 8·bh
 ```
 
-No sampled disc frame breaks it `[probe:motion-range]`. A decoder refuses a source outside it.
+No disc frame breaks it: all 941,788,586 motion sources on the discs lie inside their plane's grid
+`[probe:aw10-walk]`. A decoder refuses a source outside it.
 
 FFmpeg's own check is looser and depends on its buffer layout: it computes the source as one address in
 its row-major buffer and fails the WHOLE FRAME only when that address is before the grid's first pixel or
@@ -752,9 +815,13 @@ A decoder fails the frame (or the file) on any of these rather than trusting the
 - a DC value leaving `-32768..32767`;
 - a take from an empty or closed bundle;
 - a type 10-15 block; a scaled block whose sub-type isn't 3, 5, 6, 8 or 9;
+- a STRAY type-1 entry: at an odd column of an even row, or on an odd row where the row above decoded no
+  scaled block starting at that column ([Blocks](#blocks); FFmpeg leaves the pixels under it as its
+  recycled buffer held them `[ffmpeg:bink.c]`, `[ffmpeg:get_buffer.c]`);
 - a run block whose runs pass 64 positions;
-- a motion source outside the grid; a skip/motion/residue/inter block with no previous frame;
-- optionally, a scaled block reaching past the edge of an odd grid ([Edges](#edges-odd-grids-and-partial-blocks));
+- a motion source outside the grid;
+- a skip, motion, residue or inter block when this decoder has no previous frame, keyframe or not
+  ([The reference frame](#the-reference-frame));
 - arithmetic: dequantisation and the IDCT wrap at 32 bits (never trap), pixel writes wrap at 8 bits.
 
 Bounds that need no check because the format makes them so: every 4-bit field is 0-15, so the quantiser,
@@ -766,18 +833,23 @@ at its buffer size (64 bytes per luma block, two bytes a DC value) and RAD's DLL
 
 ## Verification
 
-A decoder written from this page alone agreed with the reference on every plane of all 2,283 frames it
-was compared on, from 9 files at all four sizes. The probes ran on chotchki's Mac against the discs in
-place (read-only); scripts, logs and the reference's per-frame hashes are under
-`bink-ref/notes/video1-probes/` in the research folder, and decoded pixels never left it.
+Two decoders written from this page alone agree with the reference. guac-bink's, written by a lane that
+never saw a decoder's source, equalled stock FFmpeg on all 133 disc files, every one of their 138,936
+frames, the first time it ran against the discs, with no question asked of this page (openspec AW.10;
+through RAD's colour arithmetic, [colour.md](colour.md), it also equals RAD's own frames on every frame
+judged). This page's Python prototype agreed on all 2,283 frames it was compared on. The probes ran on
+chotchki's Mac against the discs in place (read-only); scripts, logs and the reference's per-frame hashes
+are under `bink-ref/notes/video1-probes/` in the research folder, and decoded pixels never left it.
 
 | Tag | Probe | Result |
 |---|---|---|
 | `[probe:headers]` | `scan_headers.py`: magic and header of the 494 files named `.bik`, `.mov` or `.bk2` (the README's count by first bytes adds one Bink 2 `.avi`; no Bink 1 file hides under another name) | 133 `BIKi`, each with video flags 0 and one keyframe (frame 0); 128 at 1280×720, 3 at 1040×620, 1 at 1024×576, 1 at 640×480; 138,936 frames |
 | `[probe:reference]` | `ref_scan.sh`: the reference decodes every frame of the 133 files (`framemd5` kept) | 138,936 frames out of 138,936, no error line, so FFmpeg's motion check never fails a disc frame |
 | `[probe:tables]` | `check_tables.py` over [`video1.tables`](tables/video1.tables) | the 16 code tables are complete and prefix-free read first-bit-low; `coef_scan` and every `run_scans` row are permutations of 0..63; quantisers run 24,862..8,818,519 (intra) and 10,289..6,858,849 (inter) |
+| `[probe:aw10-walk]` | guac-bink's decoder over EVERY frame of the 133 files: 138,936 frames, 416,808 planes, each equal to the reference | counts below |
 | `[probe:prototype]` | `proto_bink1.py`: a Python decoder written from this page alone, its tables read from [`video1.tables`](tables/video1.tables); every plane of every frame compared byte for byte with the reference | 2,283 of 2,283 frames bit-exact on all three planes, table below |
-| `[probe:parse-every10]` | the same prototype parsing (no pixels) every 10th frame of all 133 files, frame 0 included | 13,952 frames, no corruption raised; counts below |
+| `[probe:keyframes]` | the prototype parsing frame 0 of all 133 files (part of a first, sampled pass over every 10th frame, which the walk supersedes) | no frame 0 has a skip, motion, residue or inter block |
+| `[probe:built]` | `build_bink1.py`: small `BIKi` movies built from this page's rules for what the discs never contain, each run through stock FFmpeg and RAD's converter (`bin/rad-frames.sh`, frames judged by `bin/rgb-exact` through RAD's colour arithmetic) | table below |
 
 `[probe:prototype]`, file by file (each run decodes from frame 0, so every frame's reference is the
 prototype's own previous frame):
@@ -794,35 +866,36 @@ prototype's own previous frame):
 | Imaginators, `c509_airvikingheavyinro.bk2` | 1024×576 | 150 of 485 | 150 |
 | Spyro's Adventure, `xpeclogo.bik` | 640×480 | 255 (all) | 255 |
 
-Those frames exercise every block type but 3 and 4 (the discs don't use them, below), every scaled
-sub-type (51,206 scaled run tiles, 6,061 scaled raw), 129,707 raw blocks, the inter ADD rule's wrap
-(below), both chroma planes' assignment, 1040×620's odd chroma grid (65×39) and half luma block row, and
-1280×720's odd chroma row count (45). MOVE_X and MOVE_Y were refilled with equal counts at every row of
-the 1,920 frames the second prototype run covered (RAD's DLL relies on that, `[mercs2]`).
+What `[probe:aw10-walk]` counted over every frame, which the tags in the page point to:
 
-What `[probe:parse-every10]` counted over its 13,952 frames, which the tags in the page point to:
+- Block codes: skip 1,184,835,442; scaled 123,956,139; motion 698,896,483; intra 197,652,068; fill
+  124,346,672; inter 242,892,103; pattern 32,754,386; raw 1,132,380. RUN (3) 0, RESIDUE (4) 0, codes
+  10-15 0.
+- Scaled sub-types: run 2,769,341; intra 81,249,492; fill 30,296,919; pattern 9,537,655; raw 102,732.
+- Type-1 entries: 123,956,139 lower halves, exactly one under each scaled block, and 0 at an odd column
+  of an even row, so no stray of either kind.
+- Motion sources (motion, residue and inter blocks): 941,788,586, every one inside its plane's grid.
+- Scaled blocks at the last column of an odd-width grid: 0; on the last row of an odd-height grid: 0.
+- One-for-all refills: TYPES 122,367 of 4,837,174; SUBTYPES 0 of 489,029; COLOURS 4,440 of 814,169;
+  MOVE_X 944 and MOVE_Y 2,613 of 1,924,703 each; RUNS 0 of 170,821.
+- Coders: table 0 5,540,375; explicit head 3,741,025; interleave with 1/2/3/4 passes 10,099 / 17,466 /
+  62,741 / 214,878.
+- No plane ends with values queued; every lead word is the byte where luma ends; every packet ends at the
+  third plane's alignment.
+- The inter ADD rule wraps on 1,264,821 pixels; the PUT rule never wraps; no residue value at all.
 
-- `[probe:lead-word]`: the lead word equals the byte offset where the aligned luma plane ends in 13,952 of
-  13,952 frames.
-- `[probe:packet-end]`: the third plane's alignment lands on the packet's end in 13,952 of 13,952.
-- `[probe:keyframes]`: frame 0 of all 133 files has no skip, motion, residue or inter block.
-- `[probe:motion-range]`: 93,948,240 motion sources (motion, residue and inter blocks), every one inside
-  its plane's grid. Since this samples one frame in ten, the reference's clean run over every frame
-  (`[probe:reference]`) is the other half of the evidence; it rules out most sources sticking out above or
-  below, not horizontal wraps.
-- `[probe:edges]`: no scaled block at the last column of an odd-width grid or on the last row of an
-  odd-height grid; no type-1 entry at an odd column of an even row.
-- Block types met: skip 118,096,294; scaled 12,882,241; motion 69,769,273; intra 19,775,286; fill
-  12,332,325; inter 24,178,967; pattern 3,259,233; raw 133,834. RUN (3) and RESIDUE (4) NEVER: no sampled
-  frame has an 8×8 run block or a residue block. Scaled sub-types: run 257,976 (67 files), intra
-  8,117,670, fill 3,540,862, pattern 954,311, raw 11,422.
-- Coders: table 0 557,645, explicit head 374,620, interleave with 1/2/3/4 passes 1,043 / 1,748 / 6,268 /
-  21,364. One-for-all refills: TYPES 11,777, COLOURS 1,560, MOVE_Y 209, MOVE_X 58; SUBTYPES and RUNS
-  never.
-- No value was left in a bundle at a plane's end, and no block took from an empty bundle.
-- `[probe:wraps]` (from the compared frames, not the parse): the inter ADD rule's sum left 0..255 on
-  1,833 pixels and every one of those frames matched, so the reference wraps where a clamp would differ.
-  No intra IDCT output left 0..255, so the PUT rule's wrap rests on the source alone.
+`[probe:built]`, the four movies (synthetic, no disc bytes; every coder on code table 0):
+
+| Movie | What it holds | FFmpeg | RAD |
+|---|---|---|---|
+| `residue128` (32×32, 2 frames) | one residue block: start mask 128, a value given +128, three deferrals, a refinement of +64, the budget stop | equals the prototype (pixel 100 becomes 36) | equals the signed-byte rule (164), every pixel |
+| `random_run_residue` (64×64, 4 frames) | 138 random 8×8 run blocks (every scan choice, both run modes) and 223 residue blocks whose bodies are random bits cut to the length this page's coder reads: 140 end on their budget, 42 start at mask 128, 448 refinements of values past 127 | equals the prototype on all 4 frames | frame 0 (run blocks only) equals FFmpeg; all 4 frames equal the signed-byte rule on every pixel (16,384 of 16,384), while FFmpeg's 16-bit rule differs on 1,417 |
+| `edge_right` (40×32, 3 frames) | a scaled fill at the last column of the 5-column luma grid | decodes it | leaves the 8×16 visible pixels unwritten: they show frame 0, two decodes back |
+| `edge_bottom` (32×40, 3 frames) | a scaled fill on the last row of the 5-row luma grid, the plane's last block | decodes it | leaves the 16×8 visible pixels unwritten, the same way |
+
+RAD refused none of them. So the 8×8 run block agrees with both references, the residue coder with FFmpeg
+exactly and with RAD up to the signed-byte refinement, and the two corners where RAD and FFmpeg part
+behave in RAD as `[mercs2]` describes.
 
 ### Checkpoints for a first bring-up
 
@@ -856,18 +929,16 @@ disc file comes out (`[probe:reference]`), so frame `i` of the output is frame `
 
 ## Open
 
-- `OPEN:` the 8×8 RUN block (type 3) and the RESIDUE block with its coder (type 4) are specified from the
-  sources alone. No sampled disc frame uses either (`[probe:parse-every10]`), so no comparison exercised
-  them. The scaled run tile shares the run block's whole body and IS verified, and the residue coder's
-  list walk is the coefficient coder's (verified); what no disc data has tested is the run block's
-  placement at 8×8, the residue's refinement passes, its budget stop and the 7-bit and 3-bit fields.
-  Settled by a parse of all 138,936 frames to find any frame that uses them, then a compare there (the
-  Python prototype parses at 0.11-0.25 s a frame, so about six hours; the reference decoded every frame
-  in about five minutes).
-- `OPEN:` motion sources and edge scaled blocks were checked on one frame in ten. The full parse above
-  settles both for every frame.
-- `OPEN:` RAD's player and FFmpeg differ on residue values past 127 and on edge scaled blocks (see those
-  sections). No sampled disc frame reaches either; which one RAD's player produces is settled by RAD's
-  tools under Wine, and only matters for files off the discs.
-- Out of scope and refused, so not open: [Scope](#scope-what-this-page-covers-and-what-a-decoder-refuses)'s
-  other revisions, flags and odd sizes.
+Nothing about the discs is open. What was OPEN before the walk is settled:
+
+- Motion range and edge scaled blocks: checked on EVERY frame (both above), not one in ten.
+- Where FFmpeg and RAD part (residue values past 127, scaled blocks past an odd grid's edge): RAD's
+  behaviour is measured on built movies, `[probe:built]`, and stated where each rule lives. Neither
+  corner is reached by any disc frame. For residue values the page follows RAD, whose rule is the
+  format's own and depends on the stream alone. For a scaled block past an odd grid's edge it follows
+  FFmpeg, because RAD leaves those pixels as an older frame had them, which depends on history.
+
+Said plainly, because it is the weakest-tested part of the page: the 8×8 RUN block (type 3) and the
+RESIDUE block with its coder (type 4) NEVER occur on the discs `[probe:aw10-walk]`. They rest on the
+sources alone as far as disc data goes. Their only checks are guac-bink's hand-worked synthetic tests
+and the built movies, which agree with FFmpeg and, up to the residue's signed-byte refinement, with RAD.
