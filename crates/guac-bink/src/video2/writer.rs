@@ -392,6 +392,100 @@ fn put_mb(w: &mut BitWriter, row: &mut Row, key: bool, mb: &MbSpec) {
     }
 }
 
+/// Two whole movies (video flags 0x10) that the open reference's two
+/// reproducible faults change, for the harness's tests of what it measures:
+///
+/// - `g` 64 by 112 (H16 112, PH 128, two slices, so not the one-slice
+///   picture the reference misreads, 6.1): a keyframe of distinct flat
+///   blocks, then an inter frame of SKIPs but its last row. There MB (0, 3)
+///   codes quadrant 3, wholly in the padding, an odd vertical component
+///   starting at N-19 (the reference keeps its half pel, the rule moves it to
+///   N-21, 13.4 and V18), and MB (1, 3) is a flat INTRA whose padding blocks
+///   predict their DCs from those pixels' offered DCs (11.2, 11.4). The
+///   smoother at threshold 255 carries the DCs into the last visible block
+///   row (15.3), as on the discs' bottom macroblock rows.
+/// - `i` 64 by 64 (H16 = PH): one keyframe of blocks with AC, every edge on
+///   but lines 6 and 7 of the horizontal map, line 7 being the plane's last
+///   horizontal edge, which the reference filters anyway (15.5, V14).
+pub fn fault_movies() -> [Vec<u8>; 2] {
+    use crate::error::Family;
+    use crate::fixtures::{FrameSpec as Container, Movie};
+    const PLAIN: u32 = 0xe000;
+    let geo = Geometry::new(64, 112);
+    let flat: Vec<MbSpec> = (0..geo.mbw * geo.mbh)
+        .map(|i| {
+            let y: Vec<i32> = (0..16).map(|k| ((k * 5 + i * 3) % 7) as i32 - 3).collect();
+            let c1 = [((i * 2) % 5) as i32 - 2, 1, -1, 2];
+            let c2 = [1, ((i * 3) % 5) as i32 - 2, 0, -2];
+            MbSpec::Intra {
+                dq: if i == 0 { 4 } else { 0 },
+                planes: [PlaneSpec::dc(&y), PlaneSpec::dc(&c1), PlaneSpec::dc(&c2)],
+            }
+        })
+        .collect();
+    let mut motion = vec![MbSpec::Skip; 6];
+    motion.push(MbSpec::Motion(Vectors::Four([
+        [0, 0],
+        [0, 0],
+        [0, 0],
+        [0, -37],
+    ])));
+    motion.push(MbSpec::flat(0, 0, 0, 0));
+    let g = Movie::new(Family::Bink2, b'g', 64, 112)
+        .video_flags(0x10)
+        .frame(Container::new(
+            true,
+            vec![],
+            packet(b'g', 64, 112, 0x10, true, &FrameSpec::new(PLAIN, flat)),
+        ))
+        .frame(Container::new(
+            false,
+            vec![],
+            packet(
+                b'g',
+                64,
+                112,
+                0x10,
+                false,
+                &FrameSpec::new(PLAIN | 0xff, motion),
+            ),
+        ))
+        .build();
+    let geo = Geometry::new(64, 64);
+    let busy: Vec<MbSpec> = (0..geo.mbw * geo.mbh)
+        .map(|i| {
+            let plane = |n: usize, seed: usize| PlaneSpec {
+                dc: Some(
+                    (0..n)
+                        .map(|k| ((k * 7 + seed * 3 + i * 5) % 9) as i32 - 4)
+                        .collect(),
+                ),
+                ac: (0..n).map(|k| (k, vec![(5, 2)])).collect(),
+                codebook: false,
+                reuse: false,
+            };
+            MbSpec::Intra {
+                dq: if i == 0 { 8 } else { 0 },
+                planes: [plane(16, 0), plane(4, 1), plane(4, 2)],
+            }
+        })
+        .collect();
+    let mut spec = FrameSpec::new(0x2000 | 1 << 16 | 1 << 17, busy);
+    spec.h_map = vec![false; 8];
+    spec.h_map[6] = true;
+    spec.h_map[7] = true;
+    spec.v_map = vec![false; 8];
+    let i = Movie::new(Family::Bink2, b'i', 64, 64)
+        .video_flags(0x10)
+        .frame(Container::new(
+            true,
+            vec![],
+            packet(b'i', 64, 64, 0x10, true, &spec),
+        ))
+        .build();
+    [g, i]
+}
+
 /// A whole video packet for a `g` or `i` movie of this size and video flags:
 /// the flags word, the slice offset words (each later slice's byte offset),
 /// the edge maps when frame flag 16 is set (`i`), and every slice from its

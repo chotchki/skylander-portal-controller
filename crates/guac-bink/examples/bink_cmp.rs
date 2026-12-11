@@ -7,11 +7,19 @@
 //! ```
 //!
 //! A folder means every Bink file under it, found by its first bytes. One line
-//! a file (a track, for sound), then a total. Exit status: 0 when something
-//! compared equal and nothing differed, failed or was unsupported, 1 on any
-//! difference or error, 2 when nothing differed or failed but something was
-//! unsupported (a decoder not written yet) or nothing compared at all (every
-//! track skipped), 64 on bad arguments. Nothing decoded is written anywhere.
+//! a file (a track, for sound), then a total. Bink 2 `g` and `i` pictures are
+//! decoded with the open reference's V14 and V18 faults reproduced
+//! (`harness::compare_video_like_the_reference`), so equal bytes are asked;
+//! `--shipping` compares the decoder as it ships, which the reference doesn't
+//! measure there, and each such line points at the judge. The faults'
+//! switches need `test-fixtures`, which the manifest's `required-features`
+//! asks of this example; a build of the crate with `harness` alone has none.
+//!
+//! Exit status: 0 when something compared equal and nothing differed, failed
+//! or was unsupported, 1 on any difference or error, 2 when nothing differed
+//! or failed but something was unsupported (a decoder not written yet) or
+//! nothing compared at all (every track skipped), 64 on bad arguments.
+//! Nothing decoded is written anywhere.
 //!
 //! `bink_cmp judge <file> <first> <count>` (openspec AW.17) runs those frames
 //! through RAD's converter and compares them with the reference's planes (or
@@ -50,11 +58,14 @@ usage: bink_cmp <video|audio> <file or folder> [options]
   --stall N         seconds the reference may write nothing before it is
                     stopped and called stalled (default 60)
   --reference-only  video: read the reference's frames without decoding ours
+  --shipping        video: our decoder as it ships, without the reference's
+                    V14 and V18 faults (Bink 2 g and i: RAD's to judge)
 
 References: GUAC_FFMPEG (default /opt/homebrew/bin/ffmpeg) for Bink 1 pictures
 and all sound, GUAC_BINK2_REF for Bink 2 pictures (no default), each from the
-environment or the repo's .env.dev. A picture that differs on a movie only RAD
-judges is marked so (the reference isn't the measure there).
+environment or the repo's .env.dev. Bink 2 g and i are decoded with the
+reference's V14 and V18 faults on, equal bytes asked; a picture the reference
+can't measure says why and names the judge.
 
 judge: frames <first> to <first>+<count>-1 by RAD's converter (the program
 GUAC_BINK_RAD_FRAMES names, writing under GUAC_BINK_RAD_OUT; no defaults)
@@ -76,6 +87,8 @@ struct Args {
     jobs: usize,
     only: Vec<String>,
     track: Option<usize>,
+    /// Video: the decoder as it ships rather than like the reference.
+    shipping: bool,
     opts: Options,
 }
 
@@ -92,6 +105,7 @@ fn parse(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
         jobs: 2,
         only: Vec::new(),
         track: None,
+        shipping: false,
         opts: Options {
             env: harness::dev_env,
             ..Options::default()
@@ -99,11 +113,15 @@ fn parse(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
     };
     while let Some(flag) = raw.next() {
         let flag = flag.to_string_lossy().into_owned();
-        if flag == "--reference-only" {
+        if flag == "--reference-only" || flag == "--shipping" {
             if mode != Mode::Video {
-                return Err("--reference-only is for video".into());
+                return Err(format!("{flag} is for video"));
             }
-            args.opts.reference_only = true;
+            if flag == "--shipping" {
+                args.shipping = true;
+            } else {
+                args.opts.reference_only = true;
+            }
             continue;
         }
         let value = raw
@@ -206,12 +224,14 @@ impl Tally {
 fn run(args: &Args, file: &BinkFile, name: &str) -> Vec<(String, Verdict, u64)> {
     match args.mode {
         Mode::Video => {
-            let r = harness::compare_video(&file.path, &args.opts);
-            let mut line = r.line(name);
-            if r.for_rad() {
-                line.push_str(" (for RAD to judge: the reference isn't the measure here)");
-            }
-            vec![(line, r.verdict(), u64::from(r.compared))]
+            // The line names RAD's judge itself wherever the reference
+            // measured nothing.
+            let r = if args.shipping {
+                harness::compare_video(&file.path, &args.opts)
+            } else {
+                harness::compare_video_like_the_reference(&file.path, &args.opts)
+            };
+            vec![(r.line(name), r.verdict(), u64::from(r.compared))]
         }
         Mode::Audio => {
             let one = |track| {
@@ -720,6 +740,7 @@ mod tests {
         assert_eq!(a.root, PathBuf::from("some dir"));
         assert_eq!((a.jobs, a.track, a.opts.frames), (2, None, None));
         assert!(a.only.is_empty() && !a.opts.reference_only && a.opts.reference.is_none());
+        assert!(!a.shipping);
         assert_eq!(a.opts.tolerance, DEFAULT_TOLERANCE);
         assert_eq!(a.opts.head_tolerance, DEFAULT_HEAD_TOLERANCE);
         assert_eq!(a.opts.stall, DEFAULT_STALL);
@@ -775,10 +796,72 @@ mod tests {
         );
     }
 
+    /// Our decode of every frame of `movie`, as yuv420p, by a Bink 2 decoder
+    /// with the open reference's two faults switched on by hand.
+    fn decoded_with_the_faults(movie: &[u8]) -> Vec<u8> {
+        use guac_bink::Header;
+        use guac_bink::video2::{Decoder, LastEdge, PaddingQuadrant};
+        let h = Header::read(movie, movie.len() as u64).unwrap();
+        let mut d = Decoder::new(h.revision(), h.width(), h.height(), h.video_flags()).unwrap();
+        d.set_last_edge(LastEdge::AlwaysFiltered);
+        d.set_padding_quadrants(PaddingQuadrant::KeepHalfPel);
+        let (mut all, mut one) = (Vec::new(), Vec::new());
+        for i in 0..h.frame_count() {
+            let r = h.frame_range(i).unwrap();
+            let parts = h
+                .split_frame(i, &movie[r.start as usize..r.end as usize])
+                .unwrap();
+            d.decode_packet(parts.video(), h.is_keyframe(i).unwrap())
+                .unwrap()
+                .write_i420(&mut one);
+            all.extend_from_slice(&one);
+        }
+        all
+    }
+
+    /// AW.165: `video` compares Bink 2 like the reference, equal where the
+    /// reference's planes carry its two faults; `--shipping` compares the
+    /// decoder as it ships, and its line says the reference is no measure
+    /// there and names the judge.
+    #[test]
+    fn video_compares_like_the_reference_unless_told_shipping() {
+        let s = Scratch::new();
+        for (n, movie) in guac_bink::video2::writer::fault_movies().iter().enumerate() {
+            let path = s.0.join(format!("fault{n}.bk2"));
+            std::fs::write(&path, movie).unwrap();
+            let refs = s.0.join(format!("fault{n}.yuv"));
+            std::fs::write(&refs, decoded_with_the_faults(movie)).unwrap();
+            let file = BinkFile {
+                path,
+                magic: movie[..4].try_into().unwrap(),
+            };
+            let mut a = args(&["video", "x"]).unwrap();
+            assert!(!a.shipping);
+            a.opts.reference = Some(harness::RefCommand::new("/bin/cat", [&refs]));
+            let lines = run(&a, &file, "m");
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0].1, Verdict::Equal, "{}", lines[0].0);
+            assert!(!lines[0].0.contains("judge"), "{}", lines[0].0);
+            let mut a = args(&["video", "x", "--shipping"]).unwrap();
+            assert!(a.shipping);
+            a.opts.reference = Some(harness::RefCommand::new("/bin/cat", [&refs]));
+            let lines = run(&a, &file, "m");
+            assert_eq!(lines[0].1, Verdict::Differs, "{}", lines[0].0);
+            assert!(
+                lines[0]
+                    .0
+                    .ends_with(&format!("({})", harness::NoMeasure::Shipping.note())),
+                "{}",
+                lines[0].0
+            );
+        }
+    }
+
     #[test]
     fn bad_arguments_are_refused() {
         for bad in [
             &["film", "x"][..],
+            &["audio", "x", "--shipping"],
             &["video"],
             &["video", "x", "--frames"],
             &["video", "x", "--frames", "0"],

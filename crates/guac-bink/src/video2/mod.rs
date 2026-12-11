@@ -51,6 +51,23 @@ pub fn open(header: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
     Ok(Box::new(d))
 }
 
+/// [`open`] with the open reference's two reproducible faults on (the last
+/// edge line, video2.md 15.5 and V14; the padding quadrant's half pel, 13.4
+/// and V18), for a byte-for-byte comparison with it. Never a picture to show:
+/// RAD follows the page's rules on both.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn open_like_the_reference(header: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
+    let mut d = Decoder::new(
+        header.revision(),
+        header.width(),
+        header.height(),
+        header.video_flags(),
+    )?;
+    d.set_last_edge(LastEdge::AlwaysFiltered);
+    d.set_padding_quadrants(PaddingQuadrant::KeepHalfPel);
+    Ok(Box::new(d))
+}
+
 #[cfg(test)]
 mod tables_check {
     use super::tables::*;

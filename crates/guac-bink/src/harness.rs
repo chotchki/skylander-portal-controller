@@ -291,35 +291,103 @@ impl fmt::Display for MovieInfo {
     }
 }
 
-/// What a movie's pictures are measured against, by family, revision and size
-/// (docs/native/bink/README.md, What the decoder is checked against; design
-/// decision 5, as AW.2 measured the references).
+/// Which of our decoders a video comparison runs. It decides what the open
+/// Bink 2 reference measures, since two of its three faults on `g` and `i`
+/// can only be matched by reproducing them on our side (video2.md section 0,
+/// V14 and V18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Ours {
+    /// The decoder as it ships ([`video::open`]), or a caller's own opener
+    /// ([`compare_video_with`]). On Bink 2 `g` and `i` the reference is no
+    /// measure of it: RAD's frames are, through the judge.
+    Shipping,
+    /// [`open_like_the_reference`]: Bink 2 `g` and `i` with the reference's
+    /// V14 and V18 faults switched on, every other movie as it ships. Equal
+    /// bytes are asked of every picture the reference reads right.
+    LikeTheReference,
+}
+
+/// What a movie's pictures are measured against (docs/native/bink/README.md,
+/// What the decoder is checked against; design decision 5; video2.md
+/// section 0 and V15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Measure {
     /// The reference program's planes, byte for byte: every Bink 1 movie
-    /// (stock FFmpeg), Bink 2 revision `g` but the 32 by 32 placeholders and
-    /// `i` at 1280 by 720 (the Bink 2 reference). The Bink 2 reference is one
-    /// level off in a few bottom-edge samples of some `g` frames (AW.55), so a
-    /// Bink 2 difference of one level is RAD's to settle.
+    /// (stock FFmpeg), and Bink 2 `g` and `i` compared
+    /// [`LikeTheReference`](Ours::LikeTheReference) on any picture the
+    /// reference doesn't misread.
     Reference,
     /// The Bink 2 reference's keyframes and nothing after: revision `f`,
-    /// whose inter frames it gets wrong.
+    /// whose inter frames it gets wrong (AW.2).
     KeyframesOnly,
-    /// RAD's converter alone (AW.13, AW.14): every other Bink 2 shape, `i`
-    /// at 1024 by 576 and the 32 by 32 `g` among them, and any size no disc
-    /// has measured. A first difference from the reference is where to look,
-    /// not a failure.
-    Rad,
+    /// RAD's converter alone, through the judge (`bink_cmp judge <file>
+    /// <first> <count> --planes ours`), for the reason named. A first
+    /// difference from the reference is where to look, not a failure.
+    Rad(NoMeasure),
 }
 
+/// The three cases that leave a Bink 2 movie to RAD's frames, each with the
+/// line's [`note`](Self::note).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum NoMeasure {
+    /// A one-slice `g` picture, under 4 macroblock rows (video2.md 6.3): its
+    /// packets carry two header words and the reference reads one (6.1, V8).
+    OneSliceG,
+    /// [`Ours::Shipping`] on `g` or `i`: the reference's V14 and V18 faults
+    /// act on our side's rules (V15 counts the files).
+    Shipping,
+    /// A Bink 2 revision other than `f`, `g` and `i`: the container refuses
+    /// one first, so only a test's [`MovieInfo`] meets this.
+    Unmeasured,
+}
+
+impl NoMeasure {
+    /// Why, and where the measure is.
+    pub fn note(self) -> &'static str {
+        match self {
+            NoMeasure::OneSliceG => {
+                "the open reference misreads a one-slice g picture (video2.md 6.1, V8), so RAD's \
+                 frames are the measure: bink_cmp judge <file> <first> <count> --planes ours"
+            }
+            NoMeasure::Shipping => {
+                "the open reference is no measure of the decoder as it ships on Bink 2 g and i \
+                 (video2.md V14, V18), so RAD's frames are: bink_cmp judge <file> <first> <count> \
+                 --planes ours"
+            }
+            NoMeasure::Unmeasured => {
+                "no reference has been measured on this revision, so RAD's frames are the \
+                 measure: bink_cmp judge <file> <first> <count> --planes ours"
+            }
+        }
+    }
+}
+
+/// [`Measure::KeyframesOnly`]'s note on a difference past frame 0.
+const KEYFRAMES_NOTE: &str = "the open reference is right on revision f's keyframes alone (AW.2), \
+                              so RAD's frames are the measure past them";
+
 impl MovieInfo {
-    pub fn measure(&self) -> Measure {
-        match (self.family, self.revision, self.width, self.height) {
-            (Family::Bink1, ..) => Measure::Reference,
-            (Family::Bink2, b'f', ..) => Measure::KeyframesOnly,
-            (Family::Bink2, b'g', w, h) if (w, h) != (32, 32) => Measure::Reference,
-            (Family::Bink2, b'i', 1280, 720) => Measure::Reference,
-            _ => Measure::Rad,
+    /// Whether the open Bink 2 reference misreads this picture: a `g`
+    /// picture under 4 macroblock rows is one slice (video2.md 6.3), and the
+    /// reference reads one header word of a one-slice `g` packet where there
+    /// are always two (6.1, V8). Width plays no part.
+    pub fn reference_misreads(&self) -> bool {
+        self.family == Family::Bink2 && self.revision == b'g' && self.height.div_ceil(32) < 4
+    }
+
+    /// The measure of this movie's pictures when `ours` decodes them.
+    pub fn measure(&self, ours: Ours) -> Measure {
+        match (self.family, self.revision) {
+            (Family::Bink1, _) => Measure::Reference,
+            (Family::Bink2, b'f') => Measure::KeyframesOnly,
+            (Family::Bink2, b'g' | b'i') if self.reference_misreads() => {
+                Measure::Rad(NoMeasure::OneSliceG)
+            }
+            (Family::Bink2, b'g' | b'i') => match ours {
+                Ours::LikeTheReference => Measure::Reference,
+                Ours::Shipping => Measure::Rad(NoMeasure::Shipping),
+            },
+            (Family::Bink2, _) => Measure::Rad(NoMeasure::Unmeasured),
         }
     }
 }
@@ -543,6 +611,8 @@ pub struct VideoReport {
     /// Frames found equal (or, reference only, read) before the outcome.
     pub compared: u32,
     pub outcome: VideoOutcome,
+    /// The decoder the run compared.
+    pub ours: Ours,
 }
 
 impl VideoReport {
@@ -550,39 +620,57 @@ impl VideoReport {
         self.outcome.verdict()
     }
 
+    /// The movie's measure for the decoder compared; `None` when the header
+    /// didn't read.
+    pub fn measure(&self) -> Option<Measure> {
+        self.movie.map(|m| m.measure(self.ours))
+    }
+
     /// A picture differing where the reference can't settle it: any frame of
-    /// a movie [`Measure::Rad`] judges, past frame 0 of a
-    /// [`Measure::KeyframesOnly`] one, or by one level at most in every plane
-    /// of a Bink 2 movie measured against the reference (design decision 5:
-    /// where ours and it differ by a level, RAD says which is right). It says
-    /// where to look, RAD's frames which side is right (AW.13, AW.14). Frame
-    /// 0 stands for the keyframes, since the run stops at the first difference
-    /// and frame 0 is a keyframe on every disc file, so a later keyframe of an
-    /// `f` movie that differs is excused too.
+    /// a movie [`Measure::Rad`] judges, or past frame 0 of a
+    /// [`Measure::KeyframesOnly`] one. It says where to look, RAD's frames
+    /// which side is right (AW.13, AW.14). Frame 0 stands for the keyframes,
+    /// since the run stops at the first difference and frame 0 is a keyframe
+    /// on every disc file, so a later keyframe of an `f` movie that differs
+    /// is excused too. A difference measured against the reference, of any
+    /// size, is no such thing (AW.165).
     pub fn for_rad(&self) -> bool {
-        let Some(m) = self.movie else {
-            return false;
-        };
-        match (&self.outcome, m.measure()) {
-            (VideoOutcome::Differs { .. }, Measure::Rad) => true,
-            (VideoOutcome::Differs { frame, .. }, Measure::KeyframesOnly) => *frame > 0,
-            (VideoOutcome::Differs { diff, .. }, Measure::Reference) => {
-                m.family == Family::Bink2 && diff.planes.iter().all(|p| p.largest <= 1)
-            }
+        match (&self.outcome, self.measure()) {
+            (VideoOutcome::Differs { .. }, Some(Measure::Rad(_))) => true,
+            (VideoOutcome::Differs { frame, .. }, Some(Measure::KeyframesOnly)) => *frame > 0,
             _ => false,
         }
     }
 
+    /// What the line adds when the reference measured nothing it compared:
+    /// on a [`Measure::Rad`] movie whether ours equalled the reference or
+    /// not, and on a difference [`for_rad`](Self::for_rad) leaves to RAD.
+    pub fn note(&self) -> Option<&'static str> {
+        let compared = matches!(
+            self.outcome,
+            VideoOutcome::Equal { .. } | VideoOutcome::Differs { .. }
+        );
+        match self.measure()? {
+            Measure::Rad(why) if compared => Some(why.note()),
+            Measure::KeyframesOnly if self.for_rad() => Some(KEYFRAMES_NOTE),
+            _ => None,
+        }
+    }
+
     /// One line: `name`, the movie's tag and size, frames compared of the
-    /// file's, the outcome.
+    /// file's, the outcome, and the [`note`](Self::note) in parentheses.
     pub fn line(&self, name: &str) -> String {
-        match &self.movie {
+        let mut line = match &self.movie {
             Some(m) => format!(
                 "{name}  {m}  {}/{} frames  {}",
                 self.compared, m.frames, self.outcome
             ),
             None => format!("{name}  {}", self.outcome),
+        };
+        if let Some(note) = self.note() {
+            line.push_str(&format!("  ({note})"));
         }
+        line
     }
 }
 
@@ -1083,23 +1171,57 @@ pub type OpenVideo = dyn Fn(&Header) -> Result<Box<dyn VideoDecoder>, Error>;
 /// test's.
 pub type OpenAudio = dyn Fn(&Header, usize) -> Result<Box<dyn AudioDecoder>, Error>;
 
-/// One file's video with the crate's own decoder against the reference.
+/// One file's video with the crate's own decoder, as it ships, against the
+/// reference. On Bink 2 `g` and `i` the reference measures nothing here
+/// ([`NoMeasure::Shipping`]): [`compare_video_like_the_reference`] is the
+/// comparison that asks equal bytes, RAD's judge the one that measures this
+/// decoder.
 pub fn compare_video(path: &Path, opts: &Options) -> VideoReport {
     compare_video_with(path, opts, &video::open)
 }
 
-/// [`compare_video`] with the decoder `open` gives.
+/// Our decoder with the open Bink 2 reference's two reproducible faults
+/// switched on for `g` and `i` (the last edge line, video2.md 15.5 and V14;
+/// the padding quadrant's half pel, 13.4 and V18), every other movie as
+/// [`video::open`] opens it. The switches exist under `test-fixtures` alone,
+/// never under the default features or `harness` alone; this crate's tests
+/// and examples have it through their dev-dependency on the crate itself.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn open_like_the_reference(header: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
+    match (header.family(), header.revision()) {
+        (Family::Bink2, b'g' | b'i') => crate::video2::open_like_the_reference(header),
+        _ => video::open(header),
+    }
+}
+
+/// One file's video, [`open_like_the_reference`] against the reference: Bink
+/// 1 and Bink 2 `g` and `i` asked equal bytes, but a one-slice `g` picture,
+/// which the reference misreads ([`NoMeasure::OneSliceG`]).
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn compare_video_like_the_reference(path: &Path, opts: &Options) -> VideoReport {
+    compare_video_as(path, opts, &open_like_the_reference, Ours::LikeTheReference)
+}
+
+/// [`compare_video`] with the decoder `open` gives, measured as the decoder
+/// that ships.
+pub fn compare_video_with(path: &Path, opts: &Options, open: &OpenVideo) -> VideoReport {
+    compare_video_as(path, opts, open, Ours::Shipping)
+}
+
+/// [`compare_video_with`], with the report measured as `ours` says `open`
+/// decodes.
 ///
 /// In order: the header (from a prefix), the reference command, our decoder
 /// (a refusal by name ends it here, before anything starts), the reference.
 /// Then frame by frame: our decode, the reference's frame, the comparison,
 /// stopping at the first difference. Past the last frame the reference must
 /// end too.
-pub fn compare_video_with(path: &Path, opts: &Options, open: &OpenVideo) -> VideoReport {
+pub fn compare_video_as(path: &Path, opts: &Options, open: &OpenVideo, ours: Ours) -> VideoReport {
     let mut report = VideoReport {
         movie: None,
         compared: 0,
         outcome: VideoOutcome::Equal { stopped: false },
+        ours,
     };
     report.outcome = run_video(path, opts, open, &mut report);
     report
@@ -2573,73 +2695,212 @@ mod tests {
         crate::compare::compare_sound(&[0.0], &[0.0], 1, 0.0)
     }
 
-    #[test]
-    fn the_measure_follows_family_revision_and_size() {
-        let m = |family, revision, width, height| MovieInfo {
+    fn info(family: Family, revision: u8, width: u32, height: u32) -> MovieInfo {
+        MovieInfo {
             family,
             revision,
             width,
             height,
             frames: 1,
             tracks: 0,
-        };
-        for (info, want) in [
-            (m(Family::Bink1, b'i', 1280, 720), Measure::Reference),
-            (m(Family::Bink1, b'i', 32, 32), Measure::Reference),
-            (m(Family::Bink2, b'g', 1040, 620), Measure::Reference),
-            (m(Family::Bink2, b'g', 1280, 720), Measure::Reference),
-            (m(Family::Bink2, b'g', 32, 32), Measure::Rad),
-            (m(Family::Bink2, b'g', 32, 64), Measure::Reference),
-            (m(Family::Bink2, b'i', 1280, 720), Measure::Reference),
-            (m(Family::Bink2, b'i', 1024, 576), Measure::Rad),
-            (m(Family::Bink2, b'i', 1280, 576), Measure::Rad),
-            (m(Family::Bink2, b'i', 1024, 720), Measure::Rad),
-            (m(Family::Bink2, b'f', 1280, 704), Measure::KeyframesOnly),
-            (m(Family::Bink2, b'f', 32, 32), Measure::KeyframesOnly),
-        ] {
-            assert_eq!(info.measure(), want, "{info}");
         }
-        // Which differences RAD settles: a picture's, on a RAD movie, past an
-        // `f` movie's first frame or by one level on a Bink 2 movie measured
-        // against the reference; nothing else.
-        let report = |info: MovieInfo, outcome| VideoReport {
+    }
+
+    /// AW.165: Bink 2 `g` and `i` compared like the reference are measured
+    /// by it at every size but V8's one-slice `g` (height under 4 macroblock
+    /// rows, any width; `i` reads its words right), and compared as they ship
+    /// they are RAD's.
+    #[test]
+    fn the_measure_follows_family_revision_size_and_decoder() {
+        use Measure::{KeyframesOnly, Rad, Reference};
+        use NoMeasure::{OneSliceG, Shipping, Unmeasured};
+        let m = info;
+        for (info, like, shipping) in [
+            (m(Family::Bink1, b'i', 1280, 720), Reference, Reference),
+            (m(Family::Bink1, b'i', 32, 32), Reference, Reference),
+            (m(Family::Bink2, b'g', 1040, 620), Reference, Rad(Shipping)),
+            (m(Family::Bink2, b'g', 1280, 720), Reference, Rad(Shipping)),
+            (
+                m(Family::Bink2, b'g', 32, 32),
+                Rad(OneSliceG),
+                Rad(OneSliceG),
+            ),
+            (
+                m(Family::Bink2, b'g', 1280, 96),
+                Rad(OneSliceG),
+                Rad(OneSliceG),
+            ),
+            (m(Family::Bink2, b'g', 32, 97), Reference, Rad(Shipping)),
+            (m(Family::Bink2, b'g', 32, 128), Reference, Rad(Shipping)),
+            (m(Family::Bink2, b'i', 32, 32), Reference, Rad(Shipping)),
+            (m(Family::Bink2, b'i', 1280, 720), Reference, Rad(Shipping)),
+            (m(Family::Bink2, b'i', 1024, 576), Reference, Rad(Shipping)),
+            (
+                m(Family::Bink2, b'f', 1280, 704),
+                KeyframesOnly,
+                KeyframesOnly,
+            ),
+            (m(Family::Bink2, b'f', 32, 32), KeyframesOnly, KeyframesOnly),
+            (
+                m(Family::Bink2, b'j', 64, 64),
+                Rad(Unmeasured),
+                Rad(Unmeasured),
+            ),
+        ] {
+            assert_eq!(info.measure(Ours::LikeTheReference), like, "{info}");
+            assert_eq!(info.measure(Ours::Shipping), shipping, "{info}");
+            assert_eq!(info.reference_misreads(), like == Rad(OneSliceG), "{info}");
+        }
+    }
+
+    /// Which differences RAD settles: any on a [`Measure::Rad`] movie and
+    /// past an `f` movie's first frame; nothing measured against the
+    /// reference, a level off or not (AW.165 took the one-level allowance
+    /// away). The line says why the reference measured nothing, equal or
+    /// not, and names the judge.
+    #[test]
+    fn rad_settles_what_the_reference_cant_and_the_line_says_why() {
+        let report = |info: MovieInfo, ours, outcome| VideoReport {
             movie: Some(info),
             compared: 0,
             outcome,
+            ours,
         };
-        // V a level off in every case, so only Y's `luma` decides the
-        // one-level rule.
-        let differs = |frame, luma| {
+        let differs = |frame, largest| {
             let mut diff = FrameDiff::default();
-            diff.planes[0] = PlaneDiff {
+            diff.planes.fill(PlaneDiff {
                 differing: 1,
-                largest: luma,
-            };
-            diff.planes[2] = PlaneDiff {
-                differing: 1,
-                largest: 1,
-            };
+                largest,
+            });
             VideoOutcome::Differs { frame, diff }
         };
-        let rad = m(Family::Bink2, b'i', 1024, 576);
-        let f = m(Family::Bink2, b'f', 1280, 704);
-        let exact = m(Family::Bink2, b'g', 1040, 620);
-        let bink1 = m(Family::Bink1, b'i', 1040, 620);
-        assert!(report(rad, differs(0, 9)).for_rad());
-        assert!(report(f, differs(1, 9)).for_rad());
-        assert!(!report(f, differs(0, 9)).for_rad());
-        assert!(!report(exact, differs(5, 2)).for_rad());
-        assert!(report(exact, differs(5, 1)).for_rad(), "a level off");
-        assert!(!report(bink1, differs(5, 1)).for_rad(), "FFmpeg is exact");
-        assert!(!report(rad, VideoOutcome::Io("x".into())).for_rad());
-        assert!(
-            !VideoReport {
-                movie: None,
-                compared: 0,
-                outcome: differs(1, 9)
+        let equal = VideoOutcome::Equal { stopped: false };
+        let (like, ship) = (Ours::LikeTheReference, Ours::Shipping);
+        let g = info(Family::Bink2, b'g', 1040, 620);
+        let i = info(Family::Bink2, b'i', 1024, 576);
+        let one = info(Family::Bink2, b'g', 32, 32);
+        let f = info(Family::Bink2, b'f', 1280, 704);
+        let bink1 = info(Family::Bink1, b'i', 1040, 620);
+        for m in [g, i, bink1] {
+            for d in [1, 2, 9] {
+                let r = report(m, like, differs(5, d));
+                assert!(!r.for_rad(), "{m} {d}");
+                assert_eq!(r.note(), None, "{m} {d}");
             }
-            .for_rad()
+            assert_eq!(report(m, like, equal.clone()).note(), None, "{m}");
+        }
+        for m in [g, i] {
+            let r = report(m, ship, differs(5, 1));
+            assert!(r.for_rad(), "{m}");
+            assert_eq!(r.note(), Some(NoMeasure::Shipping.note()));
+            let r = report(m, ship, equal.clone());
+            assert!(!r.for_rad());
+            assert_eq!(
+                r.note(),
+                Some(NoMeasure::Shipping.note()),
+                "equal says it too"
+            );
+        }
+        for ours in [like, ship] {
+            let r = report(one, ours, differs(0, 255));
+            assert!(r.for_rad());
+            assert_eq!(r.note(), Some(NoMeasure::OneSliceG.note()));
+            assert!(report(f, ours, differs(1, 9)).for_rad());
+            assert_eq!(report(f, ours, differs(1, 9)).note(), Some(KEYFRAMES_NOTE));
+            assert!(!report(f, ours, differs(0, 9)).for_rad());
+            assert_eq!(report(f, ours, differs(0, 9)).note(), None);
+        }
+        // Nothing compared, nothing to say.
+        let io = report(one, ship, VideoOutcome::Io("x".into()));
+        assert!(!io.for_rad());
+        assert_eq!(io.note(), None);
+        let none = VideoReport {
+            movie: None,
+            compared: 0,
+            outcome: differs(1, 9),
+            ours: ship,
+        };
+        assert!(!none.for_rad());
+        assert_eq!(none.note(), None);
+        // A reader of the line finds the judge from it.
+        for why in [
+            NoMeasure::OneSliceG,
+            NoMeasure::Shipping,
+            NoMeasure::Unmeasured,
+        ] {
+            assert!(why.note().contains("bink_cmp judge"), "{why:?}");
+        }
+        let line = report(g, ship, equal).line("m.bk2");
+        assert!(
+            line.ends_with(&format!("equal  ({})", NoMeasure::Shipping.note())),
+            "{line}"
         );
+        assert!(line.contains("no measure"), "{line}");
+    }
+
+    /// Our decode of every frame of `movie`, as yuv420p, by a video2
+    /// decoder with the open reference's two faults switched on by hand.
+    fn decoded_with_the_faults(movie: &[u8]) -> Vec<u8> {
+        use crate::video2::{Decoder, LastEdge, PaddingQuadrant};
+        let h = Header::read(movie, movie.len() as u64).unwrap();
+        let mut d = Decoder::new(h.revision(), h.width(), h.height(), h.video_flags()).unwrap();
+        d.set_last_edge(LastEdge::AlwaysFiltered);
+        d.set_padding_quadrants(PaddingQuadrant::KeepHalfPel);
+        let (mut all, mut one) = (Vec::new(), Vec::new());
+        for i in 0..h.frame_count() {
+            let r = h.frame_range(i).unwrap();
+            let parts = h
+                .split_frame(i, &movie[r.start as usize..r.end as usize])
+                .unwrap();
+            let key = h.is_keyframe(i).unwrap();
+            d.decode_packet(parts.video(), key)
+                .unwrap()
+                .write_i420(&mut one);
+            all.extend_from_slice(&one);
+        }
+        all
+    }
+
+    /// AW.165 end to end, on the two movies each fault changes: with the
+    /// reference's planes made by a decoder with both faults on, the
+    /// comparison like the reference is equal and measured by it, and the
+    /// decoder as it ships differs, the difference left to RAD with the
+    /// line pointing at the judge.
+    #[test]
+    fn like_the_reference_is_equal_where_the_shipping_decoder_is_no_measure() {
+        let s = Scratch::new();
+        for (n, movie) in crate::video2::writer::fault_movies().iter().enumerate() {
+            let path = s.put(&format!("fault {n}.bk2"), movie);
+            let refs = s.put(&format!("fault {n}.yuv"), &decoded_with_the_faults(movie));
+            let opts = Options {
+                reference: Some(RefCommand::new("/bin/cat", [refs])),
+                ..Options::default()
+            };
+            let r = compare_video_like_the_reference(&path, &opts);
+            assert_eq!(
+                r.outcome,
+                VideoOutcome::Equal { stopped: false },
+                "{}",
+                r.line("m")
+            );
+            assert_eq!(
+                (r.ours, r.measure()),
+                (Ours::LikeTheReference, Some(Measure::Reference))
+            );
+            assert_eq!(r.note(), None);
+            let r = compare_video(&path, &opts);
+            assert!(
+                matches!(r.outcome, VideoOutcome::Differs { .. }),
+                "{}",
+                r.line("m")
+            );
+            assert!(r.for_rad());
+            assert!(
+                r.line("m").contains(NoMeasure::Shipping.note()),
+                "{}",
+                r.line("m")
+            );
+        }
     }
 
     #[test]

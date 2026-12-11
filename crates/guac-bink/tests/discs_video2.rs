@@ -2,17 +2,19 @@
 //! AW.15, AW.20), every test `#[ignore]`d: they read the dumps in place
 //! (`GUAC_DUMP_DIRS`, colon-separated) and run the open reference
 //! (`GUAC_BINK2_REF`), each from the process env or `.env.dev`. Run with
-//! `--profile disc`. `GUAC_BINK2_ONLY` keeps the
-//! files whose path holds that text; `GUAC_BINK2_JOBS` sets how many files
-//! run at once (2 by default).
+//! `--profile disc`. `GUAC_BINK2_ONLY` keeps the files whose path holds that
+//! text; `GUAC_BINK2_JOBS` sets how many files run at once (2 by default).
 //!
 //! The open reference has three known faults on `g` and `i` (video2.md
 //! section 0): at 576 lines it filters the plane's last horizontal edge
 //! whatever the edge map says (15.5, V14), in a `g` padding quadrant it keeps
 //! the half pel of an odd vertical vector starting at N-19 (13.4, V18), and
-//! it garbles the one-slice 32 by 32 `g` file (6.3, V8). The first two are
-//! reproduced here by the decoder's test-only switches, so every other file
-//! is compared byte for byte; the third is listed and left to RAD (AW.13).
+//! it misreads a one-slice `g` picture (6.1, V8). The first two are
+//! reproduced here by the decoder's test-only switches
+//! (`harness::open_like_the_reference`, under `test-fixtures`, which this
+//! test has through the crate's dev-dependency on itself), so every other
+//! picture is compared byte for byte; the third is listed and left to RAD
+//! (AW.13), by the page's condition and not by a file's name.
 //!
 //! Nothing decoded is written anywhere, except by
 //! `write_frames_for_the_judge`, which refuses a path inside a git working
@@ -25,14 +27,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use guac_bink::harness::{self, BinkFile, Options, Verdict, VideoOutcome, bink_files, dev_env};
-use guac_bink::video::VideoDecoder;
-use guac_bink::video2::{Decoder, Geometry, LastEdge, PaddingQuadrant};
+use guac_bink::harness::{
+    self, BinkFile, Options, Ours, Verdict, VideoOutcome, bink_files, dev_env,
+};
+use guac_bink::video::{self, VideoDecoder};
+use guac_bink::video2::{Decoder, Geometry};
 use guac_bink::{Error, Header};
-
-/// Files whose open-reference decode is known wrong (video2.md 6.3 and V8):
-/// compared with RAD instead (AW.13).
-const REFERENCE_WRONG: &[&str] = &["pvploading.bk2"];
 
 fn dump_dirs() -> Vec<PathBuf> {
     let dirs = dev_env("GUAC_DUMP_DIRS").expect(
@@ -85,19 +85,21 @@ fn name(p: &Path) -> String {
     format!("{game}/{}", p.file_name().unwrap().to_string_lossy())
 }
 
-/// The crate's decoder with the open reference's two reproducible faults:
-/// the last horizontal edge (video2.md 15.5, V14), which acts only where the
-/// edge map's last line is the plane's last horizontal edge (the 576-line
-/// `i` files), and `g`'s padding quadrants (13.4, V18). `GUAC_BINK2_RULES=1`
-/// leaves both off, to see where each acts.
-fn open_like_the_reference(h: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
-    let mut d = Decoder::new(h.revision(), h.width(), h.height(), h.video_flags())?;
-    if std::env::var("GUAC_BINK2_RULES").as_deref() != Ok("1") {
-        d.set_last_edge(LastEdge::AlwaysFiltered);
-        d.set_padding_quadrants(PaddingQuadrant::KeepHalfPel);
+/// The crate's decoder with the open reference's two reproducible faults
+/// ([`harness::open_like_the_reference`]): the last horizontal edge
+/// (video2.md 15.5, V14), which acts only where the edge map's last line is
+/// the plane's last horizontal edge (the 576-line `i` files), and `g`'s
+/// padding quadrants (13.4, V18). `GUAC_BINK2_RULES=1` compares the decoder
+/// as it ships instead, to see where each acts.
+fn opener() -> (Open, Ours) {
+    if std::env::var("GUAC_BINK2_RULES").as_deref() == Ok("1") {
+        (video::open, Ours::Shipping)
+    } else {
+        (harness::open_like_the_reference, Ours::LikeTheReference)
     }
-    Ok(Box::new(d))
 }
+
+type Open = fn(&Header) -> Result<Box<dyn VideoDecoder>, Error>;
 
 /// `f` over every file, `jobs()` at a time, in file order.
 fn each_file<T: Send>(files: &[BinkFile], f: impl Fn(&BinkFile) -> T + Sync) -> Vec<T> {
@@ -126,8 +128,9 @@ fn each_file<T: Send>(files: &[BinkFile], f: impl Fn(&BinkFile) -> T + Sync) -> 
 fn compare_all(opts: &Options, what: &str) -> Vec<String> {
     let files = g_and_i_files();
     let start = Instant::now();
+    let (open, ours) = opener();
     let reports = each_file(&files, |f| {
-        harness::compare_video_with(&f.path, opts, &open_like_the_reference)
+        harness::compare_video_as(&f.path, opts, &open, ours)
     });
     let mut bad = Vec::new();
     let mut table = Vec::new();
@@ -138,7 +141,8 @@ fn compare_all(opts: &Options, what: &str) -> Vec<String> {
         let t = totals.entry(key.clone()).or_default();
         t.0 += 1;
         t.1 += u64::from(r.compared);
-        let expected = REFERENCE_WRONG.iter().any(|w| f.path.ends_with(w));
+        // A picture the reference misreads (6.1, V8), RAD's to judge.
+        let expected = m.reference_misreads();
         if r.verdict() != Verdict::Equal {
             t.2 += 1;
             if let VideoOutcome::Differs { frame, diff } = &r.outcome {

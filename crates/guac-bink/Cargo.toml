@@ -33,6 +33,8 @@ harness = []
 
 [[example]]
 name = "bink_cmp"
-required-features = ["harness"]
+# test-fixtures for the Bink 2 decoder's switches that reproduce the open
+# reference's faults (openspec AW.165); nothing that ships turns it on.
+required-features = ["harness", "test-fixtures"]
 # Its argument parsing, filter, exit code and track loop have unit tests.
 test = true
