@@ -101,12 +101,36 @@ pub fn dc_term(dc: i32) -> f32 {
     dc as f32 * k(6) + k(4)
 }
 
-/// Section 5.7's 1-D pass, every operation rounded to float32 in the page's
-/// order. Output 3 subtracts `o3`, output 4 adds it.
+/// How 5.7's passes round: each operation on its own (the page's rule), or
+/// with three multiply-adds fused as the open reference does on keyframes
+/// (video2f.md 11 item 4), which only a comparison with it wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TransformOps {
+    #[default]
+    Separate,
+    Fused,
+}
+
+/// Section 11 item 4's `fma(a, b, c)`, as F13 computed it: in float64, then
+/// rounded once to float32. For [`TransformOps::Fused`] alone.
 #[inline(always)]
-pub fn pass(x: [f32; 8], k1: f32, k2: f32, k3: f32, k4: f32) -> [f32; 8] {
+fn fma64(a: f32, b: f32, c: f32) -> f32 {
+    (f64::from(a) * f64::from(b) + f64::from(c)) as f32
+}
+
+/// Section 5.7's 1-D pass, every operation rounded to float32 in the page's
+/// order; output 3 subtracts `o3`, output 4 adds it. `FUSED` (a test's
+/// switch) takes the open reference's three multiply-adds instead
+/// (video2f.md 11 item 4): `b = fma(x2 - x6, k1, -a)`, `o1 = fma(h, k3, z2) -
+/// s`, `o3 = fma(f, k4, -z2) + o2`.
+#[inline(always)]
+pub fn pass<const FUSED: bool>(x: [f32; 8], k1: f32, k2: f32, k3: f32, k4: f32) -> [f32; 8] {
     let a = x[2] + x[6];
-    let b = (x[2] - x[6]) * k1 - a;
+    let b = if FUSED {
+        fma64(x[2] - x[6], k1, -a)
+    } else {
+        (x[2] - x[6]) * k1 - a
+    };
     let c = x[0] + x[4];
     let d = x[0] - x[4];
     let g = x[3] + x[5];
@@ -122,9 +146,17 @@ pub fn pass(x: [f32; 8], k1: f32, k2: f32, k3: f32, k4: f32) -> [f32; 8] {
     let z2 = (f - h) * k2;
     // Left to right, as the page groups them: `(h*k3 + z2) - s` and
     // `((f*k4) - z2) + o2`.
-    let o1 = h * k3 + z2 - s;
+    let o1 = if FUSED {
+        fma64(h, k3, z2) - s
+    } else {
+        h * k3 + z2 - s
+    };
     let o2 = z1 - o1;
-    let o3 = f * k4 - z2 + o2;
+    let o3 = if FUSED {
+        fma64(f, k4, -z2) + o2
+    } else {
+        f * k4 - z2 + o2
+    };
     [
         e0 + s,
         e1 + o1,
@@ -141,17 +173,22 @@ pub fn pass(x: [f32; 8], k1: f32, k2: f32, k3: f32, k4: f32) -> [f32; 8] {
 /// frequency, `coef[0]` already the DC term), then along each row of the
 /// result. The sample at (row r, column c) is `out[8r + c]`, not transposed.
 pub fn idct(coef: &[f32; 64], out: &mut [f32; 64]) {
+    idct_with::<false>(coef, out);
+}
+
+/// [`idct`] with [`pass`]'s `FUSED`.
+pub fn idct_with<const FUSED: bool>(coef: &[f32; 64], out: &mut [f32; 64]) {
     let (k1, k2, k3, k4) = (k(0), k(1), k(2), k(3));
     let mut m = [0f32; 64];
     for col in 0..8 {
         let x = std::array::from_fn(|r| coef[8 * r + col]);
-        for (r, v) in pass(x, k1, k2, k3, k4).into_iter().enumerate() {
+        for (r, v) in pass::<FUSED>(x, k1, k2, k3, k4).into_iter().enumerate() {
             m[8 * r + col] = v;
         }
     }
     for row in 0..8 {
         let x = std::array::from_fn(|c| m[8 * row + c]);
-        out[8 * row..8 * row + 8].copy_from_slice(&pass(x, k1, k2, k3, k4));
+        out[8 * row..8 * row + 8].copy_from_slice(&pass::<FUSED>(x, k1, k2, k3, k4));
     }
 }
 

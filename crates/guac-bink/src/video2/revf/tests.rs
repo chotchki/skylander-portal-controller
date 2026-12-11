@@ -13,7 +13,7 @@ use super::super::reader::Reader;
 use super::super::recon::{grad, predict_dc};
 use super::decode::{Decoder, slice_rows};
 use super::recon::{
-    self, Dequant, DequantOrder, Matrix, SMOOTH_R, Smoother, dc_only, kernel_weight,
+    self, Dequant, DequantOrder, Matrix, SMOOTH_R, Smoother, TransformOps, dc_only, kernel_weight,
 };
 use super::stats::Stats;
 use super::syntax::{self, Codes, MbType, Start};
@@ -104,12 +104,17 @@ const K: [f32; 4] = [1.414_213_5, 1.847_759, 2.613_126, 1.082_392_2];
 
 /// 5.7's pass from the page (`v` 0), and three plausible regroupings for the
 /// tests to tell apart: `h*k3 + (z2 - s)` (1), `f*k4 - (z2 - o2)` (2) and
-/// `x2*k1 - x6*k1 - a` (3).
+/// `x2*k1 - x6*k1 - a` (3). `v` 4 is the open reference's keyframe pass
+/// (video2f.md 11 item 4, F13): `b`, `o1` and `o3` each with one
+/// multiply-add in float64 rounded once to float32.
 fn variant_pass(x: [f32; 8], v: usize) -> [f32; 8] {
     let [k1, k2, k3, k4] = K;
+    let fma = |a: f32, b: f32, c: f32| (f64::from(a) * f64::from(b) + f64::from(c)) as f32;
     let a = x[2] + x[6];
     let b = if v == 3 {
         x[2] * k1 - x[6] * k1 - a
+    } else if v == 4 {
+        fma(x[2] - x[6], k1, -a)
     } else {
         (x[2] - x[6]) * k1 - a
     };
@@ -122,12 +127,16 @@ fn variant_pass(x: [f32; 8], v: usize) -> [f32; 8] {
     let z2 = (f - h) * k2;
     let o1 = if v == 1 {
         h * k3 + (z2 - s)
+    } else if v == 4 {
+        fma(h, k3, z2) - s
     } else {
         (h * k3 + z2) - s
     };
     let o2 = z1 - o1;
     let o3 = if v == 2 {
         f * k4 - (z2 - o2)
+    } else if v == 4 {
+        fma(f, k4, -z2) + o2
     } else {
         ((f * k4) - z2) + o2
     };
@@ -1277,7 +1286,7 @@ fn the_pass_on_single_inputs() {
     let unit = |k: usize| {
         let mut x = [0f32; 8];
         x[k] = 1.0;
-        recon::pass(x, k1, k2, k3, k4)
+        recon::pass::<false>(x, k1, k2, k3, k4)
     };
     let even = |b: f32| [1.0, b, -b, -1.0, -1.0, -b, b, 1.0];
     let odd = |o1: f32, o2: f32, o3: f32| [1.0, o1, o2, -o3, o3, -o2, -o1, -1.0];
@@ -1368,6 +1377,100 @@ fn the_transform_follows_the_pages_order() {
         parted[4] |= wide(&coef) != page;
     }
     assert_eq!(parted, [true; 5], "rows first, three groupings, float64");
+}
+
+/// Section 11 item 4's switch: the fused transform equals the pass with
+/// the open reference's three multiply-adds written out here, bit for bit,
+/// and each of the three parts from 5.7's separate rounding on some block.
+#[test]
+fn the_fused_transform_is_the_references() {
+    let mut s = 0x5851_f42d_4c95_7f2du64;
+    let mut rnd = || {
+        s = s
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((s >> 33) as i32 % 2001 - 1000) as f32 * 0.37
+    };
+    let mut parted = [false; 2];
+    for _ in 0..400 {
+        let coef: [f32; 64] = std::array::from_fn(|_| rnd());
+        let mut out = [0f32; 64];
+        recon::idct_with::<true>(&coef, &mut out);
+        let fused = idct_with(&coef, |x| variant_pass(x, 4), true);
+        assert_eq!(out.map(f32::to_bits), fused.map(f32::to_bits));
+        let x: [f32; 8] = std::array::from_fn(|i| coef[i]);
+        let ks = (K[0], K[1], K[2], K[3]);
+        // One fusion at a time: `b` alone (x2 and x6 only), then `o1` and
+        // `o3` (the odd inputs only, where `b` is 0 - 0 and exact).
+        let even = [0.0, 0.0, x[2], 0.0, 0.0, 0.0, x[6], 0.0];
+        let odd = [0.0, x[1], 0.0, x[3], 0.0, x[5], 0.0, x[7]];
+        let ours = |y| recon::pass::<true>(y, ks.0, ks.1, ks.2, ks.3);
+        assert_eq!(ours(even), variant_pass(even, 4));
+        assert_eq!(ours(odd), variant_pass(odd, 4));
+        parted[0] |= variant_pass(even, 4) != page_pass(even);
+        parted[1] |= variant_pass(odd, 4) != page_pass(odd);
+    }
+    assert_eq!(parted, [true; 2], "b, and o1 with o3");
+}
+
+/// The switch reaches the samples: a keyframe block where the two
+/// transforms part after truncation decodes the page's way by default and
+/// the open reference's with [`TransformOps::Fused`].
+#[test]
+fn the_transform_ops_reach_the_samples() {
+    let mut s = 0x0f1e_2d3c_4b5a_6978u64;
+    let mut rnd = |n: u64| {
+        s = s
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (s >> 33) % n
+    };
+    let block = |dc: i32, q: usize, levels: &[(usize, i32)], v: usize| -> [u8; 64] {
+        let mut coef = [0f32; 64];
+        coef[0] = dc as f32 * 0.125 + 512.5;
+        for &(i, l) in levels {
+            let pos = usize::from(F_SCAN_LUMA[i]);
+            coef[pos] = page_coef(0, q, pos, l);
+        }
+        idct_with(&coef, |x| variant_pass(x, v), true)
+            .map(|o| ((o - 512.0) as i32).clamp(0, 255) as u8)
+    };
+    let mut found = None;
+    for _ in 0..50_000 {
+        let q = rnd(16) as usize;
+        let bits = 11 - u32::from(F_DC_START_BASE[q]);
+        let start = rnd(1 << bits) as i32 - (1 << (bits - 1));
+        let dc = (1024 + start * f32::from_bits(F_DC_SCALE[q]) as i32).clamp(0, 2047);
+        let levels: Vec<(usize, i32)> = (0..4)
+            .map(|_| (1 + rnd(63) as usize, rnd(41) as i32 - 20))
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+            .collect();
+        let (page, fused) = (block(dc, q, &levels, 0), block(dc, q, &levels, 4));
+        if page != fused {
+            found = Some((q, start, levels, page, fused));
+            break;
+        }
+    }
+    let (q, start, levels, page, fused) = found.expect("a block the two transforms part");
+    let mb = intra(
+        PlaneSpec {
+            start,
+            ac: vec![AcSpec {
+                block: 0,
+                codebook: false,
+                levels,
+            }],
+            ..PlaneSpec::dc(q as i32, &[0; 16])
+        },
+        PlaneSpec::dc(8, &[0; 4]),
+        PlaneSpec::dc(8, &[0; 4]),
+    );
+    let p = key(32, 32, PLAIN, vec![mb]);
+    let mut d = decoder(32, 32);
+    assert_eq!(block_of(d.decode_packet(&p, true).unwrap(), 0, 0, 0), page);
+    d.set_transform_ops(TransformOps::Fused);
+    assert_eq!(block_of(d.decode_packet(&p, true).unwrap(), 0, 0, 0), fused);
 }
 
 /// Not transposed: a coefficient at row 0, column 1 varies along x and not

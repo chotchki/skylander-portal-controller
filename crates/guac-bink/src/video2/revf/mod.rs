@@ -24,7 +24,7 @@ mod tests;
 pub mod writer;
 
 pub use decode::{Decoder, VIDEO_FLAG_ALPHA, VIDEO_FLAG_RANGE, flags, heap_bound, slice_rows};
-pub use recon::DequantOrder;
+pub use recon::{DequantOrder, TransformOps};
 
 use crate::container::Header;
 use crate::error::Error;

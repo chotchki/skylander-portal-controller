@@ -482,24 +482,31 @@ impl Movie {
 type KeyDiff = (u32, u32, [u64; 3], [u8; 3], (usize, usize, usize, u8, u8));
 
 /// AW.14: every keyframe of every `KB2f` file, decoded from no reference,
-/// against the open reference's planes (video2f.md 11: right on `f`'s
-/// keyframes as far as the page measured), every keyframe compared rather
-/// than stopping at a file's first difference. `GUAC_BINK2F_LEVELFIRST=1`
-/// dequantises in the patch's order (5.6). Prints each keyframe that differs;
-/// RAD decides those (`rad_judges_every_f_frame`), so the test asserts only
-/// that every keyframe decodes and was compared.
+/// against the open reference's planes, every keyframe compared rather than
+/// stopping at a file's first difference. The page's rules leave it on 16 of
+/// the 149 (video2f.md 11, F12), where RAD decides
+/// (`rad_judges_every_f_frame`), so by default the test asserts only that
+/// every keyframe decodes and was compared. Its two keyframe differences
+/// are test switches: `GUAC_BINK2F_LEVELFIRST=1` dequantises in the patch's
+/// order (5.6, 11 item 3) and `GUAC_BINK2F_FUSED=1` fuses the transform's
+/// three multiply-adds (11 item 4); with both on, every keyframe must equal
+/// it byte for byte (F13).
 #[test]
 #[ignore = "decodes every keyframe of every KB2f file beside the open reference"]
 fn every_f_keyframe_beside_the_open_reference() {
     use guac_bink::harness::judge::{PlaneSource, ReferencePlanes};
     let files = f_files();
     let level_first = std::env::var("GUAC_BINK2F_LEVELFIRST").as_deref() == Ok("1");
+    let fused = std::env::var("GUAC_BINK2F_FUSED").as_deref() == Ok("1");
     let start = Instant::now();
     let results = each_file(&files, |f| {
         let mut m = Movie::open(&f.path);
         let mut d = m.decoder_f();
         if level_first {
             d.set_dequant_order(revf::DequantOrder::LevelFirst);
+        }
+        if fused {
+            d.set_transform_ops(revf::TransformOps::Fused);
         }
         let mut reference = ReferencePlanes::new(&f.path, dev_env);
         let mut diffs: Vec<KeyDiff> = Vec::new();
@@ -555,14 +562,18 @@ fn every_f_keyframe_beside_the_open_reference() {
         "{} KB2f files, {keys} keyframes compared, {} equal, {off} differ ({}), {:.1} s",
         files.len(),
         keys as usize - off,
-        if level_first {
-            "level-first dequantiser"
-        } else {
-            "the page's dequantiser"
+        match (level_first, fused) {
+            (false, false) => "the page's arithmetic",
+            (true, false) => "level-first dequantiser",
+            (false, true) => "fused transform",
+            (true, true) => "level-first dequantiser and fused transform",
         },
         start.elapsed().as_secs_f64()
     );
     assert_eq!(keys, 149, "every KB2f keyframe on the discs");
+    if level_first && fused {
+        assert_eq!(off, 0, "the open reference's keyframe arithmetic (F13)");
+    }
 }
 
 /// AW.14's walk and its page facts: every frame of every `KB2f` file through

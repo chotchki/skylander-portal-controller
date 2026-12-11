@@ -12,7 +12,7 @@ use super::super::filter;
 use super::super::motion;
 use super::super::reader::Reader;
 use super::super::recon::{clip8, med, predict_dc};
-use super::recon::{self, Dequant, DequantOrder, Matrix, Smoother};
+use super::recon::{self, Dequant, DequantOrder, Matrix, Smoother, TransformOps};
 use super::syntax::{self, Codes, MbType, Start};
 use super::tables::{F_DC_SCALE, F_SCAN_CHROMA, F_SCAN_LUMA};
 use crate::error::{Error, Kind, Layer};
@@ -136,6 +136,9 @@ struct State {
     level: [i32; 24],
     /// Non-zero AC levels a block (5.5).
     count: [u8; 24],
+    /// [`TransformOps::Separate`] but under a test's switch, copied in at
+    /// each packet.
+    ops: TransformOps,
 }
 
 impl State {
@@ -153,6 +156,7 @@ impl State {
             coef: Box::new([[0.0; 64]; 24]),
             level: [0; 24],
             count: [0; 24],
+            ops: TransformOps::Separate,
         }
     }
 }
@@ -184,6 +188,7 @@ pub struct Decoder {
     rows: [usize; 3],
     tables: Option<Box<Tables>>,
     order: DequantOrder,
+    ops: TransformOps,
     state: Option<Box<State>>,
     have_ref: bool,
     bits: FrameBits,
@@ -228,6 +233,7 @@ impl Decoder {
             rows: slice_rows(&geo),
             tables: None,
             order: DequantOrder::Premultiplied,
+            ops: TransformOps::Separate,
             state: None,
             have_ref: false,
             bits: FrameBits::default(),
@@ -258,6 +264,14 @@ impl Decoder {
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn set_dequant_order(&mut self, order: DequantOrder) {
         self.order = order;
+    }
+
+    /// Fuses the transform's three multiply-adds as the open reference does
+    /// on keyframes (video2f.md 11 item 4); with [`Self::set_dequant_order`]'s
+    /// `LevelFirst` its keyframe planes (F13). Never on by default.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn set_transform_ops(&mut self, ops: TransformOps) {
+        self.ops = ops;
     }
 
     /// Turns the decode's counters on (test builds only), from zero.
@@ -299,6 +313,7 @@ impl Decoder {
         let st = self.state.get_or_insert_with(|| Box::new(State::new(&geo)));
         let t = self.tables.get_or_insert_with(|| Box::new(Tables::new()));
         t.order = self.order;
+        st.ops = self.ops;
         let mut r = Reader::new(packet, 64);
         self.bits.slice_starts.clear();
         self.bits.slice_ends.clear();
@@ -532,7 +547,10 @@ impl State {
         }
         let coef = &mut self.coef[k];
         coef[0] = recon::dc_term(dc);
-        recon::idct(coef, out);
+        match self.ops {
+            TransformOps::Separate => recon::idct(coef, out),
+            TransformOps::Fused => recon::idct_with::<true>(coef, out),
+        }
         coef.fill(0.0);
     }
 
