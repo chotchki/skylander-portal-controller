@@ -193,7 +193,7 @@ mod tests {
             .frame(FrameSpec::new(true, vec![], vec![0; 4]))
             .build();
         let h = Header::read(&bytes, bytes.len() as u64).unwrap();
-        let p = TrackParams::new(crate::error::Family::Bink2, b'g', 48_000, 0x5000, 0).unwrap();
+        let p = TrackParams::new(crate::error::Family::Bink2, b'g', 48_000, 0x5000, 3_840).unwrap();
         // Two silent blocks stated as two: nothing but the header's word can
         // refuse it (audio.md section 9).
         let silent = [writer::silent_block(&p), writer::silent_block(&p)];
@@ -223,22 +223,26 @@ mod tests {
         assert_eq!((n, out.len()), (2 * 1_920, 1 + 2 * 1_920));
     }
 
-    /// AW.70 (container.md, What a reader refuses): a track whose header word
-    /// is past the 4 MiB cap is refused when it is opened, by that field; the
-    /// file reads and its other tracks open.
+    /// AW.70 and AW.134 (container.md, What a reader refuses): a track whose
+    /// header word is 0 or past the 4 MiB cap is refused when it is opened,
+    /// by that field; the file reads and its other tracks open, a word of 1
+    /// and the cap itself among them.
     #[test]
-    fn a_track_past_the_cap_alone_is_refused() {
+    fn a_track_past_the_cap_or_at_0_alone_is_refused() {
         use crate::audio_dct::MAX_LARGEST_DECODED as CAP;
         let bytes = Movie::new(crate::error::Family::Bink2, b'i', 16, 16)
             .track(TrackSpec::new(0x7000, 48_000, 0, CAP))
             .track(TrackSpec::new(0x7000, 48_000, 1, CAP + 1))
             .track(TrackSpec::new(0x5000, 48_000, 2, u32::MAX))
-            .frame(FrameSpec::new(true, vec![None; 3], vec![0; 4]))
+            .track(TrackSpec::new(0x5000, 48_000, 3, 0))
+            .track(TrackSpec::new(0x5000, 48_000, 4, 1))
+            .frame(FrameSpec::new(true, vec![None; 5], vec![0; 4]))
             .build();
         let h = Header::read(&bytes, bytes.len() as u64).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(h.tracks().len(), 3);
+        assert_eq!(h.tracks().len(), 5);
         open(&h, 0).unwrap_or_else(|e| panic!("{e}"));
-        for (k, word) in [(1, CAP + 1), (2, u32::MAX)] {
+        open(&h, 4).unwrap_or_else(|e| panic!("{e}"));
+        for (k, word) in [(1, CAP + 1), (2, u32::MAX), (3, 0)] {
             let Err(e) = open(&h, k) else {
                 panic!("opened track {k}, word {word}")
             };
@@ -248,7 +252,7 @@ mod tests {
                     "largest decoded packet",
                     &Kind::OutOfRange {
                         value: i64::from(word),
-                        min: 0,
+                        min: 1,
                         max: i64::from(CAP)
                     }
                 )

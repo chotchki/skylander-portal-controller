@@ -308,26 +308,32 @@ fn every_audio_track_matches_stock_ffmpeg() {
     let start = Instant::now();
     let files = files();
     assert!(!files.is_empty(), "no Bink file under GUAC_DUMP_DIRS");
-    // AW.70: every track's header word under the decoder's cap, so the cap
-    // refuses no disc track (the discs reach 145,920).
+    // AW.70 and AW.134: every track's header word from 1 to the decoder's
+    // cap, so the open refuses no disc track (the discs run from 69,120 to
+    // 145,920).
     let mut words = (0u32, String::new());
+    let mut least = (u32::MAX, String::new());
     for file in &files {
         let h = header(&mut File::open(&file.path).unwrap()).expect("the header reads");
         for (k, t) in h.tracks().iter().enumerate() {
             let word = t.largest_decoded_packet();
             assert!(
-                word <= MAX_LARGEST_DECODED,
-                "{} track {k}: largest decoded packet {word}, past the cap",
+                (1..=MAX_LARGEST_DECODED).contains(&word),
+                "{} track {k}: largest decoded packet {word}, outside 1 to the cap",
                 short(&file.path)
             );
             if word > words.0 {
                 words = (word, format!("{} track {k}", short(&file.path)));
             }
+            if word < least.0 {
+                least = (word, format!("{} track {k}", short(&file.path)));
+            }
         }
     }
     println!(
-        "largest decoded packet words: at most {} ({}), cap {MAX_LARGEST_DECODED}",
-        words.0, words.1
+        "largest decoded packet words: at least {} ({}), at most {} ({}), cap \
+         {MAX_LARGEST_DECODED}",
+        least.0, least.1, words.0, words.1
     );
     let jobs = std::env::var("GUAC_BINK_JOBS")
         .ok()
