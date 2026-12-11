@@ -250,9 +250,10 @@ impl PlaneState {
                         let mut tile = self.motion_tile(r, prev, &blk)?;
                         let budget = r.bits(7)?;
                         let res = dct::residue(r, budget)?;
-                        count!(self, |s| s.residue(&res));
-                        for (p, v) in tile.iter_mut().zip(res) {
-                            *p = (i32::from(*p) + v) as u8;
+                        count!(self, |s| s.residue(res.wraps));
+                        // (P + R) mod 256, R a signed byte.
+                        for (p, v) in tile.iter_mut().zip(res.values) {
+                            *p = p.wrapping_add_signed(v);
                         }
                         put(dst, stride, blk.x, blk.y, &tile);
                     }

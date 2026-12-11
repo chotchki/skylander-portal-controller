@@ -375,6 +375,46 @@ fn type_4_residue() {
     assert_eq!(block(g.y(), 1, 1), [0; 64]);
 }
 
+/// AW.58, video1.md (The residue coder): a residue started at mask 128 keeps
+/// signed bytes. Aimed at 192 with a budget of 1 (the page's `residue128`:
+/// +128 read as -128, refined down to -192, read as +64), 100 becomes 164,
+/// RAD's pixel, where FFmpeg's 16-bit 192 gives 36. Aimed at 224 with a
+/// budget of 2, one refinement more takes +64 up to +96: 100 becomes 196, not
+/// FFmpeg's 68. Aimed at -192 (-128, then -192 read as +64): 100 becomes 164,
+/// the one byte both rules give.
+#[test]
+fn type_4_residue_values_past_127_are_signed_bytes() {
+    let res = |budget, v: i16| Residue {
+        start: 7,
+        budget,
+        values: values(&[(0, v)]),
+    };
+    let on = |r| Block::Residue {
+        mx: 0,
+        my: 0,
+        residue: r,
+    };
+    let f = decode(
+        16,
+        16,
+        &[
+            luma16([[fill(100), fill(100)], [fill(100), fill(9)]]),
+            luma16([
+                [on(res(1, 192)), on(res(2, 224))],
+                [on(res(1, -192)), Block::Skip],
+            ]),
+        ],
+    )
+    .unwrap();
+    let g = &f[1];
+    for (bx, by, pixel) in [(0, 0, 164), (1, 0, 196), (0, 1, 164)] {
+        let mut want = [100u8; 64];
+        want[0] = pixel;
+        assert_eq!(block(g.y(), bx, by), want, "block ({bx}, {by})");
+    }
+    assert_eq!(block(g.y(), 1, 1), [9; 64]);
+}
+
 /// The ADD rule wraps: 46 at natural 1 at inter quantiser 0 dequantises to
 /// 2169, whose rows round to 8 7 5 2 -2 -5 -7 -8; on 250 that is 258 → 2
 /// and on 3, -2 → 254. A DC of -3 at quantiser 7 is -480, rounding to -2.
@@ -1484,14 +1524,20 @@ fn the_wrap_counters_count_at_their_edges() {
     ]);
     let f = d.decode_packet(&writer::packet(16, 16, &pic)).unwrap();
     assert_eq!(block(f.y(), 0, 1), [0; 64]);
+    // As signed bytes (video1.md, The residue coder): -200 starts at -128,
+    // its refinement at 64 wraps -192 to +64 and the one at 8 makes +72;
+    // +128 wraps to -128 at its start; +127 starts at mask 64 and never wraps.
     assert_eq!(
         &f.y().row(8)[8..11],
-        &[156, 228, 227],
-        "100 - 200, + 128, + 127"
+        &[172, 228, 227],
+        "100 + 72, - 128, + 127"
     );
     let s = d.stats().unwrap();
     assert_eq!((s.add_wraps, s.put_wraps), (16 + 24, 0));
-    assert_eq!(s.residue_past_127, 2);
+    assert_eq!(
+        s.residue_wraps, 2,
+        "the refinement of -200 at 64, the start of 128"
+    );
 }
 
 /// Refills and their one-for-all path by bundle, coders by how their map

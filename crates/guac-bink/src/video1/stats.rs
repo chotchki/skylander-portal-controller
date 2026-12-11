@@ -47,9 +47,10 @@ pub struct Stats {
     pub add_wraps: u64,
     /// Intra IDCT outputs (PUT rule) outside 0..255.
     pub put_wraps: u64,
-    /// Residue values past 127 in magnitude (where RAD's DLL and FFmpeg
-    /// part ways, video1.md, The residue coder).
-    pub residue_past_127: u64,
+    /// Residue starts and refinements that wrapped as signed bytes: where
+    /// RAD's rule, the page's, parts from FFmpeg's 16-bit values (video1.md,
+    /// The residue coder).
+    pub residue_wraps: u64,
 }
 
 impl Stats {
@@ -92,8 +93,8 @@ impl Stats {
         self.put_wraps += y.iter().filter(|v| !(0..=255).contains(*v)).count() as u64;
     }
 
-    pub fn residue(&mut self, r: &[i32; 64]) {
-        self.residue_past_127 += r.iter().filter(|v| v.abs() > 127).count() as u64;
+    pub fn residue(&mut self, wraps: u32) {
+        self.residue_wraps += u64::from(wraps);
     }
 
     /// Merges another decoder's counts (a disc run sums one a file); a new
@@ -118,7 +119,7 @@ impl Stats {
         self.packets_not_ending_at_the_third_plane += other.packets_not_ending_at_the_third_plane;
         self.add_wraps += other.add_wraps;
         self.put_wraps += other.put_wraps;
-        self.residue_past_127 += other.residue_past_127;
+        self.residue_wraps += other.residue_wraps;
     }
 }
 
@@ -172,8 +173,8 @@ impl fmt::Display for Stats {
         )?;
         write!(
             f,
-            "ADD-rule wraps {}, PUT-rule wraps {}, residue values past 127 {}",
-            self.add_wraps, self.put_wraps, self.residue_past_127
+            "ADD-rule wraps {}, PUT-rule wraps {}, residue wraps {}",
+            self.add_wraps, self.put_wraps, self.residue_wraps
         )
     }
 }

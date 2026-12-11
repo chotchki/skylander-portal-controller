@@ -196,8 +196,11 @@ pub struct RunBlock {
 }
 
 /// A residue: the start mask's log2 (0 to 7), the 7-bit budget, and the
-/// values aimed for at NATURAL positions. The writer codes the values as the
-/// page's walk would, stopping where the budget does.
+/// values aimed for at NATURAL positions, magnitudes under `2 << start`. The
+/// writer codes each magnitude's bits and its sign as the page's walk reads
+/// them, stopping where the budget does. A value past 127 doesn't decode to
+/// itself: the decoder keeps signed bytes (video1.md, The residue coder), and
+/// [`residue_stream`] answers what it ends with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Residue {
     pub start: u8,
@@ -801,12 +804,14 @@ pub fn coefficient_stream(w: &mut BitWriter, c: &[i32; 64]) {
 /// The residue coder's encoder (video1.md, The residue coder), after the
 /// 7-bit budget: the start mask, then at each mask the refinements and the
 /// walk, stopping after `budget + 1` updates. Answers the values the decoder
-/// ends with, at natural positions.
-pub fn residue_stream(w: &mut BitWriter, r: &Residue) -> [i32; 64] {
+/// ends with, at natural positions, as the page has them: signed bytes, each
+/// start and refinement wrapped, a refinement moving away from zero as the
+/// byte reads.
+pub fn residue_stream(w: &mut BitWriter, r: &Residue) -> [i8; 64] {
     w.put(3, u32::from(r.start));
     let target: [i32; 64] = r.values.map(i32::from);
     let at = |k: usize| COEF_SCAN[k] as usize;
-    let mut out = [0i32; 64];
+    let mut out = [0i8; 64];
     let mut started: Vec<usize> = Vec::new();
     let mut budget = i32::from(r.budget);
     let mut work = vec![
@@ -821,7 +826,8 @@ pub fn residue_stream(w: &mut BitWriter, r: &Residue) -> [i32; 64] {
             let set = target[p].abs() & mask != 0;
             w.put_bit(set);
             if set {
-                out[p] += if out[p] < 0 { -mask } else { mask };
+                let v = i32::from(out[p]);
+                out[p] = (if v < 0 { v - mask } else { v + mask }) as i8;
                 budget -= 1;
                 if budget < 0 {
                     return out;
@@ -845,7 +851,7 @@ pub fn residue_stream(w: &mut BitWriter, r: &Residue) -> [i32; 64] {
                 let p = at(k);
                 started.push(p);
                 w.put_bit(target[p] < 0);
-                out[p] = if target[p] < 0 { -mask } else { mask };
+                out[p] = (if target[p] < 0 { -mask } else { mask }) as i8;
                 budget -= 1;
                 budget < 0
             };
