@@ -156,7 +156,9 @@ pub fn idct(coef: &[f32; 64], out: &mut [f32; 64]) {
 }
 
 /// `clip8(trunc(v))`, `trunc` toward zero. Rust's `as` truncates and
-/// saturates, so a hostile value past `i32` clips like any other.
+/// saturates, so a hostile value past `i32` clips like any other. Truncation
+/// and flooring part only below 0, where both clip to 0, so either reading of
+/// 5.8 gives these samples.
 #[inline]
 fn clip_trunc(v: f32) -> u8 {
     clip8(v as i32)
@@ -187,6 +189,14 @@ pub fn dc_only(dc: i32) -> i32 {
         12 => 1,
         _ => (dc + 4) / 8,
     }
+}
+
+/// 7.1's last step, `clip8(floor(acc + 0.5))` with the `+ 0.5` in float32:
+/// a sum just under a half can round up in that addition (the largest
+/// float32 under 0.5 plus 0.5 is 1.0).
+#[inline]
+pub fn smooth_round(acc: f32) -> u8 {
+    clip8((acc + 0.5).floor() as i32)
 }
 
 /// `r` of 7.1: `float32(1 / 29032)`, bit pattern 0x381078C5 on the page.
@@ -240,7 +250,7 @@ impl Smoother {
                         acc += w[3 * i + j] * gf[j][i];
                     }
                 }
-                *px = clip8((acc + 0.5).floor() as i32);
+                *px = smooth_round(acc);
             }
         }
     }

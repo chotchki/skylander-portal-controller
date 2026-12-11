@@ -398,6 +398,8 @@ impl State {
                     self.intra_plane(p, q, &mb, from_zero);
                 }
             }
+            // A non-INTRA block's AC count is read by no rule (video2.md
+            // 15.2), so every one is offered with 0.
             MbType::Skip => {
                 let v = self.vectors_skip(geo, &mb);
                 self.compensate(geo, &mb, &v, stats);
@@ -407,16 +409,14 @@ impl State {
                 let d = syntax::vectors(r, mb.first());
                 let v = self.vectors(geo, &mb, d)?;
                 self.compensate(geo, &mb, &v, stats);
-                let mut counts = [0u8; 24];
                 if ty == MbType::Residual {
                     // All three planes, always: no chroma-present bit.
                     for p in 0..3 {
-                        let (q, _) = self.coded_plane(t, r, row, p, true, false, stats)?;
+                        let (q, _) = self.coded_plane(t, r, row, p, true, mb.first(), stats)?;
                         self.residual_plane(p, q, &mb, stats);
                     }
-                    counts = self.count;
                 }
-                offer(&self.cur, &mut self.blocks, mb.x, mb.y, &counts);
+                offer(&self.cur, &mut self.blocks, mb.x, mb.y, &[0; 24]);
             }
         }
         Ok(())
@@ -424,7 +424,8 @@ impl State {
 
     /// Section 5 for plane `p` (0 Y, 1 C1, 2 C2): CBP, quantiser delta, DC
     /// levels (with the slice-start value of an intra plane in the slice's
-    /// first macroblock), then each coded block's AC, dequantised into
+    /// first macroblock, `first`; never a residual one, 5.4), then each coded
+    /// block's AC, dequantised into
     /// `coef`. Answers the plane's quantiser and whether block 0 predicts
     /// from 0 (5.4's `b >= 10`).
     #[allow(clippy::too_many_arguments)]

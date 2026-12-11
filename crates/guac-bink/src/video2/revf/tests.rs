@@ -1230,8 +1230,10 @@ fn each_plane_dequantises_with_its_matrix() {
                 ac: vec![ac(0, false, levels.to_vec())],
                 ..PlaneSpec::dc(6, &[0; 16])
             },
+            // Scan index 3 is position 2, where the chroma matrix and the
+            // residual luma one differ (index 2, position 8, they share).
             PlaneSpec {
-                ac: vec![ac(1, false, vec![(2, 3)])],
+                ac: vec![ac(1, false, vec![(2, 3), (3, 20)])],
                 ..PlaneSpec::dc(4, &[0; 4])
             },
             PlaneSpec::dc(8, &[0; 4]),
@@ -1248,8 +1250,13 @@ fn each_plane_dequantises_with_its_matrix() {
     );
     assert_eq!(
         block_of(&r, 1, 1, 0),
-        page_add_block(128, 0, 2, 4, &F_SCAN_CHROMA, &[(2, 3)]),
+        page_add_block(128, 0, 2, 4, &F_SCAN_CHROMA, &[(2, 3), (3, 20)]),
         "the chroma matrix"
+    );
+    assert_ne!(
+        page_add_block(128, 0, 2, 4, &F_SCAN_CHROMA, &[(2, 3), (3, 20)]),
+        page_add_block(128, 0, 1, 4, &F_SCAN_CHROMA, &[(2, 3), (3, 20)]),
+        "the case parts the two matrices"
     );
     // Block 1 of the luma quadrant, DC 0, no AC: through the transform, 128
     // + (512.5 - 512) truncates to 128.
@@ -1597,11 +1604,22 @@ fn vector_prediction_at_every_place() {
     let mut d = decoder(w, h);
     d.decode_packet(&key(w, h, PLAIN, vec![MbSpec::flat(8, 0, 0, 0); 9]), true)
         .unwrap();
+    // Macroblock 0's deltas put T3 between T0 and T2 for macroblock (0, 1)
+    // (x 32 < 42 < 52, y -16 < -6 < 4 with the start offset).
     let delta = |mb: usize, k: usize| -> [i32; 2] {
+        if mb == 0 {
+            return [[0, 0], [5, 5], [20, 20], [10, 10]][k];
+        }
         let x = ((mb * 13 + k * 5) % 23) as i32 - 11;
-        let y = ((mb * 7 + k * 11) % 19) as i32 - 9;
+        let y = ((mb * 7 + k * 2) % 19) as i32 - 9;
         [x, y]
     };
+    // A frame of other vectors first, so the SKIP's stored zeros are what a
+    // later macroblock reads rather than what was there.
+    let prime = (0..9)
+        .map(|mb| MbSpec::Motion(VectorSpec::deltas([[7 + mb as i32, -5]; 4])))
+        .collect();
+    d.decode_packet(&inter(w, h, PLAIN, prime), false).unwrap();
     let start = |mb: usize| match mb {
         0 => [32, -16],
         6 => [-48, 64],
@@ -1674,6 +1692,18 @@ fn vector_prediction_at_every_place() {
         med(g(2, 1, a), c0, c1) != med(g(1, 2, a), g(1, 3, a), c0)
     });
     assert!(parted, "the case must part the two formulas");
+    // The elsewhere c0, `med(TL3, T2, L1)`, at macroblock (1, 1) or (2, 1)
+    // parts from the same median with T3 in T2's place.
+    let c0_parts = |qx: usize| {
+        (0..2).any(|a| {
+            let (tl3, l1) = (g(qx - 1, 1, a), g(qx - 1, 2, a));
+            med(tl3, g(qx, 1, a), l1) != med(tl3, g(qx + 1, 1, a), l1)
+        })
+    };
+    assert!(c0_parts(2) || c0_parts(4), "the case must part T2 from T3");
+    // Macroblock (0, 1)'s c0 takes T3 as the median, so a formula reading T2
+    // twice would differ.
+    assert_eq!((g(0, 0, 0), g(0, 1, 0), g(1, 1, 0)), (32, 52, 42));
 }
 
 /// MOTION through `g`'s interpolation (6.3): a half-pel horizontal vector
@@ -1883,6 +1913,20 @@ fn the_smoother_on_exact_halves() {
     assert!(parted.iter().all(|&n| n >= 2), "{parted:?} of {halves}");
 }
 
+/// 7.1's last step: `floor(acc + 0.5)` with the addition in float32, so
+/// the largest float32 under 0.5 (0x3effffff) plus 0.5 rounds to 1.0 and
+/// gives 1 where rounding the sum itself gives 0; then the clip.
+#[test]
+fn the_smoothers_last_step() {
+    let under_half = f32::from_bits(0x3eff_ffff);
+    assert_eq!(recon::smooth_round(under_half), 1);
+    assert_eq!(under_half.round(), 0.0, "rounding the sum gives 0");
+    assert_eq!(recon::smooth_round(2.5), 3);
+    assert_eq!(recon::smooth_round(1.499_999_9), 1);
+    assert_eq!(recon::smooth_round(255.5), 255);
+    assert_eq!(recon::smooth_round(-0.6), 0);
+}
+
 /// `floor(acc + 0.5)` and the clip: a flat grid of 1024 is 1024 x 3630 /
 /// 29032 = 128.04, so 128; 2047 is 255.94 + 0.5, 256, clipped to 255; 0 is 0;
 /// 8 is 1.0002 and 4 0.5001, both 1; 3 is 0.375, 0.
@@ -2080,6 +2124,17 @@ fn the_counters_count_what_they_name() {
     assert_eq!(s.dc_only_20, 0);
     assert_eq!(s.vectors_moved, [0, 0]);
     assert_eq!((s.offset_word_mismatches, s.loose_ends), (0, 0));
+    // Two slices: slice 2 on its offset word, then the same packet with its
+    // offset word a word off, which the decode never reads but the counter
+    // sees.
+    let mut d2 = decoder(32, 96);
+    d2.count_into(true);
+    let mut p = key(32, 96, PLAIN, vec![MbSpec::flat(8, 0, 0, 0); 3]);
+    d2.decode_packet(&p, true).unwrap();
+    assert_eq!(d2.stats().unwrap().offset_word_mismatches, 0);
+    p[4] = p[4].wrapping_add(4);
+    d2.decode_packet(&p, true).unwrap();
+    assert_eq!(d2.stats().unwrap().offset_word_mismatches, 1);
     // b >= 10 is counted.
     let mut d = decoder(32, 32);
     d.count_into(true);
