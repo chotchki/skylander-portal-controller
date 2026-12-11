@@ -1,5 +1,6 @@
 //! Bink Audio against stock FFmpeg over every audio track on the discs (AW.9),
-//! and the decoder's speed on one long stereo 48,000 Hz track.
+//! where each track ends against its decoded words (AW.59), and the decoder's
+//! speed on one long stereo 48,000 Hz track.
 //!
 //! `#[ignore]`d: they read the dumps (`GUAC_DUMP_DIRS`, colon-separated) and
 //! run `GUAC_FFMPEG` (default `/opt/homebrew/bin/ffmpeg`), the sound reference
@@ -417,6 +418,134 @@ fn every_audio_track_matches_stock_ffmpeg() {
         // AW.7's walk by content and AW.8's track count.
         assert_eq!((all.files, all.tracks), (495, 4_371));
     }
+}
+
+/// AW.59 (audio.md section 1, Where a track ends): over every disc track,
+/// where the container ends it (`Header::track_length`, the movie's length
+/// rounded down) against its packets' decoded words, summed packet by packet
+/// as audio.md says. The rule's end is never past the words' sum, so a player
+/// never stops past what the packets hold, and the sum is never more than the
+/// page's 1.2 samples past the exact length; the count by how far the sum runs
+/// past the end is what the box's note gives. No FFmpeg: the words and the
+/// header alone, every frame read once.
+#[test]
+#[ignore = "reads every Bink file under GUAC_DUMP_DIRS"]
+fn every_tracks_end_is_the_movies_length_inside_its_decoded_words() {
+    let start = Instant::now();
+    let files = files();
+    assert!(!files.is_empty(), "no Bink file under GUAC_DUMP_DIRS");
+    // Tracks by how far the words' sum runs past the rule's end: 0, 1, 2.
+    let mut past = [0u64; 3];
+    // The largest and smallest of (sum - exact length), in samples, and where.
+    let mut over = (f64::NEG_INFINITY, String::new());
+    let mut under = (f64::INFINITY, String::new());
+    // How far whole blocks run past the rule's end, at most.
+    let mut blocks_past = (0u128, String::new());
+    let mut tracks = 0u64;
+    let mut buf = Vec::new();
+    for file in &files {
+        let mut f = File::open(&file.path).unwrap();
+        let Some(h) = header(&mut f) else {
+            panic!("{}: the header doesn't read", short(&file.path))
+        };
+        let n = h.tracks().len();
+        let mut stated = vec![0u64; n];
+        let mut blocks = vec![0u64; n];
+        let l: Vec<u64> = (0..n).map(|k| block_len(&h, k)).collect();
+        for fr in h.frames() {
+            let fr = fr.unwrap_or_else(|e| panic!("{}: {e}", file.path.display()));
+            buf.clear();
+            f.seek(SeekFrom::Start(fr.range.start)).unwrap();
+            (&mut f)
+                .take(fr.range.end - fr.range.start)
+                .read_to_end(&mut buf)
+                .unwrap();
+            let parts = h.split_frame(fr.index, &buf).unwrap();
+            for (k, t) in h.tracks().iter().enumerate() {
+                if let Some(p) = parts.audio(k) {
+                    let c = u64::from(t.channels());
+                    let decoded = u64::from(p.decoded_bytes());
+                    stated[k] += decoded / (2 * c);
+                    // audio.md section 9, check 3: the blocks a packet holds.
+                    blocks[k] += decoded.div_ceil(2 * c * l[k]);
+                }
+            }
+        }
+        let (num, den) = h.rate();
+        for (k, t) in h.tracks().iter().enumerate() {
+            tracks += 1;
+            let at = format!("{} track {k}", short(&file.path));
+            let end = h.track_length(t);
+            let sum = u128::from(stated[k]);
+            assert!(
+                end <= sum,
+                "{at}: ends at {end}, past its decoded words' {sum}"
+            );
+            let by = usize::try_from(sum - end).unwrap();
+            assert!(by < past.len(), "{at}: the words run {by} past the end");
+            past[by] += 1;
+            // sum - frames · rate · den / num, as a fraction over num.
+            let exact_x_num =
+                u128::from(h.frame_count()) * u128::from(t.sample_rate()) * u128::from(den);
+            let diff = (sum * u128::from(num)) as f64 - exact_x_num as f64;
+            let diff = diff / f64::from(num);
+            // 1.2 samples: 5 · (sum · num - exact · num) <= 6 · num.
+            assert!(
+                5 * (sum * u128::from(num)) <= 5 * exact_x_num + 6 * u128::from(num),
+                "{at}: the words' sum is {diff} past the exact length"
+            );
+            if diff > over.0 {
+                over = (diff, at.clone());
+            }
+            if diff < under.0 {
+                under = (diff, at.clone());
+            }
+            let whole = u128::from(blocks[k]) * u128::from(l[k]);
+            assert!(
+                whole >= end,
+                "{at}: whole blocks end at {whole}, before {end}"
+            );
+            if whole - end > blocks_past.0 {
+                blocks_past = (whole - end, at);
+            }
+        }
+    }
+    println!(
+        "{} files, {tracks} tracks: the decoded words' sum equals the movie-length end on {}, \
+         1 past it on {}, 2 past on {}; sum less the exact length from {:.3} ({}) to {:.3} ({}); \
+         whole blocks at most {} past the end ({}); {:.1} s",
+        files.len(),
+        past[0],
+        past[1],
+        past[2],
+        under.0,
+        under.1,
+        over.0,
+        over.1,
+        blocks_past.0,
+        blocks_past.1,
+        start.elapsed().as_secs_f64()
+    );
+    if std::env::var("GUAC_BINK_ONLY")
+        .unwrap_or_default()
+        .is_empty()
+    {
+        assert_eq!(tracks, 4_371);
+    }
+}
+
+/// `L`, samples a channel a block, for track `k` (audio.md section 2).
+fn block_len(h: &Header, k: usize) -> u64 {
+    let t = &h.tracks()[k];
+    guac_bink::audio_dct::TrackParams::new(
+        h.family(),
+        h.revision(),
+        t.sample_rate(),
+        t.flags(),
+        t.largest_decoded_packet(),
+    )
+    .unwrap_or_else(|e| panic!("track {k}: {e}"))
+    .block_len() as u64
 }
 
 /// The header from a prefix, read longer as the reader asks; `None` when

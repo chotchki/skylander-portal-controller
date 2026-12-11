@@ -8,11 +8,12 @@
 //! the adapter at the bottom implements the trait.
 //!
 //! Output is whole blocks: `L` samples a channel each, interleaved left first,
-//! in the reference's float scale and unclipped. The last packet of a track
-//! states fewer samples than its blocks hold (audio.md section 1); trimming to
-//! that is a player's choice (the page's first OPEN), so the decoder keeps the
-//! running total of the stated counts ([`Decoder::stated_samples`]) instead of
-//! cutting.
+//! in the reference's float scale and unclipped, as FFmpeg's (the pass
+//! compares those). A player stops a track at the movie's length,
+//! [`crate::Header::track_length`] (audio.md section 1, Where a track ends).
+//! The decoder keeps a different fact, the running total of the packets'
+//! decoded words ([`Decoder::stated_samples`]): the track's clock, where the
+//! next packet's first sample plays.
 
 use crate::audio::AudioDecoder;
 use crate::bits::BitReader;
@@ -420,10 +421,10 @@ impl Decoder {
 
     /// Samples a channel the packets accepted since open or the last
     /// [`reset`](Self::reset) state by their decoded words: each packet's
-    /// `decoded / (2·C)` rounded down, then summed (section 1). The
-    /// output runs in whole blocks, so it passes this by up to `L − 1`
-    /// samples a channel at a track's end; a player that stops where RAD does
-    /// trims to it.
+    /// `decoded / (2·C)` rounded down, then summed (section 1). The track's
+    /// clock: the next packet's first sample. Not where the track ends, which
+    /// is [`crate::Header::track_length`]; on the discs this total is that
+    /// length or 1 to 2 samples past it.
     pub fn stated_samples(&self) -> u64 {
         self.stated
     }

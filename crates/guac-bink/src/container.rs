@@ -610,6 +610,21 @@ impl Header {
         self.frame_time(self.frame_count)
     }
 
+    /// Where a player stops `track`: the movie's length at the track's rate in
+    /// samples a channel, `⌊frames · rate · den / num⌋`, where RAD's converter
+    /// ends a track (audio.md section 1, Where a track ends).
+    ///
+    /// Not the decoded words' sum
+    /// ([`AudioDecoder::stated_samples`](crate::AudioDecoder::stated_samples)),
+    /// the track's clock, which on the discs is this or 1 to 2 samples past it.
+    ///
+    /// `u128`: an accepted header can state about 2.8 · 10^20 (a million frames
+    /// at 65,535 Hz and a rate of 1 / (2^32 − 1)); the product stays under 2^68.
+    pub fn track_length(&self, track: &Track) -> u128 {
+        u128::from(self.frame_count) * u128::from(track.sample_rate()) * u128::from(self.rate_den)
+            / u128::from(self.rate_num)
+    }
+
     /// Splits frame `i`'s bytes (exactly [`frame_range`](Self::frame_range)'s
     /// length) into one optional audio packet a track and the video packet
     /// (container.md, A frame). Fewer bytes than the range is a cut-off file
@@ -1056,6 +1071,69 @@ mod tests {
             (t.numerator(), t.denominator()),
             (u64::from(u32::MAX).pow(2), 1)
         );
+    }
+
+    /// AW.59, audio.md section 1 (Where a track ends): a track ends at
+    /// `⌊frames · rate · den / num⌋` samples a channel, each track at its own
+    /// rate. Worked by hand at rates that aren't round, where rounding to
+    /// nearest or up, or dividing before the track's rate, lands elsewhere.
+    #[test]
+    fn a_track_ends_at_the_movies_length_at_its_rate_rounded_down() {
+        // Eruptor's intro, 1,087,911 / 33,250 fps, 363 frames: 363 · 33,250 /
+        // 1,087,911 s is 11.0943 s. At 48,000 Hz 532,532.53; at 44,100 Hz
+        // 489,264.26; at 32,000 Hz 355,021.69 (nearest would be 355,022).
+        let mut m = Movie::new(Family::Bink1, b'i', 32, 32)
+            .rate(1_087_911, 33_250)
+            .track(TrackSpec::new(0x5000, 48_000, 0, 8))
+            .track(TrackSpec::new(0x7000, 44_100, 1, 8))
+            .track(TrackSpec::new(0x7000, 32_000, 2, 8));
+        m.frames = (0..363)
+            .map(|i| FrameSpec::new(i == 0, vec![], vec![0; 4]))
+            .collect();
+        let h = read_ok(&m.build());
+        let ends: Vec<u128> = h.tracks().iter().map(|t| h.track_length(t)).collect();
+        assert_eq!(ends, [532_532, 489_264, 355_021]);
+        // 30,000 / 1,001 fps at 48,000 Hz is 1,601.6 samples a frame: one
+        // frame ends at 1,601 (not 1,602), two at 3,203 (3,203.2, not 3,204),
+        // five at exactly 8,008.
+        for (frames, want) in [(1, 1_601), (2, 3_203), (5, 8_008)] {
+            let mut m = Movie::new(Family::Bink2, b'g', 32, 32)
+                .rate(30_000, 1_001)
+                .track(TrackSpec::new(0x5000, 48_000, 0, 8));
+            m.frames = (0..frames)
+                .map(|i| FrameSpec::new(i == 0, vec![], vec![0; 4]))
+                .collect();
+            let h = read_ok(&m.build());
+            assert_eq!(h.track_length(&h.tracks()[0]), want, "{frames} frames");
+        }
+    }
+
+    /// AW.59: at the header's bounds, a million frames of a 65,535 Hz track
+    /// at a rate of 1 / (2^32 − 1) end at 281,470,681,677,825,000,000 samples
+    /// (68 bits, past `u64`) and at (2^32 − 1) / 1 at 15; a track the header
+    /// gives a rate of 0 ends at 0.
+    #[test]
+    fn a_tracks_end_is_exact_at_the_headers_bounds() {
+        let mut m = Movie::new(Family::Bink2, b'g', 16, 16)
+            .track(TrackSpec::new(0x5000, 65_535, 0, 8))
+            .track(TrackSpec::new(0x5000, 0, 1, 8));
+        m.frames = (0..MAX_FRAMES)
+            .map(|i| FrameSpec::new(i == 0, vec![], vec![0; 4]))
+            .collect();
+        let mut bytes = m.build();
+        for (num, den, want) in [
+            (1, u32::MAX, 281_470_681_677_825_000_000u128),
+            (u32::MAX, 1, 15),
+            (1, 1, 65_535_000_000),
+        ] {
+            put_u32(&mut bytes, AT_RATE_NUM, num);
+            put_u32(&mut bytes, AT_RATE_DEN, den);
+            let h = read_ok(&bytes);
+            assert_eq!(h.frame_count(), MAX_FRAMES);
+            assert_eq!(h.track_length(&h.tracks()[0]), want, "{num} / {den}");
+            assert_eq!(h.track_length(&h.tracks()[1]), 0, "{num} / {den}");
+        }
+        assert!(281_470_681_677_825_000_000u128 > u128::from(u64::MAX));
     }
 
     #[test]

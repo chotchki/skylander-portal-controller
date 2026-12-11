@@ -33,8 +33,10 @@ pub trait AudioDecoder: Send {
     fn reset(&mut self);
 
     /// Samples a channel the packets decoded since open or the last reset
-    /// state they hold. Output comes in whole blocks and can run past this at
-    /// a track's end; a player that stops where the track says trims to it.
+    /// state they hold: the track's clock, where the next packet's first
+    /// sample plays (audio.md section 1). A player stops the track at
+    /// [`Header::track_length`] instead, which this can pass by a sample or
+    /// two; the output, in whole blocks, by up to a block.
     fn stated_samples(&self) -> u64;
 }
 
