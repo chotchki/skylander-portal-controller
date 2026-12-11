@@ -33,7 +33,10 @@ ByroRedux) plus the patch's revision switches, and this page checked them by dec
 prototype written from it ([section 19](#19-verification-record)) against two black boxes: a librempeg build of
 ffmpeg (planes, compared bit for bit) and RAD's own converter (RGB only, so compared to within its colour
 conversion: a frame decoded right sits at a largest channel difference of 2). Where the prototype, librempeg and
-ByroRedux disagree, RAD's output decided, and the page says so at the rule.
+ByroRedux disagree, RAD's output decided, and the page says so at the rule. librempeg is wrong in three known places,
+each named at its rule with the experiment that pins it: the 32 x 32 `g` file ([6.3](#63-slices), V8), the last edge
+line of the 576-line `i` files ([15.5](#155-edge-maps), V14) and odd vertical vectors in `g`'s padding quadrants
+([13.4](#134-vectors-that-leave-the-picture), V18). Everywhere else its planes are the bit-for-bit measure.
 
 ## 1. Conventions
 
@@ -167,6 +170,13 @@ the packet and 4-aligned `[probe:V3]`, and every frame decoded here started slic
 `[probe:V4,V5]`. Use them to start slices in parallel (checking each start afterwards, as ByroRedux does
 `[byroredux:STATE]`) and as a desync alarm.
 
+"The next 32-bit boundary" means AT OR AFTER: with `end` the position just past the previous slice's last bit, the
+next slice starts at `(end + 31) & ~31`. A slice that ends exactly on a multiple of 32 is followed directly by the
+next one, with no padding bits and no padding word between them. ByroRedux aligns this way
+`[byroredux:src/bits.rs]` and found that padding inserted between the slices breaks slice 2 in the DLL
+`[byroredux:P22]`. On the discs, every frame decoded here whose slice 1 ended exactly on a multiple of 32 (24
+frames, 11 `g` and 13 `i`) has its offset word naming that same byte, never the word after it `[probe:V17]`.
+
 ### 6.2 Frame flags
 
 | Bit | Meaning | Revisions | Source |
@@ -176,7 +186,7 @@ the packet and 4-aligned `[probe:V3]`, and every frame decoded here started slic
 | 14 | no edge filtering across vertical block edges, both stages ([14](#14-the-residual-edge-filter), [15.4](#154-the-frame-edge-filter)) | g, i | `[byroredux:P31]` `[koala:SPEC §4.10]` |
 | 15 | no edge filtering across horizontal block edges, both stages | g, i | same |
 | 16 | edge maps precede slice 1 ([15.5](#155-edge-maps)) | i (and j) | `[byroredux:P32]` (j) `[ffmpeg-devel:bink2.c]` `[koala:SPEC §3.3]` `[probe:V5]` |
-| 17 | vectors leaving the picture are clamped ([13.4](#134-vectors-that-leave-the-picture)) | i (and j) | `[byroredux:P30]` (j) `[probe:V16]`; see the `OPEN:` there |
+| 17 | vectors leaving the picture are clamped ([13.4](#134-vectors-that-leave-the-picture)); without it, the `g` rule | i (and j) | `[byroredux:P30]` (j) `[probe:V16]`; see the `OPEN:` there |
 | 18 | `j` only: no residual edge filter, no luma CBP codebook bit when the CBP is 0, a wider residual DC range | j | `[byroredux:P30]`. The patch and koala tie the CBP rule to this bit instead of the revision. Never set on the discs |
 
 What the discs carry, every frame of every file `[probe:V2]`:
@@ -221,10 +231,10 @@ A slice is a band of whole MB rows decoded with fresh state ([section 7](#7-stat
   (34 rows: 9, 9, 8, 8) `[byroredux:P30]`. A slice with no rows (possible with large S on short pictures)
   reads nothing and takes no alignment `[byroredux:src/lib.rs]`.
 - Slice 1 starts at byte 4*S, after the edge maps if there are any; later slices start on the 32-bit
-  boundary of 6.1 (4*S is a multiple of 4, so the boundary is the same counted from the packet or from the
-  bitstream start). The bits up to the boundary are padding.
-- A picture smaller than a slice, worked through on the discs' 32 x 32 `KB2g` file (the one place the reference
-  binary is wrong on `g`): PW = PH = H16 = 32, one MB. Two packet words, the second 0; one slice of one row, so no
+  boundary of 6.1, at or after the previous slice's end (4*S is a multiple of 4, so the boundary is the same
+  counted from the packet or from the bitstream start). The bits up to the boundary, 0 to 31 of them, are padding.
+- A picture smaller than a slice, worked through on the discs' 32 x 32 `KB2g` file (the reference binary's first fault,
+  6.1): PW = PH = H16 = 32, one MB. Two packet words, the second 0; one slice of one row, so no
   alignment and no second slice; MB data from bit 64. Every vector bound is N = 32 (whole pel valid for
   s in 0..16, half pel for 2..12, 13.4). The filters still run over the whole 32 x 32 (vertical edges at x = 8, 16,
   24; horizontal ones at y = 8, 16, 24, all above H16). Keyframes are 38 bits, inter frames one 3-bit SKIP, and the
@@ -643,6 +653,18 @@ m' = 2*(s - p0), plus 1 where the half pel is kept
 ```
 Each axis is adjusted on its own and the other keeps its filter.
 
+This is RAD's rule for every quadrant, the ones wholly below H16 included, and it is where the reference binary's
+third fault sits. In a quadrant wholly below H16 (y0 >= H16, padding only) whose vertical component is odd with
+s = N-19, the reference keeps the coded vector, half pel at N-19, where this rule moves the start to N-21 at whole
+pel. Visible quadrants it adjusts by the rule, s = N-19 included (V18 counts them), and none of the 14 files
+counted codes a padding quadrant's odd start past N-19 or under 2, so that one case is the whole fault there (what
+the reference does past N-19 is unseen). The quadrant is never shown, but its pixels reach the last visible block
+row through the offered DCs (11.4), the intra DCs predicted from them (11.2) and the smoother's row below (15.3).
+The reference's bottom MB row then drifts 1 to 8 levels from RAD's, from the first frame where such a quadrant sits
+beside a flat intra block, and motion can carry the drift up the picture later; the page's rule stays at RAD's
+floor there `[probe:V18]`. A decoder follows the rule. To compare a `g` file with the reference binary, reproduce
+the fault behind a test-only switch, as for 15.5's.
+
 **`i`**: frame flag 17, set on every `KB2i` frame `[probe:V2]`, replaces the `g` rule by a clamp that keeps the
 half pel; ByroRedux measured that meaning on `j` `[byroredux:P30]`:
 ```
@@ -650,6 +672,10 @@ m even:  s = clamp(s, 0, N-16)
 m odd:   s = clamp(s, 2, N-19)                // where the 6-tap filter stays inside
 m' = 2*(s - p0) + (m & 1)
 ```
+An `i` frame WITHOUT flag 17 takes the `g` rule above: ByroRedux separated bits 17 and 18 on `j` by decoding the
+same streams under frame flags 0x02000, 0x22000, 0x42000 and 0x62000, and only bit 17 switches the DLL from P22's
+rule to the clamp `[byroredux:P30, src/lib.rs]`. That branch never runs on the discs; it rests on the `j` measurement
+exactly as the clamp does.
 Measured on `j` only `[byroredux:P30]`; for `i` the evidence is indirect but consistent. The `g` DLL ignores the flag
 in `g` files, yet `i` sets it on every frame. On the discs' `i` files nearly every vector the rule moves belongs to a
 quadrant wholly below H16 (2,714 in 60 frames of a 720-line clip, none in a visible quadrant), and the two rules
@@ -756,8 +782,11 @@ The result is both the output and the next frame's reference.
 For every 8 x 8 block of every plane, record while decoding:
 
 - **intra**: the block belongs to an INTRA MB (every block of a keyframe).
-- **n**, the AC count: for INTRA, the number of AC levels read for the block (0 when its CBP bit is clear); for
-  RESIDUAL, the same for its residual (0 for an uncoded chroma plane); for SKIP and MOTION, 0.
+- **n**, the AC count, for INTRA blocks: the number of AC levels read for the block (0 when its CBP bit is
+  clear). Only an intra block's n is ever read (15.3, and both intra rows of 15.4's table); section 14's residual
+  edge filter counts the RESIDUAL MB's own blocks while that MB decodes. A SKIP, MOTION or RESIDUAL block's n is
+  read by no rule, so a decoder may leave it at any value (ByroRedux stores the residual's count there and never
+  reads it back `[byroredux:src/filters.rs]`).
 - **dc**: INTRA, the final clamped DC (11.2); otherwise the offered DC (11.4).
 - the **vector** of its quadrant (Y block (bx, by) -> quadrant (bx >> 1, by >> 1); chroma block (bx, by) ->
   quadrant (bx, by)): the coded vector of 13.2, (0, 0) for SKIP. Never read for INTRA blocks.
@@ -858,8 +887,12 @@ length with under 4 lines left) `[koala:SPEC §3.3]`. `off = 1` means the edge l
 
 The map's last line follows its flag like every other, even where it is the plane's last horizontal edge (H16 = PH,
 the 1024 x 576 files: line 71 at y = 568). That case is the one place the reference binary goes wrong on `KB2i`: it
-filters that line whatever the flag says. On the three 576-line files decoded here, a decode that follows the flag
-sits at RAD's conversion floor on every frame compared (`sky3_outro` 121 of 121, `hub02_introa` 60 of 60,
+filters that line whatever the flag says. It is a LUMA fault only: line n-1 = 71 is odd and chroma reads only even
+lines (`off[2*i]`), so no chroma edge sits on it, and chroma's last mapped edge (line 70, chroma y = 280) follows its
+flag in the reference binary too. The prototype's switch (`--mapvariant=hlaston`) moves only the luma map's last line
+`[probe:V14]`, and the decoder lane's test-only switch, the luma edge at y = 568 alone, reproduced the reference
+binary on all 154 of the 576-line files, 180,867 frames (openspec AW.12). On the three 576-line files decoded here,
+a decode that follows the flag sits at RAD's conversion floor on every frame compared (`sky3_outro` 121 of 121, `hub02_introa` 60 of 60,
 `c510_bossoutro` 80 of 80, frames 0-39 and 120-159), while the same decode with the reference binary's behaviour
 reproduces the reference binary bit for bit (241 of 241 frames) and leaves RAD's floor in 118 of the 221 frames
 compared (errors up to 29) `[probe:V14,V15]`. That is the 1024 x 576 drift the reference lane measured between
@@ -941,9 +974,10 @@ floor" is strong evidence, not bit-exactness; the plane comparisons are bit-exac
   frames, `soul_gem_miner_mix_360` (1280 x 720) 40 of 40, `outlands01_outro` (1040 x 620) 114 of 122; `KB2i`
   `atvinewlogo_640` 40 of 40, `soulgem_460` 60 of 60 (Trap Team, extra word 0x02040300) and
   `cyos_class_preview_doubler` 60 of 60 (Imaginators, 0x02040c00), all 1280 x 720. The exceptions are the
-  reference binary's errors, not ours: `outlands01_outro` frames 91-98 (64 chroma samples one level apart) are
-  where the reference binary leaves RAD's floor and the prototype doesn't (V15), and the 1024 x 576 files of V14.
-  The 32 x 32 `pvploading` is V8.
+  reference binary's errors, not ours: `outlands01_outro` frames 91-98 (64 chroma samples one level apart) are its
+  padding-quadrant fault (V18), where it leaves RAD's floor and the prototype doesn't (V15); the 1024 x 576 files
+  are V14's and the 32 x 32 `pvploading` is V8's. The other `g` runs here ended before that fault first shows
+  (`soul_gem_miner_mix_360` at frame 110, `brn1_outro` never), which is why they read as exact.
 - **V6 CBP codebook bit in `i`**: the `j` variant (no bit when the CBP is 0) on the `sky3_outro` keyframe reaches a
   quantiser of 49 inside slice 1, a desync; the always-read rule ends slice 1 on its offset word and matches the
   reference binary on every pixel.
@@ -983,14 +1017,47 @@ floor" is strong evidence, not bit-exactness; the plane comparisons are bit-exac
   Decoded with the `g` rule instead, frame 18 leaves the reference binary (23 pixels in rows 718-719) and RAD's floor
   (largest difference 3). On `sky3_outro` (no padding) no vector ever leaves the picture: 518,808 adjustments
   computed, none moved.
+- **V17 a slice that ends on a boundary** (`proto_s.py`, a parse-only copy of the prototype, in
+  `bink-ref/notes/clarify-v2/`): every frame of `cyos_class_preview_doubler` (268) and `sky3_outro` (121), both
+  `KB2i`, and of `soul_gem_scorpion_mix_360` (347) and `outlands01_outro` (122), both `KB2g`. Slice 1 ended exactly
+  on a multiple of 32 bits in 24 of the 858 frames (7, 6, 7 and 4); in all 24 the offset word names that boundary's
+  byte, and slice 2 decodes from there to the packet's end like every other frame.
+- **V18 the reference binary's padding-quadrant fault** (`proto_c.py`, the prototype with `--pady=` variants, and
+  `proto_v.py`, a parse-only vector count, both in `bink-ref/notes/clarify-v2/`). The decoder lane found 70 of the 72
+  `KB2g` files leaving the reference binary after frame 0, first in the bottom MB row (openspec AW.12). The
+  prototype leaves it at the same frame and sample on each file tried: `soul_gem_cowboy_mix_360` frame 15 Y
+  (438, 713), `soul_gem_dunebug_mix_360` 13 U (549, 358), `soul_gem_windup_mix_360` 14 U (340, 359), `fg1_outro` 6 U
+  (518, 305), `ww3_outro` 9 U (494, 307), `outlands01_outro_outlands02` 8 Y (217, 618). In cowboy's frame 15 the
+  cause is one RESIDUAL MB, (11, 22): its quadrant 3 (y0 = 720 = H16) codes m = -37, so s = 701 = N-19, which 13.4
+  moves to 699 at whole pel; the INTRA MBs right of it predict their padding blocks' DCs from its offered DCs, and
+  the smoother of block row 89 reads those. Keeping a padding quadrant's odd vertical vector as coded at s = N-19
+  reproduces the reference binary bit for bit on whole files (`fg1_outro` 297 of 297 frames, `soul_gem_cowboy_mix_360`
+  358 of 358, `soul_gem_dunebug_mix_360` 348 of 348, `outlands01_outro` 122 of 122, its frames 91-98 included) and
+  on runs (`tt_outro` 0-720, `ww3_outro` and `outlands01_outro_outlands02` 0-14, `soul_gem_windup_mix_360` 0-20).
+  `tt_outro`, the one file whose first difference is not in the bottom MB row, is the same fault carried up by
+  motion: by the rule the prototype leaves the reference binary at frame 709, Y (613, 558) in MB row 17, exactly
+  where the lane's decode does, and with the fault reproduced it stays equal through frame 720.
+  What fails: N-20 at half pel instead (cowboy at frame 15, dunebug at 13); leaving even components of padding
+  quadrants unmoved as well (cowboy at 14: the reference binary moves SKIP's (0, 0) up to N-16 as the rule does);
+  the change applied to visible quadrants too (cowboy at frame 2). Counted over every frame of 14 `KB2g` files
+  (11,009 frames, parse only): 3,467 odd vertical components at s = N-19 in padding quadrants and 10,195 in visible
+  ones, none past N-19 or under 2 in a padding quadrant, so keeping, clamping to N-19 and the `i` clamp all give the
+  same planes here. In every one of those files the first padding event comes at or before the lane's first
+  difference (cowboy 15 and 15, `fg1_outro` 3 and 6, `tt_outro` 8 and 709, `soul_gem_miner_mix_360` 14 and 110),
+  and `brn1_outro`, never different, has 45 that never reach a visible pixel. Against RAD (the decoder lane's judge,
+  openspec AW.13 and AW.90, 10 whole files, 3,066 frames): the page's rule stays at the floor on all 10, and the
+  reference binary leaves it on 7 (`fg1_outro` from frame 129, 167 frames, largest difference 8; cowboy from frame 15,
+  5; `soul_gem_dunebug_mix_360` from 119, 15 frames, 4).
 
 ## 20. Open items, ranked
 
 Everything that bit the decodes here is settled above; what is left, most likely to bite first:
 
-1. `OPEN:` one-level errors below the RGB floor. RAD writes no planes, so the `KB2i` 1024 x 576 files (154 of them)
-   and the `KB2g` 1040 x 620 ones are checked against RAD only to within its colour conversion. A plane-exact RAD
-   comparison (its DLL through the exported API, as ByroRedux does) would close it. Until then the practical
+1. `OPEN:` one-level errors below the RGB floor. RAD writes no planes, so the two rules where the reference binary
+   is wrong, the last edge line at 576 (15.5, V14) and the padding quadrants of `g` (13.4, V18), are checked against
+   RAD only to within its colour conversion; the rest is checked bit for bit against the reference binary with
+   those two faults reproduced (all 272 `i` files, openspec AW.12; for `g` the files of V18 so far). A plane-exact
+   RAD comparison (its DLL through the exported API, as ByroRedux does) would close it. Until then the practical
    target is the prototype's planes, with RAD's floor as the alarm: run
    `guacamole-research/bink-ref/notes/video2-probes/proto.py <file> <first> <count> <out.yuv>` as a black box (its
    defaults are this page's rules; it writes visible `yuv420p`), not as source to read.

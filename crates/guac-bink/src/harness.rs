@@ -215,6 +215,9 @@ pub struct Options {
     /// How long the reference may write nothing, or linger once its output
     /// ends, before it is stopped and the run answers that it stalled.
     pub stall: Duration,
+    /// Video only: decode and compare the keyframes alone, each from no
+    /// reference, reading past the reference's other frames.
+    pub keyframes_only: bool,
 }
 
 impl Default for Options {
@@ -227,6 +230,7 @@ impl Default for Options {
             tolerance: DEFAULT_TOLERANCE,
             head_tolerance: DEFAULT_HEAD_TOLERANCE,
             stall: DEFAULT_STALL,
+            keyframes_only: false,
         }
     }
 }
@@ -1152,10 +1156,10 @@ fn run_video(
     };
     let mut theirs = vec![0u8; layout.frame_len()];
     for i in 0..want {
+        let keyframe = movie.header.is_keyframe(i) == Some(true);
+        let ours_now = keyframe || !opts.keyframes_only;
         let frame = match ours.as_mut() {
-            None => None,
-            Some(decoder) => {
-                let keyframe = movie.header.is_keyframe(i) == Some(true);
+            Some(decoder) if ours_now => {
                 let parts = match movie.frame(i) {
                     Ok(p) => p,
                     Err(Stop::Io(e)) => return VideoOutcome::Io(e),
@@ -1166,6 +1170,7 @@ fn run_video(
                     Err(e) => return VideoOutcome::Ours(e.in_frame(i)),
                 }
             }
+            _ => None,
         };
         let got = match reference.read_full(&mut theirs) {
             Ok(n) => n,
@@ -1200,7 +1205,9 @@ fn run_video(
                 Ok(_) => {}
             }
         }
-        report.compared += 1;
+        if ours_now || ours.is_none() {
+            report.compared += 1;
+        }
     }
     let done = |stopped| {
         if opts.reference_only {
@@ -1661,6 +1668,43 @@ mod tests {
             BINK2_KEY => Some("/y/librempeg".into()),
             _ => None,
         }
+    }
+
+    /// Keyframes only: frames 0 and 3 are decoded and compared, the others
+    /// read past, so a reference wrong everywhere else still compares equal.
+    #[test]
+    fn keyframes_only_compares_the_keyframes_alone() {
+        let mut seeds = SEEDS;
+        for i in [1, 2, 4] {
+            seeds[i] = 99;
+        }
+        let (_s, movie, mut opts) = setup(&reference_frames(&seeds));
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        assert!(
+            matches!(r.outcome, VideoOutcome::Differs { frame: 1, .. }),
+            "{}",
+            r.line("m")
+        );
+        opts.keyframes_only = true;
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        assert_eq!(
+            r.outcome,
+            VideoOutcome::Equal { stopped: false },
+            "{}",
+            r.line("m")
+        );
+        assert_eq!(r.compared, 2);
+        // A wrong keyframe is still found.
+        seeds[3] = 99;
+        let (_s, movie, mut opts) = setup(&reference_frames(&seeds));
+        opts.keyframes_only = true;
+        let r = compare_video_with(&movie, &opts, &open_fake);
+        assert!(
+            matches!(r.outcome, VideoOutcome::Differs { frame: 3, .. }),
+            "{}",
+            r.line("m")
+        );
+        assert_eq!(r.compared, 1);
     }
 
     #[test]

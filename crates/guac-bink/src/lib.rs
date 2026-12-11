@@ -42,6 +42,7 @@ pub mod harness;
 pub mod tables;
 pub mod video;
 pub mod video1;
+pub mod video2;
 
 pub use audio::AudioDecoder;
 pub use container::{AudioPacket, FrameEntry, FrameParts, Header, Seconds, Track};

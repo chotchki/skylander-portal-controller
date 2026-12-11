@@ -1,0 +1,380 @@
+//! Motion compensation: the edge rules for vectors leaving the picture
+//! (section 13.4), luma's six-tap half-pel filter (13.5) and chroma's bilinear
+//! quarter-pel one (13.6), reading the reference plane with every coordinate
+//! clamped into it.
+
+use super::recon::clip8;
+
+/// The `g` rule of 13.4 on one axis: `p0` the quadrant's luma origin, `m` the
+/// component in half pels, `n` the axis bound (PW across, H16 down). Answers
+/// the adjusted component. A negative start fails the range test as an
+/// unsigned compare would, so it lands at the far end.
+pub fn adjust_g(p0: i64, m: i64, n: i64) -> i64 {
+    let s = p0 + (m >> 1);
+    if m & 1 == 0 {
+        if (0..=n - 16).contains(&s) {
+            m
+        } else {
+            2 * (n - 16 - p0)
+        }
+    } else if (2..=n - 20).contains(&s) {
+        m
+    } else if s == 0 || s == 1 {
+        // whole pel at 2: the half-pel filter is dropped on this axis only
+        2 * (2 - p0)
+    } else {
+        2 * (n - 21 - p0)
+    }
+}
+
+/// The reference binary's padding-quadrant fault (13.4, V18), for comparing
+/// with it only: the vertical axis of a `g` quadrant wholly below H16 keeps
+/// an odd component whose start is exactly N-19, where the rule moves it to
+/// N-21 at whole pel. Every other component takes the rule: the page saw no
+/// odd padding start past N-19 or under 2, so it says nothing of those.
+pub fn adjust_g_padding_fault(p0: i64, m: i64, n: i64) -> i64 {
+    if m & 1 == 1 && p0 + (m >> 1) == n - 19 {
+        m
+    } else {
+        adjust_g(p0, m, n)
+    }
+}
+
+/// The flag-17 clamp of 13.4 (revision `i`): the start clamped, the half pel
+/// kept. `clamp` is section 1's, `min(max(v, lo), hi)`, so a bound under the
+/// floor (an axis under 19 pixels) wins.
+pub fn adjust_clamp(p0: i64, m: i64, n: i64) -> i64 {
+    let s = p0 + (m >> 1);
+    if m & 1 == 0 {
+        2 * (s.max(0).min(n - 16) - p0)
+    } else {
+        2 * (s.max(2).min(n - 19) - p0) + 1
+    }
+}
+
+/// A rectangle of the reference plane starting at (`x0`, `y0`), every read
+/// outside the plane taking the nearest pixel (13.4's last paragraph).
+fn window<const W: usize, const H: usize>(
+    src: &[u8],
+    stride: usize,
+    rows: usize,
+    x0: i64,
+    y0: i64,
+) -> [[u8; W]; H] {
+    let mut out = [[0u8; W]; H];
+    let (sw, sh) = (stride as i64, rows as i64);
+    let inside = x0 >= 0 && y0 >= 0 && x0 + W as i64 <= sw && y0 + H as i64 <= sh;
+    for (j, row) in out.iter_mut().enumerate() {
+        let y = (y0 + j as i64).clamp(0, sh - 1) as usize;
+        let line = &src[y * stride..y * stride + stride];
+        if inside {
+            row.copy_from_slice(&line[x0 as usize..x0 as usize + W]);
+        } else {
+            for (i, v) in row.iter_mut().enumerate() {
+                *v = line[(x0 + i as i64).clamp(0, sw - 1) as usize];
+            }
+        }
+    }
+    out
+}
+
+/// 13.5's six-tap filter between `c` and `d`: a halfway sum rounds up when
+/// c + d is even and down when it is odd. Unclamped.
+#[inline(always)]
+pub fn six_tap(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) -> i32 {
+    (a - 4 * b + 19 * c + 19 * d - 4 * e + f + 16 - ((c + d) & 1)) >> 5
+}
+
+/// One quadrant's 16 by 16 luma prediction (13.5) into `dst` at its own
+/// stride, from source start (`sx`, `sy`) with half-pel fractions `fx`, `fy`.
+#[allow(clippy::too_many_arguments)]
+pub fn luma(
+    dst: &mut [u8],
+    dst_stride: usize,
+    src: &[u8],
+    stride: usize,
+    rows: usize,
+    sx: i64,
+    sy: i64,
+    fx: bool,
+    fy: bool,
+) {
+    let win = window::<21, 21>(src, stride, rows, sx - 2, sy - 2);
+    let px = |x: usize, y: usize| i32::from(win[y][x]);
+    match (fx, fy) {
+        (false, false) => {
+            for y in 0..16 {
+                dst[y * dst_stride..y * dst_stride + 16].copy_from_slice(&win[y + 2][2..18]);
+            }
+        }
+        (true, false) => {
+            for y in 0..16 {
+                for x in 0..16 {
+                    let r = y + 2;
+                    let v = six_tap(
+                        px(x, r),
+                        px(x + 1, r),
+                        px(x + 2, r),
+                        px(x + 3, r),
+                        px(x + 4, r),
+                        px(x + 5, r),
+                    );
+                    dst[y * dst_stride + x] = clip8(v);
+                }
+            }
+        }
+        (false, true) => {
+            for y in 0..16 {
+                for x in 0..16 {
+                    let c = x + 2;
+                    let v = six_tap(
+                        px(c, y),
+                        px(c, y + 1),
+                        px(c, y + 2),
+                        px(c, y + 3),
+                        px(c, y + 4),
+                        px(c, y + 5),
+                    );
+                    dst[y * dst_stride + x] = clip8(v);
+                }
+            }
+        }
+        (true, true) => {
+            // Horizontal first over rows sy-2 .. sy+18, the intermediate NOT
+            // clamped [byroredux:P20,P26].
+            let mut h = [[0i32; 16]; 21];
+            for (r, hr) in h.iter_mut().enumerate() {
+                for (x, v) in hr.iter_mut().enumerate() {
+                    *v = six_tap(
+                        px(x, r),
+                        px(x + 1, r),
+                        px(x + 2, r),
+                        px(x + 3, r),
+                        px(x + 4, r),
+                        px(x + 5, r),
+                    );
+                }
+            }
+            for y in 0..16 {
+                for x in 0..16 {
+                    let v = six_tap(
+                        h[y][x],
+                        h[y + 1][x],
+                        h[y + 2][x],
+                        h[y + 3][x],
+                        h[y + 4][x],
+                        h[y + 5][x],
+                    );
+                    dst[y * dst_stride + x] = clip8(v);
+                }
+            }
+        }
+    }
+}
+
+/// One quadrant's 8 by 8 chroma prediction (13.6): one bilinear step in
+/// quarter pels, no intermediate rounding.
+#[allow(clippy::too_many_arguments)]
+pub fn chroma(
+    dst: &mut [u8],
+    dst_stride: usize,
+    src: &[u8],
+    stride: usize,
+    rows: usize,
+    sx: i64,
+    sy: i64,
+    fx: i32,
+    fy: i32,
+) {
+    let win = window::<9, 9>(src, stride, rows, sx, sy);
+    let (wa, wb, wc, wd) = ((4 - fx) * (4 - fy), fx * (4 - fy), (4 - fx) * fy, fx * fy);
+    for y in 0..8 {
+        for x in 0..8 {
+            let a = i32::from(win[y][x]);
+            let b = i32::from(win[y][x + 1]);
+            let c = i32::from(win[y + 1][x]);
+            let d = i32::from(win[y + 1][x + 1]);
+            dst[y * dst_stride + x] = ((wa * a + wb * b + wc * c + wd * d + 8) >> 4) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 64 by 40 plane whose pixel is a function of its place, so a read from
+    /// the wrong place shows.
+    fn plane() -> (Vec<u8>, usize, usize) {
+        let (w, h) = (64, 40);
+        let mut p = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                p[y * w + x] = ((x * 7 + y * 13 + (x * y) % 11) % 256) as u8;
+            }
+        }
+        (p, w, h)
+    }
+
+    fn at(p: &[u8], w: usize, h: usize, x: i64, y: i64) -> i32 {
+        let x = x.clamp(0, w as i64 - 1) as usize;
+        let y = y.clamp(0, h as i64 - 1) as usize;
+        i32::from(p[y * w + x])
+    }
+
+    #[test]
+    fn the_six_tap_rounds_halfway_by_the_middle_pair() {
+        // a..f = 0, 0, 1, 1, 0, 0: 38 + 16 - 0 = 54 >> 5 = 1 (c + d even).
+        assert_eq!(six_tap(0, 0, 1, 1, 0, 0), 1);
+        // Exactly halfway: sum 16 before the bias. c + d = 1 + 0... pick
+        // a = 16, the rest 0 except a pair summing even: c = d = 0 -> (16+16)
+        // >> 5 = 1, rounds up.
+        assert_eq!(six_tap(16, 0, 0, 0, 0, 0), 1);
+        // c + d odd at a halfway sum: a = -3, c = 1: -3 + 19 = 16, +16 - 1 =
+        // 31 >> 5 = 0, rounds down.
+        assert_eq!(six_tap(-3, 0, 1, 0, 0, 0), 0);
+        // The patch's form would differ when a + f is odd on a boundary; F
+        // keeps negatives arithmetic: -40 >> 5 = -2.
+        assert_eq!(six_tap(0, 10, 0, 0, 0, 0), (-40 + 16) >> 5);
+    }
+
+    #[test]
+    fn each_luma_fraction_reads_its_taps() {
+        let (p, w, h) = plane();
+        for (fx, fy) in [(false, false), (true, false), (false, true), (true, true)] {
+            for (sx, sy) in [(10i64, 8i64), (-5, -3), (55, 30)] {
+                let mut dst = [0u8; 16 * 16];
+                luma(&mut dst, 16, &p, w, h, sx, sy, fx, fy);
+                for y in 0..16i64 {
+                    for x in 0..16i64 {
+                        let r = |dx: i64, dy: i64| at(&p, w, h, sx + x + dx, sy + y + dy);
+                        let hz = |dy: i64| {
+                            six_tap(r(-2, dy), r(-1, dy), r(0, dy), r(1, dy), r(2, dy), r(3, dy))
+                        };
+                        let want = match (fx, fy) {
+                            (false, false) => r(0, 0),
+                            (true, false) => hz(0).clamp(0, 255),
+                            (false, true) => {
+                                six_tap(r(0, -2), r(0, -1), r(0, 0), r(0, 1), r(0, 2), r(0, 3))
+                                    .clamp(0, 255)
+                            }
+                            (true, true) => {
+                                six_tap(hz(-2), hz(-1), hz(0), hz(1), hz(2), hz(3)).clamp(0, 255)
+                            }
+                        };
+                        assert_eq!(
+                            i32::from(dst[(y * 16 + x) as usize]),
+                            want,
+                            "({fx}, {fy}) at ({sx}, {sy}) + ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The (1, 1) intermediate is not clamped: a row whose horizontal pass
+    /// overshoots 255 must reach the vertical pass as is. A field of 255 with
+    /// a dark pair at taps b and e makes the horizontal value 255 + 40*... :
+    /// b = e = 0, the rest 255: (255 * 40 + 16 - 0) >> 5 = 319.
+    #[test]
+    fn the_diagonal_intermediate_keeps_values_past_255() {
+        let (w, h) = (32usize, 32usize);
+        let mut p = vec![255u8; w * h];
+        // Columns 9 and 12 dark: for output x = 0 with sx = 10, taps run
+        // 8..13, so b = 9 and e = 12.
+        for y in 0..h {
+            p[y * w + 9] = 0;
+            p[y * w + 12] = 0;
+        }
+        let hv = six_tap(255, 0, 255, 255, 0, 255);
+        assert_eq!(hv, 319);
+        // Rows of 319 then rows of 0 below make the vertical pass sensitive:
+        // set the rows from 13 on to 0 (sy = 10: taps 8..13 for y = 0).
+        for y in 13..h {
+            for x in 0..w {
+                p[y * w + x] = 0;
+            }
+        }
+        let mut dst = [0u8; 256];
+        luma(&mut dst, 16, &p, w, h, 10, 10, true, true);
+        let h0 = six_tap(0, 0, 0, 0, 0, 0);
+        let unclamped = six_tap(hv, hv, hv, hv, hv, h0);
+        let clamped = six_tap(255, 255, 255, 255, 255, h0);
+        assert_ne!(unclamped.clamp(0, 255), clamped.clamp(0, 255));
+        assert_eq!(i32::from(dst[0]), unclamped.clamp(0, 255));
+    }
+
+    #[test]
+    fn chroma_is_one_bilinear_step_at_every_quarter() {
+        let (p, w, h) = plane();
+        for fx in 0..4 {
+            for fy in 0..4 {
+                for (sx, sy) in [(3i64, 4i64), (-2, 35), (60, -1)] {
+                    let mut dst = [0u8; 64];
+                    chroma(&mut dst, 8, &p, w, h, sx, sy, fx, fy);
+                    for y in 0..8i64 {
+                        for x in 0..8i64 {
+                            let r = |dx: i64, dy: i64| at(&p, w, h, sx + x + dx, sy + y + dy);
+                            let want = ((4 - fx) * (4 - fy) * r(0, 0)
+                                + fx * (4 - fy) * r(1, 0)
+                                + (4 - fx) * fy * r(0, 1)
+                                + fx * fy * r(1, 1)
+                                + 8)
+                                >> 4;
+                            assert_eq!(i32::from(dst[(y * 8 + x) as usize]), want);
+                        }
+                    }
+                }
+            }
+        }
+        // Rounding with no intermediate step: A = 0, B = 1, C = 1, D = 0 at
+        // (2, 2): (4 + 4 + 8) >> 4 = 1; two rounded passes would give 1 then
+        // (2 + 2 + ...) as well, so pin a value where they differ: A = 0,
+        // B = 1, C = 0, D = 0 at (1, 2): 3*2*0 + 1*2*1 + 0 + 0 + 8 = 10 >> 4
+        // = 0.
+        let p = vec![0u8, 1, 0, 0];
+        let mut dst = [0u8; 64];
+        chroma(&mut dst, 8, &p, 2, 2, 0, 0, 1, 2);
+        assert_eq!(dst[0], 0);
+    }
+
+    #[test]
+    fn the_g_rule_on_each_branch() {
+        let n = 96;
+        // even, inside: kept, both ends included.
+        assert_eq!(adjust_g(16, 2 * -16, n), -32);
+        assert_eq!(adjust_g(16, 2 * 64, n), 128, "s = 80 = N-16 is kept");
+        // even, past the end: s = N - 16.
+        assert_eq!(adjust_g(16, 2 * 65, n), 2 * (80 - 16));
+        // even, before the start: an unsigned compare sends it to N - 16 too.
+        assert_eq!(adjust_g(16, 2 * -17, n), 2 * (80 - 16));
+        // odd: kept for s in 2 ..= N - 20.
+        assert_eq!(adjust_g(16, 2 * -14 + 1, n), -27, "s = 2 kept");
+        assert_eq!(adjust_g(16, 2 * 60 + 1, n), 121, "s = 76 = N-20 kept");
+        // odd at s 0 or 1: s = 2, whole pel.
+        assert_eq!(adjust_g(16, 2 * -16 + 1, n), 2 * (2 - 16));
+        assert_eq!(adjust_g(16, 2 * -15 + 1, n), 2 * (2 - 16));
+        // odd past N - 20 or below 0: s = N - 21, whole pel.
+        assert_eq!(adjust_g(16, 2 * 61 + 1, n), 2 * (75 - 16));
+        assert_eq!(adjust_g(16, -2 * 17 - 1, n), 2 * (75 - 16), "s = -2");
+        // m >> 1 floors: m = -1 at p0 = 2 is s = 1.
+        assert_eq!(adjust_g(2, -1, n), 0);
+    }
+
+    #[test]
+    fn the_flag_17_clamp_keeps_the_half_pel() {
+        let n = 96;
+        assert_eq!(adjust_clamp(16, -40, n), 2 * (0 - 16));
+        assert_eq!(adjust_clamp(16, 2 * 70, n), 2 * (80 - 16));
+        assert_eq!(adjust_clamp(16, 2 * 10, n), 20, "inside, kept");
+        // odd: clamp to 2 ..= N - 19, plus the half pel.
+        assert_eq!(adjust_clamp(16, -2 * 20 + 1, n), 2 * (2 - 16) + 1);
+        assert_eq!(adjust_clamp(16, 2 * 70 + 1, n), 2 * (77 - 16) + 1);
+        assert_eq!(adjust_clamp(16, 2 * 61 + 1, n), 123, "s = 77 kept");
+        // The two rules part: odd at s = N - 19 (77): g drops to N - 21.
+        assert_ne!(adjust_g(16, 2 * 61 + 1, n), adjust_clamp(16, 2 * 61 + 1, n));
+        // A negative even start: g sends it to the far end, the clamp to 0.
+        assert_ne!(adjust_g(0, -2, n), adjust_clamp(0, -2, n));
+    }
+}
