@@ -338,6 +338,12 @@ impl Decoder {
         }
         self.bits.end = r.pos();
         let smoother = &t.smoother;
+        // The smoother's sums, counted only while the stats are on.
+        #[cfg(any(test, feature = "test-fixtures"))]
+        let sums = self
+            .stats
+            .is_some()
+            .then(|| std::cell::Cell::new([0u64; 3]));
         frame_filters(
             &mut st.cur,
             &st.blocks,
@@ -348,6 +354,17 @@ impl Decoder {
             LastEdge::FollowMap,
             &|data, stride, view, thr| {
                 filter::smooth_with(data, stride, view, thr, |g, block, s| {
+                    #[cfg(any(test, feature = "test-fixtures"))]
+                    if let Some(sums) = &sums {
+                        smoother.surface_seen(g, block, s, |acc| {
+                            if let Some(k) = super::stats::low_sum(acc) {
+                                let mut n = sums.get();
+                                n[k] += 1;
+                                sums.set(n);
+                            }
+                        });
+                        return;
+                    }
                     smoother.surface(g, block, s)
                 });
             },
@@ -355,6 +372,11 @@ impl Decoder {
         #[cfg(any(test, feature = "test-fixtures"))]
         if let Some(s) = self.stats.as_deref_mut() {
             s.frame(flags, keyframe, word(4), &self.bits, packet.len());
+            if let Some(sums) = sums {
+                for (a, b) in s.smooth_low_sums.iter_mut().zip(sums.get()) {
+                    *a += b;
+                }
+            }
         }
         std::mem::swap(&mut st.cur, &mut st.prev);
         self.have_ref = true;

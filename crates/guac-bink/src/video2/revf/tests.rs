@@ -1448,6 +1448,25 @@ fn a_dc_only_block_adds_its_dc_rounded() {
     assert_eq!((transform(4), transform(12)), (1, 2));
 }
 
+/// 5.8: the DC-only rule's two exceptions are 7.1's constant.
+/// `trunc(dc * 0.125 + half)`, the sum rounded to float32 with `half` the
+/// float32 0x3EFFFFFD, equals the rule at every `dc` in -1023..1023; with
+/// 0.5 in its place dc 4 and 12 would give 1 and 2.
+#[test]
+fn the_dc_only_exceptions_are_the_smoothers_half() {
+    let half = f32::from_bits(0x3eff_fffd);
+    for dc in -1023..=1023 {
+        assert_eq!(dc_only(dc), (dc as f32 * 0.125 + half) as i32, "dc {dc}");
+    }
+    assert_eq!(
+        (
+            (4.0f32 * 0.125 + 0.5) as i32,
+            (12.0f32 * 0.125 + 0.5) as i32
+        ),
+        (1, 2)
+    );
+}
+
 /// Residual quadrants in a frame (q 0, DC scale 4, on a flat 128).
 ///
 /// Quadrant 0's levels 1, 1, 2, 1 make DCs 4, 8, 12 and 16 (block 3's
@@ -1837,8 +1856,14 @@ fn the_smoother_weights_are_the_kernel() {
 }
 
 /// 7.1's sample in float32, written out here: grid columns outer, rows
-/// inner, `acc + w * g` each rounded, then `floor(acc + 0.5)` clipped.
+/// inner, `acc + w * g` each rounded, then `floor(acc + half)` clipped,
+/// `half` the float32 0x3EFFFFFD.
 fn page_smooth(g: &[[i32; 3]; 3], x: usize, y: usize) -> u8 {
+    ((page_sum(g, x, y) + f32::from_bits(0x3eff_fffd)).floor() as i32).clamp(0, 255) as u8
+}
+
+/// 7.1's float32 sum at sample (`x`, `y`), before the last step.
+fn page_sum(g: &[[i32; 3]; 3], x: usize, y: usize) -> f32 {
     let r = f32::from_bits(SMOOTH_R);
     let mut acc = 0f32;
     for i in 0..3 {
@@ -1847,7 +1872,7 @@ fn page_smooth(g: &[[i32; 3]; 3], x: usize, y: usize) -> u8 {
             acc += w * g[j][i] as f32;
         }
     }
-    ((acc + 0.5).floor() as i32).clamp(0, 255) as u8
+    acc
 }
 
 /// 7.1 on exact halves: grids where some sample's exact value `S / 29032`
@@ -1866,7 +1891,7 @@ fn the_smoother_on_exact_halves() {
         s ^= s >> 27;
         (s.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 40) as i32 % 2048
     };
-    let round = |a: f32| ((a + 0.5).floor() as i32).clamp(0, 255) as u8;
+    let round = |a: f32| ((a + f32::from_bits(0x3eff_fffd)).floor() as i32).clamp(0, 255) as u8;
     let mut parted = [0u32; 3];
     let mut halves = 0;
     // Until each alternative has parted from the page twice: the weight as
@@ -1913,18 +1938,140 @@ fn the_smoother_on_exact_halves() {
     assert!(parted.iter().all(|&n| n >= 2), "{parted:?} of {halves}");
 }
 
-/// 7.1's last step: `floor(acc + 0.5)` with the addition in float32, so
-/// the largest float32 under 0.5 (0x3effffff) plus 0.5 rounds to 1.0 and
-/// gives 1 where rounding the sum itself gives 0; then the clip.
+/// 7.1's last step, `clip8(floor(acc + half))` with `half` the float32
+/// 0x3EFFFFFD (0.5 less 3 x 2^-25) and the sum in float32, at F11's table
+/// of sums. Worked by hand, `u` = 2^-25:
+/// - 0.5 + half = 1 - 3u lies between 1 - 4u and 1 - 2u (the float32 step
+///   under 1 is 2u); ties go to the even 1 - 4u, so 0. 0.49999997 (0.5 -
+///   u) + half = 1 - 4u exactly, 0.
+/// - 0.50000006 (0.5 + 2u) + half = 1 - u, a tie between 1 - 2u and 1: the
+///   even 1, so 1.
+/// - 1.5 + half = 2 - 3u; the step under 2 is 4u, and 2 - 4u is nearer: 1.
+///   1.4999999 (1.5 - 4u) gives 2 - 7u, nearer 2 - 8u: 1. 1.5000001 (1.5 +
+///   4u) gives 2 + u, rounded to 2: 2.
+/// - 2.5 + half = 3 - 3u; the step under 3 is 8u, and 3 is nearer: 3, as
+///   are 3.5 and 4.5. 2.4999998 (2.5 - 8u) gives 3 - 11u, nearer 3 - 8u: 2.
+///
+/// `floor(acc + 0.5)` gives 1, 1 and 2 at 0.49999997, 0.5 and 1.5, and each
+/// neighbouring constant leaves one row: 0x3EFFFFFF gives 1 at 0.5,
+/// 0x3EFFFFFE gives 2 at 1.5 (2 - 2u ties to the even 2), 0x3EFFFFFC gives
+/// 0 at 0.50000006 (1 - 2u exactly).
 #[test]
 fn the_smoothers_last_step() {
-    let under_half = f32::from_bits(0x3eff_ffff);
-    assert_eq!(recon::smooth_round(under_half), 1);
-    assert_eq!(under_half.round(), 0.0, "rounding the sum gives 0");
-    assert_eq!(recon::smooth_round(2.5), 3);
-    assert_eq!(recon::smooth_round(1.499_999_9), 1);
+    for (bits, want) in [
+        (0x3eff_ffffu32, 0u8), // 0.49999997
+        (0x3f00_0000, 0),      // 0.5
+        (0x3f00_0001, 1),      // 0.50000006
+        (0x3fbf_ffff, 1),      // 1.4999999
+        (0x3fc0_0000, 1),      // 1.5
+        (0x3fc0_0001, 2),      // 1.5000001
+        (0x401f_ffff, 2),      // 2.4999998
+        (0x4020_0000, 3),      // 2.5
+        (0x4060_0000, 4),      // 3.5
+        (0x4090_0000, 5),      // 4.5
+    ] {
+        let acc = f32::from_bits(bits);
+        assert_eq!(recon::smooth_round(acc), want, "{acc} ({bits:#x})");
+    }
     assert_eq!(recon::smooth_round(255.5), 255);
     assert_eq!(recon::smooth_round(-0.6), 0);
+}
+
+/// 7.1: against `floor(acc + 0.5)` the last step changes exactly three
+/// float32 sums in 0..256, 0.49999997, 0.5 and 1.5, each one level down.
+/// `half` and 0.5 differ by 3 x 2^-25, so the two floors can part only
+/// where `acc + 0.5` is within a few float32 steps of a whole number, that
+/// is near some k + 1/2: every float32 within 64 steps either side of each
+/// k + 1/2 in 0..256 is tried.
+#[test]
+fn the_smoothers_last_step_moves_three_sums() {
+    let mut moved = Vec::new();
+    for k in 0..256u32 {
+        let mid = (k as f32 + 0.5).to_bits();
+        for b in mid - 64..=mid + 64 {
+            let acc = f32::from_bits(b);
+            let old = ((acc + 0.5).floor() as i32).clamp(0, 255) as u8;
+            let new = recon::smooth_round(acc);
+            if new != old {
+                assert_eq!(new + 1, old, "{acc}");
+                moved.push(b);
+            }
+        }
+    }
+    assert_eq!(moved, [0x3eff_ffff, 0x3f00_0000, 0x3fc0_0000]);
+}
+
+/// 7.1 through the smoother's surface, on grids whose float32 sum lands
+/// on F11's sums. The first is `fmv11` frame 1601's (Y block (76, 54),
+/// sample (3, 3)): `S` = 43,548 = 1.5 x 29,032, the sum exactly 1.5 in
+/// float32, and RAD's sample 1 where `+ 0.5` gives 2 (video2f.md 7.1).
+/// The others were found by a search over small grids (the lane's
+/// `tools/lowsums.py`); each sample is what the table above gives.
+#[test]
+fn the_smoother_on_the_sums_where_half_decides() {
+    let sm = Smoother::new();
+    for (g, (x, y), sum, want) in [
+        (
+            [[12, 8, 8], [12, 12, 16], [12, 18, 18]],
+            (3, 3),
+            0x3fc0_0000u32,
+            1u8,
+        ),
+        (
+            [[21, 17, 13], [24, 10, 14], [18, 14, 11]],
+            (4, 3),
+            0x3fc0_0000,
+            1,
+        ),
+        (
+            [[2, 10, 20], [2, 13, 24], [9, 2, 16]],
+            (5, 6),
+            0x3fc0_0001,
+            2,
+        ),
+        ([[2, 20, 22], [0, 1, 0], [4, 12, 3]], (4, 6), 0x3f00_0000, 0),
+        (
+            [[14, 24, 13], [2, 3, 16], [2, 5, 5]],
+            (3, 7),
+            0x3eff_ffff,
+            0,
+        ),
+        ([[19, 7, 7], [3, 5, 17], [2, 3, 21]], (1, 5), 0x3f00_0001, 1),
+        (
+            [[4, 24, 13], [20, 18, 24], [24, 13, 24]],
+            (7, 0),
+            0x4020_0000,
+            3,
+        ),
+    ] {
+        assert_eq!(page_sum(&g, x, y).to_bits(), sum, "{g:?} ({x}, {y})");
+        let mut block = [0u8; 64];
+        sm.surface(&g, &mut block, 8);
+        assert_eq!(block[8 * y + x], want, "{g:?} ({x}, {y})");
+    }
+    let s: u32 = (0..9)
+        .map(|c| {
+            kernel_weight(3, 3, c / 3, c % 3)
+                * [[12, 8, 8], [12, 12, 16], [12, 18, 18]][c % 3][c / 3]
+        })
+        .sum();
+    assert_eq!(s, 43_548);
+}
+
+/// The smoother's counters (test builds) see the three sums by bit pattern
+/// and nothing a step away.
+#[test]
+fn the_low_sum_counter() {
+    use super::stats::low_sum;
+    let at = |b: u32| low_sum(f32::from_bits(b));
+    assert_eq!(
+        [0x3eff_ffff, 0x3f00_0000, 0x3fc0_0000].map(at),
+        [Some(0), Some(1), Some(2)]
+    );
+    assert_eq!(
+        [0x3eff_fffe, 0x3f00_0001, 0x3fbf_ffff, 0x3fc0_0001].map(at),
+        [None; 4]
+    );
 }
 
 /// `floor(acc + 0.5)` and the clip: a flat grid of 1024 is 1024 x 3630 /

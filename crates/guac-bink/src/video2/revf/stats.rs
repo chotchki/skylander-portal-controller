@@ -2,7 +2,7 @@
 //! measured on fewer files (its section 13 item 1): the frame flag words, the
 //! quantisers a plane, the macroblock types, vectors the edge rule moves,
 //! DC-only quadrants and 5.8's two rounding exceptions, slice starts with `b
-//! >= 10`. Test builds only: compiled out without `test-fixtures` and off
+//! >= 10`, smoother sums where 7.1's `half` parts from 0.5. Test builds only: compiled out without `test-fixtures` and off
 //! until a test turns them on ([`super::Decoder::count_into`]).
 
 use std::fmt;
@@ -44,6 +44,19 @@ pub struct Stats {
     pub offset_word_mismatches: u64,
     /// Frames whose macroblocks ended 32 or more bits before the packet's end.
     pub loose_ends: u64,
+    /// Smoothed samples whose float32 sum (7.1) is 0.49999997, 0.5 or 1.5:
+    /// the three sums where `floor(acc + half)` gives one level under
+    /// `floor(acc + 0.5)`.
+    pub smooth_low_sums: [u64; 3],
+}
+
+/// The three float32 sums of [`Stats::smooth_low_sums`], by bit pattern.
+pub const SMOOTH_LOW_SUMS: [u32; 3] = [0x3eff_ffff, 0x3f00_0000, 0x3fc0_0000];
+
+/// Which of [`SMOOTH_LOW_SUMS`] a smoothed sample's float32 sum is, if any.
+#[inline]
+pub(super) fn low_sum(acc: f32) -> Option<usize> {
+    SMOOTH_LOW_SUMS.iter().position(|&b| b == acc.to_bits())
 }
 
 impl Stats {
@@ -117,6 +130,7 @@ impl Stats {
         self.slice_first_from_zero += other.slice_first_from_zero;
         self.offset_word_mismatches += other.offset_word_mismatches;
         self.loose_ends += other.loose_ends;
+        sum(&mut self.smooth_low_sums, &other.smooth_low_sums);
     }
 }
 
@@ -169,10 +183,15 @@ impl fmt::Display for Stats {
             "slice-first intra planes {}, with b >= 10 {}",
             self.slice_first_planes, self.slice_first_from_zero
         )?;
-        write!(
+        writeln!(
             f,
             "second slices off their offset word {}, frames ending 32 or more bits early {}",
             self.offset_word_mismatches, self.loose_ends
+        )?;
+        let [a, b, c] = self.smooth_low_sums;
+        write!(
+            f,
+            "smoothed samples whose float32 sum is 0.49999997 {a}, 0.5 {b}, 1.5 {c}"
         )
     }
 }

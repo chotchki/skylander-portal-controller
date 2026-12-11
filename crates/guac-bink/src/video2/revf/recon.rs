@@ -181,7 +181,9 @@ pub fn add(prediction: u8, out: f32) -> u8 {
 /// 5.8, a residual quadrant with no non-zero AC level: what each block adds
 /// to its prediction, `trunc(dc/8 + 1/2)` toward zero but for dc 4 (0) and
 /// dc 12 (1), the only DCs where `dc/8 + 1/2` is exactly 1 or 2
-/// [probe:F6]. `(dc + 4) / 8` is that truncation in integers.
+/// [probe:F6]. `(dc + 4) / 8` is that truncation in integers. The two
+/// exceptions are 7.1's constant: `trunc(dc * 0.125 + half)` in float32
+/// gives the same at every dc in -1023..1023 (video2f.md 5.8).
 #[inline]
 pub fn dc_only(dc: i32) -> i32 {
     match dc {
@@ -191,12 +193,17 @@ pub fn dc_only(dc: i32) -> i32 {
     }
 }
 
-/// 7.1's last step, `clip8(floor(acc + 0.5))` with the `+ 0.5` in float32:
-/// a sum just under a half can round up in that addition (the largest
-/// float32 under 0.5 plus 0.5 is 1.0).
+/// 7.1's `half`: the float32 three steps under 1/2, 0.49999991. RAD's
+/// constant, in no source [probe:F11].
+pub const SMOOTH_HALF: u32 = 0x3eff_fffd;
+
+/// 7.1's last step, `clip8(floor(acc + half))`, the sum rounded to float32.
+/// Against `+ 0.5` it moves three float32 sums in 0..256 one level down:
+/// 0.49999997 and 0.5 give 0, 1.5 gives 1; one step above (0.50000006,
+/// 1.5000001) and every half from 2.5 up still round up.
 #[inline]
 pub fn smooth_round(acc: f32) -> u8 {
-    clip8((acc + 0.5).floor() as i32)
+    clip8((acc + f32::from_bits(SMOOTH_HALF)).floor() as i32)
 }
 
 /// `r` of 7.1: `float32(1 / 29032)`, bit pattern 0x381078C5 on the page.
@@ -236,9 +243,23 @@ impl Smoother {
 
     /// The 8 by 8 block at `block[0]` with `stride` from the grid
     /// `g[row][col]` of DCs: grid columns outer, rows inner, the product and
-    /// the sum each rounded to float32, then `clip8(floor(acc + 0.5))` with
-    /// the `+ 0.5` in float32 [probe:F10].
+    /// the sum each rounded to float32 [probe:F10], then [`smooth_round`].
+    #[inline]
     pub fn surface(&self, g: &[[i32; 3]; 3], block: &mut [u8], stride: usize) {
+        self.surface_seen(g, block, stride, |_| {});
+    }
+
+    /// [`Smoother::surface`], handing each sample's float32 sum to `seen`
+    /// before its last step (the page-fact counters; a no-op closure
+    /// otherwise).
+    #[inline]
+    pub fn surface_seen(
+        &self,
+        g: &[[i32; 3]; 3],
+        block: &mut [u8],
+        stride: usize,
+        mut seen: impl FnMut(f32),
+    ) {
         let gf: [[f32; 3]; 3] = g.map(|row| row.map(|v| v as f32));
         for y in 0..8 {
             let line = &mut block[y * stride..][..8];
@@ -250,6 +271,7 @@ impl Smoother {
                         acc += w[3 * i + j] * gf[j][i];
                     }
                 }
+                seen(acc);
                 *px = smooth_round(acc);
             }
         }
