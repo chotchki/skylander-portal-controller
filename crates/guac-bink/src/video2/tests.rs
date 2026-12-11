@@ -1246,7 +1246,8 @@ fn an_inter_intra_mb_predicts_from_offered_dcs() {
         .decode_packet(&inter(b'g', 64, 32, PLAIN, mbs), false)
         .unwrap();
     assert_eq!(px(f, 0, 31, 0), 136);
-    assert_eq!(d.block(0, 3, 0), (false, 0, 1088), "the offer");
+    let (intra, _, offer) = d.block(0, 3, 0);
+    assert_eq!((intra, offer), (false, 1088), "the offer");
     assert_eq!(d.block(0, 4, 0), (true, 0, 1088), "L only, from the offer");
     assert_eq!(d.block(0, 4, 1), (true, 0, 1088), "the gradient of offers");
     assert_eq!(d.block(1, 2, 0), (true, 0, 1088), "the C1 offer");
@@ -1769,8 +1770,10 @@ fn every_history_holds_its_own_plane() {
         },
         residual(2, &[5], None),
     ];
-    d.decode_packet(&inter(b'g', 160, 32, PLAIN, mbs), false)
-        .unwrap();
+    let p = inter(b'g', 160, 32, PLAIN, mbs);
+    d.decode_packet(&p, false).unwrap();
+    let (end, len) = (d.frame_bits().end, 8 * p.len() as u64);
+    assert!(end <= len && end + 32 > len, "ended at bit {end} of {len}");
     assert_eq!(
         d.quantisers(1, 0).1,
         20,
@@ -1778,17 +1781,13 @@ fn every_history_holds_its_own_plane() {
     );
     assert_eq!(d.quantisers(2, 0).1, 20);
     assert_eq!(d.quantisers(4, 0).1, 22);
-    // AC counts a plane of MB x: Y blocks 4x..4x+3, chroma 2x..2x+1.
-    let n = |p: usize, x: usize| -> u32 {
-        let s = if p == 0 { 4 } else { 2 };
-        (s * x..s * x + s)
-            .flat_map(|bx| (0..s).map(move |by| (bx, by)))
-            .map(|(bx, by)| u32::from(d.block(p, bx, by).1))
-            .sum()
-    };
-    assert_eq!([n(0, 2), n(1, 2), n(2, 2)], [1, 0, 1], "MB 2");
-    assert_eq!([n(0, 3), n(1, 3), n(2, 3)], [0, 4, 0], "MB 3");
-    assert_eq!(n(0, 4), 1, "MB 4");
+    // MB 3's C1 reuse gave 15 from IC1's two bits: four intra blocks with AC
+    // (a RESIDUAL block's count is read by no rule, 15.2, so none is asked).
+    let n: Vec<u8> = [(6, 0), (7, 0), (6, 1), (7, 1)]
+        .map(|(bx, by)| d.block(1, bx, by).1)
+        .to_vec();
+    assert_eq!(n, [1, 1, 1, 1], "MB 3's C1");
+    assert_eq!(d.block(2, 6, 0).1, 0, "MB 3's C2 reused from one bit");
 }
 
 // ---- 15. frame filters through whole frames ----
@@ -2194,6 +2193,7 @@ fn the_largest_levels_a_stream_carries_decode() {
         d.decode_packet(&key(b'g', 32, 32, PLAIN, vec![mb]), true)
             .unwrap();
         assert_eq!(d.quantisers(0, 0), (36, 16));
+        assert_eq!(d.block(0, 3, 3).1, 63, "alt {alt}");
         let mb = MbSpec::Residual {
             vectors: Vectors::One([0, 0]),
             dq: 20,
@@ -2203,7 +2203,6 @@ fn the_largest_levels_a_stream_carries_decode() {
         d.decode_packet(&inter(b'g', 32, 32, EDGES, vec![mb]), false)
             .unwrap();
         assert_eq!(d.quantisers(0, 0), (16, 36));
-        assert_eq!(d.block(0, 3, 3).1, 63, "alt {alt}");
     }
 }
 
