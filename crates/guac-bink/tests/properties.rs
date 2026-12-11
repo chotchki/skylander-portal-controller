@@ -425,14 +425,49 @@ fn the_harness_passes_a_reader_within_budget() {
 mod video2 {
     use super::*;
     use guac_bink::Family;
+    use guac_bink::container::MAX_DIMENSION;
     use guac_bink::fixtures::{FrameSpec, Movie};
-    use guac_bink::video2::heap_bound;
     use guac_bink::video2::writer::{self, FrameSpec as Frame2, MbSpec, PlaneSpec, Vectors};
+    use guac_bink::video2::{Decoder, heap_bound};
+
+    /// A seed movie's parts: its header's revision, size and video flags,
+    /// and each frame's video packet with its keyframe bit.
+    struct Seed {
+        rev: u8,
+        w: u32,
+        h: u32,
+        vf: u32,
+        packets: Vec<(Vec<u8>, bool)>,
+    }
+
+    impl Seed {
+        /// The movie, with frame `f`'s packet replaced when asked; the index
+        /// is rebuilt, so the frames after it still line up.
+        fn movie(&self, replace: Option<(usize, &[u8])>) -> Vec<u8> {
+            let mut m = Movie::new(Family::Bink2, self.rev, self.w, self.h).video_flags(self.vf);
+            for (i, (p, key)) in self.packets.iter().enumerate() {
+                let p = match replace {
+                    Some((f, q)) if f == i => q.to_vec(),
+                    _ => p.clone(),
+                };
+                m = m.frame(FrameSpec::new(*key, vec![], p));
+            }
+            m.build()
+        }
+
+        fn decoder(&self) -> Decoder {
+            Decoder::new(self.rev, self.w, self.h, self.vf).unwrap()
+        }
+    }
+
+    fn seeds() -> Vec<Vec<u8>> {
+        seed_parts().iter().map(|s| s.movie(None)).collect()
+    }
 
     /// Seed movies from the writer: `g` and `i`, keyframes with DC and AC,
     /// inter frames of every macroblock type, `i` frames with edge maps, two
     /// slices, a padded size.
-    fn seeds() -> Vec<Vec<u8>> {
+    fn seed_parts() -> Vec<Seed> {
         let mut out = Vec::new();
         for (rev, w, h, vf) in [
             (b'g', 64, 96, 0x10),
@@ -482,27 +517,39 @@ mod video2 {
                 m.flags = 0x2e000 | 1 << 16;
             }
             let p = |key: bool, f: &Frame2| writer::packet(rev, w, h, vf, key, f);
-            out.push(
-                Movie::new(Family::Bink2, rev, w, h)
-                    .video_flags(vf)
-                    .frame(FrameSpec::new(true, vec![], p(true, &k)))
-                    .frame(FrameSpec::new(false, vec![], p(false, &m)))
-                    .frame(FrameSpec::new(false, vec![], p(false, &m)))
-                    .build(),
-            );
+            out.push(Seed {
+                rev,
+                w,
+                h,
+                vf,
+                packets: vec![
+                    (p(true, &k), true),
+                    (p(false, &m), false),
+                    (p(false, &m), false),
+                ],
+            });
         }
         out
+    }
+
+    /// What one pass decoded: inter frames handed to the decoder, and how
+    /// many of them it decoded.
+    #[derive(Default)]
+    struct Tally {
+        inter: usize,
+        inter_ok: usize,
     }
 
     /// One caller's pass: the header, the decoder, every frame the input
     /// holds whole, decoded in order. Refusals are fine; a panic or a heap
     /// past the input plus the declared picture's bound is not.
-    fn decode_all(input: &[u8]) -> Result<(), String> {
+    fn decode_all(input: &[u8]) -> Result<Tally, String> {
+        let mut t = Tally::default();
         let Ok(header) = Header::read(input) else {
-            return Ok(());
+            return Ok(t);
         };
         let Ok(mut d) = video::open(&header) else {
-            return Ok(());
+            return Ok(t);
         };
         for f in header.frames() {
             let (start, end) = (f.range.start as usize, f.range.end as usize);
@@ -510,13 +557,17 @@ mod video2 {
                 break;
             }
             if let Ok(parts) = header.split_frame(f.index, &input[start..end]) {
-                let _ = black_box(d.decode(parts.video(), f.keyframe));
+                let ok = black_box(d.decode(parts.video(), f.keyframe)).is_ok();
+                if !f.keyframe {
+                    t.inter += 1;
+                    t.inter_ok += usize::from(ok);
+                }
             }
         }
-        Ok(())
+        Ok(t)
     }
 
-    fn check(input: &[u8]) -> Result<(), String> {
+    fn check(input: &[u8]) -> Result<Tally, String> {
         let bound = match Header::read(input) {
             Ok(h) => heap_bound(h.width() as usize, h.height() as usize),
             Err(_) => 0,
@@ -528,14 +579,14 @@ mod video2 {
                 decode_all(black_box(input))
             })));
         });
-        match outcome {
+        let tally = match outcome {
             Some(Ok(r)) => r?,
             _ => return Err(format!("panicked on a {}-byte input", input.len())),
-        }
+        };
         if peak > limit {
             return Err(format!("peaked at {peak} heap bytes (limit {limit})"));
         }
-        Ok(())
+        Ok(tally)
     }
 
     #[test]
@@ -553,8 +604,11 @@ mod video2 {
         }
     }
 
+    /// Every frame's tail zeroed from every byte, the frame keeping its
+    /// length (so later frames line up and the packet reads zeros past the
+    /// cut, which mostly decode without a refusal).
     #[test]
-    fn every_truncation_of_every_packet() {
+    fn every_zeroed_tail_of_every_packet() {
         for (i, movie) in seeds().iter().enumerate() {
             let h = Header::read(movie).unwrap();
             for f in h.frames() {
@@ -562,12 +616,83 @@ mod video2 {
                 for cut in s..e {
                     let mut short = movie[..cut].to_vec();
                     short.extend(std::iter::repeat_n(0, e - cut));
-                    // The frame keeps its length with zeros past the cut, so
-                    // every later frame still lines up.
                     short.extend_from_slice(&movie[e..]);
                     check(&short).unwrap_or_else(|e| panic!("seed {i} cut at {cut}: {e}"));
                 }
             }
+        }
+    }
+
+    /// Each frame's planes, or the field its refusal names.
+    type Decoded = Result<Vec<Vec<u8>>, &'static str>;
+
+    fn planes(r: Result<&guac_bink::Frame, guac_bink::Error>) -> Decoded {
+        r.map(|f| f.planes().iter().map(|p| p.data().to_vec()).collect())
+            .map_err(|e| e.field())
+    }
+
+    /// A fresh decoder's decode of the seed's frames `order`, the last answer.
+    fn decode_in_order(s: &Seed, order: impl Iterator<Item = usize>) -> Decoded {
+        let mut d = s.decoder();
+        let mut last = Err("none");
+        for k in order {
+            last = planes(d.decode_packet(&s.packets[k].0, s.packets[k].1));
+        }
+        last
+    }
+
+    /// Every frame cut short at every byte (a true truncation, packet[..cut],
+    /// sections 5 and 17): through the container with the heap bound, and
+    /// directly. The cut frame is refused or decodes to the whole packet's
+    /// frame; the frame after it then decodes as if the cut frame had never
+    /// come (refused) or had come whole (decoded), since a refused frame
+    /// keeps the reference. Across the cuts each of the four refusals a
+    /// short packet can meet (its header words, a macroblock, a slice start,
+    /// an edge map) happens at least once.
+    #[test]
+    fn every_truncation_of_every_packet() {
+        let mut seen = std::collections::BTreeMap::<&str, usize>::new();
+        for (i, s) in seed_parts().iter().enumerate() {
+            let n = s.packets.len();
+            for f in 0..n {
+                let (whole, key) = (&s.packets[f].0, s.packets[f].1);
+                let full = decode_in_order(s, 0..=f);
+                let next = |skip: bool| {
+                    let last = (f + 1).min(n - 1);
+                    decode_in_order(s, (0..=last).filter(move |&k| !(skip && k == f)))
+                };
+                let (next_skipped, next_whole) = (next(true), next(false));
+                for cut in 0..whole.len() {
+                    let short = &whole[..cut];
+                    check(&s.movie(Some((f, short))))
+                        .unwrap_or_else(|e| panic!("seed {i} frame {f} cut at {cut}: {e}"));
+                    let mut d = s.decoder();
+                    for k in 0..f {
+                        let _ = d.decode_packet(&s.packets[k].0, s.packets[k].1);
+                    }
+                    let got = planes(d.decode_packet(short, key));
+                    match &got {
+                        Ok(_) => assert_eq!(got, full, "seed {i} frame {f} cut at {cut}"),
+                        Err(field) => *seen.entry(field).or_default() += 1,
+                    }
+                    if f + 1 < n {
+                        let after =
+                            planes(d.decode_packet(&s.packets[f + 1].0, s.packets[f + 1].1));
+                        let want = if got.is_ok() {
+                            &next_whole
+                        } else {
+                            &next_skipped
+                        };
+                        assert_eq!(&after, want, "seed {i}: the frame after {f} cut at {cut}");
+                    }
+                }
+            }
+        }
+        for field in ["packet header", "macroblock", "slice start", "edge map"] {
+            assert!(
+                seen.contains_key(field),
+                "no cut refused at the {field}: {seen:?}"
+            );
         }
     }
 
@@ -593,24 +718,101 @@ mod video2 {
         }
     }
 
+    /// Random packets behind a real header, shaped so most reach the
+    /// macroblocks. Frame 0 is a valid keyframe from the writer three cases
+    /// in four, so the random inter frames after it have a reference; seven
+    /// flags words in eight get bit 13 set and the bit their revision refuses
+    /// cleared (16 in `g`, 18 in `i`), the rest stay raw for the refusals;
+    /// one picture in 32 takes sides up to the container's cap, where a
+    /// frame outweighs the heap bound's fixed slack (heap_bound's `3 *
+    /// pixels` cut to `2 *` fails only on those). At least one inter frame in
+    /// eight handed over must decode, so the arm can't slide back to stopping
+    /// at the first checks.
     #[test]
     fn random_packets_behind_a_real_header() {
         let mut rng = Rng(0x5eed_0b03);
+        let mut total = Tally::default();
         for case in 0..cases(1_024) {
             let rev = if rng.below(2) == 0 { b'g' } else { b'i' };
-            let (w, h) = (1 + rng.below(200) as u32, 1 + rng.below(200) as u32);
-            let mut m = Movie::new(Family::Bink2, rev, w, h)
-                .video_flags(0x10 | (rng.below(4) as u32 * u32::from(rev == b'i')));
+            let cap = if rng.below(32) == 0 {
+                MAX_DIMENSION as usize
+            } else {
+                200
+            };
+            let (w, h) = (1 + rng.below(cap) as u32, 1 + rng.below(cap) as u32);
+            let vf = 0x10 | (rng.below(4) as u32 * u32::from(rev == b'i'));
+            let mut m = Movie::new(Family::Bink2, rev, w, h).video_flags(vf);
             for k in 0..3 {
-                let words = 1 + rng.below(64);
-                let mut p = rng.bytes(4 * words);
-                // Frame flag 13 set most of the time, so the macroblocks run.
-                if rng.below(4) != 0 {
-                    p[1] |= 0x20;
-                }
+                let p = if k == 0 && rng.below(4) != 0 {
+                    let n = (w as usize).div_ceil(32) * (h as usize).div_ceil(32);
+                    let mut level = || rng.below(64) as i32 - 32;
+                    let mbs = (0..n)
+                        .map(|_| MbSpec::flat(0, level(), level(), level()))
+                        .collect();
+                    let flags = 0x2000 | rng.below(256) as u32 | u32::from(rev == b'i') << 17;
+                    writer::packet(rev, w, h, vf, true, &Frame2::new(flags, mbs))
+                } else {
+                    let words = 1 + rng.below(64);
+                    let mut p = rng.bytes(4 * words);
+                    if rng.below(8) != 0 {
+                        p[1] |= 0x20;
+                        p[2] &= if rev == b'g' { !0x01 } else { !0x04 };
+                    }
+                    p
+                };
                 m = m.frame(FrameSpec::new(k == 0, vec![], p));
             }
-            check(&m.build()).unwrap_or_else(|e| panic!("case {case}: {e}"));
+            let t = check(&m.build()).unwrap_or_else(|e| panic!("case {case}: {e}"));
+            total.inter += t.inter;
+            total.inter_ok += t.inter_ok;
         }
+        assert!(
+            total.inter_ok * 8 >= total.inter,
+            "{} of {} inter frames decoded",
+            total.inter_ok,
+            total.inter
+        );
+    }
+
+    /// heap_bound from both sides on a disc-sized picture (1280 by 720 `i`, a
+    /// flat keyframe and an all-SKIP inter frame), where the two frames
+    /// outweigh the bound's fixed slack: the peak stays under the bound and
+    /// over nine tenths of it, so neither an understated frame term nor a
+    /// padded one passes.
+    #[test]
+    fn a_disc_sized_picture_holds_near_heap_bound() {
+        let (w, h) = (1280u32, 720u32);
+        let n = 40 * 23;
+        let flags = 0x2000 | 1 << 17;
+        let key = Frame2::new(flags, vec![MbSpec::flat(0, 0, 0, 0); n]);
+        let skip = Frame2::new(flags, vec![MbSpec::Skip; n]);
+        let movie = Movie::new(Family::Bink2, b'i', w, h)
+            .video_flags(0x10)
+            .frame(FrameSpec::new(
+                true,
+                vec![],
+                writer::packet(b'i', w, h, 0x10, true, &key),
+            ))
+            .frame(FrameSpec::new(
+                false,
+                vec![],
+                writer::packet(b'i', w, h, 0x10, false, &skip),
+            ))
+            .build();
+        let bound = heap_bound(w as usize, h as usize);
+        let peak = peak_heap_of(|| {
+            let header = Header::read(&movie).unwrap();
+            let mut d = video::open(&header).unwrap();
+            for f in header.frames() {
+                let bytes = &movie[f.range.start as usize..f.range.end as usize];
+                let parts = header.split_frame(f.index, bytes).unwrap();
+                black_box(d.decode(parts.video(), f.keyframe).unwrap());
+            }
+        });
+        assert!(peak <= bound, "peaked at {peak}, over the bound {bound}");
+        assert!(
+            peak * 10 >= bound * 9,
+            "peaked at {peak}, under 90 % of {bound}"
+        );
     }
 }

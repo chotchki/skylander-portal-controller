@@ -35,7 +35,10 @@ pub mod flags {
     pub const EDGE_MAPS: u32 = 1 << 16;
     /// Vectors leaving the picture are clamped (revision `i`).
     pub const CLAMP: u32 = 1 << 17;
-    /// Revision `j`'s switch, never on the discs: refused in `i`.
+    /// Revision `j`'s switch (6.2's table gives it to `j` alone), never on the
+    /// discs (V2): refused in `i`, ignored in `g`. Neither 6.2's rules nor
+    /// section 17 name the `i` case; the refusal is the reading that guesses
+    /// nothing (20 item 5) and stays open as a page question (openspec AW.105).
     pub const J_ONLY: u32 = 1 << 18;
 }
 
@@ -114,8 +117,9 @@ pub fn slice_rows(rev: Revision, geo: &Geometry, words: usize) -> Vec<usize> {
 pub fn heap_bound(width: usize, height: usize) -> usize {
     let geo = Geometry::new(width, height);
     let pixels = geo.pw * geo.ph;
-    // Two frames of 1.5 bytes a pixel, block state of 6 bytes a luma block
-    // and as much again for chroma, vectors and maps, scratch.
+    // Two frames of 1.5 bytes a pixel; block state of 6 bytes a luma block
+    // and half that again for chroma (9/64 a pixel, counted as 12/64 for a
+    // margin); vectors and maps; scratch (about 15.5 KB of it is fixed).
     3 * pixels + pixels * 12 / 64 + 16 * geo.mbw * geo.mbh * 4 + 64 * 1024
 }
 
@@ -483,6 +487,8 @@ impl Decoder {
                 Kind::Unsupported("edge maps (flag 16) in revision g"),
             ));
         }
+        // 6.2's table gives flag 18 to `j`; what `i` does with it is unmeasured
+        // and unstated (openspec AW.105).
         if self.rev == Revision::I && flags & flags::J_ONLY != 0 {
             return Err(err(
                 "frame flags",

@@ -252,6 +252,10 @@ mod tests {
         // Negative steps round toward minus infinity: step -5: d0 = -3 >> 2 =
         // -1, d1 = -1 >> 3 = -1.
         assert_eq!(edge(9, 9, 4, 4, 0, 0), [8, 8, 5, 5]);
+        // d0's + 2 shows only at steps 2 and 1 mod 4: 42 gives d0 = 44 >> 2 =
+        // 11 (+ 1 would give 10), 41 gives 43 >> 2 = 10 (+ 3, 11); d1 = 5.
+        assert_eq!(edge(0, 0, 42, 42, 0, 0), [5, 11, 31, 37]);
+        assert_eq!(edge(0, 0, 41, 41, 0, 0), [5, 10, 31, 36]);
     }
 
     /// Two blocks side by side in a 16 by 16 residual (2 by 2 blocks).
@@ -309,6 +313,7 @@ mod tests {
         assert_eq!(r[6 * 16 + 8], 8, "p1 above the edge, column 8");
         assert_eq!(r[7 * 16 + 8], 15);
         assert_eq!(r[8 * 16 + 8], 60 - 15);
+        assert_eq!(r[9 * 16 + 8], 60 - 8, "q1 below the edge, column 8");
         // Columns 0..7 of the bottom-left block: their horizontal edge (blocks
         // 0 and 2, DCs 0 and 0, no AC) is not filtered, so column 7 keeps the
         // vertical pass's 20.
@@ -460,6 +465,24 @@ mod tests {
             &edges,
         );
         assert_eq!(row(&p), vec![100, 100, 105, 110, 140, 140, 140, 140]);
+        // One intra with n 4, on each side: the intra side filters with its
+        // own n (p0 or q0 moves, p1 or q1 doesn't); the other side, n 0, stays.
+        for (intra, n, want) in [
+            (
+                [true, false],
+                [4, 0],
+                [100, 100, 100, 110, 140, 140, 140, 140],
+            ),
+            (
+                [false, true],
+                [0, 4],
+                [100, 100, 100, 100, 130, 140, 140, 140],
+            ),
+        ] {
+            let mut p = mk();
+            frame_edges(&mut p, 16, &view(2, 1, &intra, &n, &dc, &vz), &edges);
+            assert_eq!(row(&p), want, "intra {intra:?}");
+        }
         // Neither intra: vectors 1 apart are left alone, 2 apart filtered at
         // full strength.
         let v1 = |x: usize, _: usize| [x as i32, 0];
@@ -516,12 +539,11 @@ mod tests {
             },
         );
         assert_eq!(&p[6..10], &[255, 64, 191, 223]);
-        // 2 by 2 blocks, the top-left 0 and the rest 255; block 0 has AC.
+        // Top-left block 0 (the only one with AC, so only its two edges filter),
+        // the rest 255: where those edges meet, the corner shows which pass ran first.
         let intra = [true; 4];
         let dc = [0; 4];
-        // Now give block 0 AC so the top vertical edge and the left horizontal
-        // edge filter: step 255 -> d0 64, d1 32.
-        let n = [1u8, 0, 0, 1];
+        let n = [1u8, 0, 0, 0];
         let v = view(2, 2, &intra, &n, &dc, &vz);
         let mut p = vec![255u8; 16 * 16];
         for y in 0..8 {
@@ -543,6 +565,84 @@ mod tests {
         // below (row 8): step 223, d0 56, d1 28: row 7 col 6 = 32 + 56 = 88.
         assert_eq!(&p[0..10], &[0, 0, 0, 0, 0, 0, 32, 64, 191, 223]);
         assert_eq!(p[7 * 16 + 6], 32 + 56);
-        assert_eq!(p[8 * 16 + 6], 255 - 56);
+        assert_eq!(p[8 * 16 + 6], 255 - 56, "horizontal first reads 0: 191");
+        // Column 8 keeps the vertical pass's q0 (the edge below it is off);
+        // row 8's column 7 is the horizontal pass's q0 off 255: step 192.
+        assert_eq!(p[7 * 16 + 8], 191, "horizontal first: 207");
+        assert_eq!(p[8 * 16 + 7], 255 - 48, "horizontal first: 191");
+    }
+
+    /// 15.4's clip on the horizontal pass's outer pixels: one column of two
+    /// blocks with the edge at row 8 (rows 6..9 are p1, p0, q0, q1), n 1 both
+    /// sides. A step of +-255 gives d0 +-64 and d1 +-32, so p1 + d1 and q1 - d1
+    /// reach -27 and 282. p0 + d0 and q0 - d0 stay between p0 and q0, so their
+    /// clips never act.
+    #[test]
+    fn horizontal_frame_edges_clip_p1_and_q1_both_ways() {
+        let mut p = vec![128u8; 8 * 16];
+        let cols: [[u8; 4]; 4] = [
+            [250, 0, 255, 255],
+            [5, 255, 0, 0],
+            [0, 0, 255, 5],
+            [255, 255, 0, 250],
+        ];
+        for (x, c) in cols.iter().enumerate() {
+            for (r, &v) in c.iter().enumerate() {
+                p[(6 + r) * 8 + x] = v;
+            }
+        }
+        let vz = |_: usize, _: usize| [0, 0];
+        let all = |_: usize| true;
+        let v = view(1, 2, &[true, true], &[1, 1], &[0, 0], &vz);
+        frame_edges(
+            &mut p,
+            8,
+            &v,
+            &Edges {
+                vert: Some(&all),
+                horz: Some(&all),
+            },
+        );
+        let col = |x: usize| [p[6 * 8 + x], p[7 * 8 + x], p[8 * 8 + x], p[9 * 8 + x]];
+        assert_eq!(col(0), [255, 64, 191, 223], "p1 282 clips to 255");
+        assert_eq!(col(1), [0, 191, 64, 32], "p1 -27 clips to 0");
+        assert_eq!(col(2), [32, 64, 191, 0], "q1 -27 clips to 0");
+        assert_eq!(col(3), [223, 191, 64, 255], "q1 282 clips to 255");
+        assert!(p[..6 * 8].iter().chain(&p[10 * 8..]).all(|&v| v == 128));
+        assert!((4..8).all(|x| col(x) == [128; 4]));
+    }
+
+    /// 15.3 on one row of flat blocks 960, 1024, 1040 under thr 192: both
+    /// sides usable, and the rows above and below lie outside the plane, so
+    /// each of their entries takes the own row's value in its column (not
+    /// c), the vertical blend changes nothing and every row of the centre
+    /// block is clip8((blend(1024, 960, 1040, x) + 4) >> 3). Column 6: (1 *
+    /// -64) >> 7 = -1 and (36 * 16) >> 7 = 4 give 1027, 128; one floor over
+    /// the sum (512 >> 7 = 4) would give 129. A fallback to c moves rows 0
+    /// and 7 (column 0's 125 to 126).
+    #[test]
+    fn the_smoother_floors_each_product_and_falls_back_to_the_own_row() {
+        let dc = [960, 1024, 1040];
+        let intra = [true; 3];
+        let n = [0u8; 3];
+        let vz = |_: usize, _: usize| [0, 0];
+        let v = view(3, 1, &intra, &n, &dc, &vz);
+        let mut p = flat_plane(3, 1, &dc);
+        smooth(&mut p, 24, &v, 192);
+        let want = [125u8, 126, 127, 127, 128, 128, 128, 129];
+        for py in 0..8 {
+            assert_eq!(&p[py * 24 + 8..py * 24 + 16], &want, "row {py}");
+        }
+    }
+
+    /// The smoother's output is clip8-ed (15.3): a lone flat block at DC
+    /// 2047 blends to 2047 everywhere, and (2047 + 4) >> 3 = 256.
+    #[test]
+    fn the_smoother_clips_its_output() {
+        let vz = |_: usize, _: usize| [0, 0];
+        let v = view(1, 1, &[true], &[0], &[2047], &vz);
+        let mut p = vec![0u8; 64];
+        smooth(&mut p, 8, &v, 8);
+        assert!(p.iter().all(|&x| x == 255), "{p:?}");
     }
 }

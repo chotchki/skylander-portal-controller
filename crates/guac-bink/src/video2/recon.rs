@@ -120,9 +120,10 @@ fn transform<T: Lane + Into<i64>>(coef: &[i32; 64], out: &mut [i32; 64], widen: 
 /// Sections 12.2-12.3: the inverse transform of one block whose `coef[0]`
 /// already holds `8*dc + 32`, into `out` (row y, column x at `8*y + x`).
 /// 32-bit lanes while every input is under 2^24 in size, where a pass can't
-/// overflow them (two passes grow a value at most 66 times); 64-bit past
-/// that, which only a hostile stream reaches (the page's OPEN on 16-bit
-/// intermediates stays open: no disc frame comes near).
+/// overflow them (two passes grow a value at most 57.2 times, all-equal
+/// inputs being the worst case); 64-bit past that, which only a hostile
+/// stream reaches (the page's OPEN on 16-bit intermediates stays open: no
+/// disc frame comes near).
 pub fn idct(coef: &[i32; 64], out: &mut [i32; 64]) {
     const WIDE: i32 = 1 << 24;
     if coef.iter().all(|&c| c > -WIDE && c < WIDE) {
@@ -196,11 +197,24 @@ mod tests {
             ((3000 << 2) + 64) >> 7,
             "q 9 shifts by 2"
         );
-        // The hostile corner of section 12.1: 2049 * 23155 << 9 passes 32 bits.
+        // The hostile corner of section 12.1: 2049 * 13768 << 9 (intra luma
+        // row 0 at q 36) passes 32 bits. The page names 23155, which sits in
+        // row 3 and so only meets q 35's shift of 8.
         assert_eq!(
-            ac_coef(2049, 23155, 36),
-            ((((2049i64 * 23155) << 9) + 64) >> 7) as i32
+            ac_coef(2049, 13768, 36),
+            ((((2049i64 * 13768) << 9) + 64) >> 7) as i32
         );
+        assert_eq!(ac_coef(2049, 13768, 36), 112_842_528);
+    }
+
+    /// The +64 at its tie: 1313 << 6 (q 24) and 64 * 1313 (q 0) are 656.5
+    /// units of 128, which +64 floors to 657 and, signed, to -656.
+    #[test]
+    fn ac_dequantisation_rounds_a_half_up() {
+        assert_eq!(ac_coef(1, 1313, 24), 657);
+        assert_eq!(ac_coef(-1, 1313, 24), -656);
+        assert_eq!(ac_coef(64, 1313, 0), 657);
+        assert_eq!(ac_coef(-64, 1313, 0), -656);
     }
 
     #[test]
@@ -244,44 +258,56 @@ mod tests {
         }
     }
 
-    /// Rows-first against columns-first differ: s2 = 64 (A, B weights) along
-    /// the rows and s1 = 64 down the columns, worked through both orders
-    /// differ in rounding. The test pins the order by a value the
-    /// columns-first order would not give.
+    /// 12.3's 1-D pass on each input alone at 100, worked by hand: A(100) =
+    /// 125, B = 50, C = 69, D = 119, E = 25, and on -100 C = -68, D = -118
+    /// (the shifts floor). s3 alone: g = h = u = r = t = 100, w = -100, so o0
+    /// = D(100) + E(100) = 144, o3 = 25 - 119 = -94, o1 = -100 + 69 = -31, o2 =
+    /// C(-100) - 100 = -168. The last input has every term nonzero: E0..E3 =
+    /// 95, 228, 12, 65 and o0..o3 = 21, -160, -66, 17.
+    #[test]
+    fn the_pass_on_inputs_worked_by_hand() {
+        let want: [[i32; 8]; 8] = [
+            [100, 100, 100, 100, 100, 100, 100, 100],
+            [119, 100, 69, 25, -25, -69, -100, -119],
+            [125, 50, -50, -125, -125, -50, 50, 125],
+            [144, -31, -168, -94, 94, 168, 31, -144],
+            [100, -100, -100, 100, 100, -100, -100, 100],
+            [94, -168, 32, 143, -143, -32, 168, -94],
+            [50, -125, 125, -50, -50, 125, -125, 50],
+            [25, -68, 100, -119, 119, -100, 68, -25],
+        ];
+        for (k, w) in want.iter().enumerate() {
+            let mut s = [0i32; 8];
+            s[k] = 100;
+            assert_eq!(pass(s), *w, "s{k} alone");
+            assert_eq!(pass(s.map(i64::from)), w.map(i64::from), "s{k} in 64 bits");
+        }
+        let mixed = [100, -60, 40, 30, -20, 50, -70, 10];
+        assert_eq!(pass(mixed), [116, 68, -54, 82, 48, 78, 388, 74]);
+    }
+
+    /// Rows first, then columns (12.3, measured; columns first fails): 32 in
+    /// the DC slot and 37 at row 2, column 1. The row pass leaves 32 in row 0
+    /// and s1's response D, 37, C, E = 44, 37, 26, 9 in row 2; the column pass
+    /// then mixes rows 0 and 2. Columns first gives 0 where this gives 1 at
+    /// (5, 3) and (5, 4).
     #[test]
     fn the_transform_runs_rows_then_columns_without_intermediate_rounding() {
         let mut coef = [0i32; 64];
         coef[0] = 32;
-        coef[1] = 7; // row 0, column 1
-        coef[8] = 5; // row 1, column 0
-        coef[9] = 3; // row 1, column 1
+        coef[2 * 8 + 1] = 37;
         let mut out = [0; 64];
         idct(&coef, &mut out);
-        // Reference by the page's arithmetic, written out.
-        let p = |s: [i64; 8]| pass(s);
-        let mut m = [[0i64; 8]; 8];
-        for r in 0..8 {
-            let mut s = [0i64; 8];
-            for k in 0..8 {
-                s[k] = i64::from(coef[r * 8 + k]);
-            }
-            m[r] = p(s);
+        let edge = [1, 1, 1, 0, 0, -1, -1, -1];
+        let mid = [-1, -1, 0, 0, 0, 1, 1, 1];
+        let want = [edge, [0; 8], [0; 8], mid, mid, [0; 8], [0; 8], edge];
+        for (y, w) in want.iter().enumerate() {
+            assert_eq!(&out[y * 8..y * 8 + 8], w, "row {y}");
         }
-        for c in 0..8 {
-            let s: [i64; 8] = std::array::from_fn(|k| m[k][c]);
-            let o = p(s);
-            for k in 0..8 {
-                assert_eq!(i64::from(out[k * 8 + c]), o[k] >> 6, "({c}, {k})");
-            }
-        }
-        // And D(u) + E(r) on a known pair: s1 = 7, s3 = s5 = s7 = 0: o0 =
-        // D(7) + 0 = 7 + 1 - 0 = 8.
-        assert_eq!(pass([0i32, 7, 0, 0, 0, 0, 0, 0])[0], 8);
-        // C(t) with t = -s7: s7 = 20: h = 0, r = 20, t = -20, w = 0;
-        // o1 = 0 + C(-20) = -20 - (-5) - (-2) = -13.
-        assert_eq!(pass([0i32, 0, 0, 0, 0, 0, 0, 20])[1], -13);
     }
 
+    /// A block takes either lane by its inputs' size alone, so the 64-bit
+    /// lanes must decode exactly what the 32-bit ones do wherever both hold.
     #[test]
     fn the_wide_path_agrees_with_the_narrow_one_where_both_fit() {
         let mut coef = [0i32; 64];
@@ -293,14 +319,144 @@ mod tests {
         let mut wide = [0; 64];
         transform(&coef, &mut wide, i64::from);
         assert_eq!(narrow, wide);
-        // Past 2^24 the 32-bit lanes would wrap: the wide path keeps the sum.
-        let mut big = [0i32; 64];
-        big[0] = 1 << 28;
-        big[1] = 1 << 28;
-        let mut out = [0; 64];
-        idct(&big, &mut out);
-        let row0 = (1i64 << 28) + ((1i64 << 28) + (1 << 26) - (1 << 24));
-        assert_eq!(i64::from(out[0]), row0 >> 6);
+    }
+
+    /// 12.3 in 128 bits, written apart from `pass`: the 64 outputs before the
+    /// final shift, and the largest magnitude any named intermediate reached.
+    fn model(coef: &[i64; 64]) -> ([i128; 64], i128) {
+        let mut peak = 0i128;
+        let mut see = |v: i128| {
+            peak = peak.max(v.abs());
+            v
+        };
+        let mut one = |s: [i128; 8]| -> [i128; 8] {
+            let a = |v: i128| v + (v >> 2);
+            let b = |v: i128| v >> 1;
+            let c = |v: i128| v - (v >> 2) - (v >> 4);
+            let d = |v: i128| v + (v >> 2) - (v >> 4);
+            let e = |v: i128| v >> 2;
+            let (e0, e1) = (see(s[0] + s[4]), see(s[0] - s[4]));
+            let (p, m) = (see(a(s[2]) + b(s[6])), see(b(s[2]) - a(s[6])));
+            let ev = [see(e0 + p), see(e1 + m), see(e1 - m), see(e0 - p)];
+            let (g, h) = (see(s[3] + s[5]), see(s[3] - s[5]));
+            let (u, w) = (see(s[1] + g), see(s[1] - g));
+            let (r, t) = (see(h + s[7]), see(h - s[7]));
+            let o = [
+                see(d(u) + e(r)),
+                see(w + c(t)),
+                see(c(w) - t),
+                see(e(u) - d(r)),
+            ];
+            std::array::from_fn(|k| {
+                if k < 4 {
+                    see(ev[k] + o[k])
+                } else {
+                    see(ev[7 - k] - o[7 - k])
+                }
+            })
+        };
+        let mut rows = [[0i128; 8]; 8];
+        for (y, row) in rows.iter_mut().enumerate() {
+            *row = one(std::array::from_fn(|x| i128::from(coef[8 * y + x])));
+        }
+        let mut out = [0i128; 64];
+        for x in 0..8 {
+            let col = one(std::array::from_fn(|y| rows[y][x]));
+            for y in 0..8 {
+                out[8 * y + x] = col[y];
+            }
+        }
+        (out, peak)
+    }
+
+    /// For each output, the signs that push it furthest: every coefficient
+    /// takes the sign of that output's response to it alone.
+    fn worst_signs() -> Vec<[bool; 64]> {
+        let mut resp = vec![[0i128; 64]; 64];
+        for (pos, r) in resp.iter_mut().enumerate() {
+            let mut c = [0i64; 64];
+            c[pos] = 1 << 20;
+            *r = model(&c).0;
+        }
+        (0..64)
+            .map(|t| std::array::from_fn(|pos| resp[pos][t] >= 0))
+            .collect()
+    }
+
+    /// 12.1 and 17: the largest coefficients a stream can make, 2049 times
+    /// each matrix entry at every q, signed to push one output furthest, with
+    /// the DC slot at its end of 12.2's range. The transform must equal the
+    /// 128-bit model at every output, and the model must pass 32 bits
+    /// somewhere (2,975,707,267 at intra luma, q 36), so the 64-bit lanes are
+    /// what this checks. A threshold raised to 2^26, the wide path dropped or
+    /// its test inverted overflows here (a panic in a test build).
+    #[test]
+    fn idct_at_the_extremes_a_stream_reaches() {
+        use super::super::tables::{AC_MULT_INTER, AC_MULT_INTRA_CHROMA, AC_MULT_INTRA_LUMA};
+        let signs = worst_signs();
+        let mut most = 0i128;
+        for (m, intra) in [
+            (&AC_MULT_INTRA_LUMA, true),
+            (&AC_MULT_INTRA_CHROMA, true),
+            (&AC_MULT_INTER, false),
+        ] {
+            for q in 0..=36 {
+                for (t, sign) in signs.iter().enumerate() {
+                    let mut coef = [0i32; 64];
+                    for (pos, v) in coef.iter_mut().enumerate().skip(1) {
+                        let c = ac_coef(2049, m[(q & 3) as usize][pos], q);
+                        *v = if sign[pos] { c } else { -c };
+                    }
+                    coef[0] = match (intra, sign[0]) {
+                        (true, true) => 8 * 2047 + 32,
+                        (true, false) => 32,
+                        (false, true) => 8 * 1023 + 32,
+                        (false, false) => 8 * -1023 + 32,
+                    };
+                    let (want, peak) = model(&coef.map(i64::from));
+                    most = most.max(peak);
+                    let mut out = [0; 64];
+                    idct(&coef, &mut out);
+                    let want = want.map(|v| (v >> 6) as i32);
+                    assert_eq!(out, want, "q {q}, output {t}");
+                }
+            }
+        }
+        assert!(most > i128::from(i32::MAX), "the case never left 32 bits");
+    }
+
+    /// The threshold from both sides. All-equal inputs are a pass's worst
+    /// case (every weight of output 0 is positive: 7.5625 a pass, 57.2 over
+    /// two): 2^24 - 1 with the worst signs stays under 2^31 (the 32-bit lanes
+    /// hold it), and 40,000,000 (over 37,549,062, where 32 bits first
+    /// overflow) does not, so it must take the 64-bit lanes.
+    #[test]
+    fn the_wide_threshold_sits_under_the_first_overflow() {
+        for (t, sign) in worst_signs().iter().enumerate() {
+            let coef: [i32; 64] = std::array::from_fn(|k| {
+                if sign[k] {
+                    (1 << 24) - 1
+                } else {
+                    -(1 << 24) + 1
+                }
+            });
+            let (want, peak) = model(&coef.map(i64::from));
+            assert!(peak < i128::from(i32::MAX), "output {t}: {peak}");
+            let mut out = [0; 64];
+            idct(&coef, &mut out);
+            assert_eq!(out, want.map(|v| (v >> 6) as i32), "output {t}");
+        }
+        for m in [40_000_000, -40_000_000] {
+            let mut coef = [m; 64];
+            // A decoded block's DC slot, small beside the rest: the test
+            // must ask about every input, not any.
+            coef[0] = 8 * 2047 + 32;
+            let (want, peak) = model(&coef.map(i64::from));
+            assert!(peak > i128::from(i32::MAX), "the premise: {peak}");
+            let mut out = [0; 64];
+            idct(&coef, &mut out);
+            assert_eq!(out, want.map(|v| (v >> 6) as i32), "{m}");
+        }
     }
 
     #[test]
@@ -321,5 +477,15 @@ mod tests {
             }
         }
         assert_eq!(offered_dc(&alt, 8), 8);
+        // 11.4's pairing order: columns 1,1,0,2,0,0,1,3 -> 1 and 1,0,2,0,3,3,3,3
+        // -> 2 sum to 3; p0 with p2 gives 4, every other halving order not 3.
+        let cols = [[1u8, 1, 0, 2, 0, 0, 1, 3], [1, 0, 2, 0, 3, 3, 3, 3]];
+        let mut px = [0u8; 64];
+        for (x, col) in cols.iter().enumerate() {
+            for (y, &v) in col.iter().enumerate() {
+                px[y * 8 + x] = v;
+            }
+        }
+        assert_eq!(offered_dc(&px, 8), 3);
     }
 }

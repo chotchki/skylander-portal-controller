@@ -2,8 +2,10 @@
 //! docs/native/bink/video2.md and its tables alone (openspec AW.11, AW.12).
 //!
 //! The core ([`Decoder`]) knows nothing of the crate's decoder trait; [`open`]
-//! wraps it for [`crate::video::open`]. Revisions `h` and `j`, alpha planes,
-//! and frame or video flags the page doesn't list are refused by name.
+//! wraps it for [`crate::video::open`]. Revisions `h` and `j`, alpha planes
+//! and video flags outside section 3's rule are refused by name. Frame flags
+//! follow 6.2: 13 clear, 16 in `g` and 18 in `i` are refused; bits 8-12 and
+//! 19-31 are ignored, as are 17 and 18 in `g`.
 //! Every limit of the page's section 17 is enforced; the heap a decoder
 //! holds is bounded by its declared picture ([`heap_bound`]) and allocated on
 //! its first frame, never by a count read from a packet.

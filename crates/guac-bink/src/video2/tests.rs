@@ -20,6 +20,8 @@ const PLAIN: u32 = 0xe000;
 const EDGES: u32 = 0x2000;
 /// Vertical edges on, horizontal off.
 const VERT: u32 = 0xa000;
+/// Horizontal edges on, vertical off.
+const HORZ: u32 = 0x6000;
 
 fn code(t: &[[u16; 2]]) -> Code {
     Code::new(
@@ -188,6 +190,40 @@ fn the_packet_limits_of_section_17() {
     let cut = &p[..end1.div_ceil(8) as usize];
     let e = d.decode_packet(cut, true).unwrap_err();
     assert_eq!(e.field(), "slice start");
+}
+
+/// Sections 16 and 17: a refused frame is no decoded predecessor, so a first
+/// keyframe refused leaves no reference and the next inter frame is refused
+/// too, whether the keyframe stopped at its header or at its last macroblock
+/// (32 by 128 `g`: slices [0, 2) and [2, 4); MB 3 predicts 16 from MB 2, top
+/// only, and adds 21: 37 leaves 0..36, after slice 1 decoded whole).
+#[test]
+fn a_refused_first_keyframe_leaves_no_reference() {
+    let skip = inter(b'g', 32, 128, PLAIN, vec![MbSpec::Skip; 4]);
+    let whole = key(
+        b'g',
+        32,
+        128,
+        PLAIN,
+        [0, 0, 0, 0].map(|dq| MbSpec::flat(dq, 0, 0, 0)).to_vec(),
+    );
+    let last = key(
+        b'g',
+        32,
+        128,
+        PLAIN,
+        [0, 0, 0, 21].map(|dq| MbSpec::flat(dq, 0, 0, 0)).to_vec(),
+    );
+    for (bad, field) in [(&whole[..8], "macroblock"), (&last[..], "quantiser")] {
+        let mut d = decoder(b'g', 32, 128);
+        let e = d.decode_packet(bad, true).unwrap_err();
+        assert_eq!(e.field(), field);
+        let e = d.decode_packet(&skip, false).unwrap_err();
+        assert_eq!(e.field(), "reference", "after a refusal at the {field}");
+    }
+    let mut d = decoder(b'g', 32, 128);
+    d.decode_packet(&whole, true).unwrap();
+    d.decode_packet(&skip, false).unwrap();
 }
 
 #[test]
@@ -417,6 +453,19 @@ fn ac_blocks_read_runs_escapes_and_levels() {
         w.put(10, 1023);
         w.put_bit(false);
         put_run_symbol(&mut w, table, 12);
+        // i = 63 at the loop top: after a level at 62 the end code is still
+        // read, and so is a run-0 level at 63 (no end code after it); symbol
+        // 13 from 57 reaches 63 with one free level left.
+        writer::put_ac_block(&mut w, &[(62, 6)], codebook);
+        writer::put_ac_block(&mut w, &[(62, -7), (63, 8)], codebook);
+        put_run_symbol(&mut w, table, 11);
+        w.put(6, 55);
+        writer::put_ac_level(&mut w, 9);
+        put_run_symbol(&mut w, table, 13);
+        for v in [10, 11, 12, 13, 14, 15, 16] {
+            writer::put_ac_level(&mut w, v);
+        }
+        writer::put_ac_block(&mut w, &[(2, -5)], codebook);
         let bytes = w.finish_words();
         let mut r = Reader::new(&bytes, 0);
         let mut block = || {
@@ -433,6 +482,14 @@ fn ac_blocks_read_runs_escapes_and_levels() {
         );
         assert_eq!(block(), vec![], "a run past 63 ends the block");
         assert_eq!(block(), vec![(1, 2049)]);
+        assert_eq!(block(), vec![(62, 6)], "the end code at 63 is read");
+        assert_eq!(block(), vec![(62, -7), (63, 8)]);
+        assert_eq!(
+            block(),
+            (56..64).zip(9..17).collect::<Vec<_>>(),
+            "symbol 13 at 57 runs to 63"
+        );
+        assert_eq!(block(), vec![(2, -5)], "nothing left over");
     }
 }
 
@@ -583,6 +640,74 @@ fn edge_maps_plain_and_coded() {
     assert!(syntax::edge_map(&mut Reader::new(&bytes, 0), 30, &mut off).is_none());
 }
 
+/// 15.5's two boundaries from both sides, each map starting with the coded
+/// bit and a run bit: `w` is 5 with exactly 16 lines left and 4 with 15; a
+/// run reads no length when the lines left are at most its base (w + 2, or
+/// w + 1 after a carry), and one when they are one more.
+#[test]
+fn edge_map_boundaries() {
+    let run = |n: usize, put: &dyn Fn(&mut BitWriter)| {
+        let mut w = BitWriter::new();
+        w.put_bit(true);
+        w.put_bit(true);
+        put(&mut w);
+        let bytes = w.finish_words();
+        let mut r = Reader::new(&bytes, 0);
+        let mut off = vec![false; n];
+        let ok = syntax::edge_map(&mut r, n, &mut off).is_some();
+        (ok, off, r.pos())
+    };
+    // n 17, 16 left: w 5, base 7, v 1 and a length of 9: 16 lines, 8 bits.
+    // Reading 4 bits there takes 9 as 15 lines and the fifth bit as a group
+    // that flips line 16 through the carry, in the same 8 bits.
+    let (ok, off, pos) = run(17, &|w| {
+        w.put_bit(true);
+        w.put(5, 9);
+    });
+    assert!(
+        ok && off[1..17].iter().all(|&o| o) && pos == 8,
+        "{off:?} {pos}"
+    );
+    // n 16, 15 left: w 4, base 6, length 9: 15 lines in 7 bits.
+    let (ok, off, pos) = run(16, &|w| {
+        w.put_bit(true);
+        w.put(4, 9);
+    });
+    assert!(
+        ok && off[1..16].iter().all(|&o| o) && pos == 7,
+        "{off:?} {pos}"
+    );
+    // n 7, 6 left = base: no length read.
+    let (ok, off, pos) = run(7, &|w| {
+        w.put_bit(true);
+        w.put(4, 15);
+    });
+    assert!(
+        ok && off[1..7].iter().all(|&o| o) && pos == 3,
+        "{off:?} {pos}"
+    );
+    // n 8, 7 left = base + 1: a length of 1 is read.
+    let (ok, off, pos) = run(8, &|w| {
+        w.put_bit(true);
+        w.put(4, 1);
+        w.put(4, 15);
+    });
+    assert!(
+        ok && off[1..8].iter().all(|&o| o) && pos == 7,
+        "{off:?} {pos}"
+    );
+    // n 13: 7 ones, then a run on the carried 0 with 5 left = w + 1: no
+    // length read, 5 zeros, 8 bits in all.
+    let (ok, off, pos) = run(13, &|w| {
+        w.put_bit(true);
+        w.put(4, 1);
+        w.put_bit(true);
+        w.put(4, 15);
+    });
+    assert!(ok && pos == 8, "{off:?} {pos}");
+    assert!(off[1..8].iter().all(|&o| o) && off[8..13].iter().all(|&o| !o));
+}
+
 // ---- 10, 11, 12. quantisers, DCs and AC through whole keyframes ----
 
 /// 10: 16 for a slice's first MB, the left one along its first row, the top
@@ -603,6 +728,88 @@ fn quantiser_prediction() {
         let e = decoder(b'g', 32, 32).decode_packet(&p, true).unwrap_err();
         assert_eq!(e.field(), "quantiser", "dq {dq}");
     }
+}
+
+/// Section 10's range decodes to both ends in both maps. A slice's first MB
+/// predicts 16, so dq 20 codes 36 and dq -16 codes 0. INTRA: a DC level of 1
+/// is (dc_mult[36] = 524288 + 512) >> 10 = 512 at q 36 and, through 11.1's
+/// floor of 8, (4096 + 512) >> 10 = 4 at q 0. RESIDUAL over a flat 128: the
+/// residual DC 512 adds (4096 + 32) >> 6 = 64 and 4 adds 1; one past each end
+/// is refused in either map.
+#[test]
+fn the_quantiser_range_decodes_to_both_ends() {
+    for (dq, q, dc, px_res) in [(20, 36, 1536, 192), (-16, 0, 1028, 129)] {
+        let mut d = decoder(b'g', 32, 32);
+        d.decode_packet(&key(b'g', 32, 32, PLAIN, vec![intra(dq, y_first(1))]), true)
+            .unwrap_or_else(|e| panic!("intra dq {dq}: {e}"));
+        assert_eq!(d.quantisers(0, 0), (q, 16), "intra dq {dq}");
+        assert_eq!(d.block(0, 0, 0).2, dc, "intra dq {dq}");
+        let mut d = decoder(b'g', 32, 32);
+        d.decode_packet(
+            &key(b'g', 32, 32, PLAIN, vec![MbSpec::flat(0, 0, 0, 0)]),
+            true,
+        )
+        .unwrap();
+        let mb = MbSpec::Residual {
+            vectors: Vectors::One([0, 0]),
+            dq,
+            luma: y_first(1),
+            chroma: None,
+        };
+        let f = d
+            .decode_packet(&inter(b'g', 32, 32, PLAIN, vec![mb]), false)
+            .unwrap_or_else(|e| panic!("residual dq {dq}: {e}"));
+        assert_eq!(px(f, 0, 0, 0), px_res, "residual dq {dq}");
+        assert_eq!(d.quantisers(0, 0), (16, q), "residual dq {dq}");
+    }
+    for dq in [21, -17] {
+        let mut d = decoder(b'g', 32, 32);
+        d.decode_packet(
+            &key(b'g', 32, 32, PLAIN, vec![MbSpec::flat(0, 0, 0, 0)]),
+            true,
+        )
+        .unwrap();
+        let mb = MbSpec::Residual {
+            vectors: Vectors::One([0, 0]),
+            dq,
+            luma: PlaneSpec::default(),
+            chroma: None,
+        };
+        let e = d
+            .decode_packet(&inter(b'g', 32, 32, PLAIN, vec![mb]), false)
+            .unwrap_err();
+        assert_eq!(e.field(), "quantiser", "residual dq {dq}");
+    }
+}
+
+/// What each type holds in the two quantiser maps (8.3's table), in an
+/// inter frame whose residual q isn't 16: RESIDUAL codes the residual map
+/// (16 + 3), INTRA codes the intra map (16 + 2) and holds its residual
+/// prediction (19, from the left), MOTION holds both predictions, and the
+/// last RESIDUAL predicts 19 from MOTION's held value and adds -1.
+#[test]
+fn every_type_holds_both_quantiser_maps() {
+    let (mut d, _) = textured(b'g', 128, 32);
+    let mbs = vec![
+        MbSpec::Residual {
+            vectors: Vectors::One([0, 0]),
+            dq: 3,
+            luma: PlaneSpec::default(),
+            chroma: None,
+        },
+        intra(2, PlaneSpec::default()),
+        MbSpec::Motion(Vectors::One([0, 0])),
+        MbSpec::Residual {
+            vectors: Vectors::One([0, 0]),
+            dq: -1,
+            luma: PlaneSpec::default(),
+            chroma: None,
+        },
+    ];
+    d.decode_packet(&inter(b'g', 128, 32, PLAIN, mbs), false)
+        .unwrap();
+    let q: Vec<(i32, i32)> = (0..4).map(|x| d.quantisers(x, 0)).collect();
+    assert_eq!(q, [(16, 19), (18, 19), (18, 19), (18, 18)]);
 }
 
 /// 11.2 at each of its rows, worked by hand at q 20 (32 DC units a level):
@@ -641,18 +848,21 @@ fn intra_dc_prediction_across_the_grid() {
 }
 
 /// The clamp to 0..=2047, and later blocks predicting from the clamped value.
+/// PUT clips (12.4): DC 2047 comes out as (16376 + 32) >> 6 = 256, so 255.
 #[test]
 fn intra_dcs_clamp_and_predict_from_the_clamp() {
-    for (first, second, want) in [(-33, 1, [0, 32]), (40, -1, [2047, 2015])] {
+    for (first, second, want, pixel) in [(-33, 1, [0, 32], 0), (40, -1, [2047, 2015], 255)] {
         let mut y = [0; 16];
         y[0] = first;
         y[1] = second;
         let mut d = decoder(b'g', 32, 32);
-        d.decode_packet(
-            &key(b'g', 32, 32, PLAIN, vec![intra(4, PlaneSpec::dc(&y))]),
-            true,
-        )
-        .unwrap();
+        let f = d
+            .decode_packet(
+                &key(b'g', 32, 32, PLAIN, vec![intra(4, PlaneSpec::dc(&y))]),
+                true,
+            )
+            .unwrap();
+        assert_eq!(px(f, 0, 0, 0), pixel);
         assert_eq!([d.block(0, 0, 0).2, d.block(0, 1, 0).2], want);
     }
 }
@@ -681,24 +891,56 @@ fn slices_start_their_predictions_afresh() {
         1024,
         "L only, not the gradient with row 7"
     );
+    // Chroma's slice top is block row 2 * 2 = 4 (11.2: two chroma block rows
+    // a macroblock), both ways. At q 20 a level is 32 DC units: C1 levels 3
+    // in MB row 1 make (0, 3) T only, 1024 + 96; MB row 2's level 2 at (0, 4)
+    // takes no T across the slice top (1088, not 1120 + 64), and (0, 5) and
+    // (1, 5) do take the row above inside the slice (1088, not 1024).
+    let c1 = |dq: i32, levels: [i32; 4]| MbSpec::Intra {
+        dq,
+        planes: [
+            PlaneSpec::default(),
+            PlaneSpec::dc(&levels),
+            PlaneSpec::default(),
+        ],
+    };
+    let mbs = vec![
+        c1(4, [0; 4]),
+        c1(0, [3, 0, 0, 0]),
+        c1(4, [2, 0, 0, 0]),
+        MbSpec::flat(0, 0, 0, 0),
+    ];
+    let mut d = decoder(b'g', 32, 128);
+    d.decode_packet(&key(b'g', 32, 128, PLAIN, mbs), true)
+        .unwrap();
+    let c = |bx, by| d.block(1, bx, by).2;
+    assert_eq!(c(0, 3), 1120, "T only inside slice 1");
+    assert_eq!(c(0, 4), 1088, "no T across the slice top");
+    assert_eq!([c(0, 5), c(1, 5)], [1088, 1088], "T inside slice 2");
 }
 
 /// An intra block with one AC level, through dequantisation and the
 /// transform to its pixels: q 8, a level of 10 at scan index 1 (raster 1)
 /// is (13130 << 2 + 64) >> 7 = 410 with the luma matrix; the row pass on
 /// [8224, 410, 0, ...] gives 8224 + [487, 410, 283, 102, -102, -283, -410,
-/// -487], every column flat, >> 6.
+/// -487], every column flat, >> 6. The next MB's block 0 (q 8 again) codes
+/// 10 at scan 2 (raster 8, 1432): 448 down the first column, so 8224 + [532,
+/// 448, 308, 112, ...] >> 6 down every column, and nothing of the first
+/// block's 410 left in the coefficients (12.1: an array of the block's own).
 #[test]
 fn an_intra_block_with_ac_reaches_its_pixels() {
-    let y = PlaneSpec {
+    let ac = |scan: usize| PlaneSpec {
         dc: None,
-        ac: vec![(0, vec![(1, 10)])],
+        ac: vec![(0, vec![(scan, 10)])],
         codebook: false,
         reuse: false,
     };
-    let mut d = decoder(b'g', 32, 32);
+    let mut d = decoder(b'g', 64, 32);
     let f = d
-        .decode_packet(&key(b'g', 32, 32, PLAIN, vec![intra(-8, y)]), true)
+        .decode_packet(
+            &key(b'g', 64, 32, PLAIN, vec![intra(-8, ac(1)), intra(0, ac(2))]),
+            true,
+        )
         .unwrap();
     let want = [136, 134, 132, 130, 126, 124, 122, 120];
     for y in 0..8 {
@@ -706,6 +948,11 @@ fn an_intra_block_with_ac_reaches_its_pixels() {
         assert_eq!(row, want, "row {y}");
     }
     assert_eq!(px(f, 0, 8, 0), 128, "the next block has no AC");
+    let want = [136, 135, 133, 130, 126, 123, 121, 120];
+    for (y, &v) in want.iter().enumerate() {
+        let row: Vec<u8> = (32..40).map(|x| px(f, 0, x, y)).collect();
+        assert_eq!(row, [v; 8], "the second MB's row {y}");
+    }
     assert_eq!(d.block(0, 0, 0), (true, 1, 1024));
 }
 
@@ -731,6 +978,136 @@ fn chroma_dequantises_with_its_own_matrix() {
     let row: Vec<u8> = (0..8).map(|x| px(f, 1, x, 0)).collect();
     assert_eq!(row, vec![135, 134, 132, 129, 127, 124, 122, 121]);
     assert_eq!(px(f, 2, 0, 0), 128, "C2 untouched");
+}
+
+/// One level of 10 at scan index 6 (raster 3, row 0 column 3), where all
+/// three matrices differ in every row.
+fn scan6() -> PlaneSpec {
+    PlaneSpec {
+        dc: None,
+        ac: vec![(0, vec![(6, 10)])],
+        codebook: false,
+        reuse: false,
+    }
+}
+
+/// Block 0's row 0 of plane `p` (it is the same on every row: a raster-3
+/// coefficient alone in row 0 leaves the columns flat).
+fn row0(f: &Frame, p: usize) -> Vec<u8> {
+    (0..8).map(|x| px(f, p, x, 0)).collect()
+}
+
+/// 12.1's matrix by type and plane, and its row by q & 3. INTRA at q 9 (row
+/// 1, shift 2): Y takes ac_mult_intra_luma[1][3] = 1606, so the coefficient
+/// is (16060 << 2 + 64) >> 7 = 502; C1 and C2 take ac_mult_intra_chroma[1][3]
+/// = 2620, so 819. RESIDUAL at q 18 (row 2, shift 4) over a flat 128 takes
+/// ac_mult_inter[2][3] = 1193 in every plane, (11930 << 4 + 64) >> 7 = 1491,
+/// on a DC term of 32. With s3 = c alone: o0 = D(c) + E(c), o1 = C(c) - c, o2
+/// = C(-c) - c, o3 = E(c) - D(c), and each output is the DC term plus o0, o1,
+/// o2, o3, then the same negated in reverse, shifted by 6.
+#[test]
+fn ac_matrices_by_type_plane_and_quantiser_row() {
+    let mut d = decoder(b'g', 32, 32);
+    let mb = MbSpec::Intra {
+        dq: -7,
+        planes: [scan6(), scan6(), scan6()],
+    };
+    let f = d
+        .decode_packet(&key(b'g', 32, 32, PLAIN, vec![mb]), true)
+        .unwrap();
+    assert_eq!(row0(f, 0), [139, 126, 115, 121, 135, 141, 130, 117], "Y");
+    for p in [1, 2] {
+        let want = [146, 124, 106, 116, 140, 150, 132, 110];
+        assert_eq!(row0(f, p), want, "intra chroma plane {p}");
+    }
+    let mut d = decoder(b'g', 32, 32);
+    d.decode_packet(
+        &key(b'g', 32, 32, PLAIN, vec![MbSpec::flat(0, 0, 0, 0)]),
+        true,
+    )
+    .unwrap();
+    let mb = MbSpec::Residual {
+        vectors: Vectors::One([0, 0]),
+        dq: 2,
+        luma: scan6(),
+        chroma: Some([scan6(), scan6()]),
+    };
+    let f = d
+        .decode_packet(&inter(b'g', 32, 32, PLAIN, vec![mb]), false)
+        .unwrap();
+    for p in 0..3 {
+        let want = [161, 121, 89, 106, 150, 167, 135, 95];
+        assert_eq!(row0(f, p), want, "residual plane {p}");
+    }
+    assert_eq!(d.quantisers(0, 0).1, 18);
+}
+
+/// Section 4: chroma blocks run in raster order, 1 top-right, 2 bottom-left.
+/// At q 20 a level of 2 is 64 DC units. INTRA (11.2): C1's level on block 1
+/// gives (1, 0) L only 1088, (0, 1) T only 1024, (1, 1) grad(1024, 1088,
+/// 1024) = 1088; C2's on block 2 mirrors it. RESIDUAL (11.3, PLAIN) has the
+/// same shape from 0.
+#[test]
+fn chroma_blocks_run_in_raster_order() {
+    let corners = |f: &Frame, p| [px(f, p, 8, 0), px(f, p, 0, 8), px(f, p, 8, 8)];
+    let mb = MbSpec::Intra {
+        dq: 4,
+        planes: [
+            PlaneSpec::default(),
+            PlaneSpec::dc(&[0, 2, 0, 0]),
+            PlaneSpec::dc(&[0, 0, 2, 0]),
+        ],
+    };
+    let mut d = decoder(b'g', 32, 32);
+    let f = d
+        .decode_packet(&key(b'g', 32, 32, PLAIN, vec![mb]), true)
+        .unwrap();
+    assert_eq!(
+        corners(f, 1),
+        [136, 128, 136],
+        "intra C1: block 1 top-right"
+    );
+    assert_eq!(
+        corners(f, 2),
+        [128, 136, 136],
+        "intra C2: block 2 bottom-left"
+    );
+    assert_eq!([d.block(1, 1, 0).2, d.block(1, 0, 1).2], [1088, 1024]);
+    let mb = MbSpec::Residual {
+        vectors: Vectors::One([0, 0]),
+        dq: 4,
+        luma: PlaneSpec::default(),
+        chroma: Some([PlaneSpec::dc(&[0, 2, 0, 0]), PlaneSpec::dc(&[0, 0, 2, 0])]),
+    };
+    let mut d = decoder(b'g', 32, 32);
+    d.decode_packet(
+        &key(b'g', 32, 32, PLAIN, vec![MbSpec::flat(0, 0, 0, 0)]),
+        true,
+    )
+    .unwrap();
+    let f = d
+        .decode_packet(&inter(b'g', 32, 32, PLAIN, vec![mb]), false)
+        .unwrap();
+    assert_eq!(corners(f, 1), [136, 128, 136], "residual C1");
+    assert_eq!(corners(f, 2), [128, 136, 136], "residual C2");
+}
+
+/// A flat block at its rounding tie (12.3's shortcut): q 8 gives 4 DC units a
+/// level, so levels +1 and -1 put the DC at 1028 and 1020, where 8 * dc + 32
+/// is a multiple of 64: 129 and 128 exactly.
+#[test]
+fn a_flat_block_rounds_at_its_tie() {
+    for (first, dc, want) in [(1, 1028, 129), (-1, 1020, 128)] {
+        let mut d = decoder(b'g', 32, 32);
+        let f = d
+            .decode_packet(
+                &key(b'g', 32, 32, PLAIN, vec![intra(-8, y_first(first))]),
+                true,
+            )
+            .unwrap();
+        assert_eq!(px(f, 0, 0, 0), want, "level {first}");
+        assert_eq!(d.block(0, 0, 0), (true, 0, dc), "level {first}");
+    }
 }
 
 // ---- 13. motion ----
@@ -780,19 +1157,22 @@ fn vector_prediction() {
     let (mut d, _) = textured(b'g', 128, 64);
     let mbs = vec![
         // q0 (0,0) + (1,1); q2 V(0,0) + (3,3) = (4,4); q1 V(0,0) + (2,2) =
-        // (3,3); q3 med((4,4), (3,3), (1,1)) + (4,4) = (7,7).
-        MbSpec::Motion(Vectors::Four([[1, 1], [2, 2], [3, 3], [4, 4]])),
-        // q0 (2,0): med((3,3), (1,1), (7,7)) + (20,0) = (23,3). q2 (2,1):
-        // med((7,7), (23,3), (3,3)) + (0,10) = (7,13). q1 (3,0): med((23,3),
-        // (3,3), (7,13)) = (7,3), only with q2 decoded first. q3 (3,1):
-        // med((7,13), (7,3), (23,3)) = (7,3).
+        // (3,3); q3 med((4,4), (3,3), (1,1)) + (4,-4) = (7,-1).
+        MbSpec::Motion(Vectors::Four([[1, 1], [2, 2], [3, 3], [4, -4]])),
+        // q0 (2,0): med((3,3), (1,1), V(1,1) (7,-1)) + (20,0) = (23,1);
+        // V(0,1) (4,4) as the third tap would give (23,3). q2 (2,1):
+        // med((7,-1), (23,1), (3,3)) + (0,10) = (7,11). q1 (3,0): med((23,1),
+        // (3,3), V(2,1) (7,11)) = (7,3), only with q2 decoded first; V(1,1)
+        // as the third tap would give (7,1). q3 (3,1): med((7,11), (7,3),
+        // (23,1)) = (7,3).
         MbSpec::Motion(Vectors::Four([[20, 0], [0, 0], [0, 10], [0, 0]])),
-        // INTRA: q0 (4,0) = med((7,3), (23,3), (7,3)) = (7,3), stored.
+        // INTRA: q0 (4,0) = med((7,3), (23,1), (7,3)) = (7,3), stored.
         MbSpec::flat(0, 0, 0, 0),
         MbSpec::Skip,
-        // q0 (0,2): med(V(0,1) (4,4), V(0,0) (1,1), V(1,1) (7,7)) + (5,-5).
+        // q0 (0,2): med(V(0,1) (4,4), V(0,0) (1,1), V(1,1) (7,-1)) + (5,-5)
+        // = (9,-4).
         MbSpec::Motion(Vectors::One([5, -5])),
-        // q0 (2,2): med((9,-1), (7,13), (7,7)) + (1,1) = (8,8).
+        // q0 (2,2): med((9,-4), (7,11), (7,-1)) + (1,1) = (8,0).
         MbSpec::Motion(Vectors::One([1, 1])),
         MbSpec::Skip,
         MbSpec::Skip,
@@ -802,16 +1182,75 @@ fn vector_prediction() {
     let v = |qx, qy| d.vector(qx, qy);
     assert_eq!(
         [v(0, 0), v(1, 0), v(0, 1), v(1, 1)],
-        [[1, 1], [3, 3], [4, 4], [7, 7]]
+        [[1, 1], [3, 3], [4, 4], [7, -1]]
     );
     assert_eq!(
         [v(2, 0), v(3, 0), v(2, 1), v(3, 1)],
-        [[23, 3], [7, 3], [7, 13], [7, 3]]
+        [[23, 1], [7, 3], [7, 11], [7, 3]]
     );
     assert_eq!(v(4, 0), [7, 3], "an INTRA MB stores its predictions");
     assert_eq!([v(6, 0), v(7, 1)], [[0, 0], [0, 0]], "SKIP stores (0, 0)");
-    assert_eq!([v(0, 2), v(1, 2), v(0, 3), v(1, 3)], [[9, -1]; 4]);
-    assert_eq!(v(2, 2), [8, 8]);
+    assert_eq!([v(0, 2), v(1, 2), v(0, 3), v(1, 3)], [[9, -4]; 4]);
+    assert_eq!(v(2, 2), [8, 0]);
+}
+
+/// 8.2 INTRA step 1 and 13.2: an INTRA MB in an inter frame stores four
+/// predicted vectors, not one. 64 by 64 `g`, one slice; MB (1, 0) codes four
+/// vectors (slice-first-row order 0, 2, 1, 3) and stores V(2,0) = V(3,0) =
+/// (0,0), V(2,1) = (10,0), V(3,1) = (20,0). INTRA MB (1, 1), under a SKIP to
+/// its left: q0 med(0, (10,0), 0) = 0, q1 med(0, (20,0), (10,0)) = (10,0),
+/// q2 med(0, 0, 0) = 0, q3 med(0, (10,0), 0) = 0. One vector would put (0,0)
+/// at (3, 2).
+#[test]
+fn an_inter_intra_mb_stores_four_predicted_vectors() {
+    let (mut d, _) = textured(b'g', 64, 64);
+    let mbs = vec![
+        MbSpec::Skip,
+        MbSpec::Motion(Vectors::Four([[0, 0], [0, 0], [10, 0], [20, 0]])),
+        MbSpec::Skip,
+        MbSpec::flat(0, 0, 0, 0),
+    ];
+    d.decode_packet(&inter(b'g', 64, 64, PLAIN, mbs), false)
+        .unwrap();
+    let v = |qx, qy| d.vector(qx, qy);
+    assert_eq!([v(2, 1), v(3, 1)], [[10, 0], [20, 0]]);
+    assert_eq!(
+        [v(2, 2), v(3, 2), v(2, 3), v(3, 3)],
+        [[0, 0], [10, 0], [0, 0], [0, 0]]
+    );
+}
+
+/// 8.3 step 1, 11.2 and 11.4: an INTRA MB of an inter frame predicts from
+/// the DCs its non-intra neighbours offer, taken after their residual is
+/// added. 64 by 32, both MBs flat at 128 in the keyframe; then MB 0 is a
+/// RESIDUAL at q 20 whose Y and C1 levels of 2 make every residual DC 64, so
+/// +8 on every Y and C1 pixel (filters off), and MB 1 an INTRA with zero
+/// deltas. Its blocks predict 8 * 136 = 1088 from MB 0's offers, where the
+/// keyframe's stale 1024 would stand without them; C2 had no residual.
+#[test]
+fn an_inter_intra_mb_predicts_from_offered_dcs() {
+    let mut d = decoder(b'g', 64, 32);
+    let flat = vec![MbSpec::flat(0, 0, 0, 0), MbSpec::flat(0, 0, 0, 0)];
+    d.decode_packet(&key(b'g', 64, 32, PLAIN, flat), true)
+        .unwrap();
+    let mbs = vec![
+        MbSpec::Residual {
+            vectors: Vectors::One([0, 0]),
+            dq: 4,
+            luma: y_first(2),
+            chroma: Some([PlaneSpec::dc(&[2, 0, 0, 0]), PlaneSpec::default()]),
+        },
+        MbSpec::flat(0, 0, 0, 0),
+    ];
+    let f = d
+        .decode_packet(&inter(b'g', 64, 32, PLAIN, mbs), false)
+        .unwrap();
+    assert_eq!(px(f, 0, 31, 0), 136);
+    assert_eq!(d.block(0, 3, 0), (false, 0, 1088), "the offer");
+    assert_eq!(d.block(0, 4, 0), (true, 0, 1088), "L only, from the offer");
+    assert_eq!(d.block(0, 4, 1), (true, 0, 1088), "the gradient of offers");
+    assert_eq!(d.block(1, 2, 0), (true, 0, 1088), "the C1 offer");
+    assert_eq!(d.block(2, 2, 0).2, 1024, "C2 had no residual");
 }
 
 /// Column 0 below a slice's second quadrant row, and a second slice starting
@@ -1030,6 +1469,32 @@ fn g_and_i_part_on_a_half_pel_leaving_the_picture() {
     }
 }
 
+/// 13.4's bound across is PW, not W: 40 wide, so PW 64 (N - 16 = 48), with
+/// 48 (a multiple of 16) and 40 between. One vector of 48 half pels: quadrant
+/// 0 (x0 0) starts at 24 and quadrant 1 (x0 16) at 40, both kept under N =
+/// PW. A bound of W would move quadrant 1 to 24, one of 48 to 32. An even
+/// vector keeps the six-tap filter out of it; `g`'s rule and `i`'s clamp
+/// agree there.
+#[test]
+fn the_bound_across_is_pw_not_w() {
+    for (rev, flags) in [(b'g', PLAIN), (b'i', PLAIN | 1 << 17)] {
+        let (mut d, r) = textured(rev, 40, 32);
+        let geo = d.geometry();
+        assert_eq!((geo.width, geo.pw), (40, 64));
+        let at = |x| ref_px(&r, &geo, 0, x, 0);
+        assert!(
+            at(40) != at(24) && at(40) != at(32),
+            "the fixture tells them apart"
+        );
+        let mbs = vec![MbSpec::Motion(Vectors::One([48, 0])), MbSpec::Skip];
+        let f = d
+            .decode_packet(&inter(rev, 40, 32, flags, mbs), false)
+            .unwrap();
+        assert_eq!(px(f, 0, 0, 0), at(24), "{}", rev as char);
+        assert_eq!(px(f, 0, 16, 0), at(40), "{}", rev as char);
+    }
+}
+
 // ---- 8.2, 11.3, 14: RESIDUAL ----
 
 /// Residual DCs predict inside the MB from 0 and the residual edge filter
@@ -1103,12 +1568,69 @@ fn a_residual_macroblock_adds_a_filtered_residual() {
     assert_eq!(px(f, 0, 0, 0), 128);
 }
 
+/// Section 14's horizontal pass inside a decode: flag 15 alone switches it,
+/// and an AC count opens an edge. RESIDUAL at q 0 (4 DC units a level) over
+/// a flat 128: coding block 2 (raster (0, 1)) codes 50, so block row 0 is 0
+/// and rows 1 to 3 predict 200 (residual 25); coding block 15 (3, 3) adds 8,
+/// 232 (29); coding block 13, raster (3, 2), carries one AC level that keeps
+/// it flat at 25. At y = 8 the step is 25: d0 6, d1 3. At y = 24, x 24..31,
+/// the DCs differ by exactly 32, so only (3, 2)'s AC count opens the edge:
+/// step 4, d0 1, d1 1, and its n of 1 moves p1 as well.
+#[test]
+fn the_residual_horizontal_pass_follows_flag_15_and_the_ac_counts() {
+    let mut y = [0; 16];
+    y[2] = 50;
+    y[15] = 8;
+    let run = |flags: u32| {
+        let mut d = decoder(b'g', 32, 32);
+        d.decode_packet(
+            &key(b'g', 32, 32, PLAIN, vec![MbSpec::flat(0, 0, 0, 0)]),
+            true,
+        )
+        .unwrap();
+        let mb = MbSpec::Residual {
+            vectors: Vectors::One([0, 0]),
+            dq: -16,
+            luma: PlaneSpec {
+                dc: Some(y.to_vec()),
+                ac: vec![(13, vec![(1, 1)])],
+                codebook: false,
+                reuse: false,
+            },
+            chroma: None,
+        };
+        let f = d
+            .decode_packet(&inter(b'g', 32, 32, flags, vec![mb]), false)
+            .unwrap();
+        let col = |x: usize, rows: std::ops::Range<usize>| -> Vec<u8> {
+            rows.map(|r| px(f, 0, x, r)).collect()
+        };
+        (col(4, 5..11), col(28, 21..27))
+    };
+    let (c4, c28) = run(HORZ);
+    assert_eq!(c4, [128, 131, 134, 147, 150, 153], "y = 8 under 0x6000");
+    assert_eq!(c28, [153, 154, 154, 156, 156, 157], "y = 24 under 0x6000");
+    let (c4, c28) = run(VERT);
+    assert_eq!(
+        c4,
+        [128, 128, 128, 153, 153, 153],
+        "flag 15: no horizontal pass"
+    );
+    assert_eq!(c28, [153, 153, 153, 157, 157, 157]);
+}
+
 /// Residual DCs clamp to +-1023 and later blocks predict from the clamp: at
 /// q 20 a level of 40 is 1280, clamped to 1023 (+128); the next block's -2
-/// gives 959 (+120), where predicting from 1280 would give 1023 again.
+/// gives 959 (+120), where predicting from 1280 would give 1023 again. ADD
+/// clips (12.4): over 192 those make 320 and 312, under 64 -64 and -56.
 #[test]
 fn residual_dcs_clamp_at_1023() {
-    for (base, first, second, want) in [(-16, 40, -2, [192, 184]), (16, -40, 2, [64, 72])] {
+    for (base, first, second, want) in [
+        (-16, 40, -2, [192, 184]),
+        (16, -40, 2, [64, 72]),
+        (16, 40, -2, [255, 255]),
+        (-16, -40, 2, [0, 0]),
+    ] {
         let mut d = decoder(b'g', 32, 32);
         // The reference: 1024 + 32 * base, flat.
         d.decode_packet(
@@ -1200,6 +1722,75 @@ fn row_histories_hold_the_last_coded_cbp_of_their_kind() {
     );
 }
 
+/// The rest of 8.3's table, each history kept apart from its neighbours:
+/// RY holds 9 bits, so the next RESIDUAL's luma CBP takes the flip and the
+/// 16 raw bits; RC1 and RC2 (one bit and two) and IC1 and IC2 (two and one)
+/// each reuse into a different CBP (0 or 15), so a history stored from the
+/// wrong plane reads AC the writer never wrote. And INTRA holds its residual
+/// q prediction (20, from the RESIDUAL left of it), which the next RESIDUAL
+/// predicts from.
+#[test]
+fn every_history_holds_its_own_plane() {
+    let (mut d, _) = textured(b'g', 160, 32);
+    let plane = |blocks: &[usize], reuse: bool| PlaneSpec {
+        dc: None,
+        ac: blocks.iter().map(|&b| (b, vec![(1, 1)])).collect(),
+        codebook: false,
+        reuse,
+    };
+    let residual = |dq: i32, luma: &[usize], chroma: Option<[PlaneSpec; 2]>| MbSpec::Residual {
+        vectors: Vectors::One([0, 0]),
+        dq,
+        luma: plane(luma, false),
+        chroma,
+    };
+    let mbs = vec![
+        residual(
+            4,
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+            Some([plane(&[0], false), plane(&[0, 1], false)]),
+        ),
+        MbSpec::Intra {
+            dq: 0,
+            planes: [
+                plane(&[0], false),
+                plane(&[0, 1], false),
+                plane(&[2], false),
+            ],
+        },
+        residual(0, &[15], Some([plane(&[], true), plane(&[3], false)])),
+        MbSpec::Intra {
+            dq: 0,
+            planes: [
+                plane(&[], false),
+                plane(&[0, 1, 2, 3], true),
+                plane(&[], true),
+            ],
+        },
+        residual(2, &[5], None),
+    ];
+    d.decode_packet(&inter(b'g', 160, 32, PLAIN, mbs), false)
+        .unwrap();
+    assert_eq!(
+        d.quantisers(1, 0).1,
+        20,
+        "INTRA holds its residual prediction"
+    );
+    assert_eq!(d.quantisers(2, 0).1, 20);
+    assert_eq!(d.quantisers(4, 0).1, 22);
+    // AC counts a plane of MB x: Y blocks 4x..4x+3, chroma 2x..2x+1.
+    let n = |p: usize, x: usize| -> u32 {
+        let s = if p == 0 { 4 } else { 2 };
+        (s * x..s * x + s)
+            .flat_map(|bx| (0..s).map(move |by| (bx, by)))
+            .map(|(bx, by)| u32::from(d.block(p, bx, by).1))
+            .sum()
+    };
+    assert_eq!([n(0, 2), n(1, 2), n(2, 2)], [1, 0, 1], "MB 2");
+    assert_eq!([n(0, 3), n(1, 3), n(2, 3)], [0, 4, 0], "MB 3");
+    assert_eq!(n(0, 4), 1, "MB 4");
+}
+
 // ---- 15. frame filters through whole frames ----
 
 /// A keyframe whose every block has one AC level (so every edge between
@@ -1241,7 +1832,8 @@ fn decode_all(rev: u8, w: u32, h: u32, p: &[u8], last: LastEdge) -> Vec<Vec<u8>>
 
 /// 15.4's H16 limit: on a 48-line `g` picture (PH 64) the horizontal edges at
 /// y = 48 and 56 stay unfiltered and y = 40 is filtered; chroma's at 8 and
-/// 16 are filtered, 24 not (16 * 3 is not under 48).
+/// 16 are filtered, 24 not (16 * 3 is not under 48), in both chroma planes
+/// and every column. At 64 lines (H16 = PH) chroma's y = 24 is filtered.
 #[test]
 fn horizontal_edges_stop_at_h16() {
     let off = decode_all(
@@ -1271,8 +1863,33 @@ fn horizontal_edges_stop_at_h16() {
     let c = |p: &Vec<Vec<u8>>, r: usize| p[2][r * 16 + 4];
     assert!((6..10).any(|r| c(&on, r) != c(&off, r)));
     assert!((14..18).any(|r| c(&on, r) != c(&off, r)));
-    for r in 22..26 {
-        assert_eq!(c(&on, r), c(&off, r), "chroma row {r}");
+    // Chroma's y = 24 against a decode with the vertical edges alone, so the
+    // edges at x = 8 can't hide a horizontal one: whole rows, both planes.
+    let dec = |h: u32, f: u32| {
+        decode_all(
+            b'g',
+            32,
+            h,
+            &busy(b'g', 32, h, f, None),
+            LastEdge::FollowMap,
+        )
+    };
+    let (on, vert) = (dec(48, EDGES), dec(48, VERT));
+    for p in 1..3 {
+        for r in 22..26 {
+            assert_eq!(
+                on[p][r * 16..][..16],
+                vert[p][r * 16..][..16],
+                "plane {p} row {r}"
+            );
+        }
+    }
+    let (on, vert) = (dec(64, EDGES), dec(64, VERT));
+    for p in 1..3 {
+        assert!(
+            (22..26).any(|r| on[p][r * 16..][..16] != vert[p][r * 16..][..16]),
+            "plane {p}: the edge is live where H16 = PH"
+        );
     }
 }
 
@@ -1347,6 +1964,76 @@ fn edge_maps_switch_lines_off() {
     );
 }
 
+/// 15.5 and 16: a frame without flag 16 filters every edge of an enabled
+/// direction, whatever map an earlier frame left. Both frames are keyframes,
+/// so the second depends on no reference: its decode after a mapped frame
+/// equals a fresh decoder's, and that one filters y = 24 and x = 32, the
+/// lines the first frame's maps switched off.
+#[test]
+fn a_frame_without_maps_reads_no_earlier_map() {
+    let mut h = vec![false; 8];
+    h[3] = true; // y = 24
+    let mut v = vec![false; 8];
+    v[4] = true; // x = 32
+    let first = busy(b'i', 64, 64, EDGES | 1 << 16 | 1 << 17, Some((h, v)));
+    let second = busy(b'i', 64, 64, EDGES | 1 << 17, None);
+    let fresh = decode_all(b'i', 64, 64, &second, LastEdge::FollowMap);
+    let off = decode_all(
+        b'i',
+        64,
+        64,
+        &busy(b'i', 64, 64, PLAIN | 1 << 17, None),
+        LastEdge::FollowMap,
+    );
+    let y = |p: &Vec<Vec<u8>>, x: usize, r: usize| p[0][r * 64 + x];
+    assert!(
+        (22..26).any(|r| y(&fresh, 4, r) != y(&off, 4, r)),
+        "y = 24 on"
+    );
+    assert!(
+        (30..34).any(|x| y(&fresh, x, 4) != y(&off, x, 4)),
+        "x = 32 on"
+    );
+    let mut d = decoder(b'i', 64, 64);
+    d.decode_packet(&first, true).unwrap();
+    let f = d.decode_packet(&second, true).unwrap();
+    let after: Vec<Vec<u8>> = f.planes().iter().map(|pl| pl.data().to_vec()).collect();
+    assert_eq!(
+        after, fresh,
+        "the first frame's maps leaked into the second"
+    );
+}
+
+/// The open reference's last-edge fault (15.5, V14) behind its switch moves
+/// one luma line and only where H16 = PH. 64 by 64: lines 6 (y 48, chroma y
+/// 24) and 7 (y 56, the plane's last edge) off; the switch filters y = 56
+/// alone, rows 54..57, and chroma still follows the map. 64 by 48: H16 48 <
+/// PH 64, the map's last line (5, y 40) off; the switch changes nothing.
+#[test]
+fn the_last_edge_switch_moves_one_luma_line_where_h16_is_ph() {
+    let flags = EDGES | 1 << 16 | 1 << 17;
+    let mut h = vec![false; 8];
+    h[6] = true;
+    h[7] = true;
+    let p = busy(b'i', 64, 64, flags, Some((h, vec![false; 8])));
+    let follow = decode_all(b'i', 64, 64, &p, LastEdge::FollowMap);
+    let quirk = decode_all(b'i', 64, 64, &p, LastEdge::AlwaysFiltered);
+    assert_eq!(quirk[1..], follow[1..], "chroma follows the map");
+    let rows: Vec<usize> = (0..64)
+        .filter(|&r| quirk[0][r * 64..(r + 1) * 64] != follow[0][r * 64..(r + 1) * 64])
+        .collect();
+    assert_eq!(rows, [54, 55, 56, 57], "y = 56 alone");
+    let mut h = vec![false; 6];
+    h[5] = true;
+    let p = busy(b'i', 64, 48, flags, Some((h, vec![false; 8])));
+    let follow = decode_all(b'i', 64, 48, &p, LastEdge::FollowMap);
+    let quirk = decode_all(b'i', 64, 48, &p, LastEdge::AlwaysFiltered);
+    let all_on = busy(b'i', 64, 48, flags, Some((vec![false; 6], vec![false; 8])));
+    let on = decode_all(b'i', 64, 48, &all_on, LastEdge::FollowMap);
+    assert_ne!(on[0], follow[0], "line 5 off shows");
+    assert_eq!(quirk, follow, "H16 < PH: the switch changes nothing");
+}
+
 /// The smoother's threshold comes from the frame flags' low byte, compared
 /// as LESS than: two flat MBs 64 DC units apart are smoothed at 9 levels (72)
 /// and not at 8 (64). Block (3, 0) (DC 1024) blends toward its right
@@ -1367,6 +2054,52 @@ fn the_smoother_reads_its_threshold_from_the_flags() {
     let smooth = decode(9);
     assert_eq!(smooth[31], 131);
     assert_eq!(smooth[24], 128);
+}
+
+/// 15.1's order: the smoother, then the edge filter. 64 by 32 `g`: MB 0 is
+/// flat at 128 (DC 1024) and MB 1 gives every block one AC level, so block
+/// (3, 0) is the plane's flat block beside an intra block with n 1. The
+/// smoother leaves it at 128 (its usable neighbours share its DC), then the
+/// edge at x = 32 (intra both sides, (0, 1)) moves it: unfiltered, row 3
+/// reads q0 163 and q1 156 there, so step 35, d0 9, d1 4: x 30..33 = 132, 137,
+/// 154, 152. The other order smooths 30 and 31 back to 128.
+#[test]
+fn the_smoother_runs_before_the_edge_filter() {
+    let mut y = [0; 16];
+    y[0] = 6;
+    let busy_mb = MbSpec::Intra {
+        dq: 0,
+        planes: [
+            PlaneSpec {
+                dc: Some(y.to_vec()),
+                ac: (0..16).map(|k| (k, vec![(5, 2)])).collect(),
+                codebook: false,
+                reuse: false,
+            },
+            PlaneSpec::default(),
+            PlaneSpec::default(),
+        ],
+    };
+    let decode = |flags: u32| {
+        let p = key(
+            b'g',
+            64,
+            32,
+            flags,
+            vec![MbSpec::flat(4, 0, 0, 0), busy_mb.clone()],
+        );
+        let mut d = decoder(b'g', 64, 32);
+        let f = d.decode_packet(&p, true).unwrap();
+        (0..64).map(|x| px(f, 0, x, 3)).collect::<Vec<u8>>()
+    };
+    let plain = decode(PLAIN);
+    assert_eq!([plain[32], plain[33]], [163, 156], "the unfiltered q0, q1");
+    assert_eq!(
+        &decode(PLAIN | 0x18)[24..32],
+        &[128; 8],
+        "the smoother alone"
+    );
+    assert_eq!(&decode(EDGES | 0x18)[30..34], &[132, 137, 154, 152]);
 }
 
 /// The frame edge filter's vector rule wired to the right quadrants: two
@@ -1433,6 +2166,45 @@ fn a_decode_from_a_keyframe_forgets_what_came_before() {
     fresh.decode_packet(&k, true).unwrap();
     let b = fresh.decode_packet(&m, false).unwrap().clone();
     assert_eq!(a, b);
+}
+
+/// 12.1 and 17: the largest levels a stream can carry decode without
+/// overflow. q 36 (dq 20 on a slice's first MB), every block of every plane
+/// with 63 AC levels of 2049 (all positive, then alternating) and DC levels
+/// of 513: an INTRA keyframe, then a RESIDUAL with chroma. The transform's
+/// inputs pass 2^24, so this runs its 64-bit lanes (a 32-bit pass would
+/// overflow, a panic in a test build).
+#[test]
+fn the_largest_levels_a_stream_carries_decode() {
+    for alt in [false, true] {
+        let levels: Vec<(usize, i32)> = (1..64)
+            .map(|i| (i, if alt && i % 2 == 1 { -2049 } else { 2049 }))
+            .collect();
+        let plane = |n: usize| PlaneSpec {
+            dc: Some(vec![513; n]),
+            ac: (0..n).map(|b| (b, levels.clone())).collect(),
+            codebook: alt,
+            reuse: false,
+        };
+        let mut d = decoder(b'g', 32, 32);
+        let mb = MbSpec::Intra {
+            dq: 20,
+            planes: [plane(16), plane(4), plane(4)],
+        };
+        d.decode_packet(&key(b'g', 32, 32, PLAIN, vec![mb]), true)
+            .unwrap();
+        assert_eq!(d.quantisers(0, 0), (36, 16));
+        let mb = MbSpec::Residual {
+            vectors: Vectors::One([0, 0]),
+            dq: 20,
+            luma: plane(16),
+            chroma: Some([plane(4), plane(4)]),
+        };
+        d.decode_packet(&inter(b'g', 32, 32, EDGES, vec![mb]), false)
+            .unwrap();
+        assert_eq!(d.quantisers(0, 0), (16, 36));
+        assert_eq!(d.block(0, 3, 3).1, 63, "alt {alt}");
+    }
 }
 
 /// A refused frame keeps the reference: the next inter frame decodes from
