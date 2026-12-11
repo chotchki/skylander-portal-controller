@@ -2151,6 +2151,10 @@ fn the_smoother_on_the_sums_where_half_decides() {
         let mut block = [0u8; 64];
         sm.surface(&g, &mut block, 8);
         assert_eq!(block[8 * y + x], want, "{g:?} ({x}, {y})");
+        // The counters' hand-off sees each sample's sum, in raster order.
+        let mut seen = Vec::new();
+        sm.surface_seen(&g, &mut block, 8, |acc| seen.push(acc.to_bits()));
+        assert_eq!((seen.len(), seen[8 * y + x]), (64, sum));
     }
     let s: u32 = (0..9)
         .map(|c| {
