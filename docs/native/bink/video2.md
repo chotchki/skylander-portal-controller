@@ -31,12 +31,16 @@ How the sources rank: for `KB2g`, ByroRedux measured RAD's DLL directly and wins
 differ. Nobody had measured RAD on `KB2i`; its rules here are the ones `g` and `j` share (both measured by
 ByroRedux) plus the patch's revision switches, and this page checked them by decoding the discs' files with a
 prototype written from it ([section 19](#19-verification-record)) against two black boxes: a librempeg build of
-ffmpeg (planes, compared bit for bit) and RAD's own converter (RGB only, so compared to within its colour
-conversion: a frame decoded right sits at a largest channel difference of 2). Where the prototype, librempeg and
-ByroRedux disagree, RAD's output decided, and the page says so at the rule. librempeg is wrong in three known places,
-each named at its rule with the experiment that pins it: the 32 x 32 `g` file ([6.3](#63-slices), V8), the last edge
-line of the 576-line `i` files ([15.5](#155-edge-maps), V14) and odd vertical vectors in `g`'s padding quadrants
-([13.4](#134-vectors-that-leave-the-picture), V18). Everywhere else its planes are the bit-for-bit measure.
+ffmpeg (planes, compared bit for bit) and RAD's own converter (RGB only; first compared to within its colour
+conversion, a largest channel difference of 2, and since [colour.md](colour.md) reproduced that conversion exactly,
+pixel for pixel). Where the prototype, librempeg and ByroRedux disagree, RAD's output decided, and the page says so
+at the rule. librempeg is wrong in three known places, each named at its rule with the experiment that pins it: the
+32 x 32 `g` file ([6.3](#63-slices), V8), the last edge line of the 576-line `i` files ([15.5](#155-edge-maps), V14)
+and odd vertical vectors in `g`'s padding quadrants ([13.4](#134-vectors-that-leave-the-picture), V18). They are not
+rare: as it is, librempeg leaves RAD on 71 of the 72 `g` files and 153 of the 154 576-line `i` files, and matches it
+only on the 1280 x 720 `i` frames sampled (V15). It is the bit-for-bit measure only with the last two of those
+faults reproduced, where it equals this page's decode on 343 of the 344 files (the 32 x 32 file is the one left); RAD
+is the judge.
 
 ## 1. Conventions
 
@@ -187,7 +191,7 @@ frames, 11 `g` and 13 `i`) has its offset word naming that same byte, never the 
 | 15 | no edge filtering across horizontal block edges, both stages | g, i | same |
 | 16 | edge maps precede slice 1 ([15.5](#155-edge-maps)) | i (and j) | `[byroredux:P32]` (j) `[ffmpeg-devel:bink2.c]` `[koala:SPEC §3.3]` `[probe:V5]` |
 | 17 | vectors leaving the picture are clamped ([13.4](#134-vectors-that-leave-the-picture)); without it, the `g` rule | i (and j) | `[byroredux:P30]` (j) `[probe:V16]`; see the `OPEN:` there |
-| 18 | `j` only: no residual edge filter, no luma CBP codebook bit when the CBP is 0, a wider residual DC range | j | `[byroredux:P30]`. The patch and koala tie the CBP rule to this bit instead of the revision. Never set on the discs |
+| 18 | `j` only: no residual edge filter, no luma CBP codebook bit when the CBP is 0, a wider residual DC range | j | `[byroredux:P30]`. The patch and koala tie the CBP rule to this bit instead of the revision. Never set on the discs; in an `i` frame RAD does something else with it, so refuse (Rules below) `[probe:V19]` |
 
 What the discs carry, every frame of every file `[probe:V2]`:
 
@@ -198,12 +202,25 @@ What the discs carry, every frame of every file `[probe:V2]`:
 
 (Keyframes included; they use the same values. The per-game split is in the probe log.) So in `i`: bits 13 and 17 are
 on every frame and bit 18 on none; every frame with edge filtering in some direction (bit 14 or 15 clear) has
-bit 16, and every frame without bit 16 has both 14 and 15 set. In `g`: bits 16-18 never appear (the `g` DLL
-ignores 17 and 18 anyway `[byroredux:P30]`). The low byte is 0x18 or 0 (0xff on 150 frames): the smoother
-threshold is 24 pixel levels, or 255.
+bit 16, and every frame without bit 16 has both 14 and 15 set. In `g`: bits 16-18 never appear. The low byte is
+0x18 or 0 (0xff on 150 frames): the smoother threshold is 24 pixel levels, or 255.
 
-Rules: refuse a frame without bit 13; refuse a `g` frame with bit 16 (no `g` file has it and what `g` would do
-with it is unmeasured); ignore bits 8-12 and 19-31 (never set on the discs, meaning unknown).
+Rules, by the frame's revision. Every bit has one; this line is what [section 20](#20-open-items-ranked) means by a
+flag "listed", so a bit it ignores is listed, not refused.
+
+- `g`: bits 0-7, 14 and 15 as the table says. Refuse a frame without bit 13, or with bit 16 (no `g` file has it and
+  what `g` would do with it is unmeasured). Ignore bits 17 and 18: the `g` DLL does `[byroredux:P30]`.
+- `i`: bits 0-7 and 14-17 as the table says. Refuse a frame without bit 13, or with bit 18 `[probe:V19]`.
+- Both: ignore bits 8-12 and 19-31 (never set on the discs, meaning unknown).
+
+Why an `i` frame with bit 18 is refused: RAD does something with it, and it is neither ignoring the bit nor `j`'s
+three changes. A disc `i` keyframe with the bit set comes out of RAD's converter with all of slice 1 changed (two
+MB rows of garbage, then zero planes for the rest of the slice); a flagged inter frame turns its residual edge
+filter off as `j` does, then leaves both `j`'s rules and `i`'s, and RAD abandons its slices the same way
+`[probe:V19]`. Decoding it either way gives a wrong picture; refusing keeps the previous reference. 9.2, 11.3, 14
+and section 18 state `i`'s codebook bit, its +-1023 clamp and its residual filter by revision, for the frames that
+are decoded. `OPEN:` what RAD's `i` decoder parses under bit 18. A real `i` or `j` stream that sets it, or RAD's
+DLL through its API, would settle it; no disc frame sets it `[probe:V2]`.
 
 ### 6.3 Slices
 
@@ -536,8 +553,11 @@ inter frames read it.
 
 ### 12.1 Dequantisation
 
-The level at scan index `i` lands at raster position `pos = scan[i]` (row = vertical frequency; `scan` is the
-JPEG zig-zag) of an 8 x 8 coefficient array:
+Each coded block's 8 x 8 coefficient array starts at zero, so every raster position that no level lands on is 0:
+the patch clears each block's 64 entries before reading its AC `[ffmpeg-devel:bink2g.c]` and ByroRedux builds the
+transform's input from a zeroed array plus the levels read `[byroredux:src/idct.rs]`. A block with no AC (CBP bit
+clear) is all zero but its DC term (12.2). The level at scan index `i` lands at raster position `pos = scan[i]`
+(row = vertical frequency; `scan` is the JPEG zig-zag):
 
 ```
 coef[pos] = (((level * M[q & 3][pos]) << (q >> 2)) + 64) >> 7          // signed, floored
@@ -554,8 +574,11 @@ negative level floors toward minus infinity `[byroredux:P16]`. Matrices `M`:
 ByroRedux measured these (P13 Y, P18 chroma, P21 inter; a few chroma and inter entries were picked among
 measured candidates, then confirmed by bit-exact real frames); the patch holds the same numbers in its
 transposed storage `[probe:V10]`. Residual chroma using the inter table is checked only through whole-file
-bit-exactness `[byroredux:P21]`, and the patch agrees. Compute the product in 64 bits: a hostile stream
-reaches 2049 x 23155 << 9.
+bit-exactness `[byroredux:P21]`, and the patch agrees. Compute the product in 64 bits. The largest a stream can
+make: a level reaches 2049 (9.5) and the shift reaches 9 only at q 36, which reads row 0 (36 & 3 = 0), whose largest
+entry is 13768 (`ac_mult_intra_luma`), so 2049 x 13768 << 9 = 14,443,843,584 (112,842,528 after the `>> 7`). The
+largest entry of any row, 23155 (row 3), meets a shift of 8 at most (q 35): 2049 x 23155 << 8 = 12,145,816,320. Both
+pass 32 bits before the `>> 7`; the results fit in 32.
 
 ### 12.2 The DC term
 
@@ -918,7 +941,7 @@ Refuse the frame (and keep the previous reference) when:
 - a macroblock reads past the packet's last bit ([section 5](#5-the-bit-reader));
 - a coded quantiser leaves 0..36 ([section 10](#10-quantiser-prediction));
 - an edge-map run is longer than the lines left ([15.5](#155-edge-maps));
-- frame flag 13 is clear, or a `g` frame has flag 16 ([6.2](#62-frame-flags));
+- frame flag 13 is clear, a `g` frame has flag 16, or an `i` frame has flag 18 ([6.2](#62-frame-flags));
 - it is an inter frame with no reference.
 
 Arithmetic: AC levels reach +-2049 and the dequantised product passes 32 bits (12.1: use 64); DC levels reach +-513
@@ -940,7 +963,8 @@ remaining read outside the plane clamps. Header limits (sizes, frame counts) are
 | container | no extra header word | one extra word, ignored | `[ffmpeg:bink.c demuxer]` |
 
 Shared even though a later revision differs: the luma CBP codebook bit is always read (unlike `j`); residual DCs
-clamp to +-1023 (unlike `j`); the residual edge filter runs (flag 18 never appears).
+clamp to +-1023 (unlike `j`); the residual edge filter runs (flag 18 never appears in `i`, and an `i` frame with it
+is refused, 6.2).
 
 **`h`**: per the patch, `i` without the extra header word. No sample; refuse.
 
@@ -960,8 +984,10 @@ throwaway Python decoder written from this page; `cmp.py` compares its visible `
 binary's planes, frame by frame; `check.py` decodes one frame from the reference binary's previous frame (exact on
 pictures without padding); the reference lane's `cmpframes` compares the prototype's output with RAD's converter's
 BMP frames (BT.601 full range, centred bilinear chroma; a right decode shows a largest channel difference of 2).
-The RGB comparison cannot see every one-level error in a single sample (the conversion floor is 2), so "at RAD's
-floor" is strong evidence, not bit-exactness; the plane comparisons are bit-exact.
+That comparison cannot see every one-level error in a single sample (the conversion floor is 2), so "at RAD's
+floor" in V13-V16 is strong evidence, not bit-exactness. Since [colour.md](colour.md) reproduced RAD's conversion
+exactly, RAD's frames are compared pixel for pixel through it (`rgb-exact`): that is how V15's whole-corpus figures and
+V19 are measured. The plane comparisons are bit-exact.
 
 - **V1 header scan** (`bk2scan.py`, `analyze.py`): all 362 Bink 2 files, found by magic bytes: revisions, sizes, video flags, extra word,
   track counts as quoted here; every frame of every file walks cleanly through its audio packets.
@@ -977,7 +1003,8 @@ floor" is strong evidence, not bit-exactness; the plane comparisons are bit-exac
   reference binary's errors, not ours: `outlands01_outro` frames 91-98 (64 chroma samples one level apart) are its
   padding-quadrant fault (V18), where it leaves RAD's floor and the prototype doesn't (V15); the 1024 x 576 files
   are V14's and the 32 x 32 `pvploading` is V8's. The other `g` runs here ended before that fault first shows
-  (`soul_gem_miner_mix_360` at frame 110, `brn1_outro` never), which is why they read as exact.
+  (`soul_gem_miner_mix_360` at frame 110, `brn1_outro` never), so they read as exact and the reference binary is
+  NOT: it leaves RAD in 71 of the 72 `g` files (V15), and only `brn1_outro` never meets its faults.
 - **V6 CBP codebook bit in `i`**: the `j` variant (no bit when the CBP is 0) on the `sky3_outro` keyframe reaches a
   quantiser of 49 inside slice 1, a desync; the always-read rule ends slice 1 on its offset word and matches the
   reference binary on every pixel.
@@ -1012,6 +1039,21 @@ floor" is strong evidence, not bit-exactness; the plane comparisons are bit-exac
   `cyos_class_preview_doubler` 60 of 60, `sky3_outro` 121 of 121, `hub02_introa` 60 of 60, `c510_bossoutro` frames
   0-39 and 120-159 (80 of 80; the reference binary is up to 11 off there by frame 240). 843 frames, none above the
   floor.
+
+  A decoder written from this page equals RAD pixel for pixel (through colour.md) on every frame of all 71 real `g`
+  files (92,909 frames), of all 154 `KB2i` 1024 x 576 files (180,867 frames), of 19 sampled runs of 1,080 frames
+  (two of them `KB2i` 1280 x 720) twice over and of all 360 frames of `pvploading` (RAD's full-range black, Y 0 with
+  U and V 128); measured by the g/i decoder lane (openspec AW.92). The reference binary, as it is, against the same
+  RAD frames:
+  - `g`: it leaves RAD in the bottom MB row of 70 of the 72 files, 7,640 frames, through a padding quadrant's half
+    pel vector (V18), and garbles all 360 frames of `pvploading` (V8). It equals RAD on one file, `brn1_outro`.
+  - `KB2i` 1024 x 576: off RAD on 133,162 frames in 153 of the 154 files, from frame 0 in 42 of them, by up to 97
+    levels (the last edge line, V14).
+  - `KB2i` 1280 x 720: equal to RAD on every frame sampled.
+
+  With the V14 and V18 faults reproduced behind test-only switches the same decoder equals the reference binary byte
+  for byte on 343 of the 344 files, 410,629 frames (run four times, the merge's among them); the 32 x 32 file of V8 is
+  the one left.
 - **V16 flag 17 in `i`**: counters in the prototype over `cyos_class_preview_doubler` (60 frames): the clamp moved 2,714
   quadrant vectors, all in quadrants wholly below H16, and the `g` rule would have given another vector for 6 of them.
   Decoded with the `g` rule instead, frame 18 leaves the reference binary (23 pixels in rows 718-719) and RAD's floor
@@ -1048,17 +1090,35 @@ floor" is strong evidence, not bit-exactness; the plane comparisons are bit-exac
   openspec AW.13 and AW.90, 10 whole files, 3,066 frames): the page's rule stays at the floor on all 10, and the
   reference binary leaves it on 7 (`fg1_outro` from frame 129, 167 frames, largest difference 8; cowboy from frame 15,
   5; `soul_gem_dunebug_mix_360` from 119, 15 frames, 4).
+- **V19 frame flag 18 in an `i` frame** (copies of `sky3_outro`, `KB2i` 1024 x 576, under `bink-ref/out/aw105/` with
+  bit 18 set in one frame's flags word, the disc file untouched; RAD's converter as a black box, compared through
+  colour.md; the prototype with `--i18=j`, `j`'s three changes when the bit is set, and `--tolerant`, which goes on
+  to the next slice after a parse error). Unflagged, the prototype equals RAD's frames 0 and 1 on every pixel.
+  - Keyframe (frame 0, `0x32018` made `0x72018`): RAD changes all of slice 1 (MB rows 0-8): rows 0-1 garbage, rows
+    2-8 zero planes (Y, U and V 0, RGB (0, 136, 0)); slice 2 decodes as unflagged. The `j` codebook rule (no luma
+    CBP codebook bit when the CBP is 0) desynchronises from MB (0, 0) to a quantiser of 49 at MB (15, 4), also
+    changes slice 2 and matches none of RAD's slice 1; so do the same rule on the CBP before its flip and the rule
+    applied to the chroma CBP as well.
+  - Inter frame (frame 1, `0x32018` made `0x72018`): along MB row 0 RAD equals the `j` decode (residual edge filter
+    off) on every pixel, while the `i` decode differs in 28 of its 32 MBs; from MB row 1 RAD leaves both, and its
+    later rows of both slices are zero planes again.
+
+  What RAD parses there is the `OPEN:` of 6.2.
 
 ## 20. Open items, ranked
 
 Everything that bit the decodes here is settled above; what is left, most likely to bite first:
 
-1. `OPEN:` one-level errors below the RGB floor. RAD writes no planes, so the two rules where the reference binary
-   is wrong, the last edge line at 576 (15.5, V14) and the padding quadrants of `g` (13.4, V18), are checked against
-   RAD only to within its colour conversion; the rest is checked bit for bit against the reference binary with
-   those two faults reproduced (all 272 `i` files, openspec AW.12; for `g` the files of V18 so far). A plane-exact
-   RAD comparison (its DLL through the exported API, as ByroRedux does) would close it. Until then the practical
-   target is the prototype's planes, with RAD's floor as the alarm: run
+1. `OPEN:` errors RAD's RGB cannot show. RAD writes no planes, and the reference binary is no measure of its own
+   (V15: as it is, it leaves RAD on 71 of the 72 `g` files and 153 of the 154 576-line `i` files). What stands in:
+   - RAD's RGB, pixel for pixel through colour.md: a decoder from this page equals it on every frame of every `g`
+     file and every 576-line `i` file and on sampled runs of the 720-line ones (V15).
+   - The reference binary with its V14 and V18 faults reproduced: byte for byte on 343 of the 344 files (V15).
+
+   An RGB pixel pins the planes nearly, not entirely: a one-level chroma change can leave every pixel's RGB the
+   same, so a sample off in a way RAD's conversion hides would pass both checks if the reference binary shared it.
+   A plane-exact RAD comparison (its DLL through the exported API, as ByroRedux does) would close it. Until then the
+   practical target is this page's planes with RAD's RGB as the judge: run
    `guacamole-research/bink-ref/notes/video2-probes/proto.py <file> <first> <count> <out.yuv>` as a black box (its
    defaults are this page's rules; it writes visible `yuv420p`), not as source to read.
 2. `OPEN:` a `KB2i` vector leaving the picture from a visible quadrant (13.4): never seen, so the flag-17 clamp there

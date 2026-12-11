@@ -89,19 +89,21 @@ A page is right when the decoder written from it agrees with a reference on real
 | Reference | Covers | How exact a match is asked for |
 |---|---|---|
 | Stock FFmpeg (`/opt/homebrew/bin/ffmpeg`) | Bink 1 video, every audio track of both families | video byte for byte, audio floats within 2e-5 (1e-4 at a channel's first 4 samples of a track, where FFmpeg's own rounding peaks: [audio.md](audio.md#what-was-checked)) |
-| A librempeg build outside the tree | Bink 2 revisions `g` and `i` | byte for byte, with two of its three known faults reproduced behind test-only switches; RAD decides each faulted rule |
-| RAD's own Video Tools under Wine | any file, in RGB only | pixel for pixel, our planes put through [colour.md](colour.md)'s arithmetic |
+| A librempeg build outside the tree | Bink 2 revisions `g` and `i` | byte for byte with two of its three known faults reproduced behind test-only switches: 343 of the 344 files, 410,629 frames. As it is, NOT a measure of `g` or of 1024×576 `i` (below); RAD decides each faulted rule |
+| RAD's own Video Tools under Wine | any file, in RGB only | pixel for pixel, our planes put through [colour.md](colour.md)'s arithmetic (equality since openspec AW.55) |
 
 librempeg is NOT a measure everywhere: it diverges on every inter frame of revision `f` (openspec AW.2), and on
-`g` and `i` it has three faults, each found where it left RAD's floor and pinned by experiment in
-[video2.md](video2.md)'s verification record. It garbles the 32×32 `g` file (V8), filters the last edge line of the
-1024×576 `i` files whatever the map says (V14: the drift from RAD that AW.2 measured there) and keeps the half pel
-of an odd vertical vector in a `g` padding quadrant where RAD drops it (V18: a 1 to 8 level drift in the bottom
-macroblock row of most `g` files, found by the decoder lane, openspec AW.12). With the 576-line fault reproduced
-all 272 `i` files match it byte for byte (AW.12); with the padding-quadrant one reproduced every `g` file V18
-checked does too, and the whole `g` corpus under that switch is still to run. The rule under each fault, and the
-32×32 file, are RAD's alone, and since [colour.md](colour.md) reproduces RAD's RGB exactly (0 differing pixels in
-3.29 billion where the decode is right, openspec AW.55), RAD decides by equality.
+`g` and `i` it has three faults, each pinned by experiment in [video2.md](video2.md)'s verification record. It
+garbles the 32×32 `g` file (V8), filters the last edge line of the 1024×576 `i` files whatever the map says (V14)
+and keeps the half pel of an odd vertical vector in a `g` padding quadrant where RAD drops it (V18). They aren't
+corner cases: as it is, it leaves RAD on 71 of the 72 `g` files (the bottom macroblock row of 70 of them, 7,640
+frames, plus all 360 frames of the 32×32 one) and on 133,162 frames of 153 of the 154 1024×576 `i` files (from
+frame 0 in 42 of them, by up to 97 levels). Only on 1280×720 `i` does it equal RAD on every frame sampled. With the
+V14 and V18 faults reproduced the decoder matches it byte for byte on 343 of the 344 files (410,629 frames; the
+32×32 file is the one left), and the rule under each fault is RAD's alone. Since [colour.md](colour.md) reproduces
+RAD's RGB exactly (openspec AW.55), RAD decides by equality: the decoder equals RAD on every frame of the 71 real
+`g` files (92,909), the 154 1024×576 `i` files (180,867), the 32×32 file and the sampled 1280×720 runs (openspec
+AW.90, AW.93, AW.13).
 
 The reference binaries, their versions and how each is run are in `REFERENCE.md` under the research
 folder's `bink-ref/notes/` (outside the tree, with everything they decode). The disc tests are
