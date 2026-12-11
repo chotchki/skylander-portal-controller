@@ -1,7 +1,9 @@
 //! AW.17's disc check: the judge over runs of three movies, the reference
 //! decoder's planes put through RAD's exact arithmetic against RAD's own
 //! frames (0 differing pixels asked), and the player's conversion measured
-//! against the same frames. Then the player's conversion timed at 1280 by 720.
+//! against the same frames. Then the judge over our own Bink 2 planes, a `g`
+//! and an `i` file at each size on the discs (openspec AW.179), and the
+//! player's conversion timed at 1280 by 720.
 //!
 //! `#[ignore]`d: they read the dumps (`GUAC_DUMP_DIRS`), run the references
 //! (`GUAC_FFMPEG`, `GUAC_BINK2_REF`) and RAD (`GUAC_BINK_RAD_FRAMES`, writing
@@ -16,9 +18,9 @@ use std::time::Instant;
 use guac_bink::colour::{Range, rad, rgba_len, to_rgba};
 use guac_bink::harness::dev_env;
 use guac_bink::harness::judge::{
-    JudgeOptions, JudgeOutcome, PixelDiff, ReferencePlanes, bias, judge, range_name,
+    JudgeOptions, JudgeOutcome, OurPlanes, PixelDiff, ReferencePlanes, bias, judge, range_name,
 };
-use guac_bink::{Frame, Header, Plane};
+use guac_bink::{Frame, Header, Plane, video};
 
 fn dump_dirs() -> Vec<PathBuf> {
     let dirs = dev_env("GUAC_DUMP_DIRS").expect(
@@ -207,6 +209,138 @@ fn the_exact_arithmetic_equals_rads_frames_and_the_player_is_within_the_dither()
         "the player's conversion is {} from RAD's somewhere, past the dither's reach of 2",
         all_player.largest
     );
+}
+
+/// Our Bink 2 decoder as it ships (both reference switches off), judged:
+/// `g` at 1040 by 620, 1280 by 720 and 32 by 32, `i` at 1280 by 720 and
+/// 1024 by 576. `fg1_outro` from frame 128, where the open reference leaves
+/// RAD by its padding-quadrant fault (V18); `c510_bossoutro`'s three runs
+/// where it leaves RAD by its last-edge fault (V14, the spec's "A movie the
+/// open reference gets wrong"); `pvploading` whole, which it misreads (V8,
+/// the spec's "A one-macroblock movie"); cowboy and `cyos` as merge-2
+/// judged them.
+const OURS: [Wanted; 5] = [
+    Wanted {
+        rel: "PS3_GAME/USRDIR/archives/fg1_outro.bk2",
+        tag: "KB2g",
+        size: (1040, 620),
+        frames: 297,
+        range: Range::Full,
+        runs: &[(128, 40)],
+        keyframes_only: false,
+    },
+    Wanted {
+        rel: "PS3_GAME/USRDIR/archives/soul_gem_cowboy_mix_360.bk2",
+        tag: "KB2g",
+        size: (1280, 720),
+        frames: 358,
+        range: Range::Full,
+        runs: &[(0, 40), (159, 40), (318, 40)],
+        keyframes_only: false,
+    },
+    Wanted {
+        rel: "PS3_GAME/USRDIR/archives/pvploading.bk2",
+        tag: "KB2g",
+        size: (32, 32),
+        frames: 360,
+        range: Range::Full,
+        runs: &[(0, 360)],
+        keyframes_only: false,
+    },
+    Wanted {
+        rel: "PS3_GAME/USRDIR/archives/cyos_class_preview_doubler.bk2",
+        tag: "KB2i",
+        size: (1280, 720),
+        frames: 268,
+        range: Range::Full,
+        runs: &[(0, 40), (114, 40), (228, 40)],
+        keyframes_only: false,
+    },
+    Wanted {
+        rel: "PS3_GAME/USRDIR/archives/c510_bossoutro.bk2",
+        tag: "KB2i",
+        size: (1024, 576),
+        frames: 281,
+        range: Range::Full,
+        runs: &[(0, 40), (120, 40), (241, 40)],
+        keyframes_only: false,
+    },
+];
+
+/// Whether every visible sample of every frame of the movie at `path`, by
+/// our decoder, is full-range black: Y 0, U and V 128 (video2.md V15, RAD's
+/// black on `pvploading`). Answers the frames decoded.
+fn every_frame_black(path: &Path, h: &Header) -> Result<u32, String> {
+    let bytes = std::fs::read(path).unwrap();
+    let mut d = video::open(h).map_err(|e| e.to_string())?;
+    let mut n = 0;
+    for f in h.frames() {
+        let f = f.map_err(|e| e.to_string())?;
+        let parts = h
+            .split_frame(
+                f.index,
+                &bytes[f.range.start as usize..f.range.end as usize],
+            )
+            .map_err(|e| e.to_string())?;
+        let frame = d
+            .decode(parts.video(), f.keyframe)
+            .map_err(|e| e.to_string())?;
+        for (p, want) in [(frame.y(), 0), (frame.u(), 128), (frame.v(), 128)] {
+            if let Some(y) = (0..p.height()).find(|&y| p.row(y).iter().any(|&s| s != want)) {
+                return Err(format!(
+                    "frame {}: a sample of row {y} isn't {want}",
+                    f.index
+                ));
+            }
+        }
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// AW.179: our Bink 2 planes, the decoder as it ships, through colour.md's
+/// arithmetic equal RAD's frames on every frame judged (0 differing pixels),
+/// and `pvploading`'s planes are black.
+#[test]
+#[ignore = "reads five disc movies and runs RAD's converter over our planes"]
+fn our_bink2_planes_equal_rads_frames() {
+    let opts = JudgeOptions {
+        env: dev_env,
+        ..JudgeOptions::default()
+    };
+    let mut bad = Vec::new();
+    let mut judged = 0;
+    for w in &OURS {
+        let (path, h) = find(w);
+        assert_eq!(Range::of(&h), w.range, "{}", w.rel);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        for &(first, count) in w.runs {
+            let mut planes = OurPlanes::new(&path);
+            let started = Instant::now();
+            let r = judge(&path, first, count, &mut planes, &opts);
+            println!(
+                "{}  ({:.1} s)",
+                r.line(&name),
+                started.elapsed().as_secs_f64()
+            );
+            if r.outcome != JudgeOutcome::Judged || r.frames.len() != count as usize {
+                bad.push(r.line(&name));
+            }
+            for j in &r.frames {
+                judged += 1;
+                if !j.exact.is_equal() {
+                    bad.push(format!("{name} {j}"));
+                }
+            }
+        }
+    }
+    let (path, h) = find(&OURS[2]);
+    match every_frame_black(&path, &h) {
+        Ok(n) => println!("pvploading.bk2: {n} frames, every visible sample black"),
+        Err(e) => bad.push(format!("pvploading.bk2: {e}")),
+    }
+    println!("{judged} frames judged");
+    assert!(bad.is_empty(), "not RAD's frames:\n{}", bad.join("\n"));
 }
 
 /// A 1280 by 720 frame of busy planes: gradients crossed with a hash, so the
