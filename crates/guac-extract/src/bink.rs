@@ -274,20 +274,27 @@ pub fn wav_data_bytes(samples: u128, channels: u16) -> Option<u32> {
 }
 
 /// The 44-byte header of a 16-bit PCM WAV holding `data_bytes` of samples
-/// (RIFF's `fmt ` chunk, format 1).
-pub fn wav_header(channels: u16, rate: u32, data_bytes: u32) -> [u8; 44] {
+/// (RIFF's `fmt ` chunk, format 1), or `None` where its fields can't say
+/// it: no channels, a block align (`2 × channels`) past a u16, a byte rate
+/// (`rate × block align`) past a u32, or a RIFF size past a u32.
+fn wav_header(channels: u16, rate: u32, data_bytes: u32) -> Option<[u8; 44]> {
+    if channels == 0 {
+        return None;
+    }
+    let block = channels.checked_mul(2)?;
+    let byte_rate = rate.checked_mul(u32::from(block))?;
+    let riff = RIFF_OVERHEAD.checked_add(data_bytes)?;
     let mut h = [0u8; 44];
-    let block = 2 * channels;
     let fields: [(&[u8], usize); 13] = [
         (b"RIFF", 0),
-        (&(RIFF_OVERHEAD + data_bytes).to_le_bytes(), 4),
+        (&riff.to_le_bytes(), 4),
         (b"WAVE", 8),
         (b"fmt ", 12),
         (&16u32.to_le_bytes(), 16),
         (&1u16.to_le_bytes(), 20),
         (&channels.to_le_bytes(), 22),
         (&rate.to_le_bytes(), 24),
-        (&(rate * u32::from(block)).to_le_bytes(), 28),
+        (&byte_rate.to_le_bytes(), 28),
         (&block.to_le_bytes(), 32),
         (&16u16.to_le_bytes(), 34),
         (b"data", 36),
@@ -296,7 +303,7 @@ pub fn wav_header(channels: u16, rate: u32, data_bytes: u32) -> [u8; 44] {
     for (bytes, at) in fields {
         h[at..at + bytes.len()].copy_from_slice(bytes);
     }
-    h
+    Some(h)
 }
 
 /// A 16-bit PCM WAV written as samples come: at most `limit` samples a
@@ -313,7 +320,9 @@ pub struct Wav<'w> {
 
 impl<'w> Wav<'w> {
     /// `limit`'s bytes must pass [`wav_data_bytes`], which the caller checks
-    /// before anything is written.
+    /// before anything is written. Refused with nothing written: a limit
+    /// past that, and a channel count or rate a WAV's `fmt ` fields can't
+    /// hold (0 channels, 32,768 or more, or a byte rate past a u32).
     pub fn start(
         out: &'w mut dyn WavSink,
         channels: u16,
@@ -322,7 +331,13 @@ impl<'w> Wav<'w> {
     ) -> io::Result<Self> {
         let bytes = wav_data_bytes(u128::from(limit), channels)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "past a WAV's 4 GiB"))?;
-        out.write_all(&wav_header(channels, rate, bytes))?;
+        let header = wav_header(channels, rate, bytes).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{channels} channels at {rate} Hz don't fit a WAV's fmt chunk"),
+            )
+        })?;
+        out.write_all(&header)?;
         Ok(Wav {
             out,
             channels,
@@ -335,10 +350,12 @@ impl<'w> Wav<'w> {
     }
 
     /// Interleaved samples in the decoder's float scale, as 16-bit by
-    /// audio.md section 7's rule ([`audio::to_i16`]), up to the limit.
-    pub fn samples(&mut self, interleaved: &[f32]) -> io::Result<()> {
+    /// audio.md section 7's rule ([`audio::to_i16`]), while the WAV holds
+    /// fewer than `upto` a channel and its limit; the rest are dropped.
+    pub fn samples(&mut self, interleaved: &[f32], upto: u64) -> io::Result<()> {
         let c = usize::from(self.channels);
-        let room = usize::try_from(self.limit - self.written).unwrap_or(usize::MAX);
+        let end = self.limit.min(upto).max(self.written);
+        let room = usize::try_from(end - self.written).unwrap_or(usize::MAX);
         let take = (interleaved.len() / c).min(room);
         self.pcm.clear();
         audio::to_i16(&interleaved[..take * c], &mut self.pcm);
@@ -353,11 +370,13 @@ impl<'w> Wav<'w> {
     /// Writes the header again with the sizes of what was written and
     /// answers the samples a channel.
     pub fn finish(self) -> io::Result<u64> {
-        // `written` is at most `limit`, whose bytes `start` checked.
+        // `written` is at most `limit`, and `start` checked its bytes and
+        // the header's fields, so this header is one `start` could write.
         let bytes = (self.written * 2 * u64::from(self.channels)) as u32;
+        let header = wav_header(self.channels, self.rate, bytes)
+            .ok_or_else(|| io::Error::other("a WAV header start accepted no longer fits"))?;
         self.out.seek(SeekFrom::Start(0))?;
-        self.out
-            .write_all(&wav_header(self.channels, self.rate, bytes))?;
+        self.out.write_all(&header)?;
         self.out.flush()?;
         Ok(self.written)
     }
@@ -443,8 +462,8 @@ pub struct Track {
     pub rate: u32,
     /// The movie's length at the track's rate ([`Header::track_length`]).
     pub length: u64,
-    /// Samples a channel written: the length, or what the packets decoded
-    /// where that is less.
+    /// Samples a channel written: the length, or the packets' `decoded` sum
+    /// where that is less (audio.md section 1), nothing padded after.
     pub written: u64,
     /// Samples a channel the packets decoded, in whole blocks (what stock
     /// FFmpeg outputs).
@@ -542,7 +561,11 @@ impl Plan {
                     .decode(&packet, &mut samples)
                     .map_err(|e| refused(path, e.in_frame(i)))?;
                 a.decoded += samples.len() as u64 / u64::from(a.channels);
-                w.samples(&samples).map_err(ExtractError::io(*at))?;
+                // audio.md section 1: no sample past the packets' `decoded`
+                // sum, so a packet's own excess is dropped and the next one
+                // starts at that sum.
+                let stated = a.decoder.stated_samples();
+                w.samples(&samples, stated).map_err(ExtractError::io(*at))?;
             }
         }
         let frames = match y4m {
@@ -606,13 +629,18 @@ pub fn report_text(r: &Report) -> String {
     if let (Some((path, bytes)), Some(t)) = (&r.audio, &r.converted.audio) {
         let _ = writeln!(
             s,
-            "{:<12}{} (track id {}, {} Hz, {} channels, {} samples a channel of the movie's {}, \
+            "{:<12}{} (track id {}, {} Hz, {} {}, {} samples a channel of the movie's {}, \
              {} decoded, {bytes} bytes)",
             "audio",
             path.display(),
             t.id,
             t.rate,
             t.channels,
+            if t.channels == 1 {
+                "channel"
+            } else {
+                "channels"
+            },
             t.written,
             t.length,
             t.decoded
@@ -633,18 +661,98 @@ fn physical(path: &Path) -> Result<Option<PathBuf>> {
     Ok(root::resolved(&abs))
 }
 
-/// Refuses `path` inside a git working tree, by the extract root's walk
-/// ([`root::enclosing_git_tree`]) over the path the kernel would write
-/// ([`physical`]); a path no write reaches is walked folded by text.
-pub fn refuse_in_checkout(path: &Path) -> Result<()> {
-    let at = match physical(path)? {
-        Some(at) => at,
-        None => root::absolute(path)?,
-    };
-    match root::enclosing_git_tree(&at) {
-        Some(repo) => Err(ExtractError::OutputInCheckout { path: at, repo }),
-        None => Ok(()),
+/// Where a conversion of one movie may not write: inside a git working tree
+/// (a converted movie is game data), inside a disc dump, and under the
+/// folder holding the dump the movie is read from ([`root::dumps_folder`],
+/// openspec AW.155). Every check reads physical paths ([`physical`]).
+struct Fence {
+    /// The dump the input is read from, and the folder holding it.
+    dumps: Option<(PathBuf, PathBuf)>,
+}
+
+impl Fence {
+    /// The fence for `input`, read off its physical path: an input reached
+    /// through a link is read from where the link leads. An input in no
+    /// dump adds no folder to the fence.
+    fn of(input: &Path) -> Result<Fence> {
+        let home = std::env::home_dir().and_then(|h| h.canonicalize().ok());
+        let dumps = physical(input)?
+            .and_then(|at| root::dump_of(&at))
+            .and_then(|dump| {
+                let folder = root::dumps_folder(&dump, home.as_deref())?;
+                Some((dump, folder))
+            });
+        Ok(Fence { dumps })
     }
+
+    /// Refuses the physical path `at` in that order: the checkout, then a
+    /// dump by its own marker (naming the dump, input's or not), then the
+    /// input's folder of dumps.
+    fn refuse(&self, at: &Path) -> Result<()> {
+        if let Some(repo) = root::enclosing_git_tree(at) {
+            return Err(ExtractError::OutputInCheckout {
+                path: at.to_path_buf(),
+                repo,
+            });
+        }
+        if let Some(dump) = root::enclosing_dump(at) {
+            return Err(ExtractError::OutputInDump {
+                path: at.to_path_buf(),
+                dump,
+            });
+        }
+        if let Some((dump, folder)) = &self.dumps
+            && under(at, folder)
+        {
+            return Err(ExtractError::OutputInDumpsFolder {
+                path: at.to_path_buf(),
+                folder: folder.clone(),
+                dump: dump.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Whether the physical path `at` is `folder` or under it: by its text, or
+/// (on unix) by an existing ancestor with `folder`'s device and inode, since
+/// macOS keeps a firmlink's spelling (`/System/Volumes/Data/...`) through
+/// `realpath`, so one folder has two physical spellings.
+fn under(at: &Path, folder: &Path) -> bool {
+    if at.starts_with(folder) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        if let Some(f) = id(folder) {
+            return at.ancestors().filter_map(id).any(|a| a == f);
+        }
+    }
+    false
+}
+
+/// Refuses `path` as a place `bink convert` of `input` writes into, by the
+/// rule `convert` checks each output with: inside a git working tree, inside
+/// a disc dump, or under the folder holding the dump `input` is read from
+/// (openspec AW.155), each on the path the kernel reaches ([`physical`]). A
+/// path no write reaches (a `..` after a missing folder) is refused too.
+/// For a caller making a folder its outputs then go in.
+pub fn refuse_output(input: &Path, path: &Path) -> Result<()> {
+    let at = physical(path)?.ok_or_else(|| ExtractError::BinkOutput {
+        path: path.to_path_buf(),
+        reason: "has a `..` after a folder that does not exist",
+    })?;
+    Fence::of(input)?.refuse(&at)
+}
+
+/// The folder a conversion of `input` may not write under because it holds
+/// the dump `input` is read from (openspec AW.155): `None` for an input in
+/// no dump, or one whose folder would be a filesystem root, the home folder
+/// or above it ([`root::dumps_folder`]).
+pub fn dumps_folder(input: &Path) -> Result<Option<PathBuf>> {
+    Ok(Fence::of(input)?.dumps.map(|(_, folder)| folder))
 }
 
 /// Whether two physical paths are one file: one path, or (on unix, where
@@ -698,7 +806,7 @@ struct Target {
 
 impl Target {
     /// Every refusal the path alone decides, so none costs a decode; the
-    /// checkout and dump walks are [`refuse_inside`]'s.
+    /// checkout and dump walks are [`Fence::refuse`]'s.
     fn check(asked: &Path, wav: bool) -> Result<Target> {
         let refuse = |reason| ExtractError::BinkOutput {
             path: asked.to_path_buf(),
@@ -734,30 +842,23 @@ impl Target {
             }
             Ok(_) => return Err(refuse("is neither a file, a pipe nor a character device")),
         };
+        // macOS names a descriptor's file `/dev/fd/<its name>` (`/dev/stdout`
+        // with stdout redirected to a file): its real place, which the
+        // checkout and dump checks need, isn't on that path, and no file can
+        // be made beside it there.
+        if how == How::Rename && at.starts_with("/dev") {
+            return Err(refuse(
+                "leads to a file reached through a descriptor (`/dev/stdout` redirected to a \
+                 file), whose place can't be checked against a checkout or a dump: name the file \
+                 itself, or a pipe",
+            ));
+        }
         Ok(Target {
             asked: asked.to_path_buf(),
             at,
             how,
         })
     }
-}
-
-/// Refuses a physical path inside a git working tree (a converted movie is
-/// game data) or inside a disc dump (read in place, never written).
-fn refuse_inside(at: &Path) -> Result<()> {
-    if let Some(repo) = root::enclosing_git_tree(at) {
-        return Err(ExtractError::OutputInCheckout {
-            path: at.to_path_buf(),
-            repo,
-        });
-    }
-    if let Some(dump) = root::enclosing_dump(at) {
-        return Err(ExtractError::OutputInDump {
-            path: at.to_path_buf(),
-            dump,
-        });
-    }
-    Ok(())
 }
 
 /// A file keeping the furthest byte written: an output's size, which a
@@ -964,18 +1065,30 @@ fn put_back(made: &[(PathBuf, Option<PathBuf>)]) {
 /// write; an output naming no file (`.`, `..`, a trailing separator) or
 /// reached only through a `..` after a missing folder; one that is a folder,
 /// or for the WAV a pipe or device (its sizes go in last), or anything but a
-/// file, a pipe or a character device; one inside a git working tree or a
-/// disc dump; the input as an output; both outputs one file. Every check
-/// reads the path the kernel writes ([`physical`]). Then [`Plan::prepare`]'s
-/// refusals; then, as the outputs open, a name the file system takes for
-/// the other output's (APFS folds case) and a partial name already taken.
+/// file, a pipe or a character device; a file reached through a descriptor's
+/// name under `/dev` (macOS's `/dev/stdout` with stdout redirected to a
+/// file), whose real place no check can read; one inside a git working tree
+/// or a disc dump; one under the folder holding the dump the movie is read
+/// from ([`root::dumps_folder`]: `game_discs/` for any of its dumps,
+/// openspec AW.155), a movie in no dump adding no such folder; the input as
+/// an output; both outputs one file. Every check reads the path the kernel
+/// writes ([`physical`]), the input's included. Then [`Plan::prepare`]'s, in
+/// its order: the track (`--track`'s id, or the only one), the WAV's size
+/// by the movie's length, the audio decoder, the video decoder. Then, as the
+/// outputs open, a name the file system takes for the other output's (APFS
+/// folds case) and a partial name already taken.
+///
+/// Known limit: a folder of dumps the movie is NOT read from is guarded only
+/// inside each dump, by its `PS3_GAME/PARAM.SFO`.
 ///
 /// A file is written as `<name>.partial-<pid>` beside it and renamed over the
 /// name asked for once the whole movie converted, replacing a file there
-/// whatever its mode. A link at the name is followed, as the checks follow
-/// it: the file it leads to is replaced and the link kept. A hard link's
-/// other names keep the earlier bytes. A Y4M into a pipe or character device
-/// is written straight in.
+/// whatever its mode. A link at the name that leads somewhere is followed,
+/// as the checks follow it: the file it leads to is replaced and the link
+/// kept. A link that leads nowhere is itself replaced by the file, and
+/// nothing is made where it pointed. A hard link's other names keep the
+/// earlier bytes. A Y4M into a pipe or character device is written straight
+/// in, `--video /dev/stdout` into a pipe included.
 ///
 /// What a failure leaves: part way (a movie cut short, a packet a decoder
 /// refuses, a write that fails) the partial files are removed and the error
@@ -997,8 +1110,9 @@ pub fn convert(req: &Request) -> Result<Report> {
     let audio = (req.audio.as_deref())
         .map(|p| Target::check(p, true))
         .transpose()?;
+    let fence = Fence::of(&req.input)?;
     for t in video.iter().chain(&audio) {
-        refuse_inside(&t.at)?;
+        fence.refuse(&t.at)?;
         // The input exists, so its inode decides however it is spelled.
         if same_file(&req.input, &t.at) {
             return Err(ExtractError::BinkOutput {

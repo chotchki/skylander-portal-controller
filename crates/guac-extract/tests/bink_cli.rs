@@ -135,3 +135,65 @@ fn the_bink_verbs_print_the_librarys_lines() {
     assert!(err.contains("bink convert: --video needs a value"), "{err}");
     assert!(out.stdout.is_empty());
 }
+
+/// `--video /dev/stdout` (AW.156): into a pipe, stdout carries the Y4M alone
+/// and the report goes to stderr, where it used to follow the last frame;
+/// with stdout redirected to a file (macOS names it `/dev/fd/<name>`, whose
+/// real place no check can read) it is refused by name before the movie is
+/// read, the file left empty.
+#[cfg(unix)]
+#[test]
+fn a_y4m_into_stdout_carries_the_y4m_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("m.bik");
+    std::fs::write(&input, movie()).unwrap();
+    let os = |s: &'static str| std::ffi::OsStr::new(s);
+    let args = [
+        os("bink"),
+        os("convert"),
+        input.as_os_str(),
+        os("--video"),
+        os("/dev/stdout"),
+    ];
+    let out = guac_extract(&args);
+    assert!(out.status.success(), "{}", text(out.stderr));
+    let file = tmp.path().join("m.y4m");
+    let r = bink::convert(&Request {
+        input: input.clone(),
+        video: Some(file.clone()),
+        audio: None,
+        track: None,
+    })
+    .unwrap();
+    let want = std::fs::read(&file).unwrap();
+    assert!(
+        out.stdout == want,
+        "stdout holds {} bytes, the Y4M {}; its tail: {:?}",
+        out.stdout.len(),
+        want.len(),
+        String::from_utf8_lossy(&out.stdout[out.stdout.len().saturating_sub(80)..])
+    );
+    let err = text(out.stderr);
+    assert!(
+        err.contains("(3 frames, ") && err.contains("took "),
+        "{err}"
+    );
+    assert!(bink::report_text(&r).starts_with("video       "));
+
+    #[cfg(target_os = "macos")]
+    {
+        let redirected = tmp.path().join("redirected.y4m");
+        let out = Command::new(env!("CARGO_BIN_EXE_guac-extract"))
+            .args(args)
+            .stdout(std::fs::File::create(&redirected).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let err = text(out.stderr);
+        assert!(
+            err.contains("GUAC-E-BINK-OUTPUT") && err.contains("through a descriptor"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&redirected).unwrap(), b"");
+    }
+}

@@ -77,7 +77,9 @@ impl ExtractRoot {
     }
 }
 
-/// `path` made absolute with `.` and `..` folded.
+/// `path` made absolute with `.` and `..` folded by text, which a symlinked
+/// parent makes a different folder from the one the kernel reaches: for the
+/// extract root, whose folders guac-extract makes itself.
 pub(crate) fn absolute(path: &Path) -> Result<PathBuf> {
     Ok(normalize(
         &std::path::absolute(path).map_err(ExtractError::io(path))?,
@@ -96,11 +98,91 @@ pub fn enclosing_git_tree(path: &Path) -> Option<PathBuf> {
 /// `PS3_GAME/PARAM.SFO` (the file [`crate::dump`] identifies a dump by),
 /// looked for along `path` as written and resolved as [`enclosing_git_tree`]
 /// does. `path` needn't exist. A folder of dumps that isn't one itself
-/// (`game_discs/`) isn't found.
+/// (`game_discs/`) isn't found: [`dumps_folder`] guards that one, for a movie
+/// read from one of its dumps.
 pub fn enclosing_dump(path: &Path) -> Option<PathBuf> {
-    let is_dump = |dir: &&Path| dir.join("PS3_GAME").join("PARAM.SFO").is_file();
-    let find = |p: &Path| p.ancestors().find(is_dump).map(Path::to_path_buf);
+    let find = |p: &Path| p.ancestors().find(|d| is_dump(d)).map(Path::to_path_buf);
     find(path).or_else(|| find(&resolved(path)?))
+}
+
+/// The mark of a dump is the file [`crate::dump`] reads its title from.
+fn is_dump(dir: &Path) -> bool {
+    dir.join("PS3_GAME").join("PARAM.SFO").is_file()
+}
+
+/// The dump at or above `physical`, a path [`resolved`] already, walked
+/// along that path alone: the dump a movie is read from is where the kernel
+/// reads it, not where a link's spelling says.
+pub(crate) fn dump_of(physical: &Path) -> Option<PathBuf> {
+    physical
+        .ancestors()
+        .find(|d| is_dump(d))
+        .map(Path::to_path_buf)
+}
+
+/// The folder holding the dump `dump` (physical), which a conversion of a
+/// movie read from that dump may not write under (openspec AW.155): the
+/// dump's parent, widened once to the parent's own parent when that holds
+/// another dump beside the parent (a child that is a dump, or has one as a
+/// direct child: a title folder with its dump a level down, Spyro's
+/// Adventure's shape in RPCS3's `game_discs/`).
+///
+/// The only folders listed are that grandparent and each of its children,
+/// links not followed, so nothing unrelated to the input is looked into. A
+/// grandparent [`off_limits`] (`home` among them, and any folder holding
+/// it, so home's own children are never looked into) is not listed and
+/// never the answer. `None` when the answer would be off limits: the dump's
+/// own marker still guards it ([`enclosing_dump`]).
+pub(crate) fn dumps_folder(dump: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let parent = dump.parent()?;
+    let wide = parent
+        .parent()
+        .filter(|g| !off_limits(g, home))
+        .filter(|g| holds_another_dump(g, parent));
+    let folder = wide.unwrap_or(parent);
+    (!off_limits(folder, home)).then(|| folder.to_path_buf())
+}
+
+/// A folder that is never a folder of dumps: a filesystem root (no parent,
+/// or on unix a device of its own, a mount point), the home folder or a
+/// folder holding it. Taking one would refuse a whole disk or a whole home.
+fn off_limits(dir: &Path, home: Option<&Path>) -> bool {
+    if home.is_some_and(|h| h.starts_with(dir)) {
+        return true;
+    }
+    let Some(parent) = dir.parent() else {
+        return true;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dev = |p: &Path| std::fs::metadata(p).ok().map(|m| m.dev());
+        if let (Some(a), Some(b)) = (dev(dir), dev(parent)) {
+            return a != b;
+        }
+    }
+    let _ = parent;
+    false
+}
+
+/// Whether `grand` has a child other than `parent` that is a dump or holds
+/// one as a direct child. Real folders only (a link isn't followed); a
+/// folder that can't be listed counts as holding none.
+fn holds_another_dump(grand: &Path, parent: &Path) -> bool {
+    let folders = |dir: &Path| -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect()
+    };
+    folders(grand)
+        .into_iter()
+        .filter(|c| c.file_name() != parent.file_name())
+        .any(|c| is_dump(&c) || folders(&c).iter().any(|x| is_dump(x)))
 }
 
 /// [`enclosing_git_tree`], looking no higher than `ceiling` (itself included)
@@ -338,6 +420,64 @@ mod tests {
         );
         assert_eq!(enclosing_dump(&tmp.path().join("discs/x")), None);
         assert_eq!(enclosing_dump(&outside.join("x")), None);
+    }
+
+    fn make_dump(dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir.join("PS3_GAME")).unwrap();
+        std::fs::write(dir.join("PS3_GAME/PARAM.SFO"), b"").unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    /// AW.155's folder of dumps: the dump's parent, widened once when the
+    /// grandparent holds another dump beside the parent, directly or a level
+    /// down; never the home folder, a folder holding it or a filesystem root.
+    #[test]
+    fn the_folder_of_dumps_is_the_parent_widened_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path().canonicalize().unwrap();
+        // A dump directly in its folder, and one a level down beside it.
+        let a = make_dump(&t.join("one/discs/GameA"));
+        let b = make_dump(&t.join("one/discs/GameB/BLUS00000"));
+        std::fs::create_dir_all(t.join("one/discs/Pack")).unwrap();
+        assert_eq!(dumps_folder(&a, None), Some(t.join("one/discs")));
+        assert_eq!(dumps_folder(&b, None), Some(t.join("one/discs")));
+        // A dump beside `discs` widens GameA's folder to `one`, and GameB's,
+        // widened once already, stays `discs`.
+        make_dump(&t.join("one/Loose"));
+        assert_eq!(dumps_folder(&a, None), Some(t.join("one")));
+        assert_eq!(dumps_folder(&b, None), Some(t.join("one/discs")));
+        // Nothing beside: the parent alone.
+        let lone = make_dump(&t.join("two/games/Giants"));
+        std::fs::create_dir_all(t.join("two/elsewhere/x")).unwrap();
+        assert_eq!(dumps_folder(&lone, None), Some(t.join("two/games")));
+        let nested = make_dump(&t.join("three/Title/BLUS00002"));
+        assert_eq!(dumps_folder(&nested, None), Some(t.join("three/Title")));
+        // A dump two levels down beside isn't looked for.
+        make_dump(&t.join("three/Other/x/BLUS00003"));
+        assert_eq!(dumps_folder(&nested, None), Some(t.join("three/Title")));
+        // A link beside isn't followed.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&a, t.join("three/link")).unwrap();
+            assert_eq!(dumps_folder(&nested, None), Some(t.join("three/Title")));
+        }
+
+        // The home folder, a folder holding it and a filesystem root are
+        // never one, and the grandparent home isn't listed to widen into.
+        let home = t.join("home");
+        let in_home = make_dump(&home.join("GameA"));
+        assert_eq!(dumps_folder(&in_home, Some(&home)), None);
+        let titled = make_dump(&home.join("GameB/BLUS00000"));
+        assert_eq!(dumps_folder(&titled, Some(&home)), Some(home.join("GameB")));
+        assert_eq!(dumps_folder(&titled, None), Some(home.clone()));
+        // `t` holds home. (Without home the answer would widen into the
+        // system's temp folder, which other tests share, so it isn't asked.)
+        let above = make_dump(&t.join("GameC"));
+        assert_eq!(dumps_folder(&above, Some(&home)), None);
+        assert!(off_limits(Path::new("/"), None));
+        #[cfg(unix)]
+        assert!(off_limits(Path::new("/dev"), None), "a mount point");
+        assert!(!off_limits(&t, None));
     }
 
     #[cfg(unix)]

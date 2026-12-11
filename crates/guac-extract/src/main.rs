@@ -80,13 +80,18 @@ Extracts what guacamole plays from your own Skylanders disc dump.
   bink convert
              decode a Bink movie (no ffmpeg) into a Y4M of every frame at
              its exact rate and a 16-bit WAV of one track, cut at the
-             movie's end (shorter where the track's blocks run out first);
-             give either output or both. --track picks the track by its id;
-             without it the movie's only track. A file already under an
-             output's name is replaced once the whole movie converts, and
-             --video may name a pipe or a character device. Outputs inside a
-             git working tree or a disc dump are refused: a converted movie
-             is game data
+             movie's end (shorter where the samples its packets state run
+             out first, nothing padded); give either output or both.
+             --track picks the track by its id; without it the movie's only
+             track. A file already under an output's name is replaced once
+             the whole movie converts, and --video may name a pipe or a
+             character device (/dev/stdout into a pipe: the report then goes
+             to stderr; /dev/stdout redirected to a file is refused, name the
+             file). Refused, as a converted movie is game data: outputs inside
+             a git working tree or a disc dump, and for a movie read from a
+             dump, anywhere under the folder holding that dump (its parent,
+             or the folder above when that holds other dumps beside it, as
+             game_discs/ does); an output goes outside it
 ";
 
 /// `bink convert`'s flags, each at most once; at least one output, and
@@ -141,12 +146,53 @@ fn bink_info(movie: &Path) -> Result<(), guac_extract::ExtractError> {
 }
 
 fn bink_convert(req: &guac_extract::bink::Request) -> Result<(), guac_extract::ExtractError> {
+    // The Y4M streamed into our own stdout (`--video /dev/stdout | ...`):
+    // the report goes to stderr, or it would follow the last frame there.
+    let to_stdout = req.video.as_deref().is_some_and(is_stdout);
     let started = Instant::now();
     let r = guac_extract::bink::convert(req)?;
     let took = started.elapsed().as_secs_f64();
-    print!("{}", guac_extract::bink::report_text(&r));
-    println!("took        {took:.1} s");
+    let report = format!(
+        "{}took        {took:.1} s\n",
+        guac_extract::bink::report_text(&r)
+    );
+    if to_stdout {
+        eprint!("{report}");
+    } else {
+        print!("{report}");
+    }
     Ok(())
+}
+
+/// Whether `path` leads to the file, pipe or device this process's stdout
+/// writes to: by device and inode, or on macOS by the name `/dev/fd/1`,
+/// since there `stat` of a descriptor's name answers for the name's own
+/// node, not for the pipe it stands for.
+fn is_stdout(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::MetadataExt;
+        if path
+            .canonicalize()
+            .is_ok_and(|p| p == Path::new("/dev/fd/1"))
+        {
+            return true;
+        }
+        let ours = std::io::stdout()
+            .as_fd()
+            .try_clone_to_owned()
+            .ok()
+            .and_then(|fd| std::fs::File::from(fd).metadata().ok())
+            .map(|m| (m.dev(), m.ino()));
+        let theirs = std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+        ours.is_some() && ours == theirs
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// The environment, else `.env.dev` in the current folder.

@@ -158,6 +158,21 @@ pub enum ExtractError {
     )]
     OutputInDump { path: PathBuf, dump: PathBuf },
 
+    /// A conversion's output under the folder holding the dump the movie is
+    /// read from (openspec AW.155), refused before anything was written:
+    /// the dumps and what sits beside them are read in place.
+    #[error(
+        "GUAC-E-OUTPUT-IN-DUMPS-FOLDER: {} is inside {}, the folder holding the disc dump {} the \
+         movie is read from; that folder is read in place and never written, so an output goes \
+         outside it",
+        path.display(), folder.display(), dump.display()
+    )]
+    OutputInDumpsFolder {
+        path: PathBuf,
+        folder: PathBuf,
+        dump: PathBuf,
+    },
+
     #[error("GUAC-E-BINK-OUTPUT: {}: {reason}", path.display())]
     BinkOutput { path: PathBuf, reason: &'static str },
 
@@ -206,6 +221,7 @@ impl ExtractError {
             Self::BinkTrack { .. } => "GUAC-E-BINK-TRACK",
             Self::OutputInCheckout { .. } => "GUAC-E-OUTPUT-IN-CHECKOUT",
             Self::OutputInDump { .. } => "GUAC-E-OUTPUT-IN-DUMP",
+            Self::OutputInDumpsFolder { .. } => "GUAC-E-OUTPUT-IN-DUMPS-FOLDER",
             Self::BinkOutput { .. } => "GUAC-E-BINK-OUTPUT",
             Self::WavTooLarge { .. } => "GUAC-E-WAV-TOO-LARGE",
             Self::Io { .. } => "GUAC-E-EXTRACT-IO",

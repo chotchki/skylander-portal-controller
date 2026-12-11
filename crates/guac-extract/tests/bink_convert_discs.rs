@@ -6,9 +6,11 @@
 //! folder of dumps, or dumps themselves), runs `GUAC_FFMPEG` and ffprobe
 //! (`GUAC_FFPROBE`, else beside ffmpeg, PATH or Homebrew's folders) and
 //! writes its conversions under `GUAC_BINK_CONVERT_OUT` (required, no
-//! default; refused inside a git working tree), in a folder of its own that
-//! it removes after. The `KB2i` test also needs `GUAC_BINK2_REF` and a
-//! branch with the Bink 2 decoder. Release-built:
+//! default; refused where `bink convert` refuses an output: a git working
+//! tree, a dump, the folder holding the movie's dump), in a folder of its
+//! own that it removes after. The `KB2i` test also needs `GUAC_BINK2_REF`
+//! and a branch with the Bink 2 decoder. `the_folder_of_dumps_is_the_dumps_dirs_folder`
+//! only computes: it names no output and needs no other key. Release-built:
 //!
 //! `cargo test -p guac-extract --profile disc --test bink_convert_discs -- --ignored --nocapture --test-threads 1`
 
@@ -47,25 +49,54 @@ fn ffprobe() -> PathBuf {
         .expect("ffprobe: set GUAC_FFPROBE")
 }
 
-/// The dump whose PARAM.SFO names `title`, among `GUAC_DUMP_DIRS`'s folders
-/// and their children.
-fn dump(title: &str) -> PathBuf {
-    let dirs = env_or_dotenv("GUAC_DUMP_DIRS").expect("set GUAC_DUMP_DIRS");
-    for dir in std::env::split_paths(&dirs) {
-        let children = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path());
-        for d in std::iter::once(dir.clone()).chain(children) {
-            if d.join("PS3_GAME/PARAM.SFO").is_file()
-                && guac_extract::dump::read_sfo(&d).is_ok_and(|(t, _)| t == title)
-            {
-                return d;
-            }
-        }
+fn is_dump(dir: &Path) -> bool {
+    dir.join("PS3_GAME/PARAM.SFO").is_file()
+}
+
+/// The dumps at `dir` or up to `depth` folders under it, a dump's own
+/// folders not entered: RPCS3's `game_discs/` holds most dumps a level down
+/// and Spyro's Adventure's two (`<title>/BLUS30779-[...]`).
+fn dumps_under(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if is_dump(dir) {
+        out.push(dir.to_path_buf());
+        return;
     }
-    panic!("no {title} dump under GUAC_DUMP_DIRS={dirs}")
+    if depth == 0 {
+        return;
+    }
+    let mut children: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    children.sort();
+    for c in children {
+        dumps_under(&c, depth - 1, out);
+    }
+}
+
+/// Each `GUAC_DUMP_DIRS` folder with the dumps found at it or up to two
+/// levels under it.
+fn dumps_dirs() -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let dirs = env_or_dotenv("GUAC_DUMP_DIRS").expect("set GUAC_DUMP_DIRS");
+    std::env::split_paths(&dirs)
+        .map(|dir| {
+            let mut found = Vec::new();
+            dumps_under(&dir, 2, &mut found);
+            (dir, found)
+        })
+        .collect()
+}
+
+/// The dump whose PARAM.SFO names `title`, among `GUAC_DUMP_DIRS`'s.
+fn dump(title: &str) -> PathBuf {
+    dumps_dirs()
+        .into_iter()
+        .flat_map(|(_, found)| found)
+        .find(|d| guac_extract::dump::read_sfo(d).is_ok_and(|(t, _)| t == title))
+        .unwrap_or_else(|| panic!("no {title} dump under GUAC_DUMP_DIRS"))
 }
 
 fn load() -> String {
@@ -81,7 +112,9 @@ fn load() -> String {
 struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new(name: &str) -> Scratch {
+    /// For conversions of `movie`: refused where `bink convert` would refuse
+    /// an output of it, by the same check, before the folder is made.
+    fn new(name: &str, movie: &Path) -> Scratch {
         // No default: a decoded movie goes where the runner chose (fmv01's
         // Y4M is 10.6 GB), never into a temp folder nobody watches.
         let root = env_or_dotenv("GUAC_BINK_CONVERT_OUT")
@@ -94,7 +127,7 @@ impl Scratch {
                 )
             });
         let dir = root.join(format!("aw16-{}-{name}", std::process::id()));
-        bink::refuse_in_checkout(&dir).unwrap_or_else(|e| panic!("{e}"));
+        bink::refuse_output(movie, &dir).unwrap_or_else(|e| panic!("{e}"));
         std::fs::create_dir_all(&dir).unwrap();
         Scratch(dir)
     }
@@ -208,7 +241,7 @@ struct Case {
 fn check(case: &Case) {
     let movie = dump(case.title).join(case.rel);
     let name = Path::new(case.rel).file_stem().unwrap().to_string_lossy();
-    let scratch = Scratch::new(&name);
+    let scratch = Scratch::new(&name, &movie);
     let src = Source::open(&movie).unwrap();
     let header = src.header().clone();
     drop(src);
@@ -376,6 +409,78 @@ fn swap_force_1040_by_620_bink_1_converts() {
     });
 }
 
+/// Spyro's Adventure, whose dump sits a level under its title folder: 2997/100
+/// is a rate the Giants movies don't have.
+#[test]
+#[ignore = "reads Spyro's Adventure's zook.bik under GUAC_DUMP_DIRS, runs GUAC_FFMPEG"]
+fn spyros_adventure_zook_converts() {
+    check(&Case {
+        title: "BLUS30779",
+        rel: "PS3_GAME/USRDIR/movies/zook.bik",
+        frames: 466,
+        rate: "2997/100",
+        range: "tv",
+        ids: &[0],
+        bink2: false,
+    });
+}
+
+/// The first Bink file under `dir` by name, folders walked in order, found
+/// by its first three bytes (container.md: a name says nothing).
+fn first_bink(dir: &Path) -> Option<PathBuf> {
+    let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(dir).ok()?.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in &entries {
+        let Ok(t) = e.file_type() else { continue };
+        if t.is_file() {
+            let mut magic = [0u8; 3];
+            let read = std::fs::File::open(e.path())
+                .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic));
+            if read.is_ok() && (&magic == b"BIK" || &magic == b"KB2") {
+                return Some(e.path());
+            }
+        }
+    }
+    entries
+        .iter()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .find_map(|e| first_bink(&e.path()))
+}
+
+/// AW.155 on the real layout, computing only: for one Bink movie in every
+/// dump under each `GUAC_DUMP_DIRS` folder, the folder `bink convert` would
+/// refuse outputs under is that folder itself, Spyro's Adventure's dump (a
+/// level under its title folder) included. Nothing is created and no output
+/// path is named; it reads the dumps' folders and lists the folder above
+/// each `GUAC_DUMP_DIRS` folder once a movie.
+#[test]
+#[ignore = "reads every dump under GUAC_DUMP_DIRS; writes nothing"]
+fn the_folder_of_dumps_is_the_dumps_dirs_folder() {
+    for (dir, dumps) in dumps_dirs() {
+        let want = dir.canonicalize().unwrap();
+        assert!(!dumps.is_empty(), "no dump under {}", dir.display());
+        for d in &dumps {
+            let movie = first_bink(&d.join("PS3_GAME/USRDIR"))
+                .unwrap_or_else(|| panic!("no Bink file in {}", d.display()));
+            let folder = bink::dumps_folder(&movie).unwrap_or_else(|e| panic!("{e}"));
+            println!(
+                "{}: {} -> {}",
+                d.strip_prefix(&dir).unwrap_or(d).display(),
+                movie.strip_prefix(d).unwrap_or(&movie).display(),
+                folder
+                    .as_deref()
+                    .map_or("none".into(), |f| f.display().to_string())
+            );
+            assert_eq!(folder.as_ref(), Some(&want), "{}", movie.display());
+        }
+        println!(
+            "{} dumps under {}, every folder that one",
+            dumps.len(),
+            want.display()
+        );
+    }
+}
+
 /// AW.16's `KB2i` half, split off as AW.145 until the Bink 2 decoder merges:
 /// on a branch without it the conversion is refused by name and this fails.
 #[test]
@@ -399,7 +504,7 @@ fn trap_team_kb2i_converts_to_the_bink2_references_frames() {
 fn speed(rel: &str, runs: usize, bytes: u64) {
     let movie = dump("BLUS30968").join(rel);
     let name = Path::new(rel).file_stem().unwrap().to_string_lossy();
-    let scratch = Scratch::new(&format!("speed-{name}"));
+    let scratch = Scratch::new(&format!("speed-{name}"), &movie);
     let video_only = Want {
         video: true,
         ..Want::default()

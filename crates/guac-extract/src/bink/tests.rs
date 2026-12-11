@@ -377,8 +377,8 @@ fn the_wav_header_says_its_sizes_mono_and_stereo() {
     want.extend([2, 0, 16, 0]);
     want.extend(b"data");
     want.extend(10u32.to_le_bytes());
-    assert_eq!(wav_header(1, 44_100, 10), want.as_slice());
-    let stereo = wav_header(2, 48_000, 7_680);
+    assert_eq!(wav_header(1, 44_100, 10).unwrap(), want.as_slice());
+    let stereo = wav_header(2, 48_000, 7_680).unwrap();
     assert_eq!(le32(&stereo, 4), 36 + 7_680);
     assert_eq!(le16(&stereo, 22), 2);
     assert_eq!(le32(&stereo, 24), 48_000);
@@ -391,8 +391,9 @@ fn the_wav_header_says_its_sizes_mono_and_stereo() {
     for (c, rate, limit) in [(1u16, 44_100u32, 3u64), (2, 48_000, 2)] {
         let mut sink = Cursor::new(Vec::new());
         let mut w = Wav::start(&mut sink, c, rate, limit).unwrap();
-        w.samples(&[0.5, -0.25]).unwrap();
-        w.samples(&[1.5 / 32_768.0, -1.0, 2.0, 0.0]).unwrap();
+        w.samples(&[0.5, -0.25], u64::MAX).unwrap();
+        w.samples(&[1.5 / 32_768.0, -1.0, 2.0, 0.0], u64::MAX)
+            .unwrap();
         let n = w.finish().unwrap();
         let (rc, rr, s) = wav_read(sink.get_ref());
         assert_eq!((rc, rr), (c, rate));
@@ -400,6 +401,15 @@ fn the_wav_header_says_its_sizes_mono_and_stereo() {
         assert_eq!(n, limit);
         assert_eq!(s, &all[..(limit * u64::from(c)) as usize]);
     }
+    // `upto` caps what the WAV holds after a call, under the limit: a call
+    // whose `upto` is at or below what it holds writes nothing.
+    let mut sink = Cursor::new(Vec::new());
+    let mut w = Wav::start(&mut sink, 1, 44_100, 10).unwrap();
+    w.samples(&[0.5, -0.25, 1.0, -1.0], 2).unwrap();
+    w.samples(&[0.125], 1).unwrap();
+    w.samples(&[0.125, 0.25], 3).unwrap();
+    assert_eq!(w.finish().unwrap(), 3);
+    assert_eq!(wav_read(sink.get_ref()).2, [16_384, -8_192, 4_096]);
 }
 
 /// What a WAV's 32-bit sizes hold, and what happens past it: refused by the
@@ -474,6 +484,66 @@ fn a_wav_ends_at_the_movies_length() {
         assert_eq!((t.length, t.written, t.decoded), (4_401, 3_840, 3_840));
         let (own, _) = own_samples(&short, 0);
         assert_eq!(wav_read(&wav).2, own);
+    }
+}
+
+/// audio.md section 1 as restated 2026-12-11 (AW.156): a track's samples run
+/// out at its `decoded` sum, `Σ ⌊decoded / (2·C)⌋`, not at its last block's
+/// end, so the WAV holds the lesser of that and the movie's length, nothing
+/// padded after. A packet's samples past its own `decoded` are dropped, so
+/// the next packet's first sample is the sum before it (section 1, Time).
+#[test]
+fn a_wav_ends_at_the_decoded_sum_and_drops_what_a_packet_doesnt_state() {
+    for flags in [MONO, STEREO] {
+        let t = T::new(0, flags, 48_000, 1, &[]);
+        let p = t.params();
+        let c = p.channels();
+        let packet = |blocks: usize, samples: usize| {
+            let bytes = u32::try_from(samples * 2 * c).unwrap();
+            AudioSpec::new(bytes, aw::bitstream(&vec![t.block(); blocks]))
+        };
+        let build = |rate: (u32, u32), packets: Vec<Option<AudioSpec>>, frames: usize| {
+            let largest = aw::decoded_for(&p, 8);
+            let mut m = Movie::new(Family::Bink1, b'i', W, H)
+                .rate(rate.0, rate.1)
+                .track(TrackSpec::new(flags, 48_000, 0, largest));
+            for f in 0..frames {
+                let audio = vec![packets.get(f).cloned().flatten()];
+                m = m.frame(FrameSpec::new(
+                    f == 0,
+                    audio,
+                    vw::packet(32, 24, &picture(f)),
+                ));
+            }
+            m.build()
+        };
+        // [probe:short]'s shape: 40 frames at 30 fps (64,000 samples a
+        // channel), one packet of 3 blocks (5,760) stating 3,940.
+        let short = build((30, 1), vec![Some(packet(3, 3_940))], 40);
+        let (r, _, wav) = convert_mem(&short, want_all(None));
+        let tr = r.unwrap().audio.unwrap();
+        assert_eq!((tr.length, tr.written, tr.decoded), (64_000, 3_940, 5_760));
+        let (own, _) = own_samples(&short, 0);
+        assert_eq!(own.len(), 5_760 * c);
+        assert_eq!(wav_read(&wav).2, &own[..3_940 * c]);
+
+        // A packet short in the middle: 2 blocks (3,840) stating 3,000, then
+        // 1 whole block; the movie (3 frames at Eruptor's rate) ends at 4,401.
+        let mid = build(
+            ERUPTOR,
+            vec![Some(packet(2, 3_000)), Some(packet(1, 1_920))],
+            3,
+        );
+        let (r, _, wav) = convert_mem(&mid, want_all(None));
+        let tr = r.unwrap().audio.unwrap();
+        assert_eq!((tr.length, tr.written, tr.decoded), (4_401, 4_401, 5_760));
+        let (own, _) = own_samples(&mid, 0);
+        let want = [&own[..3_000 * c], &own[3_840 * c..(3_840 + 1_401) * c]].concat();
+        assert_eq!(wav_read(&wav).2, want);
+        assert!(
+            want.iter().any(|&v| v != 0),
+            "a silent track proves nothing"
+        );
     }
 }
 
@@ -1177,6 +1247,42 @@ fn an_output_naming_no_file_is_refused_before_the_movie_is_read() {
     }
 }
 
+/// A WAV's `fmt ` fields at their edges (AW.156): block align is `2 ×
+/// channels` in a u16 and byte rate `rate × block align` in a u32, so 32,767
+/// channels fit and 32,768 don't, and at 32,767 channels (block 65,534) a
+/// rate of 65,538 fits and 65,539 doesn't; 0 channels says nothing. Past an
+/// edge `wav_header` answers `None` and [`Wav::start`], which is public,
+/// refuses with nothing written: no overflow, so no panic in a debug build.
+#[test]
+fn a_wav_header_past_its_fields_is_refused_not_overflowed() {
+    let fits = |c: u16, rate: u32| {
+        let h = wav_header(c, rate, 0)?;
+        assert_eq!((le16(&h, 22), le32(&h, 24), le16(&h, 32)), (c, rate, 2 * c));
+        assert_eq!(u64::from(le32(&h, 28)), u64::from(rate) * 2 * u64::from(c));
+        Some(())
+    };
+    assert_eq!(fits(32_767, 65_538), Some(()));
+    assert_eq!(fits(32_767, 65_539), None);
+    assert_eq!(fits(32_768, 1), None);
+    assert_eq!(fits(u16::MAX, 48_000), None);
+    assert_eq!(fits(0, 48_000), None);
+    assert_eq!(fits(2, u32::MAX / 4), Some(()));
+    assert_eq!(fits(2, u32::MAX / 4 + 1), None);
+    assert_eq!(fits(1, u32::MAX / 2 + 1), None);
+    for (c, rate) in [(32_768, 48_000), (u16::MAX, 1), (0, 48_000), (2, u32::MAX)] {
+        let mut sink = Cursor::new(Vec::new());
+        let e = Wav::start(&mut sink, c, rate, 0)
+            .err()
+            .unwrap_or_else(|| panic!("{c} channels at {rate} Hz started"));
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{c} at {rate}");
+        assert!(sink.get_ref().is_empty(), "{c} at {rate} wrote");
+    }
+    let mut sink = Cursor::new(Vec::new());
+    let w = Wav::start(&mut sink, 32_767, 65_538, 0).unwrap();
+    assert_eq!(w.finish().unwrap(), 0);
+    assert_eq!(sink.get_ref().len(), 44);
+}
+
 /// [`Wav::start`] checks its own limit, since `Wav` is public: past what a
 /// WAV's sizes hold it writes nothing. The edge depends on the channels.
 #[test]
@@ -1694,7 +1800,7 @@ fn the_report_names_each_output_and_the_tracks_three_counts() {
     };
     assert_eq!(
         report_text(&short),
-        "audio       s.wav (track id 5, 44100 Hz, 1 channels, 3840 samples a channel of the \
+        "audio       s.wav (track id 5, 44100 Hz, 1 channel, 3840 samples a channel of the \
          movie's 4043, 3840 decoded, 7724 bytes)\n"
     );
 }
@@ -1702,11 +1808,12 @@ fn the_report_names_each_output_and_the_tracks_three_counts() {
 /// The dumps are read in place and never written: an output in one (beside
 /// the movie, anywhere under `PS3_GAME`, at its root, in a folder not made
 /// yet, or through a link into it) is refused before anything is written,
-/// naming the dump. A folder beside the dump is fine.
+/// naming the dump. A folder beside the folder of dumps is fine. (The dump
+/// sits in `discs/` so that folder, not the shared temp folder, holds it.)
 #[test]
 fn an_output_inside_a_dump_is_refused_before_anything_is_written() {
     let tmp = tempfile::tempdir().unwrap();
-    let dump = tmp.path().join("dump");
+    let dump = tmp.path().join("discs/dump");
     let movies = dump.join("PS3_GAME/USRDIR/movies");
     std::fs::create_dir_all(&movies).unwrap();
     // An empty PARAM.SFO is enough: its place marks a dump.
@@ -1763,4 +1870,304 @@ fn an_output_inside_a_dump_is_refused_before_anything_is_written() {
     }
     convert(&request(&input, Some(beside.join("m.y4m")), None)).unwrap();
     assert!(beside.join("m.y4m").is_file());
+}
+
+/// Every name under `dir`, folders and links included, links not followed:
+/// what a refused conversion must leave as it was.
+fn tree(dir: &Path) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            all.push(p.strip_prefix(dir).unwrap().display().to_string());
+            if e.file_type().unwrap().is_dir() {
+                stack.push(p);
+            }
+        }
+    }
+    all.sort();
+    all
+}
+
+/// AW.155's layout, built in a temp folder outside any git tree: `discs/`
+/// holding `GameA` (a dump), `GameB` (its dump `BLUS00000` a level down)
+/// and `Pack` (no dump), a built movie in each dump, `elsewhere/` for links
+/// and `sibling/` beside `discs/`.
+struct Discs {
+    _tmp: tempfile::TempDir,
+    /// The temp folder, physical.
+    t: PathBuf,
+}
+
+impl Discs {
+    fn new() -> Discs {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path().canonicalize().unwrap();
+        let bytes = movie(&[T::new(0, STEREO, 48_000, 1, &[2, 1, 1])], 3, ERUPTOR);
+        for dump in ["discs/GameA", "discs/GameB/BLUS00000"] {
+            let movies = t.join(dump).join("PS3_GAME/USRDIR/movies");
+            std::fs::create_dir_all(&movies).unwrap();
+            std::fs::write(t.join(dump).join("PS3_GAME/PARAM.SFO"), b"").unwrap();
+            std::fs::write(movies.join("m.bik"), &bytes).unwrap();
+        }
+        for dir in ["discs/Pack/sub", "elsewhere", "sibling"] {
+            std::fs::create_dir_all(t.join(dir)).unwrap();
+        }
+        Discs { _tmp: tmp, t }
+    }
+
+    fn at(&self, rel: &str) -> PathBuf {
+        self.t.join(rel)
+    }
+
+    /// A link at `elsewhere/<name>` to `target` (relative to the temp folder).
+    #[cfg(unix)]
+    fn link(&self, name: &str, target: &str) -> PathBuf {
+        let at = self.at("elsewhere").join(name);
+        if at.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink(self.at(target), &at).unwrap();
+        }
+        at
+    }
+}
+
+/// AW.155: a movie read from a dump may not be written under the folder
+/// holding that dump: `discs/` itself, a folder beside the dump with none
+/// (`Pack`), a title folder holding another dump a level down (`GameB`), a
+/// folder not made yet, and inside the dump (its own refusal, naming it).
+/// Each directly, through a link to its folder and through a `..` after a
+/// link (which the kernel takes after the link: a text fold reads it as
+/// `elsewhere/`), for `--video`, `--audio` and both, from a movie in
+/// `GameA`'s dump (the folder is its parent), in `GameB`'s (its parent
+/// widened, since `discs/` holds `GameA` beside it) and through a link into
+/// `GameA`'s. Nothing is written; beside `discs/` is written.
+#[test]
+fn the_folder_holding_the_inputs_dump_is_refused_before_anything_is_written() {
+    let d = Discs::new();
+    let discs = d.at("discs");
+    let game_a = d.at("discs/GameA");
+    let usrdir = "discs/GameA/PS3_GAME/USRDIR";
+    let mut inputs = vec![
+        (d.at(&format!("{usrdir}/movies/m.bik")), game_a.clone()),
+        (
+            d.at("discs/GameB/BLUS00000/PS3_GAME/USRDIR/movies/m.bik"),
+            d.at("discs/GameB/BLUS00000"),
+        ),
+    ];
+    // (the output, whether it is inside GameA's dump)
+    let mut outputs: Vec<(PathBuf, bool)> = [
+        ("discs", false),
+        ("discs/Pack", false),
+        ("discs/GameB", false),
+        (usrdir, true),
+        ("discs/new", false),
+    ]
+    .iter()
+    .map(|&(dir, in_a)| (d.at(dir).join("x.y4m"), in_a))
+    .collect();
+    #[cfg(unix)]
+    {
+        inputs.push((
+            d.link("to-usrdir", usrdir).join("movies/m.bik"),
+            game_a.clone(),
+        ));
+        // A link to the output's folder (to `discs/` for the one not made).
+        for (name, target, rel, in_a) in [
+            ("to-discs", "discs", "x.y4m", false),
+            ("to-pack", "discs/Pack", "x.y4m", false),
+            ("to-gameb", "discs/GameB", "x.y4m", false),
+            ("to-usrdir", usrdir, "x.y4m", true),
+            ("to-discs", "discs", "new/x.y4m", false),
+        ] {
+            outputs.push((d.link(name, target).join(rel), in_a));
+        }
+        // A `..` after a link to a folder inside the output's folder.
+        let movies = format!("{usrdir}/movies");
+        for (name, target, rel, in_a) in [
+            ("in-discs", "discs/Pack", "x.y4m", false),
+            ("in-pack", "discs/Pack/sub", "x.y4m", false),
+            ("in-gameb", "discs/GameB/BLUS00000", "x.y4m", false),
+            ("in-usrdir", movies.as_str(), "x.y4m", true),
+            ("in-discs", "discs/Pack", "new/x.y4m", false),
+        ] {
+            outputs.push((d.link(name, target).join("..").join(rel), in_a));
+        }
+    }
+    let before = tree(&d.t);
+    let ok = d.at("sibling/ok.y4m");
+    for (input, dump) in &inputs {
+        for (out, in_a) in &outputs {
+            for req in [
+                request(input, Some(out.clone()), None),
+                request(input, None, Some(out.clone())),
+                request(input, Some(ok.clone()), Some(out.clone())),
+            ] {
+                let what = format!("{} from {}", out.display(), input.display());
+                match convert(&req) {
+                    Err(ExtractError::OutputInDump { dump: found, .. }) if *in_a => {
+                        assert_eq!(found.canonicalize().unwrap(), game_a, "{what}")
+                    }
+                    Err(ExtractError::OutputInDumpsFolder {
+                        folder, dump: from, ..
+                    }) if !in_a => {
+                        assert_eq!((&folder, &from), (&discs, dump), "{what}")
+                    }
+                    other => panic!("{what}: {other:?}"),
+                }
+                assert_eq!(tree(&d.t), before, "{what}");
+            }
+        }
+        // Refused before the movie is read: one asked for a track it lacks
+        // still gets the folder's refusal, not the track's.
+        let mut req = request(input, None, Some(d.at("discs/x.wav")));
+        req.track = Some(99);
+        assert!(
+            matches!(convert(&req), Err(ExtractError::OutputInDumpsFolder { .. })),
+            "{}",
+            input.display()
+        );
+        // Beside the folder of dumps is written.
+        let r = convert(&request(
+            input,
+            Some(ok.clone()),
+            Some(d.at("sibling/ok.wav")),
+        ));
+        assert_eq!(r.unwrap().converted.frames, 3);
+        assert_eq!(listing(&d.at("sibling")), ["ok.wav", "ok.y4m"]);
+        for f in ["ok.wav", "ok.y4m"] {
+            std::fs::remove_file(d.at("sibling").join(f)).unwrap();
+        }
+    }
+    // And before a movie that isn't there is opened: the refusal, not an
+    // IO error about the missing file.
+    let missing = d.at(&format!("{usrdir}/movies/none.bik"));
+    match convert(&request(&missing, Some(d.at("discs/x.y4m")), None)) {
+        Err(ExtractError::OutputInDumpsFolder { folder, .. }) => assert_eq!(folder, discs),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(tree(&d.t), before);
+
+    // An input in no dump adds no rule: a loose movie beside the dumps
+    // converts beside itself (the known limit: that folder is guarded only
+    // inside each dump).
+    std::fs::copy(&inputs[0].0, d.at("discs/loose.bik")).unwrap();
+    convert(&request(
+        &d.at("discs/loose.bik"),
+        Some(d.at("discs/loose.y4m")),
+        Some(d.at("discs/Pack/loose.wav")),
+    ))
+    .unwrap();
+    assert!(d.at("discs/loose.y4m").is_file() && d.at("discs/Pack/loose.wav").is_file());
+}
+
+/// AW.155's folder on macOS spelled through the Data volume's firmlink
+/// (`/System/Volumes/Data/private/var/...`), which `realpath` keeps, so
+/// the folder is matched by device and inode, not by text.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_folder_of_dumps_is_matched_by_inode_whatever_its_spelling() {
+    let d = Discs::new();
+    let data = Path::new("/System/Volumes/Data").join(d.t.strip_prefix("/").unwrap());
+    if !data.is_dir() {
+        return;
+    }
+    let input = d.at("discs/GameA/PS3_GAME/USRDIR/movies/m.bik");
+    let before = tree(&d.t);
+    for out in [data.join("discs/x.y4m"), data.join("discs/Pack/x.y4m")] {
+        match convert(&request(&input, Some(out.clone()), None)) {
+            Err(ExtractError::OutputInDumpsFolder { folder, .. }) => {
+                assert_eq!(folder, d.at("discs"))
+            }
+            other => panic!("{}: {other:?}", out.display()),
+        }
+    }
+    assert_eq!(tree(&d.t), before);
+    convert(&request(&input, Some(data.join("sibling/x.y4m")), None)).unwrap();
+    assert!(d.at("sibling/x.y4m").is_file());
+}
+
+/// AW.155's folder is the dump's parent alone when nothing beside that
+/// parent is a dump: a lone dump refuses `games/out/` and writes
+/// `elsewhere/`, and `top/discs/GameA` with nothing but `other/` beside
+/// `discs/` writes `top/other/`. `bink::dumps_folder` says the same.
+#[test]
+fn a_lone_dumps_folder_is_its_parent_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path().canonicalize().unwrap();
+    let bytes = movie(&[T::new(0, STEREO, 48_000, 1, &[2, 1, 1])], 3, ERUPTOR);
+    for (dump, refused, written) in [
+        ("a/games/Giants", "a/games/out", "a/elsewhere"),
+        ("b/top/discs/GameA", "b/top/discs/out", "b/top/other"),
+    ] {
+        let movies = t.join(dump).join("PS3_GAME/USRDIR/movies");
+        std::fs::create_dir_all(&movies).unwrap();
+        std::fs::write(t.join(dump).join("PS3_GAME/PARAM.SFO"), b"").unwrap();
+        let input = movies.join("m.bik");
+        std::fs::write(&input, &bytes).unwrap();
+        for dir in [refused, written] {
+            std::fs::create_dir_all(t.join(dir)).unwrap();
+        }
+        let folder = t.join(dump).parent().unwrap().to_path_buf();
+        assert_eq!(dumps_folder(&input).unwrap(), Some(folder.clone()));
+        for req in [
+            request(&input, Some(t.join(refused).join("x.y4m")), None),
+            request(&input, None, Some(t.join(refused).join("x.wav"))),
+        ] {
+            match convert(&req) {
+                Err(ExtractError::OutputInDumpsFolder { folder: f, .. }) => assert_eq!(f, folder),
+                other => panic!("{dump}: {other:?}"),
+            }
+        }
+        assert!(listing(&t.join(refused)).is_empty(), "{dump}");
+        convert(&request(
+            &input,
+            Some(t.join(written).join("x.y4m")),
+            Some(t.join(written).join("x.wav")),
+        ))
+        .unwrap();
+        assert_eq!(listing(&t.join(written)), ["x.wav", "x.y4m"], "{dump}");
+    }
+    let loose = t.join("loose.bik");
+    std::fs::write(&loose, &bytes).unwrap();
+    assert_eq!(dumps_folder(&loose).unwrap(), None);
+}
+
+/// `refuse_output`, the check a caller making a folder for its outputs runs
+/// (the disc test's scratch folder), is the rule `convert` checks an output
+/// with: a checkout, a dump and the input's folder of dumps refused, on the
+/// physical path; elsewhere passes and nothing is made.
+#[test]
+fn refuse_output_is_converts_rule() {
+    let d = Discs::new();
+    let input = d.at("discs/GameB/BLUS00000/PS3_GAME/USRDIR/movies/m.bik");
+    std::fs::create_dir_all(d.at("repo/.git")).unwrap();
+    let before = tree(&d.t);
+    let refused = |p: &Path| refuse_output(&input, p).unwrap_err();
+    assert!(matches!(
+        refused(&d.at("discs/Pack/scratch")),
+        ExtractError::OutputInDumpsFolder { .. }
+    ));
+    assert!(matches!(
+        refused(&d.at("discs/GameA/scratch")),
+        ExtractError::OutputInDump { .. }
+    ));
+    assert!(matches!(
+        refused(&d.at("repo/scratch")),
+        ExtractError::OutputInCheckout { .. }
+    ));
+    assert!(matches!(
+        refused(&d.at("y/../scratch")),
+        ExtractError::BinkOutput { .. }
+    ));
+    #[cfg(unix)]
+    assert!(matches!(
+        refused(&d.link("in-pack", "discs/Pack/sub").join("../scratch")),
+        ExtractError::OutputInDumpsFolder { .. }
+    ));
+    refuse_output(&input, &d.at("sibling/scratch/new")).unwrap();
+    let mut after = tree(&d.t);
+    after.retain(|n| !n.starts_with("elsewhere/"));
+    assert_eq!(after, before);
 }
