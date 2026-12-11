@@ -1,0 +1,247 @@
+//! Revision `f`'s float32 arithmetic: the premultiplied dequantiser (5.6),
+//! the transform (5.7), making samples (5.8) and the smoother's surface
+//! (7.1). Every operation is a single-precision one in the page's order;
+//! Rust neither fuses a multiply and an add nor reassociates, so each `*`,
+//! `+` and `-` here rounds to float32 on its own.
+
+use super::super::recon::clip8;
+use super::tables::{
+    F_AC_SCALE, F_MAT_CHROMA, F_MAT_LUMA_INTER, F_MAT_LUMA_INTRA, F_SMOOTH_BOX, F_SMOOTH_PAR,
+    F_TRANSFORM_CONST,
+};
+
+/// The float tables hold float32 bit patterns (video2f.tables).
+fn f(bits: u32) -> f32 {
+    f32::from_bits(bits)
+}
+
+/// The matrix a plane's AC uses (5.6): intra luma, residual luma, or chroma
+/// of either kind (the luma residual matrix on residual chroma leaves RAD at
+/// once [probe:F3]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Matrix {
+    LumaIntra = 0,
+    LumaInter = 1,
+    Chroma = 2,
+}
+
+/// 5.6's premultiplied table: `float32(f_ac_scale[q] * M[pos])` by matrix,
+/// quantiser 0..=15 and raster position. A level is then `float32(v) *` its
+/// entry; the patch's `(v * scale) * M` and `(v * M) * scale` both leave RAD
+/// [probe:F7].
+#[derive(Debug, Clone)]
+pub struct Dequant {
+    table: Box<[[[f32; 64]; 16]; 3]>,
+    /// `f_ac_scale` and the three matrices, for [`DequantOrder::LevelFirst`].
+    scale: [f32; 16],
+    mats: Box<[[f32; 64]; 3]>,
+}
+
+/// Which product order 5.6's dequantiser takes: RAD's premultiplied one (the
+/// page's rule), or the patch's left-to-right `(v * f_ac_scale[q]) * M`,
+/// which the page says leaves RAD and which only a comparison with the open
+/// reference wants (video2f.md 5.6 and 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DequantOrder {
+    #[default]
+    Premultiplied,
+    LevelFirst,
+}
+
+impl Dequant {
+    pub fn new() -> Dequant {
+        let mut table = Box::new([[[0f32; 64]; 16]; 3]);
+        for (m, mat) in [&F_MAT_LUMA_INTRA, &F_MAT_LUMA_INTER, &F_MAT_CHROMA]
+            .iter()
+            .enumerate()
+        {
+            for q in 0..16 {
+                for pos in 0..64 {
+                    table[m][q][pos] = f(F_AC_SCALE[q]) * f(mat[pos]);
+                }
+            }
+        }
+        let mats = [&F_MAT_LUMA_INTRA, &F_MAT_LUMA_INTER, &F_MAT_CHROMA].map(|m| m.map(f));
+        Dequant {
+            table,
+            scale: F_AC_SCALE.map(f),
+            mats: Box::new(mats),
+        }
+    }
+
+    /// The patch's order, `(v * scale) * M[pos]`, for [`DequantOrder::LevelFirst`].
+    #[inline]
+    pub fn level_first(&self, m: Matrix, q: i32, v: i32, pos: usize) -> f32 {
+        (v as f32 * self.scale[q as usize]) * self.mats[m as usize][pos]
+    }
+
+    #[inline]
+    pub fn row(&self, m: Matrix, q: i32) -> &[f32; 64] {
+        &self.table[m as usize][q as usize]
+    }
+}
+
+/// 5.6: the level is converted to float32 first and multiplied once, so
+/// the only rounding past the table's is this product's.
+#[inline]
+pub fn ac_coef(v: i32, scale: f32) -> f32 {
+    v as f32 * scale
+}
+
+/// `k1` to `k4`, the bias added to coefficient 0, the bias taken off the
+/// output and the DC term's scale (`f_transform_const`, in that order).
+pub fn k(i: usize) -> f32 {
+    f(F_TRANSFORM_CONST[i])
+}
+
+/// 5.6's coefficient 0: `dc * 0.125 + 512.5`, the DC term with the output
+/// bias. `dc` is a whole number, so the product is exact.
+#[inline]
+pub fn dc_term(dc: i32) -> f32 {
+    dc as f32 * k(6) + k(4)
+}
+
+/// Section 5.7's 1-D pass, every operation rounded to float32 in the page's
+/// order. Output 3 subtracts `o3`, output 4 adds it.
+#[inline(always)]
+pub fn pass(x: [f32; 8], k1: f32, k2: f32, k3: f32, k4: f32) -> [f32; 8] {
+    let a = x[2] + x[6];
+    let b = (x[2] - x[6]) * k1 - a;
+    let c = x[0] + x[4];
+    let d = x[0] - x[4];
+    let g = x[3] + x[5];
+    let h = x[3] - x[5];
+    let e = x[1] + x[7];
+    let f = x[1] - x[7];
+    let e0 = c + a;
+    let e3 = c - a;
+    let e1 = d + b;
+    let e2 = d - b;
+    let s = e + g;
+    let z1 = (e - g) * k1;
+    let z2 = (f - h) * k2;
+    // Left to right, as the page groups them: `(h*k3 + z2) - s` and
+    // `((f*k4) - z2) + o2`.
+    let o1 = h * k3 + z2 - s;
+    let o2 = z1 - o1;
+    let o3 = f * k4 - z2 + o2;
+    [
+        e0 + s,
+        e1 + o1,
+        e2 + o2,
+        e3 - o3,
+        e3 + o3,
+        e2 - o2,
+        e1 - o1,
+        e0 - s,
+    ]
+}
+
+/// Section 5.7: the pass down each column of `coef` (row = vertical
+/// frequency, `coef[0]` already the DC term), then along each row of the
+/// result. The sample at (row r, column c) is `out[8r + c]`, not transposed.
+pub fn idct(coef: &[f32; 64], out: &mut [f32; 64]) {
+    let (k1, k2, k3, k4) = (k(0), k(1), k(2), k(3));
+    let mut m = [0f32; 64];
+    for col in 0..8 {
+        let x = std::array::from_fn(|r| coef[8 * r + col]);
+        for (r, v) in pass(x, k1, k2, k3, k4).into_iter().enumerate() {
+            m[8 * r + col] = v;
+        }
+    }
+    for row in 0..8 {
+        let x = std::array::from_fn(|c| m[8 * row + c]);
+        out[8 * row..8 * row + 8].copy_from_slice(&pass(x, k1, k2, k3, k4));
+    }
+}
+
+/// `clip8(trunc(v))`, `trunc` toward zero. Rust's `as` truncates and
+/// saturates, so a hostile value past `i32` clips like any other.
+#[inline]
+fn clip_trunc(v: f32) -> u8 {
+    clip8(v as i32)
+}
+
+/// 5.8, INTRA: `clip8(trunc(out - 512.0))`, the subtraction in float32.
+#[inline]
+pub fn put(out: f32) -> u8 {
+    clip_trunc(out - k(5))
+}
+
+/// 5.8, a residual quadrant with AC: `clip8(trunc(prediction + (out -
+/// 512.0)))`, the subtraction first [probe:F7]; the patch's `(prediction +
+/// out) - 512.0` is off RAD in a few samples a frame.
+#[inline]
+pub fn add(prediction: u8, out: f32) -> u8 {
+    clip_trunc(f32::from(prediction) + (out - k(5)))
+}
+
+/// 5.8, a residual quadrant with no non-zero AC level: what each block adds
+/// to its prediction, `trunc(dc/8 + 1/2)` toward zero but for dc 4 (0) and
+/// dc 12 (1), the only DCs where `dc/8 + 1/2` is exactly 1 or 2
+/// [probe:F6]. `(dc + 4) / 8` is that truncation in integers.
+#[inline]
+pub fn dc_only(dc: i32) -> i32 {
+    match dc {
+        4 => 0,
+        12 => 1,
+        _ => (dc + 4) / 8,
+    }
+}
+
+/// `r` of 7.1: `float32(1 / 29032)`, bit pattern 0x381078C5 on the page.
+pub const SMOOTH_R: u32 = 0x3810_78c5;
+
+/// Section 7.1's surface: the weights `w = float32(W) * r` built once by
+/// sample and grid cell, `W = box[x][i] * par[y][j] + par[x][i] * box[y][j]`.
+#[derive(Debug, Clone)]
+pub struct Smoother {
+    /// `w[8y + x][3i + j]`, `i` the grid column and `j` the grid row.
+    w: Box<[[f32; 9]; 64]>,
+}
+
+/// 7.1's whole-number weight of grid cell (column `i`, row `j`) at sample
+/// (`x`, `y`).
+pub fn kernel_weight(x: usize, y: usize, i: usize, j: usize) -> u32 {
+    let (bx, px) = (u32::from(F_SMOOTH_BOX[x][i]), u32::from(F_SMOOTH_PAR[x][i]));
+    let (by, py) = (u32::from(F_SMOOTH_BOX[y][j]), u32::from(F_SMOOTH_PAR[y][j]));
+    bx * py + px * by
+}
+
+impl Smoother {
+    pub fn new() -> Smoother {
+        let r = f32::from_bits(SMOOTH_R);
+        let mut w = Box::new([[0f32; 9]; 64]);
+        for y in 0..8 {
+            for x in 0..8 {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        w[8 * y + x][3 * i + j] = kernel_weight(x, y, i, j) as f32 * r;
+                    }
+                }
+            }
+        }
+        Smoother { w }
+    }
+
+    /// The 8 by 8 block at `block[0]` with `stride` from the grid
+    /// `g[row][col]` of DCs: grid columns outer, rows inner, the product and
+    /// the sum each rounded to float32, then `clip8(floor(acc + 0.5))` with
+    /// the `+ 0.5` in float32 [probe:F10].
+    pub fn surface(&self, g: &[[i32; 3]; 3], block: &mut [u8], stride: usize) {
+        let gf: [[f32; 3]; 3] = g.map(|row| row.map(|v| v as f32));
+        for y in 0..8 {
+            let line = &mut block[y * stride..][..8];
+            for (x, px) in line.iter_mut().enumerate() {
+                let w = &self.w[8 * y + x];
+                let mut acc = 0f32;
+                for i in 0..3 {
+                    for j in 0..3 {
+                        acc += w[3 * i + j] * gf[j][i];
+                    }
+                }
+                *px = clip8((acc + 0.5).floor() as i32);
+            }
+        }
+    }
+}

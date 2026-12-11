@@ -1,5 +1,7 @@
 //! Bink 2 video, the integer bitstream of revisions `g` and `i`, written from
-//! docs/native/bink/video2.md and its tables alone (openspec AW.11, AW.12).
+//! docs/native/bink/video2.md and its tables alone (openspec AW.11, AW.12),
+//! and the float bitstream of revision `f` in [`revf`] (AW.14), which calls
+//! what its page shares with `g` and `i` from here.
 //!
 //! The core ([`Decoder`]) knows nothing of the crate's decoder trait; [`open`]
 //! wraps it for [`crate::video::open`]. Revisions `h` and `j`, alpha planes
@@ -15,6 +17,7 @@ mod filter;
 mod motion;
 mod reader;
 mod recon;
+pub mod revf;
 mod syntax;
 // DC_ROOT is checked against the page, not read: DC_MULT is built from it.
 #[allow(dead_code)]
