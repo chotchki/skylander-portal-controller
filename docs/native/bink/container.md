@@ -7,6 +7,14 @@ Sources: FFmpeg's `libavformat/bink.c` `[ffmpeg:bink.c demuxer]`, MultimediaWiki
 `[wiki:Bink_Container]`, and the disc walk of all 495 files on the six discs on 2026-12-10
 `[probe:container]` (the header, the whole frame index and every frame, by
 [`tests/discs.rs`](../../../crates/guac-bink/tests/discs.rs): 0 files off the layout below).
+Track ids, 2026-12-11: `[probe:trackids]` the ids in the walk by first bytes (`bink-ref/notes/audio-probes/`
+`census-content.json`, the census [audio.md](audio.md#what-was-checked) counts from), script and log
+`trackids.py` and `trackids.log` in `bink-ref/notes/clarify-tools-2/`; `[probe:dupid]` a synthetic `BIKi`
+(no game bytes) with two mono 48 kHz tracks both id 0, 3 and 2 blocks, through stock FFmpeg 9.0.2:
+`ffprobe` lists two audio streams with id `0x0`, and `-map 0:a:0` and `0:a:1` decode 5,760 and 3,840
+samples of different content (`shortdup.py` and `shortdup.log`, same folder); `[probe:rad-noid0]` the
+research folder's `REFERENCE.md`, "Two Swap Force Bink 1 files RAD can't convert" (2026-12-10);
+`[probe:rad-end]` is [audio.md](audio.md#what-was-checked)'s, RAD's converter on six tracks.
 
 ## Header
 
@@ -39,6 +47,20 @@ Track flags `[ffmpeg:bink.c demuxer]`: `0x1000` the DCT variant (clear means RDF
 
 A track's id is the game's language key, not its position. The game asks for a track by id, so a reader
 keeps both.
+
+Asked for an id, a reader takes the FIRST track in header order that carries it, and a file that repeats
+an id is read whole, not refused. That is OUR reader's rule: no source says which track RAD takes
+([OPEN](#open)), and FFmpeg checks nothing here, giving every track its own stream with the id copied, so
+a repeated id yields two streams that each decode their own samples `[ffmpeg:bink.c demuxer]`
+`[probe:dupid]`. The later track stays readable by its position. What the discs show `[probe:trackids]`:
+
+- no file repeats an id (487 of the 495 have sound, 298 more than one track, up to 15);
+- 38 don't put id 0 first: there position 0 holds another id. RAD's converter writes the id-0 track
+  wherever it sits (Trap Team's `darkexp.mov` keeps id 0 last, at position 12 of 13: RAD's WAV is that
+  track) `[probe:rad-end]`;
+- 2 have no id 0 at all, Swap Force's `archives/fg2_outro_town_state9.bk2` (one track, id 5) and
+  `archives/fg4_outro_town_state10.bk2` (one track, id 1). RAD's converter stops on "Error opening the
+  audio input file." on both, even when writing pictures only `[probe:rad-noid0]`.
 
 ## Frame index
 
@@ -120,3 +142,12 @@ around a Bink 1 file. Such a file's first four bytes are `SMUS`, and the Bink fi
 later multiple of 512 bytes: FFmpeg steps 512 bytes at a time until a block starts with `BIK`, and frame
 offsets then count from that block. No disc has one, so a file starting `SMUS` is refused on those four
 bytes.
+
+## OPEN
+
+- OPEN: which track RAD takes when two tracks carry the id asked for: the first in header order, the
+  last or neither. No disc file repeats an id `[probe:trackids]`, so the discs don't need it, and the
+  first-in-header-order rule above is ours. A movie built by the crate's own writer (as AW.58's were) with
+  two id-0 tracks of plainly different content (one silent, one a loud tone), through RAD's converter,
+  settles it, since the converter reads the id-0 track: the WAV holds one of the two, or the converter
+  stops on an error box.

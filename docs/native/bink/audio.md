@@ -82,6 +82,21 @@ the movie's exact length on every disc track (equal on 4,139, under 1 off on 196
 never below its floor `[probe:declsum]`, so it is the same end or 1 to 2 samples past it; whole blocks,
 rounded up from that sum, run up to `L + 1` samples past it (336 to 1,600 on the six tracks measured).
 
+A track whose samples run out BEFORE the movie's end stops where they run out, and nothing is added
+after it. No disc track does this (no `decoded` sum is below its floor `[probe:declsum]`), so what follows
+is the rule for other files:
+
+- Its samples run out at the `decoded` sum, `Σ ⌊decoded / (2·C)⌋`, not at the last block's end: RAD's DLL
+  never hands out a sample past a packet's `decoded` count `[byroredux:A8]`. So a track ends at the lesser
+  of `⌊frames · rate · den / num⌋` and that sum, and a WAV written from it holds exactly that many samples
+  a channel.
+- No silence is padded on to reach the movie's length. That is OUR rule. FFmpeg adds nothing either (it
+  outputs whole blocks and stops: 5,760 samples a channel of a 64,000-sample movie, with `decoded` at
+  whole blocks or at 3,940 `[probe:short]`). What RAD's converter writes there is unmeasured; the
+  [OPEN](#open) line names the built movie that would settle it.
+- A player whose picture outlasts a track plays nothing from that track for the rest of the movie: the
+  movie's clock runs on, the track has no samples left to give it.
+
 ## 2. Track parameters
 
 ### Recognising the variant
@@ -451,7 +466,7 @@ None of these is on the discs; each is described just far enough to recognise it
 | Per-track header word | wiki: "unknown" u16 + channel count u16. FFmpeg: a u32 max decoded size | FFmpeg's: it equals each track's largest `decoded` on all 4,371 tracks; the high half is 1 on two stereo tracks `[probe:maxsz]` |
 | `0x4000` | wiki: unknown. FFmpeg: prefer 16-bit. koala: 16-bit, no effect | no effect on decoding (see section 2); a fuller meaning is moot |
 | Head-value exponents 24-31 | FFmpeg: `2^(e−23)`. RAD: 0 `[byroredux:A3]` | FFmpeg's; no disc block has one `[probe:census]` |
-| 16-bit output, a track's end | RAD: integer crossfade `[byroredux:A7]`; its DLL hands out each packet's `decoded` `[byroredux:A8]` and its converter ends at the movie's end `[probe:rad-end]`. FFmpeg: float, whole blocks | FFmpeg's floats are the reference the pass compares; a player ends at the movie's end (section 1). See [16-bit output](#16-bit-output) |
+| 16-bit output, a track's end | RAD: integer crossfade `[byroredux:A7]`; its DLL hands out each packet's `decoded` `[byroredux:A8]` and its converter ends at the movie's end `[probe:rad-end]`. FFmpeg: float, whole blocks | FFmpeg's floats are the reference the pass compares; a player ends at the movie's end, or at the `decoded` sum where that comes first, adding no silence (section 1). See [16-bit output](#16-bit-output) |
 
 ## What was checked
 
@@ -504,6 +519,11 @@ asserts (`tests/discs.rs`: 5,037,651, `KB2i` 2,666,681).
   to 1,600 past it. Over each WAV's last 2,000 sample frames RAD is within 1 of section 7's 16-bit rule
   applied to this page's floats. Scripts `rad-end.sh` (staged as `REFERENCE.md` says, through
   `bin/rad-run.sh`) and `radend.py`.
+- `[probe:short]` (2026-12-11) two synthetic `BIKi` files built with `[probe:synth]`'s block writer, 40
+  frames at 30 fps, one 48 kHz stereo track whose only packet (frame 0) holds 3 blocks: the movie is
+  64,000 samples a channel, the blocks 5,760. Stock FFmpeg outputs 5,760 with the packet's `decoded` at
+  whole blocks and 5,760 again with it stating 3,940: nothing padded toward the movie's length, and
+  `decoded` still unread. Script and log `bink-ref/notes/clarify-tools-2/shortdup.py`, `shortdup.log`.
 - `[probe:leadbits]` the 2 lead bits of 23,744 blocks in 25 random files: all 0.
 - `[probe:bands]` the band rule for every rate 1..400,000: starts strictly increase up to 102,400 Hz,
   past the u16 field's 65,535.
@@ -581,11 +601,13 @@ clause and the scaling of every track were written out; the corpus run already h
 
 ## OPEN
 
-- OPEN: whether RAD ends a track at the movie's end alone or at the lesser of that and the `decoded` sum.
-  The six tracks measured `[probe:rad-end]` can't tell the two apart, and neither can any disc track: no
-  `decoded` sum falls below the movie's floor `[probe:declsum]`. A file whose sum stops short of its
-  movie, through RAD's converter, would settle it; the discs don't need it. (Settled 2026-12-11: where
-  RAD ends a disc track, section 1. Until then this line asked whether a player should stop at the
-  `decoded` sum.)
+- OPEN: what RAD's converter writes when a track's `decoded` sum stops short of the movie's floor: a WAV
+  that ends at the sum, or one padded with silence to the movie's length. The six tracks measured
+  `[probe:rad-end]` can't tell the two apart, and neither can any disc track: no `decoded` sum falls below
+  the movie's floor `[probe:declsum]`. Section 1's rule (end at the sum, add nothing) is ours. A movie
+  built by the crate's own writer, as AW.58's were, whose one track stops well short of its last frame,
+  through RAD's converter, settles it by the WAV's length; the discs don't need it. (Settled 2026-12-11:
+  where RAD ends a disc track, section 1. Until then this line asked whether a player should stop at the
+  `decoded` sum; reworded the same day to name the padding, once section 1 stated our rule.)
 - OPEN: what the 2 lead bits of a block mean, if anything. Always 0 here and ignored by every decoder
   seen; a file with them set would be needed.
