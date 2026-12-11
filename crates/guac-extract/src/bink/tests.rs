@@ -892,7 +892,7 @@ fn a_packet_a_decoder_refuses_part_way_names_its_frame() {
         }
         m.build()
     };
-    let whole = movie(&[t.clone()], 4, ERUPTOR);
+    let whole = movie(std::slice::from_ref(&t), 4, ERUPTOR);
     let len = 32 * 24 + 2 * 16 * 12;
     for (broken_video, frame, layer) in [
         (true, 2, guac_bink::Layer::Video1),
