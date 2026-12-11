@@ -4,11 +4,10 @@
 //!
 //! What the range flag means and where the chroma samples sit are measured
 //! ([colour.md](../../../../docs/native/bink/colour.md), Which range and
-//! Chroma upsampling). The matrix is NOT measured: it is the standard BT.601
-//! matrix of each range, since colour.md describes what RAD's converter does
-//! and RAD's arithmetic (its dither and per-term rounding) is a converter's,
-//! not what a player should draw with. That arithmetic, exact, is the judge's
-//! ruler in [`rad`] (behind the `harness` feature).
+//! Chroma upsampling). The matrix is NOT measured: colour.md's What a player
+//! should draw with gives it and says why RAD's arithmetic (its dither and
+//! per-term rounding) is a converter's, not a player's. That arithmetic,
+//! exact, is the judge's ruler in [`rad`] (behind the `harness` feature).
 
 use crate::container::Header;
 use crate::frame::{Frame, Plane};
@@ -137,13 +136,12 @@ fn to_byte(v: i32) -> u8 {
 /// ```
 ///
 /// Units: a coefficient is over 2^16 and chroma is in sixteenths, so each sum
-/// is in 2^-20 of an output step and is rounded to the nearest step once, at
-/// the end (a half rounds up). No sum passes 2^30. The coefficients are the
-/// standard BT.601 matrix of each range rounded to 1/65536, NOT a measured
-/// rule: colour.md measures the range flag and the chroma siting, and its
-/// matrix is RAD's converter's (openspec AW.110 asks the page to own this
-/// one). Against RAD's own frames it sits within 2 levels on every channel,
-/// with RAD's R and B about a level lower on average (AW.17's note).
+/// is in 2^-20 of an output step, under 2^30, and is rounded to the nearest
+/// step once, at the end (a half rounds up). The matrix and its nine
+/// integers, that rounding and how far RAD's converter sits from the result
+/// (within 2 levels, its R and B about a level lower on average) are
+/// colour.md's What a player should draw with; of these only the range flag
+/// and the chroma siting are measured.
 ///
 /// # Panics
 /// When `out` isn't [`rgba_len`] bytes, or a chroma plane isn't half the

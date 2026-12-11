@@ -724,12 +724,15 @@ mod tests {
         assert_eq!(a.opts.head_tolerance, DEFAULT_HEAD_TOLERANCE);
         assert_eq!(a.opts.stall, DEFAULT_STALL);
         // The usage text spells the defaults out, so it can't drift from them.
-        let shown = format!("(default {DEFAULT_TOLERANCE:e}");
+        // Each number is matched up to the comma or paren after it, so a
+        // longer one can't pass; the stall shows twice (video and judge) and
+        // both copies are counted.
+        let shown = format!("(default {DEFAULT_TOLERANCE:e},");
         assert!(USAGE.contains(&shown), "{shown}");
-        let shown = format!("(default {DEFAULT_HEAD_TOLERANCE:e}");
+        let shown = format!("(default {DEFAULT_HEAD_TOLERANCE:e},");
         assert!(USAGE.contains(&shown), "{shown}");
         let shown = format!("(default {})", DEFAULT_STALL.as_secs());
-        assert!(USAGE.contains(&shown), "{shown}");
+        assert_eq!(USAGE.matches(&shown).count(), 2, "{shown}");
     }
 
     #[test]

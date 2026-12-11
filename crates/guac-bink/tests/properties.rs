@@ -781,6 +781,42 @@ use guac_bink::video1::writer::{
     self as v1, Block, Coding, Dct, Picture, PlaneSpec, Refill, Residue, Run, RunBlock, Tile,
 };
 
+// How far the Bink 1 cases got: frames the decoder took, the inter frames
+// among them, and frames it refused. A pass that stopped reaching the decoder
+// (an early return in `decode_movie`) would otherwise pass every test above.
+thread_local! {
+    static DECODES_OK: Cell<u64> = const { Cell::new(0) };
+    static DECODES_OK_INTER: Cell<u64> = const { Cell::new(0) };
+    static DECODES_REFUSED: Cell<u64> = const { Cell::new(0) };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Decodes {
+    ok: u64,
+    inter: u64,
+    refused: u64,
+}
+
+/// The Bink 1 decode counts since the last call, zeroed.
+fn decodes() -> Decodes {
+    let take = |c: &'static LocalKey<Cell<u64>>| c.with(|c| c.replace(0));
+    Decodes {
+        ok: take(&DECODES_OK),
+        inter: take(&DECODES_OK_INTER),
+        refused: take(&DECODES_REFUSED),
+    }
+}
+
+/// A Bink 1 pass reached the decoder: at least `ok` frames decoded, `inter`
+/// of them past frame 0, and `refused` refused.
+fn assert_decodes(what: &str, d: Decodes, ok: u64, inter: u64, refused: u64) {
+    println!("{what}: {d:?}");
+    assert!(
+        d.ok >= ok && d.inter >= inter && d.refused >= refused,
+        "{what}: {d:?}, floors ok {ok}, inter {inter}, refused {refused}"
+    );
+}
+
 /// One pass over a whole Bink 1 movie, as [`check`] calls a [`Pass`]: holding
 /// a prefix, answer the reader's ask (or that it reads); holding the whole
 /// file, open its decoder and decode every frame in order, errors and all.
@@ -809,6 +845,14 @@ fn decode_movie(file: &[u8], have: usize) -> Result<Option<u64>, String> {
         });
         if calls != 0 {
             return Err(format!("frame {} made {calls} allocation calls", f.index));
+        }
+        match decoded {
+            Ok(_) if f.index > 0 => {
+                bump(&DECODES_OK);
+                bump(&DECODES_OK_INTER);
+            }
+            Ok(_) => bump(&DECODES_OK),
+            Err(_) => bump(&DECODES_REFUSED),
         }
         black_box(decoded.ok());
     }
@@ -975,6 +1019,7 @@ fn bink1_seeds() -> Vec<(u32, u32, Vec<Vec<u8>>)> {
 /// decoder takes.
 #[test]
 fn bink1_seed_movies_decode() {
+    decodes();
     for (w, h, packets) in bink1_seeds() {
         let movie = bink1_movie(w, h, &packets);
         let header = Header::read(&movie, movie.len() as u64).unwrap();
@@ -988,10 +1033,21 @@ fn bink1_seed_movies_decode() {
         }
         check(decode_movie, &movie).unwrap_or_else(|e| panic!("{w}x{h}: {e}"));
     }
+    // Two seeds of two frames, each decoded whole once by `check`: the
+    // pass's own control.
+    assert_eq!(
+        decodes(),
+        Decodes {
+            ok: 4,
+            inter: 2,
+            refused: 0
+        }
+    );
 }
 
 #[test]
 fn bink1_every_truncation_of_every_packet() {
+    decodes();
     let mut cuts = 0;
     for (w, h, packets) in bink1_seeds() {
         for k in 0..packets.len() {
@@ -1005,13 +1061,18 @@ fn bink1_every_truncation_of_every_packet() {
         }
     }
     println!("{cuts} truncated packets");
+    // Measured 2026-12-11: 409 decoded (11 inter frames) and 1,647 refused;
+    // a refused keyframe leaves no reference, so few inter frames decode.
+    assert_decodes("truncations", decodes(), 200, 5, 800);
 }
 
 #[test]
 fn bink1_mutated_packets() {
     let seeds = bink1_seeds();
     let mut rng = Rng(0x5eed_0b1c);
-    for case in 0..cases(4_096) {
+    decodes();
+    let n = cases(4_096);
+    for case in 0..n {
         let which = rng.below(seeds.len());
         let (w, h, mut packets) = seeds[which].clone();
         for _ in 0..1 + rng.below(8) {
@@ -1021,6 +1082,10 @@ fn bink1_mutated_packets() {
         check(decode_movie, &bink1_movie(w, h, &packets))
             .unwrap_or_else(|e| panic!("mutated case {case} of seed {which}: {e}"));
     }
+    // Measured 2026-12-11: 1,082 decoded (150 inter frames) and 7,110
+    // refused over 4,096 cases.
+    let n = n as u64 / 4_096;
+    assert_decodes("mutated packets", decodes(), 500 * n, 75 * n, 3_500 * n);
 }
 
 /// Random bytes as a whole packet, and a valid packet's tail replaced by
@@ -1029,7 +1094,9 @@ fn bink1_mutated_packets() {
 fn bink1_random_packets() {
     let seeds = bink1_seeds();
     let mut rng = Rng(0x5eed_0b1d);
-    for case in 0..cases(4_096) {
+    decodes();
+    let n = cases(4_096);
+    for case in 0..n {
         let which = rng.below(seeds.len());
         let (w, h, mut packets) = seeds[which].clone();
         let k = rng.below(packets.len());
@@ -1045,6 +1112,71 @@ fn bink1_random_packets() {
         check(decode_movie, &bink1_movie(w, h, &packets))
             .unwrap_or_else(|e| panic!("random case {case} of seed {which}: {e}"));
     }
+    // Measured 2026-12-11: 2,113 decoded (57 inter frames) and 6,079 refused
+    // over 4,096 cases.
+    let n = n as u64 / 4_096;
+    assert_decodes("random packets", decodes(), 1_000 * n, 25 * n, 3_000 * n);
+}
+
+/// What a decode answered, as it can be compared: the visible planes, each
+/// row cut to the picture's width, or the refusal's text.
+fn visible(r: Result<&guac_bink::Frame, guac_bink::Error>) -> Result<Vec<Vec<u8>>, String> {
+    match r {
+        Ok(f) => Ok(f
+            .planes()
+            .iter()
+            .flat_map(|p| (0..p.height()).map(move |y| p.row(y).to_vec()))
+            .collect()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// AW.54, the trait's contract mid-stream (video.rs; video1.md, The
+/// reference frame): a seed's keyframe, then one mutated copy of either of
+/// its packets that the decoder refuses, then the seed's own inter frame,
+/// which must come out as on a decoder that never saw the refusal. The seeds'
+/// inter pictures write every visible pixel, so only the reference can make
+/// the two differ.
+#[test]
+fn bink1_a_refused_frame_mid_stream_leaves_the_next_as_if_it_never_came() {
+    let seeds = bink1_seeds();
+    let mut rng = Rng(0x5eed_0b1e);
+    let n = cases(2_048);
+    let mut refused = 0;
+    for case in 0..n {
+        let which = rng.below(seeds.len());
+        let (w, h, packets) = &seeds[which];
+        let mut bad = packets[rng.below(packets.len())].clone();
+        for _ in 0..1 + rng.below(8) {
+            mutate(&mut rng, &mut bad);
+        }
+        let movie = bink1_movie(*w, *h, &packets[..1]);
+        let header = Header::read(&movie, movie.len() as u64).unwrap();
+        let mut saw = video::open(&header).unwrap();
+        let mut never = video::open(&header).unwrap();
+        saw.decode(&packets[0], true).unwrap();
+        never.decode(&packets[0], true).unwrap();
+        if saw.decode(&bad, false).is_ok() {
+            continue;
+        }
+        refused += 1;
+        let after = visible(saw.decode(&packets[1], false));
+        let without = visible(never.decode(&packets[1], false));
+        assert!(
+            after == without,
+            "case {case} of seed {which}: the frame after a refusal differs ({} against {})",
+            after
+                .as_ref()
+                .map_or_else(|e| e.clone(), |_| "planes".into()),
+            without
+                .as_ref()
+                .map_or_else(|e| e.clone(), |_| "planes".into()),
+        );
+        assert!(without.is_ok(), "case {case}: the seed's inter frame");
+    }
+    // Measured 2026-12-11: 1,988 of 2,048 refused.
+    println!("mid-stream refusals: {refused} of {n}");
+    assert!(refused * 2 >= n, "{refused} of {n} cases refused");
 }
 
 /// The bound measured where it is largest: at the 4096 cap, and at 4088 and

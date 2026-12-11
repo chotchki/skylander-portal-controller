@@ -122,6 +122,19 @@ const HELD: usize = 5;
 /// refused, and a refused packet leaving the decoder as it was (the next good
 /// packet decodes as on `warm`).
 fn check(warm: &Decoder, p: &TrackParams, bad: &[u8], next: &[u8]) -> Result<Outcome, String> {
+    check_with(warm, p, bad, next, 0)
+}
+
+/// [`check`] from any `start`, the heap allowed `extra` bytes over
+/// [`budget`]: a fresh decoder allocates its state on its first packet.
+fn check_with(
+    start: &Decoder,
+    p: &TrackParams,
+    bad: &[u8],
+    next: &[u8],
+    extra: usize,
+) -> Result<Outcome, String> {
+    let warm = start;
     let mut d = warm.clone();
     let mut out = vec![0.25f32; HELD];
     let mut result = None;
@@ -165,7 +178,7 @@ fn check(warm: &Decoder, p: &TrackParams, bad: &[u8], next: &[u8]) -> Result<Out
         }
         _ => return Err(format!("panicked on a {}-byte packet", bad.len())),
     };
-    let limit = budget(p);
+    let limit = budget(p) + extra;
     if peak > limit {
         return Err(format!(
             "peaked at {peak} heap bytes on a {}-byte packet (budget {limit})",
@@ -277,15 +290,7 @@ fn mutated_valid_packets() {
         let (d, next) = warm(&mut rng, &p);
         for case in 0..cases(2_048) {
             let mut bad = random_packet(&mut rng, &p, SHORT_PACKET);
-            for _ in 0..1 + rng.below(4) {
-                if rng.below(2) == 0 && !bad.is_empty() {
-                    // a flipped bit, the bitstream's commonest damage
-                    let at = rng.below(bad.len());
-                    bad[at] ^= 1 << rng.below(8);
-                } else {
-                    mutate(&mut rng, &mut bad);
-                }
-            }
+            damage(&mut rng, &mut bad);
             let outcome = check(&d, &p, &bad, &next)
                 .unwrap_or_else(|e| panic!("{rate} {flags:#x} mutated case {case}: {e}"));
             accepted += usize::from(outcome == Outcome::Accepted);
@@ -298,6 +303,108 @@ fn mutated_valid_packets() {
         accepted > 0 && accepted < total,
         "{accepted} of {total} accepted"
     );
+}
+
+/// A packet's damage: one to four flipped bits (the bitstream's commonest)
+/// or [`mutate`]'s edits.
+fn damage(rng: &mut Rng, bad: &mut Vec<u8>) {
+    for _ in 0..1 + rng.below(4) {
+        if rng.below(2) == 0 && !bad.is_empty() {
+            let at = rng.below(bad.len());
+            bad[at] ^= 1 << rng.below(8);
+        } else {
+            mutate(rng, bad);
+        }
+    }
+}
+
+/// AW.54 on a fresh decoder (audio.md section 8): with the first-block flag
+/// still set, a refused packet must leave it set, so the next good packet
+/// starts unfaded as on a decoder that never saw the refusal. The warm runs
+/// above can't see the flag, which a decoded packet has already cleared.
+#[test]
+fn mutated_packets_on_a_fresh_decoder() {
+    let mut rng = Rng(0xa0d1_0015);
+    let (mut refused, mut total) = (0, 0);
+    for &(rate, flags, _) in &SHAPES {
+        let p = params(rate, flags, SHORT_PACKET);
+        let fresh = Decoder::new(p.clone());
+        let next = random_packet(&mut rng, &p, SHORT_PACKET);
+        for case in 0..cases(512) {
+            let mut bad = random_packet(&mut rng, &p, SHORT_PACKET);
+            damage(&mut rng, &mut bad);
+            let outcome = check_with(&fresh, &p, &bad, &next, Decoder::state_bytes(&p))
+                .unwrap_or_else(|e| panic!("{rate} {flags:#x} fresh case {case}: {e}"));
+            refused += usize::from(outcome != Outcome::Accepted);
+            total += 1;
+        }
+    }
+    // Measured 2026-12-11: 2,290 of 3,584 refused.
+    println!("fresh decoder: {refused} of {total} refused");
+    assert!(2 * refused >= total, "{refused} of {total} refused");
+}
+
+/// AW.70: a track declaring the cap, 48 kHz stereo and mono. Every packet,
+/// the most blocks the cap states and a few MiB of random or damaged bytes,
+/// decodes from a fresh decoder within its state and two times the cap plus
+/// a block (audio.md section 9), whatever it answers.
+#[test]
+fn a_track_at_the_cap_holds_a_packet_to_twice_the_cap_and_a_block() {
+    use guac_bink::audio_dct::MAX_LARGEST_DECODED as CAP;
+    use guac_bink::audio_dct::writer::{decoded_for, silent_block};
+    let mut rng = Rng(0xa0d1_0016);
+    for flags in [0x7000u16, 0x5000] {
+        let p = TrackParams::new(Family::Bink2, b'g', 48_000, flags, CAP).unwrap();
+        let bound = Decoder::state_bytes(&p) + 2 * (CAP as usize + p.block_bytes() as usize);
+        let most = p.max_blocks() as usize;
+        assert!(
+            decoded_for(&p, most) > CAP,
+            "{flags:#x}: the last block is partial"
+        );
+        let silent = packet(CAP, &vec![silent_block(&p); most]);
+        let mut inputs = vec![silent.clone()];
+        for _ in 0..cases(4) {
+            let mut bad = silent.clone();
+            damage(&mut rng, &mut bad);
+            inputs.push(bad);
+            let len = 4 * (1 + rng.below(1 << 20));
+            let mut bytes = rng.bytes(len);
+            let decoded = if rng.below(2) == 0 {
+                CAP
+            } else {
+                1 + rng.below(CAP as usize) as u32
+            };
+            bytes[..4].copy_from_slice(&decoded.to_le_bytes());
+            inputs.push(bytes);
+        }
+        let mut zeros = vec![0u8; 1 << 20];
+        zeros[..4].copy_from_slice(&CAP.to_le_bytes());
+        inputs.push(zeros);
+        for (i, bad) in inputs.iter().enumerate() {
+            let mut d = Decoder::new(p.clone());
+            let mut out = Vec::new();
+            let mut result = None;
+            let peak = peak_heap_of(|| {
+                result = Some(panic::catch_unwind(AssertUnwindSafe(|| {
+                    d.decode_packet(black_box(bad), &mut out)
+                })));
+            });
+            let result = result
+                .unwrap()
+                .unwrap_or_else(|_| panic!("{flags:#x} case {i}: panicked"));
+            assert!(
+                peak <= bound,
+                "{flags:#x} case {i} ({} bytes): {peak} heap bytes past {bound}",
+                bad.len()
+            );
+            match (i, result) {
+                (0, Ok(n)) => assert_eq!(n, most * p.block_len() * p.channels()),
+                (0, Err(e)) => panic!("{flags:#x}: the cap's silent packet refused: {e}"),
+                (_, Err(_)) => assert!(out.is_empty(), "{flags:#x} case {i}: refused with output"),
+                (_, Ok(_)) => {}
+            }
+        }
+    }
 }
 
 /// Through the crate's seam: opening allocates next to nothing, and the

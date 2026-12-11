@@ -69,15 +69,15 @@ const WANTED: [Wanted; 3] = [
         keyframes_only: false,
     },
     // Swap Force: an unflagged KB2f, limited, keyframes only (the open
-    // reference is right on those alone, AW.2). Frame 0 goes in a run of two:
-    // rad-frames.sh finds no file when RAD converts a single frame.
+    // reference is right on those alone, AW.2): frame 0 alone, a run of one
+    // (rad-frames.sh takes one since AW.111), then keyframes 11 and 12.
     Wanted {
         rel: "PS3_GAME/USRDIR/archives/soul_gem_ninjini_mix_360.bk2",
         tag: "KB2f",
         size: (1280, 704),
         frames: 335,
         range: Range::Limited,
-        runs: &[(0, 2), (11, 2)],
+        runs: &[(0, 1), (11, 2)],
         keyframes_only: true,
     },
 ];
@@ -131,10 +131,12 @@ fn the_exact_arithmetic_equals_rads_frames_and_the_player_is_within_the_dither()
         let (path, h) = find(w);
         assert_eq!(Range::of(&h), w.range, "{}", w.rel);
         if w.keyframes_only {
-            for k in [0, 11, 12] {
-                assert_eq!(h.is_keyframe(k), Some(true), "{} frame {k}", w.rel);
+            // Every frame of these runs is a keyframe, so each is judged.
+            for &(first, count) in w.runs {
+                for k in first..first + count {
+                    assert_eq!(h.is_keyframe(k), Some(true), "{} frame {k}", w.rel);
+                }
             }
-            assert_eq!(h.is_keyframe(1), Some(false), "{} frame 1", w.rel);
         }
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let mut file_player = PixelDiff::default();

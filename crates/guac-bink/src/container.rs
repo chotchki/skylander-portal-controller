@@ -420,7 +420,7 @@ impl Header {
         if prev != file_size {
             return Err(err(
                 "frame index",
-                Kind::Inconsistent("the end entry is not the file's size"),
+                Kind::Inconsistent("the end entry is not the size field plus 8"),
             )
             .at_byte(entry_at(frame_count as usize)));
         }
@@ -483,8 +483,9 @@ impl Header {
         self.longest_frame
     }
 
-    /// The file's size by its own header: the size field plus 8, which is also
-    /// the index's end entry. Not checked against [`file_len`](Self::file_len).
+    /// The size field plus 8: the file's length by its own header, which is
+    /// also the index's end entry. Not checked against
+    /// [`file_len`](Self::file_len).
     pub fn file_size(&self) -> u64 {
         u64::from(self.size_less_8) + 8
     }
@@ -554,8 +555,18 @@ impl Header {
         Ok(range)
     }
 
+    /// Whether frame `i` (`i` < the frame count) is a keyframe: bit 0 of its
+    /// index entry, but frame 0 is one whatever its bit says (container.md,
+    /// Frame index). The end entry's bit is never read. The three public
+    /// readers go through here so they can't disagree.
+    fn keyframe_at(&self, i: u32) -> bool {
+        i == 0 || self.index[i as usize] & 1 == 1
+    }
+
+    /// Frame `i`'s keyframe flag ([`keyframe_at`](Self::keyframe_at)'s
+    /// rule), `None` past the last frame.
     pub fn is_keyframe(&self, i: u32) -> Option<bool> {
-        (i < self.frame_count).then(|| self.index[i as usize] & 1 == 1)
+        (i < self.frame_count).then(|| self.keyframe_at(i))
     }
 
     /// Frame `i`'s place, or [`frame_range`](Self::frame_range)'s refusal.
@@ -563,7 +574,7 @@ impl Header {
         Ok(FrameEntry {
             index: i,
             range: self.frame_range(i)?,
-            keyframe: self.index[i as usize] & 1 == 1,
+            keyframe: self.keyframe_at(i),
         })
     }
 
@@ -573,10 +584,11 @@ impl Header {
         (0..self.frame_count).map(|i| self.frame(i))
     }
 
+    /// Frames [`is_keyframe`](Self::is_keyframe) answers true for, frame 0
+    /// always among them.
     pub fn keyframe_count(&self) -> u32 {
-        self.index[..self.frame_count as usize]
-            .iter()
-            .filter(|w| *w & 1 == 1)
+        (0..self.frame_count)
+            .filter(|&i| self.keyframe_at(i))
             .count() as u32
     }
 
@@ -863,16 +875,82 @@ mod tests {
     }
 
     #[test]
-    fn a_first_frame_without_the_keyframe_bit_is_read() {
-        // The page observes frame 0 is a keyframe on every disc file and
-        // refuses nothing for it; whether a decoder may start there is the
-        // video pages' call.
+    fn frame_0_is_a_keyframe_whatever_its_bit() {
+        // container.md, Frame index: a reader takes frame 0 as a keyframe
+        // whatever its bit says, and refuses nothing for it. Every reader of
+        // the flag is asked, so one that skips the rule shows; frame 1 keeps
+        // its own clear bit, so the rule can't spread past frame 0.
         let m = Movie::new(Family::Bink2, b'g', 16, 16)
             .frame(FrameSpec::new(false, vec![], vec![0; 4]))
             .frame(FrameSpec::new(false, vec![], vec![0; 4]));
-        let h = read_ok(&m.build());
-        assert_eq!(h.is_keyframe(0), Some(false));
-        assert_eq!(h.keyframe_count(), 0);
+        let bytes = m.build();
+        let index_at = m.layout().index_at as usize;
+        assert_eq!(
+            le32(&bytes, index_at) & 1,
+            0,
+            "entry 0 is built without the bit"
+        );
+        let h = read_ok(&bytes);
+        assert_eq!(h.is_keyframe(0), Some(true));
+        assert!(h.frame(0).unwrap().keyframe);
+        assert!(h.frames().next().unwrap().unwrap().keyframe);
+        assert_eq!(h.keyframe_count(), 1);
+        assert_eq!(h.is_keyframe(1), Some(false));
+        assert!(!h.frame(1).unwrap().keyframe);
+    }
+
+    #[test]
+    fn a_bink_1_movie_whose_entry_0_lacks_the_bit_decodes_from_frame_0() {
+        use crate::video1::writer::{Block, Picture, PlaneSpec, packet};
+        let pic = |c: u8| Picture {
+            y: PlaneSpec::grid(2, 2, |_, _| Block::Fill(c)),
+            v: PlaneSpec::grid(1, 1, |_, _| Block::Fill(c)),
+            u: PlaneSpec::grid(1, 1, |_, _| Block::Fill(c)),
+        };
+        let m = Movie::new(Family::Bink1, b'i', 16, 16)
+            .frame(FrameSpec::new(false, vec![], packet(16, 16, &pic(10))))
+            .frame(FrameSpec::new(false, vec![], packet(16, 16, &pic(20))));
+        let bytes = m.build();
+        let h = read_ok(&bytes);
+        let mut dec = crate::video::open(&h).unwrap();
+        let mut got = Vec::new();
+        for f in h.frames() {
+            let f = f.unwrap();
+            let parts = h
+                .split_frame(
+                    f.index,
+                    &bytes[f.range.start as usize..f.range.end as usize],
+                )
+                .unwrap();
+            let frame = dec.decode(parts.video(), f.keyframe).unwrap();
+            got.push((f.keyframe, frame.y().row(0)[0]));
+        }
+        assert_eq!(got, vec![(true, 10), (false, 20)]);
+    }
+
+    #[test]
+    fn the_end_entry_is_checked_against_the_size_field_not_the_files_length() {
+        // A whole file whose end entry is its real length while its size
+        // field says 4 more: refused, by the size field.
+        let (m, bytes) = valid();
+        let end_at = (m.layout().index_at + 4 * 3) as usize;
+        let mut b = bytes.clone();
+        set(&mut b, AT_SIZE, bytes.len() as u32 + 4 - 8);
+        let e = refused(&b);
+        assert_eq!(
+            (e.field(), e.kind()),
+            (
+                "frame index",
+                &Kind::Inconsistent("the end entry is not the size field plus 8")
+            )
+        );
+        assert_eq!(e.at(), Some(At::Byte(end_at as u64)));
+        // A file cut short after its index reads, up to its cut: the end
+        // entry agrees with the size field, not with the length given.
+        let cut = m.layout().frames[1].end - 1;
+        let h = Header::read(&bytes[..m.layout().frames[0].start as usize], cut).unwrap();
+        assert_eq!((h.file_len(), h.file_size()), (cut, bytes.len() as u64));
+        assert!(h.frame_range(0).is_ok() && h.frame_range(1).is_err());
     }
 
     #[test]
@@ -1409,7 +1487,7 @@ mod tests {
     }
 
     #[test]
-    fn the_end_entry_must_be_the_files_size() {
+    fn the_end_entry_must_be_the_size_field_plus_8() {
         let (m, bytes) = valid();
         let layout = m.layout();
         let end_at = (layout.index_at + 4 * 3) as usize;
@@ -1417,11 +1495,14 @@ mod tests {
         set(&mut b, end_at, bytes.len() as u32 + 4);
         let e = refused(&b);
         assert!(matches!(e.kind(), Kind::Inconsistent(_)), "{e}");
+        assert!(e.to_string().contains("size field plus 8"), "{e}");
         assert_eq!(e.at(), Some(crate::error::At::Byte(end_at as u64)));
         // the size field moved instead
         let mut b = bytes.clone();
         set(&mut b, AT_SIZE, bytes.len() as u32 - 4);
-        assert!(matches!(refused(&b).kind(), Kind::Inconsistent(_)));
+        let e = refused(&b);
+        assert!(matches!(e.kind(), Kind::Inconsistent(_)), "{e}");
+        assert!(e.to_string().contains("size field plus 8"), "{e}");
         // the size field at its top: no overflow in adding 8
         let mut b = bytes;
         set(&mut b, AT_SIZE, u32::MAX);

@@ -26,11 +26,12 @@ fn dump_dirs() -> Vec<PathBuf> {
 }
 
 /// Every file answers video and every audio track, each equal or unsupported
-/// (or, for Bink 2 pictures, that `GUAC_BINK2_REF` is unset when it is); today
-/// all are unsupported, no decoder being written. As AW.9 to AW.14 land, a file
-/// measured against its reference (Bink 1, every track, `KB2g` but the 32 by 32
-/// placeholders, `KB2i` at 1280 by 720) turns equal, and any difference or
-/// error fails this. A difference the reference can't settle prints for AW.13
+/// (or, for Bink 2 pictures, that `GUAC_BINK2_REF` is unset when it is), and
+/// any difference or error fails this. Bink 1 pictures (AW.10) and every audio
+/// track (AW.9) must equal their reference; Bink 2 pictures answer unsupported
+/// until AW.11 to AW.14 land, when a file measured against its reference
+/// (`KB2g` but the 32 by 32 placeholders, `KB2i` at 1280 by 720) turns equal.
+/// A difference the reference can't settle prints for AW.13
 /// and AW.14 instead
 /// ([`VideoReport::for_rad`](guac_bink::harness::VideoReport::for_rad)): any on
 /// a movie only RAD judges (`KB2i` at 1024 by 576, the 32 by 32 `KB2g`, `KB2f`

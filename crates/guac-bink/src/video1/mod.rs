@@ -11,9 +11,11 @@
 //! every revision but `i`, every set video flag bit (alpha, grayscale and
 //! scaling named as such), an odd width or height, and in a packet anything
 //! the page calls corruption. A frame that fails leaves the reference as it
-//! was, so the next packet decodes against the last good frame; the failed
+//! was, so the next packet decodes against the last good frame. The failed
 //! frame's partial writes stay in the buffer that next packet decodes into,
-//! seen only where a passed-over type-1 entry writes nothing (plane.rs).
+//! and never show: a frame that decodes writes every pixel of its grid, since
+//! the one entry that skips blocks, a type-1 entry with no scaled block above
+//! it, is refused (video1.md, Blocks; plane.rs).
 
 mod coder;
 mod dct;

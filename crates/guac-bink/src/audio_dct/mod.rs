@@ -48,6 +48,12 @@ pub const KNOWN_FLAGS: u16 = FLAG_DCT | FLAG_STEREO | FLAG_16BIT;
 /// Scale indices past this clamp to it (section 5.2).
 pub const MAX_SCALE: usize = 95;
 
+/// The decoder's cap on a track's largest decoded packet, the header's word:
+/// 4 MiB (container.md, What a reader refuses; audio.md section 9, check 1).
+/// A track past it is refused when it is opened and the file reads on. The
+/// discs reach 145,920. It bounds a packet's output under 8 MiB plus a block.
+pub const MAX_LARGEST_DECODED: u32 = 4 << 20;
+
 /// The scale table's step, `0.0664 · ln 10`, as the single it is used as
 /// (section 2, Gain and scales). A test pins it to the page's digits.
 const SCALE_STEP: f32 = 0.152_891_65;
@@ -92,7 +98,9 @@ impl TrackParams {
     /// A track of this file's family and revision with this rate (Hz), flags
     /// and largest decoded packet (bytes of 16-bit PCM, the header's word).
     /// Refused by name: a revision without this bitstream, RDFT, a flag bit
-    /// outside `0x7000`, a rate outside 1 to 65,535 (the field is a u16).
+    /// outside `0x7000`, a rate outside 1 to 65,535 (the field is a u16), a
+    /// largest decoded packet past [`MAX_LARGEST_DECODED`]. Every check comes
+    /// before anything is computed or allocated.
     pub fn new(
         family: Family,
         revision: u8,
@@ -123,6 +131,17 @@ impl TrackParams {
                     value: i64::from(rate),
                     min: 1,
                     max: i64::from(u16::MAX),
+                },
+            ));
+        }
+        if largest_decoded > MAX_LARGEST_DECODED {
+            return Err(Error::new(
+                Layer::Audio,
+                "largest decoded packet",
+                Kind::OutOfRange {
+                    value: i64::from(largest_decoded),
+                    min: 0,
+                    max: i64::from(MAX_LARGEST_DECODED),
                 },
             ));
         }
@@ -465,6 +484,15 @@ impl Decoder {
             ));
         }
         let decoded = le32(packet);
+        if self.p.largest_decoded == 0 {
+            // The range below would read "1 to 0".
+            return Err(Error::new(
+                Layer::Audio,
+                "decoded size",
+                Kind::Inconsistent("the track's largest decoded packet is 0, so no packet fits"),
+            )
+            .at_byte(0));
+        }
         if decoded > self.p.largest_decoded {
             return Err(Error::new(
                 Layer::Audio,
@@ -487,6 +515,14 @@ impl Decoder {
         }
         let blocks = u64::from(decoded).div_ceil(self.p.block_bytes());
         let room = (8 * len as u64 - 32) / self.p.min_block_bits();
+        if room == 0 {
+            // The range below would read "1 to 0".
+            return Err(Error::new(
+                Layer::Audio,
+                "packet length",
+                Kind::Inconsistent("too short for one minimal block"),
+            ));
+        }
         if blocks > room {
             return Err(Error::new(
                 Layer::Audio,

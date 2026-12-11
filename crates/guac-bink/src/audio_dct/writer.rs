@@ -234,7 +234,14 @@ mod tests {
     use crate::error::{Family, Layer};
 
     fn params(rate: u32, flags: u16) -> TrackParams {
-        TrackParams::new(Family::Bink1, b'i', rate, flags, u32::MAX).unwrap()
+        TrackParams::new(
+            Family::Bink1,
+            b'i',
+            rate,
+            flags,
+            super::super::MAX_LARGEST_DECODED,
+        )
+        .unwrap()
     }
 
     #[test]

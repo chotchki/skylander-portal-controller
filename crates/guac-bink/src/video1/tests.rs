@@ -558,29 +558,123 @@ fn inter_and_intra_blocks_take_their_own_quantisers() {
     );
 }
 
-/// A type-1 entry at an odd column of an even row passes over two columns
-/// and writes nothing (video1.md, Blocks): those blocks keep what the buffer
-/// held, zeros in the first frame.
-#[test]
-fn a_type_1_at_an_odd_column_writes_nothing() {
-    let pic = Picture {
-        y: PlaneSpec::new(vec![
-            vec![fill(1), Block::ScaledLower, fill(4)],
-            vec![fill(5), fill(6), fill(7), fill(8)],
-        ]),
-        v: PlaneSpec::grid(2, 1, |_, _| fill(9)),
-        u: PlaneSpec::grid(2, 1, |_, _| fill(9)),
-    };
-    let mut d = decoder(32, 16);
-    d.count_into(true);
-    let f = d.decode_packet(&writer::packet(32, 16, &pic)).unwrap();
-    let want = [1, 0, 0, 4];
-    for (bx, &c) in want.iter().enumerate() {
-        assert_eq!(block(f.y(), bx, 0), [c; 64], "block {bx}");
-        assert_eq!(block(f.y(), bx, 1), [5 + bx as u8; 64]);
+/// A 32 by `8 · rows.len()` picture: luma these rows, chroma fills.
+fn luma32(rows: Vec<Vec<Block>>) -> Picture {
+    let h = rows.len().div_ceil(2);
+    Picture {
+        y: PlaneSpec::new(rows),
+        v: PlaneSpec::grid(2, h, |_, _| fill(9)),
+        u: PlaneSpec::grid(2, h, |_, _| fill(9)),
     }
-    let s = d.stats().unwrap();
-    assert_eq!((s.scaled_stray, s.blocks[1]), (1, 0));
+}
+
+/// A type-1 entry at an odd column of an even row is a stray (video1.md,
+/// Blocks): refused, where it used to step two columns and leave them as the
+/// buffer held them.
+#[test]
+fn a_type_1_at_an_odd_column_of_an_even_row_is_refused() {
+    let pic = luma32(vec![
+        vec![fill(1), Block::ScaledLower, fill(4)],
+        vec![fill(5), fill(6), fill(7), fill(8)],
+    ]);
+    let e = decode_err(32, 16, &[pic]);
+    assert_eq!(
+        (e.field(), e.kind()),
+        (
+            "block type",
+            &Kind::Inconsistent("a stray type-1 entry at an odd column of an even row")
+        )
+    );
+}
+
+/// On an odd row a type-1 entry is a lower half only at a column where the
+/// row above decoded a scaled block; anywhere else it is an orphan, refused.
+/// Row 1's entry at column 2 sits beside a scaled block (column 0), at
+/// column 1 inside one's span but not at its start, and row 3's under a row
+/// that decoded none, two rows below one that did.
+#[test]
+fn a_type_1_on_an_odd_row_with_no_scaled_block_above_is_refused() {
+    let scaled = || Block::Scaled(Tile::Fill(5));
+    let orphan = Kind::Inconsistent(
+        "a stray type-1 entry on an odd row with no scaled block starting above it",
+    );
+    for (name, rows, h) in [
+        (
+            "beside",
+            vec![
+                vec![scaled(), fill(1), fill(2)],
+                vec![Block::ScaledLower, Block::ScaledLower],
+            ],
+            16,
+        ),
+        (
+            "odd column",
+            vec![
+                vec![scaled(), fill(1), fill(2)],
+                vec![fill(3), Block::ScaledLower, fill(4)],
+            ],
+            16,
+        ),
+        (
+            "two rows down",
+            vec![
+                vec![scaled(), fill(1), fill(2)],
+                vec![Block::ScaledLower, fill(3), fill(4)],
+                vec![fill(5), fill(6), fill(7), fill(8)],
+                vec![Block::ScaledLower, fill(3), fill(4)],
+            ],
+            32,
+        ),
+    ] {
+        let e = decode_err(32, h, &[luma32(rows)]);
+        assert_eq!((e.field(), e.kind()), ("block type", &orphan), "{name}");
+    }
+    // The lower half under its own scaled block, and an 8×8 block decoding
+    // over the other lower-half position, both decode.
+    let pic = luma32(vec![
+        vec![scaled(), scaled()],
+        vec![Block::ScaledLower, fill(3), fill(4)],
+    ]);
+    let f = &decode(32, 16, &[pic]).unwrap()[0];
+    for (bx, by, c) in [(0, 0, 5), (1, 1, 5), (2, 1, 3), (3, 1, 4), (3, 0, 5)] {
+        assert_eq!(block(f.y(), bx, by), [c; 64], "block ({bx}, {by})");
+    }
+}
+
+/// The trait's contract (video.rs): after a refused frame the next packet
+/// decodes as on a decoder that never saw it. The refused frame writes 97
+/// over luma rows 8-15 before code 10 stops it; the next frame's row 1 is a
+/// lone type-1 entry, which writes nothing, so a decoder that let it through
+/// would show the 97s on one decoder and zeros on the other.
+#[test]
+fn a_frame_after_a_refusal_decodes_as_if_it_never_came() {
+    let key = luma16([[fill(10), fill(20)], [fill(30), fill(40)]]);
+    let bad = luma16([[fill(99), fill(98)], [fill(97), Block::Code(10)]]);
+    let stray = Picture {
+        y: PlaneSpec::new(vec![vec![fill(1), fill(2)], vec![Block::ScaledLower]]),
+        v: PlaneSpec::new(vec![vec![fill(3)]]),
+        u: PlaneSpec::new(vec![vec![fill(4)]]),
+    };
+    let packet = |p: &Picture| writer::packet(16, 16, p);
+    let outcome = |pics: &[&Picture]| {
+        let mut d: Box<dyn VideoDecoder> = Box::new(decoder(16, 16));
+        let mut last = None;
+        for p in pics {
+            last = Some(match d.decode(&packet(p), false) {
+                Ok(f) => Ok(f.clone()),
+                Err(e) => Err(e.to_string()),
+            });
+        }
+        last.unwrap()
+    };
+    let saw = outcome(&[&key, &bad, &stray]);
+    let never = outcome(&[&key, &stray]);
+    assert_eq!(saw, never);
+    assert!(saw.is_err(), "the lone type-1 entry is refused");
+    assert!(
+        outcome(&[&key, &bad]).is_err(),
+        "the refused frame is refused"
+    );
 }
 
 #[test]

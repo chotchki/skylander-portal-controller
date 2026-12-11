@@ -131,10 +131,12 @@ fn every_bink_file_on_the_discs_reads_and_splits() {
         );
         *extra_words.entry(header.extra()).or_default() += 1;
 
+        // The bit itself, which container.md cites this walk for: the reader
+        // answers true for frame 0 whatever the bit says (AW.57).
         assert_eq!(
-            header.is_keyframe(0),
-            Some(true),
-            "{p}: frame 0 isn't a keyframe"
+            le32(&head, index_at) & 1,
+            1,
+            "{p}: entry 0 lacks the keyframe bit"
         );
         t.multi_keyframe_files += u64::from(header.keyframe_count() > 1);
         let mut longest = 0u64;

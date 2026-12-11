@@ -16,11 +16,9 @@ pub struct Stats {
     /// Decoded blocks by code; a scaled block counts once, at its top-left.
     pub blocks: [u64; 16],
     /// Type-1 entries passed over: the lower halves of scaled blocks, on odd
-    /// rows.
+    /// rows. A stray type-1 entry is refused (video1.md, Blocks), so it has
+    /// no counter.
     pub scaled_lower_halves: u64,
-    /// Type-1 entries at an odd column of an even row, passed over the same
-    /// way; a valid stream has none.
-    pub scaled_stray: u64,
     /// Scaled blocks by sub-type code (0 to 15, valid ones 3, 5, 6, 8, 9).
     pub subtypes: [u64; 16],
     /// Scaled blocks at the last column of an odd-width grid.
@@ -67,14 +65,6 @@ impl Stats {
         self.blocks[t as usize & 15] += 1;
     }
 
-    pub fn scaled_entry_skipped(&mut self, even_row: bool) {
-        if even_row {
-            self.scaled_stray += 1;
-        } else {
-            self.scaled_lower_halves += 1;
-        }
-    }
-
     pub fn subtype(&mut self, s: i16) {
         self.subtypes[s as usize & 15] += 1;
     }
@@ -114,7 +104,6 @@ impl Stats {
         self.planes += other.planes;
         sum(&mut self.blocks, &other.blocks);
         self.scaled_lower_halves += other.scaled_lower_halves;
-        self.scaled_stray += other.scaled_stray;
         sum(&mut self.subtypes, &other.subtypes);
         self.scaled_at_right_edge += other.scaled_at_right_edge;
         self.scaled_at_bottom_edge += other.scaled_at_bottom_edge;
@@ -151,11 +140,7 @@ impl fmt::Display for Stats {
                 write!(f, " {name} {n}")?;
             }
         }
-        writeln!(
-            f,
-            "; scaled lower halves {}, stray type-1 at an odd column {}",
-            self.scaled_lower_halves, self.scaled_stray
-        )?;
+        writeln!(f, "; scaled lower halves {}", self.scaled_lower_halves)?;
         writeln!(
             f,
             "scaled at the right edge of an odd grid {}, at the bottom edge {}",

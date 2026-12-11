@@ -115,6 +115,30 @@ fn corrupt(field: &'static str, what: &'static str, r: &BitReader) -> Error {
     Error::new(Layer::Video1, field, Kind::Inconsistent(what)).at_bit(r.position())
 }
 
+/// Words of a block row's bit set of scaled-block columns: 512 bits, a bit a
+/// column of the widest grid the crate's size cap allows.
+const ROW_WORDS: usize = 8;
+const _: () = assert!(
+    (crate::container::MAX_DIMENSION as usize).div_ceil(8) <= 64 * ROW_WORDS,
+    "a row's scaled-block columns must fit the bit set"
+);
+
+/// The columns of one block row where a scaled block was decoded, on the
+/// stack: the stray check needs the row above's alone, so nothing is
+/// allocated a packet.
+#[derive(Clone, Copy, Default)]
+struct ScaledColumns([u64; ROW_WORDS]);
+
+impl ScaledColumns {
+    fn add(&mut self, bx: usize) {
+        self.0[bx / 64] |= 1 << (bx % 64);
+    }
+
+    fn has(&self, bx: usize) -> bool {
+        self.0[bx / 64] & (1 << (bx % 64)) != 0
+    }
+}
+
 /// An 8×8 tile, natural positions `row * 8 + column`.
 type Tile = [u8; 64];
 
@@ -160,22 +184,37 @@ impl PlaneState {
             b.next = 0;
             b.closed = false;
         }
+        debug_assert!(g.bw <= 64 * ROW_WORDS, "a grid wider than the size cap");
+        let mut above = ScaledColumns::default();
         for by in 0..g.bh {
             for b in 0..BUNDLES {
                 self.refill(r, b, g.widths[b])?;
             }
+            let mut here = ScaledColumns::default();
             let mut bx = 0;
             while bx < g.bw {
                 let t = self.take(TYPES, r)?;
                 if t == 1 && (by % 2 == 1 || bx % 2 == 1) {
-                    // The lower half of a scaled block (or a stray copy at an
-                    // odd column): advance past its two columns, nothing else.
-                    // Where no scaled block above covers them, those pixels
-                    // keep the buffer's old contents (the frame two decodes
-                    // back, a failed frame's partial writes, zeros before the
-                    // second frame); video1.md leaves them undefined, question
-                    // filed (openspec AW.85).
-                    count!(self, |s| s.scaled_entry_skipped(by % 2 == 0));
+                    // A lower half: valid only on an odd row, at a column
+                    // where the row above decoded a scaled block, whose
+                    // pixels it leaves as that block wrote them. Anything
+                    // else is a stray, which would leave its two blocks
+                    // unwritten, so it is refused (video1.md, Blocks).
+                    if by % 2 == 0 {
+                        return Err(corrupt(
+                            "block type",
+                            "a stray type-1 entry at an odd column of an even row",
+                            r,
+                        ));
+                    }
+                    if !above.has(bx) {
+                        return Err(corrupt(
+                            "block type",
+                            "a stray type-1 entry on an odd row with no scaled block starting above it",
+                            r,
+                        ));
+                    }
+                    count!(self, |s| s.scaled_lower_halves += 1);
                     bx += 2;
                     continue;
                 }
@@ -263,8 +302,14 @@ impl PlaneState {
                     }
                 }
                 count!(self, |s| s.block(t));
-                bx += if t == 1 { 2 } else { 1 };
+                if t == 1 {
+                    here.add(bx);
+                    bx += 2;
+                } else {
+                    bx += 1;
+                }
             }
+            above = here;
         }
         count!(self, |s| s.plane_end(
             self.bundles.iter().any(|b| b.next < b.values.len())

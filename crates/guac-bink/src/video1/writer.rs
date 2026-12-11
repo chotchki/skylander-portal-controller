@@ -226,9 +226,9 @@ pub enum Block {
     Skip,
     /// Type 1 on an even row at an even column: the tile, doubled.
     Scaled(Tile),
-    /// A type-1 entry passed over (the lower half on the odd row below a
-    /// scaled block, or a stray one at an odd column): two columns, nothing
-    /// else.
+    /// A type-1 entry with nothing after it: the lower half on the odd row
+    /// below a scaled block, which steps two columns, or, anywhere else, a
+    /// stray the decoder refuses (video1.md, Blocks).
     ScaledLower,
     Motion {
         mx: i8,

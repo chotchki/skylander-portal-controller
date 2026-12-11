@@ -19,7 +19,8 @@ const MONO: u16 = 0x5000;
 const STEREO: u16 = 0x7000;
 
 fn params(rate: u32, flags: u16) -> TrackParams {
-    TrackParams::new(Family::Bink1, b'i', rate, flags, 1 << 24).unwrap_or_else(|e| panic!("{e}"))
+    TrackParams::new(Family::Bink1, b'i', rate, flags, MAX_LARGEST_DECODED)
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn decoder(rate: u32, flags: u16) -> Decoder {
@@ -400,6 +401,89 @@ fn a_decoded_size_over_the_headers_or_of_0_is_refused() {
     assert_eq!(refusal(&mut d, &zero).field(), "decoded size");
 }
 
+/// A track whose header word is 0 fits no packet; the refusal says so rather
+/// than an empty range ("outside 1 to 0").
+#[test]
+fn a_track_whose_largest_decoded_packet_is_0_refuses_every_packet_saying_why() {
+    let p = TrackParams::new(Family::Bink1, b'i', 48_000, MONO, 0).unwrap();
+    let mut d = Decoder::new(p.clone());
+    let e = refusal(&mut d, &one_block_packet(&p, silent_block(&p)));
+    assert_eq!(
+        (e.field(), e.kind()),
+        (
+            "decoded size",
+            &Kind::Inconsistent("the track's largest decoded packet is 0, so no packet fits")
+        )
+    );
+    assert!(!e.to_string().contains("1 to 0"), "{e}");
+}
+
+/// AW.70: the header's word is capped at 4 MiB (container.md, What a reader
+/// refuses; audio.md section 9, check 1), refused by that field before
+/// anything else of the track is worked out.
+#[test]
+fn a_largest_decoded_packet_past_4_mib_is_refused() {
+    assert_eq!(MAX_LARGEST_DECODED, 4_194_304);
+    let open = |word| TrackParams::new(Family::Bink2, b'i', 48_000, STEREO, word);
+    for word in [0, 145_920, MAX_LARGEST_DECODED] {
+        assert_eq!(open(word).unwrap().largest_decoded(), word);
+    }
+    for word in [MAX_LARGEST_DECODED + 1, 2 * MAX_LARGEST_DECODED, u32::MAX] {
+        let e = open(word).unwrap_err();
+        assert_eq!(
+            (e.layer(), e.field(), e.kind()),
+            (
+                Layer::Audio,
+                "largest decoded packet",
+                &Kind::OutOfRange {
+                    value: i64::from(word),
+                    min: 0,
+                    max: 4_194_304
+                }
+            ),
+            "{word}"
+        );
+    }
+}
+
+/// At the cap a packet's output stays under twice the cap plus a block
+/// (audio.md section 9): the most blocks the cap states, silent, decode to
+/// 547 blocks stereo and 1,093 mono at 48 kHz; a 1 MiB packet of zeros
+/// stating the cap is refused and holds no more.
+#[test]
+fn at_the_cap_a_packet_holds_under_twice_the_cap_and_a_block() {
+    for (flags, blocks, held) in [(STEREO, 547, 8_401_920), (MONO, 1_093, 8_394_240)] {
+        let p = TrackParams::new(Family::Bink2, b'g', 48_000, flags, MAX_LARGEST_DECODED).unwrap();
+        let bound = 2 * (u64::from(MAX_LARGEST_DECODED) + p.block_bytes());
+        assert_eq!(p.max_blocks(), blocks, "{flags:#x}");
+        let silent = packet(
+            MAX_LARGEST_DECODED,
+            &vec![silent_block(&p); blocks as usize],
+        );
+        let mut out = Vec::new();
+        let n = Decoder::new(p.clone())
+            .decode_packet(&silent, &mut out)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(n, blocks as usize * p.block_len() * p.channels());
+        let bytes = 4 * out.capacity() as u64;
+        assert_eq!(bytes, held, "{flags:#x}");
+        assert!(bytes <= bound, "{flags:#x}: {bytes} past {bound}");
+
+        let mut zeros = vec![0u8; 1 << 20];
+        zeros[..4].copy_from_slice(&MAX_LARGEST_DECODED.to_le_bytes());
+        let mut out = Vec::new();
+        Decoder::new(p.clone())
+            .decode_packet(&zeros, &mut out)
+            .expect_err("a megabyte of zeros");
+        assert!(out.is_empty());
+        let bytes = 4 * out.capacity() as u64;
+        assert!(
+            bytes <= bound,
+            "{flags:#x}: refused holding {bytes} past {bound}"
+        );
+    }
+}
+
 #[test]
 fn more_blocks_than_the_packet_can_hold_is_refused_before_decoding() {
     let p = params(48_000, STEREO);
@@ -487,7 +571,16 @@ fn a_field_past_the_packets_end_is_refused_naming_it() {
         let cut = &full[..full.len() - 4 * words];
         let e = refusal(&mut d, cut);
         if (cut.len() as u64 * 8 - 32) < p.min_block_bits() {
-            assert_eq!(e.field(), "block count", "{words}: {e}");
+            // No room for one block: said so, never as "outside 1 to 0".
+            assert_eq!(
+                (e.field(), e.kind()),
+                (
+                    "packet length",
+                    &Kind::Inconsistent("too short for one minimal block")
+                ),
+                "{words}: {e}"
+            );
+            assert!(!e.to_string().contains("1 to 0"), "{e}");
             continue;
         }
         assert_eq!(e.kind(), &Kind::Truncated, "{words}: {e}");
