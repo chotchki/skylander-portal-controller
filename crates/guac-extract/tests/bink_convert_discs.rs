@@ -9,18 +9,24 @@
 //! default; refused where `bink convert` refuses an output: a git working
 //! tree, a dump, the folder holding the movie's dump), in a folder of its
 //! own that it removes after. The `KB2g` and `KB2i` tests also need
-//! `GUAC_BINK2_REF`. `the_folder_of_dumps_is_the_dumps_dirs_folder`
-//! only computes: it names no output and needs no other key. Release-built:
+//! `GUAC_BINK2_REF`. The `KB2f` tests hold the pictures to RAD instead, since
+//! no open reference decodes revision `f` as RAD does (video2f.md 11): they
+//! need `GUAC_BINK_RAD_FRAMES` and `GUAC_BINK_RAD_OUT`, the judge's keys.
+//! `the_folder_of_dumps_is_the_dumps_dirs_folder` only computes: it names no
+//! output and needs no other key. Release-built:
 //!
 //! `cargo test -p guac-extract --profile disc --test bink_convert_discs -- --ignored --nocapture --test-threads 1`
 
-use std::io::{BufWriter, Write};
+use std::hash::{DefaultHasher, Hasher};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
 use guac_bink::audio::sample_to_i16;
-use guac_bink::harness::RefCommand;
+use guac_bink::harness::judge::{self, JudgeOptions, OurPlanes, PlaneSource, PlanesError};
+use guac_bink::harness::{RefCommand, Verdict, dev_env};
+use guac_bink::{Frame, Plane};
 use guac_extract::bink::{self, Plan, Request, Source, Want};
 use guac_extract::census::find_ffprobe;
 
@@ -223,6 +229,18 @@ fn read_wav(path: &Path) -> (u16, u32, Vec<i16>) {
     (u16_at(22), u32_at(24), samples)
 }
 
+/// What a conversion's Y4M frames are held to.
+#[derive(Clone, Copy, PartialEq)]
+enum Pictures {
+    /// Stock FFmpeg's decode of the movie, frame hash by frame hash.
+    Ffmpeg,
+    /// `GUAC_BINK2_REF`'s decode, the same way.
+    Bink2Ref,
+    /// RAD's frames: the crate's own decode frame by frame, then 40 frames at
+    /// the start, middle and end through the judge (revision `f`).
+    Rad,
+}
+
 /// A disc movie and what its conversion must give: the frame count, ffprobe's
 /// rate and range for the Y4M, and the track ids to write.
 struct Case {
@@ -234,8 +252,7 @@ struct Case {
     range: &'static str,
     /// Track ids to convert; the first with the video.
     ids: &'static [u32],
-    /// `GUAC_BINK2_REF` decodes the pictures instead of stock FFmpeg.
-    bink2: bool,
+    pictures: Pictures,
 }
 
 fn check(case: &Case) {
@@ -278,21 +295,27 @@ fn check(case: &Case) {
 
         if n == 0 {
             assert_eq!(r.converted.frames as usize, case.frames);
-            let theirs = if case.bink2 {
-                let reference = env_or_dotenv("GUAC_BINK2_REF").expect("set GUAC_BINK2_REF");
-                framemd5(Path::new(&reference), &movie, true)
-            } else {
-                framemd5(&ffmpeg(), &movie, true)
-            };
             let ours = framemd5(&ffmpeg(), &y4m, false);
-            assert_eq!(theirs.len(), case.frames, "the reference's frames");
             assert_eq!(
                 ours.len(),
                 case.frames,
                 "stock FFmpeg read our Y4M's frames"
             );
-            let first = ours.iter().zip(&theirs).position(|(a, b)| a != b);
-            assert_eq!(first, None, "first frame whose hash differs");
+            let theirs = match case.pictures {
+                Pictures::Ffmpeg => Some(framemd5(&ffmpeg(), &movie, true)),
+                Pictures::Bink2Ref => {
+                    let reference = env_or_dotenv("GUAC_BINK2_REF").expect("set GUAC_BINK2_REF");
+                    Some(framemd5(Path::new(&reference), &movie, true))
+                }
+                Pictures::Rad => None,
+            };
+            if let Some(theirs) = theirs {
+                assert_eq!(theirs.len(), case.frames, "the reference's frames");
+                let first = ours.iter().zip(&theirs).position(|(a, b)| a != b);
+                assert_eq!(first, None, "first frame whose hash differs");
+            } else {
+                judged_by_rad(&movie, &y4m, &header);
+            }
             let p = probe(&y4m);
             println!(
                 "  Y4M read back: {} frames equal by hash; {} {}x{}, rate {}, range {}, chroma {}",
@@ -365,6 +388,113 @@ fn check(case: &Case) {
     );
 }
 
+/// One picture's planes as `Frame::write_i420` lays them out, hashed.
+fn hash(bytes: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    h.write(bytes);
+    h.finish()
+}
+
+/// A Y4M's frames read forward, each as a [`Frame`] of the picture's size,
+/// for the judge.
+struct Y4mPlanes {
+    reader: BufReader<std::fs::File>,
+    bytes: Vec<u8>,
+    frame: Frame,
+    next: u32,
+}
+
+impl Y4mPlanes {
+    fn open(y4m: &Path, width: usize, height: usize) -> Y4mPlanes {
+        let mut reader = BufReader::new(std::fs::File::open(y4m).unwrap());
+        let mut head = String::new();
+        reader.read_line(&mut head).unwrap();
+        assert!(head.starts_with("YUV4MPEG2 "), "{head}");
+        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+        Y4mPlanes {
+            reader,
+            bytes: vec![0; width * height + 2 * cw * ch],
+            frame: Frame::new(
+                Plane::new(width, height),
+                Plane::new(cw, ch),
+                Plane::new(cw, ch),
+            ),
+            next: 0,
+        }
+    }
+
+    /// The next frame's bytes, or `None` at the file's end.
+    fn read(&mut self) -> Option<&[u8]> {
+        let mut tag = String::new();
+        if self.reader.read_line(&mut tag).unwrap() == 0 {
+            return None;
+        }
+        assert_eq!(tag, "FRAME\n", "frame {}", self.next);
+        self.reader.read_exact(&mut self.bytes).unwrap();
+        self.next += 1;
+        Some(&self.bytes)
+    }
+}
+
+impl PlaneSource for Y4mPlanes {
+    fn frame(&mut self, i: u32) -> Result<&Frame, PlanesError> {
+        if i < self.next {
+            return Err(PlanesError::Failed(format!("frame {i} read already")));
+        }
+        while self.next <= i {
+            self.read()
+                .ok_or_else(|| PlanesError::Failed(format!("the Y4M ends before frame {i}")))?;
+        }
+        let mut at = 0;
+        for p in self.frame.planes_mut() {
+            for y in 0..p.height() {
+                let w = p.width();
+                p.row_mut(y).copy_from_slice(&self.bytes[at..at + w]);
+                at += w;
+            }
+        }
+        Ok(&self.frame)
+    }
+}
+
+/// Revision `f`'s measure, RAD (video2f.md 11; design decision 5): every
+/// frame of the Y4M equals the crate's own decode of the movie (each picture
+/// hashed in memory, nothing else written), and the Y4M's own frames, 40 at
+/// the start, the middle and the end, equal RAD's through the judge.
+fn judged_by_rad(movie: &Path, y4m: &Path, header: &guac_bink::Header) {
+    let (w, h) = (header.width() as usize, header.height() as usize);
+    let n = header.frame_count();
+    let mut own = OurPlanes::new(movie);
+    let mut file = Y4mPlanes::open(y4m, w, h);
+    let mut picture = Vec::new();
+    for i in 0..n {
+        own.frame(i)
+            .unwrap_or_else(|e| panic!("frame {i}: {e}"))
+            .write_i420(&mut picture);
+        let ours = hash(&picture);
+        let written = file.read().map(hash);
+        assert_eq!(
+            written,
+            Some(ours),
+            "frame {i}: the Y4M's against the decode"
+        );
+    }
+    assert!(file.read().is_none(), "the Y4M runs past frame {n}");
+    println!("  Y4M against the crate's decode: {n} frames equal by hash");
+    let opts = JudgeOptions {
+        env: dev_env,
+        ..JudgeOptions::default()
+    };
+    let mut file = Y4mPlanes::open(y4m, w, h);
+    let name = movie.file_name().unwrap().to_string_lossy();
+    for first in [0, (n - 40) / 2, n - 40] {
+        let r = judge::judge(movie, first, 40, &mut file, &opts);
+        println!("  {}, load {}", r.line(&name), load());
+        assert_eq!(r.verdict(), Verdict::Equal, "{}", r.line(&name));
+        assert_eq!(r.frames.len(), 40);
+    }
+}
+
 #[test]
 #[ignore = "reads Giants' eruptor.mov under GUAC_DUMP_DIRS, runs GUAC_FFMPEG"]
 fn giants_eruptor_converts_to_stock_ffmpegs_frames_and_samples() {
@@ -375,7 +505,7 @@ fn giants_eruptor_converts_to_stock_ffmpegs_frames_and_samples() {
         rate: "1087911/33250",
         range: "tv",
         ids: &[0],
-        bink2: false,
+        pictures: Pictures::Ffmpeg,
     });
 }
 
@@ -390,7 +520,7 @@ fn giants_fmv01_converts_two_tracks_by_id() {
         rate: "30/1",
         range: "tv",
         ids: &[0, 1],
-        bink2: false,
+        pictures: Pictures::Ffmpeg,
     });
 }
 
@@ -405,7 +535,7 @@ fn swap_force_1040_by_620_bink_1_converts() {
         rate: "30/1",
         range: "tv",
         ids: &[2, 1],
-        bink2: false,
+        pictures: Pictures::Ffmpeg,
     });
 }
 
@@ -421,7 +551,7 @@ fn spyros_adventure_zook_converts() {
         rate: "2997/100",
         range: "tv",
         ids: &[0],
-        bink2: false,
+        pictures: Pictures::Ffmpeg,
     });
 }
 
@@ -493,7 +623,7 @@ fn trap_team_kb2i_converts_to_the_bink2_references_frames() {
         rate: "30000/1001",
         range: "pc",
         ids: &[0],
-        bink2: true,
+        pictures: Pictures::Bink2Ref,
     });
 }
 
@@ -513,7 +643,41 @@ fn swap_force_kb2g_converts_to_the_bink2_references_frames() {
         rate: "30/1",
         range: "pc",
         ids: &[0, 1],
-        bink2: true,
+        pictures: Pictures::Bink2Ref,
+    });
+}
+
+/// AW.16's revision `f` (AW.14), flagged: Swap Force's `fmv12a.bk2`, 1280 by
+/// 704 with video flag 0x10, so full range. Ids 0 (the stereo bed, at
+/// position 1) and 5 (a mono voice, at position 0) of its 15 tracks.
+#[test]
+#[ignore = "needs RAD's judge keys; reads Swap Force's fmv12a.bk2"]
+fn swap_force_flagged_kb2f_converts_to_rads_frames() {
+    check(&Case {
+        title: "BLUS31076",
+        rel: "PS3_GAME/USRDIR/archives/fmv12a.bk2",
+        frames: 300,
+        rate: "30/1",
+        range: "pc",
+        ids: &[0, 5],
+        pictures: Pictures::Rad,
+    });
+}
+
+/// AW.16's revision `f`, unflagged: `soul_gem_ninjini_mix_360.bk2`, the one
+/// real-size `KB2f` file with video flag 0x10 clear, so limited range. Its
+/// one track, id 0, is 44.1 kHz stereo.
+#[test]
+#[ignore = "needs RAD's judge keys; reads Swap Force's soul_gem_ninjini_mix_360.bk2"]
+fn swap_force_unflagged_kb2f_converts_to_rads_frames() {
+    check(&Case {
+        title: "BLUS31076",
+        rel: "PS3_GAME/USRDIR/archives/soul_gem_ninjini_mix_360.bk2",
+        frames: 335,
+        rate: "30/1",
+        range: "tv",
+        ids: &[0],
+        pictures: Pictures::Rad,
     });
 }
 
