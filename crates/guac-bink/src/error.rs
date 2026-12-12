@@ -69,12 +69,21 @@ pub enum At {
     Line(u32),
 }
 
-/// What was wrong. `NeedMore` alone isn't a refusal: it asks for a longer prefix.
+/// What was wrong. `NeedMore` and `NeedMoreOfFrame` aren't refusals: each asks
+/// for a longer prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     /// The prefix given is too short: a caller reads this many bytes from the
-    /// start of the file in all and asks again.
+    /// start of the file in all and asks again ([`Header::read`]).
+    ///
+    /// [`Header::read`]: crate::Header::read
     NeedMore { total: u64 },
+    /// The prefix of a frame given is too short: a caller reads this many
+    /// bytes from the start of the frame the error names, in all, and asks
+    /// again ([`Header::split_audio`]).
+    ///
+    /// [`Header::split_audio`]: crate::Header::split_audio
+    NeedMoreOfFrame { total: u64 },
     /// The first four bytes name no Bink family.
     BadMagic { found: [u8; 4] },
     /// Something this crate refuses by name ("alpha plane", "RDFT audio",
@@ -160,10 +169,20 @@ impl Error {
         &self.kind
     }
 
-    /// The prefix length to read and ask again with, when that's all this is.
+    /// The file prefix's length to read and ask again with, when that's all
+    /// this is ([`Kind::NeedMore`]).
     pub fn needs_more(&self) -> Option<u64> {
         match self.kind {
             Kind::NeedMore { total } => Some(total),
+            _ => None,
+        }
+    }
+
+    /// The prefix of the named frame to read and ask again with, when that's
+    /// all this is ([`Kind::NeedMoreOfFrame`]).
+    pub fn needs_more_of_frame(&self) -> Option<u64> {
+        match self.kind {
+            Kind::NeedMoreOfFrame { total } => Some(total),
             _ => None,
         }
     }
@@ -184,6 +203,9 @@ impl fmt::Display for Error {
         match &self.kind {
             Kind::NeedMore { total } => {
                 write!(f, " needs the first {total} bytes of the file")
+            }
+            Kind::NeedMoreOfFrame { total } => {
+                write!(f, " needs the first {total} bytes of the frame")
             }
             Kind::BadMagic { found } => {
                 write!(f, " is ")?;
@@ -252,6 +274,12 @@ mod tests {
             "Bink 2 video's slice needs the first 48 bytes of the file"
         );
         assert_eq!(
+            base(Kind::NeedMoreOfFrame { total: 48 })
+                .in_frame(5)
+                .to_string(),
+            "Bink 2 video's slice in frame 5 needs the first 48 bytes of the frame"
+        );
+        assert_eq!(
             base(Kind::BadMagic { found: *b"RI\0F" }).to_string(),
             "Bink 2 video's slice is 52 49 00 46 (\"RI.F\"), not a Bink magic"
         );
@@ -307,7 +335,16 @@ mod tests {
         assert_eq!(e.at(), Some(At::Bit(9)));
         assert_eq!(e.kind(), &Kind::Truncated);
         assert_eq!(e.needs_more(), None);
+        assert_eq!(e.needs_more_of_frame(), None);
         let more = Error::new(Layer::Container, "header", Kind::NeedMore { total: 7 });
-        assert_eq!(more.needs_more(), Some(7));
+        assert_eq!(
+            (more.needs_more(), more.needs_more_of_frame()),
+            (Some(7), None)
+        );
+        let of_frame = Error::new(Layer::Container, "x", Kind::NeedMoreOfFrame { total: 9 });
+        assert_eq!(
+            (of_frame.needs_more(), of_frame.needs_more_of_frame()),
+            (None, Some(9))
+        );
     }
 }

@@ -221,6 +221,34 @@ impl<'a> FrameParts<'a> {
     }
 }
 
+/// A frame's audio packets read from a prefix of the frame
+/// ([`Header::split_audio`]): what placing a track's sound after a seek
+/// needs from each earlier frame, without its video.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameAudio<'a> {
+    audio: Vec<Option<AudioPacket<'a>>>,
+    video_at: usize,
+}
+
+impl<'a> FrameAudio<'a> {
+    /// Track `k`'s packet (header order), `None` when the frame carries no
+    /// audio for it or there is no track `k`.
+    pub fn audio(&self, k: usize) -> Option<AudioPacket<'a>> {
+        self.audio.get(k).copied().flatten()
+    }
+
+    /// One entry a track, in header order.
+    pub fn audio_packets(&self) -> &[Option<AudioPacket<'a>>] {
+        &self.audio
+    }
+
+    /// Bytes from the frame's start its audio takes: where the video packet
+    /// starts, and the shortest prefix [`Header::split_audio`] answers.
+    pub fn video_at(&self) -> usize {
+        self.video_at
+    }
+}
+
 /// A file's header, track tables and frame index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
@@ -650,30 +678,80 @@ impl Header {
 
         // Every refusal first, keeping nothing; then the packet list, which
         // the same walk can no longer refuse.
-        let video_at = self.walk_audio(i, start, bytes, |_| {})?;
+        let video_at = self.walk_audio(i, start, bytes.len(), bytes, |_| {})?;
         let mut audio = Vec::with_capacity(self.tracks.len());
-        self.walk_audio(i, start, bytes, |p| audio.push(p))?;
+        self.walk_audio(i, start, bytes.len(), bytes, |p| audio.push(p))?;
         Ok(FrameParts {
             audio,
             video: &bytes[video_at..],
         })
     }
 
-    /// Walks frame `i`'s audio length words (`bytes` is the whole frame, which
-    /// starts at file offset `start`), handing each track's packet to `put`;
-    /// answers where the video packet starts.
+    /// Frame `i`'s audio packets from a prefix of its bytes (the first
+    /// `prefix.len()` of [`frame_range`](Self::frame_range)'s), so placing a
+    /// track's sound after a seek reads each earlier frame's audio and never
+    /// its video (audio.md sections 1 and 8).
+    ///
+    /// The walk is [`split_frame`](Self::split_frame)'s, so once the prefix
+    /// holds what a refusal rests on (the length words up to it) it refuses
+    /// alike. A prefix ending inside the audio part answers
+    /// [`Kind::NeedMoreOfFrame`] naming the frame, with the length it needs
+    /// counted from the frame's first byte (never the file's, which is
+    /// [`Kind::NeedMore`]'s, so [`Error::needs_more`] answers `None` here):
+    /// a length word, or the packet the last one announced with the next
+    /// track's length word after it, so a caller that reads the track count's
+    /// words first asks once a packet. An ask never runs past the audio part
+    /// or the frame, and any prefix from the audio part's end to the frame's
+    /// end gives the same answer.
+    pub fn split_audio<'a>(&self, i: u32, prefix: &'a [u8]) -> Result<FrameAudio<'a>, Error> {
+        let range = self.frame_range(i)?;
+        let len = range.end - range.start;
+        if prefix.len() as u64 > len {
+            return Err(err(
+                "frame",
+                Kind::Inconsistent("more bytes were given than the index gives the frame"),
+            )
+            .in_frame(i)
+            .at_byte(range.start));
+        }
+        let len = len as usize;
+        let video_at = self.walk_audio(i, range.start, len, prefix, |_| {})?;
+        let mut audio = Vec::with_capacity(self.tracks.len());
+        self.walk_audio(i, range.start, len, prefix, |p| audio.push(p))?;
+        Ok(FrameAudio { audio, video_at })
+    }
+
+    /// Walks frame `i`'s audio length words (the frame is `frame_len` bytes
+    /// from file offset `start`, of which `bytes` holds a prefix), handing
+    /// each track's packet to `put`; answers where the video packet starts.
+    /// The refusals read the frame's length, never the prefix's, so a whole
+    /// frame and a prefix refuse alike; running out of `bytes` short of the
+    /// frame asks for more.
     fn walk_audio<'a>(
         &self,
         i: u32,
         start: u64,
+        frame_len: usize,
         bytes: &'a [u8],
         mut put: impl FnMut(Option<AudioPacket<'a>>),
     ) -> Result<usize, Error> {
+        let more = |field, total: usize| {
+            err(
+                field,
+                Kind::NeedMoreOfFrame {
+                    total: total as u64,
+                },
+            )
+            .in_frame(i)
+        };
         let mut pos = 0usize;
-        for _ in &self.tracks {
+        for k in 0..self.tracks.len() {
             let at = start + pos as u64;
-            if bytes.len() - pos < 4 {
+            if frame_len - pos < 4 {
                 return Err(err("audio length", Kind::Truncated).in_frame(i).at_byte(at));
+            }
+            if bytes.len() - pos < 4 {
+                return Err(more("audio length", pos + 4));
             }
             let length = le32(bytes, pos);
             pos += 4;
@@ -689,7 +767,7 @@ impl Header {
                 .in_frame(i)
                 .at_byte(at));
             }
-            let left = bytes.len() - pos;
+            let left = frame_len - pos;
             if length as usize > left {
                 return Err(err(
                     "audio length",
@@ -701,6 +779,13 @@ impl Header {
                 )
                 .in_frame(i)
                 .at_byte(at));
+            }
+            if length as usize > bytes.len() - pos {
+                // The next track's word too, which the frame holds or the
+                // walk refuses once given what the frame has.
+                let next = if k + 1 < self.tracks.len() { 4 } else { 0 };
+                let total = (pos + length as usize + next).min(frame_len);
+                return Err(more("audio packet", total));
             }
             put(AudioPacket::new(&bytes[pos..pos + length as usize]));
             pos += length as usize;
@@ -1662,5 +1747,234 @@ mod tests {
         let h = read_ok(&bytes);
         assert_eq!(h.largest_frame(), 3);
         assert_eq!(h.frame_count(), 3);
+    }
+
+    // AW.183: a frame's audio from a prefix of it (container.md, A frame;
+    // audio.md sections 1 and 8).
+
+    fn frame_of<'b>(h: &Header, bytes: &'b [u8], i: u32) -> &'b [u8] {
+        let r = h.frame_range(i).unwrap();
+        &bytes[r.start as usize..r.end as usize]
+    }
+
+    /// What a caller placing sound after a seek reads of frame `i`: a length
+    /// word a track to start, then each prefix the split asks for, every ask
+    /// checked. Answers the split, how many asks it took and the bytes read.
+    fn from_prefixes<'b>(h: &Header, frame: &'b [u8], i: u32) -> (FrameAudio<'b>, usize, usize) {
+        let mut have = (4 * h.tracks().len()).min(frame.len());
+        let mut asks = 0;
+        loop {
+            match h.split_audio(i, &frame[..have]) {
+                Ok(a) => return (a, asks, have),
+                Err(e) => {
+                    let total = e.needs_more_of_frame().unwrap_or_else(|| panic!("{e}")) as usize;
+                    assert!(total > have && total <= frame.len(), "{e}, holding {have}");
+                    assert_eq!(e.frame(), Some(i), "{e}");
+                    have = total;
+                    asks += 1;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_frames_audio_reads_from_its_audio_part_alone() {
+        // Frame 0: track 0's 8-byte packet and track 1's 12-byte one, 28
+        // bytes with their length words; frame 1: two 0 words; frame 2: a 0
+        // word, then track 1's 4-byte packet. By hand.
+        let bytes = two_track_bink2().build();
+        let h = read_ok(&bytes);
+        let mut got = Vec::new();
+        for i in 0..3 {
+            let frame = frame_of(&h, &bytes, i);
+            let whole = h.split_frame(i, frame).unwrap();
+            let (audio, asks, read) = from_prefixes(&h, frame, i);
+            assert_eq!(
+                audio.video_at(),
+                frame.len() - whole.video().len(),
+                "frame {i}"
+            );
+            assert_eq!(read, audio.video_at(), "frame {i}: read past its audio");
+            assert_eq!(audio.audio_packets(), whole.audio_packets(), "frame {i}");
+            assert_eq!(audio.audio(1), whole.audio(1));
+            assert_eq!(audio.audio(2), None);
+            // Holding more, up to the whole frame, changes nothing.
+            for n in audio.video_at()..=frame.len() {
+                assert_eq!(h.split_audio(i, &frame[..n]).unwrap(), audio, "{n} bytes");
+            }
+            got.push((audio.video_at(), asks));
+        }
+        assert_eq!(got, [(28, 2), (8, 0), (12, 1)]);
+    }
+
+    #[test]
+    fn a_prefix_short_of_the_audio_part_asks_for_more_naming_the_frame() {
+        let bytes = two_track_bink2().build();
+        let h = read_ok(&bytes);
+        let frame = frame_of(&h, &bytes, 0);
+        // Each prefix of frame 0's 28 audio bytes asks for a length word, or
+        // the packet the last word announced and, after track 0's, track 1's
+        // word, by hand.
+        for n in 0..28 {
+            let want = match n {
+                0..4 => ("audio length", 4),
+                4..12 => ("audio packet", 16),
+                12..16 => ("audio length", 16),
+                _ => ("audio packet", 28),
+            };
+            let e = h.split_audio(0, &frame[..n]).unwrap_err();
+            assert_eq!(
+                (e.field(), e.needs_more_of_frame()),
+                (want.0, Some(want.1)),
+                "{n} bytes"
+            );
+            assert_eq!(
+                (e.layer(), e.frame()),
+                (Layer::Container, Some(0)),
+                "{n} bytes"
+            );
+        }
+        // Frame 2, so a refusal naming frame 0 would show.
+        let frame = frame_of(&h, &bytes, 2);
+        let e = h.split_audio(2, &frame[..8]).unwrap_err();
+        assert_eq!((e.needs_more_of_frame(), e.frame()), (Some(12), Some(2)));
+    }
+
+    /// The split's ask counts from the frame's first byte, where
+    /// `Header::read`'s counts from the file's, and each says which: a caller
+    /// reading `needs_more` as a file prefix never gets a frame's ask.
+    #[test]
+    fn a_frames_ask_counts_from_the_frame_and_says_so() {
+        let bytes = two_track_bink2().build();
+        let h = read_ok(&bytes);
+        let frame = frame_of(&h, &bytes, 2);
+        assert!(h.frame_range(2).unwrap().start > 12);
+        let e = h.split_audio(2, &frame[..8]).unwrap_err();
+        assert_eq!(e.needs_more(), None, "{e}");
+        assert_eq!(
+            (e.kind(), e.needs_more_of_frame()),
+            (&Kind::NeedMoreOfFrame { total: 12 }, Some(12))
+        );
+        assert_eq!(
+            e.to_string(),
+            "the container's audio packet in frame 2 needs the first 12 bytes of the frame"
+        );
+    }
+
+    #[test]
+    fn the_shared_walks_refusals_equal_split_frames() {
+        let mut cut = words(&[4, 0]);
+        cut.extend([0, 0]);
+        for (raw, tracks) in [
+            (words(&[2, 0, 0]), 1),
+            (words(&[12, 0, 0]), 1),
+            (words(&[u32::MAX, 0]), 1),
+            (cut, 2),
+            (words(&[4, 0]), 2),
+            (words(&[4, 0, 9, 0]), 2),
+        ] {
+            let (h, frame) = one_frame(raw, tracks);
+            let whole = h.split_frame(0, &frame).unwrap_err();
+            assert_eq!(h.split_audio(0, &frame).unwrap_err(), whole);
+            // Every prefix asks for more inside the frame or refuses alike.
+            let mut refused = 0;
+            for n in 0..=frame.len() {
+                match h.split_audio(0, &frame[..n]) {
+                    Ok(a) => panic!("{whole}: {n} bytes split into {a:?}"),
+                    Err(e) => match e.needs_more_of_frame() {
+                        Some(total) => assert!(n < total as usize && total as usize <= frame.len()),
+                        None => {
+                            assert_eq!(e, whole, "{n} bytes");
+                            refused += 1;
+                        }
+                    },
+                }
+            }
+            assert!(refused >= 1, "{whole}");
+        }
+        // Past the last frame, a frame the file cuts and too many bytes.
+        let (m, whole) = valid();
+        let h = read_ok(&whole);
+        assert_eq!(
+            h.split_audio(3, &[]).unwrap_err(),
+            h.split_frame(3, &[]).unwrap_err()
+        );
+        let long =
+            &whole[m.layout().frames[1].start as usize - 1..m.layout().frames[1].end as usize];
+        assert_eq!(
+            h.split_audio(1, long).unwrap_err(),
+            h.split_frame(1, long).unwrap_err()
+        );
+        let cut_at = m.layout().frames[1].start + 3;
+        let h = Header::read(&whole[..m.layout().frames[0].start as usize], cut_at).unwrap();
+        assert_eq!(
+            h.split_audio(1, &[]).unwrap_err(),
+            h.split_frame(1, &[]).unwrap_err()
+        );
+    }
+
+    /// audio.md sections 1 and 8: after a seek to frame `f` a track's first
+    /// packet starts at the sum of `⌊decoded / (2·C)⌋` over its packets in the
+    /// frames before `f`, each word divided on its own. Read from the audio
+    /// parts alone it equals the sum over split_frame's packets, the numbers
+    /// worked by hand (summing the words first gives 1,501 and 7), and the
+    /// clock of a decoder that played those packets.
+    #[test]
+    fn the_start_sample_after_a_seek_comes_from_the_audio_parts_alone() {
+        use crate::audio_dct::{TrackParams, writer};
+        let stereo = TrackParams::new(Family::Bink2, b'g', 48_000, 0x7000, 8_192).unwrap();
+        let mono = TrackParams::new(Family::Bink2, b'g', 44_100, 0x5000, 8_192).unwrap();
+        // One block each (`decoded` under a block's bytes), its word as given.
+        let packet = |p: &TrackParams, decoded: u32| {
+            let b = writer::packet(decoded, &[writer::silent_block(p)]);
+            Some(AudioSpec::new(decoded, b[4..].to_vec()))
+        };
+        // Keyframes at 0, 2 and 4. Stereo: 4,003 and 2,002 (1,000 and 500),
+        // 29 (7) and 8 (2); mono: 3, 5 and 7 (1, 2 and 3).
+        let frames = [
+            (true, packet(&stereo, 4_003), packet(&mono, 3)),
+            (false, packet(&stereo, 2_002), packet(&mono, 5)),
+            (true, None, packet(&mono, 7)),
+            (false, packet(&stereo, 29), None),
+            (true, packet(&stereo, 8), None),
+        ];
+        let mut m = Movie::new(Family::Bink2, b'g', 32, 32)
+            .track(TrackSpec::new(0x7000, 48_000, 0, 8_192))
+            .track(TrackSpec::new(0x5000, 44_100, 1, 8_192));
+        for (key, a, b) in frames {
+            m = m.frame(FrameSpec::new(key, vec![a, b], vec![0; 4]));
+        }
+        let bytes = m.build();
+        let h = read_ok(&bytes);
+        let mut decoders = [
+            crate::audio::open(&h, 0).unwrap(),
+            crate::audio::open(&h, 1).unwrap(),
+        ];
+        let (mut from_prefixes_sum, mut from_splits) = ([0u64; 2], [0u64; 2]);
+        let mut starts = Vec::new();
+        for i in 0..h.frame_count() {
+            if h.is_keyframe(i) == Some(true) {
+                assert_eq!(from_prefixes_sum, from_splits, "frame {i}");
+                let clocks = decoders.each_ref().map(|d| d.stated_samples());
+                assert_eq!(clocks, from_prefixes_sum, "frame {i}");
+                starts.push((i, from_prefixes_sum));
+            }
+            let frame = frame_of(&h, &bytes, i);
+            let (audio, _, _) = from_prefixes(&h, frame, i);
+            let whole = h.split_frame(i, frame).unwrap();
+            for (k, t) in h.tracks().iter().enumerate() {
+                let c = t.channels();
+                from_prefixes_sum[k] += audio
+                    .audio(k)
+                    .map_or(0, |p| u64::from(p.samples_per_channel(c)));
+                from_splits[k] += whole
+                    .audio(k)
+                    .map_or(0, |p| u64::from(p.samples_per_channel(c)));
+                if let Some(p) = whole.audio(k) {
+                    decoders[k].decode(&p, &mut Vec::new()).unwrap();
+                }
+            }
+        }
+        assert_eq!(starts, [(0, [0, 0]), (2, [1_500, 3]), (4, [1_507, 6])]);
     }
 }

@@ -38,3 +38,8 @@ name = "bink_cmp"
 required-features = ["harness", "test-fixtures"]
 # Its argument parsing, filter, exit code and track loop have unit tests.
 test = true
+
+[[example]]
+name = "fuzz_seeds"
+# The writers make the seeds; nothing that ships turns test-fixtures on.
+required-features = ["test-fixtures"]

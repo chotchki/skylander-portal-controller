@@ -1,7 +1,8 @@
 //! The container reader over every Bink file on the discs (AW.7): each file
 //! whose first three bytes are `BIK` or `KB2`, whatever its name, has its
 //! header read and every frame split. Read in place and never written; one
-//! frame in memory at a time, so the 4 GiB of movies never load at once.
+//! frame in memory at a time, so the discs' 19.4 GiB of frames (20,820,458,176
+//! bytes, summed by `discs_seek.rs`, AW.183) never load at once.
 //!
 //! It asserts what docs/native/bink/container.md cites `[probe:container]` and
 //! this test for: the layout on every file and frame, and the counts. Each
