@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What a Bink movie from the user's own disc becomes when guacamole decodes it itself: its pictures, its sound and the clock they share, how a movie is converted to formats other tools read, and what is refused. Every number below was measured on all six discs, read in place, against references run as black boxes. Stock FFmpeg is the reference for Bink 1 and every audio track. RAD's own converter is the measure for Bink 2; it writes RGB alone, so guacamole's planes go through RAD's colour arithmetic, which reproduces RAD's RGB exactly. An open Bink 2 decoder is a second check and never the measure.
+What a Bink movie from the user's own disc becomes when guacamole decodes it itself: its pictures, its sound and the clock they share, how a movie is converted to formats other tools read, and what is refused. Every number below was measured on the six discs, read in place, against references run as black boxes, but where a scenario names a movie built in code for a case no disc holds. Stock FFmpeg is the reference for Bink 1 and every audio track. RAD's own converter is the measure for Bink 2; it writes RGB alone, so guacamole's planes go through RAD's colour arithmetic, which reproduces RAD's RGB exactly. An open Bink 2 decoder is a second check and never the measure.
 
 ## ADDED Requirements
 
@@ -41,7 +41,7 @@ RAD's own converter is the measure for Bink 2. For every movie of revisions `g` 
 
 #### Scenario: Every revision g movie whole
 - **WHEN** each of the 71 revision `g` movies with real pictures (92,909 frames) is decoded whole and put beside RAD's frames
-- **THEN** every frame equals RAD's, 0 differing pixels, where the open reference as it is leaves RAD on 7,639 frames in the bottom macroblock row of 70 of them
+- **THEN** every frame equals RAD's, 0 differing pixels, where the open reference as it is leaves RAD on 7,639 frames of 70 of them, mostly in the bottom macroblock row (`tt_outro`'s first at row 558)
 
 #### Scenario: A movie the open reference gets wrong
 - **WHEN** each of the 154 1024 by 576 revision `i` movies (180,867 frames) is decoded whole and put beside RAD's frames, where the open reference as it is leaves RAD on 133,162 frames of 153 of them, from frame 0 in 42, by up to 97 levels a channel
@@ -63,7 +63,7 @@ Where the open reference decoder equals RAD, on the 1280 by 720 revision `i` mov
 - **THEN** 343 of the 344 movies (410,629 frames) equal it byte for byte, and the one left is `pvploading.bk2`, which it misreads
 
 ### Requirement: Bink 2 pictures of revision f match RAD's decoder
-For the 18 Bink 2 movies of revision `f` on the discs (19,916 frames), guacamole's frames, put through RAD's colour arithmetic, SHALL equal RAD's frames pixel for pixel on every frame. The open reference decoder is no measure here: it is wrong on every inter frame, and on keyframes it equals guacamole's planes only with two of its own arithmetic choices reproduced behind test-only switches.
+For the 18 Bink 2 movies of revision `f` on the discs (19,916 frames), guacamole's frames, put through RAD's colour arithmetic, SHALL equal RAD's frames pixel for pixel on every frame. The open reference decoder is no measure here: on inter frames it leaves RAD through two faults in residual blocks (`fmv12a` falls to 25.5 dB by frame 299 in a sampled run), and on keyframes it equals guacamole's planes only with two of its own arithmetic choices reproduced behind test-only switches.
 
 #### Scenario: Every revision f frame
 - **WHEN** all 18 revision `f` movies are decoded whole and set beside RAD's frames in runs of 300
@@ -82,7 +82,7 @@ For the 18 Bink 2 movies of revision `f` on the discs (19,916 frames), guacamole
 - **THEN** 133 equal its planes byte for byte and the other 16 are one level off in 1 or 2 samples, RAD siding with guacamole on each; all 149 equal it with the reference's dequantiser order and fused multiply-adds switched on
 
 ### Requirement: Pictures are read in the range the header gives
-guacamole SHALL read a decoded picture as BT.601, full range when header video flag `0x10` is set and limited range when it isn't, its chroma centred between luma samples. Every Bink 1 movie on the discs is unflagged, every revision `g` and `i` movie flagged, and 6 of the 18 revision `f` movies unflagged. A player's conversion SHALL sit within 2 levels a channel of RAD's converter, whose dither and rounding are a converter's and not what a player draws with.
+guacamole SHALL read a decoded picture as BT.601, full range when header video flag `0x10` is set and limited range when it isn't, its chroma centred between luma samples. Every Bink 1 movie on the discs is unflagged, every revision `g` and `i` movie flagged and 6 of the 18 revision `f` movies unflagged. A player's conversion SHALL sit within 2 levels a channel of RAD's converter, whose dither and rounding are a converter's and not what a player draws with.
 
 #### Scenario: A flagged movie
 - **WHEN** Trap Team's `soulgem_475.mov` is converted to RGBA, and to Y4M

@@ -2246,8 +2246,10 @@ index, so an 80 MB cinematic streams. File by file: [`guacamole-crate-map.md`](g
 | Bink Audio (DCT) | 4,371 tracks | stock FFmpeg | [`audio.md`](bink/audio.md)'s pass, none of 10,990,414,080 values more than 1 apart as 16-bit | AW.9, AW.71 |
 
 - RAD is the measure for Bink 2. The open reference (a librempeg build, AGPL-3, run as a tool and never
-  read) has three faults on `g` and `i` and gets every `f` inter frame wrong: as it is, it leaves RAD on
-  7,639 `g` frames and on 133,162 frames of the 1024 by 576 `i` files, by up to 97 levels (AW.92, AW.93).
+  read) has three faults on `g` and `i`, and two more in `f`'s residual blocks that take it off RAD on
+  inter frames (AW.56; `fmv12a` falls to 25.5 dB by frame 299 in AW.2's sampled run). As it is, it leaves
+  RAD on 7,639 `g` frames and on 133,162 frames of the 1024 by 576 `i` files, by up to 97 levels (AW.92,
+  AW.93).
   With two of those faults reproduced behind test-only switches the decoder equals it byte for byte on 343
   of the 344 `g` and `i` files (AW.12), and the switches never reach a shipping build (AW.165, AW.220).
 - Colour: RAD reads BT.601, full range when header video flag `0x10` is set (every `g` and `i` file) and
@@ -2260,11 +2262,13 @@ index, so an 80 MB cinematic streams. File by file: [`guacamole-crate-map.md`](g
   where RAD's converter ends one (AW.59, AW.156); on every disc track the length is the lesser, by 1 or 2
   samples on 168. The transform's cos and sin tables come from the platform's libm, so an x86-64 build
   differs from an aarch64 one in a float's last bit on some tracks, inside the pass, until AW.172.
-- Speed on one thread under `--profile disc`, measured at (the M3 Max, each box's load beside it): Bink 1 at
-  1280 by 720 1.58 to 1.68 ms a frame mean (AW.10, AW.23); Bink 2 `i` at 1024 by 576 1.87, `g` at 1040 by
-  620 2.42, `g` and `i` at 1280 by 720 2.51 to 2.75 (AW.12); `f` at 1280 by 704 2.92 to 2.95 (AW.20's `f`
-  rows); against a frame's 33.4 ms. Sound decodes about 500 times real time (AW.9), and `to_rgba` takes
-  0.57 to 0.64 ms median a 1280 by 720 frame (AW.17). AW.20's table and AW.170's performance pass move these.
+- Speed on one thread under `--profile disc`, measured at (the M3 Max, with the 1-minute load): Bink 1 at
+  1280 by 720, Giants' `eruptor.mov` 1.58 to 1.68 ms a frame mean and `fmv01.mov` 1.87 to 1.98 (load 6.9
+  to 16; AW.10, AW.23); Bink 2 `i` at 1024 by 576 1.87, `g` at 1040 by 620 2.42, `g` and `i` at 1280 by
+  720 2.51 to 2.75 (load 27 to 29; AW.12); `f` at 1280 by 704 2.92 to 2.95 (load 6.8 to 9.0; AW.20's `f`
+  rows); against a frame's 33.4 ms. Sound decodes about 500 times real time (load 10; AW.9), and `to_rgba`
+  takes 0.57 to 0.64 ms median a 1280 by 720 frame (load 9.6 to 27; AW.17). AW.20's table and AW.170's
+  performance pass move these.
 - `guac-extract bink info <movie>` prints the header and writes nothing. `guac-extract bink convert <movie>
   [--video <y4m>] [--audio <wav>] [--track <id>]` writes Y4M (the rate as its exact fraction, 4:2:0,
   centred chroma, the range tag) and a 16-bit WAV of the track asked for by id, one frame in memory at a
@@ -2309,9 +2313,10 @@ on Bevy 0.9-0.19, the newest on FFmpeg). Measured on the M3 Max with the display
 - Nothing at runtime but the binary: OpenH264 links statically and symphonia is pure Rust. Building
   OpenH264 from source forgoes Cisco's patent coverage, which covers only Cisco's own binaries.
 
-AW gave guacamole a decoder of its own (guac-bink and the bink verbs, above): the discs' Bink 1 at 1.58 to
-1.68 ms a frame plus 0.57 to 0.64 ms to RGBA on one thread, against openh264's 2.0-2.4 plus 1.1-1.4 here,
-with no transcode and no ffmpeg behind it. The player doesn't take it yet: its `intro-decode` thread still
+AW gave guacamole a decoder of its own (guac-bink and the bink verbs, above): on one thread Giants'
+`eruptor.mov`, an intro, takes 1.58 to 1.68 ms a frame (the cinematic `fmv01.mov` 1.87 to 1.98) plus 0.57
+to 0.64 ms to RGBA, against openh264's 2.0-2.4 plus 1.1-1.4 on the intros' transcoded copies here, with no
+transcode and no ffmpeg behind it. The player doesn't take it yet: its `intro-decode` thread still
 decodes the transcoded H.264 until the backlog's player line moves it onto `guac-bink`.
 
 ### First run and intros in guacamole (AB.9, AB.10, AB.20, AB.21)

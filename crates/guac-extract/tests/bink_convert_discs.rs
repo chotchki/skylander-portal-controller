@@ -4,7 +4,8 @@
 //! WAV's 16-bit values against its float decode put through audio.md section
 //! 7's rule. Ignored: it reads the dumps under `GUAC_DUMP_DIRS` in place (a
 //! folder of dumps, or dumps themselves), runs `GUAC_FFMPEG` and ffprobe
-//! (`GUAC_FFPROBE`, else beside ffmpeg, PATH or Homebrew's folders) and
+//! (`GUAC_FFPROBE`; unset, this binary's folder, PATH, Homebrew's folders,
+//! then beside ffmpeg; set to no program, beside ffmpeg alone) and
 //! writes its conversions under `GUAC_BINK_CONVERT_OUT` (required, no
 //! default; refused where `bink convert` refuses an output: a git working
 //! tree, a dump, the folder holding the movie's dump), in a folder of its
