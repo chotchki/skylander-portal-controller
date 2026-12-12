@@ -532,7 +532,13 @@ mod tests {
             vec![0; w * h],
             vec![255; w * h],
             (0..w * h)
-                .map(|i| if (i % w + i / w) % 2 == 0 { 0 } else { 255 })
+                .map(|i| {
+                    if (i % w + i / w).is_multiple_of(2) {
+                        0
+                    } else {
+                        255
+                    }
+                })
                 .collect(),
             (0..w * h)
                 .map(|i| if i % 9 == 4 { 0 } else { 255 })

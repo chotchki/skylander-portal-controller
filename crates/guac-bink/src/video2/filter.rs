@@ -363,7 +363,7 @@ mod tests {
                 0 => vec![if case % 8 == 0 { 0 } else { 255 }; stride * rows],
                 1 => (0..stride * rows)
                     .map(|i| {
-                        if (i / 8 + i / stride) % 2 == 0 {
+                        if (i / 8 + i / stride).is_multiple_of(2) {
                             0
                         } else {
                             255
