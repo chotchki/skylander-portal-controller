@@ -20,6 +20,7 @@ use crate::bits::BitReader;
 use crate::container::AudioPacket;
 use crate::error::{Error, Family, Kind, Layer};
 
+mod exact;
 mod transform;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod writer;
@@ -156,10 +157,11 @@ impl TrackParams {
         let gain = gain(n);
         let mut scales = [0.0; MAX_SCALE + 1];
         for (i, q) in scales.iter_mut().enumerate() {
-            // Q[i] = f32(f32(exp(f32(f32(i) · f32(step)))) · G); a double exp
-            // is within an ulp of a single one (section 2).
+            // Q[i] = f32(f32(exp(f32(f32(i) · f32(step)))) · G), `exp` the
+            // double nearest the real value (section 2), made without a libm
+            // (AW.172).
             let x = i as f32 * SCALE_STEP;
-            *q = (f64::from(x).exp() as f32) * gain;
+            *q = (exact::exp(f64::from(x)) as f32) * gain;
         }
         Ok(TrackParams {
             channels,
