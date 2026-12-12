@@ -154,7 +154,26 @@ fn transform<T: Lane + Into<i64>>(coef: &[i32; 64], out: &mut [i32; 64], widen: 
 /// stream reaches (the page's OPEN on 16-bit intermediates stays open: no
 /// disc frame comes near).
 pub fn idct(coef: &[i32; 64], out: &mut [i32; 64]) {
-    const WIDE: i32 = 1 << 24;
+    // The block's smallest and largest coefficient in one pass with no early
+    // exit, so the scan vectorises (AW.261); every coefficient is in range
+    // exactly when both ends are, the same choice `all` made.
+    let (lo, hi) = coef
+        .iter()
+        .fold((i32::MAX, i32::MIN), |(lo, hi), &c| (lo.min(c), hi.max(c)));
+    if lo > -WIDE && hi < WIDE {
+        transform(coef, out, |v| v);
+    } else {
+        transform(coef, out, i64::from);
+    }
+}
+
+/// The bound under which [`idct`] keeps 32-bit lanes.
+const WIDE: i32 = 1 << 24;
+
+/// [`idct`] as it was before AW.261, its range test an `all` that stops at
+/// the first wide coefficient: the oracle the fold is held to.
+#[cfg(test)]
+fn idct_all(coef: &[i32; 64], out: &mut [i32; 64]) {
     if coef.iter().all(|&c| c > -WIDE && c < WIDE) {
         transform(coef, out, |v| v);
     } else {
@@ -180,6 +199,64 @@ pub fn offered_dc(px: &[u8], stride: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AW.261: the min/max fold picks the same lanes as the `all` it
+    /// replaced, so the outputs are equal: over 1,000,000 random blocks, a
+    /// quarter each of small coefficients, coefficients up to the bound,
+    /// blocks with one coefficient at an edge of it (±(2^24 - 1), ±2^24,
+    /// ±(2^24 + 1), `i32::MIN`, `i32::MAX`) at a random place among values
+    /// up to the bound, and coefficients anywhere in `i32`.
+    #[test]
+    fn the_folded_guard_equals_the_short_circuit() {
+        let mut z = 0x0261_1dc7_u64;
+        let mut next = || {
+            z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut v = z;
+            v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            v ^ (v >> 31)
+        };
+        let edges = [
+            WIDE - 1,
+            -(WIDE - 1),
+            WIDE,
+            -WIDE,
+            WIDE + 1,
+            -WIDE - 1,
+            i32::MIN,
+            i32::MAX,
+        ];
+        let (mut wide, mut narrow) = (0u32, 0u32);
+        for i in 0..1_000_000u32 {
+            let mut coef = [0i32; 64];
+            for c in coef.iter_mut() {
+                let r = next();
+                *c = match i % 4 {
+                    0 => (r % 8192) as i32 - 4096,
+                    1 | 2 => (r % (2 * WIDE as u64 - 1)) as i32 - (WIDE - 1),
+                    _ => r as i32,
+                };
+            }
+            if i % 4 == 2 {
+                let r = next();
+                coef[(r % 64) as usize] = edges[(r >> 8) as usize % edges.len()];
+            }
+            let (mut got, mut want) = ([0i32; 64], [0i32; 64]);
+            idct(&coef, &mut got);
+            idct_all(&coef, &mut want);
+            assert_eq!(got, want, "block {i}: {coef:?}");
+            if coef.iter().all(|&c| c > -WIDE && c < WIDE) {
+                narrow += 1;
+            } else {
+                wide += 1;
+            }
+        }
+        // Both lanes taken, each many times.
+        assert!(
+            wide > 400_000 && narrow > 400_000,
+            "{wide} wide, {narrow} narrow"
+        );
+    }
 
     #[test]
     fn med_and_grad() {
