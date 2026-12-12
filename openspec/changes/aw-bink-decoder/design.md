@@ -22,7 +22,7 @@ Five things shape the approach (the motivation and the counts are in [`proposal.
 **Non-Goals:**
 
 - Guacamole's player, the transcode's removal and anything a kid sees (the backlog line, after AW).
-- Speed past real time. No SIMD, no threads inside the crate: a caller may decode Bink 2 slices in parallel later.
+- Speed past real time. No explicit SIMD (measured and declined for now, decision 9: the crate's vectors are what LLVM makes of plain safe Rust) and no threads inside the crate: a caller may decode Bink 2 slices in parallel later.
 - A Bink encoder. The test writer emits the few shapes the tests need and makes no attempt at compression.
 - Formats no disc carries (the proposal's refused list).
 
@@ -84,7 +84,15 @@ A `test-fixtures` feature exposes a bit writer and a small writer a layer: a con
 
 ### 9. Speed
 
-`guac-bink` gets `opt-level = 3` in the dev profile, as dependencies have, since the workspace's own crates sit at 1 and a decoder there would not keep up in a dev run. Disc tests run under `--profile disc`. AW measures milliseconds a frame for each family and size on one thread, with the load beside each number, against FFmpeg's 1.1 ms and a frame's 33.4 ms. If a family misses real time on one thread, the fix is a box of its own, not `unsafe`.
+`guac-bink` gets `opt-level = 3` in the dev profile, as dependencies have, since the workspace's own crates sit at 1 and a decoder there would not keep up in a dev run. Disc tests run under `--profile disc`. AW measures milliseconds a frame for each family and size on one thread, with the load beside each number, beside the reference decoders' own and a frame's 33.4 ms (AW.20's table). If a family misses real time on one thread, the fix is a box of its own, not `unsafe`.
+
+The SIMD question (AW.170, measured 2026-12-11 and 12 on the M3 Max and on x86-64 under Rosetta 2; every number and log under the research folder's `aw-bink/perf/` and `aw-bink/perf-lane/`):
+
+- **LLVM vectorised little of the decoder as first written.** 3.5% of Bink 1's samples sat on a NEON instruction, 5.5 to 6.6% of Bink 2's, 1.9% of sound's. Width wasn't the blocker: bounds checks inside pixel loops; short-circuit exits; rows that might overlap; 32-bit arithmetic the Windows baseline (SSE2) has no min, max or multiply for; a `memcpy` call on every bit read.
+- **Safe rewrites fixed most of it** (AW.260 to AW.264), each to the same bits on aarch64 and x86-64 with the code it replaced kept as its test's oracle, no `unsafe`, no dependency: the bit reader's fixed 8-byte read; chroma in 16-bit rows; the residual add, luma, offered DC and the motion windows by resliced or borrowed rows; the transform's range guard as a min/max fold; the frame edges in 16-bit lanes with a segment's rows read before they're written; Bink 1's dequantiser by natural position; revision `f`'s smoother lane-wise and its PUT and ADD a row read before it's stored, both in the page's order. On one thread under `disc` that is Bink 1 at 0.75 of its frame time, `g`/`i` 0.64 to 0.69, `f` 0.68, sound 0.95 (`release` 0.76, 0.57 to 0.62, 0.66 to 0.69 and 0.96), 16% of a 1280 by 720 Bink 2 frame's samples on NEON where 6% were, and every family under 1.9 ms a frame at 1280 by 720 against a frame's 33.4.
+- **Explicit SIMD is declined for now.** `std::simd` is nightly-only (1.99 to 1.100, all on LLVM 23, so a toolchain bump buys nothing either) and `std::arch` needs `unsafe` at every kernel entry and a body a target. `fearless_simd` 1.3 was measured as chotchki's single code path ("The htpc has a 5800x3d cpu, im open to fearless simd"; "with fearless's macros we should have a single code path", 2026-12-11): one generic body, exact against the scalar code at every level it can force (2,000,000 adversarial cases an arm, 410,629 corpus frames), `#![forbid(unsafe_code)]` kept through `dispatch!`, one MIT-licensed dependency. After the rewrites it buys 3.6 to 5.5% of a Bink 2 frame (luma's six-tap; the transform 1.05x), under anything a player or the extractor would notice, against two hazards its docs don't flag: a shift count at or past the lane width answers differently by level (Fallback, the oracle, unlike every hardware level), and a generic function or closure the inliner leaves out of line loses its level's target features (10 to 17 times slower at SSE4.2 and AVX2 under Rosetta, at the HTPC's own level, never on the Mac). The prototype stays in the research folder (`aw-bink/perf/challenge/patches/motion_fs.rs`).
+- **Reopened at the Windows/HTPC bring-up** by a measurement on the Ryzen 7 5800X3D (the crate's speed tests and the probe at SSE2, SSE4.2 and AVX2), where `target-cpu=x86-64-v3` for the Windows target is chotchki's call too: Rosetta hides AVX2 and its timings say nothing of a Zen 3. This stands as the session's recommendation unless chotchki says otherwise.
+- Sound's transform constants come from IEEE arithmetic, not a libm (AW.172), so every output is the same bits on aarch64 and x86-64.
 
 ### 10. Colour matrix and range
 
