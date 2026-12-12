@@ -89,8 +89,101 @@ pub fn six_tap(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) -> i32 {
 
 /// One quadrant's 16 by 16 luma prediction (13.5) into `dst` at its own
 /// stride, from source start (`sx`, `sy`) with half-pel fractions `fx`, `fy`.
+/// Each filtered arm reslices a destination row once (AW.261), so none of a
+/// row's 16 pixels falls to a scalar epilogue for a bounds check.
 #[allow(clippy::too_many_arguments)]
 pub fn luma(
+    dst: &mut [u8],
+    dst_stride: usize,
+    src: &[u8],
+    stride: usize,
+    rows: usize,
+    sx: i64,
+    sy: i64,
+    fx: bool,
+    fy: bool,
+) {
+    let win = window::<21, 21>(src, stride, rows, sx - 2, sy - 2);
+    let px = |x: usize, y: usize| i32::from(win[y][x]);
+    match (fx, fy) {
+        (false, false) => {
+            for y in 0..16 {
+                dst[y * dst_stride..y * dst_stride + 16].copy_from_slice(&win[y + 2][2..18]);
+            }
+        }
+        (true, false) => {
+            for y in 0..16 {
+                let line = &mut dst[y * dst_stride..][..16];
+                for (x, o) in line.iter_mut().enumerate() {
+                    let r = y + 2;
+                    let v = six_tap(
+                        px(x, r),
+                        px(x + 1, r),
+                        px(x + 2, r),
+                        px(x + 3, r),
+                        px(x + 4, r),
+                        px(x + 5, r),
+                    );
+                    *o = clip8(v);
+                }
+            }
+        }
+        (false, true) => {
+            for y in 0..16 {
+                let line = &mut dst[y * dst_stride..][..16];
+                for (x, o) in line.iter_mut().enumerate() {
+                    let c = x + 2;
+                    let v = six_tap(
+                        px(c, y),
+                        px(c, y + 1),
+                        px(c, y + 2),
+                        px(c, y + 3),
+                        px(c, y + 4),
+                        px(c, y + 5),
+                    );
+                    *o = clip8(v);
+                }
+            }
+        }
+        (true, true) => {
+            // Horizontal first over rows sy-2 .. sy+18, the intermediate NOT
+            // clamped [byroredux:P20,P26].
+            let mut h = [[0i32; 16]; 21];
+            for (r, hr) in h.iter_mut().enumerate() {
+                for (x, v) in hr.iter_mut().enumerate() {
+                    *v = six_tap(
+                        px(x, r),
+                        px(x + 1, r),
+                        px(x + 2, r),
+                        px(x + 3, r),
+                        px(x + 4, r),
+                        px(x + 5, r),
+                    );
+                }
+            }
+            for y in 0..16 {
+                let line = &mut dst[y * dst_stride..][..16];
+                for (x, o) in line.iter_mut().enumerate() {
+                    let v = six_tap(
+                        h[y][x],
+                        h[y + 1][x],
+                        h[y + 2][x],
+                        h[y + 3][x],
+                        h[y + 4][x],
+                        h[y + 5][x],
+                    );
+                    *o = clip8(v);
+                }
+            }
+        }
+    }
+}
+
+/// [`luma`] as it was before AW.261, a store indexed a pixel: the oracle the
+/// resliced rows are held to.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn luma_by_index(
     dst: &mut [u8],
     dst_stride: usize,
     src: &[u8],
@@ -443,6 +536,61 @@ mod tests {
                         let (mut got, mut want) = ([7u8; 8 * 24], [7u8; 8 * 24]);
                         chroma(&mut got, ds, p, w, h, sx, sy, fx, fy);
                         chroma_i32(&mut want, ds, p, w, h, sx, sy, fx, fy);
+                        assert_eq!(got, want, "{w}x{h} fill {i} at ({sx}, {sy}) ({fx}, {fy})");
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert!(cases >= 1_000_000, "{cases} cases");
+    }
+
+    /// AW.261: luma's resliced rows equal the indexed stores they replaced in
+    /// all four arms, over 1,000,000 random windows of random planes, and in
+    /// every arm at 1,000 places on each extreme plane (all 0, all 255, a
+    /// checkerboard, columns and rows dark at the six-tap's negative taps,
+    /// which drive the sum to both ends of its range); windows inside the
+    /// plane and past each edge, into a destination of the block's width and
+    /// of a wider stride.
+    #[test]
+    fn luma_by_rows_equals_luma_by_index() {
+        let mut rng = Rng(0x0261_1a4a);
+        let mut cases = 0u64;
+        for (w, h) in [(45usize, 37usize), (64, 40), (21, 21)] {
+            let mut planes = fills(&mut rng, w, h);
+            // Dark at every third column or row, light between: a, c, d and f
+            // light with b and e dark somewhere in every window, and the
+            // reverse a column on.
+            planes.push(
+                (0..w * h)
+                    .map(|i| if i % w % 3 == 1 { 0 } else { 255 })
+                    .collect(),
+            );
+            planes.push(
+                (0..w * h)
+                    .map(|i| if i / w % 3 == 1 { 0 } else { 255 })
+                    .collect(),
+            );
+            planes.push(
+                (0..w * h)
+                    .map(|i| if i % w % 3 == 1 { 255 } else { 0 })
+                    .collect(),
+            );
+            for (i, p) in planes.iter().enumerate() {
+                let n = if i == 0 { 333_334 } else { 1_000 };
+                for _ in 0..n {
+                    let sx = rng.below(w as u64 + 40) as i64 - 20;
+                    let sy = rng.below(h as u64 + 40) as i64 - 20;
+                    let ds = [16, 40][rng.below(2) as usize];
+                    let arms: Vec<(bool, bool)> = if i == 0 {
+                        vec![(rng.below(2) == 1, rng.below(2) == 1)]
+                    } else {
+                        vec![(false, false), (true, false), (false, true), (true, true)]
+                    };
+                    for (fx, fy) in arms {
+                        let (mut got, mut want) = ([7u8; 16 * 40], [7u8; 16 * 40]);
+                        luma(&mut got, ds, p, w, h, sx, sy, fx, fy);
+                        luma_by_index(&mut want, ds, p, w, h, sx, sy, fx, fy);
                         assert_eq!(got, want, "{w}x{h} fill {i} at ({sx}, {sy}) ({fx}, {fy})");
                         cases += 1;
                     }
