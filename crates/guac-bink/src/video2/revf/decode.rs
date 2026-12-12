@@ -617,12 +617,7 @@ impl State {
             self.block_out(k, dc, &mut out);
             let stride = self.cur.planes()[super::super::decode::FRAME_PLANE[p]].stride();
             let dst = plane_mut(&mut self.cur, p);
-            for y in 0..8 {
-                let line = &mut dst[(8 * gy + y) * stride + 8 * gx..][..8];
-                for (x, px) in line.iter_mut().enumerate() {
-                    *px = recon::put(out[8 * y + x]);
-                }
-            }
+            recon::put_block(&mut dst[8 * gy * stride + 8 * gx..], stride, &out);
         }
     }
 
@@ -662,12 +657,7 @@ impl State {
                 if with_ac {
                     self.block_out(k, dc_of[k], &mut out);
                     let dst = plane_mut(&mut self.cur, p);
-                    for y in 0..8 {
-                        let line = &mut dst[(y0 + y) * stride + x0..][..8];
-                        for (x, px) in line.iter_mut().enumerate() {
-                            *px = recon::add(*px, out[8 * y + x]);
-                        }
-                    }
+                    recon::add_block(&mut dst[y0 * stride + x0..], stride, &out);
                 } else {
                     // No non-zero level: the coefficients are already zero.
                     let add = recon::dc_only(dc_of[k]);
