@@ -173,6 +173,8 @@ bytes.
 
 ## OPEN
 
-Nothing. The one line here asked which track RAD takes when two carry the id asked for; settled
-2026-12-11 under [Header](#header): its converter takes the last and its DLL the first, which our reader
-follows `[probe:rad-dupid]` `[mercs2:audio]`.
+OPEN: which track the games' own PS3 library takes when two carry the id asked for. RAD's two PC programs
+part ([Header](#header)): the converter takes the last `[probe:rad-dupid]` and the DLL the first
+`[mercs2:audio]`, which our reader follows. The PS3 library is a third build of RAD's code and nothing here
+ran it. A movie with two tracks of one id played in the RPCS3 oracle would settle it; no disc file repeats
+an id, so nothing on the discs waits on it.
