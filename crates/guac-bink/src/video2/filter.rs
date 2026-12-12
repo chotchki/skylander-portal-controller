@@ -20,6 +20,26 @@ fn edge(p1: i32, p0: i32, q0: i32, q1: i32, na: u32, nb: u32) -> [i32; 4] {
     ]
 }
 
+/// [`edge`] on four pixels, each result `clip8`-ed, in 16-bit lanes (AW.263):
+/// the step is -255 to 255 and a moved value -64 to 319, so nothing wraps
+/// and every result is `edge`'s. SSE2 has 16-bit max and min and a
+/// saturating pack where it has no 32-bit ones, so a horizontal segment's
+/// eight columns vectorise at the Windows baseline too.
+#[inline(always)]
+fn edge_px(p1: u8, p0: u8, q0: u8, q1: u8, na: u32, nb: u32) -> [u8; 4] {
+    let (p1, p0, q0, q1) = (i16::from(p1), i16::from(p0), i16::from(q0), i16::from(q1));
+    let step = q0 - p0;
+    let d0 = (step + 2) >> 2;
+    let d1 = (step + 4) >> 3;
+    let px = |v: i16| v.clamp(0, 255) as u8;
+    [
+        px(if na <= 3 { p1 + d1 } else { p1 }),
+        px(if na < 8 { p0 + d0 } else { p0 }),
+        px(if nb < 8 { q0 - d0 } else { q0 }),
+        px(if nb <= 3 { q1 - d1 } else { q1 }),
+    ]
+}
+
 /// Section 14 on one plane of one RESIDUAL macroblock: `res` is the plane's
 /// `size` by `size` residual (32 or 16), `n` and `dc` each block's AC count
 /// and clamped residual DC in raster order of the macroblock's block grid.
@@ -212,17 +232,8 @@ pub fn frame_edges(plane: &mut [u8], stride: usize, b: &BlockView<'_>, edges: &E
                     // The four pixels across the edge resliced once (AW.262).
                     let i = y * stride + 8 * bx;
                     let q = &mut plane[i - 2..i + 2];
-                    let o = edge(
-                        i32::from(q[0]),
-                        i32::from(q[1]),
-                        i32::from(q[2]),
-                        i32::from(q[3]),
-                        na,
-                        nb,
-                    );
-                    for (d, v) in q.iter_mut().zip(o) {
-                        *d = clip8(v);
-                    }
+                    let o = edge_px(q[0], q[1], q[2], q[3], na, nb);
+                    q.copy_from_slice(&o);
                 }
             }
         }
@@ -245,24 +256,20 @@ pub fn frame_edges(plane: &mut [u8], stride: usize, b: &BlockView<'_>, edges: &E
                     continue;
                 };
                 let x = 8 * bx;
-                let p1 = &mut p1_row[x..][..8];
-                let p0 = &mut p0_row[x..][..8];
-                let q0 = &mut q0_row[x..][..8];
-                let q1 = &mut q1_row[x..][..8];
+                let [p1, p0, q0, q1] = [&mut *p1_row, &mut *p0_row, &mut *q0_row, &mut *q1_row]
+                    .map(|row| row[x..].first_chunk_mut::<8>().expect("a whole block"));
+                // Read into values, filtered there, written back whole
+                // (AW.263): no store can reach a later read, so LLVM needs
+                // no overlap check to take the eight columns at once.
+                let (a, b, c, d) = (*p1, *p0, *q0, *q1);
+                let mut out = [[0u8; 8]; 4];
                 for k in 0..8 {
-                    let o = edge(
-                        i32::from(p1[k]),
-                        i32::from(p0[k]),
-                        i32::from(q0[k]),
-                        i32::from(q1[k]),
-                        na,
-                        nb,
-                    );
-                    p1[k] = clip8(o[0]);
-                    p0[k] = clip8(o[1]);
-                    q0[k] = clip8(o[2]);
-                    q1[k] = clip8(o[3]);
+                    let o = edge_px(a[k], b[k], c[k], d[k], na, nb);
+                    for (row, v) in out.iter_mut().zip(o) {
+                        row[k] = v;
+                    }
                 }
+                [*p1, *p0, *q0, *q1] = out;
             }
         }
     }
@@ -404,6 +411,33 @@ mod tests {
             segments += (2 * n_blocks) as u64;
         }
         assert!(segments > 1_000_000, "{segments}");
+    }
+
+    /// AW.263: the 16-bit pixel form equals `edge` then `clip8` on every
+    /// input. Each output reads three pixels and one side's count (p1, p0, q0
+    /// and nA; q1, p0, q0 and nB), so p1 = q1 = x over every (p0, q0, x) with
+    /// nA = nB is every input of every output, at counts on both sides of
+    /// both thresholds (3 and 8) and the 64 a side that must not move gets.
+    #[test]
+    fn the_pixel_edge_equals_the_edge_then_clip8_everywhere() {
+        for n in [0, 1, 3, 4, 7, 8, 9, 64] {
+            for p0 in 0..=255u8 {
+                for q0 in 0..=255u8 {
+                    for x in 0..=255u8 {
+                        let want = edge(
+                            i32::from(x),
+                            i32::from(p0),
+                            i32::from(q0),
+                            i32::from(x),
+                            n,
+                            n,
+                        )
+                        .map(clip8);
+                        assert_eq!(edge_px(x, p0, q0, x, n, n), want, "{x} {p0} {q0} {x} n {n}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
