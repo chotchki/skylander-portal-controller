@@ -189,6 +189,8 @@ pub fn offered_dc(px: &[u8], stride: usize) -> i32 {
     // its bounds check and the columns run side by side.
     let rows: [&[u8]; 8] = std::array::from_fn(|y| &px[y * stride..][..8]);
     let mut sum = 0;
+    // `x` is the column across all eight rows, not an index into `rows`.
+    #[allow(clippy::needless_range_loop)]
     for x in 0..8 {
         let p = |y: usize| i32::from(rows[y][x]);
         sum += avg(
