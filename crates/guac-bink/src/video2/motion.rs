@@ -54,6 +54,34 @@ pub fn adjust_clamp(p0: i64, m: i64, n: i64) -> i64 {
     }
 }
 
+/// The rows of a `W` by `H` rectangle of the reference plane at (`x0`,
+/// `y0`): borrowed from the plane itself when the rectangle lies inside it,
+/// otherwise from [`window`]'s clamped copy in `edge`, which the caller
+/// declares and only this fills (AW.262: the common case copies nothing).
+#[inline(always)]
+fn rows_at<'a, const W: usize, const H: usize>(
+    src: &'a [u8],
+    stride: usize,
+    rows: usize,
+    x0: i64,
+    y0: i64,
+    edge: &'a mut Option<[[u8; W]; H]>,
+) -> [&'a [u8; W]; H] {
+    let (sw, sh) = (stride as i64, rows as i64);
+    if x0 >= 0 && y0 >= 0 && x0 + W as i64 <= sw && y0 + H as i64 <= sh {
+        let at = y0 as usize * stride + x0 as usize;
+        std::array::from_fn(|j| {
+            src[at + j * stride..]
+                .first_chunk::<W>()
+                .expect("a rectangle inside the plane")
+        })
+    } else {
+        let win = edge.insert(window::<W, H>(src, stride, rows, x0, y0));
+        let win: &'a [[u8; W]; H] = win;
+        std::array::from_fn(|j| &win[j])
+    }
+}
+
 /// A rectangle of the reference plane starting at (`x0`, `y0`), every read
 /// outside the plane taking the nearest pixel (13.4's last paragraph).
 fn window<const W: usize, const H: usize>(
@@ -103,7 +131,8 @@ pub fn luma(
     fx: bool,
     fy: bool,
 ) {
-    let win = window::<21, 21>(src, stride, rows, sx - 2, sy - 2);
+    let mut edge = None;
+    let win = rows_at::<21, 21>(src, stride, rows, sx - 2, sy - 2, &mut edge);
     let px = |x: usize, y: usize| i32::from(win[y][x]);
     match (fx, fy) {
         (false, false) => {
@@ -287,7 +316,8 @@ pub fn chroma(
         (0..4).contains(&fx) && (0..4).contains(&fy),
         "chroma fractions ({fx}, {fy}) outside 0 to 3"
     );
-    let win = window::<9, 9>(src, stride, rows, sx, sy);
+    let mut edge = None;
+    let win = rows_at::<9, 9>(src, stride, rows, sx, sy, &mut edge);
     // In 16 bits (AW.261): with fractions 0 to 3 the weights are 0 to 16 and
     // sum to 16, so a sum is at most 16 * 255 + 8 = 4088 and nothing wraps;
     // the same values as 32 bits in twice the lanes, and x86-64's baseline
@@ -297,7 +327,7 @@ pub fn chroma(
     for y in 0..8 {
         // One bounds check a row, so the row's eight stores vectorise.
         let line = &mut dst[y * dst_stride..][..8];
-        let (top, bottom) = (&win[y], &win[y + 1]);
+        let (top, bottom) = (win[y], win[y + 1]);
         for (x, px) in line.iter_mut().enumerate() {
             let a = u16::from(top[x]);
             let b = u16::from(top[x + 1]);
