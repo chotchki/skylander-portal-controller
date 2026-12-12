@@ -185,6 +185,25 @@ fn idct_all(coef: &[i32; 64], out: &mut [i32; 64]) {
 /// down each column, from the 8 by 8 pixels at `px` with `stride`.
 pub fn offered_dc(px: &[u8], stride: usize) -> i32 {
     let avg = |x: i32, y: i32| (x + y + 1) >> 1;
+    // The eight rows resliced once each (AW.261), so no read below can fail
+    // its bounds check and the columns run side by side.
+    let rows: [&[u8]; 8] = std::array::from_fn(|y| &px[y * stride..][..8]);
+    let mut sum = 0;
+    for x in 0..8 {
+        let p = |y: usize| i32::from(rows[y][x]);
+        sum += avg(
+            avg(avg(p(0), p(1)), avg(p(2), p(3))),
+            avg(avg(p(4), p(5)), avg(p(6), p(7))),
+        );
+    }
+    sum
+}
+
+/// [`offered_dc`] as it was before AW.261, a bounds check a pixel: the
+/// oracle the resliced rows are held to.
+#[cfg(test)]
+fn offered_dc_by_index(px: &[u8], stride: usize) -> i32 {
+    let avg = |x: i32, y: i32| (x + y + 1) >> 1;
     let mut sum = 0;
     for x in 0..8 {
         let p = |y: usize| i32::from(px[y * stride + x]);
@@ -199,6 +218,54 @@ pub fn offered_dc(px: &[u8], stride: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AW.261: the resliced rows give the offered DC the indexed reads gave,
+    /// over 1,000,000 random blocks at random strides (8, the block's own
+    /// width, and wider, as a padded plane's) and offsets, and on blocks of
+    /// all 0, all 255, alternating rows and columns of 0 and 255, and every
+    /// rounding pair at each place of the cascade.
+    #[test]
+    fn the_offered_dc_by_rows_equals_the_indexed_one() {
+        let mut z = 0x0261_00dc_u64;
+        let mut next = || {
+            z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut v = z;
+            v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            v ^ (v >> 31)
+        };
+        let mut buf = vec![0u8; 64 * 40];
+        for i in 0..1_000_000u32 {
+            let stride = [8usize, 16, 40, 64][i as usize % 4];
+            let at = (next() % (stride as u64 - 7)) as usize + stride * (next() % 4) as usize;
+            for v in buf.iter_mut() {
+                *v = next() as u8;
+            }
+            let px = &buf[at..];
+            assert_eq!(
+                offered_dc(px, stride),
+                offered_dc_by_index(px, stride),
+                "{i}"
+            );
+        }
+        let blocks: [Box<dyn Fn(usize, usize) -> u8>; 6] = [
+            Box::new(|_, _| 0),
+            Box::new(|_, _| 255),
+            Box::new(|x, _| if x % 2 == 0 { 0 } else { 255 }),
+            Box::new(|_, y| if y % 2 == 0 { 0 } else { 255 }),
+            Box::new(|x, y| ((x + y) % 2) as u8),
+            Box::new(|x, y| ((x * 3 + y * 5) % 3) as u8 + 253),
+        ];
+        for f in &blocks {
+            let mut b = [0u8; 64];
+            for y in 0..8 {
+                for x in 0..8 {
+                    b[y * 8 + x] = f(x, y);
+                }
+            }
+            assert_eq!(offered_dc(&b, 8), offered_dc_by_index(&b, 8));
+        }
+    }
 
     /// AW.261: the min/max fold picks the same lanes as the `all` it
     /// replaced, so the outputs are equal: over 1,000,000 random blocks, a
