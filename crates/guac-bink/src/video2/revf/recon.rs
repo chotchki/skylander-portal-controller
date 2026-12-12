@@ -278,8 +278,13 @@ pub const SMOOTH_R: u32 = 0x3810_78c5;
 /// sample and grid cell, `W = box[x][i] * par[y][j] + par[x][i] * box[y][j]`.
 #[derive(Debug, Clone)]
 pub struct Smoother {
-    /// `w[8y + x][3i + j]`, `i` the grid column and `j` the grid row.
+    /// `w[8y + x][3i + j]`, `i` the grid column and `j` the grid row: the
+    /// layout [`Smoother::surface_by_sample`], the tests' oracle, reads.
+    #[cfg(test)]
     w: Box<[[f32; 9]; 64]>,
+    /// The same weights by grid cell first, `wt[3i + j][8y + x]`, so a row's
+    /// eight samples take one cell's weights side by side (AW.262).
+    wt: Box<[[f32; 64]; 9]>,
 }
 
 /// 7.1's whole-number weight of grid cell (column `i`, row `j`) at sample
@@ -293,17 +298,22 @@ pub fn kernel_weight(x: usize, y: usize, i: usize, j: usize) -> u32 {
 impl Smoother {
     pub fn new() -> Smoother {
         let r = f32::from_bits(SMOOTH_R);
-        let mut w = Box::new([[0f32; 9]; 64]);
+        // Each weight made once, by grid cell first (AW.262).
+        let mut wt = Box::new([[0f32; 64]; 9]);
         for y in 0..8 {
             for x in 0..8 {
                 for i in 0..3 {
                     for j in 0..3 {
-                        w[8 * y + x][3 * i + j] = kernel_weight(x, y, i, j) as f32 * r;
+                        wt[3 * i + j][8 * y + x] = kernel_weight(x, y, i, j) as f32 * r;
                     }
                 }
             }
         }
-        Smoother { w }
+        Smoother {
+            #[cfg(test)]
+            w: Box::new(std::array::from_fn(|p| std::array::from_fn(|k| wt[k][p]))),
+            wt,
+        }
     }
 
     /// The 8 by 8 block at `block[0]` with `stride` from the grid
@@ -312,6 +322,26 @@ impl Smoother {
     #[inline]
     pub fn surface(&self, g: &[[i32; 3]; 3], block: &mut [u8], stride: usize) {
         self.surface_seen(g, block, stride, |_| {});
+    }
+
+    /// [`Smoother::surface`] as it was before AW.262, one sample's nine
+    /// products at a time: the oracle the side-by-side rows are held to.
+    #[cfg(test)]
+    pub fn surface_by_sample(&self, g: &[[i32; 3]; 3], block: &mut [u8], stride: usize) {
+        let gf: [[f32; 3]; 3] = g.map(|row| row.map(|v| v as f32));
+        for y in 0..8 {
+            let line = &mut block[y * stride..][..8];
+            for (x, px) in line.iter_mut().enumerate() {
+                let w = &self.w[8 * y + x];
+                let mut acc = 0f32;
+                for i in 0..3 {
+                    for j in 0..3 {
+                        acc += w[3 * i + j] * gf[j][i];
+                    }
+                }
+                *px = smooth_round(acc);
+            }
+        }
     }
 
     /// [`Smoother::surface`], handing each sample's float32 sum to `seen`
@@ -327,17 +357,80 @@ impl Smoother {
     ) {
         let gf: [[f32; 3]; 3] = g.map(|row| row.map(|v| v as f32));
         for y in 0..8 {
+            // A row's eight sums side by side (AW.262): each lane adds the
+            // same products in the same order (grid columns outer, rows
+            // inner) as one sample's loop did.
+            let mut acc = [0f32; 8];
+            for i in 0..3 {
+                for j in 0..3 {
+                    let w = self.wt[3 * i + j][8 * y..]
+                        .first_chunk::<8>()
+                        .expect("a row of weights");
+                    let gv = gf[j][i];
+                    for (a, &wv) in acc.iter_mut().zip(w) {
+                        *a += wv * gv;
+                    }
+                }
+            }
             let line = &mut block[y * stride..][..8];
-            for (x, px) in line.iter_mut().enumerate() {
-                let w = &self.w[8 * y + x];
+            for (px, &a) in line.iter_mut().zip(&acc) {
+                seen(a);
+                *px = smooth_round(a);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AW.262: the smoother's rows side by side give the samples the
+    /// per-sample loop gave, bit for bit after the rounding, over 1,000,000
+    /// random grids of intra DCs (0 to 2047) plus grids at 0, at 2047, of
+    /// alternating extremes and with one cell apart, into blocks at the
+    /// block's own stride and a wider one; and each sample's float sum, as
+    /// `surface_seen` hands it on, equals the oracle's in its bits.
+    #[test]
+    fn the_smoother_by_rows_equals_the_smoother_by_sample() {
+        let sm = Smoother::new();
+        let mut z = 0x0262_5300_u64;
+        let mut next = || {
+            z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut v = z;
+            v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            v ^ (v >> 31)
+        };
+        let mut grids: Vec<[[i32; 3]; 3]> = vec![
+            [[0; 3]; 3],
+            [[2047; 3]; 3],
+            [[0, 2047, 0], [2047, 0, 2047], [0, 2047, 0]],
+            [[2047, 0, 2047], [0, 2047, 0], [2047, 0, 2047]],
+            [[1024, 1024, 1024], [1024, 1025, 1024], [1024, 1024, 1024]],
+        ];
+        for _ in 0..1_000_000 {
+            grids.push(std::array::from_fn(|_| {
+                std::array::from_fn(|_| (next() % 2048) as i32)
+            }));
+        }
+        for (n, g) in grids.iter().enumerate() {
+            let stride = if n % 2 == 0 { 8 } else { 24 };
+            let (mut got, mut want) = (vec![7u8; 8 * stride], vec![7u8; 8 * stride]);
+            let mut sums = Vec::with_capacity(64);
+            sm.surface_seen(g, &mut got, stride, |acc| sums.push(acc.to_bits()));
+            sm.surface_by_sample(g, &mut want, stride);
+            assert_eq!(got, want, "grid {n}: {g:?}");
+            let gf: [[f32; 3]; 3] = g.map(|row| row.map(|v| v as f32));
+            for (k, &bits) in sums.iter().enumerate() {
+                let w = &sm.w[k];
                 let mut acc = 0f32;
                 for i in 0..3 {
                     for j in 0..3 {
                         acc += w[3 * i + j] * gf[j][i];
                     }
                 }
-                seen(acc);
-                *px = smooth_round(acc);
+                assert_eq!(bits, acc.to_bits(), "grid {n} sample {k}");
             }
         }
     }
