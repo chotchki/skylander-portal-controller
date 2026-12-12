@@ -12,7 +12,7 @@ does the ffmpeg install go. These pages are the format written in our own words,
 | [audio.md](audio.md) | Bink Audio, the DCT variant | [tables/audio.tables](tables/audio.tables) |
 | [video1.md](video1.md) | Bink 1 video, revision `i` | [tables/video1.tables](tables/video1.tables) |
 | [video2.md](video2.md) | Bink 2 video, the integer bitstream of revisions `g` and `i` | [tables/video2.tables](tables/video2.tables) |
-| [video2f.md](video2f.md) | Bink 2 video, the float bitstream of revision `f` (every rule settled; the decoder equals RAD on every frame of 13 of the 18 files, and the other five left RAD only at the smoother's last step, since restated: openspec AW.14, AW.185) | [tables/video2f.tables](tables/video2f.tables) |
+| [video2f.md](video2f.md) | Bink 2 video, the float bitstream of revision `f` (every rule settled; the decoder written from it equals RAD on every frame of all 18 files, 19,916 of 19,916: openspec AW.14, AW.186) | [tables/video2f.tables](tables/video2f.tables) |
 | [colour.md](colour.md) | what RAD's own converter does to a decoded frame, as exact arithmetic: the judge's ruler | none |
 
 ## What the six discs hold
@@ -88,13 +88,14 @@ A page is right when the decoder written from it agrees with a reference on real
 
 | Reference | Covers | How exact a match is asked for |
 |---|---|---|
-| Stock FFmpeg (`/opt/homebrew/bin/ffmpeg`) | Bink 1 video, every audio track of both families | video byte for byte, audio floats within 2e-5 (1e-4 at a channel's first 4 samples of a track, where FFmpeg's own rounding peaks: [audio.md](audio.md#what-was-checked)) |
-| A librempeg build outside the tree | Bink 2 revisions `g` and `i` | byte for byte with two of its three known faults reproduced behind test-only switches: 343 of the 344 files, 410,629 frames. As it is, NOT a measure of `g` or of 1024×576 `i` (below); RAD decides each faulted rule |
-| RAD's own Video Tools under Wine | any file, in RGB only | pixel for pixel, our planes put through [colour.md](colour.md)'s arithmetic (equality since openspec AW.55) |
+| Stock FFmpeg (`/opt/homebrew/bin/ffmpeg`) | Bink 1 video, every audio track of both families | video byte for byte; audio by the pass in [audio.md](audio.md#what-was-checked), which decides (in short: equal sample counts, floats within a bound scaled by the track's peak and looser at the first samples of a track's first block and of the first block after a reset, every value within 1 as 16-bit) |
+| A librempeg build outside the tree | Bink 2 revisions `g` and `i` | byte for byte with two of its three known faults reproduced behind test-only switches: 343 of the 344 files, 410,629 frames. As it is, NOT a measure of `g` or of 1024×576 `i` (below); RAD decides each faulted rule. NO measure of revision `f`, keyframes included: as it is it equals the decoder on 133 of the 149 `f` keyframes, and on all 149 with its two keyframe faults reproduced |
+| RAD's own Video Tools under Wine | any file, in RGB only | pixel for pixel, our planes put through [colour.md](colour.md)'s arithmetic (equality since openspec AW.55); the measure of revision `f`, 19,916 of 19,916 frames equal (openspec AW.186) |
 
-librempeg is NOT a measure everywhere: it diverges on every inter frame of revision `f` (openspec AW.2) and is one
-level off RAD in 1 or 2 samples on 16 of the 149 `f` keyframes, through its float arithmetic, which
-[video2f.md](video2f.md) section 11 pins (a dequantiser order and fused multiply-adds); on
+librempeg is NOT a measure everywhere. On revision `f` it is none at all, keyframes included: it diverges on every
+inter frame (openspec AW.2) and is one level off RAD in 1 or 2 samples on 16 of the 149 keyframes, through its float
+arithmetic, which [video2f.md](video2f.md) section 11 pins (a dequantiser order and fused multiply-adds, both needed:
+with both reproduced the decoder equals it on all 149 keyframes, with neither on 133), so RAD alone decides `f`. On
 `g` and `i` it has three faults, each pinned by experiment in [video2.md](video2.md)'s verification record. It
 garbles the 32×32 `g` file (V8), filters the last edge line of the 1024×576 `i` files whatever the map says (V14)
 and keeps the half pel of an odd vertical vector in a `g` padding quadrant where RAD drops it (V18). They aren't
