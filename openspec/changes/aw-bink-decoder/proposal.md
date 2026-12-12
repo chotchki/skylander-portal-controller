@@ -24,7 +24,7 @@ The backlog line left three things open, and all three are settled now:
 
 ## What Changes
 
-- **A new pure crate, `guac-bink`**: the container of both families, Bink Audio's DCT variant, Bink 1 video and Bink 2 video. No I/O, no `unsafe`, no dependencies.
+- **A new pure crate, `guac-bink`**: the container of both families, Bink Audio's DCT variant, Bink 1 video and Bink 2 video. No I/O on its shipping features and no dependencies; the library forbids `unsafe`, and two test crates carry a counting allocator.
 - **The format in our own words** under [`docs/native/bink/`](../../../docs/native/bink/README.md): one page a layer, each rule tagged with its source, the codec's tables as plain numbers a test checks the decoder's arrays against, and the provenance rules with their disclosures.
 - **Every frame checked against a reference.** `#[ignore]`d disc tests decode every Bink file on all six discs and compare each plane and each sample with a reference decoder run as a black box: stock FFmpeg for Bink 1 and all sound, a librempeg build outside the tree for Bink 2, RAD's own converter under Wine as the judge where they disagree.
 - **Conversion.** `guac-extract bink info` and `guac-extract bink convert` turn any movie on the discs into Y4M and WAV, which any player or encoder reads.
@@ -49,6 +49,6 @@ None. `guacamole/disc-extraction`'s "A missing video converter is named" and `gu
 - **guac-extract's output:** unchanged. No layout or IR version moves.
 - **Kid-visible milestone:** none on its own. It is what every later game's intros and cutscenes stand on, and what lets Giants drop the "install ffmpeg" step once the player follows.
 - **Owning docs:** [`docs/native/guacamole-design.md`](../../../docs/native/guacamole-design.md) owns the track (the six games' table, the Bink 2 note under it, The extractor, Playing video in Bevy); the new `docs/native/bink/` owns the format; [`guacamole-crate-map.md`](../../../docs/native/guacamole-crate-map.md) and [`guacamole-dev-env.md`](../../../docs/native/guacamole-dev-env.md) gain the crate and the reference keys; [`CLAUDE.md`](../../../CLAUDE.md) gains the crate's line.
-- **New:** `crates/guac-bink`, a member of the workspace; a `fuzz/` target a decoder; one dev key naming the Bink 2 reference binary.
+- **New:** `crates/guac-bink`, a member of the workspace; a `fuzz/` target a decoder; four dev keys, all for the `#[ignore]`d tests: the Bink 2 reference binary, RAD's frame wrapper, the folder RAD's frames land in and the conversion test's output folder ([`guacamole-dev-env.md`](../../../docs/native/guacamole-dev-env.md)).
 - **Outside the tree:** the reference binaries, RAD's tools, a Wine prefix used for nothing else and everything they decode, under the research folder's `bink-ref/`.
 - **The Mac:** lanes work on a crate with no dependencies, so its builds are seconds; their gate is that crate's and guac-extract's, which depends on it (design decision 12). One full gate runs at the end, when the branch meets 2.0.

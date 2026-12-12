@@ -16,7 +16,7 @@ Five things shape the approach (the motivation and the counts are in [`proposal.
 
 - Decode every Bink file on the six discs, with each frame and each sample checked against a reference.
 - Code that is ours: written from pages in our own words, with the provenance of every rule on the page.
-- A crate small and plain enough that a hostile file can only produce an error: no `unsafe`, no dependencies, memory bounded by the declared picture.
+- A crate small and plain enough that a hostile file can only produce an error: the library forbids `unsafe` (two test crates, [`tests/colour_alloc.rs`](../../../crates/guac-bink/tests/colour_alloc.rs) and [`tests/properties.rs`](../../../crates/guac-bink/tests/properties.rs), carry a counting allocator), no dependencies, memory bounded by the declared picture.
 - Tests that need no disc for every syntax element, and disc tests for the whole corpus.
 
 **Non-Goals:**
@@ -38,7 +38,7 @@ The spec's authors read the sources on the allowed list in the bink README and w
 
 ### 2. A crate of its own, not a module of guac-formats
 
-The backlog line said `guac-formats`. A decoder carries what none of its parsers do: per-frame state, transforms, a test writer and a speed profile of its own. In `guac-bink` it builds in seconds with nothing else, lanes gate on it alone, and if the provenance is ever judged not enough, one crate is everything that has to be rewritten. `guac_formats::bink` stays as it is until the player change replaces its one caller.
+The backlog line said `guac-formats`. A decoder carries what none of its parsers do: per-frame state, transforms, a test writer and a speed profile of its own. In `guac-bink` it builds in seconds with nothing else, lanes gate on it alone, and if the provenance is ever judged not enough, one crate is everything that has to be rewritten. `guac_formats::bink` stays as it is until the player change replaces its one caller: it is AS.8's Bink 1 header reader (frames, size, rate, each track's rate, flags and id), which the transcode picks a movie's English voice track with (`transcode::english_voice`), and it goes with the transcode. The bink verbs read headers through `guac-bink` alone.
 
 ### 3. Pure and pull-shaped
 

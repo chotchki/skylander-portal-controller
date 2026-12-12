@@ -672,18 +672,20 @@ PARAM.SFO), not taken from the wiki.
 
 | Game | Engine | Container | Logic | Meshes | Physics / SPU | Audio | Video |
 |---|---|---|---|---|---|---|---|
-| Spyro's Adventure BLUS30779 | XPEC "Lux" port | loose `.lxb/.str/.apk/.lsa/.fnt` | Lua 5.1 (138 plaintext files) + native + `.lxb` trigger graphs | `.str`, encoding unknown | no Havok; SPURS jobs of unknown purpose | Wwise | Bink 1 |
-| Giants BLUS30968 | Alchemy + TfbTool | IGA v0x08 (LE header, LZMA), IGZ v6 | native + tfbScript op graphs | `igPS3EdgeGeometry` | Havok 2011.2, probably on PPU; 20 SPU ELF images, all FMOD, plus Sony Edge's SPURS jobs inside the EBOOT | FSB5 MPEG | Bink 1 `.mov` |
-| Trap Team BLUS31442 | Alchemy + TfbTool | IGA 0x0B LE, IGZ v8 | native + tfbScript | Edge | Havok 2013.1; FMOD on SPU | FSB5 | Bink 2 |
-| Swap Force BLUS31076 | Alchemy + VV Laboratory | IGA 0x0A BE `.pak` (zlib), IGZ v7 | VVL (VV's .NET-like IL) | Edge | Havok 2012.1 + `.hkb` behavior graphs; 33 SPU images incl. Havok | FSB5 | Bink 2 (+ a few Bink 1) |
-| SuperChargers BLUS31545 | Alchemy + VV Laboratory | IGA 0x0B BE `.pak` (LZMA), IGZ v9 | VVL | Edge | Havok 2014.1; 31 SPU images | FSB5 | Bink 2 |
-| Imaginators BLUS31600 | Alchemy + VV Laboratory | IGA 0x0B BE `.pak` (LZMA), IGZ v9 | VVL | Edge | Havok 2014.1; 31 SPU images | FSB5 | Bink 2 |
+| Spyro's Adventure BLUS30779 | XPEC "Lux" port | loose `.lxb/.str/.apk/.lsa/.fnt` | Lua 5.1 (138 plaintext files) + native + `.lxb` trigger graphs | `.str`, encoding unknown | no Havok; SPURS jobs of unknown purpose | Wwise | Bink 1 (66) |
+| Giants BLUS30968 | Alchemy + TfbTool | IGA v0x08 (LE header, LZMA), IGZ v6 | native + tfbScript op graphs | `igPS3EdgeGeometry` | Havok 2011.2, probably on PPU; 20 SPU ELF images, all FMOD, plus Sony Edge's SPURS jobs inside the EBOOT | FSB5 MPEG | Bink 1 `.mov` (61) |
+| Trap Team BLUS31442 | Alchemy + TfbTool | IGA 0x0B LE, IGZ v8 | native + tfbScript | Edge | Havok 2013.1; FMOD on SPU | FSB5 | Bink 2 `i` (53) |
+| Swap Force BLUS31076 | Alchemy + VV Laboratory | IGA 0x0A BE `.pak` (zlib), IGZ v7 | VVL (VV's .NET-like IL) | Edge | Havok 2012.1 + `.hkb` behavior graphs; 33 SPU images incl. Havok | FSB5 | Bink 2 `g` (72) and `f` (17), Bink 1 (5) |
+| SuperChargers BLUS31545 | Alchemy + VV Laboratory | IGA 0x0B BE `.pak` (LZMA), IGZ v9 | VVL | Edge | Havok 2014.1; 31 SPU images | FSB5 | Bink 2 `i` (86) and `f` (1) |
+| Imaginators BLUS31600 | Alchemy + VV Laboratory | IGA 0x0B BE `.pak` (LZMA), IGZ v9 | VVL | Edge | Havok 2014.1; 31 SPU images | FSB5 | Bink 2 `i` (133), Bink 1 (1) |
+
+The Video column counts movies by their first four bytes, not their names (openspec AW.7: 495 files, 569,841 frames; [`bink/README.md`](bink/README.md) has the sizes and tracks). Every one of them decodes with `guac-bink`, our own decoder since AW, each frame and each sample measured against a reference (The extractor, guac-bink and the bink verbs).
 
 ### The whole-disc census (2026-12-07)
 
 chotchki asked whether the later games' engines are "straight additive" over Giants'. They are not. Read off all six discs in place (18,392 files; every archive opened, 16,310 of 16,310; type names and sizes from every IGZ, 372,556 files; nothing decrypted, no emulator), the table above holds, and three things are now counted where they were sampled:
 
-- **Trap Team is Giants' engine a version on.** Same folders, same archive and object-file family. Giants' script layout applied unchanged to Trap Team's 1,343 level files reads 12,163 scripts and 3,792,497 op positions with the same 44 op classes and no violation (Giants under the same code: 14,207 scripts, 4,617,339 positions, none). All 55 script class names are on both discs at the same size; 52 mark the same reference offsets, and the two RHS stacks moved their class word by 4 bytes. Of Trap Team's engine-member references, 396,183 of 402,164 (98.5%) go through pairs Giants' disc already uses; 156 pairs are new, 65 of them in 13 new namespaces. That is a count of names, not of behaviour. Nothing of ours reads the disc today: every container refuses the new version (IGA 0x0B, IGZ v8 with 27-bit offsets on 181 of its level files), 25 of the 170 type names shared with Giants changed size and 153 are new (the scene walk and the materials fork: `igSpatialNode` is gone, `Entity`, `Drawable` and 64 `C*Material` types arrive). Its movies are Bink 2, which the ffmpeg here doesn't decode, and 34,410 of its sound banks use FSB codec 7, which we have no decoder for.
+- **Trap Team is Giants' engine a version on.** Same folders, same archive and object-file family. Giants' script layout applied unchanged to Trap Team's 1,343 level files reads 12,163 scripts and 3,792,497 op positions with the same 44 op classes and no violation (Giants under the same code: 14,207 scripts, 4,617,339 positions, none). All 55 script class names are on both discs at the same size; 52 mark the same reference offsets, and the two RHS stacks moved their class word by 4 bytes. Of Trap Team's engine-member references, 396,183 of 402,164 (98.5%) go through pairs Giants' disc already uses; 156 pairs are new, 65 of them in 13 new namespaces. That is a count of names, not of behaviour. Nothing of ours reads the disc today: every container refuses the new version (IGA 0x0B, IGZ v8 with 27-bit offsets on 181 of its level files), 25 of the 170 type names shared with Giants changed size and 153 are new (the scene walk and the materials fork: `igSpatialNode` is gone, `Entity`, `Drawable` and 64 `C*Material` types arrive). Its movies are Bink 2, which the ffmpeg here doesn't decode (`guac-bink` has since AW: What carries past Giants), and 34,410 of its sound banks use FSB codec 7, which we have no decoder for.
 - **Swap Force, SuperChargers and Imaginators share the asset layer and nothing above it.** Archives, object files, textures, Edge meshes, FSB5 and Havok packfiles are the same families at other versions (big-endian IGA; IGZ v7 and v9; Havok 2012.1 and 2014.1, the last with `hknp` in place of `hkp`). No file among their 353,571 object files names a tfbScript class: logic is 541, 1,808 and 2,900 `.vvl` files with .NET-shaped metadata, Havok Behavior graphs and an entity model. The types they share with Giants' 200 are 54, 40 and 41, every one an `ig*` class. SuperChargers and Imaginators are one engine (3,855 shared type names, every container version the same), though Toys for Bob built the second.
 - **Spyro's Adventure on PS3 shares no game format with Giants.** Giants is not additive over this disc; its ancestor is Toys for Bob's own Wii build, which isn't on the shelf.
 
@@ -772,7 +774,8 @@ The order this suggests after Giants: Trap Team; then SuperChargers and Imaginat
   and syncs to the beat (145 BPM) off the sequence members.
 - Video: 61 Bink 1 `.mov` at 1280×720: 48 per-character intros named by character (`eruptor.mov`), one
   per playable character; 11 FMV (`fmv01`-`fmv12`, no `fmv05`); 2 logos. FFmpeg decodes Bink 1 (probed on
-  a Giants file). Tracks, from AB.5's census: fmv01-fmv04 and fmv06-fmv11 carry 13 44.1 kHz
+  a Giants file), and so does `guac-bink` since AW, byte for byte with it on every frame of all 133 Bink 1
+  movies on the six discs (AW.10). Tracks, from AB.5's census: fmv01-fmv04 and fmv06-fmv11 carry 13 44.1 kHz
   `binkaudio_dct` tracks each, 12 mono (presumably per-language voice) plus one stereo track with Bink id
   0x0 (probably the music and effects bed, unverified); fmv12, both logos and all 48 intros carry one
   stereo track (id 0x0; 2 of those 51 at 48 kHz, the rest 44.1 kHz), so an intro's voice is its only track.
@@ -1179,10 +1182,16 @@ does.
 - Spyro's Adventure (PS3): nothing at the format level, XPEC's Lux shares no formats with Alchemy. The
   Bevy runtime, the extractor framework, the oracle and the method carry. (TfB's own SSA is the Wii
   Alchemy build with IGZ v5 and tfbScript; it isn't on the shelf.)
-- Bink 2, for every later game: FFmpeg can't decode it (probed: "Bink 2 video is not implemented");
-  [NihAV](https://nihav.org) and [librempeg](https://github.com/librempeg/librempeg) have decoders, NihAV's
-  author says with imperfect reconstruction (no in-loop deblock). That's every later game's M0 and its
-  cutscenes.
+- Bink 2, for every later game: FFmpeg can't decode it (probed: "Bink 2 video is not implemented"), and
+  the open decoders that exist can't be shipped from a GPL-2.0-only repo ([librempeg](https://github.com/librempeg/librempeg)'s
+  is GPL-3-or-later, [NihAV](https://nihav.org)'s AGPL-3 and without the in-loop deblock) or leave out
+  revision `i`, three quarters of the Bink 2 files and all of Trap Team (AW's proposal). So AW wrote one of
+  our own, `guac-bink`, spec-first from [`bink/`](bink/README.md): all 362 Bink 2 movies decode (revisions
+  `f`, `g` and `i`), equal to RAD's own decoder pixel for pixel on every frame RAD judged, which is every
+  frame of every `f` and `g` movie and of every 1024 by 576 `i` one, plus sampled runs at 1280 by 720, where
+  the open reference also equals ours byte for byte (AW.13, AW.90, AW.93, AW.186; guac-bink and the bink
+  verbs). That's every later game's M0 and its cutscenes, once the player takes its frames from it (the
+  backlog's player line).
 
 ## Why Giants first
 
@@ -2037,8 +2046,10 @@ into one cache dir outside any checkout; anything else gets a report and nothing
   build.
 - `guac-extract`: the filesystem, hashing, the manifest and ffmpeg, as the library guacamole calls on its
   own thread (progress over a channel, the seam AA uses for portal events) and as a dev CLI over the same
-  code, `guac-extract identify | census | intros | transcode <dump>`. The CLI reads `GUAC_EXTRACT_DIR`,
-  `GUAC_FFMPEG` and `GUAC_FFPROBE` from the environment, else from `.env.dev` in the current folder.
+  code, `guac-extract identify | census | intros | transcode <dump>`, plus `bink info | convert <movie>`
+  since AW (a movie as Y4M and WAV through `guac-bink`, no ffmpeg: guac-bink and the bink verbs, below). The
+  CLI reads `GUAC_EXTRACT_DIR`, `GUAC_FFMPEG` and `GUAC_FFPROBE` from the environment, else from `.env.dev`
+  in the current folder; the bink verbs need none of them.
 
 The plan the crates serve:
 
@@ -2093,7 +2104,9 @@ AS.180 never opens them; his palette keeps them as networks.
   plus an MP3 of the voice track (AB.7's pick, below). Logic data (scenes, collision, tfbScript graphs,
   tuning, localization) → IR. Content-hash dedupe (Giants is more than half duplicate bytes by name).
 - ffmpeg is a tool the user installs, found at extract time and never needed after; bundling it waits
-  until guacamole ships alone (ffmpeg and the transcode, below).
+  until guacamole ships alone (ffmpeg and the transcode, below). Since AW it decodes nothing on the six discs
+  that `guac-bink` can't, so the backlog's player line takes it out with the transcode rather than bundling
+  it.
 - Nothing in the repo: unit tests use synthetic byte fixtures built in code, the e2e intro is ffmpeg's
   `testsrc` made at run time, and tests that need a disc are `#[ignore]`d and read the dump path from
   `.env.dev` (No game bytes in the repo).
@@ -2213,6 +2226,67 @@ chains); how long a full pass takes gets measured when the pipeline runs.
   microsecond (363 frames, 11.094 s), and over all 48 the frame rate equals the source's and the duration
   is within 1 ms.
 
+### guac-bink and the bink verbs (AW)
+
+Verdict (AW, 2026-12-11): every Bink movie on the six discs decodes with code of our own, each frame and
+each sample measured against a reference run as a black box. `guac-bink` is a pure crate (no I/O on its
+shipping features, no dependencies, `#![forbid(unsafe_code)]` in the library) written spec-first: one party
+read the public sources and wrote the format in our own words under [`bink/`](bink/README.md), another wrote
+the decoder from those pages alone. The README says what that is and isn't (a procedural clean room, not a
+legal one). Its API is pull-shaped, the caller reading the file a frame's byte range at a time off the
+index, so an 80 MB cinematic streams. File by file: [`guacamole-crate-map.md`](guacamole-crate-map.md).
+
+| Family | Movies, frames | Measured against | Result | Box |
+|---|---|---|---|---|
+| Bink 1 `i` | 133, 138,936 | stock FFmpeg | every plane byte for byte | AW.10 |
+| Bink 2 `g` | 72, 93,269 | RAD's frames through [`colour.md`](bink/colour.md)'s arithmetic | 0 differing pixels on every frame | AW.90, AW.13 |
+| Bink 2 `i`, 1024 by 576 | 154, 180,867 | RAD, the same way | 0 differing pixels on every frame | AW.93 |
+| Bink 2 `i`, 1280 by 720 | 118, 136,853 | the open reference; RAD on runs of 40 | byte for byte; 0 differing pixels on the runs | AW.12, AW.13, AW.179 |
+| Bink 2 `f` | 18, 19,916 | RAD | 0 differing pixels on every frame | AW.186 |
+| Bink Audio (DCT) | 4,371 tracks | stock FFmpeg | [`audio.md`](bink/audio.md)'s pass, none of 10,990,414,080 values more than 1 apart as 16-bit | AW.9, AW.71 |
+
+- RAD is the measure for Bink 2. The open reference (a librempeg build, AGPL-3, run as a tool and never
+  read) has three faults on `g` and `i`, and two more in `f`'s residual blocks that take it off RAD on
+  inter frames (AW.56; `fmv12a` falls to 25.5 dB by frame 299 in AW.2's sampled run). As it is, it leaves
+  RAD on 7,639 `g` frames and on 133,162 frames of the 1024 by 576 `i` files, by up to 97 levels (AW.92,
+  AW.93).
+  With two of those faults reproduced behind test-only switches the decoder equals it byte for byte on 343
+  of the 344 `g` and `i` files (AW.12), and the switches never reach a shipping build (AW.165, AW.220).
+- Colour: RAD reads BT.601, full range when header video flag `0x10` is set (every `g` and `i` file) and
+  limited without it (every Bink 1 file, 6 of the 18 `f`) (AW.2). `colour::to_rgba` is what a player draws
+  with, plain BT.601 by that flag and no dither, within 2 levels of RAD on every frame judged; RAD's exact
+  arithmetic, dither and all, is the judge's ruler and nothing else (AW.17, AW.55). Today's limited-range
+  picture of Giants' intros is right, and reading a later game's movie that way would wash it out (the
+  change's design decision 10).
+- Sound: a track ends at the lesser of the movie's length and its packets' decoded sum, nothing padded,
+  where RAD's converter ends one (AW.59, AW.156); on every disc track the length is the lesser, by 1 or 2
+  samples on 168. The transform's cos and sin tables come from the platform's libm, so an x86-64 build
+  differs from an aarch64 one in a float's last bit on some tracks, inside the pass, until AW.172.
+- Speed on one thread under `--profile disc`, measured at (the M3 Max, with the 1-minute load): Bink 1 at
+  1280 by 720, Giants' `eruptor.mov` 1.58 to 1.68 ms a frame mean and `fmv01.mov` 1.87 to 1.98 (load 6.9
+  to 16; AW.10, AW.23); Bink 2 `i` at 1024 by 576 1.87, `g` at 1040 by 620 2.42, `g` and `i` at 1280 by
+  720 2.51 to 2.75 (load 27 to 29; AW.12); `f` at 1280 by 704 2.92 to 2.95 (load 6.8 to 9.0; AW.20's `f`
+  rows); against a frame's 33.4 ms. Sound decodes about 500 times real time (load 10; AW.9), and `to_rgba`
+  takes 0.57 to 0.64 ms median a 1280 by 720 frame (load 9.6 to 27; AW.17). AW.20's table and AW.170's
+  performance pass move these.
+- `guac-extract bink info <movie>` prints the header and writes nothing. `guac-extract bink convert <movie>
+  [--video <y4m>] [--audio <wav>] [--track <id>]` writes Y4M (the rate as its exact fraction, 4:2:0,
+  centred chroma, the range tag) and a 16-bit WAV of the track asked for by id, one frame in memory at a
+  time, the two outputs renamed into place together or not at all. Stock FFmpeg reads its Y4Ms back to the
+  reference's frame hashes on every frame of four Bink 1 movies, a `g` one and an `i` one (AW.16, AW.145,
+  AW.221). Refused before anything is written: an output inside a git working tree, inside a dump or under
+  the folder holding the dump the movie is read from (`game_discs/` itself on chotchki's Mac, Spyro's
+  Adventure's by a widening), that folder never a filesystem root, home or a folder holding it. The rule and
+  its known limits are design decision 11 of [`aw-bink-decoder`](../../openspec/changes/aw-bink-decoder/design.md),
+  the error codes the crate map's.
+- `guac_formats::bink` stays for now: AS.8's Bink 1 header reader (frames, size, rate, each track's rate,
+  flags and id), which the transcode picks a movie's English voice with (`transcode::english_voice`). It
+  reads nothing past the header and leaves with the transcode, its one caller, in the player change.
+- What doesn't change yet: guacamole's player still plays the transcoded MP4 and MP3 (Playing video in
+  Bevy, First run and intros), and the cinematics still convert through ffmpeg (Levels and cinematics on
+  demand). Taking frames from `guac-bink`, with ffmpeg, the transcode and openh264 leaving, is the
+  backlog's player line, which AW left out while three AS lanes held guacamole.
+
 ### Playing video in Bevy: the spike's pick (AB.7)
 
 openh264 0.9.9 (its `source` feature) decoding H.264 Constrained Baseline, with the sound as MP3 through
@@ -2238,6 +2312,12 @@ on Bevy 0.9-0.19, the newest on FFmpeg). Measured on the M3 Max with the display
   (below) none in its runs.
 - Nothing at runtime but the binary: OpenH264 links statically and symphonia is pure Rust. Building
   OpenH264 from source forgoes Cisco's patent coverage, which covers only Cisco's own binaries.
+
+AW gave guacamole a decoder of its own (guac-bink and the bink verbs, above): on one thread Giants'
+`eruptor.mov`, an intro, takes 1.58 to 1.68 ms a frame (the cinematic `fmv01.mov` 1.87 to 1.98) plus 0.57
+to 0.64 ms to RGBA, against openh264's 2.0-2.4 plus 1.1-1.4 on the intros' transcoded copies here, with no
+transcode and no ffmpeg behind it. The player doesn't take it yet: its `intro-decode` thread still
+decodes the transcoded H.264 until the backlog's player line moves it onto `guac-bink`.
 
 ### First run and intros in guacamole (AB.9, AB.10, AB.20, AB.21)
 
@@ -3149,7 +3229,7 @@ Ranked by how much each could move the plan, each with the experiment that answe
 | RPCS3 run-to-run divergence | decides whether the oracle can be a test at all, and how loose the tolerances get | MEASURED 2026-10-19 (AF.11, AF.12): exact only for what doesn't integrate host time (a still hero and camera to F0 + 7,200, the game's frame count, the state at F0); a walk agrees to 2 cm for 60 flips, then splits at the level's branches; the RNG parts within 60 flips; pausing to observe moves the run. Tolerances calibrated on it pass their own leave-one-out and catch a push moved 2 flips (The oracle) | done, AF (the HTPC's runs: the Windows/HTPC bring-up) |
 | A tagged MSI reinstalls the product from current source | the kids' other five games run on it. (Guacamole tables in its `db.sqlite` were the old risk here; `guacamole`'s own database resolves that one by design.) | AA's split lands as moves only and passes the product's e2e suite on the Mac at its pre-AA count before any native code; the bring-up runs the HTPC live smoke and checks the installed product from the MSI | AA, then the Windows/HTPC bring-up and every tagged release |
 | How much of Giants is script data | sizes the VM vs the native built-ins | RETIRED 2026-10-18: the whole-disc census (Giants in detail, tfbScript) confirmed the Wii offsets on PS3 and sized the built-ins as 414 engine members in 66 namespaces; `OpFlowBuiltInBehavior` was the wrong yardstick | done, before AJ |
-| Bevy video playback | M0 depends on it, Bevy has no video player | RETIRED 2026-10-18: AB.7's spike picked openh264 (2.0-2.4 ms a frame against 33.4, an upload under 1 ms on average, A/V drift under 0.06 of a frame), AB.10 plays intros full screen against the audio clock and AB.20 heard Eruptor's through the Mac's speakers (The extractor). Still unmeasured: decode on the HTPC CPU (the bring-up) and lip sync over HDMI (the TV pass in the backlog) | done, AB |
+| Bevy video playback | M0 depends on it, Bevy has no video player | RETIRED 2026-10-18: AB.7's spike picked openh264 (2.0-2.4 ms a frame against 33.4, an upload under 1 ms on average, A/V drift under 0.06 of a frame), AB.10 plays intros full screen against the audio clock and AB.20 heard Eruptor's through the Mac's speakers (The extractor). The later games' Bink 2, which no ffmpeg decodes, MEASURED 2026-12-11: AW's own decoder, `guac-bink`, decodes all 495 movies on the six discs, Bink 1 byte for byte with FFmpeg and Bink 2 pixel for pixel with RAD wherever RAD judged, at 1.6 to 3.0 ms a frame on one thread on the Mac (guac-bink and the bink verbs). Still unmeasured: decode on the HTPC CPU, now `guac-bink`'s (the bring-up), lip sync over HDMI (the TV pass in the backlog) and the player on `guac-bink` (the backlog's player line) | done, AB and AW |
 | Embedding the server in a Bevy app | the bootstrap was eframe-shaped | RETIRED 2026-10-18: AA.2 lifted it into `guac_server::boot`, `guacamole` boots it from Bevy with the native driver (AA.6) and the product's phone e2e on the Mac passes every test that passed at the pre-AA base (AA.10: 32 of 35, the 3 failures the base's) | done, AA |
 | The Mac's renderer floor | the Enhanced stack at the TV's resolution with no temporal upscaler, plus synchronous pipeline compiles | a Bevy scene with CSM, SSAO, TAA and bloom at the TV's resolution on the M3 Max, GPU timings from `RenderDiagnosticsPlugin`, pipelines pre-warmed at load | AE |
 | HTPC performance floor | 4K on a 2080 Ti with the Enhanced stack | the same scene at 4K on the 2080 Ti, DLSS on Vulkan | the Windows/HTPC bring-up (backlog) |
