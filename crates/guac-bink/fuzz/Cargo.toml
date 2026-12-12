@@ -1,0 +1,57 @@
+[package]
+name = "guac-bink-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# cargo-fuzz targets for guac-bink (openspec AW, design decision 4), one a
+# layer: container, audio, video1, video2 and movie. Nightly only, so this is
+# its own workspace and the root one excludes it. guac-bink comes in on its
+# shipping features, so what is fuzzed is what ships; common/input.rs builds
+# the codec targets' headers itself. Seed first, from crates/guac-bink:
+# `cargo run -p guac-bink --features test-fixtures --example fuzz_seeds`, then
+# `cargo +nightly fuzz run <target>` (unseeded, libFuzzer stalls at the magic).
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+guac-bink = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "container"
+path = "fuzz_targets/container.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audio"
+path = "fuzz_targets/audio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "video1"
+path = "fuzz_targets/video1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "video2"
+path = "fuzz_targets/video2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "movie"
+path = "fuzz_targets/movie.rs"
+test = false
+doc = false
+bench = false

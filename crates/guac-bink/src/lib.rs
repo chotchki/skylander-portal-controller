@@ -46,7 +46,7 @@ pub mod video1;
 pub mod video2;
 
 pub use audio::AudioDecoder;
-pub use container::{AudioPacket, FrameEntry, FrameParts, Header, Seconds, Track};
+pub use container::{AudioPacket, FrameAudio, FrameEntry, FrameParts, Header, Seconds, Track};
 pub use error::{At, Error, Family, Kind, Layer};
 pub use frame::{Frame, Plane};
 pub use video::VideoDecoder;
