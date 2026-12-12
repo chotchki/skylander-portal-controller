@@ -19,6 +19,7 @@ use guac_bink::audio_dct::TrackParams;
 use guac_bink::audio_dct::writer::{self as aw, HeadValue};
 use guac_bink::fixtures::{self, AudioSpec, FrameSpec, Movie, TrackSpec};
 use guac_bink::video1::writer::{self as v1, Block, Dct, Picture, PlaneSpec, Residue};
+use guac_bink::video2::revf::writer as v2f;
 use guac_bink::video2::writer as v2;
 use guac_bink::{AudioPacket, Family, Header, audio, video};
 
@@ -153,8 +154,7 @@ fn bink1_streams() -> Vec<(u32, u32, Stream)> {
 
 /// Bink 2 streams of six packets (K1 M1 M2 K2 M3 M4) in the shapes the
 /// property tests use: `g` of two slices, of one and padded, `i` with two,
-/// three and eight slices. `f` has no writer on this branch, so its one seed
-/// carries a `g` stream and seeds only `video::open`.
+/// three and eight slices, and `f` from its own writer ([`bink2f_streams`]).
 fn bink2_streams() -> Vec<(u8, u32, u32, u32, Stream)> {
     let mut out: Vec<_> = [
         (b'g', 64, 128, 0x10),
@@ -167,7 +167,90 @@ fn bink2_streams() -> Vec<(u8, u32, u32, u32, Stream)> {
     .into_iter()
     .map(|(rev, w, h, vf)| (rev, w, h, vf, v2::seed_stream(rev, w, h, vf)))
     .collect();
-    out.push((b'f', 32, 32, 0x10, v2::seed_stream(b'g', 32, 32, 0x10)));
+    out.extend(bink2f_streams());
+    out
+}
+
+/// A revision `f` plane of DCs `q`-quantised over `n` blocks, one with AC.
+fn f_plane(q: i32, n: usize, salt: usize) -> v2f::PlaneSpec {
+    v2f::PlaneSpec {
+        ac: vec![v2f::AcSpec {
+            block: salt % n,
+            codebook: salt.is_multiple_of(2),
+            levels: vec![(1, 3), (2, 0), (20, -40)],
+        }],
+        ..v2f::PlaneSpec::dc(q, &(0..n).map(|k| (k as i32 % 5) - 2).collect::<Vec<_>>())
+    }
+}
+
+/// Revision `f` streams in the property tests' two seed shapes, 64 by 96
+/// (two slices, full range) and 32 by 32 (one, limited): a keyframe of DC,
+/// AC and coded zeros, inter frames of every macroblock type under flags
+/// `0x20` and `0xc000`, the three again from the keyframe (K M1 M2 K M1 M2).
+/// Odd packets are padded to even, as `v2::seed_stream`'s are.
+fn bink2f_streams() -> Vec<(u8, u32, u32, u32, Stream)> {
+    use v2f::{MbSpec, VectorSpec};
+    let mut out = Vec::new();
+    for (w, h, vf) in [(64u32, 96u32, 0x10u32), (32, 32, 0)] {
+        let n = (w as usize / 32) * (h as usize / 32);
+        let key: Vec<MbSpec> = (0..n)
+            .map(|i| {
+                MbSpec::Intra([
+                    f_plane(5 + i as i32 % 4, 16, i),
+                    f_plane(8, 4, i + 1),
+                    f_plane(3, 4, i),
+                ])
+            })
+            .collect();
+        let inter: Vec<MbSpec> = (0..n)
+            .map(|i| match i % 4 {
+                0 => MbSpec::Motion(VectorSpec {
+                    deltas: [[3, -1], [40, 2], [-9, 0], [1, 77]],
+                    start: [16 * (i as i32 % 3), -32],
+                }),
+                1 => MbSpec::Skip,
+                2 => MbSpec::Residual(
+                    VectorSpec {
+                        deltas: [[-5, 6]; 4],
+                        start: [0, 0],
+                    },
+                    [
+                        f_plane(2, 16, i),
+                        f_plane(4, 4, i),
+                        v2f::PlaneSpec::dc(9, &[1, 1, 1, 1]),
+                    ],
+                ),
+                _ => MbSpec::flat(7, 1, 0, -1),
+            })
+            .collect();
+        let key_flags = if vf == 0 { 0xc000 } else { 0x20 };
+        let even = |mut p: Vec<u8>| {
+            if !p.len().is_multiple_of(2) {
+                p.push(0);
+            }
+            p
+        };
+        let k = even(v2f::packet(
+            w,
+            h,
+            true,
+            &v2f::FrameSpec::new(key_flags, key),
+        ));
+        let m1 = even(v2f::packet(
+            w,
+            h,
+            false,
+            &v2f::FrameSpec::new(0x20, inter.clone()),
+        ));
+        let m2 = even(v2f::packet(
+            w,
+            h,
+            false,
+            &v2f::FrameSpec::new(0xc000, inter),
+        ));
+        let stream = [(k, true), (m1, false), (m2, false)];
+        out.push((b'f', w, h, vf, [stream.clone(), stream].concat()));
+    }
     out
 }
 

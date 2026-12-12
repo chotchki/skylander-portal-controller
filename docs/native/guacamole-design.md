@@ -2265,7 +2265,7 @@ index, so an 80 MB cinematic streams. File by file: [`guacamole-crate-map.md`](g
 - Speed on one thread under `--profile disc`, measured at (the M3 Max, with the 1-minute load): Bink 1 at
   1280 by 720, Giants' `eruptor.mov` 1.58 to 1.68 ms a frame mean and `fmv01.mov` 1.87 to 1.98 (load 6.9
   to 16; AW.10, AW.23); Bink 2 `i` at 1024 by 576 1.87, `g` at 1040 by 620 2.42, `g` and `i` at 1280 by
-  720 2.51 to 2.75 (load 27 to 29; AW.12); `f` at 1280 by 704 2.92 to 2.95 (load 6.8 to 9.0; AW.20's `f`
+  720 2.51 to 2.75 (load 27 to 29; AW.12); `f` at 1280 by 704 2.75 to 2.95 (load 1.7 to 9.0; AW.20's `f`
   rows); against a frame's 33.4 ms. Sound decodes about 500 times real time (load 10; AW.9), and `to_rgba`
   takes 0.57 to 0.64 ms median a 1280 by 720 frame (load 9.6 to 27; AW.17). AW.20's table and AW.170's
   performance pass move these.
@@ -2274,7 +2274,8 @@ index, so an 80 MB cinematic streams. File by file: [`guacamole-crate-map.md`](g
   centred chroma, the range tag) and a 16-bit WAV of the track asked for by id, one frame in memory at a
   time, the two outputs renamed into place together or not at all. Stock FFmpeg reads its Y4Ms back to the
   reference's frame hashes on every frame of four Bink 1 movies, a `g` one and an `i` one (AW.16, AW.145,
-  AW.221). Refused before anything is written: an output inside a git working tree, inside a dump or under
+  AW.221); two `f` ones, flagged and not, give the crate's own decode on every frame and RAD's on 120
+  frames each from start, middle and end (AW.16). Refused before anything is written: an output inside a git working tree, inside a dump or under
   the folder holding the dump the movie is read from (`game_discs/` itself on chotchki's Mac, Spyro's
   Adventure's by a widening), that folder never a filesystem root, home or a folder holding it. The rule and
   its known limits are design decision 11 of [`aw-bink-decoder`](../../openspec/changes/aw-bink-decoder/design.md),

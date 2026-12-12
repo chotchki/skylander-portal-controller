@@ -16,7 +16,7 @@ Five things shape the approach (the motivation and the counts are in [`proposal.
 
 - Decode every Bink file on the six discs, with each frame and each sample checked against a reference.
 - Code that is ours: written from pages in our own words, with the provenance of every rule on the page.
-- A crate small and plain enough that a hostile file can only produce an error: the library forbids `unsafe` (two test crates, [`tests/colour_alloc.rs`](../../../crates/guac-bink/tests/colour_alloc.rs) and [`tests/properties.rs`](../../../crates/guac-bink/tests/properties.rs), carry a counting allocator), no dependencies, memory bounded by the declared picture.
+- A crate small and plain enough that a hostile file can only produce an error: the library forbids `unsafe` (two test crates, [`tests/colour_alloc.rs`](../../../crates/guac-bink/tests/colour_alloc.rs) and [`tests/properties.rs`](../../../crates/guac-bink/tests/properties.rs), carry a counting allocator, as does the fuzz package's [`common/heap.rs`](../../../crates/guac-bink/fuzz/common/heap.rs)), no dependencies, memory bounded by the declared picture.
 - Tests that need no disc for every syntax element, and disc tests for the whole corpus.
 
 **Non-Goals:**

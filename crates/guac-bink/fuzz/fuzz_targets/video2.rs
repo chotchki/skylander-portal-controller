@@ -11,10 +11,11 @@
 //! a pair swapped on each frame, and the second of the pair takes its
 //! capacity on the second decoded frame (AW.241). 1 once that is fixed.
 //!
-//! Revision `f` is refused by name at `video::open` until its decoder merges
-//! (AW.14); from then on it decodes here with no change to this target, held
-//! to the same bound, which is at least revision `f`'s own (the `f` lane's
-//! `revf::heap_bound` counts 32 bytes a macroblock where this counts 64).
+//! Revision `f` decodes here through the same pass (AW.14), held to the same
+//! bound, which covers `revf::heap_bound`: both size the picture by the one
+//! `Geometry`, and `revf`'s counts 32 bytes a macroblock where this counts
+//! 64. On its seeds `f` allocates nothing after its first decoded frame, so
+//! the two is `g` and `i`'s (AW.241).
 
 use guac_bink::{Header, video2};
 use libfuzzer_sys::fuzz_target;
