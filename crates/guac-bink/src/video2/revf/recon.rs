@@ -510,12 +510,54 @@ mod tests {
         }
     }
 
+    /// AW.271: the block stores against the per-sample loops on EVERY
+    /// float32 bit pattern, 64 consecutive patterns a block (2^26 blocks,
+    /// each through PUT and ADD), predictions ascending or random, at the
+    /// block's stride and inside a wider plane. Ignored for its 2^33 stores;
+    /// the lane runs it under `--profile disc`, the vector code's profile,
+    /// on aarch64 and under Rosetta 2 at the Windows features and
+    /// `x86-64-v3` whenever a store changes.
+    #[test]
+    #[ignore = "every float32 twice: run under --profile disc"]
+    fn the_block_stores_equal_the_stores_by_sample_on_every_f32() {
+        let mut z = 0x0271_f32a_u64;
+        let mut plane = [0u8; 8 * 20];
+        for block in 0..1u64 << 26 {
+            let out: [f32; 64] =
+                std::array::from_fn(|i| f32::from_bits(((block << 6) + i as u64) as u32));
+            let stride = if block % 3 == 0 { 8 } else { 20 };
+            for (i, p) in plane.iter_mut().enumerate() {
+                z = z
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                *p = if block % 2 == 0 {
+                    (i as u64 + block) as u8
+                } else {
+                    (z >> 56) as u8
+                };
+            }
+            for with_add in [false, true] {
+                let (mut got, mut want) = (plane, plane);
+                if with_add {
+                    add_block(&mut got, stride, &out);
+                } else {
+                    put_block(&mut got, stride, &out);
+                }
+                block_by_sample(&mut want, stride, &out, with_add);
+                assert_eq!(got, want, "block {block}, add {with_add}, stride {stride}");
+            }
+        }
+    }
+
     /// AW.262: the smoother's rows side by side give the samples the
     /// per-sample loop gave, bit for bit after the rounding, over 1,000,000
     /// random grids of intra DCs (0 to 2047) plus grids at 0, at 2047, of
     /// alternating extremes and with one cell apart, into blocks at the
     /// block's own stride and a wider one; and each sample's float sum, as
-    /// `surface_seen` hands it on, equals the oracle's in its bits.
+    /// `surface_seen` hands it on, equals the oracle's in its bits. The
+    /// shipping instance (`surface`, whose closure does nothing, compiled
+    /// apart from the counting one) is held to the oracle on the same grids
+    /// (AW.271).
     #[test]
     fn the_smoother_by_rows_equals_the_smoother_by_sample() {
         let sm = Smoother::new();
@@ -546,6 +588,9 @@ mod tests {
             sm.surface_seen(g, &mut got, stride, |acc| sums.push(acc.to_bits()));
             sm.surface_by_sample(g, &mut want, stride);
             assert_eq!(got, want, "grid {n}: {g:?}");
+            let mut shipped = vec![7u8; 8 * stride];
+            sm.surface(g, &mut shipped, stride);
+            assert_eq!(shipped, want, "grid {n}, the shipping instance: {g:?}");
             let gf: [[f32; 3]; 3] = g.map(|row| row.map(|v| v as f32));
             for (k, &bits) in sums.iter().enumerate() {
                 let w = &sm.w[k];
