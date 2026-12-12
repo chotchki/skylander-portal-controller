@@ -761,6 +761,40 @@ pub(super) fn frame_filters(
     }
 }
 
+/// Section 12.4's ADD for one plane of a RESIDUAL macroblock: the `size` by
+/// `size` residual `res` onto the prediction at (`x0`, `y0`), each sum
+/// clipped.
+#[inline]
+fn add_residual(dst: &mut [u8], stride: usize, x0: usize, y0: usize, size: usize, res: &[i32]) {
+    // A residual row and a plane row resliced once each (AW.261): no bounds
+    // check left in the pixel loop, so a whole row runs in the vector body.
+    for (y, from) in res[..size * size].chunks_exact(size).enumerate() {
+        let line = &mut dst[(y0 + y) * stride + x0..][..size];
+        for (px, &r) in line.iter_mut().zip(from) {
+            *px = clip8(i32::from(*px) + r);
+        }
+    }
+}
+
+/// [`add_residual`] as it was before AW.261, indexed a pixel: the oracle
+/// the row form is held to.
+#[cfg(test)]
+fn add_residual_by_index(
+    dst: &mut [u8],
+    stride: usize,
+    x0: usize,
+    y0: usize,
+    size: usize,
+    res: &[i32],
+) {
+    for y in 0..size {
+        let line = &mut dst[(y0 + y) * stride + x0..][..size];
+        for (x, px) in line.iter_mut().enumerate() {
+            *px = clip8(i32::from(*px) + res[y * size + x]);
+        }
+    }
+}
+
 /// Section 10's quantiser prediction for macroblock `i` of a map.
 fn predict_q(map: &[i32], mbw: usize, mb: &Mb) -> i32 {
     let i = mb.y * mbw + mb.x;
@@ -1010,13 +1044,7 @@ impl State {
         );
         let stride = self.cur.planes()[FRAME_PLANE[p]].stride();
         let dst = plane_mut(&mut self.cur, p);
-        let (x0, y0) = (size * mb.x, size * mb.y);
-        for y in 0..size {
-            let line = &mut dst[(y0 + y) * stride + x0..][..size];
-            for (x, px) in line.iter_mut().enumerate() {
-                *px = clip8(i32::from(*px) + res[y * size + x]);
-            }
-        }
+        add_residual(dst, stride, size * mb.x, size * mb.y, size, &res);
         self.res[p] = res;
     }
 
@@ -1173,5 +1201,75 @@ impl Decoder {
     /// The stored vector of quadrant (qx, qy).
     pub(super) fn vector(&self, qx: usize, qy: usize) -> [i32; 2] {
         self.state.as_ref().unwrap().qvec[qy * 2 * self.geo.mbw + qx]
+    }
+}
+
+/// AW.261's oracle tests for the kernels rewritten here.
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+
+    /// SplitMix64.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// The row form of ADD equals the indexed loop it replaced on 1,000,000
+    /// random residuals of both sizes (32 for luma, 16 for chroma) at every
+    /// macroblock place of a padded plane, and on residuals of every extreme
+    /// over every prediction extreme: 0, ±255 and ±256 either side of the
+    /// clip, `i32::MIN` and the largest a pixel can be added to without the
+    /// sum passing `i32`.
+    #[test]
+    fn the_residual_add_by_rows_equals_the_indexed_one() {
+        let mut rng = Rng(0x0261_add0);
+        let (stride, rows) = (96usize, 96usize);
+        let plane: Vec<u8> = (0..stride * rows).map(|_| rng.next() as u8).collect();
+        let edges = [0, 1, -1, 255, -255, 256, -256, i32::MIN, i32::MAX - 255];
+        let mut cases = 0u64;
+        let check = |size: usize, x0: usize, y0: usize, res: &[i32], base: &[u8]| {
+            let (mut got, mut want) = (base.to_vec(), base.to_vec());
+            add_residual(&mut got, stride, x0, y0, size, res);
+            add_residual_by_index(&mut want, stride, x0, y0, size, res);
+            assert_eq!(got, want, "size {size} at ({x0}, {y0})");
+        };
+        for i in 0..1_000_000u64 {
+            let size = if i % 2 == 0 { 32 } else { 16 };
+            let (x0, y0) = (
+                size * rng.below((stride / size) as u64) as usize,
+                size * rng.below((rows / size) as u64) as usize,
+            );
+            let res: Vec<i32> = (0..size * size)
+                .map(|_| match rng.below(8) {
+                    0 => edges[rng.below(edges.len() as u64) as usize],
+                    1..=3 => rng.below(1 << 12) as i32 - (1 << 11),
+                    _ => rng.below(1 << 9) as i32 - (1 << 8),
+                })
+                .collect();
+            check(size, x0, y0, &res, &plane);
+            cases += 1;
+        }
+        for fill in [0u8, 255, 128] {
+            let base = vec![fill; stride * rows];
+            for &e in &edges {
+                for size in [16, 32] {
+                    check(size, size, size, &vec![e; size * size], &base);
+                    cases += 1;
+                }
+            }
+        }
+        assert!(cases > 1_000_000);
     }
 }
