@@ -44,15 +44,15 @@ RAD's own converter is the measure for Bink 2. For every movie of revisions `g` 
 - **THEN** every frame is the black RAD shows, not the checker the open reference shows
 
 ### Requirement: Bink 2 pictures of revision f match RAD's decoder
-For the 18 Bink 2 movies of revision `f` on the discs (19,916 frames), guacamole's frames SHALL sit within RAD's colour-conversion floor of RAD's (2 of 255 a channel) on every sampled run, with no error that grows along a run. The open reference decoder is no measure here: only its keyframes agree with RAD.
+For the 18 Bink 2 movies of revision `f` on the discs (19,916 frames), guacamole's frames, put through RAD's colour arithmetic, SHALL equal RAD's frames pixel for pixel over the whole of every file. The open reference decoder is no measure here: it leaves RAD on every inter frame, and on 16 of the 149 keyframes it is one level off in 1 or 2 samples, where RAD sides with the page's decode.
 
 #### Scenario: A revision f movie
-- **WHEN** a 1280 by 704 revision `f` movie from Swap Force is decoded and 40-frame runs from its start, middle and end are set beside RAD's
-- **THEN** every frame is within 2 of RAD's and the last run is no further off than the first
+- **WHEN** a 1280 by 704 revision `f` movie from Swap Force is decoded whole beside RAD
+- **THEN** every frame equals RAD's
 
 #### Scenario: A placeholder
 - **WHEN** one of the five 32 by 32 revision `f` movies is decoded
-- **THEN** it decodes to its frame count without an error
+- **THEN** it decodes to its frame count and every frame equals RAD's
 
 ### Requirement: Sound matches the reference
 For every audio track of every Bink movie on the discs, guacamole SHALL decode the same number of samples as FFmpeg's Bink Audio decoder and each 16-bit sample SHALL be within 1 of the reference's.
