@@ -361,6 +361,9 @@ impl Smoother {
             // same products in the same order (grid columns outer, rows
             // inner) as one sample's loop did.
             let mut acc = [0f32; 8];
+            // `i` and `j` pick the weights' cell (3i + j) and the grid's
+            // transposed place (j, i) at once: the page's order, kept.
+            #[allow(clippy::needless_range_loop)]
             for i in 0..3 {
                 for j in 0..3 {
                     let w = self.wt[3 * i + j][8 * y..]
