@@ -2272,8 +2272,9 @@ index, so an 80 MB cinematic streams. File by file: [`guacamole-crate-map.md`](g
   reference's frame hashes on every frame of four Bink 1 movies, a `g` one and an `i` one (AW.16, AW.145,
   AW.221). Refused before anything is written: an output inside a git working tree, inside a dump or under
   the folder holding the dump the movie is read from (`game_discs/` itself on chotchki's Mac, Spyro's
-  Adventure's by a widening), never a filesystem root or home. The rule, its known limits and its codes are
-  design decision 11 of [`aw-bink-decoder`](../../openspec/changes/aw-bink-decoder/design.md).
+  Adventure's by a widening), that folder never a filesystem root, home or a folder holding it. The rule and
+  its known limits are design decision 11 of [`aw-bink-decoder`](../../openspec/changes/aw-bink-decoder/design.md),
+  the error codes the crate map's.
 - `guac_formats::bink` stays for now: AS.8's Bink 1 header reader (frames, size, rate, each track's rate,
   flags and id), which the transcode picks a movie's English voice with (`transcode::english_voice`). It
   reads nothing past the header and leaves with the transcode, its one caller, in the player change.
