@@ -233,13 +233,45 @@ pub fn residue(r: &mut BitReader, budget: u32) -> Result<Correction, Error> {
 
 /// Dequantisation (video1.md): every coefficient times its quantiser entry,
 /// the table indexed by SCAN position, the product wrapped to 32 bits and
-/// shifted right by 11.
-#[inline]
+/// shifted right by 11. The decoder takes [`dequantise_by_position`] since
+/// AW.262; this, the page's form, is its tests' oracle.
+#[cfg(test)]
 pub fn dequantise(c: &mut [i32; 64], q: &[u32; 64]) {
     for (k, &m) in q.iter().enumerate() {
         let p = COEF_SCAN[k] as usize;
         // Same low 32 bits as the page's unsigned multiply, read as signed.
         c[p] = c[p].wrapping_mul(m as i32) >> 11;
+    }
+}
+
+/// A quantiser table of the page's (indexed by scan position) laid out by
+/// natural position instead: entry `COEF_SCAN[k]` is the page's entry `k`.
+/// Built at compile time from the checked tables, never typed (AW.262).
+pub const fn by_position(q: &[[u32; 64]; 16]) -> [[u32; 64]; 16] {
+    let mut out = [[0u32; 64]; 16];
+    let mut t = 0;
+    while t < 16 {
+        let mut k = 0;
+        while k < 64 {
+            out[t][COEF_SCAN[k] as usize] = q[t][k];
+            k += 1;
+        }
+        t += 1;
+    }
+    out
+}
+
+/// The intra and inter quantiser tables by natural position.
+pub const INTRA_QUANT_BY_POSITION: [[u32; 64]; 16] = by_position(&super::tables::INTRA_QUANT);
+pub const INTER_QUANT_BY_POSITION: [[u32; 64]; 16] = by_position(&super::tables::INTER_QUANT);
+
+/// [`dequantise`] with a table laid out by natural position
+/// ([`by_position`]): the same product at every coefficient, as one
+/// straight pass the vectoriser takes (AW.262).
+#[inline]
+pub fn dequantise_by_position(c: &mut [i32; 64], q: &[u32; 64]) {
+    for (v, &m) in c.iter_mut().zip(q) {
+        *v = v.wrapping_mul(m as i32) >> 11;
     }
 }
 
@@ -330,6 +362,53 @@ mod tests {
 
     fn reader(bytes: &[u8]) -> BitReader<'_> {
         BitReader::new(bytes, Layer::Video1)
+    }
+
+    /// AW.262: dequantising by natural position with the permuted tables
+    /// gives what the page's scan-order form gives, for every quantiser of
+    /// both tables on 62,500 random blocks each (1,000,000 in all), the
+    /// coefficients anywhere in `i32` (so the 32-bit wrap is exercised) or
+    /// small, and on blocks of `i32::MIN`, `i32::MAX`, -1 and 1.
+    #[test]
+    fn dequantising_by_position_equals_the_scan_order_form() {
+        let mut z = 0x0262_de90_u64;
+        let mut next = || {
+            z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut v = z;
+            v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            v ^ (v >> 31)
+        };
+        let tables = [
+            (&INTRA_QUANT, &INTRA_QUANT_BY_POSITION),
+            (&INTER_QUANT, &INTER_QUANT_BY_POSITION),
+        ];
+        let mut blocks = 0u32;
+        for (scan, by_position) in tables {
+            for q in 0..16 {
+                let mut check = |c: [i32; 64]| {
+                    let (mut got, mut want) = (c, c);
+                    dequantise_by_position(&mut got, &by_position[q]);
+                    dequantise(&mut want, &scan[q]);
+                    assert_eq!(got, want, "quantiser {q}");
+                    blocks += 1;
+                };
+                for i in 0..62_500u32 {
+                    check(std::array::from_fn(|_| {
+                        let r = next();
+                        if i % 2 == 0 {
+                            r as i32
+                        } else {
+                            (r % 4096) as i32 - 2048
+                        }
+                    }));
+                }
+                for v in [i32::MIN, i32::MAX, -1, 1] {
+                    check([v; 64]);
+                }
+            }
+        }
+        assert_eq!(blocks, 2 * 16 * 62_504);
     }
 
     #[test]

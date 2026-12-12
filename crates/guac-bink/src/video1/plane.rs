@@ -8,7 +8,7 @@ use crate::error::{Error, Kind, Layer};
 
 use super::coder::Coder;
 use super::dct;
-use super::tables::{INTER_QUANT, INTRA_QUANT, RUN_SCANS, TYPE_REPEAT_LENGTHS};
+use super::tables::{RUN_SCANS, TYPE_REPEAT_LENGTHS};
 
 // The nine bundles, in refill order (video1.md, A plane).
 pub const TYPES: usize = 0;
@@ -271,7 +271,7 @@ impl PlaneState {
                         c[0] = i32::from(self.take(INTER_DC, r)?);
                         dct::coefficients(r, &mut c)?;
                         let q = r.bits(4)? as usize;
-                        dct::dequantise(&mut c, &INTER_QUANT[q]);
+                        dct::dequantise_by_position(&mut c, &dct::INTER_QUANT_BY_POSITION[q]);
                         let y = dct::idct(&c);
                         // ADD rule: the motion copy plus the IDCT, mod 256.
                         for (p, v) in tile.iter_mut().zip(y) {
@@ -508,7 +508,7 @@ impl PlaneState {
         c[0] = i32::from(self.take(INTRA_DC, r)?);
         dct::coefficients(r, &mut c)?;
         let q = r.bits(4)? as usize;
-        dct::dequantise(&mut c, &INTRA_QUANT[q]);
+        dct::dequantise_by_position(&mut c, &dct::INTRA_QUANT_BY_POSITION[q]);
         let y = dct::idct(&c);
         count!(self, |s| s.put_wrap(&y));
         Ok(y.map(|v| v as u8))
