@@ -99,7 +99,9 @@ fn every_seek_on_the_discs_places_sound_from_audio_parts_alone() {
                 match h.split_audio(i, &prefix) {
                     Ok(a) => break a,
                     Err(e) => {
-                        let total = e.needs_more().unwrap_or_else(|| panic!("{name}: {e}"));
+                        let total = e
+                            .needs_more_of_frame()
+                            .unwrap_or_else(|| panic!("{name}: {e}"));
                         assert!(
                             total as usize > have && total as usize <= frame_len,
                             "{name}: {e}"

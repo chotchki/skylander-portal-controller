@@ -4,7 +4,11 @@
 //! picture the container accepts, 1 to 4,096 a side, and any video flags),
 //! the rest as packets through `video::open` and the `VideoDecoder` trait,
 //! each with the keyframe bit its `ctl` byte gives (`common/input.rs` has
-//! the layout, `common/video.rs` the pass and what it asserts). The bound is
+//! the layout, `common/video.rs` the pass and what it asserts). The decoder
+//! opens at video flags 0 and even sides alone (video1.md, Scope: every flag
+//! bit and an odd side are refused), so a mutated head mostly reaches
+//! `open`'s refusals; the seeds hold flags 0 and even sides, and the
+//! coverage is in the packets. The bound is
 //! `video1::heap_bound`, and no decode call allocates (settled at 0): the
 //! decoder takes its whole heap at open.
 

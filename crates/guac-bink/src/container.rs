@@ -695,7 +695,9 @@ impl Header {
     /// The walk is [`split_frame`](Self::split_frame)'s, so once the prefix
     /// holds what a refusal rests on (the length words up to it) it refuses
     /// alike. A prefix ending inside the audio part answers
-    /// [`Kind::NeedMore`] naming the frame, with the prefix length it needs:
+    /// [`Kind::NeedMoreOfFrame`] naming the frame, with the length it needs
+    /// counted from the frame's first byte (never the file's, which is
+    /// [`Kind::NeedMore`]'s, so [`Error::needs_more`] answers `None` here):
     /// a length word, or the packet the last one announced with the next
     /// track's length word after it, so a caller that reads the track count's
     /// words first asks once a packet. An ask never runs past the audio part
@@ -736,7 +738,7 @@ impl Header {
         let more = |field, total: usize| {
             err(
                 field,
-                Kind::NeedMore {
+                Kind::NeedMoreOfFrame {
                     total: total as u64,
                 },
             )
@@ -1765,7 +1767,7 @@ mod tests {
             match h.split_audio(i, &frame[..have]) {
                 Ok(a) => return (a, asks, have),
                 Err(e) => {
-                    let total = e.needs_more().unwrap_or_else(|| panic!("{e}")) as usize;
+                    let total = e.needs_more_of_frame().unwrap_or_else(|| panic!("{e}")) as usize;
                     assert!(total > have && total <= frame.len(), "{e}, holding {have}");
                     assert_eq!(e.frame(), Some(i), "{e}");
                     have = total;
@@ -1822,7 +1824,7 @@ mod tests {
             };
             let e = h.split_audio(0, &frame[..n]).unwrap_err();
             assert_eq!(
-                (e.field(), e.needs_more()),
+                (e.field(), e.needs_more_of_frame()),
                 (want.0, Some(want.1)),
                 "{n} bytes"
             );
@@ -1835,7 +1837,28 @@ mod tests {
         // Frame 2, so a refusal naming frame 0 would show.
         let frame = frame_of(&h, &bytes, 2);
         let e = h.split_audio(2, &frame[..8]).unwrap_err();
-        assert_eq!((e.needs_more(), e.frame()), (Some(12), Some(2)));
+        assert_eq!((e.needs_more_of_frame(), e.frame()), (Some(12), Some(2)));
+    }
+
+    /// The split's ask counts from the frame's first byte, where
+    /// `Header::read`'s counts from the file's, and each says which: a caller
+    /// reading `needs_more` as a file prefix never gets a frame's ask.
+    #[test]
+    fn a_frames_ask_counts_from_the_frame_and_says_so() {
+        let bytes = two_track_bink2().build();
+        let h = read_ok(&bytes);
+        let frame = frame_of(&h, &bytes, 2);
+        assert!(h.frame_range(2).unwrap().start > 12);
+        let e = h.split_audio(2, &frame[..8]).unwrap_err();
+        assert_eq!(e.needs_more(), None, "{e}");
+        assert_eq!(
+            (e.kind(), e.needs_more_of_frame()),
+            (&Kind::NeedMoreOfFrame { total: 12 }, Some(12))
+        );
+        assert_eq!(
+            e.to_string(),
+            "the container's audio packet in frame 2 needs the first 12 bytes of the frame"
+        );
     }
 
     #[test]
@@ -1858,7 +1881,7 @@ mod tests {
             for n in 0..=frame.len() {
                 match h.split_audio(0, &frame[..n]) {
                     Ok(a) => panic!("{whole}: {n} bytes split into {a:?}"),
-                    Err(e) => match e.needs_more() {
+                    Err(e) => match e.needs_more_of_frame() {
                         Some(total) => assert!(n < total as usize && total as usize <= frame.len()),
                         None => {
                             assert_eq!(e, whole, "{n} bytes");

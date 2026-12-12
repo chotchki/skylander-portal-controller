@@ -5,11 +5,13 @@
 //! `cargo run -p guac-bink --features test-fixtures --example fuzz_seeds`
 //!
 //! Output lands in `crates/guac-bink/fuzz/corpus/<target>/` (gitignored), or
-//! under the directory given as the first argument. Every movie seed starts
-//! with a Bink magic, so none may ever be tracked (the game-magic guard).
-//! Each seed is read back through its target's layout and decoded through
-//! the public API once, and the counts are printed, so a seed that stopped
-//! reaching its decoder shows here.
+//! under the directory given as the first argument, replacing the `seed-*`
+//! files an earlier run left there. Every movie seed starts with a Bink
+//! magic, so none may ever be tracked (the game-magic guard). Each seed is
+//! read back through its target's layout and decoded through the public API
+//! once, and the counts are printed (refusals among them, and those after an
+//! accepted packet, the ones that could leave a trace on what follows), so a
+//! seed that stopped reaching its decoder or its refusal checks shows here.
 
 use std::path::{Path, PathBuf};
 
@@ -225,25 +227,131 @@ fn movie(
     m.build()
 }
 
+/// The movie with frame 1's first audio length word past the frame, which
+/// the split refuses naming frame 1 after frame 0 has decoded.
+fn bad_length_word(m: &[u8]) -> Vec<u8> {
+    let h = Header::read(m, m.len() as u64).unwrap();
+    assert!(!h.tracks().is_empty() && h.frame_count() > 1);
+    let at = h.frame_range(1).unwrap().start as usize;
+    let mut out = m.to_vec();
+    out[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    out
+}
+
+/// A stream with its first inter packet also sent cut in half just before
+/// it: a refusal after a decoded frame, whose trace (if it left one) the
+/// next packet shows against a decoder that never saw it.
+fn with_cut_inter(packets: &[(Vec<u8>, bool)]) -> Stream {
+    let mut out = packets.to_vec();
+    let (p, _) = &packets[1];
+    out.insert(1, (p[..p.len() / 2].to_vec(), false));
+    out
+}
+
 fn write(root: &Path, target: &str, seeds: &[Vec<u8>]) -> std::io::Result<()> {
     let dir = root.join(target);
     std::fs::create_dir_all(&dir)?;
+    // An earlier run's extra seeds would otherwise stay and be replayed;
+    // what libFuzzer grew (named by hash) stays.
+    for entry in std::fs::read_dir(&dir)? {
+        let path = entry?.path();
+        let ours = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("seed-"));
+        if ours {
+            std::fs::remove_file(path)?;
+        }
+    }
     for (i, seed) in seeds.iter().enumerate() {
         std::fs::write(dir.join(format!("seed-{i}")), seed)?;
     }
     Ok(())
 }
 
-/// Packets a video seed's decoder took, through its target's layout.
-fn decoded_video(v: input::Video<'_>) -> (usize, usize) {
+/// What a codec target's seeds reach: packets, those decoded, and refusals
+/// after a decoded packet (since open or a reset).
+#[derive(Debug, Default, Clone, Copy)]
+struct Reach {
+    packets: usize,
+    decoded: usize,
+    refused_after_one: usize,
+}
+
+impl Reach {
+    fn add(self, o: Reach) -> Reach {
+        Reach {
+            packets: self.packets + o.packets,
+            decoded: self.decoded + o.decoded,
+            refused_after_one: self.refused_after_one + o.refused_after_one,
+        }
+    }
+
+    fn line(&self, target: &str, seeds: usize) -> String {
+        format!(
+            "{target}: {seeds} seeds, {} of {} packets decoded, {} refused, {} of those after a \
+             decoded one",
+            self.decoded,
+            self.packets,
+            self.packets - self.decoded,
+            self.refused_after_one
+        )
+    }
+}
+
+/// One decoder from `video::open` fed a video seed's packets as its target
+/// feeds them; a header `open` refuses counts every packet refused.
+fn video_reach(v: input::Video<'_>) -> Reach {
     let file = input::header(v.magic, v.width, v.height, v.flags, &[]);
     let h = Header::read(&file, file.len() as u64).unwrap();
     let Ok(mut d) = video::open(&h) else {
-        return (v.packets.count(), 0);
+        return Reach {
+            packets: v.packets.count(),
+            ..Reach::default()
+        };
     };
-    v.packets.fold((0, 0), |(n, ok), (ctl, p)| {
-        (n + 1, ok + usize::from(d.decode(p, ctl & 1 == 1).is_ok()))
-    })
+    let mut r = Reach::default();
+    for (ctl, p) in v.packets {
+        r.packets += 1;
+        if d.decode(p, ctl & 1 == 1).is_ok() {
+            r.decoded += 1;
+        } else if r.decoded > 0 {
+            r.refused_after_one += 1;
+        }
+    }
+    r
+}
+
+/// What the movie target's pass reaches on a seed (fuzz_targets/movie.rs):
+/// video frames and audio packets decoded, and where and why it stopped.
+fn movie_reach(m: &[u8]) -> (usize, usize, Option<String>) {
+    let h = Header::read(m, m.len() as u64).unwrap();
+    let mut picture = video::open(&h).ok();
+    let mut tracks: Vec<_> = (0..h.tracks().len())
+        .filter_map(|k| audio::open(&h, k).ok().map(|d| (k, d)))
+        .collect();
+    let (mut frames, mut packets) = (0, 0);
+    for i in 0..h.frame_count() {
+        let r = h.frame_range(i).unwrap();
+        let parts = match h.split_frame(i, &m[r.start as usize..r.end as usize]) {
+            Ok(p) => p,
+            Err(e) => return (frames, packets, Some(e.to_string())),
+        };
+        if let Some(d) = picture.as_mut() {
+            match d.decode(parts.video(), h.is_keyframe(i) == Some(true)) {
+                Ok(_) => frames += 1,
+                Err(e) => return (frames, packets, Some(format!("frame {i}: {e}"))),
+            }
+        }
+        for (k, d) in &mut tracks {
+            let Some(p) = parts.audio(*k) else { continue };
+            match d.decode(&p, &mut Vec::new()) {
+                Ok(_) => packets += 1,
+                Err(e) => return (frames, packets, Some(format!("frame {i}: {e}"))),
+            }
+        }
+    }
+    (frames, packets, None)
 }
 
 fn main() -> std::io::Result<()> {
@@ -251,12 +359,18 @@ fn main() -> std::io::Result<()> {
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus"),
         PathBuf::from,
     );
-    let movies: Vec<Vec<u8>> = fixtures::seeds().into_iter().chain(movies()).collect();
+    // The fixtures' movies (filler for video, so a decoder refuses their
+    // frame 0), the movies of real packets, and each real one again with a
+    // split refused at frame 1.
+    let fixture = fixtures::seeds();
+    let real = movies();
+    let refused: Vec<Vec<u8>> = real.iter().map(|m| bad_length_word(m)).collect();
 
     // container: each movie whole, cut inside its last frame, and cut there
-    // with the rest of its length stated as bytes the target never holds.
+    // with the rest of its length stated as bytes the target never holds;
+    // then the refused-split movies whole.
     let mut seeds = Vec::new();
-    for m in &movies {
+    for m in fixture.iter().chain(&real) {
         let h = Header::read(m, m.len() as u64).unwrap();
         let last = h.frame_range(h.frame_count() - 1).unwrap();
         let cut = ((last.start + last.end) / 2) as usize;
@@ -268,19 +382,34 @@ fn main() -> std::io::Result<()> {
             &m[..cut],
         ));
     }
-    let read = seeds.iter().filter(|s| {
+    seeds.extend(refused.iter().map(|m| input::Container::write(0, 0, m)));
+    let (mut read, mut splits, mut split_refused) = (0, 0, 0);
+    for s in &seeds {
         let c = input::Container::read(s);
-        Header::read(c.held, c.held.len() as u64 + u64::from(c.pad)).is_ok()
-    });
+        let Ok(h) = Header::read(c.held, c.held.len() as u64 + u64::from(c.pad)) else {
+            continue;
+        };
+        read += 1;
+        for i in 0..h.frame_count() {
+            let Ok(r) = h.frame_range(i) else { continue };
+            let Some(frame) = c.held.get(r.start as usize..r.end as usize) else {
+                continue;
+            };
+            splits += 1;
+            split_refused += usize::from(h.split_frame(i, frame).is_err());
+        }
+    }
     println!(
-        "container: {} seeds, {} whose header reads",
-        seeds.len(),
-        read.count()
+        "container: {} seeds, {read} whose header reads, {split_refused} of {splits} splits refused",
+        seeds.len()
     );
     write(&root, "container", &seeds)?;
 
     // audio: every header magic at the discs' three rates and two the discs
-    // lack, mono and stereo.
+    // lack, mono and stereo; each again with the two-block packet sent 4
+    // bytes short after it, so its first block decodes and its second runs
+    // out, and the next packet shows whether the refusal left the tails and
+    // the first-block flag as they were.
     let mut seeds = Vec::new();
     for magic in input::MAGICS {
         for (rate, flags) in [
@@ -291,14 +420,20 @@ fn main() -> std::io::Result<()> {
             (8_000, 0x7000),
         ] {
             let p = params(magic, rate, flags, 4);
-            let mut s = input::Audio::write(magic, flags, rate as u16, p.largest_decoded());
-            for (ctl, packet) in track_packets(&p) {
-                input::put_packet(&mut s, ctl, &packet);
+            let packets = track_packets(&p);
+            for cut in [false, true] {
+                let mut s = input::Audio::write(magic, flags, rate as u16, p.largest_decoded());
+                for (i, (ctl, packet)) in packets.iter().enumerate() {
+                    input::put_packet(&mut s, *ctl, packet);
+                    if cut && i == 0 {
+                        input::put_packet(&mut s, 0, &packet[..packet.len() - 4]);
+                    }
+                }
+                seeds.push(s);
             }
-            seeds.push(s);
         }
     }
-    let (mut packets, mut ok) = (0, 0);
+    let mut reach = Reach::default();
     for s in &seeds {
         let a = input::Audio::read(s);
         let track = input::TrackEntry {
@@ -309,74 +444,91 @@ fn main() -> std::io::Result<()> {
         };
         let file = input::header(a.magic, 16, 16, 0, &[track]);
         let mut d = audio::open(&Header::read(&file, file.len() as u64).unwrap(), 0).unwrap();
+        let mut since_reset = 0;
         for (ctl, bytes) in a.packets {
             if ctl & 1 == 1 {
                 d.reset();
+                since_reset = 0;
             }
-            packets += 1;
-            ok += usize::from(
-                d.decode(&AudioPacket::new(bytes).unwrap(), &mut Vec::new())
-                    .is_ok(),
-            );
+            reach.packets += 1;
+            if d.decode(&AudioPacket::new(bytes).unwrap(), &mut Vec::new())
+                .is_ok()
+            {
+                reach.decoded += 1;
+                since_reset += 1;
+            } else if since_reset > 0 {
+                reach.refused_after_one += 1;
+            }
         }
     }
-    println!(
-        "audio: {} seeds, {ok} of {packets} packets decoded",
-        seeds.len()
-    );
+    println!("{}", reach.line("audio", seeds.len()));
     write(&root, "audio", &seeds)?;
 
-    // video1 and video2: each stream, and the same stream with frame 0's
-    // keyframe bit cleared (a fresh decoder's first inter frame).
+    // video1 and video2: each stream, the same stream with frame 0's
+    // keyframe bit cleared (a fresh decoder's first inter frame), and the
+    // stream with its first inter packet also sent cut in half before it.
+    let streams = |packets: &Stream| {
+        let flipped = packets
+            .iter()
+            .enumerate()
+            .map(|(i, (p, key))| (p.clone(), *key && i != 0))
+            .collect();
+        [packets.clone(), flipped, with_cut_inter(packets)]
+    };
     let mut seeds = Vec::new();
     for (w, h, packets) in bink1_streams() {
-        for flip in [false, true] {
+        for stream in streams(&packets) {
             let mut s = input::Video::write1(w, h, 0);
-            for (i, (p, key)) in packets.iter().enumerate() {
-                input::put_packet(&mut s, u8::from(*key && !(flip && i == 0)), p);
+            for (p, key) in &stream {
+                input::put_packet(&mut s, u8::from(*key), p);
             }
             seeds.push(s);
         }
     }
-    let (n, ok) = seeds
+    let reach = seeds
         .iter()
-        .map(|s| decoded_video(input::Video::read1(s)))
-        .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-    println!("video1: {} seeds, {ok} of {n} packets decoded", seeds.len());
+        .map(|s| video_reach(input::Video::read1(s)))
+        .fold(Reach::default(), Reach::add);
+    println!("{}", reach.line("video1", seeds.len()));
     write(&root, "video1", &seeds)?;
 
     let mut seeds = Vec::new();
     for (rev, w, h, vf, packets) in bink2_streams() {
-        for flip in [false, true] {
+        for stream in streams(&packets) {
             let mut s = input::Video::write2(rev, w, h, vf);
-            for (i, (p, key)) in packets.iter().enumerate() {
-                input::put_packet(&mut s, u8::from(*key && !(flip && i == 0)), p);
+            for (p, key) in &stream {
+                input::put_packet(&mut s, u8::from(*key), p);
             }
             seeds.push(s);
         }
     }
-    let (n, ok) = seeds
+    let reach = seeds
         .iter()
-        .map(|s| decoded_video(input::Video::read2(s)))
-        .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-    println!("video2: {} seeds, {ok} of {n} packets decoded", seeds.len());
+        .map(|s| video_reach(input::Video::read2(s)))
+        .fold(Reach::default(), Reach::add);
+    println!("{}", reach.line("video2", seeds.len()));
     write(&root, "video2", &seeds)?;
 
-    // movie: the files themselves.
-    let split = movies.iter().filter(|m| {
-        let h = Header::read(m, m.len() as u64).unwrap();
-        h.frames().all(|f| {
-            let f = f.unwrap();
-            h.split_frame(f.index, &m[f.range.start as usize..f.range.end as usize])
-                .is_ok()
-        })
-    });
+    // movie: the fixtures' movies decode nothing (a decoder refuses frame 0,
+    // which ends the pass) but are its only seeds whose picture decoder
+    // refuses a packet; the refused copies reach its stop at a refused split.
+    let seeds: Vec<Vec<u8>> = fixture.into_iter().chain(real).chain(refused).collect();
+    let (mut frames, mut packets, mut stopped) = (0, 0, 0);
+    for (i, m) in seeds.iter().enumerate() {
+        let (f, p, stop) = movie_reach(m);
+        let magic = String::from_utf8_lossy(&m[..4]).into_owned();
+        let end = stop.as_deref().unwrap_or("the end");
+        println!("  movie seed-{i} ({magic}): {f} frames, {p} audio packets, stopped at {end}");
+        frames += f;
+        packets += p;
+        stopped += usize::from(stop.is_some());
+    }
     println!(
-        "movie: {} seeds, {} split whole",
-        movies.len(),
-        split.count()
+        "movie: {} seeds, {frames} video frames and {packets} audio packets decoded, {stopped} \
+         stopped by a refusal",
+        seeds.len()
     );
-    write(&root, "movie", &movies)?;
+    write(&root, "movie", &seeds)?;
     println!("written under {}", root.display());
     Ok(())
 }
