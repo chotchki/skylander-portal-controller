@@ -89,11 +89,17 @@ A page is right when the decoder written from it agrees with a reference on real
 | Reference | Covers | How exact a match is asked for |
 |---|---|---|
 | Stock FFmpeg (`/opt/homebrew/bin/ffmpeg`) | Bink 1 video, every audio track of both families | video byte for byte; audio by the pass in [audio.md](audio.md#what-was-checked), which decides (in short: equal sample counts, floats within a bound scaled by the track's peak and looser at the first samples of a track's first block and of the first block after a reset, every value within 1 as 16-bit) |
-| A librempeg build outside the tree | Bink 2 revisions `g` and `i` | byte for byte with two of its three known faults reproduced behind test-only switches: 343 of the 344 files, 410,629 frames. As it is, NOT a measure of `g` or of 1024×576 `i` (below); RAD decides each faulted rule. NO measure of revision `f`, keyframes included: as it is it equals the decoder on 133 of the 149 `f` keyframes, and on all 149 with its two keyframe faults reproduced |
+| A librempeg build outside the tree | Bink 2 revisions `g` and `i` | byte for byte with two of its three known faults reproduced behind test-only switches: 343 of the 344 files, 410,629 frames. As it is, NOT a measure of `g` or of 1024×576 `i` (below); RAD decides each faulted rule. NO measure of revision `f`, keyframes included: as it is it equals the decoder on 133 of the 149 `f` keyframes (all 149 with its two keyframe faults reproduced) and on 1,240 of the 19,767 inter frames, 45 of them outside the six placeholders |
 | RAD's own Video Tools under Wine | any file, in RGB only | pixel for pixel, our planes put through [colour.md](colour.md)'s arithmetic (equality since openspec AW.55); the measure of revision `f`, 19,916 of 19,916 frames equal (openspec AW.186) |
 
-librempeg is NOT a measure everywhere. On revision `f` it is none at all, keyframes included: it diverges on every
-inter frame (openspec AW.2) and is one level off RAD in 1 or 2 samples on 16 of the 149 keyframes, through its float
+librempeg is NOT a measure everywhere. On revision `f` it is none at all, keyframes included. Its inter frames leave
+RAD through two faults in residual blocks ([video2f.md](video2f.md) section 11, openspec AW.56), and a frame it gets
+wrong is the reference for the rest of its run. Counted 2026-12-11 over all 18 `f` files, the reference as it is
+against our decoder as it ships (whose frames equal RAD's on all 19,916, openspec AW.186): it equals ours on 1,240 of
+the 19,767 inter frames, 1,195 of them in the six placeholders (`sky1_outro`'s still text 1,050, the five 32×32 files
+145) and 45 of the 18,572 in the 12 files with real pictures, every one before the first differing frame of its run
+(`clarify-5/fcount.log` in the research folder's `bink-ref/notes/`). In a sampled run `fmv12a` falls to 25.5 dB by
+frame 299 (openspec AW.2). On keyframes it is one level off RAD in 1 or 2 samples on 16 of the 149, through its float
 arithmetic, which [video2f.md](video2f.md) section 11 pins (a dequantiser order and fused multiply-adds, both needed:
 with both reproduced the decoder equals it on all 149 keyframes, with neither on 133), so RAD alone decides `f`. On
 `g` and `i` it has three faults, each pinned by experiment in [video2.md](video2.md)'s verification record. It

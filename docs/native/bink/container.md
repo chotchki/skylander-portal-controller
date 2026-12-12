@@ -15,6 +15,14 @@ Track ids, 2026-12-11: `[probe:trackids]` the ids in the walk by first bytes (`b
 samples of different content (`shortdup.py` and `shortdup.log`, same folder); `[probe:rad-noid0]` the
 research folder's `REFERENCE.md`, "Two Swap Force Bink 1 files RAD can't convert" (2026-12-10);
 `[probe:rad-end]` is [audio.md](audio.md#what-was-checked)'s, RAD's converter on six tracks.
+`[mercs2:audio]` the `SPEC-audio.md` the MIT crate `mercs2_bink` 0.1.1 ships, its authors' description of
+RAD's own 32-bit Bink 1 DLL (the `binkw32.dll` of Mercenaries 2's PC install), read for its text alone, its
+source code never opened. `[probe:rad-dupid]` (2026-12-11) RAD's converter, a WAV asked for as in
+`[probe:rad-end]`, on four movies built by the crate's own writers (synthetic Bink 1, no game bytes, 40
+frames; every track mono 48 kHz, each block a DC level of its own plus a slope, each track offset from the
+others, so a sample names its track): track ids 0, 0; 0, 0, 0; 0, 0, 7; and 1, 0. Script `rad-wav5.sh`,
+`analyze5.py` and the logs in `bink-ref/notes/clarify-5/`. `[probe:discs_seek]` the fuzz lane's disc test
+[`tests/discs_seek.rs`](../../../crates/guac-bink/tests/discs_seek.rs) (2026-12-11, openspec AW.183).
 
 ## Header
 
@@ -49,15 +57,22 @@ A track's id is the game's language key, not its position. The game asks for a t
 keeps both.
 
 Asked for an id, a reader takes the FIRST track in header order that carries it, and a file that repeats
-an id is read whole, not refused. That is OUR reader's rule: no source says which track RAD takes
-([OPEN](#open)), and FFmpeg checks nothing here, giving every track its own stream with the id copied, so
-a repeated id yields two streams that each decode their own samples `[ffmpeg:bink.c demuxer]`
-`[probe:dupid]`. The later track stays readable by its position. What the discs show `[probe:trackids]`:
+an id is read whole, not refused. That is OUR reader's rule, taken from RAD's DLL: for each id a game asks
+for, its open lists the first track whose id equals it `[mercs2:audio]` (section 3.2). RAD's converter
+takes the LAST track carrying the id instead. Two id-0 tracks give a WAV of the second's samples, three of
+the third's and ids 0, 0, 7 of the second's, so it's the last track with the id and not the last track:
+every one of each WAV's 64,000 samples is within 1 of that track's, and no other track of the movie matches
+more than 66 `[probe:rad-dupid]`. A game asks the DLL for its track, never the converter, so the reader
+follows the DLL. Which one the games' own PS3 library takes isn't measured; on the discs the two RAD
+programs never part (the first bullet below). FFmpeg checks nothing here, giving every track its own
+stream with the id copied, so a repeated id yields two streams that each decode their own samples
+`[ffmpeg:bink.c demuxer]` `[probe:dupid]`. The later track stays readable by its position. What the discs
+show `[probe:trackids]`:
 
 - no file repeats an id (487 of the 495 have sound, 298 more than one track, up to 15);
 - 38 don't put id 0 first: there position 0 holds another id. RAD's converter writes the id-0 track
   wherever it sits (Trap Team's `darkexp.mov` keeps id 0 last, at position 12 of 13: RAD's WAV is that
-  track) `[probe:rad-end]`;
+  track) `[probe:rad-end]`, as on a built movie with ids 1, 0 (the second track's) `[probe:rad-dupid]`;
 - 2 have no id 0 at all, Swap Force's `archives/fg2_outro_town_state9.bk2` (one track, id 5) and
   `archives/fg4_outro_town_state10.bk2` (one track, id 1). RAD's converter stops on "Error opening the
   audio input file." on both, even when writing pictures only `[probe:rad-noid0]`.
@@ -111,6 +126,19 @@ packet of a track is long (36,480 samples at 48,000 Hz, 34,560 at 44,100) and th
 it and plays the samples in order from time 0, and never pairs a frame's audio with that frame's
 picture.
 
+Our reader takes a frame's audio packets from a PREFIX of the frame, walking the length words alone: track
+by track a length word, then the packet it announces, stopping at the video packet's first byte
+(`Header::split_audio`). That is OUR reader's rule, not the format's, which only puts the packets first:
+it's how a player places a track's sound after a seek ([audio.md](audio.md#after-a-seek)) without reading
+a picture. A prefix ending inside the audio part is answered with what to read next, counted from the
+FRAME's first byte, never the file's: the next length word, or the packet the last word announced with the
+next track's word after it, never past the audio part or the frame. Once a prefix holds the length words a
+refusal rests on it refuses as the whole frame would ([What a reader refuses](#what-a-reader-refuses)). On
+the discs the audio parts of all 569,841 frames come to 1,802,591,908 bytes, 8.7% of the frames'
+20,820,458,176 `[probe:discs_seek]`. The walk reads each earlier track's packet to reach track `k`'s word; a
+reader after one track's clock alone may skip those packets by their length words instead, which the
+layout allows and `split_audio` doesn't do.
+
 ## Time
 
 The rate is constant. Frame `i` is shown at `i` · denominator / numerator seconds and the movie ends at
@@ -145,9 +173,6 @@ bytes.
 
 ## OPEN
 
-- OPEN: which track RAD takes when two tracks carry the id asked for: the first in header order, the
-  last or neither. No disc file repeats an id `[probe:trackids]`, so the discs don't need it, and the
-  first-in-header-order rule above is ours. A movie built by the crate's own writer (as AW.58's were) with
-  two id-0 tracks of plainly different content (one silent, one a loud tone), through RAD's converter,
-  settles it, since the converter reads the id-0 track: the WAV holds one of the two, or the converter
-  stops on an error box.
+Nothing. The one line here asked which track RAD takes when two carry the id asked for; settled
+2026-12-11 under [Header](#header): its converter takes the last and its DLL the first, which our reader
+follows `[probe:rad-dupid]` `[mercs2:audio]`.
