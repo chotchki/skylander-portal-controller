@@ -37,15 +37,17 @@ fn dump_dirs() -> Vec<PathBuf> {
 /// Bink 1 pictures (AW.10) and every audio track (AW.9) must equal their
 /// reference, and Bink 2 `g` and `i` pictures (AW.11, AW.12), decoded with the
 /// reference's V14 and V18 faults reproduced as `tests/discs_video2.rs` does,
-/// must equal it byte for byte (AW.165; `KB2f` answers unsupported until
-/// AW.14).
+/// must equal it byte for byte (AW.165).
 ///
-/// The one Bink 2 difference that prints for RAD to judge instead
-/// ([`VideoReport::for_rad`](guac_bink::harness::VideoReport::for_rad)) is
+/// The Bink 2 differences that print for RAD to judge instead
+/// ([`VideoReport::for_rad`](guac_bink::harness::VideoReport::for_rad)) are
 /// on a picture the reference misreads, by video2.md's condition (a one-slice
-/// `g` picture, 6.1, 6.3 and V8), or past a `KB2f` keyframe once AW.14 lands.
-/// Any other difference fails, one the decoder as it ships would leave to RAD
-/// included, and so does a crash, a short or long stream or a shape.
+/// `g` picture, 6.1, 6.3 and V8), and any on a `KB2f` movie (AW.14), of any
+/// size and at any frame: the reference is no measure of revision `f`
+/// (video2f.md 11), RAD's frames are, and `tests/discs_video2.rs` judges every
+/// `f` frame by them. Any other difference fails, one the decoder as it ships
+/// would leave to RAD included, and so does a crash, a short or long stream or
+/// a shape.
 #[test]
 #[ignore = "reads every Bink file under GUAC_DUMP_DIRS and runs the references"]
 fn every_bink_file_answers_the_harness() {
@@ -67,11 +69,11 @@ fn every_bink_file_answers_the_harness() {
             let v = harness::compare_video_like_the_reference(&file.path, &opts);
             let no_key =
                 matches!(&v.outcome, VideoOutcome::NoReference(w) if w.starts_with(BINK2_KEY));
-            let misread = matches!(
+            let rads = matches!(
                 v.measure(),
-                Some(Measure::Rad(NoMeasure::OneSliceG) | Measure::KeyframesOnly)
+                Some(Measure::Rad(NoMeasure::OneSliceG | NoMeasure::RevisionF))
             );
-            if v.for_rad() && misread {
+            if v.for_rad() && rads {
                 for_rad.push(v.line(&name));
             } else if !(matches!(v.verdict(), Verdict::Equal | Verdict::Unsupported)
                 || (no_key && !key_set))

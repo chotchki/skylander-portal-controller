@@ -1548,39 +1548,40 @@ fn what_the_decoders_refuse_comes_back_named() {
     assert!(names.is_empty(), "left behind: {names:?}");
 }
 
-/// Revision `f`, the one Bink 2 revision `video::open` still refuses (its
-/// decoder is openspec AW.14's): the refusal reaches `convert`'s error by
-/// its full name, an earlier file under the output's name is kept and
-/// nothing else is left. When `f` opens this fails at its first check, so
-/// it can't go dead the way the `KB2i` check did at the Bink 2 merge: move
-/// it to a pair `video::open` still refuses, or drop it (AW.216).
+/// A Bink 2 revision no disc carries, `j`, now that `f`, `g` and `i` open
+/// (openspec AW.14): refused by name as the container reads its header,
+/// ahead of `video::open`'s last arm, which refuses the same pair (AW.86).
+/// The refusal reaches `convert`'s error by its full name, an earlier file
+/// under the output's name is kept and nothing else is left (AW.216; the
+/// `KB2f` this built opens since the revision `f` merge).
 #[test]
 fn a_bink_2_revision_with_no_decoder_is_refused_by_name_and_leaves_an_earlier_file() {
-    const NAME: &str = "Bink 2 revision f video, not written yet";
-    let kb2f = Movie::new(Family::Bink2, b'f', W, H)
+    let kb2j = Movie::new(Family::Bink2, b'j', W, H)
         .video_flags(0x10)
         .frame(FrameSpec::new(true, vec![], vec![0; 4]))
         .build();
-    let h = Header::read(&kb2f, kb2f.len() as u64).unwrap();
-    let Err(want) = video::open(&h) else {
-        panic!("KB2f opens now (AW.14): move this check to a pair video::open refuses, or drop it")
-    };
+    let want = Header::read(&kb2j, kb2j.len() as u64)
+        .expect_err("KB2j opens now: move this check to a pair the crate still refuses");
+    assert_eq!(
+        want.kind(),
+        &guac_bink::Kind::UnsupportedRevision {
+            family: Family::Bink2,
+            revision: b'j'
+        }
+    );
     let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("kb2f.bk2");
-    std::fs::write(&input, &kb2f).unwrap();
-    let y4m = tmp.path().join("kb2f.y4m");
+    let input = tmp.path().join("kb2j.bk2");
+    std::fs::write(&input, &kb2j).unwrap();
+    let y4m = tmp.path().join("kb2j.y4m");
     std::fs::write(&y4m, b"earlier y4m").unwrap();
     let e = convert(&request(&input, Some(y4m.clone()), None)).unwrap_err();
-    assert!(e.to_string().ends_with(&format!("({NAME})")), "{e}");
+    assert!(e.to_string().ends_with("(Bink 2 revision j)"), "{e}");
     match e {
-        ExtractError::BinkRefused { source, .. } => {
-            assert_eq!(source, want);
-            assert_eq!(source.kind(), &guac_bink::Kind::Unsupported(NAME));
-        }
+        ExtractError::BinkRefused { source, .. } => assert_eq!(source, want),
         other => panic!("{other}"),
     }
     assert_eq!(std::fs::read(&y4m).unwrap(), b"earlier y4m");
-    assert_eq!(listing(tmp.path()), ["kb2f.bk2", "kb2f.y4m"]);
+    assert_eq!(listing(tmp.path()), ["kb2j.bk2", "kb2j.y4m"]);
 }
 
 /// Each frame's keyframe bit off the index reaches the Bink 2 decoder (design

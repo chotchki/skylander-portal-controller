@@ -1,7 +1,7 @@
 //! The video decoders' seam: one trait, and [`open`] handing a header to the
-//! decoder its family and revision need: Bink 1 `i` and Bink 2 `g` and `i`
-//! open, Bink 2 `f` is refused by name ([`Kind::Unsupported`]) until its
-//! decoder lands (AW.14). The match arms in `opener` are the list.
+//! decoder its family and revision need: Bink 1 `i` and Bink 2 `f`, `g` and
+//! `i` open; every other pair is the container's refusal, which `opener`'s
+//! last arm repeats. The match arms in `opener` are the list.
 
 use crate::container::Header;
 use crate::error::{Error, Family, Kind, Layer};
@@ -37,8 +37,9 @@ pub trait VideoDecoder: Send {
     fn decode(&mut self, packet: &[u8], keyframe: bool) -> Result<&Frame, Error>;
 }
 
-/// The decoder for this header's family and revision, or [`Kind::Unsupported`]
-/// naming the one that isn't written yet.
+/// The decoder for this header's family and revision, or the decoder's own
+/// refusal of the header by name ([`Kind::Unsupported`]: an alpha plane, a
+/// revision `f` size that needs padding).
 pub fn open(header: &Header) -> Result<Box<dyn VideoDecoder>, Error> {
     opener(header.family(), header.revision())?(header)
 }
@@ -50,23 +51,22 @@ type Opener = fn(&Header) -> Result<Box<dyn VideoDecoder>, Error>;
 /// the refusal. Apart from `open` so a test reaches the last arm, which no
 /// header reaches (the container refuses those revisions first).
 fn opener(family: Family, revision: u8) -> Result<Opener, Error> {
-    let (layer, what) = match (family, revision) {
-        (Family::Bink1, b'i') => return Ok(crate::video1::open),
-        (Family::Bink2, b'f') => (Layer::Video2, "Bink 2 revision f video, not written yet"),
-        (Family::Bink2, b'g' | b'i') => return Ok(crate::video2::open),
+    match (family, revision) {
+        (Family::Bink1, b'i') => Ok(crate::video1::open),
+        (Family::Bink2, b'f') => Ok(crate::video2::revf::open),
+        (Family::Bink2, b'g' | b'i') => Ok(crate::video2::open),
         (family, revision) => {
             let layer = match family {
                 Family::Bink1 => Layer::Video1,
                 Family::Bink2 => Layer::Video2,
             };
-            return Err(Error::new(
+            Err(Error::new(
                 layer,
                 "revision",
                 Kind::UnsupportedRevision { family, revision },
-            ));
+            ))
         }
-    };
-    Err(Error::new(layer, "decoder", Kind::Unsupported(what)))
+    }
 }
 
 #[cfg(test)]
@@ -77,27 +77,17 @@ mod tests {
     use crate::video1::writer::{Block, Picture, PlaneSpec};
     use crate::video2::writer::{FrameSpec as Frame2, MbSpec};
 
-    /// What `open` does with one (family, revision) pair.
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    enum Outcome {
-        /// Its decoder opens and decodes a keyframe built by that family's writer.
-        Opens,
-        /// Refused by name: the layer and the start of the name.
-        NotWritten(Layer, &'static str),
-    }
+    use crate::video2::revf::writer::{FrameSpec as FrameF, MbSpec as MbF, PlaneSpec as PlaneF};
 
-    /// Every pair the container reads a header for, with its outcome (AW.86).
-    /// Every other pair is the last arm's: `UnsupportedRevision` in its
-    /// family's layer.
-    const TABLE: [(Family, u8, Outcome); 4] = [
-        (Family::Bink1, b'i', Outcome::Opens),
-        (
-            Family::Bink2,
-            b'f',
-            Outcome::NotWritten(Layer::Video2, "Bink 2 revision f"),
-        ),
-        (Family::Bink2, b'g', Outcome::Opens),
-        (Family::Bink2, b'i', Outcome::Opens),
+    /// Every pair the container reads a header for (AW.86), each opening a
+    /// decoder that decodes a keyframe built by its writer, with the luma
+    /// sample at (0, 0) that keyframe gives. Every other pair is the last
+    /// arm's: `UnsupportedRevision` in its family's layer.
+    const TABLE: [(Family, u8, u8); 4] = [
+        (Family::Bink1, b'i', 77),
+        (Family::Bink2, b'f', 138),
+        (Family::Bink2, b'g', 128),
+        (Family::Bink2, b'i', 128),
     ];
 
     fn family_layer(family: Family) -> Layer {
@@ -108,8 +98,11 @@ mod tests {
     }
 
     /// A one-frame movie of the pair and its keyframe's video packet, built by
-    /// the family's writer: Bink 1 a 16 by 16 picture filled with 77 in luma,
-    /// Bink 2 `g` and `i` one flat 32 by 32 macroblock.
+    /// the family's writer: Bink 1 a 16 by 16 picture filled with 77 in luma;
+    /// Bink 2 one 32 by 32 macroblock, `g` and `i` flat at DC 1024 (128),
+    /// `f` with luma levels 0 and a slice-start value of 8 (8 levels at q 8's
+    /// DC scale of 10 on 1024: DC 1104, 138, video2f.md 5.4), so a `g` decoder refuses `f`'s packet (no flag 13)
+    /// and `f`'s refuses theirs (flag 13 is no `f` flag).
     fn keyframe_movie(family: Family, rev: u8) -> Vec<u8> {
         let (w, h, flags, packet) = match family {
             Family::Bink1 => {
@@ -120,8 +113,20 @@ mod tests {
                 };
                 (16, 16, 0, crate::video1::writer::packet(16, 16, &pic))
             }
-            // No decoder to feed: a packet of one zero word.
-            Family::Bink2 if rev == b'f' => (32, 32, 0x10, vec![0; 4]),
+            Family::Bink2 if rev == b'f' => {
+                let y = PlaneF {
+                    start: 8,
+                    ..PlaneF::dc(8, &[0; 16])
+                };
+                let mb = MbF::Intra([y, PlaneF::dc(8, &[0; 4]), PlaneF::dc(8, &[0; 4])]);
+                let f = FrameF::new(0xc000, vec![mb]);
+                (
+                    32,
+                    32,
+                    0x10,
+                    crate::video2::revf::writer::packet(32, 32, true, &f),
+                )
+            }
             Family::Bink2 => {
                 let flags = 0x2000 | u32::from(rev == b'i') << 17;
                 let f = Frame2::new(flags, vec![MbSpec::flat(0, 0, 0, 0)]);
@@ -148,7 +153,7 @@ mod tests {
                     rev as char
                 );
                 let got = opener(family, rev);
-                let Some(&(_, _, outcome)) = row else {
+                let Some(&(_, _, luma)) = row else {
                     let Err(e) = got else {
                         panic!("{family:?} {} opened", rev as char)
                     };
@@ -163,38 +168,24 @@ mod tests {
                     );
                     continue;
                 };
+                assert!(got.is_ok(), "{family:?} {}", rev as char);
                 // Through a header the container read, as a caller meets it.
                 let bytes = keyframe_movie(family, rev);
                 let header = Header::read(&bytes, bytes.len() as u64).unwrap();
                 let r = header.frame_range(0).unwrap();
-                let parts = header.split_frame(0, &bytes[r.start as usize..r.end as usize]);
-                match (outcome, open(&header)) {
-                    (Outcome::Opens, Ok(mut d)) => {
-                        assert!(got.is_ok(), "{family:?} {}", rev as char);
-                        let parts = parts.unwrap();
-                        let f = d
-                            .decode(parts.video(), true)
-                            .unwrap_or_else(|e| panic!("{family:?} {}: {e}", rev as char));
-                        assert_eq!(
-                            (f.width(), f.height()),
-                            (header.width() as usize, header.height() as usize)
-                        );
-                        if family == Family::Bink1 {
-                            assert_eq!(f.y().row(0)[0], 77);
-                        }
-                    }
-                    (Outcome::NotWritten(layer, name), Err(e)) => {
-                        assert_eq!(e.layer(), layer);
-                        assert_eq!(e.field(), "decoder");
-                        match e.kind() {
-                            Kind::Unsupported(what) => assert!(what.starts_with(name), "{what}"),
-                            k => panic!("{k:?}"),
-                        }
-                        assert_eq!(got.err().map(|g| g.to_string()), Some(e.to_string()));
-                    }
-                    (want, Ok(_)) => panic!("{family:?} {}: opened, wanted {want:?}", rev as char),
-                    (want, Err(e)) => panic!("{family:?} {}: {e}, wanted {want:?}", rev as char),
-                }
+                let parts = header
+                    .split_frame(0, &bytes[r.start as usize..r.end as usize])
+                    .unwrap();
+                let mut d =
+                    open(&header).unwrap_or_else(|e| panic!("{family:?} {}: {e}", rev as char));
+                let f = d
+                    .decode(parts.video(), true)
+                    .unwrap_or_else(|e| panic!("{family:?} {}: {e}", rev as char));
+                assert_eq!(
+                    (f.width(), f.height()),
+                    (header.width() as usize, header.height() as usize)
+                );
+                assert_eq!(f.y().row(0)[0], luma, "{family:?} {}", rev as char);
             }
         }
     }

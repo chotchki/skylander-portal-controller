@@ -94,11 +94,44 @@ pub struct BlockView<'a> {
 /// flags' low byte). New pixels come from DCs alone, so the order among
 /// blocks doesn't matter.
 pub fn smooth(plane: &mut [u8], stride: usize, b: &BlockView<'_>, thr: i32) {
-    let flat = |i: usize| b.intra[i] && b.n[i] == 0;
+    smooth_with(plane, stride, b, thr, blend_surface);
+}
+
+/// 15.3's `filter_b_weight` blend of a grid `g[row][col]` into the 8 by 8
+/// block at `block[0]` with `stride`.
+fn blend_surface(g: &[[i32; 3]; 3], block: &mut [u8], stride: usize) {
     let blend = |v: i32, lo: i32, hi: i32, k: usize| {
         v + ((i32::from(FILTER_B_WEIGHT[k]) * (lo - v)) >> 7)
             + ((i32::from(FILTER_B_WEIGHT[7 - k]) * (hi - v)) >> 7)
     };
+    // Horizontal first; vertical first misses 4 % of pixels [byroredux:P24].
+    let mut row = [[0i32; 8]; 3];
+    for (r, rr) in row.iter_mut().enumerate() {
+        for (k, v) in rr.iter_mut().enumerate() {
+            *v = blend(g[r][1], g[r][0], g[r][2], k);
+        }
+    }
+    for py in 0..8 {
+        let line = &mut block[py * stride..][..8];
+        for (k, px) in line.iter_mut().enumerate() {
+            *px = clip8((blend(row[1][k], row[0][k], row[2][k], py) + 4) >> 3);
+        }
+    }
+}
+
+/// 15.3's choice of blocks and their grids, which revision `f` shares with
+/// a surface of its own (video2f.md 7.1): for every flat block, `surface`
+/// gets the 3 by 3 grid `g[row][col]` of DCs (rows above, own, below; columns
+/// left, own, right) and writes the block, whose top-left pixel is the
+/// slice's first byte, at `stride`.
+pub fn smooth_with(
+    plane: &mut [u8],
+    stride: usize,
+    b: &BlockView<'_>,
+    thr: i32,
+    mut surface: impl FnMut(&[[i32; 3]; 3], &mut [u8], usize),
+) {
+    let flat = |i: usize| b.intra[i] && b.n[i] == 0;
     for by in 0..b.bh {
         for bx in 0..b.bw {
             let me = by * b.bw + bx;
@@ -124,19 +157,7 @@ pub fn smooth(plane: &mut [u8], stride: usize, b: &BlockView<'_>, thr: i32) {
                 g[0][col] = usable(x + dx, y - 1).unwrap_or(v);
                 g[2][col] = usable(x + dx, y + 1).unwrap_or(v);
             }
-            // Horizontal first; vertical first misses 4 % of pixels [byroredux:P24].
-            let mut row = [[0i32; 8]; 3];
-            for (r, rr) in row.iter_mut().enumerate() {
-                for (k, v) in rr.iter_mut().enumerate() {
-                    *v = blend(g[r][1], g[r][0], g[r][2], k);
-                }
-            }
-            for py in 0..8 {
-                let line = &mut plane[(8 * by + py) * stride + 8 * bx..][..8];
-                for (k, px) in line.iter_mut().enumerate() {
-                    *px = clip8((blend(row[1][k], row[0][k], row[2][k], py) + 4) >> 3);
-                }
-            }
+            surface(&g, &mut plane[8 * by * stride + 8 * bx..], stride);
         }
     }
 }
@@ -404,12 +425,18 @@ mod tests {
 
     #[test]
     fn the_smoother_leaves_blocks_with_ac_and_non_intra_neighbours_alone() {
-        let dc = [1024, 2047, 1024, 1024];
+        // Block 3, not intra, at a DC under the threshold from block 2's and
+        // its pixels at 200, where no flat surface through these DCs lands:
+        // smoothed, or used as block 2's neighbour, it would show.
+        let dc = [1024, 2047, 1024, 1088];
         let intra = [true, true, true, false];
         let n = [0u8, 3, 0, 0];
         let vz = |_: usize, _: usize| [0, 0];
         let v = view(2, 2, &intra, &n, &dc, &vz);
         let mut p = flat_plane(2, 2, &dc);
+        for y in 8..16 {
+            p[y * 16 + 8..y * 16 + 16].fill(200);
+        }
         let before = p.clone();
         smooth(&mut p, 16, &v, 8 * 255);
         // Block 1 has AC: not flat, untouched; its DC 2047 isn't usable by

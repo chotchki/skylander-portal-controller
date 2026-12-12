@@ -151,18 +151,19 @@ impl Codes {
     }
 }
 
-/// Section 15.2's per-block state of one plane, frame-wide.
+/// Section 15.2's per-block state of one plane, frame-wide (revision `f`'s
+/// too, video2f.md 7).
 #[derive(Debug, Clone)]
-struct Blocks {
-    bw: usize,
-    bh: usize,
-    intra: Vec<bool>,
-    n: Vec<u8>,
-    dc: Vec<i32>,
+pub(super) struct Blocks {
+    pub(super) bw: usize,
+    pub(super) bh: usize,
+    pub(super) intra: Vec<bool>,
+    pub(super) n: Vec<u8>,
+    pub(super) dc: Vec<i32>,
 }
 
 impl Blocks {
-    fn new(bw: usize, bh: usize) -> Blocks {
+    pub(super) fn new(bw: usize, bh: usize) -> Blocks {
         Blocks {
             bw,
             bh,
@@ -201,7 +202,7 @@ struct Row {
 
 /// Internal plane order is the coding order: Y, C1 (Cr), C2 (Cb). A frame
 /// holds Y, U, V, so C1 is its plane 2 and C2 its plane 1 (section 4).
-const FRAME_PLANE: [usize; 3] = [0, 2, 1];
+pub(super) const FRAME_PLANE: [usize; 3] = [0, 2, 1];
 
 /// Everything sized by the picture, allocated on the first decode so that
 /// opening a decoder costs nothing (a hostile header can't make `open` big).
@@ -234,19 +235,10 @@ struct State {
 
 impl State {
     fn new(geo: &Geometry) -> State {
-        let frame = || {
-            let (cw, ch) = (geo.width.div_ceil(2), geo.height.div_ceil(2));
-            let chroma = || Plane::padded(cw, ch, geo.pw / 2, geo.ph / 2);
-            Frame::new(
-                Plane::padded(geo.width, geo.height, geo.pw, geo.ph),
-                chroma(),
-                chroma(),
-            )
-        };
         let (lw, lh) = (geo.pw / 8, geo.ph / 8);
         State {
-            cur: frame(),
-            prev: frame(),
+            cur: padded_frame(geo),
+            prev: padded_frame(geo),
             blocks: [
                 Blocks::new(lw, lh),
                 Blocks::new(lw / 2, lh / 2),
@@ -584,12 +576,165 @@ impl Decoder {
 }
 
 /// The plane data of a frame, by internal plane.
-fn plane(f: &Frame, p: usize) -> &[u8] {
+pub(super) fn plane(f: &Frame, p: usize) -> &[u8] {
     f.planes()[FRAME_PLANE[p]].data()
 }
 
-fn plane_mut(f: &mut Frame, p: usize) -> &mut [u8] {
+pub(super) fn plane_mut(f: &mut Frame, p: usize) -> &mut [u8] {
     f.planes_mut()[FRAME_PLANE[p]].data_mut()
+}
+
+/// Section 4: all three planes kept at the padded size, since the padding is
+/// decoded, filtered and read by motion, with the visible size the picture's.
+pub(super) fn padded_frame(geo: &Geometry) -> Frame {
+    let (cw, ch) = (geo.width.div_ceil(2), geo.height.div_ceil(2));
+    let chroma = || Plane::padded(cw, ch, geo.pw / 2, geo.ph / 2);
+    Frame::new(
+        Plane::padded(geo.width, geo.height, geo.pw, geo.ph),
+        chroma(),
+        chroma(),
+    )
+}
+
+/// Block `b` (coding order) of plane `p`: its index in a macroblock's
+/// scratch arrays (Y 0-15, C1 16-19, C2 20-23) and its column and row in the
+/// macroblock's block grid (section 4).
+pub(super) fn local(p: usize, b: usize) -> (usize, usize, usize) {
+    if p == 0 {
+        let pos = usize::from(LUMA_BLOCK_POS[b]);
+        (b, pos & 3, pos >> 2)
+    } else {
+        (12 + 4 * p + b, b & 1, b >> 1)
+    }
+}
+
+/// Sections 13.5 and 13.6 for quadrant `k` of macroblock (`mbx`, `mby`):
+/// its 16 by 16 luma and two 8 by 8 chroma predictions from `src` into `dst`,
+/// with the vector `(mx, my)` in half luma pels already edge-adjusted (13.4).
+/// Revision `f` shares it (video2f.md 6.3).
+pub(super) fn compensate_quadrant(
+    src: &Frame,
+    dst: &mut Frame,
+    mbx: usize,
+    mby: usize,
+    k: usize,
+    mx: i64,
+    my: i64,
+) {
+    let x0 = 32 * mbx + 16 * (k & 1);
+    let y0 = 32 * mby + 16 * (k >> 1);
+    let ys = src.planes()[0].stride();
+    let yrows = src.planes()[0].rows();
+    motion::luma(
+        &mut plane_mut(dst, 0)[y0 * ys + x0..],
+        ys,
+        plane(src, 0),
+        ys,
+        yrows,
+        x0 as i64 + (mx >> 1),
+        y0 as i64 + (my >> 1),
+        mx & 1 == 1,
+        my & 1 == 1,
+    );
+    let (cx0, cy0) = (16 * mbx + 8 * (k & 1), 16 * mby + 8 * (k >> 1));
+    for (p, &fp) in FRAME_PLANE.iter().enumerate().skip(1) {
+        let cs = src.planes()[fp].stride();
+        let crows = src.planes()[fp].rows();
+        motion::chroma(
+            &mut plane_mut(dst, p)[cy0 * cs + cx0..],
+            cs,
+            plane(src, p),
+            cs,
+            crows,
+            cx0 as i64 + (mx >> 2),
+            cy0 as i64 + (my >> 2),
+            (mx & 3) as i32,
+            (my & 3) as i32,
+        );
+    }
+}
+
+/// Section 8.3 step 1 and 15.2 for a non-INTRA macroblock (video2f.md 4 for
+/// `f`): every block's offered DC from the reconstructed pixels of `cur`,
+/// not intra, its AC count from `counts` (which no rule reads).
+pub(super) fn offer(
+    cur: &Frame,
+    blocks: &mut [Blocks; 3],
+    mbx: usize,
+    mby: usize,
+    counts: &[u8; 24],
+) {
+    for (p, &fp) in FRAME_PLANE.iter().enumerate() {
+        let (n_blocks, size) = if p == 0 { (16, 4) } else { (4, 2) };
+        let stride = cur.planes()[fp].stride();
+        for b in 0..n_blocks {
+            let (k, lx, ly) = local(p, b);
+            let (gx, gy) = (size * mbx + lx, size * mby + ly);
+            let dc = recon::offered_dc(&plane(cur, p)[8 * gy * stride + 8 * gx..], stride);
+            let bs = &mut blocks[p];
+            let idx = gy * bs.bw + gx;
+            bs.dc[idx] = dc;
+            bs.intra[idx] = false;
+            bs.n[idx] = counts[k];
+        }
+    }
+}
+
+/// A smoother of section 15.1's first pass: 15.3's, or revision `f`'s own
+/// (video2f.md 7.1). Takes a plane, its stride, its block state and the
+/// threshold in DC units.
+pub(super) type Smoother<'a> = &'a dyn Fn(&mut [u8], usize, &BlockView<'_>, i32);
+
+/// Section 15 over each whole padded plane of `cur`: the smoother when the
+/// frame flags' low byte isn't 0, then vertical edges unless flag 14, then
+/// horizontal ones unless flag 15, horizontal edges at or past H16 never.
+/// `maps` are the horizontal and vertical edge maps when frame flag 16 put
+/// them in the packet (15.5). Revision `f` runs the same passes, with no maps
+/// and its own smoother (video2f.md 7).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn frame_filters(
+    cur: &mut Frame,
+    blocks: &[Blocks; 3],
+    qvec: &[[i32; 2]],
+    geo: &Geometry,
+    f: u32,
+    maps: Option<(&[bool], &[bool])>,
+    last_edge: LastEdge,
+    smooth: Smoother<'_>,
+) {
+    let qw = 2 * geo.mbw;
+    let n_h = geo.h16 / 8;
+    for (p, bs) in blocks.iter().enumerate() {
+        let scale = if p == 0 { 1 } else { 2 };
+        let luma_vec = |bx: usize, by: usize| qvec[(by >> 1) * qw + (bx >> 1)];
+        let chroma_vec = |bx: usize, by: usize| qvec[by * qw + bx];
+        let vector: &dyn Fn(usize, usize) -> [i32; 2] =
+            if p == 0 { &luma_vec } else { &chroma_vec };
+        let view = BlockView {
+            bw: bs.bw,
+            bh: bs.bh,
+            intra: &bs.intra,
+            n: &bs.n,
+            dc: &bs.dc,
+            vector,
+        };
+        let stride = cur.planes()[FRAME_PLANE[p]].stride();
+        let data = plane_mut(cur, p);
+        if f & flags::SMOOTH != 0 {
+            smooth(data, stride, &view, 8 * (f & flags::SMOOTH) as i32);
+        }
+        let vert = |bx: usize| maps.is_none_or(|(_, v_off)| !v_off[scale * bx]);
+        let quirk = last_edge == LastEdge::AlwaysFiltered && geo.h16 == geo.ph;
+        let horz = |by: usize| {
+            let line = scale * by;
+            line < n_h && maps.is_none_or(|(h_off, _)| !h_off[line] || (quirk && line == n_h - 1))
+        };
+        let edges = Edges {
+            vert: (f & flags::NO_VERT == 0).then_some(&vert as &dyn Fn(usize) -> bool),
+            horz: (f & flags::NO_HORZ == 0).then_some(&horz as &dyn Fn(usize) -> bool),
+        };
+        filter::frame_edges(data, stride, &view, &edges);
+    }
 }
 
 /// Section 10's quantiser prediction for macroblock `i` of a map.
@@ -715,7 +860,7 @@ impl State {
                 }
                 self.q_intra[i] = held_intra;
                 self.q_res[i] = held_res;
-                self.offer(&mb, &counts);
+                offer(&self.cur, &mut self.blocks, mb.x, mb.y, &counts);
             }
         }
         Ok(())
@@ -759,17 +904,6 @@ impl State {
         }
     }
 
-    /// Block `b` (coding order) of plane `p`: its index in the scratch arrays
-    /// and its column and row in the macroblock's block grid.
-    fn local(p: usize, b: usize) -> (usize, usize, usize) {
-        if p == 0 {
-            let pos = usize::from(LUMA_BLOCK_POS[b]);
-            (b, pos & 3, pos >> 2)
-        } else {
-            (12 + 4 * p + b, b & 1, b >> 1)
-        }
-    }
-
     /// One block's pixels from its DC and AC: `8 * dc + 32` in the DC slot,
     /// then the transform, or the flat value when there is no AC (exact,
     /// section 12.3). Answers the 64 outputs; the coefficients are zeroed.
@@ -790,7 +924,7 @@ impl State {
         let (blocks, size) = if p == 0 { (16, 4) } else { (4, 2) };
         let mut out = [0i32; 64];
         for b in 0..blocks {
-            let (k, lx, ly) = Self::local(p, b);
+            let (k, lx, ly) = local(p, b);
             let bs = &self.blocks[p];
             let (gx, gy) = (size * mb.x + lx, size * mb.y + ly);
             let idx = gy * bs.bw + gx;
@@ -827,7 +961,7 @@ impl State {
         let mut out = [0i32; 64];
         let mut res = std::mem::take(&mut self.res[p]);
         for b in 0..blocks {
-            let (k, lx, ly) = Self::local(p, b);
+            let (k, lx, ly) = local(p, b);
             let li = ly * nb + lx;
             let l = (lx > 0).then(|| dcs[li - 1]);
             let t = (ly > 0).then(|| dcs[li - nb]);
@@ -949,103 +1083,23 @@ impl State {
             } else {
                 adjust(y0 as i64, i64::from(vk[1]), geo.h16 as i64)
             };
-            let (src, dst) = (&self.prev, &mut self.cur);
-            let ys = src.planes()[0].stride();
-            let yrows = src.planes()[0].rows();
-            motion::luma(
-                &mut plane_mut(dst, 0)[y0 * ys + x0..],
-                ys,
-                plane(src, 0),
-                ys,
-                yrows,
-                x0 as i64 + (mx >> 1),
-                y0 as i64 + (my >> 1),
-                mx & 1 == 1,
-                my & 1 == 1,
-            );
-            let (cx0, cy0) = (16 * mb.x + 8 * (k & 1), 16 * mb.y + 8 * (k >> 1));
-            for (p, &fp) in FRAME_PLANE.iter().enumerate().skip(1) {
-                let cs = src.planes()[fp].stride();
-                let crows = src.planes()[fp].rows();
-                motion::chroma(
-                    &mut plane_mut(dst, p)[cy0 * cs + cx0..],
-                    cs,
-                    plane(src, p),
-                    cs,
-                    crows,
-                    cx0 as i64 + (mx >> 2),
-                    cy0 as i64 + (my >> 2),
-                    (mx & 3) as i32,
-                    (my & 3) as i32,
-                );
-            }
+            compensate_quadrant(&self.prev, &mut self.cur, mb.x, mb.y, k, mx, my);
         }
     }
 
-    /// Section 8.3 step 1 and 15.2 for a non-INTRA macroblock: every block's
-    /// offered DC from the reconstructed pixels, not intra, its AC count.
-    fn offer(&mut self, mb: &Mb, counts: &[u8; 24]) {
-        for (p, &fp) in FRAME_PLANE.iter().enumerate() {
-            let (blocks, size) = if p == 0 { (16, 4) } else { (4, 2) };
-            let stride = self.cur.planes()[fp].stride();
-            for b in 0..blocks {
-                let (k, lx, ly) = Self::local(p, b);
-                let (gx, gy) = (size * mb.x + lx, size * mb.y + ly);
-                let dc =
-                    recon::offered_dc(&plane(&self.cur, p)[8 * gy * stride + 8 * gx..], stride);
-                let bs = &mut self.blocks[p];
-                let idx = gy * bs.bw + gx;
-                bs.dc[idx] = dc;
-                bs.intra[idx] = false;
-                bs.n[idx] = counts[k];
-            }
-        }
-    }
-
-    /// Section 15: the smoother, then vertical edges, then horizontal ones,
-    /// over each whole padded plane.
+    /// Section 15 with 15.3's smoother and the frame's edge maps, if any.
     fn filters(&mut self, geo: &Geometry, f: u32, maps: bool, last_edge: LastEdge) {
-        let State {
-            cur,
-            blocks,
-            qvec,
-            h_off,
-            v_off,
-            ..
-        } = self;
-        let qw = 2 * geo.mbw;
-        let n_h = geo.h16 / 8;
-        for (p, bs) in blocks.iter().enumerate() {
-            let scale = if p == 0 { 1 } else { 2 };
-            let luma_vec = |bx: usize, by: usize| qvec[(by >> 1) * qw + (bx >> 1)];
-            let chroma_vec = |bx: usize, by: usize| qvec[by * qw + bx];
-            let vector: &dyn Fn(usize, usize) -> [i32; 2] =
-                if p == 0 { &luma_vec } else { &chroma_vec };
-            let view = BlockView {
-                bw: bs.bw,
-                bh: bs.bh,
-                intra: &bs.intra,
-                n: &bs.n,
-                dc: &bs.dc,
-                vector,
-            };
-            let stride = cur.planes()[FRAME_PLANE[p]].stride();
-            let data = plane_mut(cur, p);
-            if f & flags::SMOOTH != 0 {
-                filter::smooth(data, stride, &view, 8 * (f & flags::SMOOTH) as i32);
-            }
-            let vert = |bx: usize| !maps || !v_off[scale * bx];
-            let quirk = last_edge == LastEdge::AlwaysFiltered && geo.h16 == geo.ph;
-            let horz = |by: usize| {
-                let line = scale * by;
-                line < n_h && (!maps || !h_off[line] || (quirk && line == n_h - 1))
-            };
-            let edges = Edges {
-                vert: (f & flags::NO_VERT == 0).then_some(&vert as &dyn Fn(usize) -> bool),
-                horz: (f & flags::NO_HORZ == 0).then_some(&horz as &dyn Fn(usize) -> bool),
-            };
-            filter::frame_edges(data, stride, &view, &edges);
-        }
+        let maps = maps.then_some((&self.h_off[..], &self.v_off[..]));
+        frame_filters(
+            &mut self.cur,
+            &self.blocks,
+            &self.qvec,
+            geo,
+            f,
+            maps,
+            last_edge,
+            &filter::smooth,
+        );
     }
 }
 

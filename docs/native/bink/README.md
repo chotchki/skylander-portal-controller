@@ -12,7 +12,7 @@ does the ffmpeg install go. These pages are the format written in our own words,
 | [audio.md](audio.md) | Bink Audio, the DCT variant | [tables/audio.tables](tables/audio.tables) |
 | [video1.md](video1.md) | Bink 1 video, revision `i` | [tables/video1.tables](tables/video1.tables) |
 | [video2.md](video2.md) | Bink 2 video, the integer bitstream of revisions `g` and `i` | [tables/video2.tables](tables/video2.tables) |
-| [video2f.md](video2f.md) | Bink 2 video, the float bitstream of revision `f` (every rule settled; equal to RAD on 3 of the 18 files so far, the rest wait on its decoder) | [tables/video2f.tables](tables/video2f.tables) |
+| [video2f.md](video2f.md) | Bink 2 video, the float bitstream of revision `f` (every rule settled; the decoder equals RAD on every frame of 13 of the 18 files, and the other five left RAD only at the smoother's last step, since restated: openspec AW.14, AW.185) | [tables/video2f.tables](tables/video2f.tables) |
 | [colour.md](colour.md) | what RAD's own converter does to a decoded frame, as exact arithmetic: the judge's ruler | none |
 
 ## What the six discs hold
@@ -92,7 +92,9 @@ A page is right when the decoder written from it agrees with a reference on real
 | A librempeg build outside the tree | Bink 2 revisions `g` and `i` | byte for byte with two of its three known faults reproduced behind test-only switches: 343 of the 344 files, 410,629 frames. As it is, NOT a measure of `g` or of 1024×576 `i` (below); RAD decides each faulted rule |
 | RAD's own Video Tools under Wine | any file, in RGB only | pixel for pixel, our planes put through [colour.md](colour.md)'s arithmetic (equality since openspec AW.55) |
 
-librempeg is NOT a measure everywhere: it diverges on every inter frame of revision `f` (openspec AW.2), and on
+librempeg is NOT a measure everywhere: it diverges on every inter frame of revision `f` (openspec AW.2) and is one
+level off RAD in 1 or 2 samples on 16 of the 149 `f` keyframes, through its float arithmetic, which
+[video2f.md](video2f.md) section 11 pins (a dequantiser order and fused multiply-adds); on
 `g` and `i` it has three faults, each pinned by experiment in [video2.md](video2.md)'s verification record. It
 garbles the 32×32 `g` file (V8), filters the last edge line of the 1024×576 `i` files whatever the map says (V14)
 and keeps the half pel of an odd vertical vector in a `g` padding quadrant where RAD drops it (V18). They aren't

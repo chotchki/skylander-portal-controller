@@ -16,10 +16,39 @@ pub fn med(a: i32, b: i32, c: i32) -> i32 {
     a.max(b).min(a.min(b).max(c))
 }
 
-/// The gradient predictor clamped to its inputs' range (section 1, `grad`).
+/// What DC prediction computes in: `i32` for `g` and `i`, `f32` for `f`,
+/// whose page runs the same rules in float32 (video2f.md 5.4).
+pub trait DcValue:
+    Copy + PartialOrd + Add<Output = Self> + Sub<Output = Self> + std::fmt::Debug
+{
+}
+impl DcValue for i32 {}
+impl DcValue for f32 {}
+
 #[inline]
-pub fn grad(l: i32, t: i32, tl: i32) -> i32 {
-    (l + t - tl).clamp(l.min(t).min(tl), l.max(t).max(tl))
+fn lesser<T: DcValue>(a: T, b: T) -> T {
+    if b < a { b } else { a }
+}
+
+#[inline]
+fn greater<T: DcValue>(a: T, b: T) -> T {
+    if b > a { b } else { a }
+}
+
+/// The gradient predictor clamped to its inputs' range (section 1, `grad`).
+/// `(l + t) - tl`: `f` writes `(T + L) - TL`, each step rounded to float32
+/// (video2f.md 5.4), and one float addition is the same either way round.
+#[inline]
+pub fn grad<T: DcValue>(l: T, t: T, tl: T) -> T {
+    let v = (l + t) - tl;
+    let (lo, hi) = (lesser(lesser(l, t), tl), greater(greater(l, t), tl));
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
 }
 
 /// Section 11.1: a DC level's delta in DC units, magnitude first, with the
@@ -42,7 +71,7 @@ pub fn ac_coef(level: i32, mult: u16, q: i32) -> i32 {
 /// not), with `none` for the no-neighbour row: 1024 for intra, 0 for
 /// residual (11.3).
 #[inline]
-pub fn predict_dc(l: Option<i32>, t: Option<i32>, tl: Option<i32>, none: i32) -> i32 {
+pub fn predict_dc<T: DcValue>(l: Option<T>, t: Option<T>, tl: Option<T>, none: T) -> T {
     match (l, t) {
         (None, None) => none,
         (Some(l), None) => l,

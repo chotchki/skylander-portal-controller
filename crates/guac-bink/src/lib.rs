@@ -17,9 +17,9 @@
 //! decoder seams and, under `test-fixtures`, the writers and the tables check.
 //! [`audio_dct`] is Bink Audio's DCT decoder (AW.9), [`video1`] the Bink 1
 //! revision `i` decoder (AW.10), [`video2`] the Bink 2 decoder for revisions
-//! `g` and `i` (AW.11, AW.12) and [`colour`] a decoded frame as RGBA for a
-//! player (AW.17). Bink 2 revision `f` is refused by name until AW.14;
-//! `video::open` and `audio::open` say what opens and what is refused. Under
+//! `g` and `i` (AW.11, AW.12) with revision `f`'s in [`video2::revf`] (AW.14),
+//! and [`colour`] a decoded frame as RGBA for a player (AW.17); `video::open`
+//! and `audio::open` say what opens and what is refused. Under
 //! `harness` (AW.8), the comparison against a reference decoder: [`compare`]
 //! is pure, [`harness`] runs the reference and reads the file, the one place
 //! in the crate with I/O, which nothing that ships turns on.

@@ -317,16 +317,13 @@ pub enum Measure {
     /// [`LikeTheReference`](Ours::LikeTheReference) on any picture the
     /// reference doesn't misread.
     Reference,
-    /// The Bink 2 reference's keyframes and nothing after: revision `f`,
-    /// whose inter frames it gets wrong (AW.2).
-    KeyframesOnly,
     /// RAD's converter alone, through the judge (`bink_cmp judge <file>
     /// <first> <count> --planes ours`), for the reason named. A first
     /// difference from the reference is where to look, not a failure.
     Rad(NoMeasure),
 }
 
-/// The three cases that leave a Bink 2 movie to RAD's frames, each with the
+/// The four cases that leave a Bink 2 movie to RAD's frames, each with the
 /// line's [`note`](Self::note).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum NoMeasure {
@@ -336,6 +333,10 @@ pub enum NoMeasure {
     /// [`Ours::Shipping`] on `g` or `i`: the reference's V14 and V18 faults
     /// act on our side's rules (V15 counts the files).
     Shipping,
+    /// Revision `f`, by either decoder: the reference leaves RAD on every
+    /// inter frame and, a level now and then, on 16 of the discs' 149
+    /// keyframes (video2f.md 11), so no `f` frame is held to it.
+    RevisionF,
     /// A Bink 2 revision other than `f`, `g` and `i`: the container refuses
     /// one first, so only a test's [`MovieInfo`] meets this.
     Unmeasured,
@@ -354,6 +355,10 @@ impl NoMeasure {
                  (video2.md V14, V18), so RAD's frames are: bink_cmp judge <file> <first> <count> \
                  --planes ours"
             }
+            NoMeasure::RevisionF => {
+                "the open reference is no measure of revision f (video2f.md 11), so RAD's frames \
+                 are: bink_cmp judge <file> <first> <count> --planes ours"
+            }
             NoMeasure::Unmeasured => {
                 "no reference has been measured on this revision, so RAD's frames are the \
                  measure: bink_cmp judge <file> <first> <count> --planes ours"
@@ -361,10 +366,6 @@ impl NoMeasure {
         }
     }
 }
-
-/// [`Measure::KeyframesOnly`]'s note on a difference past frame 0.
-const KEYFRAMES_NOTE: &str = "the open reference is right on revision f's keyframes alone (AW.2), \
-                              so RAD's frames are the measure past them";
 
 impl MovieInfo {
     /// Whether the open Bink 2 reference misreads this picture: a `g`
@@ -379,7 +380,7 @@ impl MovieInfo {
     pub fn measure(&self, ours: Ours) -> Measure {
         match (self.family, self.revision) {
             (Family::Bink1, _) => Measure::Reference,
-            (Family::Bink2, b'f') => Measure::KeyframesOnly,
+            (Family::Bink2, b'f') => Measure::Rad(NoMeasure::RevisionF),
             (Family::Bink2, b'g' | b'i') if self.reference_misreads() => {
                 Measure::Rad(NoMeasure::OneSliceG)
             }
@@ -627,24 +628,20 @@ impl VideoReport {
     }
 
     /// A picture differing where the reference can't settle it: any frame of
-    /// a movie [`Measure::Rad`] judges, or past frame 0 of a
-    /// [`Measure::KeyframesOnly`] one. It says where to look, RAD's frames
-    /// which side is right (AW.13, AW.14). Frame 0 stands for the keyframes,
-    /// since the run stops at the first difference and frame 0 is a keyframe
-    /// on every disc file, so a later keyframe of an `f` movie that differs
-    /// is excused too. A difference measured against the reference, of any
-    /// size, is no such thing (AW.165).
+    /// a movie [`Measure::Rad`] judges, revision `f` included at frame 0. It
+    /// says where to look, RAD's frames which side is right (AW.13, AW.14). A
+    /// difference measured against the reference, of any size, is no such
+    /// thing (AW.165).
     pub fn for_rad(&self) -> bool {
-        match (&self.outcome, self.measure()) {
-            (VideoOutcome::Differs { .. }, Some(Measure::Rad(_))) => true,
-            (VideoOutcome::Differs { frame, .. }, Some(Measure::KeyframesOnly)) => *frame > 0,
-            _ => false,
-        }
+        matches!(
+            (&self.outcome, self.measure()),
+            (VideoOutcome::Differs { .. }, Some(Measure::Rad(_)))
+        )
     }
 
     /// What the line adds when the reference measured nothing it compared:
-    /// on a [`Measure::Rad`] movie whether ours equalled the reference or
-    /// not, and on a difference [`for_rad`](Self::for_rad) leaves to RAD.
+    /// on a [`Measure::Rad`] movie, whether ours equalled the reference or
+    /// not.
     pub fn note(&self) -> Option<&'static str> {
         let compared = matches!(
             self.outcome,
@@ -652,7 +649,6 @@ impl VideoReport {
         );
         match self.measure()? {
             Measure::Rad(why) if compared => Some(why.note()),
-            Measure::KeyframesOnly if self.for_rad() => Some(KEYFRAMES_NOTE),
             _ => None,
         }
     }
@@ -2716,8 +2712,8 @@ mod tests {
     /// they are RAD's.
     #[test]
     fn the_measure_follows_family_revision_size_and_decoder() {
-        use Measure::{KeyframesOnly, Rad, Reference};
-        use NoMeasure::{OneSliceG, Shipping, Unmeasured};
+        use Measure::{Rad, Reference};
+        use NoMeasure::{OneSliceG, RevisionF, Shipping, Unmeasured};
         let m = info;
         for (info, like, shipping) in [
             (m(Family::Bink1, b'i', 1280, 720), Reference, Reference),
@@ -2741,10 +2737,14 @@ mod tests {
             (m(Family::Bink2, b'i', 1024, 576), Reference, Rad(Shipping)),
             (
                 m(Family::Bink2, b'f', 1280, 704),
-                KeyframesOnly,
-                KeyframesOnly,
+                Rad(RevisionF),
+                Rad(RevisionF),
             ),
-            (m(Family::Bink2, b'f', 32, 32), KeyframesOnly, KeyframesOnly),
+            (
+                m(Family::Bink2, b'f', 32, 32),
+                Rad(RevisionF),
+                Rad(RevisionF),
+            ),
             (
                 m(Family::Bink2, b'j', 64, 64),
                 Rad(Unmeasured),
@@ -2757,8 +2757,8 @@ mod tests {
         }
     }
 
-    /// Which differences RAD settles: any on a [`Measure::Rad`] movie and
-    /// past an `f` movie's first frame; nothing measured against the
+    /// Which differences RAD settles: any on a [`Measure::Rad`] movie, an `f`
+    /// movie's first frame included; nothing measured against the
     /// reference, a level off or not (AW.165 took the one-level allowance
     /// away). The line says why the reference measured nothing, equal or
     /// not, and names the judge.
@@ -2809,10 +2809,14 @@ mod tests {
             let r = report(one, ours, differs(0, 255));
             assert!(r.for_rad());
             assert_eq!(r.note(), Some(NoMeasure::OneSliceG.note()));
-            assert!(report(f, ours, differs(1, 9)).for_rad());
-            assert_eq!(report(f, ours, differs(1, 9)).note(), Some(KEYFRAMES_NOTE));
-            assert!(!report(f, ours, differs(0, 9)).for_rad());
-            assert_eq!(report(f, ours, differs(0, 9)).note(), None);
+            for (frame, largest) in [(0, 1), (1, 9)] {
+                let r = report(f, ours, differs(frame, largest));
+                assert!(r.for_rad(), "f frame {frame}");
+                assert_eq!(r.note(), Some(NoMeasure::RevisionF.note()));
+            }
+            let r = report(f, ours, equal.clone());
+            assert!(!r.for_rad());
+            assert_eq!(r.note(), Some(NoMeasure::RevisionF.note()), "f equal");
         }
         // Nothing compared, nothing to say.
         let io = report(one, ship, VideoOutcome::Io("x".into()));
@@ -2830,6 +2834,7 @@ mod tests {
         for why in [
             NoMeasure::OneSliceG,
             NoMeasure::Shipping,
+            NoMeasure::RevisionF,
             NoMeasure::Unmeasured,
         ] {
             assert!(why.note().contains("bink_cmp judge"), "{why:?}");
