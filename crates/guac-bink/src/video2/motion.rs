@@ -31,7 +31,9 @@ pub fn adjust_g(p0: i64, m: i64, n: i64) -> i64 {
 /// with it only: the vertical axis of a `g` quadrant wholly below H16 keeps
 /// an odd component whose start is exactly N-19, where the rule moves it to
 /// N-21 at whole pel. Every other component takes the rule: the page saw no
-/// odd padding start past N-19 or under 2, so it says nothing of those.
+/// odd padding start past N-19 or under 2, so it says nothing of those. Test
+/// builds only, like the switch that reaches it.
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn adjust_g_padding_fault(p0: i64, m: i64, n: i64) -> i64 {
     if m & 1 == 1 && p0 + (m >> 1) == n - 19 {
         m

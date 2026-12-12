@@ -44,7 +44,10 @@ struct Wanted {
     range: Range,
     /// (first, count).
     runs: &'static [(u32, u32)],
-    /// Judge keyframes alone: the open reference is right on nothing else.
+    /// Judge keyframes alone: the open reference leaves RAD on every `f`
+    /// inter frame (video2f.md 11 items 1 and 2) and on 16 of the 149 `f`
+    /// keyframes (items 3 and 4), so a movie flagged this way judges
+    /// keyframes outside those 16.
     keyframes_only: bool,
 }
 

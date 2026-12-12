@@ -1829,9 +1829,9 @@ frames      3
 keyframes   1
 length      33250/362637 (0.091689 s)
 range       limited (video flag 0x10 clear)
-track       id=0 rate=48000 channels=2 samples=4401
-track       id=1 rate=44100 channels=1 samples=4043
-track       id=5 rate=32000 channels=2 samples=2934
+track       id=0 position=0 rate=48000 channels=2 samples=4401
+track       id=1 position=1 rate=44100 channels=1 samples=4043
+track       id=5 position=2 rate=32000 channels=2 samples=2934
 "
     );
     let kb2 = Movie::new(Family::Bink2, b'g', 1040, 620)
@@ -1881,8 +1881,8 @@ fn the_report_names_each_output_and_the_tracks_three_counts() {
         report_text(&r),
         format!(
             "video       {} (3 frames, {y} bytes)\n\
-             audio       {} (track id 0, 48000 Hz, 2 channels, 4401 samples a channel of the \
-             movie's 4401, 7680 decoded, {w} bytes)\n",
+             audio       {} (track id 0, position 0, 48000 Hz, 2 channels, 4401 samples a \
+             channel of the movie's 4401, 7680 decoded, {w} bytes)\n",
             v.display(),
             a.display()
         )
@@ -1905,8 +1905,8 @@ fn the_report_names_each_output_and_the_tracks_three_counts() {
     };
     assert_eq!(
         report_text(&short),
-        "audio       s.wav (track id 5, 44100 Hz, 1 channel, 3840 samples a channel of the \
-         movie's 4043, 3840 decoded, 7724 bytes)\n"
+        "audio       s.wav (track id 5, position 2, 44100 Hz, 1 channel, 3840 samples a \
+         channel of the movie's 4043, 3840 decoded, 7724 bytes)\n"
     );
 }
 

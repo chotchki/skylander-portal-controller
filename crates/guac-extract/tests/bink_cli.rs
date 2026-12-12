@@ -15,9 +15,10 @@ use guac_extract::bink::{self, Request};
 
 const STEREO: u16 = 0x7000;
 
-/// Three 32 by 24 pictures at Eruptor's rate and one stereo track whose
-/// packets decode past the movie's end (2, 1 and 1 blocks: 7,680 samples a
-/// channel against 4,401), so the report's counts differ.
+/// Three 32 by 24 pictures at Eruptor's rate and one stereo track, id 3 at
+/// position 0 (so a line printing one for the other shows), whose packets
+/// decode past the movie's end (2, 1 and 1 blocks: 7,680 samples a channel
+/// against 4,401), so the report's counts differ.
 fn movie() -> Vec<u8> {
     let p = TrackParams::new(
         Family::Bink1,
@@ -47,7 +48,7 @@ fn movie() -> Vec<u8> {
     };
     let mut m = Movie::new(Family::Bink1, b'i', 32, 24)
         .rate(1_087_911, 33_250)
-        .track(TrackSpec::new(STEREO, 48_000, 0, aw::decoded_for(&p, 8)));
+        .track(TrackSpec::new(STEREO, 48_000, 3, aw::decoded_for(&p, 8)));
     for f in 0..3 {
         let blocks = vec![block.clone(); if f == 0 { 2 } else { 1 }];
         let audio = AudioSpec::new(aw::decoded_for(&p, blocks.len()), aw::bitstream(&blocks));
@@ -83,7 +84,15 @@ fn the_bink_verbs_print_the_librarys_lines() {
     let out = guac_extract(&[os("bink"), os("info"), &path(&input)]);
     assert!(out.status.success(), "{}", text(out.stderr));
     let header = Header::read(&bytes, bytes.len() as u64).unwrap();
-    assert_eq!(text(out.stdout), bink::info_text(&header));
+    let info = text(out.stdout);
+    assert_eq!(info, bink::info_text(&header));
+    // The track's id and its position in header order, which ffmpeg's
+    // `-map 0:a:N` takes, side by side.
+    assert!(
+        info.lines()
+            .any(|l| l == "track       id=3 position=0 rate=48000 channels=2 samples=4401"),
+        "{info}"
+    );
 
     let (v, a) = (tmp.path().join("m.y4m"), tmp.path().join("m.wav"));
     let args = [
@@ -112,6 +121,10 @@ fn the_bink_verbs_print_the_librarys_lines() {
     .unwrap();
     assert_eq!(lines, bink::report_text(&r));
     assert!(lines.contains("4401 samples a channel of the movie's 4401, 7680 decoded"));
+    assert!(
+        lines.contains("(track id 3, position 0, 48000 Hz, 2 channels,"),
+        "{lines}"
+    );
 
     // A refusal: exit 1, the error's code on stderr, nothing on stdout.
     let out = guac_extract(&[

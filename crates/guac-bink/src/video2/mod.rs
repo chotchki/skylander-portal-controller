@@ -28,9 +28,11 @@ mod tests;
 pub mod writer;
 
 pub use decode::{
-    Decoder, FrameBits, Geometry, LastEdge, PaddingQuadrant, Revision, flags, heap_bound,
-    packet_words, slice_rows,
+    Decoder, FrameBits, Geometry, Revision, flags, heap_bound, packet_words, slice_rows,
 };
+/// The test-only switches' modes: the shipping build can't name them.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use decode::{LastEdge, PaddingQuadrant};
 
 use crate::container::Header;
 use crate::error::Error;

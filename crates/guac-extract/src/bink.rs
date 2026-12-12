@@ -107,7 +107,9 @@ fn read_frame<R: Read + Seek>(
 /// one-word key padded to 12 columns (as the other verbs print), then the
 /// value. A value's first field is exact (an integer, a fraction or a word)
 /// and a decimal for a person follows in parentheses. Each track gets a
-/// `track` line of `key=value` pairs, in header order.
+/// `track` line of `key=value` pairs, in header order, its `position` in
+/// that order beside its `id`: `--track` takes the id, a tool like ffmpeg
+/// (`-map 0:a:N`) the position.
 pub fn info_text(h: &Header) -> String {
     use std::fmt::Write as _;
     let mut s = String::new();
@@ -147,11 +149,11 @@ pub fn info_text(h: &Header) -> String {
             Range::Full => "full (video flag 0x10 set)".to_owned(),
         },
     );
-    for t in h.tracks() {
+    for (position, t) in h.tracks().iter().enumerate() {
         line(
             "track",
             format!(
-                "id={} rate={} channels={} samples={}",
+                "id={} position={position} rate={} channels={} samples={}",
                 t.id(),
                 t.sample_rate(),
                 t.channels(),
@@ -611,7 +613,8 @@ pub struct Report {
 }
 
 /// `bink convert`'s lines for what it wrote, keyed as [`info_text`]'s are:
-/// the Y4M's frames and bytes, and the track with its three counts apart
+/// the Y4M's frames and bytes, and the track (its id and its position in
+/// header order, as `info` prints them) with its three counts apart
 /// (samples a channel written, the movie's length at the track's rate, and
 /// decoded in whole blocks), since a WAV that stops short shows only there.
 pub fn report_text(r: &Report) -> String {
@@ -629,11 +632,12 @@ pub fn report_text(r: &Report) -> String {
     if let (Some((path, bytes)), Some(t)) = (&r.audio, &r.converted.audio) {
         let _ = writeln!(
             s,
-            "{:<12}{} (track id {}, {} Hz, {} {}, {} samples a channel of the movie's {}, \
-             {} decoded, {bytes} bytes)",
+            "{:<12}{} (track id {}, position {}, {} Hz, {} {}, {} samples a channel of the \
+             movie's {}, {} decoded, {bytes} bytes)",
             "audio",
             path.display(),
             t.id,
+            t.position,
             t.rate,
             t.channels,
             if t.channels == 1 {

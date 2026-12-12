@@ -24,6 +24,9 @@ mod tests;
 pub mod writer;
 
 pub use decode::{Decoder, VIDEO_FLAG_ALPHA, VIDEO_FLAG_RANGE, flags, heap_bound, slice_rows};
+/// The test-only switches' modes: the shipping build can't name them, and
+/// holds the page's arithmetic alone.
+#[cfg(any(test, feature = "test-fixtures"))]
 pub use recon::{DequantOrder, TransformOps};
 
 use crate::container::Header;

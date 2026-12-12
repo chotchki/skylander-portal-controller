@@ -19,6 +19,8 @@ use guac_bink::video1::Decoder;
 use guac_bink::video1::stats::Stats;
 use guac_bink::{Error, Frame, Header, VideoDecoder};
 
+mod common;
+
 fn dump_dirs() -> Vec<PathBuf> {
     let dirs = dev_env("GUAC_DUMP_DIRS").expect(
         "GUAC_DUMP_DIRS is unset (process env or .env.dev): name the folder(s) holding the disc \
@@ -147,9 +149,10 @@ fn every_bink1_frame_equals_stock_ffmpeg() {
 /// Milliseconds a frame on this thread, our decoder alone (the packet
 /// already in memory, nothing compared), over every frame of each file
 /// named by `GUAC_BINK1_SPEED` (colon-separated paths), by default Giants'
-/// `eruptor.mov`; the mean and the 95th percentile of three passes, the best
-/// pass's numbers kept. Run it alone, by name: with `--ignored` and no name
-/// it shares the Mac with the comparison above and its numbers mean less.
+/// `eruptor.mov`, by AW.20's one method (`common::milliseconds_a_frame`:
+/// the best of three passes by mean, with its 95th percentile and the
+/// 1-minute load). Run it alone, by name: with `--ignored` and no name it
+/// shares the Mac with the comparison above and its numbers mean less.
 #[test]
 #[ignore = "times the decoder over a Giants intro read in place"]
 fn bink1_milliseconds_a_frame() {
@@ -167,40 +170,27 @@ fn bink1_milliseconds_a_frame() {
     for path in paths {
         let bytes = std::fs::read(&path).unwrap();
         let header = Header::read(&bytes, bytes.len() as u64).unwrap();
-        let packets: Vec<&[u8]> = header
+        let packets: Vec<(Vec<u8>, bool)> = header
             .frames()
             .map(|f| {
                 let f = f.unwrap();
                 let frame = &bytes[f.range.start as usize..f.range.end as usize];
-                header.split_frame(f.index, frame).unwrap().video()
+                let video = header.split_frame(f.index, frame).unwrap().video();
+                (video.to_vec(), f.keyframe)
             })
             .collect();
-        let before = load();
-        let mut best: Option<(f64, f64, f64)> = None;
-        for _ in 0..3 {
-            let mut d = Decoder::for_header(&header).unwrap();
-            let mut ms = Vec::with_capacity(packets.len());
-            for p in &packets {
-                let t = Instant::now();
+        let speed = common::milliseconds_a_frame(
+            &packets,
+            || Decoder::for_header(&header).unwrap(),
+            |d, p, _| {
                 std::hint::black_box(d.decode_packet(p).unwrap());
-                ms.push(t.elapsed().as_secs_f64() * 1000.0);
-            }
-            let mean = ms.iter().sum::<f64>() / ms.len() as f64;
-            ms.sort_by(f64::total_cmp);
-            let p95 = ms[(ms.len() * 95).div_ceil(100) - 1];
-            let max = ms[ms.len() - 1];
-            if best.is_none_or(|b| mean < b.0) {
-                best = Some((mean, p95, max));
-            }
-        }
-        let (mean, p95, max) = best.unwrap();
+            },
+        );
         println!(
-            "{}: {}x{}, {} frames: mean {mean:.3} ms, 95th percentile {p95:.3} ms, largest {max:.3} ms a frame; load before {before}, after {}",
+            "{}: {}x{}, {speed}",
             path.display(),
             header.width(),
-            header.height(),
-            packets.len(),
-            load()
+            header.height()
         );
     }
 }

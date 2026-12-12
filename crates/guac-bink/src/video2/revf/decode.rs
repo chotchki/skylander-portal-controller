@@ -12,7 +12,9 @@ use super::super::filter;
 use super::super::motion;
 use super::super::reader::Reader;
 use super::super::recon::{clip8, med, predict_dc};
-use super::recon::{self, Dequant, DequantOrder, Matrix, Smoother, TransformOps};
+use super::recon::{self, Dequant, Matrix, Smoother};
+#[cfg(any(test, feature = "test-fixtures"))]
+use super::recon::{DequantOrder, TransformOps};
 use super::syntax::{self, Codes, MbType, Start};
 use super::tables::{F_DC_SCALE, F_SCAN_CHROMA, F_SCAN_LUMA};
 use crate::error::{Error, Kind, Layer};
@@ -140,6 +142,7 @@ struct State {
     count: [u8; 24],
     /// [`TransformOps::Separate`] but under a test's switch, copied in at
     /// each packet.
+    #[cfg(any(test, feature = "test-fixtures"))]
     ops: TransformOps,
 }
 
@@ -158,6 +161,7 @@ impl State {
             coef: Box::new([[0.0; 64]; 24]),
             level: [0; 24],
             count: [0; 24],
+            #[cfg(any(test, feature = "test-fixtures"))]
             ops: TransformOps::Separate,
         }
     }
@@ -170,6 +174,7 @@ struct Tables {
     deq: Dequant,
     smoother: Smoother,
     /// [`DequantOrder::Premultiplied`] but under a test's switch.
+    #[cfg(any(test, feature = "test-fixtures"))]
     order: DequantOrder,
 }
 
@@ -179,6 +184,7 @@ impl Tables {
             codes: Codes::new(),
             deq: Dequant::new(),
             smoother: Smoother::new(),
+            #[cfg(any(test, feature = "test-fixtures"))]
             order: DequantOrder::Premultiplied,
         }
     }
@@ -189,7 +195,10 @@ pub struct Decoder {
     geo: Geometry,
     rows: [usize; 3],
     tables: Option<Box<Tables>>,
+    /// The test switches' settings (test builds only).
+    #[cfg(any(test, feature = "test-fixtures"))]
     order: DequantOrder,
+    #[cfg(any(test, feature = "test-fixtures"))]
     ops: TransformOps,
     state: Option<Box<State>>,
     have_ref: bool,
@@ -234,7 +243,9 @@ impl Decoder {
             geo,
             rows: slice_rows(&geo),
             tables: None,
+            #[cfg(any(test, feature = "test-fixtures"))]
             order: DequantOrder::Premultiplied,
+            #[cfg(any(test, feature = "test-fixtures"))]
             ops: TransformOps::Separate,
             state: None,
             have_ref: false,
@@ -314,8 +325,11 @@ impl Decoder {
         let geo = self.geo;
         let st = self.state.get_or_insert_with(|| Box::new(State::new(&geo)));
         let t = self.tables.get_or_insert_with(|| Box::new(Tables::new()));
-        t.order = self.order;
-        st.ops = self.ops;
+        #[cfg(any(test, feature = "test-fixtures"))]
+        {
+            t.order = self.order;
+            st.ops = self.ops;
+        }
         let mut r = Reader::new(packet, 64);
         self.bits.slice_starts.clear();
         self.bits.slice_ends.clear();
@@ -368,6 +382,9 @@ impl Decoder {
             &geo,
             flags,
             None,
+            // Dead for `f`: the last-edge quirk acts only on an edge map's
+            // last line, and `f` has no edge maps (the `None` above), so no
+            // value here changes a sample.
             LastEdge::FollowMap,
             &|data, stride, view, thr| {
                 filter::smooth_with(data, stride, view, thr, |g, block, s| {
@@ -532,10 +549,12 @@ impl State {
             let coef = &mut self.coef[kb];
             let nz = syntax::ac_block(r, &t.codes.level[book], &t.codes.run[book], |i, v| {
                 let pos = usize::from(scan[i]);
-                coef[pos] = match t.order {
-                    DequantOrder::Premultiplied => recon::ac_coef(v, scales[pos]),
-                    DequantOrder::LevelFirst => t.deq.level_first(matrix, q, v, pos),
-                };
+                coef[pos] = recon::ac_coef(v, scales[pos]);
+                // The patch's product order, a test's switch only (5.6, 11).
+                #[cfg(any(test, feature = "test-fixtures"))]
+                if t.order == DequantOrder::LevelFirst {
+                    coef[pos] = t.deq.level_first(matrix, q, v, pos);
+                }
             });
             self.count[kb] = nz as u8;
             count!(stats, |s| s.zero_level_blocks += u64::from(nz == 0));
@@ -553,12 +572,20 @@ impl State {
             out.fill(recon::dc_term(dc));
             return;
         }
+        #[cfg(any(test, feature = "test-fixtures"))]
+        let fused = self.ops == TransformOps::Fused;
         let coef = &mut self.coef[k];
         coef[0] = recon::dc_term(dc);
-        match self.ops {
-            TransformOps::Separate => recon::idct(coef, out),
-            TransformOps::Fused => recon::idct_with::<true>(coef, out),
+        // The open reference's fused multiply-adds, a test's switch only
+        // (video2f.md 11 item 4).
+        #[cfg(any(test, feature = "test-fixtures"))]
+        if fused {
+            recon::idct_with::<recon::Fused>(coef, out);
+        } else {
+            recon::idct(coef, out);
         }
+        #[cfg(not(any(test, feature = "test-fixtures")))]
+        recon::idct(coef, out);
         coef.fill(0.0);
     }
 

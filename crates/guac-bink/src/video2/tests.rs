@@ -226,6 +226,53 @@ fn a_refused_first_keyframe_leaves_no_reference() {
     d.decode_packet(&skip, false).unwrap();
 }
 
+/// A packet cut where a macroblock ends, at a predicted quantiser of 32 or
+/// more, is a truncation (sections 5 and 17), refused as a macroblock read
+/// past the packet at its last bit: the next macroblock's delta is read past
+/// the end, where zeros give +5 (9.1: `zeros(4)` hits its limit, then
+/// `bits(5)` of 0 and no sign bit), a quantiser outside 0..36 that was never
+/// coded. MB 0 adds 16 to its prediction of 16 and MB 1 predicts 32 from its
+/// left (section 10). MB 0's end is where the same MB alone in a 32 by 32
+/// picture ends its slice; of 32 pairs of DC levels in its first two blocks
+/// the test keeps those whose end falls on a byte, so a cut can land on it.
+#[test]
+fn a_cut_where_a_macroblock_ends_is_refused_as_truncated_not_at_a_quantiser() {
+    use crate::error::At;
+    for rev in *b"gi" {
+        let mut cuts = 0;
+        for level in 0..32 {
+            let mut y = [0; 16];
+            (y[0], y[1]) = (level / 4, level % 4);
+            let mb0 = intra(16, PlaneSpec::dc(&y));
+            let alone = key(rev, 32, 32, PLAIN, vec![mb0.clone()]);
+            let mut d = decoder(rev, 32, 32);
+            d.decode_packet(&alone, true).unwrap();
+            let end = d.frame_bits().slice_ends[0];
+            if !end.is_multiple_of(8) {
+                continue;
+            }
+            let p = key(rev, 64, 32, PLAIN, vec![mb0, intra(0, y_first(1))]);
+            let mut d = decoder(rev, 64, 32);
+            d.decode_packet(&p, true).unwrap();
+            assert_eq!(d.quantisers(1, 0), (32, 16), "the whole packet");
+            let cut = &p[..(end / 8) as usize];
+            let e = d.decode_packet(cut, true).unwrap_err();
+            assert_eq!(
+                (e.field(), e.kind(), e.at()),
+                ("macroblock", &Kind::Truncated, Some(At::Bit(end))),
+                "{} level {level}: {e}",
+                rev as char
+            );
+            cuts += 1;
+        }
+        assert!(
+            cuts >= 2,
+            "{}: {cuts} levels end MB 0 on a byte",
+            rev as char
+        );
+    }
+}
+
 #[test]
 fn frame_flags_the_page_refuses_or_ignores() {
     let mut d = decoder(b'g', 32, 32);

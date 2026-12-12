@@ -393,6 +393,42 @@ fn short_packets_missing_references_and_overreads_are_refused() {
     assert_eq!(after, &first, "the refusals kept the reference");
 }
 
+/// A packet shorter than its two header words, refused once a frame has
+/// decoded, keeps that frame as the reference (video2.md 17, which
+/// video2f.md 9 keeps): after each length 0 to 7, as a keyframe and as an
+/// inter frame, a SKIP frame shows the keyframe.
+#[test]
+fn a_refused_short_packet_keeps_the_reference() {
+    let mut d = decoder(64, 64);
+    let k = key(
+        64,
+        64,
+        PLAIN,
+        vec![
+            MbSpec::flat(8, 3, 1, -1),
+            MbSpec::flat(9, -2, 0, 0),
+            MbSpec::flat(4, 1, 1, 1),
+            MbSpec::flat(12, 0, 2, 0),
+        ],
+    );
+    let first = d.decode_packet(&k, true).unwrap().clone();
+    let skip = inter(64, 64, PLAIN, vec![MbSpec::Skip; 4]);
+    for len in 0..8 {
+        for keyframe in [true, false] {
+            let e = d.decode_packet(&k[..len], keyframe).unwrap_err();
+            assert_eq!(
+                (e.field(), e.kind()),
+                ("packet header", &Kind::Truncated),
+                "{len} bytes"
+            );
+            let after = d.decode_packet(&skip, false).unwrap_or_else(|e| {
+                panic!("{len} bytes, keyframe {keyframe}: the next frame refused: {e}")
+            });
+            assert_eq!(after, &first, "{len} bytes, keyframe {keyframe}");
+        }
+    }
+}
+
 /// A packet cut short is refused as a read past its end (video2.md 5 and 17,
 /// which video2f.md 9 keeps), at the packet's last bit, whatever the field
 /// the cut lands in. Reads past the end are zeros, and an all-zero
@@ -1145,6 +1181,79 @@ fn intra_dc_prediction_across_the_grid() {
     assert!(from_zero >= 1, "a plane at b >= 10");
 }
 
+/// 5.4's residual DC in chroma, `float32(level) * f_dc_scale[q]` at the
+/// plane's own quantiser, as in luma (a scale fixed at 4, `f_dc_scale[0]`,
+/// parts from it above q 4 only: the f review's D42). Swept over q 0 to 15
+/// with C1 at q and C2 at 15 - q, one RESIDUAL macroblock a q on a flat 128,
+/// a level of 6 or -6 in block 0 and none in the others, so every block of
+/// the plane takes `dc = level * scale` (11.3: blocks 1 and 2 predict from
+/// block 0 alone, block 3 from three equal DCs). Both of 5.8's paths: with no
+/// AC each block adds `R = trunc(dc/8 + 1/2)` (dc 4 and 12 aside, which no
+/// level here reaches); with a level in block 0's AC the quadrant goes through
+/// the transform, and blocks 1 to 3, flat at their DC term, give `trunc(128 +
+/// ((dc * 0.125 + 512.5) - 512.0))` in float32.
+#[test]
+fn residual_chroma_dc_scales_by_its_own_quantiser() {
+    let r_dc_only = |dc: i32| {
+        assert!(dc != 4 && dc != 12);
+        (f64::from(dc) / 8.0 + 0.5).trunc() as i32
+    };
+    let through = |dc: i32| {
+        let out = dc as f32 * 0.125 + 512.5;
+        (128.0f32 + (out - 512.0)).trunc() as i32
+    };
+    let key_frame = key(128, 128, PLAIN, vec![MbSpec::flat(8, 0, 0, 0); 16]);
+    for level in [6, -6] {
+        for with_ac in [false, true] {
+            let chroma = |q: i32| PlaneSpec {
+                ac: if with_ac {
+                    vec![AcSpec {
+                        block: 0,
+                        codebook: false,
+                        levels: vec![(1, 5)],
+                    }]
+                } else {
+                    vec![]
+                },
+                ..PlaneSpec::dc(q, &[level, 0, 0, 0])
+            };
+            let mbs = (0..16)
+                .map(|q| {
+                    MbSpec::Residual(
+                        still(),
+                        [PlaneSpec::dc(8, &[0; 16]), chroma(q), chroma(15 - q)],
+                    )
+                })
+                .collect();
+            let mut d = decoder(128, 128);
+            d.decode_packet(&key_frame, true).unwrap();
+            let f = d
+                .decode_packet(&inter(128, 128, PLAIN, mbs), false)
+                .unwrap();
+            for q in 0..16usize {
+                let (mx, my) = (q % 4, q / 4);
+                for (p, pq) in [(1, q), (2, 15 - q)] {
+                    let scale = f32::from_bits(F_DC_SCALE[pq]);
+                    let dc = (level as f32 * scale) as i32;
+                    for b in usize::from(with_ac)..4 {
+                        let (bx, by) = (2 * mx + b % 2, 2 * my + b / 2);
+                        let want = if with_ac {
+                            through(dc)
+                        } else {
+                            128 + r_dc_only(dc)
+                        };
+                        assert_eq!(
+                            i32::from(px(f, p, 8 * bx + 3, 8 * by + 4)),
+                            want,
+                            "level {level}, AC {with_ac}: C{p} at q {pq}, block {b}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 11.3 in float32: a RESIDUAL macroblock's DCs predict inside the
 /// macroblock from 0 and clamp to -1023..1023, each DC-only quadrant adding
 /// `dc_only(dc)` to a flat 128. At q 15 (DC scale 128) levels of hundreds
@@ -1512,7 +1621,7 @@ fn the_pass_on_single_inputs() {
     let unit = |k: usize| {
         let mut x = [0f32; 8];
         x[k] = 1.0;
-        recon::pass::<false>(x, k1, k2, k3, k4)
+        recon::pass::<recon::Separate>(x, k1, k2, k3, k4)
     };
     let even = |b: f32| [1.0, b, -b, -1.0, -1.0, -b, b, 1.0];
     let odd = |o1: f32, o2: f32, o3: f32| [1.0, o1, o2, -o3, o3, -o2, -o1, -1.0];
@@ -1621,7 +1730,7 @@ fn the_fused_transform_is_the_references() {
     for _ in 0..400 {
         let coef: [f32; 64] = std::array::from_fn(|_| rnd());
         let mut out = [0f32; 64];
-        recon::idct_with::<true>(&coef, &mut out);
+        recon::idct_with::<recon::Fused>(&coef, &mut out);
         let fused = idct_with(&coef, |x| variant_pass(x, 4), true);
         assert_eq!(out.map(f32::to_bits), fused.map(f32::to_bits));
         let x: [f32; 8] = std::array::from_fn(|i| coef[i]);
@@ -1630,7 +1739,7 @@ fn the_fused_transform_is_the_references() {
         // `o3` (the odd inputs only, where `b` is 0 - 0 and exact).
         let even = [0.0, 0.0, x[2], 0.0, 0.0, 0.0, x[6], 0.0];
         let odd = [0.0, x[1], 0.0, x[3], 0.0, x[5], 0.0, x[7]];
-        let ours = |y| recon::pass::<true>(y, ks.0, ks.1, ks.2, ks.3);
+        let ours = |y| recon::pass::<recon::Fused>(y, ks.0, ks.1, ks.2, ks.3);
         assert_eq!(ours(even), variant_pass(even, 4));
         assert_eq!(ours(odd), variant_pass(odd, 4));
         parted[0] |= variant_pass(even, 4) != page_pass(even);

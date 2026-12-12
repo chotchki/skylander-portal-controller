@@ -33,14 +33,18 @@ pub enum Matrix {
 pub struct Dequant {
     table: Box<[[[f32; 64]; 16]; 3]>,
     /// `f_ac_scale` and the three matrices, for [`DequantOrder::LevelFirst`].
+    #[cfg(any(test, feature = "test-fixtures"))]
     scale: [f32; 16],
+    #[cfg(any(test, feature = "test-fixtures"))]
     mats: Box<[[f32; 64]; 3]>,
 }
 
 /// Which product order 5.6's dequantiser takes: RAD's premultiplied one (the
 /// page's rule), or the patch's left-to-right `(v * f_ac_scale[q]) * M`,
 /// which the page says leaves RAD and which only a comparison with the open
-/// reference wants (video2f.md 5.6 and 11).
+/// reference wants (video2f.md 5.6 and 11). Test builds only: the shipping
+/// decoder holds the page's order alone.
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DequantOrder {
     #[default]
@@ -61,15 +65,17 @@ impl Dequant {
                 }
             }
         }
-        let mats = [&F_MAT_LUMA_INTRA, &F_MAT_LUMA_INTER, &F_MAT_CHROMA].map(|m| m.map(f));
         Dequant {
             table,
+            #[cfg(any(test, feature = "test-fixtures"))]
             scale: F_AC_SCALE.map(f),
-            mats: Box::new(mats),
+            #[cfg(any(test, feature = "test-fixtures"))]
+            mats: Box::new([&F_MAT_LUMA_INTRA, &F_MAT_LUMA_INTER, &F_MAT_CHROMA].map(|m| m.map(f))),
         }
     }
 
     /// The patch's order, `(v * scale) * M[pos]`, for [`DequantOrder::LevelFirst`].
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[inline]
     pub fn level_first(&self, m: Matrix, q: i32, v: i32, pos: usize) -> f32 {
         (v as f32 * self.scale[q as usize]) * self.mats[m as usize][pos]
@@ -103,7 +109,9 @@ pub fn dc_term(dc: i32) -> f32 {
 
 /// How 5.7's passes round: each operation on its own (the page's rule), or
 /// with three multiply-adds fused as the open reference does on keyframes
-/// (video2f.md 11 item 4), which only a comparison with it wants.
+/// (video2f.md 11 item 4), which only a comparison with it wants. Test
+/// builds only: the shipping decoder rounds as the page does.
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TransformOps {
     #[default]
@@ -111,26 +119,54 @@ pub enum TransformOps {
     Fused,
 }
 
+/// The three multiply-adds of 5.7's pass, `a * b + c` and `a * b - c`: how
+/// they round is all that tells the page's pass from the open reference's.
+pub trait MulAdd {
+    fn mul_add(a: f32, b: f32, c: f32) -> f32;
+    fn mul_sub(a: f32, b: f32, c: f32) -> f32;
+}
+
+/// The page's: the product and the sum each rounded to float32.
+pub struct Separate;
+
+impl MulAdd for Separate {
+    #[inline(always)]
+    fn mul_add(a: f32, b: f32, c: f32) -> f32 {
+        a * b + c
+    }
+    #[inline(always)]
+    fn mul_sub(a: f32, b: f32, c: f32) -> f32 {
+        a * b - c
+    }
+}
+
 /// Section 11 item 4's `fma(a, b, c)`, as F13 computed it: in float64, then
-/// rounded once to float32. For [`TransformOps::Fused`] alone.
-#[inline(always)]
-fn fma64(a: f32, b: f32, c: f32) -> f32 {
-    (f64::from(a) * f64::from(b) + f64::from(c)) as f32
+/// rounded once to float32. For [`TransformOps::Fused`] alone, test builds
+/// only.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub struct Fused;
+
+#[cfg(any(test, feature = "test-fixtures"))]
+impl MulAdd for Fused {
+    #[inline(always)]
+    fn mul_add(a: f32, b: f32, c: f32) -> f32 {
+        (f64::from(a) * f64::from(b) + f64::from(c)) as f32
+    }
+    #[inline(always)]
+    fn mul_sub(a: f32, b: f32, c: f32) -> f32 {
+        Fused::mul_add(a, b, -c)
+    }
 }
 
 /// Section 5.7's 1-D pass, every operation rounded to float32 in the page's
-/// order; output 3 subtracts `o3`, output 4 adds it. `FUSED` (a test's
-/// switch) takes the open reference's three multiply-adds instead
-/// (video2f.md 11 item 4): `b = fma(x2 - x6, k1, -a)`, `o1 = fma(h, k3, z2) -
-/// s`, `o3 = fma(f, k4, -z2) + o2`.
+/// order with [`Separate`]; output 3 subtracts `o3`, output 4 adds it.
+/// [`Fused`] (a test's switch) takes the open reference's three multiply-adds
+/// instead (video2f.md 11 item 4): `b = fma(x2 - x6, k1, -a)`, `o1 = fma(h,
+/// k3, z2) - s`, `o3 = fma(f, k4, -z2) + o2`.
 #[inline(always)]
-pub fn pass<const FUSED: bool>(x: [f32; 8], k1: f32, k2: f32, k3: f32, k4: f32) -> [f32; 8] {
+pub fn pass<M: MulAdd>(x: [f32; 8], k1: f32, k2: f32, k3: f32, k4: f32) -> [f32; 8] {
     let a = x[2] + x[6];
-    let b = if FUSED {
-        fma64(x[2] - x[6], k1, -a)
-    } else {
-        (x[2] - x[6]) * k1 - a
-    };
+    let b = M::mul_sub(x[2] - x[6], k1, a);
     let c = x[0] + x[4];
     let d = x[0] - x[4];
     let g = x[3] + x[5];
@@ -146,17 +182,9 @@ pub fn pass<const FUSED: bool>(x: [f32; 8], k1: f32, k2: f32, k3: f32, k4: f32) 
     let z2 = (f - h) * k2;
     // Left to right, as the page groups them: `(h*k3 + z2) - s` and
     // `((f*k4) - z2) + o2`.
-    let o1 = if FUSED {
-        fma64(h, k3, z2) - s
-    } else {
-        h * k3 + z2 - s
-    };
+    let o1 = M::mul_add(h, k3, z2) - s;
     let o2 = z1 - o1;
-    let o3 = if FUSED {
-        fma64(f, k4, -z2) + o2
-    } else {
-        f * k4 - z2 + o2
-    };
+    let o3 = M::mul_sub(f, k4, z2) + o2;
     [
         e0 + s,
         e1 + o1,
@@ -173,22 +201,22 @@ pub fn pass<const FUSED: bool>(x: [f32; 8], k1: f32, k2: f32, k3: f32, k4: f32) 
 /// frequency, `coef[0]` already the DC term), then along each row of the
 /// result. The sample at (row r, column c) is `out[8r + c]`, not transposed.
 pub fn idct(coef: &[f32; 64], out: &mut [f32; 64]) {
-    idct_with::<false>(coef, out);
+    idct_with::<Separate>(coef, out);
 }
 
-/// [`idct`] with [`pass`]'s `FUSED`.
-pub fn idct_with<const FUSED: bool>(coef: &[f32; 64], out: &mut [f32; 64]) {
+/// [`idct`] with [`pass`]'s rounding `M`.
+pub fn idct_with<M: MulAdd>(coef: &[f32; 64], out: &mut [f32; 64]) {
     let (k1, k2, k3, k4) = (k(0), k(1), k(2), k(3));
     let mut m = [0f32; 64];
     for col in 0..8 {
         let x = std::array::from_fn(|r| coef[8 * r + col]);
-        for (r, v) in pass::<FUSED>(x, k1, k2, k3, k4).into_iter().enumerate() {
+        for (r, v) in pass::<M>(x, k1, k2, k3, k4).into_iter().enumerate() {
             m[8 * r + col] = v;
         }
     }
     for row in 0..8 {
         let x = std::array::from_fn(|c| m[8 * row + c]);
-        out[8 * row..8 * row + 8].copy_from_slice(&pass::<FUSED>(x, k1, k2, k3, k4));
+        out[8 * row..8 * row + 8].copy_from_slice(&pass::<M>(x, k1, k2, k3, k4));
     }
 }
 

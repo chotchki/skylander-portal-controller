@@ -230,6 +230,7 @@ struct State {
     watch: Option<(usize, usize)>,
     log: Vec<String>,
     /// The decoder's [`PaddingQuadrant`], copied in at each packet.
+    #[cfg(any(test, feature = "test-fixtures"))]
     padding: PaddingQuadrant,
 }
 
@@ -255,6 +256,7 @@ impl State {
             res: [vec![0; 32 * 32], vec![0; 16 * 16], vec![0; 16 * 16]],
             watch: None,
             log: Vec::new(),
+            #[cfg(any(test, feature = "test-fixtures"))]
             padding: PaddingQuadrant::FollowRule,
         }
     }
@@ -292,18 +294,35 @@ impl Matrix {
 /// Whether the reference's quirk at the plane's last horizontal edge is on:
 /// the open reference filters the last edge-map line whatever its flag says
 /// when that line is the plane's last horizontal edge (video2.md 15.5, V14).
-/// RAD doesn't; only a comparison with the open reference wants it.
+/// RAD doesn't; only a comparison with the open reference wants it, so the
+/// shipping build has the map's rule alone (`AlwaysFiltered` and the
+/// re-export are test builds only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LastEdge {
     #[default]
     FollowMap,
+    #[cfg(any(test, feature = "test-fixtures"))]
     AlwaysFiltered,
+}
+
+impl LastEdge {
+    /// Whether the quirk is on: never in a shipping build.
+    fn quirk(self) -> bool {
+        #[cfg(any(test, feature = "test-fixtures"))]
+        return self == LastEdge::AlwaysFiltered;
+        #[cfg(not(any(test, feature = "test-fixtures")))]
+        {
+            let LastEdge::FollowMap = self;
+            false
+        }
+    }
 }
 
 /// Whether the reference's fault in `g`'s padding quadrants is on: it keeps
 /// the half pel of an odd vertical component starting at N-19 in a quadrant
 /// wholly below H16, where the rule (and RAD) moves it (video2.md 13.4, V18).
-/// Only a comparison with the open reference wants it.
+/// Only a comparison with the open reference wants it: test builds only.
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PaddingQuadrant {
     #[default]
@@ -322,6 +341,7 @@ pub struct Decoder {
     state: Option<Box<State>>,
     have_ref: bool,
     last_edge: LastEdge,
+    #[cfg(any(test, feature = "test-fixtures"))]
     padding: PaddingQuadrant,
     frame_filters: bool,
     /// The last decoded frame's record, and the one being written: swapped
@@ -393,6 +413,7 @@ impl Decoder {
             state: None,
             have_ref: false,
             last_edge: LastEdge::FollowMap,
+            #[cfg(any(test, feature = "test-fixtures"))]
             padding: PaddingQuadrant::FollowRule,
             frame_filters: true,
             bits: FrameBits::default(),
@@ -500,7 +521,10 @@ impl Decoder {
         }
         let geo = self.geo;
         let st = self.state.get_or_insert_with(|| Box::new(State::new(&geo)));
-        st.padding = self.padding;
+        #[cfg(any(test, feature = "test-fixtures"))]
+        {
+            st.padding = self.padding;
+        }
         let mut r = Reader::new(packet, 8 * head as u64);
         let maps = self.rev == Revision::I && flags & flags::EDGE_MAPS != 0;
         if maps {
@@ -724,7 +748,7 @@ pub(super) fn frame_filters(
             smooth(data, stride, &view, 8 * (f & flags::SMOOTH) as i32);
         }
         let vert = |bx: usize| maps.is_none_or(|(_, v_off)| !v_off[scale * bx]);
-        let quirk = last_edge == LastEdge::AlwaysFiltered && geo.h16 == geo.ph;
+        let quirk = last_edge.quirk() && geo.h16 == geo.ph;
         let horz = |by: usize| {
             let line = scale * by;
             line < n_h && maps.is_none_or(|(h_off, _)| !h_off[line] || (quirk && line == n_h - 1))
@@ -1075,13 +1099,16 @@ impl State {
             let x0 = 32 * mb.x + 16 * (k & 1);
             let y0 = 32 * mb.y + 16 * (k >> 1);
             let mx = adjust(x0 as i64, i64::from(vk[0]), geo.pw as i64);
+            let my = adjust(y0 as i64, i64::from(vk[1]), geo.h16 as i64);
+            // The open reference's padding fault (V18), a test's switch only.
+            #[cfg(any(test, feature = "test-fixtures"))]
             let my = if rev == Revision::G
                 && self.padding == PaddingQuadrant::KeepHalfPel
                 && y0 >= geo.h16
             {
                 motion::adjust_g_padding_fault(y0 as i64, i64::from(vk[1]), geo.h16 as i64)
             } else {
-                adjust(y0 as i64, i64::from(vk[1]), geo.h16 as i64)
+                my
             };
             compensate_quadrant(&self.prev, &mut self.cur, mb.x, mb.y, k, mx, my);
         }
@@ -1103,9 +1130,16 @@ impl State {
     }
 }
 
+/// Section 10's range check on a coded quantiser. One read past the packet's
+/// end is no coded value: zeros give a delta of +5 (9.1), so a prediction of
+/// 32 or more leaves the range there, and that frame is a truncation
+/// (sections 5 and 17), refused as a macroblock read past the packet's last
+/// bit.
 fn check_q(q: i32, r: &Reader<'_>) -> Result<(), Error> {
     if (0..=36).contains(&q) {
         Ok(())
+    } else if r.past_end() {
+        Err(err("macroblock", Kind::Truncated).at_bit(r.len_bits()))
     } else {
         Err(err(
             "quantiser",

@@ -34,6 +34,8 @@ use guac_bink::video::{self, VideoDecoder};
 use guac_bink::video2::{Decoder, Geometry};
 use guac_bink::{Error, Header};
 
+mod common;
+
 fn dump_dirs() -> Vec<PathBuf> {
     let dirs = dev_env("GUAC_DUMP_DIRS").expect(
         "GUAC_DUMP_DIRS is unset (process env or .env.dev): name the folder(s) holding the disc \
@@ -297,13 +299,29 @@ impl Movie {
         let h = &self.header;
         Decoder::new(h.revision(), h.width(), h.height(), h.video_flags()).unwrap()
     }
+
+    /// Every frame's video packet and keyframe bit, read whole.
+    fn packets(&mut self) -> Vec<(Vec<u8>, bool)> {
+        (0..self.header.frame_count())
+            .map(|i| {
+                let (p, k) = self.video(i);
+                (p.to_vec(), k)
+            })
+            .collect()
+    }
 }
 
 /// AW.15: over the files with more than one keyframe, a decode begun at the
 /// second keyframe equals the decode from frame 0 from there to the end,
-/// padding included.
+/// padding included. Beside it (AW.203), a fresh decoder at EVERY later
+/// keyframe gives the full decode's frames up to the next keyframe: the
+/// second keyframe sits 1 or 3 frames in on four files, too few for a leak of
+/// the last frame's state to show there, and 208 of the 406 keyframes after
+/// frame 0 are past the second. On the whole corpus the counts are asserted
+/// (198 files, 406 later keyframes, 97,433 frames on each arm), so neither
+/// arm can come up short and pass.
 #[test]
-#[ignore = "decodes every KB2g and KB2i file with more than one keyframe twice"]
+#[ignore = "decodes every KB2g and KB2i file with more than one keyframe three times"]
 fn a_decode_from_the_second_keyframe_equals_the_full_decode() {
     let files = g_and_i_files();
     let start = Instant::now();
@@ -311,8 +329,10 @@ fn a_decode_from_the_second_keyframe_equals_the_full_decode() {
         let mut full = Movie::open(&f.path);
         let n = full.header.frame_count();
         let second = (1..n).find(|&i| full.header.is_keyframe(i) == Some(true))?;
-        let mut late = Movie::open(&f.path);
+        let (mut late, mut each) = (Movie::open(&f.path), Movie::open(&f.path));
         let (mut a, mut b) = (full.decoder(), late.decoder());
+        let mut fresh: Option<Decoder> = None;
+        let (mut keys, mut each_frames) = (0u32, 0u64);
         for i in 0..n {
             let (p, key) = full.video(i);
             let fa = a.decode_packet(p, key).unwrap().clone();
@@ -326,24 +346,62 @@ fn a_decode_from_the_second_keyframe_equals_the_full_decode() {
                     )));
                 }
             }
+            if key && i > 0 {
+                keys += 1;
+                fresh = Some(each.decoder());
+            }
+            if let Some(d) = fresh.as_mut() {
+                let (p, key) = each.video(i);
+                if *d.decode_packet(p, key).unwrap() != fa {
+                    return Some(Err(format!(
+                        "{}: frame {i}, from the keyframe before it",
+                        name(&f.path)
+                    )));
+                }
+                each_frames += 1;
+            }
         }
-        Some(Ok(u64::from(n - second)))
+        Some(Ok((
+            name(&f.path),
+            second,
+            u64::from(n - second),
+            keys,
+            each_frames,
+        )))
     });
-    let mut files_checked = 0;
-    let mut frames = 0;
+    let (mut files_checked, mut frames, mut keys, mut each_frames) = (0, 0, 0, 0);
     let mut bad = Vec::new();
     for r in results.into_iter().flatten() {
         files_checked += 1;
         match r {
-            Ok(n) => frames += n,
+            Ok((file, second, k, ks, e)) => {
+                println!(
+                    "{file}: from keyframe {second}, {k} frames equal; {ks} later keyframes, {e} frames \
+                     from the keyframe before each equal"
+                );
+                frames += k;
+                keys += ks;
+                each_frames += e;
+            }
             Err(e) => bad.push(e),
         }
     }
     println!(
-        "{files_checked} files with a second keyframe, {frames} frames from it compared, {:.1} s",
+        "{files_checked} files with a second keyframe, {frames} frames from it compared; {keys} later \
+         keyframes, {each_frames} frames from the keyframe before each compared, {:.1} s",
         start.elapsed().as_secs_f64()
     );
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+    if std::env::var("GUAC_BINK2_ONLY")
+        .unwrap_or_default()
+        .is_empty()
+    {
+        assert_eq!(
+            (files_checked, keys, frames, each_frames),
+            (198, 406, 97_433, 97_433),
+            "AW.15's corpus, whole"
+        );
+    }
 }
 
 /// Decoded frames are game data: never inside a git working tree.
@@ -391,38 +449,29 @@ fn write_frames_for_the_judge() {
     );
 }
 
-/// AW.20's Bink 2 row: milliseconds a frame on one thread over a whole file
-/// (`GUAC_BINK2_SPEED`, a path), every packet read before the clock starts.
+/// AW.20's Bink 2 `g` and `i` rows: milliseconds a frame on one thread over
+/// a whole file (`GUAC_BINK2_SPEED`, a path) by AW.20's one method
+/// (`common::milliseconds_a_frame`: every packet read before the clock, the
+/// best of three passes by mean with its 95th percentile, the 1-minute load).
 #[test]
 #[ignore = "times a whole-file decode named by GUAC_BINK2_SPEED"]
 fn milliseconds_a_frame() {
     let path = std::env::var("GUAC_BINK2_SPEED").expect("GUAC_BINK2_SPEED=<file>");
     let mut m = Movie::open(Path::new(&path));
-    let n = m.header.frame_count();
-    let packets: Vec<(Vec<u8>, bool)> = (0..n)
-        .map(|i| {
-            let (p, k) = m.video(i);
-            (p.to_vec(), k)
-        })
-        .collect();
-    let mut d = m.decoder();
-    let geo: Geometry = d.geometry();
-    let mut ms = Vec::with_capacity(n as usize);
-    for (p, k) in &packets {
-        let t = Instant::now();
-        std::hint::black_box(d.decode_packet(p, *k).unwrap());
-        ms.push(t.elapsed().as_secs_f64() * 1e3);
-    }
-    let mean = ms.iter().sum::<f64>() / ms.len() as f64;
-    let mut sorted = ms.clone();
-    sorted.sort_by(f64::total_cmp);
-    let p95 = sorted[(sorted.len() * 95).div_ceil(100) - 1];
+    let packets = m.packets();
+    let geo: Geometry = m.decoder().geometry();
+    let speed = common::milliseconds_a_frame(
+        &packets,
+        || m.decoder(),
+        |d, p, k| {
+            std::hint::black_box(d.decode_packet(p, k).unwrap());
+        },
+    );
     println!(
-        "{} ({}x{}, {n} frames): mean {mean:.2} ms, 95th percentile {p95:.2} ms, largest {:.2} ms",
+        "{} ({}x{}), {speed}",
         name(Path::new(&path)),
         geo.width,
-        geo.height,
-        sorted[sorted.len() - 1]
+        geo.height
     );
 }
 
@@ -643,12 +692,67 @@ fn every_f_frame_decodes_with_its_page_facts() {
     }
 }
 
+/// The runs `rad_judges_every_f_frame` gives RAD's converter over a file of
+/// `n` frames, `chunk` at a time: each run's first frame and length, and the
+/// first frame it tallies. RAD's frame writer needs a run of at least 2
+/// (video2f.md 12), so a last run of 1 takes the frame before it along,
+/// judged twice and tallied once. No disc file meets that at the default 300
+/// (no `KB2f` frame count is 1 past a multiple of 300), but a
+/// `GUAC_BINK2F_CHUNK` can.
+fn runs(n: u32, chunk: u32) -> Vec<(u32, u32, u32)> {
+    let mut out = Vec::new();
+    let mut first = 0;
+    while first < n {
+        let count = chunk.min(n - first);
+        let (from, count) = if count == 1 && first > 0 {
+            (first - 1, 2)
+        } else {
+            (first, count)
+        };
+        out.push((from, count, first));
+        first = from + count;
+    }
+    out
+}
+
+/// [`runs`] on counts built for it: a last run of 1 becomes the two frames
+/// ending the file, and over every count and chunk each frame is tallied
+/// exactly once and every run is 2 frames or more (a 1-frame file aside).
+#[test]
+fn a_last_run_of_one_takes_the_frame_before_it() {
+    assert_eq!(runs(30, 300), [(0, 30, 0)]);
+    assert_eq!(runs(600, 300), [(0, 300, 0), (300, 300, 300)]);
+    assert_eq!(
+        runs(601, 300),
+        [(0, 300, 0), (300, 300, 300), (599, 2, 600)]
+    );
+    assert_eq!(runs(5, 2), [(0, 2, 0), (2, 2, 2), (3, 2, 4)]);
+    for n in 1..80 {
+        for chunk in 2..12 {
+            let mut tallied = vec![0u32; n as usize];
+            for (from, count, first) in runs(n, chunk) {
+                assert!(count >= 2 || n == 1, "{n} frames, runs of {chunk}");
+                assert!(from <= first && first < from + count && from + count <= n);
+                for f in first..from + count {
+                    tallied[f as usize] += 1;
+                }
+            }
+            assert!(
+                tallied.iter().all(|&t| t == 1),
+                "{n} frames, runs of {chunk}"
+            );
+        }
+    }
+}
+
 /// AW.14's measure: RAD's frames against ours through colour.md's exact
 /// arithmetic over the whole of every `KB2f` file, in runs of
-/// `GUAC_BINK2F_CHUNK` frames (300 by default) for RAD's converter. The tally
-/// fails closed: a run that wasn't judged whole, or a file whose judged
-/// frames don't add up to its frame count, is a failure, never a pass. One
-/// decoder a file carries across its runs, so each frame decodes once.
+/// `GUAC_BINK2F_CHUNK` frames (300 by default) for RAD's converter
+/// ([`runs`]). The tally fails closed: a run that wasn't judged whole, or a
+/// file whose judged frames don't add up to its frame count, is a failure,
+/// never a pass. One decoder a file carries across its runs, so each frame
+/// decodes once. Every judged frame prints a line (its differing pixels and
+/// largest channel difference), so a log can be recounted frame by frame.
 #[test]
 #[ignore = "runs RAD's converter over every frame of every KB2f file"]
 fn rad_judges_every_f_frame() {
@@ -674,16 +778,7 @@ fn rad_judges_every_f_frame() {
         let (mut largest, mut last_off) = (0u8, 0u32);
         let mut first_off: Option<String> = None;
         let mut failed: Option<String> = None;
-        let mut first = 0;
-        while first < n {
-            let count = chunk.min(n - first);
-            // RAD's frame writer needs a run of at least 2 (video2f.md 12);
-            // a last run of 1 takes the frame before with it, judged twice.
-            let (from, count) = if count == 1 && first > 0 {
-                (first - 1, 2)
-            } else {
-                (first, count)
-            };
+        for (from, count, first) in runs(n, chunk) {
             let t = Instant::now();
             let r = if from < first {
                 let mut fresh = OurPlanes::new(&f.path);
@@ -697,6 +792,13 @@ fn rad_judges_every_f_frame() {
                 break;
             }
             for j in r.frames.iter().filter(|j| j.frame >= first) {
+                println!(
+                    "  {} frame {}: {} differing pixels, largest {}",
+                    name(&f.path),
+                    j.frame,
+                    j.exact.differing,
+                    j.exact.largest
+                );
                 judged += 1;
                 if j.exact.is_equal() {
                     equal += 1;
@@ -712,9 +814,8 @@ fn rad_judges_every_f_frame() {
                 name(&f.path),
                 r.frames.iter().filter(|j| j.exact.is_equal()).count(),
                 took,
-                load()
+                common::load()
             );
-            first = from + count;
         }
         let whole = failed.is_none() && judged == u64::from(n);
         println!(
@@ -745,17 +846,6 @@ fn rad_judges_every_f_frame() {
         start.elapsed().as_secs_f64()
     );
     assert!(bad.is_empty(), "{} files: {}", bad.len(), bad.join(", "));
-}
-
-/// The 1-minute load, for a run's log.
-fn load() -> String {
-    std::process::Command::new("sysctl")
-        .args(["-n", "vm.loadavg"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.split_whitespace().nth(1).map(str::to_string))
-        .unwrap_or_else(|| "?".into())
 }
 
 /// AW.91's revision f half: over the `KB2f` files with more than one
@@ -845,39 +935,27 @@ fn a_decode_from_the_second_f_keyframe_equals_the_full_decode() {
     }
 }
 
-/// AW.20's revision f row: milliseconds a frame on one thread over a whole
-/// `KB2f` file (`GUAC_BINK2F_SPEED`, a path), every packet read first.
+/// AW.20's revision `f` rows: milliseconds a frame on one thread over a whole
+/// `KB2f` file (`GUAC_BINK2F_SPEED`, a path), by the same method as the `g`
+/// and `i` rows and Bink 1's (`common::milliseconds_a_frame`).
 #[test]
 #[ignore = "times a whole-file KB2f decode named by GUAC_BINK2F_SPEED"]
 fn f_milliseconds_a_frame() {
     let path = std::env::var("GUAC_BINK2F_SPEED").expect("GUAC_BINK2F_SPEED=<file>");
     let mut m = Movie::open(Path::new(&path));
-    let n = m.header.frame_count();
-    let packets: Vec<(Vec<u8>, bool)> = (0..n)
-        .map(|i| {
-            let (p, k) = m.video(i);
-            (p.to_vec(), k)
-        })
-        .collect();
-    let mut d = m.decoder_f();
-    let geo = d.geometry();
-    let mut ms = Vec::with_capacity(n as usize);
-    for (p, k) in &packets {
-        let t = Instant::now();
-        std::hint::black_box(d.decode_packet(p, *k).unwrap());
-        ms.push(t.elapsed().as_secs_f64() * 1e3);
-    }
-    let mean = ms.iter().sum::<f64>() / ms.len() as f64;
-    let mut sorted = ms.clone();
-    sorted.sort_by(f64::total_cmp);
-    let p95 = sorted[(sorted.len() * 95).div_ceil(100) - 1];
+    let packets = m.packets();
+    let geo = m.decoder_f().geometry();
+    let speed = common::milliseconds_a_frame(
+        &packets,
+        || m.decoder_f(),
+        |d, p, k| {
+            std::hint::black_box(d.decode_packet(p, k).unwrap());
+        },
+    );
     println!(
-        "{} ({}x{}, {n} frames): mean {mean:.2} ms, 95th percentile {p95:.2} ms, largest {:.2} ms, \
-         load {}",
+        "{} ({}x{}), {speed}",
         name(Path::new(&path)),
         geo.width,
-        geo.height,
-        sorted[sorted.len() - 1],
-        load()
+        geo.height
     );
 }
