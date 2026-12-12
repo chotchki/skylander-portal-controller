@@ -38,3 +38,10 @@ name = "bink_cmp"
 required-features = ["harness", "test-fixtures"]
 # Its argument parsing, filter, exit code and track loop have unit tests.
 test = true
+
+[[example]]
+# The perf pass's hashes and timings over whole files (openspec AW.170): run
+# by hand, never by a test.
+name = "bink_perf"
+required-features = ["harness"]
+test = false

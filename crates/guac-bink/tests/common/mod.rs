@@ -1,7 +1,16 @@
 //! What the disc tests share: AW.20's one way of timing a decode, and the
-//! 1-minute load a run's log prints beside it.
+//! 1-minute load a run's log prints beside it. [`examples/bink_perf.rs`]
+//! takes this file too, so the perf lane's tool and the speed tests time the
+//! same way.
+//!
+//! [`examples/bink_perf.rs`]: ../../examples/bink_perf.rs
 
 use std::time::Instant;
+
+/// Passes a timing takes, the best one kept: five since AW.170's perf lane
+/// (the same build spreads 0.2 to 3% over passes on video, so three left too
+/// little to pick from).
+pub const PASSES: usize = 5;
 
 /// The 1-minute load average (`sysctl -n vm.loadavg`'s second field), or `?`
 /// where there is no `sysctl`.
@@ -16,8 +25,8 @@ pub fn load() -> String {
 }
 
 /// One file's speed (openspec AW.20): milliseconds a frame on one thread over
-/// the whole file, the best of three passes by mean, with the load before and
-/// after.
+/// the whole file, the best of [`PASSES`] passes by mean, with the load before
+/// and after.
 pub struct Speed {
     pub frames: usize,
     pub mean: f64,
@@ -32,30 +41,40 @@ impl std::fmt::Display for Speed {
         write!(
             f,
             "{} frames: mean {:.3} ms, 95th percentile {:.3} ms, largest {:.3} ms a frame (best \
-             of 3 passes by mean); 1-minute load before {}, after {}",
+             of {PASSES} passes by mean); 1-minute load before {}, after {}",
             self.frames, self.mean, self.p95, self.largest, self.load_before, self.load_after
         )
     }
 }
 
 /// AW.20's method for every family: every packet read before the clock
-/// starts, three passes over the whole file each on a fresh decoder from
+/// starts, [`PASSES`] passes over the whole file each on a fresh decoder from
 /// `open`, each frame timed alone around `decode` (which black-boxes its
 /// answer), and the pass with the lowest mean kept with its 95th percentile
 /// and largest frame.
 pub fn milliseconds_a_frame<D>(
     packets: &[(Vec<u8>, bool)],
-    mut open: impl FnMut() -> D,
+    open: impl FnMut() -> D,
     mut decode: impl FnMut(&mut D, &[u8], bool),
+) -> Speed {
+    milliseconds_an_item(packets, open, |d, (p, k)| decode(d, p, *k))
+}
+
+/// [`milliseconds_a_frame`]'s method over any list: `each` timed alone on
+/// every item, a fresh state from `open` a pass.
+pub fn milliseconds_an_item<T, D>(
+    items: &[T],
+    mut open: impl FnMut() -> D,
+    mut each: impl FnMut(&mut D, &T),
 ) -> Speed {
     let load_before = load();
     let mut best: Option<(f64, f64, f64)> = None;
-    for _ in 0..3 {
+    for _ in 0..PASSES {
         let mut d = open();
-        let mut ms = Vec::with_capacity(packets.len());
-        for (p, k) in packets {
+        let mut ms = Vec::with_capacity(items.len());
+        for item in items {
             let t = Instant::now();
-            decode(&mut d, p, *k);
+            each(&mut d, item);
             ms.push(t.elapsed().as_secs_f64() * 1e3);
         }
         let mean = ms.iter().sum::<f64>() / ms.len() as f64;
@@ -65,9 +84,9 @@ pub fn milliseconds_a_frame<D>(
             best = Some((mean, p95, ms[ms.len() - 1]));
         }
     }
-    let (mean, p95, largest) = best.expect("three passes");
+    let (mean, p95, largest) = best.expect("at least one pass");
     Speed {
-        frames: packets.len(),
+        frames: items.len(),
         mean,
         p95,
         largest,
