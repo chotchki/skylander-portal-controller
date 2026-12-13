@@ -1645,8 +1645,12 @@ fn setup_008s_board(stream: u32, how: Board8) -> Board8Seen {
             [k % 8 < 4, false, false, false],
         );
         let hp = run.health();
-        if up && run.minion.is_some() && hp.is_some() && hit_at.is_none() {
-            seen.lost_up += (hp0 - hp.unwrap()).max(0.0);
+        if let Some(hp) = hp
+            && up
+            && run.minion.is_some()
+            && hit_at.is_none()
+        {
+            seen.lost_up += (hp0 - hp).max(0.0);
         }
         if !up && hp.is_some_and(|h| h < full * 0.05) {
             seen.fed += 1;
