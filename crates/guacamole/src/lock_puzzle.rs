@@ -142,6 +142,10 @@ pub struct LockPuzzles {
     /// Steps left of the TV's line that a lock's board can't be played yet
     /// (AS.1714): set as a refused board's quit is told.
     pub notice: u32,
+    /// What the board's start put under designer control ([`board_holds`]): the
+    /// players' minions and the level's enemies as they stood, released at
+    /// the board's end.
+    pub holding: Vec<Value>,
 }
 
 impl LockPuzzles {
@@ -322,6 +326,77 @@ fn write_end(vm: &mut Vm, end: i32) -> bool {
     vm.set_field(systems, COMPLETE, Value::Int(end))
 }
 
+/// The macro the stream's board mechanics hold and release creatures by.
+const SET_STATE: &str = "Combat - Set Creature State";
+/// The state a board holds them in, and the one that releases them.
+const UNDER_DESIGNER_CONTROL: &str = "State - Under Designer Control";
+const CLEAR_STATE: &str = "_Clear Creature State";
+/// The players' minions the board holds, by global.
+const PLAYERS: [&str; 2] = ["Minion - Player 1", "Minion - Player 2"];
+/// The level's enemies' set.
+const ENEMIES: &str = "Enemies";
+
+/// What the original's board holds as it's set up (openspec AS.2880,
+/// `Mechanics_LockPuzzle.ai`'s `initialize board`, which the TV's run never
+/// links): both players' minions and every member of `Enemies` as they are
+/// that step.
+pub fn board_holds(vm: &Vm) -> Vec<Value> {
+    let program = vm.program();
+    let mut out: Vec<Value> = PLAYERS
+        .iter()
+        .filter_map(|n| program.global_named(n))
+        .filter_map(|g| vm.global_peek(g))
+        .map(|v| vm.value(v))
+        .filter(|v| *v != Value::Null)
+        .collect();
+    if let Some(set) = program
+        .global_named(ENEMIES)
+        .and_then(|g| vm.global_peek(g))
+        .and_then(|v| vm.set(v))
+    {
+        out.extend(set.iter().copied());
+    }
+    out
+}
+
+/// `state` set on each of `held` by the scripts' own `Combat - Set Creature
+/// State` (state -1, no magnitude, no duration), in the game systems' name:
+/// the board's hold ([`UNDER_DESIGNER_CONTROL`]) or its release
+/// ([`CLEAR_STATE`]), as the original's board mechanics set and clear it.
+fn set_state(
+    vm: &mut Vm,
+    host: &mut WorldHost<'_, '_>,
+    held: &[Value],
+    state: &str,
+) -> Result<(), Halt> {
+    let Some(gs) = running(vm, host.world, GAME_SYSTEMS_SCRIPT) else {
+        return Ok(());
+    };
+    let (Some(_), Some(def)) = (
+        vm.program().macro_named(SET_STATE),
+        vm.program().macro_named(state),
+    ) else {
+        return Ok(());
+    };
+    let state = Value::Object(vm.program().defs[def as usize].obj);
+    for creature in held {
+        vm.call_for(
+            gs,
+            SET_STATE,
+            &[
+                ("creature", *creature),
+                ("state macro", state),
+                ("state", Value::Int(-1)),
+                ("magnitude", Value::Int(0)),
+                ("duration", Value::Int(0)),
+            ],
+            &[],
+            host,
+        )?;
+    }
+    Ok(())
+}
+
 /// What the original's stream does as it ends (`GeneralBoardSetup.ai`'s
 /// shutdown), which the TV's run never streams: the player's HUD, the
 /// announcements and the dialogue shown again (1 shows, 0 leaves, as `UI -
@@ -381,7 +456,13 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
             taken: false,
             name,
         });
+        // The board's mechanics hold the minions and the enemies while it's
+        // up (openspec AS.2880).
+        let held = board_holds(vm);
+        set_state(vm, host, &held, UNDER_DESIGNER_CONTROL)?;
+        host.world.lock_puzzles.holding = held;
     }
+    let world = &mut *host.world;
     let Some(live) = world.lock_puzzles.live.as_ref() else {
         return Ok(());
     };
@@ -420,7 +501,10 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
         write_end(vm, end);
         world.lock_puzzles.told(end, refused);
         world.lock_puzzles.live = None;
-        if let Some(gs) = running(vm, world, GAME_SYSTEMS_SCRIPT) {
+        // Its win and its shutdown let them go (openspec AS.2880).
+        let held = std::mem::take(&mut world.lock_puzzles.holding);
+        set_state(vm, host, &held, CLEAR_STATE)?;
+        if let Some(gs) = running(vm, host.world, GAME_SYSTEMS_SCRIPT) {
             let args: Vec<(&str, Value)> = SHOW_AGAIN
                 .iter()
                 .map(|(n, v)| (*n, Value::Int(*v)))
