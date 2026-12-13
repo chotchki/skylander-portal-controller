@@ -153,8 +153,15 @@ pub struct LockPuzzles {
     /// before the board shielded him ([`shield`]), given back at its end.
     pub shielded: Option<(Value, Value)>,
     /// The board's player as its hold found him: watched while it's up, so a
-    /// board whose player has gone quits.
+    /// board whose player falls quits.
     pub player: Option<Handle>,
+    /// Whether [`Self::player`] is shielded yet: a figure put back with the
+    /// board up has no creature description for a step or more.
+    pub player_held: bool,
+    /// The `invulnerable` his creature info had when the board first
+    /// shielded him, kept over a figure lifted and put back (whose spawn
+    /// raises it for a while) and given back at the board's end.
+    pub first_before: Option<Value>,
 }
 
 impl LockPuzzles {
@@ -552,6 +559,8 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
         let lock = host.world.lock_puzzles.live.as_ref().and_then(|l| l.lock);
         let player = board_player(vm, lock);
         host.world.lock_puzzles.shielded = player.and_then(|p| shield(vm, p));
+        host.world.lock_puzzles.first_before = host.world.lock_puzzles.shielded.map(|(_, b)| b);
+        host.world.lock_puzzles.player_held = host.world.lock_puzzles.shielded.is_some();
         host.world.lock_puzzles.player = match player {
             Some(Value::Entity(h)) => Some(h),
             _ => None,
@@ -566,7 +575,10 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
         vm.set_field(info, "invulnerable", Value::Int(1));
     }
     // His figure swapped or put back with the board up (AS.1681 keeps the
-    // board his): the new minion held and shielded in the old one's place.
+    // board his): the new minion shielded in the old one's place once his
+    // creature description is there. Not held: the board's mechanics hold
+    // the players once, at its start, and the new minion's own entry
+    // clears a state set on it (the pads are the board's meanwhile).
     if host
         .world
         .lock_puzzles
@@ -575,20 +587,24 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
         .is_some_and(|l| l.held)
     {
         let lock = host.world.lock_puzzles.live.as_ref().and_then(|l| l.lock);
-        let now = board_player(vm, lock);
-        let was = host.world.lock_puzzles.player.map(Value::Entity);
-        if now.is_some() && now != was {
-            if let Some((info, before)) = host.world.lock_puzzles.shielded.take() {
+        let now = match board_player(vm, lock) {
+            Some(Value::Entity(h)) => Some(h),
+            _ => None,
+        };
+        let lp = &mut host.world.lock_puzzles;
+        if now.is_some() && now != lp.player {
+            if let Some((info, before)) = lp.shielded.take() {
                 vm.set_field(info, "invulnerable", before);
             }
-            let now = now.unwrap();
-            set_state(vm, host, &[now], UNDER_DESIGNER_CONTROL)?;
-            host.world.lock_puzzles.holding.push(now);
-            host.world.lock_puzzles.shielded = shield(vm, now);
-            host.world.lock_puzzles.player = match now {
-                Value::Entity(h) => Some(h),
-                _ => None,
-            };
+            lp.player = now;
+            lp.player_held = false;
+        }
+        if let Some(h) = lp.player.filter(|_| !lp.player_held)
+            && description_of(vm, Value::Entity(h)).is_some()
+        {
+            let first = lp.first_before;
+            lp.shielded = shield(vm, Value::Entity(h)).map(|(i, b)| (i, first.unwrap_or(b)));
+            lp.player_held = true;
         }
     }
     // A board whose player falls (by a path the shield doesn't cover)
@@ -640,6 +656,8 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
         // Its win and its shutdown let them go (openspec AS.2880).
         let held = std::mem::take(&mut world.lock_puzzles.holding);
         world.lock_puzzles.player = None;
+        world.lock_puzzles.player_held = false;
+        world.lock_puzzles.first_before = None;
         if let Some((info, before)) = world.lock_puzzles.shielded.take() {
             vm.set_field(info, "invulnerable", before);
         }
