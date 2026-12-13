@@ -572,9 +572,8 @@ fn east_gate_piece(
 
 /// openspec AS.2856: past Setup_001 on the test driver, the east gate
 /// (`Door_Template_Skylanders_2(1)`, id 2) takes two keys, the room key from
-/// behind house Left_3's card gate (its game's win stood in: the TV's card
-/// game plays only in a `played-card-games` build; stand-in ledger
-/// `dev-entry`) and the terrace's from behind the fences the square's post
+/// behind house Left_3's card gate (its game played to a win by 205's card
+/// driver, AS.2945) and the terrace's from behind the fences the square's post
 /// spawns; both turned, it opens and Setup_002's controller wakes. A quit
 /// there with the keys spent resumes at hub stage 1, 210 not done. The seed
 /// is the run's stream (`GUAC_TEST_STREAM`, else 5489). Nothing stops.
