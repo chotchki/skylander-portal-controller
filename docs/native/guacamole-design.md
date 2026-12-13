@@ -2272,7 +2272,7 @@ index, so an 80 MB cinematic streams. File by file: [`guacamole-crate-map.md`](g
   by 720 1.486, `g` at 1040 by 620 1.465 and at 1280 by 720 1.552, `f` at 1280 by 704 1.842 to 1.848 and
   at 1024 by 608 1.057; every family under 2 under `release` (`fmv12a` 1.943 the most) and under 3 in
   dev, against a frame's 33.4 ms. Sound decodes `fmv01.mov`'s 13 tracks in 2.805 s, about 1,180 times
-  real time, and `to_rgba` takes 0.544 ms a 1280 by 720 frame limited and 0.560 full. The 95th
+  real time a track (91 times the movie's own 254.8 s for all 13), and `to_rgba` takes 0.544 ms a 1280 by 720 frame limited and 0.560 full. The 95th
   percentiles, the reference decoders' times and the x86-64 ratios are in AW.20's table; every number is
   the Mac's, and the 5800X3D's are the bring-up's (the change's design decision 9).
 - `guac-extract bink info <movie>` prints the header and writes nothing. `guac-extract bink convert <movie>

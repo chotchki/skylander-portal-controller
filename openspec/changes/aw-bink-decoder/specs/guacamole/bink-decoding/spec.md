@@ -7,7 +7,7 @@ What a Bink movie from the user's own disc becomes when guacamole decodes it its
 ## ADDED Requirements
 
 ### Requirement: A movie is known by its content
-guacamole SHALL tell a Bink movie's family and revision from its first four bytes and never from its name or extension: `BIK` and a letter is Bink 1, `KB2` and a letter is Bink 2. Read that way, the six discs hold 495 Bink movies among their 19,044 files: 133 Bink 1 movies of revision `i` and 362 Bink 2 movies, 18 of revision `f`, 72 of `g` and 272 of `i`.
+guacamole SHALL tell a Bink movie's family and revision from its first four bytes and never from its name or extension: `BIK` and a letter is Bink 1, `KB2` and a letter is Bink 2. Read that way, the six discs hold 495 Bink movies among their 18,392 files: 133 Bink 1 movies of revision `i` and 362 Bink 2 movies, 18 of revision `f`, 72 of `g` and 272 of `i`.
 
 #### Scenario: A Giants intro
 - **WHEN** Giants' `eruptor.mov` is opened
@@ -130,7 +130,7 @@ guacamole SHALL time frame `i` of a movie at `i` times the rate's denominator ov
 - **THEN** those samples play from time zero and later packets follow them without a gap
 
 ### Requirement: A track is chosen by its id
-guacamole SHALL pick a movie's audio track by the id the file gives it, never by its position among the tracks. On the discs 298 movies carry more than one track, none repeats an id and 38 don't put id 0 first.
+guacamole SHALL pick a movie's audio track by the id the file gives it, never by its position among the tracks. On the discs 298 movies carry more than one track, none repeats an id and 38 of the 487 with sound don't put id 0 first.
 
 #### Scenario: A cinematic's bed
 - **WHEN** id 0 is asked of Giants' `fmv01.mov`, whose 13 tracks put the stereo bed (id 0) last behind 12 mono voices with ids from 1 to 23

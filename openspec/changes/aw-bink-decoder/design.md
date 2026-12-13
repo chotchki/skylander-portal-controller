@@ -129,5 +129,5 @@ Never `--workspace` in a lane. The full pre-push gate runs once, on `aw-bink` me
 ## Open Questions
 
 - Whether Bink 2's slices decode independently enough for a caller to run them in parallel. Nothing in AW depends on it.
-- What the extra header word of revision `i` means (`0x02040c00`, `0x02040300` on Trap Team). The decoder may not need it.
+- What the extra header word of revision `i` means (`0x02040c00` on 218 files, `0x02040300` on 54: Trap Team's 53 and Imaginators' `bumper_tfb.bk2`). The decoder ignores it and equals RAD with either value, so nothing waits on the answer.
 - When the fuzz runs go. The session starts them once no lane is building and the 1-minute load is under 8, and AW's exit names them.
