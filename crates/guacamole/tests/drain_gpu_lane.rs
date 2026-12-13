@@ -1,5 +1,5 @@
-// Bevy system signatures trip this by design.
-#![allow(clippy::type_complexity)]
+// Bevy system signatures trip both by design.
+#![allow(clippy::type_complexity, clippy::too_many_arguments)]
 //! The drain on the GPU (openspec AS.2847): the level camera's colour
 //! grading as `drain.rs` lays it, the tone map's post saturation, on the
 //! remaster's own camera (`character::remaster::camera`: HDR, 4x MSAA,
