@@ -15,6 +15,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use guac_script::{Handle, Value, Vm};
 use guacamole::anchors::{self, Equivalence};
+use guacamole::placement_states;
 use guacamole::scripts::{ScriptRuntime, ScriptWorld};
 use serde::{Deserialize, Serialize};
 
@@ -116,6 +117,11 @@ pub(crate) struct WatchShot {
     /// The joined hero's own state this frame (openspec AS.408); none until
     /// he's joined.
     pub hero: Option<HeroWatch>,
+    /// Every scripted placement of the level's file, when the names hold
+    /// [`placement_states::EVERY`] (openspec AS.2955): the rows a bench read
+    /// of the same step diffs against.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub every: Option<Vec<placement_states::PlacementRow>>,
 }
 
 /// The joined hero as the watch reads him (openspec AS.408): what his
@@ -217,8 +223,13 @@ pub(crate) fn read(
     figure: Option<(u32, u32)>,
 ) -> WatchShot {
     let seat = seated.zip(hero.map(|(at, _)| at));
+    let every = names
+        .iter()
+        .any(|n| n == placement_states::EVERY)
+        .then(|| placement_states::rows(vm, world, level));
     let placements = names
         .iter()
+        .filter(|n| *n != placement_states::EVERY)
         .map(|name| {
             let Some((h, a)) = world
                 .placed_in(level, name)
@@ -290,6 +301,7 @@ pub(crate) fn read(
         cutscene_state,
         minions,
         hero: None,
+        every,
     }
 }
 
@@ -504,6 +516,25 @@ mod tests {
         assert_eq!(
             (shot.equivalence.experience, shot.equivalence.gold),
             (Some(7), Some(11))
+        );
+        assert_eq!(shot.every, None, "no `*` asked, no rows");
+        // `*` (openspec AS.2955): every scripted placement of the level's
+        // file as `placement_states::rows` reads it, the named ones beside.
+        let names = [
+            placement_states::EVERY.to_owned(),
+            FIGHT_CREATURE.to_owned(),
+        ];
+        let shot = read(&rt.vm, world, level, &names, None, None, None);
+        assert_eq!(shot.placements.len(), 1, "`*` isn't a placement");
+        let every = shot.every.expect("every row");
+        assert_eq!(every, placement_states::rows(&rt.vm, world, level));
+        let row = every
+            .iter()
+            .find(|r| r.name == FIGHT_CREATURE)
+            .expect("its row");
+        assert_eq!(
+            (row.state, row.behaviour.as_ref()),
+            ("awake", c.behaviour.as_ref())
         );
     }
 

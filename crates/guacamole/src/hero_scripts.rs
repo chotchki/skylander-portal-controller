@@ -107,7 +107,7 @@ use guac_motion::hero::Hero;
 use guac_motion::locomotion::Locomotion;
 use guac_motion::seam::{BodyId, PhysicsSeam};
 use guac_motion::solid::SolidInfo;
-use guac_script::{Halt, Handle, Mode, Obj, PlacementId, Program, Value};
+use guac_script::{Halt, Handle, Obj, PlacementId, Program, Value};
 use guacamole::figure::{self, Layout};
 use guacamole::frame::Frame;
 use guacamole::script_engine::{Engine, Pad};
@@ -496,28 +496,21 @@ pub(crate) struct CameraPlacements(Vec<Handle>);
 /// the level's palettes part holds given its palette, the camera's scripts
 /// idle until a hero joins ([`fresh_camera`]).
 fn install_from(world: &mut World, source: &ScriptSource) {
-    // The level's own listing (openspec AS.51): chapter 1's names its first
-    // fight; any level's definition and its spellings of the listed scripts.
-    // Its cutscene objects' definitions too (AS.82).
-    let config = match source.level_unit() {
-        Some(level) => scripts::with_cutscene_objects(
-            scripts::level_config(Mode::Play, &source.files, level, source.level()),
-            &source.program,
-            &source.files,
-            level,
-        ),
-        None => scripts::fight_config(Mode::Play),
-    };
-    // The streams' scripts (openspec AS.157).
-    let config = guacamole::ship_parts::with_streams(config, &source.files, &source.streams);
-    // The card game's (openspec AS.364).
-    let config =
-        guacamole::card_game::with_streams(config, &source.files, &source.card_streams.unit_list());
-    // The locks whose boards the TV plays (openspec AS.1690).
-    #[cfg(feature = "played-lock-puzzles")]
-    let config = guacamole::lock_puzzle::with_locks(config, source.level());
+    // The level's own listing (openspec AS.51) with its cutscene objects'
+    // definitions (AS.82), the streams' (AS.157) and the card game's
+    // scripts (AS.364), the locks whose boards the TV plays (AS.1690) and
+    // the walkers', as the disc tests hold it (AS.2955).
     #[allow(unused_mut)]
-    let mut config = scripts::with_walkers(config, &source.walkers);
+    let mut config = scripts::tv_config(
+        &source.program,
+        &source.files,
+        source.level_unit(),
+        source.level(),
+        &source.streams,
+        &source.card_streams.unit_list(),
+        &source.walkers,
+        cfg!(feature = "played-lock-puzzles"),
+    );
     // A staged creature and its trigger listed (openspec AS.680, test-hooks
     // builds only).
     #[cfg(feature = "test-hooks")]
@@ -3107,7 +3100,7 @@ mod tests {
     };
     use guac_motion::parry::ParryWorld;
     use guac_motion::scenarios;
-    use guac_script::{Generator, Vm};
+    use guac_script::{Generator, Mode, Vm};
     use guacamole::level_scripts;
     use guacamole::scripts::{headless_handles, headless_objects};
 

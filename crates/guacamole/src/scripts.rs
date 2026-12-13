@@ -84,7 +84,7 @@ pub const ENGLISH: i32 = 6;
 pub const FULL_SPEED: f32 = 100.0;
 
 /// `_activityState` UNMANAGED: a placement a level file holds that runs.
-const RUNNING: u32 = 4;
+pub const RUNNING: u32 = 4;
 /// `AbstractPlacement._ID`'s offset.
 const ID: u32 = 0x20;
 
@@ -5533,6 +5533,43 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         scripts.extend(HUB_DOORS.iter().map(|s| (*s).to_owned()));
     }
     with_level(config, files, level)
+}
+
+/// The TV's listing for a level's run (openspec AS.2955), as the TV's
+/// install makes it before its test hooks and its interface: the level's own
+/// ([`level_config`]) with its cutscene objects' definitions (AS.82), on a
+/// part whose level is linked as `level_unit` (none: the first fight's,
+/// [`fight_config`]); its streams' scripts (AS.157) and the card game's
+/// (AS.364); the locks a build that plays them lists (`locks`, AS.1690); and
+/// the walkers' (AG.27). One function so a disc test holds the TV's install
+/// against the bench's.
+#[allow(clippy::too_many_arguments)]
+pub fn tv_config(
+    program: &Program,
+    files: &Files,
+    level_unit: Option<u16>,
+    level: &str,
+    streams: &[u16],
+    card_units: &[u16],
+    walkers: &[WalkerScripts],
+    locks: bool,
+) -> Config {
+    let config = match level_unit {
+        Some(unit) => with_cutscene_objects(
+            level_config(Mode::Play, files, unit, level),
+            program,
+            files,
+            unit,
+        ),
+        None => fight_config(Mode::Play),
+    };
+    let config = crate::ship_parts::with_streams(config, files, streams);
+    let config = crate::card_game::with_streams(config, files, card_units);
+    let config = match locks {
+        true => crate::lock_puzzle::with_locks(config, level),
+        false => config,
+    };
+    with_walkers(config, walkers)
 }
 
 /// The jump pad's script (openspec AS.2480, 208's rule of AS.2466): a pad

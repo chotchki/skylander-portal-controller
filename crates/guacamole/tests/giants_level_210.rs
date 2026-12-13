@@ -1006,3 +1006,90 @@ fn level_210s_card_gate_deals_a_kid_with_stones_from_his_collection() {
     );
     assert!(stops.is_empty(), "{stops:#?}");
 }
+
+/// openspec AS.2955: the TV's install of 210 and the bench's agree on every
+/// scripted placement of the level's file. The TV's is its own link off the
+/// extract (`level_scripts::load`, every fighter, walker and screen linked
+/// before the level) and its own listing (`scripts::tv_config`, a build that
+/// plays the locks, with the interface); the bench's is `run_on_level`'s.
+/// Each installed fresh, the rows (`placement_states::rows`: held, asleep or
+/// awake from the load, a template) differ nowhere. The level's script part
+/// is extracted into `GUAC_EXTRACT_DIR`'s dump folder first when it isn't
+/// there yet, as the TV's first pick of the level does.
+#[test]
+#[ignore = "reads the Giants dump and GUAC_EXTRACT_DIR"]
+fn level_210s_tv_install_and_the_benchs_agree() {
+    use guacamole::placement_states::{diff, rows};
+    use guacamole::scripts;
+    let dump_dir = dump();
+    let base = std::path::PathBuf::from(
+        std::env::var("GUAC_EXTRACT_DIR").expect("GUAC_EXTRACT_DIR, the extract the TV reads"),
+    );
+    let root = guac_extract::ExtractRoot::checked(base).unwrap();
+    let mut opened =
+        guac_extract::open(&dump_dir, &root, guac_extract::known::KNOWN_DUMPS, &|_| {}).unwrap();
+    let dir = opened.dir.path().to_path_buf();
+    if !dir.join(guac_extract::levels::script_path(LEVEL)).is_file() {
+        let st = guac_extract::stages::extract_level(
+            &mut opened.dir,
+            LEVEL,
+            guac_extract::intros::IrFormat::Ron,
+            &|_| {},
+        )
+        .unwrap();
+        assert!(st.failed.is_empty(), "{:?}", st.failed);
+    }
+    let fresh = |program: std::sync::Arc<guac_script::Program>,
+                 files: &guacamole::scripts::Files,
+                 order: &[u16],
+                 config: guac_script::Config,
+                 level: u16| {
+        let mut handles = std::collections::HashMap::new();
+        for (i, p) in files.placed.iter().enumerate() {
+            handles.insert(p.obj, 0x1000 + i as u64);
+        }
+        let objects = std::array::from_fn(|i| 0x0100_0000 + i as u64);
+        let vm = scripts::init_chain(program, files, &handles, order, config);
+        let world = scripts::ScriptWorld::new(files, &handles, objects);
+        rows(&vm, &world, level)
+    };
+    let tv_rows = {
+        let linked = guacamole::level_scripts::load(&dir, LEVEL).expect("the TV's link");
+        let level = *linked.order.last().unwrap();
+        let program = std::sync::Arc::new(linked.program);
+        let config = scripts::tv_config(
+            &program,
+            &linked.placements,
+            Some(level),
+            LEVEL,
+            &linked.streams,
+            &linked.card_streams.unit_list(),
+            &linked.walkers,
+            true,
+        );
+        let config = guacamole::interface_host::with_interface(config);
+        fresh(program, &linked.placements, &linked.order, config, level)
+    };
+    let bench_rows = {
+        let (run, _) = run_on_level(Mode::Play, LEVEL, setup());
+        fresh(
+            run.vm.program_arc(),
+            &run.files,
+            &ORDER,
+            run.vm.config().clone(),
+            common::LEVEL,
+        )
+    };
+    let differ = diff(&tv_rows, &bench_rows);
+    for (name, tv, bench) in &differ {
+        println!("{name}: tv {tv:?} bench {bench:?}");
+    }
+    println!(
+        "{} rows on the TV, {} on the bench, {} differ",
+        tv_rows.len(),
+        bench_rows.len(),
+        differ.len()
+    );
+    assert!(tv_rows.len() > 900, "the level's rows: {}", tv_rows.len());
+    assert!(differ.is_empty(), "{} rows differ", differ.len());
+}
