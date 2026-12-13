@@ -1469,6 +1469,53 @@ fn a_value_cell_reads_its_default_keeps_what_is_written_and_clamps() {
     );
 }
 
+/// openspec AS.2847: an object value cell reading nothing (a viewport's
+/// effect the host never hands over) keeps a value-cell member written
+/// through it, read back by the script and by `value_cell_beneath`; an
+/// unregistered member beneath it still drops quietly, and a value-cell
+/// member under a plain null head isn't kept.
+#[test]
+fn a_value_cell_beneath_an_empty_object_cell_is_kept() {
+    let p = program(|w| {
+        let (back, other) = (var(w, "back"), var(w, "other"));
+        idle(
+            w,
+            |_| {},
+            |w| {
+                let level = [
+                    El::Member("test", "effect"),
+                    El::Member("testeffect", "level"),
+                ];
+                let sixty = w.int(60);
+                w.set(&level, sixty);
+                let v = w.rhs(INT, &level);
+                w.set(&[El::Local(back)], v);
+                let unknown = [
+                    El::Member("test", "effect"),
+                    El::Member("testeffect", "unknown"),
+                ];
+                let one = w.int(1);
+                w.set(&unknown, one);
+                let seven = w.int(7);
+                w.set(&[El::Local(other)], seven);
+            },
+        );
+    });
+    let mut c = Config::new(Mode::Strict);
+    c.members
+        .value_cell("test", "effect", MemberSpec::new(Kind::Reference, 0.0, 0.0))
+        .value_cell("testeffect", "level", MemberSpec::new(Kind::Float, 0.0, 100.0));
+    let (vm, id) = run(&p, c, 1);
+    assert_eq!(vm.local(id, "back"), Some(Value::Float(60.0)), "read back");
+    assert_eq!(vm.local(id, "other"), Some(Value::Int(7)), "ran on past the drop");
+    let (effect, level) = (
+        MemberId::named("test", "effect"),
+        MemberId::named("testeffect", "level"),
+    );
+    assert_eq!(vm.value_cell_beneath(effect, level), Some(Value::Float(60.0)));
+    assert_eq!(vm.value_cell(None, effect), Some(Value::Null), "the effect still names nothing");
+}
+
 #[test]
 fn the_budget_stops_a_long_loop_and_a_loop_that_never_ends() {
     let long = program(|w| {

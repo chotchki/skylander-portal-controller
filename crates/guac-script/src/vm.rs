@@ -2059,6 +2059,24 @@ impl Vm {
         self.value_cell_values.get(slot as usize).copied()
     }
 
+    /// A value cell kept beneath an object value cell reading nothing
+    /// (`object`, on whatever receiver holds it): what a script last wrote
+    /// to `member` through it (crate docs, Members; openspec AS.2847, the
+    /// viewport's black and white effect's level). None before a write.
+    pub fn value_cell_beneath(&self, object: MemberId, member: MemberId) -> Option<Value> {
+        let mut found = None;
+        for (&(_, m), &slot) in self.value_cells.iter() {
+            if m != object {
+                continue;
+            }
+            if let Some(&beneath) = self.value_cells.get(&(Recv::ValueCell(slot), member)) {
+                found = self.value_cell_values.get(beneath as usize).copied();
+                break;
+            }
+        }
+        found
+    }
+
     /// Writes a value cell from outside the scripts, making it if no path
     /// has yet (an embedder's test setting what a script would leave).
     /// Test-only (the `test-fixtures` feature): nothing that ships writes a
@@ -4712,6 +4730,15 @@ impl Vm {
                         let v = self.read(prev, host)?;
                         let v = self.materialize(v);
                         if v == Value::Null {
+                            // An object value cell reading nothing stands for
+                            // an object the host doesn't hand over (a
+                            // viewport's effect): a value-cell member beneath
+                            // it is kept on it (crate docs, Members).
+                            if let (Recv::ValueCell(_), Some((_, Place::ValueCell))) =
+                                (key, self.config.members.get(m))
+                            {
+                                return self.member(None, m, key);
+                            }
                             // A reference naming nothing still keeps its own
                             // point (crate docs, Variables, structures and
                             // sets): the reference is the receiver.
