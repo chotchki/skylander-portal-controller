@@ -1388,8 +1388,10 @@ struct Board8Seen {
     foes_held: Vec<String>,
     /// Of those, the ones still under it 30 steps after the board went down.
     foes_kept: Vec<String>,
-    /// His creature info's `invulnerable` 30 steps after the board went
-    /// down.
+    /// His creature info's `invulnerable` on the step the board went down
+    /// (the lock's own scripts clear it again soon after, so only this read
+    /// sees the board's give-back), and 30 steps after.
+    inv_down: Option<i32>,
     inv_after: Option<i32>,
     /// The lock's behaviour 120 steps after the board went down.
     lock_after: String,
@@ -1575,6 +1577,7 @@ fn setup_008s_board(stream: u32, how: Board8) -> Board8Seen {
             }
         } else if since.take().is_some() {
             down = Some(run.steps);
+            seen.inv_down = invulnerable(&run);
             if let Some(h) = hit_at {
                 seen.fell_to_quit = (players_dying(&run) > 0).then(|| run.steps - h);
             }
@@ -1682,6 +1685,7 @@ fn assert_the_board_held(seen: &Board8Seen) {
         seen.lock_after, "1. manage external lock ",
         "the lock stands again"
     );
+    assert_eq!(seen.inv_down, Some(0), "his own given back as it went down");
     assert_eq!(seen.inv_after, Some(0), "his shield given back");
 }
 
