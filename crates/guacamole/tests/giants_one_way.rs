@@ -413,9 +413,9 @@ fn no_one_way_trips(level: &str) -> Vec<Trip> {
         .collect();
     exits.extend(pads.iter().map(|(n, _)| (n.clone(), run.at(n))));
     let mut trips = Vec::new();
-    // The pads first, from the level as he joined it: a teleporter's
-    // landing stood on can wake a scene that holds him past the bench's
-    // patience (209's).
+    // The pads first, from the level as he joined it: after a teleporter
+    // ride 203's `PvP_JumpPad_behind_start_hidden` no longer throws, and a
+    // landing stood on can wake a scene (208's) that `ride_pad` waits out.
     for (pad, _) in &pads {
         let from = run.at(pad);
         let landed = ride_pad(&mut run, &mut stops, pad);
