@@ -1838,7 +1838,8 @@ fn level_209s_setup_008s_board_keeps_a_figure_lifted_and_put_back() {
     assert_eq!(
         seen.back_held,
         Some(true),
-        "the new minion held and shielded"
+        "the new minion the board's player"
     );
+    assert_eq!(seen.hit, Some(0.0), "the scripted hit took nothing");
     println!("load at end: {}", load());
 }
