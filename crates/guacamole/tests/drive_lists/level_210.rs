@@ -4,6 +4,7 @@
 use guac_drive::{Cond, Goal, Health, Leg, Outcome, Place, Policy, Reach};
 use guac_motion::seam::Vec3;
 use guac_motion::stick::Stick;
+use std::cell::RefCell;
 
 use super::common::drive::{Named, assert_passed, play_with};
 use super::*;
@@ -166,6 +167,8 @@ fn level_210s_way_to_the_terrace_driven() {
 /// stands in, and the street east of it.
 const LEFT_3: &str = "Interior_controller_First_Village_Left_3";
 const EAST_OF_LEFT_3: Vec3 = Vec3::new(61.0, -15.5, -200.6);
+/// 2 m east of the card gate's player, inside his talk's reach.
+const BY_THE_CARD_PLAYER: Vec3 = Vec3::new(374.9, -300.2, 212.9);
 /// East of the room's spike gate, past the room's tables.
 const BY_THE_CARD_GATE: Vec3 = Vec3::new(372.0, -300.2, 220.5);
 /// Where `Key Spawner(5)` puts the room key, behind the spike gate.
@@ -184,7 +187,8 @@ const BEFORE_LOCK_1: Vec3 = Vec3::new(103.5, -15.5, -230.5);
 const BEFORE_LOCK_2: Vec3 = Vec3::new(103.5, -15.5, -225.5);
 
 /// Past Setup_001 (the first seven legs of [`to_the_terrace`]): into house
-/// Left_3, the card gate's game won (the stand-in), the room key taken out
+/// Left_3, the card gate's game played to a win by a strong player (a loss's
+/// replay played again on the next seed, [`strong_till_won`]), the room key taken out
 /// to the street, the square's post swapped flat, the pad to the terrace,
 /// its fences broken and its key taken, and both keys turned in the east
 /// gate, which opens.
@@ -194,7 +198,15 @@ fn to_the_east_gate() -> Vec<Leg> {
     legs.extend([
         Leg::reach("to house Left_3's door", Place::At(EAST_OF_LEFT_3), 1200),
         Leg::custom("into house Left_3", "into the room", 600),
-        Leg::custom("the card gate's game won", "card gate", 60),
+        Leg::new(
+            "to the card gate's player",
+            Goal::Reach {
+                to: Place::At(BY_THE_CARD_PLAYER),
+                within: Some(1.0),
+            },
+            900,
+        ),
+        Leg::custom("the card gate's game won", "card gate", 80_000),
         Leg::new(
             "the card gate's watcher",
             Goal::Until(Cond::removed(GATE_WATCHER)),
@@ -271,8 +283,40 @@ fn to_the_east_gate() -> Vec<Leg> {
     legs
 }
 
-/// The custom pieces of [`to_the_east_gate`].
-fn east_gate_piece(piece: &str, run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+/// `legs` played on the test driver from [`saved_run`]'s start, the story's
+/// session served every step and the TV's modal answering a question yes
+/// once it has been up 90 steps; the run, its session and the report.
+fn driven(
+    stops: &mut Vec<String>,
+    named: &Named<'_>,
+    legs: &[Leg],
+) -> (Run, RefCell<Session>, guac_drive::Report) {
+    let (mut run, session) = saved_run(stops);
+    let session = RefCell::new(session);
+    let mut up = 0u32;
+    let report = play_with(
+        &mut run,
+        stops,
+        named,
+        legs,
+        policy_210(),
+        &mut |piece, run, stops| east_gate_piece(piece, run, stops, &session),
+        &mut |run, _| {
+            serve(run, &mut session.borrow_mut());
+            up = answer_after(run, up, 90);
+        },
+    );
+    (run, session, report)
+}
+
+/// The custom pieces of [`to_the_east_gate`], the story's `session` served
+/// through the card game as every step serves it.
+fn east_gate_piece(
+    piece: &str,
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    session: &RefCell<Session>,
+) -> Outcome {
     match piece {
         "terrace" => up_onto_the_terrace(run, stops),
         "into the room" => {
@@ -297,14 +341,18 @@ fn east_gate_piece(piece: &str, run: &mut Run, stops: &mut Vec<String>) -> Outco
             }
         }
         "card gate" => {
-            if won_the_card_gate(run) {
+            let seed = stream_seed(None);
+            let sitting = card_gate_sitting(run, stops, &strong_till_won(seed), &mut |run| {
+                serve(run, &mut session.borrow_mut());
+            });
+            if sitting.won() {
                 Outcome::Reached {
                     how: Reach::Planned,
                     ratio: 1.0,
                 }
             } else {
                 Outcome::Unmet {
-                    cond: "the card player not waiting".into(),
+                    cond: format!("the card gate's game not won: {:?}", sitting.games),
                 }
             }
         }
@@ -438,20 +486,7 @@ fn level_210s_east_gate_driven() {
         seed,
     };
     let mut stops = Vec::new();
-    let (mut run, mut session) = saved_run(&mut stops);
-    let mut up = 0u32;
-    let report = play_with(
-        &mut run,
-        &mut stops,
-        &named,
-        &to_the_east_gate(),
-        policy_210(),
-        &mut |piece, run, stops| east_gate_piece(piece, run, stops),
-        &mut |run, _| {
-            serve(run, &mut session);
-            up = answer_after(run, up, 90);
-        },
-    );
+    let (mut run, session, report) = driven(&mut stops, &named, &to_the_east_gate());
     assert_passed(&report, &named, &run);
     let door = run.placement(EAST_GATE);
     let locals = |v: &str| run.vm.local(door, v).map(|v| run.vm.value(v));
@@ -459,7 +494,7 @@ fn level_210s_east_gate_driven() {
     assert_eq!(locals("locks openned"), Some(Value::Int(2)));
     assert!(!run.vm.asleep(run.placement("Setup_002_Controller")));
     assert!(stops.is_empty(), "{stops:#?}");
-    let (_, quit) = quit_save(&mut run, &mut session);
+    let (_, quit) = quit_save(&mut run, &mut session.borrow_mut());
     assert!(
         !story_save::done(&quit, "Level_210_Wilikins"),
         "210 not done"
@@ -507,7 +542,9 @@ fn through_setup_002() -> Vec<Leg> {
                     .map(|s| (*s).to_owned())
                     .collect(),
                 except: Vec::new(),
-                until: Some(Cond::removed(SETUP_002)),
+                // Its foes gone: the controller removes itself as it wakes
+                // them, so its removal ends nothing (the as-210-way2 lane).
+                until: None,
                 home: Some(Place::At(SETUP_002_GROUND)),
             },
             6000,
@@ -532,21 +569,19 @@ fn level_210s_setup_002_driven() {
         seed,
     };
     let mut stops = Vec::new();
-    let (mut run, mut session) = saved_run(&mut stops);
-    let mut up = 0u32;
-    let report = play_with(
-        &mut run,
-        &mut stops,
-        &named,
-        &through_setup_002(),
-        policy_210(),
-        &mut |piece, run, stops| east_gate_piece(piece, run, stops),
-        &mut |run, _| {
-            serve(run, &mut session);
-            up = answer_after(run, up, 90);
-        },
-    );
+    let (run, _session, report) = driven(&mut stops, &named, &through_setup_002());
     assert_passed(&report, &named, &run);
-    println!("health at the end {:?}", run.health());
+    let fight = report.leg("Setup_002").expect("its leg");
+    println!(
+        "Setup_002: fought {:?}, lost {:.0}, fed {}, health at the end {:?}",
+        fight.fought,
+        fight.lost,
+        fight.fed,
+        run.health()
+    );
+    // Its foes met and fought, not walked past: the controller is gone as
+    // it wakes them, so a leg ending on its removal fought nothing.
+    assert!(!fight.fought.is_empty(), "{fight:?}");
+    assert!(run.vm.removed(run.placement(SETUP_002)));
     assert!(stops.is_empty(), "{stops:#?}");
 }

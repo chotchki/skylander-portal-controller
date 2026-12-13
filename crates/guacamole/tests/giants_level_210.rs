@@ -15,6 +15,7 @@ mod common;
 #[path = "drive_lists/level_210.rs"]
 mod drive_lists;
 
+use common::cards;
 use common::*;
 
 const LEVEL: &str = guacamole::level_210::LEVEL;
@@ -44,14 +45,175 @@ const REVEAL_SCENE: &str = "IGC_Fire_Chompy_Reveal_210";
 /// The fences the square's post's flat world spawns across the terrace key.
 const FENCE: &str = "Fence Spawner_Template";
 
-/// The card gate's game won where the TV has no card game (stand-in
-/// ledger `dev-entry`, as 205's `jail_stand_in`): the card player's
-/// `win val` set to a win while he waits for a player, which his own
-/// script and the watcher read on. Whether he was waiting.
-fn won_the_card_gate(run: &mut Run) -> bool {
-    let id = run.placement(CARD_PLAYER);
-    run.vm.behaviour(id) == Some("wait for player")
-        && run.vm.set_local(id, "win val", Value::Int(1))
+/// What one game at the card gate came to: its first and last steps and
+/// the board's last behaviour (`won`, `lost`, or the pick a quit left).
+#[derive(Debug, Clone)]
+struct CardGame {
+    start: u32,
+    end: u32,
+    last: Option<String>,
+}
+
+/// A sitting at the card gate's player ([`card_gate_sitting`]): the step
+/// his question came, the hand select's offer, each game, the scenes seen.
+#[derive(Debug, Default)]
+struct Sitting {
+    asked: Option<u32>,
+    offer: Option<guacamole::card_game::HandOffer>,
+    games: Vec<CardGame>,
+    scenes: Vec<(u32, String)>,
+}
+
+impl Sitting {
+    fn won(&self) -> bool {
+        self.games
+            .last()
+            .is_some_and(|g| g.last.as_deref() == Some(cards::WON))
+    }
+}
+
+/// The pirate's loot behaviours, each passed on the accept as a kid does.
+const LOOT_WAITS: [&str; 3] = [
+    "wait for loot to be awarded",
+    "wait for 2d sprites to be ready",
+    "wait for loot theatrics",
+];
+
+/// A strong player's games at the card gate, a loss's replay played again
+/// on the next seed, till one is won (the sitting ends at the win): `seed`
+/// and the five after it.
+fn strong_till_won(seed: u32) -> Vec<(Option<cards::Policy>, u32)> {
+    (0..6)
+        .map(|i| (Some(cards::Policy::Strong), seed.wrapping_add(i)))
+        .collect()
+}
+
+/// The card gate's player's games on `run` (openspec AS.2945), the hero
+/// within his talk's reach in house Left_3's room, the run playing the card
+/// game (`CardStreams::play_games`): 205's card driver's start
+/// (`giants_level_205`'s `pirates_games`) on this player. His talk pressed,
+/// his question answered yes as the TV's modal answers it once it has been
+/// up 30 steps, the hand select's recommended hand taken after a 360-step
+/// look, each of `plans` a game (a quit through the board's own confirm at
+/// the first pick when its policy is none, else played by it to the board's
+/// report, accepted), seeded as its board starts, his loot's reports passed
+/// on the accept and the hero put back after it. `each` runs every step.
+/// Over 240 steps after the last game's end, or once 12,000 steps pass with
+/// no game ending.
+fn card_gate_sitting(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    plans: &[(Option<cards::Policy>, u32)],
+    each: &mut dyn FnMut(&mut Run),
+) -> Sitting {
+    let pirate = run.placement(CARD_PLAYER);
+    run.world.card_streams.play_games();
+    run.world.card_streams.answer_hands_on_screen();
+    let mut s = Sitting::default();
+    let mut player = cards::Player::new(cards::Policy::Naive);
+    let (mut was, mut last_board, mut quit_sent) = (None::<String>, None::<String>, false);
+    let (mut offered, mut up) = (None::<u32>, 0u32);
+    let (mut last_end, mut ended_at, mut finished) = (run.steps, None::<u32>, false);
+    while run.steps - last_end < 12_000 {
+        let on = s.games.iter().position(|g| g.end == 0);
+        let plan = plans.get(on.unwrap_or(s.games.len())).copied();
+        if let Some(o) = guacamole::card_game::hand_offer(&run.vm) {
+            s.offer.get_or_insert(o);
+            if run.steps >= *offered.get_or_insert(run.steps) + 360 {
+                let played = run
+                    .with_host(|vm, host| {
+                        guacamole::card_game::play_hand(
+                            vm,
+                            host,
+                            &guacamole::card_game::HandChoice::Recommended,
+                        )
+                    })
+                    .unwrap_or_else(|h| panic!("the hand select's answer: {h}"));
+                assert!(played, "the hand select answered");
+                offered = None;
+            }
+        }
+        let behaviour = run.vm.behaviour(pirate).unwrap_or("-").to_owned();
+        if cards::board(run).is_some() {
+            player.policy = plan.and_then(|p| p.0).unwrap_or(cards::Policy::Naive);
+            run.bench.pads[0] = player.pad(run);
+            stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+        } else if LOOT_WAITS.contains(&behaviour.as_str()) {
+            let press = run.steps % 20 < 2;
+            still(run, stops, [press, false, false, false]);
+        } else if guacamole::prompt::up(&run.vm, &run.world).is_some() {
+            s.asked.get_or_insert(run.steps);
+            up = answer_after(run, up, 30);
+            still(run, stops, [false; 4]);
+        } else if let Some(cs) = cutscene_name(run) {
+            if s.scenes.last().is_none_or(|(_, n)| *n != cs) {
+                s.scenes.push((run.steps, cs));
+            }
+            still(run, stops, [false; 4]);
+        } else {
+            let press = plan.is_some() && ended_at.is_none() && run.steps % 20 < 2;
+            still(run, stops, [false, false, false, press]);
+        }
+        cards::hero_back(run);
+        each(run);
+        let now = cards::board(run);
+        if let Some(i) = on {
+            let replay =
+                was.as_deref() == Some(cards::LOST) && now.as_deref() == Some(cards::GAME_START);
+            if (was.is_some() && now.is_none()) || replay {
+                s.games[i].end = run.steps;
+                s.games[i].last.clone_from(&last_board);
+                last_end = run.steps;
+                ended_at = Some(run.steps);
+            }
+        }
+        if now.as_deref() == Some(cards::GAME_START)
+            && was.as_deref() != now.as_deref()
+            && let Some(&(_, seed)) = plans.get(s.games.len())
+        {
+            cards::seed(run, seed);
+            s.games.push(CardGame {
+                start: run.steps,
+                end: 0,
+                last: None,
+            });
+            quit_sent = false;
+            ended_at = None;
+        }
+        if s.games.last().is_some_and(|g| g.end == 0)
+            && plans[s.games.len() - 1].0.is_none()
+            && now.as_deref() == Some(cards::PICK_STONE)
+            && !quit_sent
+        {
+            quit_sent = run
+                .with_host(guacamole::card_game::quit)
+                .unwrap_or_else(|h| panic!("the quit: {h}"));
+        }
+        if now.is_some() {
+            last_board.clone_from(&now);
+        }
+        // A quit or a win ends what a sitting can play: no replay follows.
+        if was.is_some() && now.is_none() && last_board.as_deref() != Some(cards::LOST) {
+            finished = true;
+        }
+        was = now;
+        if (finished || s.games.len() == plans.len())
+            && s.games.iter().all(|g| g.end > 0)
+            && ended_at.is_some_and(|e| run.steps > e + 240)
+            && !LOOT_WAITS.contains(&run.vm.behaviour(pirate).unwrap_or("-"))
+            // His game's scene over and the hero put back after it: a quit's
+            // scene can outlast the 240 steps.
+            && cutscene_name(run).is_none()
+            && !run.minion.is_some_and(|m| run.vm.removed(m))
+        {
+            break;
+        }
+    }
+    println!(
+        "the card gate's sitting: asked at {:?}, offered {:?}, games {:?}, scenes {:?}",
+        s.asked, s.offer, s.games, s.scenes
+    );
+    s
 }
 
 fn setup() -> Setup {
@@ -599,8 +761,9 @@ fn level_210s_card_gate_stays_shut_on_a_quit_game() {
     assert!(stops.is_empty(), "{stops:#?}");
 }
 
-/// openspec AS.2856: the card gate's game won (the stand-in), the watcher
-/// removes itself and the spike gate before the room key lowers; the room
+/// openspec AS.2856, AS.2945: the card gate's game played and won (a strong
+/// player, the replay played again after a loss), the watcher removes itself
+/// and the spike gate before the room key lowers; the room
 /// key, walked to, follows him past it, out of the house and onto the
 /// street.
 #[test]
@@ -621,21 +784,17 @@ fn level_210s_room_key_comes_out_of_the_house_with_him() {
     }
     let entry = run.hero().pivot;
     assert!(entry.y < -250.0, "in the room");
-    assert!(won_the_card_gate(&mut run), "he waits for a player");
-    let mut gone = None;
-    for k in 0..300u32 {
-        still(&mut run, &mut stops, [false; 4]);
-        if run.vm.removed(run.placement(GATE_WATCHER)) {
-            gone = Some(k);
-            break;
-        }
-    }
+    let at = run.at(CARD_PLAYER);
+    run.put(Vec3::new(at.x + 2.0, at.y, at.z), 270.0);
+    let sitting = card_gate_sitting(&mut run, &mut stops, &strong_till_won(5489), &mut |_| {});
+    assert!(sitting.won(), "{:?}", sitting.games);
     for _ in 0..200 {
         still(&mut run, &mut stops, [false; 4]);
     }
     let gate = run.vm.behaviour(run.placement(CARD_GATE));
-    println!("watcher gone at {gone:?}, the card gate {gate:?}");
-    assert!(gone.is_some(), "the watcher gone");
+    let gone = run.vm.removed(run.placement(GATE_WATCHER));
+    println!("watcher gone {gone}, the card gate {gate:?}");
+    assert!(gone, "the watcher gone");
     assert!(
         gate.is_some_and(|b| b.starts_with("spikes in down")),
         "{gate:?}"
@@ -696,5 +855,148 @@ fn level_210s_room_key_comes_out_of_the_house_with_him() {
     let (p, removed) = with_him.expect("the key");
     assert!(!removed, "the key kept");
     assert!(p.distance(run.hero().pivot) < 12.0, "the key with him: {p}");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// Past the first post, set down in house Left_3's door's box and into the
+/// card gate's room, then 2 m east of its player facing him.
+fn by_the_card_player(stops: &mut Vec<String>) -> Run {
+    let mut run = past_the_first_post(stops);
+    let door = run.at("Interior_controller_First_Village_Left_3");
+    run.put(door, 0.0);
+    for _ in 0..500 {
+        still(&mut run, stops, [false; 4]);
+    }
+    assert!(run.hero().pivot.y < -250.0, "in the room");
+    let at = run.at(CARD_PLAYER);
+    run.put(Vec3::new(at.x + 2.0, at.y, at.z), 270.0);
+    run
+}
+
+/// His talk pressed every 20 steps from where he stands until the card
+/// gate's player's question is up, at most `cap` steps; the step it came.
+fn ask_the_card_player(run: &mut Run, stops: &mut Vec<String>, cap: u32) -> Option<u32> {
+    for k in 0..cap {
+        if guacamole::prompt::up(&run.vm, &run.world).is_some() {
+            return Some(k);
+        }
+        let talk = cutscene_name(run).is_none() && k % 20 < 2;
+        still(run, stops, [false, false, false, talk]);
+    }
+    None
+}
+
+/// openspec AS.2945: a kid with no stone collected (205's card house is off
+/// its way) is dealt the tutorial: the hand select offers it in tutorial mode
+/// with an empty collection and a recommended hand the scripts fill. A
+/// naive player (the stone and square the cursor rests on) loses it, and a
+/// loss's replay starts at once; quit through the board's own confirm at
+/// the replay's first pick, the quit's scene plays, the hero is put back
+/// with the HUD up and walks on, nothing is won, the watcher and the spike
+/// gate stay, and his talk asks again. That second sitting played by a
+/// strong player is won and the spike gate lowers. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_card_gate_lost_quit_asked_again_and_won() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = by_the_card_player(&mut stops);
+    let player = run.placement(CARD_PLAYER);
+    let lost = card_gate_sitting(
+        &mut run,
+        &mut stops,
+        &[(Some(cards::Policy::Naive), 5489), (None, 5490)],
+        &mut |_| {},
+    );
+    let offer = lost.offer.clone().expect("the hand select's offer");
+    assert!(offer.tutorial, "a kid with no stones dealt the tutorial");
+    assert!(offer.collection.is_empty(), "{offer:?}");
+    assert_eq!(offer.recommended.len(), 5, "{offer:?}");
+    assert_eq!(lost.games.len(), 2, "{:?}", lost.games);
+    assert_eq!(lost.games[0].last.as_deref(), Some(cards::LOST));
+    assert_eq!(lost.games[1].last.as_deref(), Some(cards::PICK_STONE));
+    assert_eq!(lost.games[0].end, lost.games[1].start, "the replay at once");
+    let win = |run: &Run| run.vm.local(player, "win val").map(|v| run.vm.value(v));
+    assert_ne!(win(&run), Some(Value::Int(1)), "nothing won");
+    for _ in 0..300 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_eq!(run.vm.behaviour(player), Some("wait for player"));
+    assert!(
+        !run.vm.removed(run.placement(GATE_WATCHER)),
+        "the watcher stays"
+    );
+    assert_eq!(
+        run.vm.behaviour(run.placement(CARD_GATE)),
+        Some("wait to be opened")
+    );
+    assert!(
+        !guacamole::scripts::player_hud_hidden(&run.vm),
+        "the HUD back"
+    );
+    let back = run.hero().pivot;
+    for _ in 0..200 {
+        run.bench.view = 90.0;
+        run.bench.hold_view = true;
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    let moved = run.hero().pivot.distance(back);
+    println!("walked {moved:.2} m after the quit");
+    assert!(moved > 3.0, "{moved}");
+    run.put(back, 270.0);
+    let again = ask_the_card_player(&mut run, &mut stops, 1200);
+    println!("asked again {again:?} steps after the walk back");
+    assert!(again.is_some(), "his talk asks again after a quit");
+    let won = card_gate_sitting(&mut run, &mut stops, &strong_till_won(5489), &mut |_| {});
+    assert!(won.won(), "{:?}", won.games);
+    for _ in 0..200 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(
+        run.vm.removed(run.placement(GATE_WATCHER)),
+        "the watcher gone"
+    );
+    let gate = run.vm.behaviour(run.placement(CARD_GATE));
+    assert!(
+        gate.is_some_and(|b| b.starts_with("spikes in down")),
+        "{gate:?}"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.2945: a kid holding the starter stones a won game at 205's
+/// card house collects is dealt from them: the hand select's collection is
+/// those stones and its recommended hand five of them, and a strong player
+/// wins the card gate's game, which lowers the spike gate. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_card_gate_deals_a_kid_with_stones_from_his_collection() {
+    let mut stops = Vec::new();
+    let mut run = by_the_card_player(&mut stops);
+    let given = run
+        .with_host(guacamole::card_game::give_starter_stones)
+        .unwrap_or_else(|h| panic!("the starter stones: {h}"));
+    assert!(given, "the starter stones given");
+    let s = card_gate_sitting(&mut run, &mut stops, &strong_till_won(5489), &mut |_| {});
+    let offer = s.offer.clone().expect("the hand select's offer");
+    assert_eq!(offer.collection, guacamole::card_game::STARTER_STONES);
+    assert_eq!(offer.recommended.len(), 5, "{offer:?}");
+    assert!(
+        offer
+            .recommended
+            .iter()
+            .all(|c| offer.collection.contains(c)),
+        "{offer:?}"
+    );
+    assert!(s.won(), "{:?}", s.games);
+    for _ in 0..200 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let gate = run.vm.behaviour(run.placement(CARD_GATE));
+    assert!(
+        gate.is_some_and(|b| b.starts_with("spikes in down")),
+        "{gate:?}"
+    );
     assert!(stops.is_empty(), "{stops:#?}");
 }
