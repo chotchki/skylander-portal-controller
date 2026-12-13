@@ -139,6 +139,53 @@ mod tests {
         assert_eq!(app.world().resource::<Drain>().0, 0.0);
     }
 
+    /// openspec AS.2996: the plugin's two systems over a started level and
+    /// a run whose scripts left the effect's level at 60: the drain read off
+    /// the VM reaches the level camera as a saturation of 0.4.
+    #[test]
+    fn the_runs_drain_reaches_the_camera_through_the_plugin() {
+        use guac_formats::igz::Igz;
+        use guac_formats::script::{Graph, builder};
+        use guac_script::{Config, Generator, MemberId, Mode, Role, Unit, Value, Vm};
+        let bytes = builder::ui_containers();
+        let igz = Igz::parse(&bytes).unwrap();
+        let graph = Graph::read(&igz).unwrap();
+        let unit = Unit {
+            name: "global",
+            role: Role::Other,
+            igz: &igz,
+            graph: &graph,
+        };
+        let program = std::sync::Arc::new(guac_script::Program::link(&[unit]).unwrap());
+        let mut vm = Vm::new(program, Config::new(Mode::Strict));
+        vm.set_value_cell_beneath(
+            MemberId::named("viewportinfo", "black and white effect"),
+            MemberId::named("viewportblackandwhiteeffectinfo", "level"),
+            Value::Float(60.0),
+        );
+        let mut app = App::new();
+        app.add_plugins(DrainPlugin);
+        let camera = app.world_mut().spawn(LevelCamera).id();
+        app.insert_resource(Play::started_for_tests(camera));
+        app.insert_resource(ScriptRuntime {
+            vm,
+            generator: Generator::seeded(1),
+            player_loop: Default::default(),
+            steps: 0,
+            stopped: Vec::new(),
+            entry_stopped: None,
+        });
+        app.update();
+        app.update();
+        let s = app
+            .world()
+            .get::<ColorGrading>(camera)
+            .expect("drained")
+            .global
+            .post_saturation;
+        assert!((s - 0.4).abs() < 1e-6, "{s}");
+    }
+
     #[test]
     fn saturation_is_one_minus_the_drain_held_to_0_1() {
         assert_eq!(saturation(0.0), 1.0);

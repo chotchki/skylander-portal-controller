@@ -776,7 +776,13 @@
 //! viewport's own object in the original): a member beneath it registered
 //! as a value cell is kept on that cell, written and read back
 //! ([`Vm::value_cell_beneath`]; openspec AS.2847, the black and white
-//! effect's level); an unregistered one still fails quietly. [`members`] lists the
+//! effect's level); an unregistered one still fails quietly. The same rule
+//! keeps every level's light writes (`Atmospherics.ai`,
+//! `PauseController.ai` and `Spyro_AdventureData.ai` through
+//! `lightinfo.directional light 1`-`3` and `sprite light 1`-`3`) and the level
+//! end's filter settings (`UI.ai`), none of which the TV reads: the
+//! as-210-look review's runs found no step of a driven list or fight that
+//! parts with it on and off. [`members`] lists the
 //! members as the original registers them and who keeps each here.
 //!
 //! # Slides

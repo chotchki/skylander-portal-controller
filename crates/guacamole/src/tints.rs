@@ -194,12 +194,21 @@ fn wash_placed(
                 })
                 .copied()
         },
-        |h| guacamole::props::clone_tint(&world, Some(&runtime.vm), h),
+        placed_tint(&world, &runtime.vm),
         &children,
         &mut commands,
         &mut parts,
         &mut materials,
     );
+}
+
+/// A placement's tint and wash as [`wash_placed`] lays them: its actor's
+/// own, as a clone's ([`guacamole::props::clone_tint`], openspec AS.2995).
+fn placed_tint<'a>(
+    world: &'a ScriptWorld,
+    vm: &'a guac_script::Vm,
+) -> impl Fn(guac_script::Handle) -> Option<(u32, Option<[f32; 4]>)> + 'a {
+    move |h| guacamole::props::clone_tint(world, Some(vm), h)
 }
 
 /// [`wash_placed`]'s lay: each draw's parts tinted and washed by its
@@ -443,6 +452,82 @@ mod tests {
         app.update();
         let back = drawn(&app);
         assert!(same(&back, &lava()), "back on the shared numbers");
+    }
+
+    /// openspec AS.2996: what [`wash_placed`] lays is the tint the scripts
+    /// left on the placement's actor in the run's world (205's push block at
+    /// 464646), not the neutral one the props' path draws with.
+    #[test]
+    fn wash_placed_lays_the_tint_the_scripts_left() {
+        use guac_formats::igz::Igz;
+        use guac_formats::script::{Graph, builder};
+        use guacamole::scripts::{Files, Placed, headless_handles, headless_objects};
+        let block = guac_script::Obj { unit: 0, index: 7 };
+        let files = Files {
+            placed: vec![Placed::named(block, "Block01", None, 4)],
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let h = handles[&block];
+        let mut world = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        assert!(world.set_tint(h, 0x4646_46FF));
+        let bytes = builder::ui_containers();
+        let igz = Igz::parse(&bytes).unwrap();
+        let graph = Graph::read(&igz).unwrap();
+        let unit = guac_script::Unit {
+            name: "global",
+            role: guac_script::Role::Other,
+            igz: &igz,
+            graph: &graph,
+        };
+        let program = std::sync::Arc::new(guac_script::Program::link(&[unit]).unwrap());
+        let vm = guac_script::Vm::new(program, guac_script::Config::new(guac_script::Mode::Strict));
+        let mut app = App::new();
+        app.init_resource::<Assets<CharacterMaterial>>();
+        let shared = app
+            .world_mut()
+            .resource_mut::<Assets<CharacterMaterial>>()
+            .add(lava());
+        let draw = app.world_mut().spawn_empty().id();
+        let part = app
+            .world_mut()
+            .spawn((MeshMaterial3d(shared.clone()), ChildOf(draw)))
+            .id();
+        app.insert_resource(world);
+        app.add_systems(
+            Update,
+            move |mut commands: Commands,
+                  world: Res<ScriptWorld>,
+                  children: Query<&Children>,
+                  mut parts: Query<(
+                &mut MeshMaterial3d<CharacterMaterial>,
+                Option<&TintedPart>,
+            )>,
+                  mut materials: ResMut<Assets<CharacterMaterial>>| {
+                lay_placed(
+                    &[(block.index, draw)],
+                    |o| (o == block.index).then_some(h),
+                    placed_tint(&world, &vm),
+                    &children,
+                    &mut commands,
+                    &mut parts,
+                    &mut materials,
+                );
+            },
+        );
+        app.update();
+        let m = &app
+            .world()
+            .get::<MeshMaterial3d<CharacterMaterial>>(part)
+            .unwrap()
+            .0;
+        let drawn = app
+            .world()
+            .resource::<Assets<CharacterMaterial>>()
+            .get(m)
+            .unwrap()
+            .clone();
+        assert_eq!(drawn.uniform.placement_tint, tint_of(0x4646_46FF));
     }
 
     /// AG.24: the level-up's ring, a warp, keeps its states (its

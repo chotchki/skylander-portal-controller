@@ -2091,6 +2091,29 @@ impl Vm {
         self.value_cell_values[slot as usize] = value;
     }
 
+    /// Writes a value cell kept beneath an object value cell reading nothing
+    /// from outside the scripts, as a script's write through the object
+    /// leaves it ([`Vm::value_cell_beneath`] reads it back; openspec
+    /// AS.2996). Test-only (the `test-fixtures` feature).
+    #[cfg(feature = "test-fixtures")]
+    pub fn set_value_cell_beneath(&mut self, object: MemberId, member: MemberId, value: Value) {
+        let slot = *self
+            .value_cells
+            .entry((Recv::Head, object))
+            .or_insert_with(|| {
+                self.value_cell_values.push(Value::Null);
+                (self.value_cell_values.len() - 1) as u32
+            });
+        let beneath = *self
+            .value_cells
+            .entry((Recv::ValueCell(slot), member))
+            .or_insert_with(|| {
+                self.value_cell_values.push(value);
+                (self.value_cell_values.len() - 1) as u32
+            });
+        self.value_cell_values[beneath as usize] = value;
+    }
+
     /// Every member a path has named since the VM was made, the VM's own
     /// included: the count's "reached".
     pub fn reached(&self) -> &HashSet<MemberId> {

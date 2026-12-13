@@ -809,7 +809,7 @@ A drawn placement SHALL take its own replace colour by its percent on its parts,
 - **THEN** its parts draw darkened, then darkened and see-through
 
 ### Requirement: The drained world is drawn
-The level's view SHALL be drawn drained toward grey by the viewport's black and white effect's level, 0 in full colour to 100 grey, each frame as the scripts leave it; the TV's HUD and join code SHALL keep their colour, and a level that never sets it SHALL draw as it would without the effect.
+The level's view SHALL be drawn drained toward grey by the viewport's black and white effect's level, 0 in full colour to 100 grey, each frame as the scripts leave it (210's set-down at 60 measured at 0.40 of full colour's spread on the Mac); a level that never sets it SHALL draw as without the effect. Ours, unread against the original: a linear blend toward luma, and the HUD and join code left in colour.
 
 #### Scenario: Level 210's flat world and its first post
 - **WHEN** level 210's opening sets the drain to 60 and the first post's scene lowers it
