@@ -392,6 +392,30 @@ fn board_player(vm: &Vm, lock: Option<Handle>) -> Option<Value> {
     Some(vm.value(vm.global_peek(g)?)).filter(|v| *v != Value::Null)
 }
 
+/// Whether `player` is among `portal control data`'s `players dying`, the
+/// set the portal manager puts a falling player's joined data in: his
+/// creature description's `creature info` is the joined data's own.
+fn dying(vm: &Vm, player: Value) -> bool {
+    let mine = description_of(vm, player)
+        .and_then(|d| vm.field(d, "creature info"))
+        .map(|i| vm.value(i));
+    let list = vm
+        .program()
+        .global_named("portal control data")
+        .and_then(|g| vm.global_peek(g))
+        .and_then(|pcd| vm.field(pcd, "players dying"))
+        .and_then(|s| vm.set(s));
+    let (Some(mine), Some(list)) = (mine, list) else {
+        return false;
+    };
+    list.iter().any(|d| {
+        vm.field(*d, "player")
+            .and_then(|j| vm.field(j, "creature info"))
+            .map(|i| vm.value(i))
+            == Some(mine)
+    })
+}
+
 /// The board's player kept from every hurt while it's up (openspec
 /// AS.2880): in the original his figure has left the field for the
 /// board's own actor (`Portal - Load Replacement Character Stream`'s exit),
@@ -541,14 +565,41 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
     if let Some((info, _)) = host.world.lock_puzzles.shielded {
         vm.set_field(info, "invulnerable", Value::Int(1));
     }
-    // A board whose player has gone (his minion off, or removed: a fall
-    // by some path the shield doesn't cover) quits, so no board stands
-    // over nobody and the level's defeat runs as anywhere.
+    // His figure swapped or put back with the board up (AS.1681 keeps the
+    // board his): the new minion held and shielded in the old one's place.
+    if host
+        .world
+        .lock_puzzles
+        .live
+        .as_ref()
+        .is_some_and(|l| l.held)
+    {
+        let lock = host.world.lock_puzzles.live.as_ref().and_then(|l| l.lock);
+        let now = board_player(vm, lock);
+        let was = host.world.lock_puzzles.player.map(Value::Entity);
+        if now.is_some() && now != was {
+            if let Some((info, before)) = host.world.lock_puzzles.shielded.take() {
+                vm.set_field(info, "invulnerable", before);
+            }
+            let now = now.unwrap();
+            set_state(vm, host, &[now], UNDER_DESIGNER_CONTROL)?;
+            host.world.lock_puzzles.holding.push(now);
+            host.world.lock_puzzles.shielded = shield(vm, now);
+            host.world.lock_puzzles.player = match now {
+                Value::Entity(h) => Some(h),
+                _ => None,
+            };
+        }
+    }
+    // A board whose player falls (by a path the shield doesn't cover)
+    // quits, so the level's defeat runs as anywhere. His figure lifted off
+    // is no fall: the board waits for him.
     let gone = host.world.lock_puzzles.live.is_some()
-        && host.world.lock_puzzles.player.is_some_and(|h| {
-            host.world.actor(h).is_none_or(|a| a.removed)
-                || vm.placement_of(h).is_none_or(|id| vm.removed(id))
-        });
+        && host
+            .world
+            .lock_puzzles
+            .player
+            .is_some_and(|h| dying(vm, Value::Entity(h)));
     let world = &mut *host.world;
     let Some(live) = &mut world.lock_puzzles.live else {
         return Ok(());
