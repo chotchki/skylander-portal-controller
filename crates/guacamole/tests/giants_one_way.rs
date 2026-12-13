@@ -3,7 +3,10 @@
 //! and from that landing a walk back to the level's own ground. A landing
 //! has a way back when the walkable ground flooded from it comes back to
 //! where he left, opens out into the level (4,000 cells), or holds another
-//! running teleporter start or jump pad to leave by. Found at chotchki's
+//! running teleporter start or jump pad to leave by; where the flood
+//! closes, a full stick on eight headings from the landing has the last
+//! word, passing if one walks him onto ground the launch point's flood
+//! reaches. Found at chotchki's
 //! 2026-12-13 playtest: 208's ship part's ledge, where an end is only a
 //! place to land and the way down was a brick wall that couldn't be beaten
 //! off the listing (AS.3035).
@@ -16,7 +19,7 @@ mod common;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use guac_motion::seam::{BodyId, Vec3};
+use guac_motion::seam::{BodyId, PhysicsSeam, Pose, Quat, Shape, Vec3};
 use guac_motion::stick::Stick;
 use guac_motion::{edge, ground};
 use guac_script::Mode;
@@ -32,6 +35,24 @@ const OPEN: usize = 4000;
 /// Within this of where he left (across the ground, and up or down), the
 /// flood has walked him back.
 const BACK: f32 = 3.0;
+/// A small hero's body as the flood stands it in a cell, from knee height
+/// up (0.45-1.45 m), so a slope or a step under him doesn't count, a wall
+/// does.
+const BODY: Shape = Shape::Capsule {
+    radius: 0.25,
+    half_segment: 0.25,
+};
+const FOOT_GAP: f32 = 0.45;
+
+/// Whether a small hero stands at `at` clear of every solid (the bodies in
+/// `through` aside): the rays alone miss a convex solid they start inside,
+/// as the ground finder's do, so a cell inside a wall's box would count.
+fn room(world: &dyn PhysicsSeam, at: Vec3, through: &[BodyId]) -> bool {
+    let centre = at + Vec3::Y * (FOOT_GAP + 0.25 + 0.25);
+    world
+        .contacts(&BODY, Pose::new(centre, Quat::IDENTITY), 0.0, through)
+        .is_empty()
+}
 
 fn setup() -> Setup {
     Setup {
@@ -100,6 +121,9 @@ enum Way {
     Open(usize),
     /// Another running start or pad to leave by.
     Exit(String),
+    /// The flood closed, but the stick on this heading walked him from the
+    /// landing onto ground the launch point's own flood reaches.
+    WalkedBack(f32),
     /// None of those: a one-way trip, with the flood's size.
     Stuck(usize),
     /// Not ridden (a pad that didn't throw him there, a start with no end).
@@ -161,7 +185,8 @@ fn key(p: Vec3) -> (i32, i32, i32) {
 /// The walkable ground from `from`: cells a metre across, a step up to
 /// 0.7 m, a drop as far as the edge rule lets him step off (ground within
 /// 225 ft, `guac_motion::edge::WALKABLE_RANGE`), never through a wall at
-/// knee height (the bodies in `through` aside), at most [`OPEN`] cells.
+/// knee height, each cell one a small hero stands in ([`room`]), the bodies
+/// in `through` aside; at most [`OPEN`] cells.
 fn flood(run: &Run, from: Vec3, through: &[BodyId]) -> Vec<Vec3> {
     let world = &run.bench.world;
     let start = ground::ray(world, from + Vec3::Y, Vec3::NEG_Y, 3.0, &[HERO_BODY])
@@ -193,7 +218,8 @@ fn flood(run: &Run, from: Vec3, through: &[BodyId]) -> Vec<Vec3> {
                 Vec3::new(to.x, to.y.max(p.y) + 0.8, to.z),
             );
             let d = b - a;
-            if ground::ray(world, a, d, d.length(), through).is_some() {
+            if ground::ray(world, a, d, d.length(), through).is_some() || !room(world, to, through)
+            {
                 continue;
             }
             if seen.insert(key(to)) {
@@ -270,6 +296,38 @@ fn ride_pad(run: &mut Run, stops: &mut Vec<String>, pad: &str) -> Option<Vec3> {
     landed.map(|_| run.hero().pivot)
 }
 
+/// A closed flood's second look, the stick's: set down at `landed`, a full
+/// stick 600 steps on each of eight headings; the first heading that ends
+/// on ground the flood from `from` reaches (within a metre and a half
+/// across, 2 m up or down), if any.
+fn walk_back(run: &mut Run, stops: &mut Vec<String>, landed: Vec3, from: Vec3) -> Option<f32> {
+    let home = flood(run, from, &beatable(run));
+    let mut found = None;
+    for k in 0..8u8 {
+        let heading = f32::from(k) * 45.0;
+        run.put(landed, 0.0);
+        for _ in 0..10 {
+            step(run, stops, Stick::new(0.0, 0.0));
+        }
+        for _ in 0..600 {
+            run.bench.view = heading;
+            run.bench.hold_view = true;
+            step(run, stops, Stick::new(0.0, 1.0));
+        }
+        let me = run.hero().pivot;
+        if run.hero().footing.supported
+            && home
+                .iter()
+                .any(|c| flat(*c, me) < 1.5 && (c.y - me.y).abs() < 2.0)
+        {
+            found = Some(heading);
+            break;
+        }
+    }
+    run.bench.hold_view = false;
+    found
+}
+
 /// Every running teleporter pair and jump pad of `level`, each landing's
 /// way back. Panics naming each one-way trip.
 fn no_one_way_trips(level: &str) -> Vec<Trip> {
@@ -330,6 +388,13 @@ fn no_one_way_trips(level: &str) -> Vec<Trip> {
             landed,
             way,
         });
+    }
+    for t in trips.iter_mut() {
+        if let (Way::Stuck(_), Some(l)) = (&t.way, t.landed)
+            && let Some(heading) = walk_back(&mut run, &mut stops, l, t.from)
+        {
+            t.way = Way::WalkedBack(heading);
+        }
     }
     for t in &trips {
         println!(
