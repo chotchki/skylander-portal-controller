@@ -316,6 +316,13 @@ fn the_hubs_lock_is_won_by_the_pad_and_opens_its_door() {
         !r.world.lock_puzzles.ends.is_empty()
     });
     assert_eq!(run.world.lock_puzzles.ends, vec![WON]);
+    // openspec AS.2880: given back on the step the win is told; the lock's
+    // burst clears it again later, so a read after can't tell.
+    assert_eq!(
+        invulnerable(&run),
+        Some(0),
+        "his own given back as the win's told"
+    );
     println!("told {told} steps after the last turn");
     let burst = until(&mut run, &mut stops, "the lock's burst", |r| {
         behaviour(r, lock).as_deref() == Some(DESTROYED) || r.vm.removed(r.placement(LOCK))
