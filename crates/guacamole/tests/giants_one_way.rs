@@ -11,9 +11,10 @@
 //! place to land and the way down was a brick wall that couldn't be beaten
 //! off the listing (AS.3035).
 //!
-//! What the flood treats as passable: a brick wall whose script runs
-//! (`scripts::WALL_SCRIPTS`), since a kid beats it; every other solid as the
-//! world holds it at the landing's moment.
+//! What the flood treats as passable: a brick wall whose script runs and
+//! the bricks it lays (`scripts::WALL_SCRIPTS`), since a kid beats them;
+//! every other solid as the world holds it with him stood at the landing
+//! (a placement's solid stands once he's in its range).
 
 mod common;
 
@@ -30,6 +31,7 @@ use common::*;
 const TELEPORTER: &str = "/Teleporter.ai";
 const JUMP_PAD: &str = "/PR_PvP_jumpPad.ai";
 const WALL: &str = "/Brick_Wall_Spawner.ai";
+const BRICK: &str = "C:/tfb/Content/Levels/Includes/GameElement_BrickWall/Scripts/brick.ai";
 /// A flood this big has opened out into the level.
 const OPEN: usize = 4000;
 /// Within this of where he left (across the ground, and up or down), the
@@ -162,12 +164,24 @@ fn running(run: &Run, script: &str) -> Vec<(String, i32)> {
     v
 }
 
-/// The bodies the flood walks through: each running brick wall's box.
+/// The bodies the flood walks through: each running brick wall's box and
+/// each brick it laid whose script runs (`brick`, `brick2`).
 fn beatable(run: &Run) -> Vec<BodyId> {
     let mut v = vec![HERO_BODY];
     for (name, _) in running(run, WALL) {
         let (h, _) = run.placed(&name);
         if let Some(b) = run.bench.body(h) {
+            v.push(b);
+        }
+    }
+    let wl = &run.vm.config().whitelist;
+    for h in run.world.clones() {
+        let name = run.world.name(h);
+        if ["brick", "brick2"].contains(&name.as_str())
+            && wl.lists(&name, BRICK)
+            && run.world.actor(h).is_some_and(|a| !a.removed)
+            && let Some(b) = run.bench.body(h)
+        {
             v.push(b);
         }
     }
@@ -357,6 +371,12 @@ fn no_one_way_trips(level: &str) -> Vec<Trip> {
             },
             Some((end, _)) => {
                 let landed = run.at(end);
+                // Stood there first: what wakes in his range stands its
+                // solids (a wall's box) as it would around a kid carried in.
+                run.put(landed, 0.0);
+                for _ in 0..90 {
+                    step(&mut run, &mut stops, Stick::new(0.0, 0.0));
+                }
                 let walked = WALKED
                     .iter()
                     .find(|(l, p, _)| *l == level && p == start)
