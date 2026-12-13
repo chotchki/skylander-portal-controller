@@ -4366,8 +4366,9 @@ pub const LOBBER_SCRIPTS: [&str; 1] = ["/Elf_Lobber_arrow_onground.ai"];
 /// nothing could beat (208's `Wall_Spawner_Template(8)` across the only way
 /// down off the ship part's ledge). Running, it lays its bricks along the
 /// box when he comes in range, loses one to each hit and, beaten, turns the
-/// box off.
-pub const WALL_SCRIPTS: [&str; 1] = ["/Brick_Wall_Spawner.ai"];
+/// box off; each brick (`brick`, `brick2`) runs `brick.ai`, off which a
+/// laid brick takes no hit.
+pub const WALL_SCRIPTS: [&str; 2] = ["/Brick_Wall_Spawner.ai", "/brick.ai"];
 
 /// Broken things' pieces (openspec AS.2407, found by AV.1's record), every
 /// tick, by script, on every level, beside [`START_PROPS`]' own pieces:
@@ -8723,6 +8724,13 @@ mod tests {
                     "C:/x/Brick_Wall_Spawner_Other.ai"
                 ),
                 "{level}"
+            );
+            assert!(
+                c.whitelist.lists(
+                    "brick2",
+                    "C:/tfb/Content/Levels/Includes/GameElement_BrickWall/Scripts/brick.ai"
+                ),
+                "{level}: the bricks"
             );
         }
     }

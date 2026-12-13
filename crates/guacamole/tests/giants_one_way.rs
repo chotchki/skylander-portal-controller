@@ -1,0 +1,416 @@
+//! No one-way trips (openspec AS.3038): every running teleporter and jump
+//! pad on each landed level, ridden or read to where it sets a hero down,
+//! and from that landing a walk back to the level's own ground. A landing
+//! has a way back when the walkable ground flooded from it comes back to
+//! where he left, opens out into the level (4,000 cells), or holds another
+//! running teleporter start or jump pad to leave by. Found at chotchki's
+//! 2026-12-13 playtest: 208's ship part's ledge, where an end is only a
+//! place to land and the way down was a brick wall that couldn't be beaten
+//! off the listing (AS.3035).
+//!
+//! What the flood treats as passable: a brick wall whose script runs
+//! (`scripts::WALL_SCRIPTS`), since a kid beats it; every other solid as the
+//! world holds it at the landing's moment.
+
+mod common;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use guac_motion::seam::{BodyId, Vec3};
+use guac_motion::stick::Stick;
+use guac_motion::{edge, ground};
+use guac_script::Mode;
+use guacamole::script_engine::{Engine, Pad};
+
+use common::*;
+
+const TELEPORTER: &str = "/Teleporter.ai";
+const JUMP_PAD: &str = "/PR_PvP_jumpPad.ai";
+const WALL: &str = "/Brick_Wall_Spawner.ai";
+/// A flood this big has opened out into the level.
+const OPEN: usize = 4000;
+/// Within this of where he left (across the ground, and up or down), the
+/// flood has walked him back.
+const BACK: f32 = 3.0;
+
+fn setup() -> Setup {
+    Setup {
+        interface: true,
+        props: true,
+        sounds: true,
+        posed_rigs: true,
+        static_nodes: true,
+        lightning: true,
+        ..Setup::default()
+    }
+}
+
+fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick) {
+    run.bench.pads[0] = Pad {
+        stick,
+        actions: [false; 4],
+        connected: true,
+    };
+    stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+}
+
+fn flat(a: Vec3, b: Vec3) -> f32 {
+    Vec3::new(a.x - b.x, 0.0, a.z - b.z).length()
+}
+
+/// The level joined, its opening scene or landing pod let go of him.
+fn joined(level: &str, stops: &mut Vec<String>) -> Run {
+    let (mut run, _) = run_on_level(Mode::Play, level, setup());
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    if level == "level_214_tutotial_2" {
+        stops.extend(skip_214s_intro(&mut run).iter().map(ToString::to_string));
+    }
+    let cutscene = run.vm.program().global_named("Cutscene State");
+    for k in 0..9000 {
+        let state = cutscene
+            .and_then(|c| run.vm.global_peek(c))
+            .and_then(|v| run.vm.value(v).as_i32());
+        let held = guacamole::anchors::scene_holds(&run.vm) || run.hero().hung;
+        if k > 200 && !held && state.unwrap_or(0) == 0 && run.hero().footing.supported {
+            break;
+        }
+        step(&mut run, stops, Stick::new(0.0, 0.0));
+    }
+    run
+}
+
+/// One pad's trip: where it was, where it set him down, how that landing
+/// leaves, or why it wasn't ridden.
+#[derive(Debug)]
+struct Trip {
+    pad: String,
+    from: Vec3,
+    landed: Option<Vec3>,
+    way: Way,
+}
+
+#[derive(Debug, PartialEq)]
+enum Way {
+    /// The flood walked back to where he left.
+    Back,
+    /// The flood opened out into the level.
+    Open(usize),
+    /// Another running start or pad to leave by.
+    Exit(String),
+    /// None of those: a one-way trip, with the flood's size.
+    Stuck(usize),
+    /// Not ridden (a pad that didn't throw him there, a start with no end).
+    Inert(&'static str),
+    /// Its way on waits on what a kid's walk there does first, walked out
+    /// by the named test ([`WALKED`]).
+    Walked(&'static str),
+}
+
+/// Landings whose way on a flood at the level's start can't hold, each
+/// with the test that walks a kid out of it: 201's teleporter ends by the
+/// life area's first vine bridge, which its switch grows on his way in.
+const WALKED: &[(&str, &str, &str)] = &[(
+    "level_201",
+    "TeleporterStart(1)",
+    "giants_level_201::the_life_area_is_walked_on_past_its_second_bridge_and_out",
+)];
+
+/// The level's placements running `script` that it wakes (its own file,
+/// state 4), by name, with each one's id.
+fn running(run: &Run, script: &str) -> Vec<(String, i32)> {
+    let wl = run.vm.config().whitelist.clone();
+    let mut v: Vec<(String, i32)> = run
+        .files
+        .placed
+        .iter()
+        .filter(|p| p.obj.unit == LEVEL && p.activity_state == 4)
+        .filter(|p| {
+            p.script
+                .as_deref()
+                .is_some_and(|s| s.ends_with(script) && wl.lists(&p.name, s))
+        })
+        .map(|p| (p.name.clone(), p.id as i32))
+        .collect();
+    v.sort();
+    v
+}
+
+/// The bodies the flood walks through: each running brick wall's box.
+fn beatable(run: &Run) -> Vec<BodyId> {
+    let mut v = vec![HERO_BODY];
+    for (name, _) in running(run, WALL) {
+        let (h, _) = run.placed(&name);
+        if let Some(b) = run.bench.body(h) {
+            v.push(b);
+        }
+    }
+    v
+}
+
+fn key(p: Vec3) -> (i32, i32, i32) {
+    (
+        p.x.floor() as i32,
+        (p.y / 1.5).floor() as i32,
+        p.z.floor() as i32,
+    )
+}
+
+/// The walkable ground from `from`: cells a metre across, a step up to
+/// 0.7 m, a drop as far as the edge rule lets him step off (ground within
+/// 225 ft, `guac_motion::edge::WALKABLE_RANGE`), never through a wall at
+/// knee height (the bodies in `through` aside), at most [`OPEN`] cells.
+fn flood(run: &Run, from: Vec3, through: &[BodyId]) -> Vec<Vec3> {
+    let world = &run.bench.world;
+    let start = ground::ray(world, from + Vec3::Y, Vec3::NEG_Y, 3.0, &[HERO_BODY])
+        .map_or(from, |h| h.point);
+    let mut seen: HashSet<(i32, i32, i32)> = HashSet::from([key(start)]);
+    let mut cells = vec![start];
+    let mut queue = VecDeque::from([start]);
+    while let Some(p) = queue.pop_front() {
+        if cells.len() >= OPEN {
+            break;
+        }
+        for (dx, dz) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let over = p + Vec3::new(dx, 0.7, dz);
+            let Some(hit) = ground::ray(
+                world,
+                over,
+                Vec3::NEG_Y,
+                0.7 + edge::WALKABLE_RANGE,
+                &[HERO_BODY],
+            ) else {
+                continue;
+            };
+            if hit.normal.y < 0.65 {
+                continue;
+            }
+            let to = hit.point;
+            let (a, b) = (
+                p + Vec3::Y * 0.8,
+                Vec3::new(to.x, to.y.max(p.y) + 0.8, to.z),
+            );
+            let d = b - a;
+            if ground::ray(world, a, d, d.length(), through).is_some() {
+                continue;
+            }
+            if seen.insert(key(to)) {
+                cells.push(to);
+                queue.push_back(to);
+            }
+        }
+    }
+    cells
+}
+
+/// How `landed` leaves: back to `from`, out into the level, or by another
+/// running start or pad (`exits`, the one ridden aside).
+fn way_from(run: &Run, landed: Vec3, from: Vec3, pad: &str, exits: &[(String, Vec3)]) -> Way {
+    let cells = flood(run, landed, &beatable(run));
+    if cells
+        .iter()
+        .any(|c| flat(*c, from) < BACK && (c.y - from.y).abs() < BACK)
+    {
+        return Way::Back;
+    }
+    if cells.len() >= OPEN {
+        return Way::Open(cells.len());
+    }
+    for (name, at) in exits.iter().filter(|(n, _)| n != pad) {
+        if cells
+            .iter()
+            .any(|c| flat(*c, *at) < 1.5 && (c.y - at.y).abs() < 2.0)
+        {
+            return Way::Exit(name.clone());
+        }
+    }
+    Way::Stuck(cells.len())
+}
+
+/// Ridden as a kid rides one: set down 2.5 m behind it, the stick on along
+/// its facing until thrown and landed (900 steps at most, 300 to be thrown).
+fn ride_pad(run: &mut Run, stops: &mut Vec<String>, pad: &str) -> Option<Vec3> {
+    let (h, _) = run.placed(pad);
+    let (at, f) = {
+        let a = run.world.actor(h).unwrap();
+        (a.position, a.angles.facing)
+    };
+    let fwd = Vec3::new(f.to_radians().sin(), 0.0, f.to_radians().cos());
+    run.put(at - fwd * 2.5 + Vec3::new(0.0, 0.5, 0.0), f);
+    for _ in 0..10 {
+        step(run, stops, Stick::new(0.0, 0.0));
+    }
+    let mut thrown = None;
+    let mut landed = None;
+    for k in 0..900u32 {
+        let me = run.hero().pivot;
+        if thrown.is_none() && me.y > at.y + 1.0 && !run.hero().footing.supported {
+            thrown = Some(run.steps);
+        }
+        if thrown.is_none() && k > 300 {
+            break;
+        }
+        if let Some(t) = thrown
+            && run.steps > t + 10
+            && run.hero().footing.supported
+        {
+            landed = Some(me);
+            break;
+        }
+        run.bench.view = f;
+        run.bench.hold_view = true;
+        step(run, stops, Stick::new(0.0, 1.0));
+    }
+    run.bench.hold_view = false;
+    for _ in 0..30 {
+        step(run, stops, Stick::new(0.0, 0.0));
+    }
+    landed.map(|_| run.hero().pivot)
+}
+
+/// Every running teleporter pair and jump pad of `level`, each landing's
+/// way back. Panics naming each one-way trip.
+fn no_one_way_trips(level: &str) -> Vec<Trip> {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = joined(level, &mut stops);
+    let teleporters = running(&run, TELEPORTER);
+    let pads = running(&run, JUMP_PAD);
+    let mut exits: Vec<(String, Vec3)> = teleporters
+        .iter()
+        .filter(|(_, id)| id % 2 == 0)
+        .map(|(n, _)| (n.clone(), run.at(n)))
+        .collect();
+    exits.extend(pads.iter().map(|(n, _)| (n.clone(), run.at(n))));
+    let mut trips = Vec::new();
+    // A start (even id) sends him to the teleporter whose id is its own
+    // plus one (`Teleporter.ai`); an end does nothing.
+    for (start, id) in teleporters.iter().filter(|(_, id)| id % 2 == 0) {
+        let from = run.at(start);
+        let end = teleporters.iter().find(|(_, e)| *e == id + 1);
+        let trip = match end {
+            None => Trip {
+                pad: start.clone(),
+                from,
+                landed: None,
+                way: Way::Inert("no running end"),
+            },
+            Some((end, _)) => {
+                let landed = run.at(end);
+                let walked = WALKED
+                    .iter()
+                    .find(|(l, p, _)| *l == level && p == start)
+                    .map(|(_, _, t)| *t);
+                let way = match walked {
+                    Some(t) => Way::Walked(t),
+                    None => way_from(&run, landed, from, start, &exits),
+                };
+                Trip {
+                    pad: start.clone(),
+                    from,
+                    landed: Some(landed),
+                    way,
+                }
+            }
+        };
+        trips.push(trip);
+    }
+    for (pad, _) in &pads {
+        let from = run.at(pad);
+        let landed = ride_pad(&mut run, &mut stops, pad);
+        let way = match landed {
+            None => Way::Inert("didn't throw him here"),
+            Some(l) => way_from(&run, l, from, pad, &exits),
+        };
+        trips.push(Trip {
+            pad: pad.clone(),
+            from,
+            landed,
+            way,
+        });
+    }
+    for t in &trips {
+        println!(
+            "TRIP {level}\t{}\tfrom {}\tlanded {:?}\t{:?}",
+            t.pad, t.from, t.landed, t.way
+        );
+    }
+    let stuck: Vec<&Trip> = trips
+        .iter()
+        .filter(|t| matches!(t.way, Way::Stuck(_)))
+        .collect();
+    assert!(stuck.is_empty(), "{level}: one-way trips {stuck:#?}");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+    trips
+}
+
+/// The pads a level runs that its test must find: what it rides, so a level
+/// whose listing loses them fails here and not silently.
+fn found(trips: &[Trip], names: &[&str]) {
+    let seen: HashMap<&str, &Way> = trips.iter().map(|t| (t.pad.as_str(), &t.way)).collect();
+    for n in names {
+        assert!(seen.contains_key(n), "{n} not among {:?}", seen.keys());
+    }
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_201_has_no_one_way_trips() {
+    let trips = no_one_way_trips("level_201");
+    found(&trips, &["TeleporterStart(1)"]);
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203_has_no_one_way_trips() {
+    let trips = no_one_way_trips("level_203_the_machine");
+    found(&trips, &["TeleporterStart_introduction"]);
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_205_has_no_one_way_trips() {
+    no_one_way_trips("level_205_piratecards");
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208_has_no_one_way_trips() {
+    let trips = no_one_way_trips("level_208_ice");
+    found(
+        &trips,
+        &[
+            "TeleporterStart(1)",
+            "TeleporterStart(2)",
+            "TeleporterStart(3)",
+        ],
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209_has_no_one_way_trips() {
+    let trips = no_one_way_trips("level_209_giantrobot");
+    found(&trips, &["TeleporterStart(1)", "TeleporterStart(2)"]);
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210_has_no_one_way_trips() {
+    no_one_way_trips("level_210_thevillage");
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn chapter_1_first_stage_has_no_one_way_trips() {
+    no_one_way_trips("level_213_tutotial");
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn chapter_1_second_stage_has_no_one_way_trips() {
+    no_one_way_trips("level_214_tutotial_2");
+}
