@@ -336,16 +336,13 @@ impl LevelProps {
     }
 
     /// Every key the props' models draw in `scene`, each once, and those
-    /// the spawned clones' models draw while a tint fades them
-    /// ([`faded_keys`]): what the warm compiles beside the level's.
+    /// they draw while a tint fades them ([`faded_keys`]), placed or spawned
+    /// alike (openspec AS.2995: a script fades a placement as it does a
+    /// clone, 210's skies at a post): what the warm compiles beside the
+    /// level's.
     pub fn keys(&self, scene: &Scene) -> Result<Vec<WarmKey>, LevelError> {
         let mut keys = models_keys(&self.models, scene)?;
-        let spawned: Vec<PropModel> = self
-            .spawn_models
-            .iter()
-            .map(|&i| self.models[i].clone())
-            .collect();
-        for k in faded_keys(&spawned, scene)? {
+        for k in faded_keys(&self.models, scene)? {
             if !keys.contains(&k) {
                 keys.push(k);
             }
@@ -369,7 +366,7 @@ pub fn actor_transform(a: &Actor) -> Transform {
 
 /// Whether a prop's actor draws: its tint isn't see-through (the walkway
 /// fence's spawner sets its own alpha to 0 and draws as its planks). A tint
-/// in between draws whole: no start script fades a prop.
+/// in between draws faded, as a clone's does (`tints`, openspec AS.2995).
 pub fn actor_shows(a: &Actor) -> bool {
     a.tint & 0xFF != 0
 }

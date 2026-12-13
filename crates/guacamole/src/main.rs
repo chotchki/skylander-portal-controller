@@ -32,6 +32,7 @@ mod completion_motion;
 mod creatures;
 mod cutscene_fade;
 mod darkness;
+mod drain;
 mod defeat;
 mod desk;
 mod dev_entry;
@@ -652,6 +653,7 @@ fn run_tv(
             hud::HudPlugin,
             defeat::DefeatPlugin,
             darkness::DarknessPlugin,
+            drain::DrainPlugin,
             cutscene_fade::CutsceneFadePlugin,
             // AU.6: a dialogue's yes-or-no question over the level.
             yes_no::YesNoPlugin,
