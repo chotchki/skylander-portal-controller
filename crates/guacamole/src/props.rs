@@ -1860,6 +1860,51 @@ mod tests {
         assert_eq!(p.keys(&scene).unwrap(), [key, glow, faded]);
     }
 
+    /// openspec AS.2995: a standing placement no clone draws still has its
+    /// faded key warmed, since a script fades a placement's tint as it does
+    /// a clone's (210's skies cross-fade at each post).
+    #[test]
+    fn a_placement_no_clone_draws_warms_its_faded_key() {
+        let a = actor(
+            1,
+            UNDRAWN_SPAWNS[0],
+            4,
+            160.0,
+            [1.0, 2.0, 3.0],
+            0.0,
+            Some("gourd.mdl"),
+            None,
+            None,
+        );
+        let props = Props {
+            identity: identity(),
+            level: LEVEL.into(),
+            props: vec![model("gourd.mdl", false)],
+            refused: Vec::new(),
+        };
+        let placements = Placements {
+            identity: identity(),
+            level: LEVEL.into(),
+            actors: vec![a],
+            waypoints: Vec::new(),
+        };
+        let p = LevelProps::new(&props, &placements).unwrap();
+        assert_eq!(p.spawn_models, [] as [usize; 0], "no clone draws it");
+        assert_eq!(p.props.len(), 1, "it stands");
+        let scene = Scene {
+            fog: true,
+            ..Scene::new()
+        };
+        let key = census::LEVEL[0].key(false).unwrap();
+        let mut faded = key;
+        faded.material.states = key.material.states.faded();
+        assert!(
+            p.keys(&scene).unwrap().contains(&faded),
+            "{:?}",
+            p.keys(&scene).unwrap()
+        );
+    }
+
     /// What only a Giant moves stays put (openspec AH.27; breakables' Tree
     /// Rex at a boulder, until the Titan feats run;
     /// stand-in ledger: `titan`): a Titan boulder built as the props build
