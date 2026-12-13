@@ -1,7 +1,8 @@
 //! Level 210 on the dump (openspec AS.2846-2850, AS.2854): the opening
 //! played and skipped, a figure lifted and swapped during it, the first
 //! post's swap, and the driven way from the start through Setup_001 to the
-//! terrace its jump pad throws him onto, with the quit's save there.
+//! terrace its jump pad throws him onto, with the quit's save there; the
+//! east gate's two keys and the card gate before the second (AS.2856).
 
 use guac_motion::seam::Vec3;
 use guac_motion::stick::Stick;
@@ -29,6 +30,25 @@ const TERRACE_WEST: Vec3 = Vec3::new(29.4, -9.6, -226.3);
 /// The level's start marker (`_LevelInit`), where the opening hands over.
 const START: Vec3 = Vec3::new(63.732, -12.731, -108.652);
 const HOST: &str = "01HOSTPROFILE";
+/// The east gate, a key door of two locks (its id 2).
+const EAST_GATE: &str = "Door_Template_Skylanders_2(1)";
+/// House Left_3's card player, whose won game the card gate's watcher reads.
+const CARD_PLAYER: &str = "CardGame_Template(1)";
+const GATE_WATCHER: &str = "GateWatcher";
+/// The room's spike gate before the room key, its open set the watcher.
+const CARD_GATE: &str = "Spike_Gate_Wooden_Template(1)";
+/// The fences the square's post's flat world spawns across the terrace key.
+const FENCE: &str = "Fence Spawner_Template";
+
+/// The card gate's game won where the TV has no card game (stand-in
+/// ledger `dev-entry`, as 205's `jail_stand_in`): the card player's
+/// `win val` set to a win while he waits for a player, which his own
+/// script and the watcher read on. Whether he was waiting.
+fn won_the_card_gate(run: &mut Run) -> bool {
+    let id = run.placement(CARD_PLAYER);
+    run.vm.behaviour(id).as_deref() == Some("wait for player")
+        && run.vm.set_local(id, "win val", Value::Int(1))
+}
 
 fn setup() -> Setup {
     Setup {
@@ -303,6 +323,30 @@ fn level_210s_first_post_swaps_the_world_real() {
 
 /// The first stretch's eight houses (seven on the street, one on the
 /// terrace), in the order a kid passes them.
+/// Joined, the opening played and the first post's swap answered yes, the
+/// world real and no scene holding him.
+fn past_the_first_post(stops: &mut Vec<String>) -> Run {
+    let mut run = joined_210(stops);
+    let o = opening(&mut run, stops, true, &mut |_, _| {});
+    assert!(o.ended.is_some(), "the opening ends");
+    run.put(Vec3::new(80.8, -15.5, -149.0), 180.0);
+    let mut asked = 0;
+    for k in 0..2400u32 {
+        asked = answer_after(&mut run, asked, 90);
+        let tri =
+            k % 20 == 10 && cutscene_name(&run).is_none() && !run.vm.removed(run.placement(POST));
+        still(&mut run, stops, [false, false, false, tri]);
+        if run.vm.removed(run.placement(POST))
+            && cutscene_name(&run).is_none()
+            && !guacamole::anchors::scene_holds(&run.vm)
+        {
+            break;
+        }
+    }
+    assert_eq!(global(&run, "Global_World_State"), Some(Value::Int(0)));
+    run
+}
+
 const HOUSES: [&str; 8] = [
     "Interior_controller_First_Village_Left_1",
     "Interior_controller_First_Village_Left_2",
@@ -323,24 +367,7 @@ const HOUSES: [&str; 8] = [
 #[ignore = "reads the Giants dump"]
 fn level_210s_houses_take_him_in_and_out() {
     let mut stops = Vec::new();
-    let mut run = joined_210(&mut stops);
-    let o = opening(&mut run, &mut stops, true, &mut |_, _| {});
-    assert!(o.ended.is_some(), "the opening ends");
-    run.put(Vec3::new(80.8, -15.5, -149.0), 180.0);
-    let mut asked = 0;
-    for k in 0..2400u32 {
-        asked = answer_after(&mut run, asked, 90);
-        let tri =
-            k % 20 == 10 && cutscene_name(&run).is_none() && !run.vm.removed(run.placement(POST));
-        still(&mut run, &mut stops, [false, false, false, tri]);
-        if run.vm.removed(run.placement(POST))
-            && cutscene_name(&run).is_none()
-            && !guacamole::anchors::scene_holds(&run.vm)
-        {
-            break;
-        }
-    }
-    assert_eq!(global(&run, "Global_World_State"), Some(Value::Int(0)));
+    let mut run = past_the_first_post(&mut stops);
     for house in HOUSES {
         let door = run.at(house);
         run.put(door, 0.0);
@@ -498,5 +525,173 @@ fn level_210s_quit_during_the_opening_resumes_at_the_hub() {
         story_save::resume(Some(&quit)),
         story_save::Resume::Hub("level_hub_2_stage_1".into())
     );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// openspec AS.2856: house Left_3's card player, listed, offers his game to
+/// a talk beside him; in a build without `played-card-games` the yes is told
+/// the game quit, he waits for a player again, nothing won, the watcher and
+/// the card gate before the room key stay, and a full stick walks him on.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_card_gate_stays_shut_on_a_quit_game() {
+    let mut stops = Vec::new();
+    let mut run = past_the_first_post(&mut stops);
+    let door = run.at("Interior_controller_First_Village_Left_3");
+    run.put(door, 0.0);
+    for _ in 0..300 {
+        still(&mut run, &mut stops, [false; 4]);
+        if run.hero().pivot.y < -250.0 {
+            break;
+        }
+    }
+    assert!(run.hero().pivot.y < -250.0, "in the room");
+    let player = run.placement(CARD_PLAYER);
+    let at = run.at(CARD_PLAYER);
+    run.put(Vec3::new(at.x + 2.0, at.y, at.z), 270.0);
+    let win = |run: &Run| run.vm.local(player, "win val").map(|v| run.vm.value(v));
+    let (mut asked, mut up, mut quit) = (None, 0, None);
+    for k in 0..3000u32 {
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, asked.is_none() && k % 20 < 2],
+        );
+        if asked.is_none() && guacamole::prompt::up(&run.vm, &run.world).is_some() {
+            asked = Some(k);
+        }
+        up = answer_after(&mut run, up, 30);
+        if win(&run) == Some(Value::Int(-2)) {
+            quit = Some(k);
+            break;
+        }
+    }
+    println!("asked at {asked:?}, told quit at {quit:?}");
+    assert!(asked.is_some(), "his question up");
+    assert!(quit.is_some(), "the yes told the game quit");
+    for _ in 0..400 {
+        still(&mut run, &mut stops, [false; 4]);
+        up = answer_after(&mut run, up, 30);
+    }
+    assert_eq!(run.vm.behaviour(player).as_deref(), Some("wait for player"));
+    assert_ne!(win(&run), Some(Value::Int(1)), "nothing won");
+    assert!(
+        !run.vm.removed(run.placement(GATE_WATCHER)),
+        "the watcher stays"
+    );
+    assert_eq!(
+        run.vm.behaviour(run.placement(CARD_GATE)).as_deref(),
+        Some("wait to be opened")
+    );
+    let from = run.hero().pivot;
+    for _ in 0..200 {
+        run.bench.view = 90.0;
+        run.bench.hold_view = true;
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    let moved = run.hero().pivot.distance(from);
+    println!("walked {moved:.2} m after the quit");
+    assert!(moved > 3.0, "{moved}");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// openspec AS.2856: the card gate's game won (the stand-in), the watcher
+/// removes itself and the spike gate before the room key lowers; the room
+/// key, walked to, follows him past it, out of the house and onto the
+/// street.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_room_key_comes_out_of_the_house_with_him() {
+    let mut stops = Vec::new();
+    let mut run = past_the_first_post(&mut stops);
+    let door = run.at("Interior_controller_First_Village_Left_3");
+    run.put(door, 0.0);
+    for _ in 0..300 {
+        still(&mut run, &mut stops, [false; 4]);
+        if run.hero().pivot.y < -250.0 {
+            break;
+        }
+    }
+    for _ in 0..200 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let entry = run.hero().pivot;
+    assert!(entry.y < -250.0, "in the room");
+    assert!(won_the_card_gate(&mut run), "he waits for a player");
+    let mut gone = None;
+    for k in 0..300u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if run.vm.removed(run.placement(GATE_WATCHER)) {
+            gone = Some(k);
+            break;
+        }
+    }
+    for _ in 0..200 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let gate = run.vm.behaviour(run.placement(CARD_GATE));
+    println!("watcher gone at {gone:?}, the card gate {gate:?}");
+    assert!(gone.is_some(), "the watcher gone");
+    assert!(
+        gate.as_deref()
+            .is_some_and(|b| b.starts_with("spikes in down")),
+        "{gate:?}"
+    );
+    let room_keys = |run: &Run| {
+        run.world
+            .clones()
+            .into_iter()
+            .filter(|h| !run.world.removed(*h) && run.world.name(*h) == "Key Pickup")
+            .filter_map(|h| run.world.actor(h).map(|a| (h, a.position)))
+            .collect::<Vec<_>>()
+    };
+    let (key, at) = room_keys(&run)
+        .into_iter()
+        .find(|(_, p)| p.y < -250.0)
+        .expect("the room key");
+    let walk = |run: &mut Run, stops: &mut Vec<String>, to: Vec3| {
+        for _ in 0..600 {
+            let from = run.hero().pivot;
+            run.bench.view = (to.x - from.x).atan2(to.z - from.z).to_degrees();
+            run.bench.hold_view = true;
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+            if run.hero().pivot.distance(to) < 1.5 {
+                return true;
+            }
+        }
+        false
+    };
+    run.put(Vec3::new(372.0, -300.2, 220.5), 270.0);
+    assert!(
+        walk(&mut run, &mut stops, Vec3::new(at.x, -300.2, at.z)),
+        "below the room key from past the gate"
+    );
+    assert!(
+        walk(&mut run, &mut stops, Vec3::new(372.0, -300.2, 220.5)),
+        "back past the gate"
+    );
+    run.put(entry, 45.0);
+    let mut out = false;
+    for _ in 0..300 {
+        run.bench.view = 45.0;
+        run.bench.hold_view = true;
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        if run.hero().pivot.y > -100.0 {
+            out = true;
+            break;
+        }
+    }
+    for _ in 0..200 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let with_him = run.world.actor(key).map(|a| (a.position, a.removed));
+    println!(
+        "out {out} at {}, the room key {with_him:?}",
+        run.hero().pivot
+    );
+    assert!(out, "out of the house");
+    let (p, removed) = with_him.expect("the key");
+    assert!(!removed, "the key kept");
+    assert!(p.distance(run.hero().pivot) < 12.0, "the key with him: {p}");
     assert!(stops.is_empty(), "{stops:#?}");
 }

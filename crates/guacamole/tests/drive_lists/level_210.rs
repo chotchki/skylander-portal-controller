@@ -161,3 +161,311 @@ fn level_210s_way_to_the_terrace_driven() {
         story_save::Resume::Hub("level_hub_2_stage_1".into())
     );
 }
+
+/// House Left_3's door, whose box warps him into the room the card gate
+/// stands in, and the street east of it.
+const LEFT_3: &str = "Interior_controller_First_Village_Left_3";
+const EAST_OF_LEFT_3: Vec3 = Vec3::new(61.0, -15.5, -200.6);
+/// East of the room's spike gate, past the room's tables.
+const BY_THE_CARD_GATE: Vec3 = Vec3::new(372.0, -300.2, 220.5);
+/// Where `Key Spawner(5)` puts the room key, behind the spike gate.
+const ROOM_KEY: Vec3 = Vec3::new(356.5, -300.2, 218.3);
+/// Where the room sets him down from any of the three doors that share it.
+const ROOM_DOOR: Vec3 = Vec3::new(398.9, -300.2, 211.0);
+/// 3 m north of the town square's post, inside its talk range.
+const AT_SQUARE_POST: Vec3 = Vec3::new(73.2, -15.5, -206.7);
+/// Where `Key Spawner(4)` puts the terrace key, behind the fences the
+/// square's post's swap spawns.
+const TERRACE_KEY: Vec3 = Vec3::new(30.9, -9.5, -209.3);
+/// The terrace's south-east corner, over the street's drop.
+const OFF_THE_TERRACE: Vec3 = Vec3::new(40.0, -15.5, -236.0);
+/// The east gate's two locks are 3.6 m apart along it: he stands before each.
+const BEFORE_LOCK_1: Vec3 = Vec3::new(103.5, -15.5, -230.5);
+const BEFORE_LOCK_2: Vec3 = Vec3::new(103.5, -15.5, -225.5);
+
+/// Past Setup_001 (the first seven legs of [`to_the_terrace`]): into house
+/// Left_3, the card gate's game won (the stand-in), the room key taken out
+/// to the street, the square's post swapped flat, the pad to the terrace,
+/// its fences broken and its key taken, and both keys turned in the east
+/// gate, which opens.
+fn to_the_east_gate() -> Vec<Leg> {
+    let mut legs: Vec<Leg> = to_the_terrace().into_iter().take(7).collect();
+    let terrace: Vec<Leg> = to_the_terrace().into_iter().skip(7).collect();
+    legs.extend([
+        Leg::reach("to house Left_3's door", Place::At(EAST_OF_LEFT_3), 1200),
+        Leg::custom("into house Left_3", "into the room", 600),
+        Leg::custom("the card gate's game won", "card gate", 60),
+        Leg::new(
+            "the card gate's watcher",
+            Goal::Until(Cond::removed(GATE_WATCHER)),
+            300,
+        ),
+        Leg::new(
+            "by the card gate",
+            Goal::Reach {
+                to: Place::At(BY_THE_CARD_GATE),
+                within: Some(1.5),
+            },
+            900,
+        ),
+        Leg::new(
+            "the room key",
+            Goal::Reach {
+                to: Place::At(ROOM_KEY),
+                within: Some(1.5),
+            },
+            900,
+        ),
+        Leg::new(
+            "back to the room's door",
+            Goal::Reach {
+                to: Place::At(ROOM_DOOR),
+                within: Some(1.5),
+            },
+            1200,
+        ),
+        Leg::custom("out of the house", "out of the room", 600),
+        Leg::reach("to the square's post", Place::At(AT_SQUARE_POST), 900),
+        Leg::custom("the square's post", "square post", 3000),
+    ]);
+    legs.extend(terrace);
+    legs.extend([
+        Leg::custom("the terrace's fences", "fences", 3000),
+        Leg::new(
+            "the terrace key",
+            Goal::Reach {
+                to: Place::At(TERRACE_KEY),
+                within: Some(2.0),
+            },
+            900,
+        ),
+        Leg::custom("down off the terrace", "off the terrace", 900),
+        Leg::reach(
+            "round the end house's door again",
+            Place::At(PAST_END_HOUSE),
+            900,
+        ),
+        Leg::new(
+            "the east gate's first lock",
+            Goal::Press {
+                at: Place::At(BEFORE_LOCK_1),
+                within: 1.5,
+                button: 3,
+                mash: false,
+                until: Cond::Local(EAST_GATE.into(), "keys turned".into(), 1),
+            },
+            1500,
+        ),
+        Leg::new(
+            "the east gate's second lock",
+            Goal::Press {
+                at: Place::At(BEFORE_LOCK_2),
+                within: 1.5,
+                button: 3,
+                mash: false,
+                until: Cond::is(EAST_GATE, "done"),
+            },
+            1500,
+        ),
+    ]);
+    legs
+}
+
+/// The custom pieces of [`to_the_east_gate`].
+fn east_gate_piece(piece: &str, run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+    match piece {
+        "terrace" => up_onto_the_terrace(run, stops),
+        "into the room" => {
+            let door = run.at(LEFT_3);
+            for _ in 0..380u32 {
+                let at = run.hero().pivot;
+                run.bench.view = (door.x - at.x).atan2(door.z - at.z).to_degrees();
+                run.bench.hold_view = true;
+                step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+                if run.hero().pivot.y < -250.0 {
+                    for _ in 0..200 {
+                        still(run, stops, [false; 4]);
+                    }
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+            }
+            Outcome::Unmet {
+                cond: format!("never in the room: {}", run.hero().pivot),
+            }
+        }
+        "card gate" => {
+            if won_the_card_gate(run) {
+                Outcome::Reached {
+                    how: Reach::Planned,
+                    ratio: 1.0,
+                }
+            } else {
+                Outcome::Unmet {
+                    cond: "the card player not waiting".into(),
+                }
+            }
+        }
+        "out of the room" => {
+            for _ in 0..380u32 {
+                run.bench.view = 45.0;
+                run.bench.hold_view = true;
+                step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+                if run.hero().pivot.y > -100.0 {
+                    for _ in 0..200 {
+                        still(run, stops, [false; 4]);
+                    }
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+            }
+            Outcome::Unmet {
+                cond: format!("never out of the room: {}", run.hero().pivot),
+            }
+        }
+        "square post" => {
+            let before = global(run, "Global_World_State");
+            let mut asked = 0;
+            for k in 0..3000u32 {
+                asked = answer_after(run, asked, 90);
+                let tri = k % 20 == 10
+                    && cutscene_name(run).is_none()
+                    && !guacamole::anchors::scene_holds(&run.vm);
+                still(run, stops, [false, false, false, tri]);
+                if global(run, "Global_World_State") != before
+                    && cutscene_name(run).is_none()
+                    && !guacamole::anchors::scene_holds(&run.vm)
+                {
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+            }
+            Outcome::Unmet {
+                cond: "the square's post never swapped".into(),
+            }
+        }
+        "fences" => {
+            // A kid steering at the key behind them, swinging once one holds
+            // him: the router plans no way through a fence.
+            let (mut last, mut held) = (run.hero().pivot, 0u32);
+            for k in 0..2800u32 {
+                let fences = run
+                    .world
+                    .clones()
+                    .into_iter()
+                    .filter(|h| !run.world.removed(*h) && run.world.name(*h) == FENCE)
+                    .count();
+                if fences == 0 {
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+                let at = run.hero().pivot;
+                run.bench.view = (TERRACE_KEY.x - at.x)
+                    .atan2(TERRACE_KEY.z - at.z)
+                    .to_degrees();
+                run.bench.hold_view = true;
+                held = if at.distance(last) < 0.02 {
+                    held + 1
+                } else {
+                    0
+                };
+                last = at;
+                let swing = held > 10 && k % 20 == 0;
+                let push = if swing { 0.0 } else { 1.0 };
+                step(
+                    run,
+                    stops,
+                    Stick::new(0.0, push),
+                    [swing, false, false, false],
+                );
+            }
+            Outcome::Unmet {
+                cond: "a fence stands".into(),
+            }
+        }
+        "off the terrace" => {
+            // The street is a drop below its south edge, which the router
+            // doesn't plan: a kid walks off it.
+            for k in 0..800u32 {
+                let at = run.hero().pivot;
+                let to = if k < 300 && at.distance(OFF_THE_TERRACE) > 1.5 {
+                    OFF_THE_TERRACE
+                } else {
+                    PAST_END_HOUSE
+                };
+                run.bench.view = (to.x - at.x).atan2(to.z - at.z).to_degrees();
+                run.bench.hold_view = true;
+                step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+                if run.hero().footing.supported && run.hero().pivot.y < -14.0 {
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+            }
+            Outcome::Unmet {
+                cond: format!("still on the terrace: {}", run.hero().pivot),
+            }
+        }
+        other => panic!("no piece {other}"),
+    }
+}
+
+/// openspec AS.2856: past Setup_001 on the test driver, the east gate
+/// (`Door_Template_Skylanders_2(1)`, id 2) takes two keys, the room key from
+/// behind house Left_3's card gate (its game's win stood in: the TV's card
+/// game plays only in a `played-card-games` build; stand-in ledger
+/// `dev-entry`) and the terrace's from behind the fences the square's post
+/// spawns; both turned, it opens and Setup_002's controller wakes. A quit
+/// there with the keys spent resumes at hub stage 1, 210 not done. The seed
+/// is the run's stream (`GUAC_TEST_STREAM`, else 5489). Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_east_gate_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210 to the east gate",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_east_gate_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let (mut run, mut session) = saved_run(&mut stops);
+    let mut up = 0u32;
+    let report = play_with(
+        &mut run,
+        &mut stops,
+        &named,
+        &to_the_east_gate(),
+        policy_210(),
+        &mut |piece, run, stops| east_gate_piece(piece, run, stops),
+        &mut |run, _| {
+            serve(run, &mut session);
+            up = answer_after(run, up, 90);
+        },
+    );
+    assert_passed(&report, &named, &run);
+    let door = run.placement(EAST_GATE);
+    let locals = |v: &str| run.vm.local(door, v).map(|v| run.vm.value(v));
+    assert_eq!(locals("locks on door"), Some(Value::Int(2)));
+    assert_eq!(locals("locks openned"), Some(Value::Int(2)));
+    assert!(!run.vm.asleep(run.placement("Setup_002_Controller")));
+    assert!(stops.is_empty(), "{stops:#?}");
+    let (_, quit) = quit_save(&mut run, &mut session);
+    assert!(
+        !story_save::done(&quit, "Level_210_Wilikins"),
+        "210 not done"
+    );
+    assert_eq!(
+        story_save::resume(Some(&quit)),
+        story_save::Resume::Hub("level_hub_2_stage_1".into())
+    );
+}

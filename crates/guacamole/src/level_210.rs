@@ -98,9 +98,17 @@ pub const POST_SCRIPTS: [&str; 3] = [
 ];
 
 /// The ripple a post's swap clones over the swapped things (its template's
-/// script is level 36's, `Test_ghost_world_effect.ai`), and the village's
-/// manager (`Village_1_Manager.ai`), which the first post tells as it swaps.
-pub const POST: [&str; 2] = ["Ghost_Effect_Ripple", "Village_Manager"];
+/// script is level 36's, `Test_ghost_world_effect.ai`), the village's
+/// manager (`Village_1_Manager.ai`), which the first post tells as it swaps,
+/// and the ring every later post's swap clones at the hero who swapped
+/// (openspec AS.2930: `WorldSwapper.ai` calls the boss scripts' shared
+/// `Switch Bullet - Switch`, whose ring, `112_TitanLife_warpRing.ai`, grows
+/// for half a second, fades and removes itself).
+pub const POST: [&str; 3] = [
+    "Ghost_Effect_Ripple",
+    "Village_Manager",
+    "112_Hammerfist_warpRing(1)",
+];
 
 /// Setup_001's controller, the villager its scene clones from
 /// `Setup_001_CS_Livingston(1)`, the mayor it reads through the fight
@@ -131,12 +139,22 @@ pub const WAY: Encounter = Encounter {
     steered: &[],
 };
 
-/// [`POST`], [`SETUP_1`] and [`SHOP`] on 210 alone.
+/// The east gate's second key's guard (openspec AS.2856): the gate
+/// (`Door_Template_Skylanders_2(1)`, id 2) takes two keys, the terrace's and
+/// the one `Key Spawner(5)` puts in house Left_3's room behind a spike gate
+/// whose open set is the watcher alone. The watcher (`CardGateWatcher.ai`)
+/// removes itself once this card player's `win val` reads 1, a won game.
+/// Listed as 205's card players are: a build without `played-card-games`
+/// tells a yes the game quit, so the gate stays shut there.
+pub const CARD_GATE: [&str; 2] = ["CardGame_Template(1)", "GateWatcher"];
+
+/// [`POST`], [`SETUP_1`], [`SHOP`] and [`CARD_GATE`] on 210 alone.
 pub fn first_stretch(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     POST.iter()
         .chain(&SETUP_1)
         .chain(&SHOP)
+        .chain(&CARD_GATE)
         .copied()
         .filter(move |_| on)
 }
@@ -166,24 +184,19 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.2849",
     },
     crate::off_list::Excused {
-        what: "CardGame_Template(1)",
-        why: "a card player in a house, not on 210's list",
-        owner: "AS.2853",
-    },
-    crate::off_list::Excused {
         what: "CardGame_Template(2)",
         why: "a card player in a house, not on 210's list",
-        owner: "AS.2853",
-    },
-    crate::off_list::Excused {
-        what: "GateWatcher",
-        why: "the card gate's watcher, its card players not on 210's list",
         owner: "AS.2853",
     },
     crate::off_list::Excused {
         what: "Lock_Template(1)",
         why: "a lock in a house, not played on 210",
         owner: "AS.2853",
+    },
+    crate::off_list::Excused {
+        what: "Switch Bullet Overseer",
+        why: "a post's swap clones it: for 4 s it recolours the boss arena's bullets, none outside it",
+        owner: "AS.2852",
     },
     crate::off_list::Excused {
         what: "Spyro_LevelInitializer",
@@ -213,7 +226,7 @@ mod tests {
         assert_eq!(opening(LEVEL).collect::<Vec<_>>(), OPENING);
         assert_eq!(
             first_stretch(LEVEL).count(),
-            POST.len() + SETUP_1.len() + SHOP.len()
+            POST.len() + SETUP_1.len() + SHOP.len() + CARD_GATE.len()
         );
         assert_eq!(
             own_scripts(LEVEL).count(),
