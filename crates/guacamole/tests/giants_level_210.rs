@@ -578,8 +578,14 @@ fn level_210s_houses_take_him_in_and_out() {
 /// 209 holds them. The stored save is a first run's quit save with those
 /// six adventures' `level flags` set.
 fn saved_run(stops: &mut Vec<String>) -> (Run, Session) {
+    saved_run_with(setup(), stops)
+}
+
+/// [`saved_run`] on `with` in [`setup`]'s place: another figure or another
+/// stream of draws (openspec AS.2947's kids).
+fn saved_run_with(with: Setup, stops: &mut Vec<String>) -> (Run, Session) {
     let (layout, mut values) = {
-        let (mut run, mut session) = served_run(Session::new(Some(HOST.into())), stops);
+        let (mut run, mut session) = served_run_with(with, Session::new(Some(HOST.into())), stops);
         let (layout, values) = quit_save(&mut run, &mut session);
         (layout, values)
     };
@@ -591,7 +597,7 @@ fn saved_run(stops: &mut Vec<String>) -> (Run, Session) {
     }
     let mut session = Session::new(Some(HOST.into()));
     session.stored = Some((layout, values));
-    let (run, session) = served_run(session, stops);
+    let (run, session) = served_run_with(with, session, stops);
     assert_eq!(session.report.start.as_deref(), Some("stored"));
     (run, session)
 }
@@ -607,8 +613,8 @@ const BEFORE_210: [&str; 6] = [
 ];
 
 /// 210 started with `session` served from its first step, joined.
-fn served_run(mut session: Session, stops: &mut Vec<String>) -> (Run, Session) {
-    let (mut run, _) = run_on_level(Mode::Play, LEVEL, setup());
+fn served_run_with(with: Setup, mut session: Session, stops: &mut Vec<String>) -> (Run, Session) {
+    let (mut run, _) = run_on_level(Mode::Play, LEVEL, with);
     for _ in 0..2 {
         stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
         serve(&mut run, &mut session);

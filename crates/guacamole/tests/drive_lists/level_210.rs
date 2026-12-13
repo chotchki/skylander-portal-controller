@@ -291,7 +291,18 @@ fn driven(
     named: &Named<'_>,
     legs: &[Leg],
 ) -> (Run, RefCell<Session>, guac_drive::Report) {
-    let (mut run, session) = saved_run(stops);
+    driven_on(setup(), policy_210(), stops, named, legs)
+}
+
+/// [`driven`] on another setup (a figure, a stream) and policy.
+fn driven_on(
+    with: Setup,
+    policy: Policy,
+    stops: &mut Vec<String>,
+    named: &Named<'_>,
+    legs: &[Leg],
+) -> (Run, RefCell<Session>, guac_drive::Report) {
+    let (mut run, session) = saved_run_with(with, stops);
     let session = RefCell::new(session);
     let mut up = 0u32;
     let report = play_with(
@@ -299,7 +310,7 @@ fn driven(
         stops,
         named,
         legs,
-        policy_210(),
+        policy,
         &mut |piece, run, stops| east_gate_piece(piece, run, stops, &session),
         &mut |run, _| {
             serve(run, &mut session.borrow_mut());
@@ -396,6 +407,47 @@ fn east_gate_piece(
             }
             Outcome::Unmet {
                 cond: "the square's post never swapped".into(),
+            }
+        }
+        "reveal played" | "reveal skipped" => {
+            // Walking at Setup_002's trigger until the fire Chompy's reveal
+            // comes up; the skipping kid presses Triangle once it has been
+            // up 30 steps, every 20 after. Done once it's down and its
+            // controller gone.
+            let skip = piece == "reveal skipped";
+            let mut up: Option<u32> = None;
+            for k in 0..4000u32 {
+                let on = cutscene_name(run).as_deref() == Some(REVEAL_SCENE);
+                if on && up.is_none() {
+                    up = Some(k);
+                }
+                if let Some(u) = up
+                    && !on
+                    && !guacamole::anchors::scene_holds(&run.vm)
+                    && run.vm.removed(run.placement(REVEAL))
+                {
+                    println!("{piece}: up {} steps", k - u);
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+                match up {
+                    None => {
+                        let at = run.hero().pivot;
+                        let to = SETUP_002_TRIGGER;
+                        run.bench.view = (to.x - at.x).atan2(to.z - at.z).to_degrees();
+                        run.bench.hold_view = true;
+                        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+                    }
+                    Some(u) => {
+                        let tri = skip && k - u >= 30 && (k - u) % 20 == 10;
+                        still(run, stops, [false, false, false, tri]);
+                    }
+                }
+            }
+            Outcome::Unmet {
+                cond: format!("the reveal never ended: up {up:?}"),
             }
         }
         "to the bomb" => {
@@ -640,6 +692,11 @@ fn level_210s_setup_002_driven() {
     assert!(stops.is_empty(), "{stops:#?}");
 }
 
+/// The reveal's leg, in steps: played more than this (250 on stream 5489,
+/// 2026-12-13), skipped fewer than the other (73: Triangle at 40 steps up).
+const PLAYED_REVEAL_AT_LEAST: u32 = 200;
+const SKIPPED_REVEAL_AT_MOST: u32 = 120;
+
 /// Setup_002's post, faced from its front (it answers a press only within
 /// its 120° field of view, `WorldSwapper.ai`).
 const BEFORE_SETUP_002_POST: Vec3 = Vec3::new(141.7, -15.5, -229.5);
@@ -719,5 +776,304 @@ fn level_210s_way_to_the_bomb_driven() {
     );
     assert_eq!(global(&run, "Global_World_State"), Some(Value::Int(1)));
     assert!(!run.vm.removed(run.placement(BOMB_WALL)), "the wall stands");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// A level-1 small figure in Eruptor's place: Cynder, the undead dragon.
+const CYNDER: Character = Character {
+    archive: "character/032_cynder.bld",
+    load_file: "032_Cynder",
+    toy: 32,
+};
+
+/// The three streams each kid fights Setup_002 on.
+const BOUT_STREAMS: [u32; 3] = [5489, 7, 1031];
+
+/// The mash kid's steps before his bout is called held.
+const MASH_CAP: u32 = 8000;
+
+/// How one kid's Setup_002 came out.
+#[derive(Debug)]
+struct Bout {
+    seed: u32,
+    won: bool,
+    died: bool,
+    /// His health as the fight starts, and when it ended.
+    start: Option<f32>,
+    left: Option<f32>,
+    steps: u32,
+}
+
+/// Setup_002's foes standing: the reveal's fire Chompy, the swappers' fire
+/// Chompies and the Tree Rex, each until it's taken off.
+fn setup_002_foes(run: &Run) -> usize {
+    let w = &guacamole::level_210::WAY_2;
+    let placed = w
+        .placements
+        .iter()
+        .filter(|n| !run.vm.removed(run.placement(n)))
+        .count();
+    let cloned = run
+        .world
+        .clones()
+        .into_iter()
+        .filter(|h| !run.world.removed(*h) && w.clones.contains(&run.world.name(*h).as_str()))
+        .count();
+    placed + cloned
+}
+
+/// openspec AS.2947: a kid's Setup_002, unfed. The way there is the driven
+/// list's ([`through_setup_002`] up to the fight, the card gate won and the
+/// fence broken); from the fight's start he has the health it left him. A
+/// driven kid is the driver's group leg with no food; a mash-only kid lets
+/// the stick go on the fight's ground and mashes South two steps in four.
+/// The bout ends on the last foe gone (a win) or his health at nothing (a
+/// death: his minion goes and no other joins on the bench).
+fn setup_002_bout(character: Option<Character>, mash: bool, seed: u32, test: &str) -> Bout {
+    let named = Named {
+        list: "210 to Setup_002's fight",
+        suite: "giants_level_210",
+        test,
+        seed,
+    };
+    let mut stops = Vec::new();
+    let mut legs = through_setup_002();
+    let fight = legs.pop().expect("Setup_002's leg");
+    assert_eq!(fight.name, "Setup_002");
+    // A kid walks there on Eruptor and puts the other figure on at the
+    // fight: Cynder's swings break none of the terrace's fences (AS.2953).
+    let with = Setup {
+        spare: character,
+        stream: Some(seed),
+        ..setup()
+    };
+    let (mut run, session, report) = driven_on(with, policy_210(), &mut stops, &named, &legs);
+    assert_passed(&report, &named, &run);
+    if character.is_some() {
+        run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..60 {
+            serve(&mut run, &mut session.borrow_mut());
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    let start = run.health();
+    let dead = |run: &Run| run.health().is_none_or(|h| h <= 0.0);
+    let mut steps = 0u32;
+    let mut seen = false;
+    if mash {
+        let mut up = 0u32;
+        for k in 0..MASH_CAP {
+            serve(&mut run, &mut session.borrow_mut());
+            up = answer_after(&mut run, up, 90);
+            let foes = setup_002_foes(&run);
+            seen |= foes > 0;
+            if dead(&run) || (seen && foes == 0 && k > 300) {
+                break;
+            }
+            step(
+                &mut run,
+                &mut stops,
+                Stick::new(0.0, 0.0),
+                [k % 4 < 2, false, false, false],
+            );
+            steps = k + 1;
+        }
+    } else {
+        let unfed = Policy {
+            health: Health::AsIs,
+            ..policy_210()
+        };
+        let report = play_with(
+            &mut run,
+            &mut stops,
+            &named,
+            &[fight],
+            unfed,
+            &mut |piece, run, stops| east_gate_piece(piece, run, stops, &session),
+            &mut |run, _| serve(run, &mut session.borrow_mut()),
+        );
+        let leg = report.leg("Setup_002").expect("its leg");
+        println!("{test} {seed}: {:?}, fought {:?}", leg.outcome, leg.fought);
+        steps = leg.steps;
+        seen = !leg.fought.is_empty();
+    }
+    let died = dead(&run);
+    let won = !died && seen && setup_002_foes(&run) == 0;
+    assert!(stops.is_empty(), "{stops:#?}");
+    Bout {
+        seed,
+        won,
+        died,
+        start,
+        left: run.health(),
+        steps,
+    }
+}
+
+/// The three bouts of one kind of kid, each ending in a win or a death.
+/// The bouts on every stream, printed, each ending won, dead or (a mash kid
+/// only, who never walks to the foes) held at the mash's cap with foes up.
+fn setup_002_kids(character: Option<Character>, mash: bool, test: &str) -> Vec<Bout> {
+    let bouts: Vec<Bout> = BOUT_STREAMS
+        .iter()
+        .map(|&seed| setup_002_bout(character, mash, seed, test))
+        .collect();
+    for b in &bouts {
+        let ended = if b.won {
+            "won"
+        } else if b.died {
+            "died"
+        } else {
+            "held, foes up"
+        };
+        println!(
+            "{test}: stream {} {ended} after {} steps, health {:?} -> {:?}",
+            b.seed, b.steps, b.start, b.left
+        );
+        assert!(
+            b.won || b.died || (mash && b.steps == MASH_CAP),
+            "a bout neither won, died nor held at the mash's cap: {b:?}"
+        );
+    }
+    println!(
+        "{test}: {} won, {} died, {} held of {}",
+        bouts.iter().filter(|b| b.won).count(),
+        bouts.iter().filter(|b| b.died).count(),
+        bouts.iter().filter(|b| !b.won && !b.died).count(),
+        bouts.len()
+    );
+    bouts
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_002_small_figure_driven() {
+    setup_002_kids(
+        Some(CYNDER),
+        false,
+        "drive_lists::level_210s_setup_002_small_figure_driven",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_002_small_figure_mashing() {
+    setup_002_kids(
+        Some(CYNDER),
+        true,
+        "drive_lists::level_210s_setup_002_small_figure_mashing",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_002_eruptor_driven() {
+    let bouts = setup_002_kids(
+        None,
+        false,
+        "drive_lists::level_210s_setup_002_eruptor_driven",
+    );
+    // Measured 2026-12-13: won on all three, unfed, 23-115 health left.
+    assert!(
+        bouts.iter().all(|b| b.won && !b.died),
+        "a driven level-1 Eruptor lost Setup_002: {bouts:?}"
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_002_eruptor_mashing() {
+    setup_002_kids(
+        None,
+        true,
+        "drive_lists::level_210s_setup_002_eruptor_mashing",
+    );
+}
+
+/// Past the east gate with the fire Chompy's reveal met by `piece` ("reveal
+/// played" or "reveal skipped"), then Setup_002's fence and fight as
+/// [`through_setup_002`] has them.
+fn reveal_then_setup_002(piece: &'static str) -> Vec<Leg> {
+    let mut legs = to_the_east_gate();
+    let after = through_setup_002();
+    let fence = after
+        .iter()
+        .position(|l| l.name == "Setup_002's fence")
+        .expect("the fence's leg");
+    // The piece reaches only once the scene was up (a custom piece's steps
+    // aren't the driver's to see scenes in, so no `must` here).
+    legs.push(Leg::custom("the fire Chompy's reveal", piece, 4000));
+    legs.extend(after.into_iter().skip(fence));
+    legs
+}
+
+/// openspec AS.2947: the fire Chompy's reveal played to its end, how long it
+/// holds him (the length the skip is measured against), and Setup_002 won
+/// after it. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_fire_chompy_reveal_played_hands_over() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210's reveal played",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_fire_chompy_reveal_played_hands_over",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let (run, _session, report) =
+        driven(&mut stops, &named, &reveal_then_setup_002("reveal played"));
+    assert_passed(&report, &named, &run);
+    let reveal = report.leg("the fire Chompy's reveal").expect("its leg");
+    println!("played: {} steps", reveal.steps);
+    assert!(reveal.steps > PLAYED_REVEAL_AT_LEAST, "{}", reveal.steps);
+    assert!(
+        run.vm.removed(run.placement(REVEAL_CHOMPY)),
+        "the reveal's Chompy left standing"
+    );
+    assert!(!report.leg("Setup_002").expect("its leg").fought.is_empty());
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// The reveal's own fire Chompy, the one its scene sends to its death.
+const REVEAL_CHOMPY: &str = "Enemy_Chompy_Fire(1)";
+
+/// openspec AS.2947, AS.2954: the fire Chompy's reveal skipped by Triangle
+/// (its `skippable` 1) ends long before the played one, but its last
+/// sequence (the scene's Chompy sent to `EnemySystem_State_Death`) is
+/// skipped with it: that Chompy stands `disabled` 5 m over Setup_002's
+/// ground for good and the fight never ends, where the played reveal takes
+/// it off. What the original's skip does with it is AS.2954's question; this
+/// pins what a kid meets until it's answered. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_fire_chompy_reveal_skipped_leaves_its_chompy() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210's reveal skipped",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_fire_chompy_reveal_skipped_leaves_its_chompy",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let (run, _session, report) =
+        driven(&mut stops, &named, &reveal_then_setup_002("reveal skipped"));
+    let reveal = report.leg("the fire Chompy's reveal").expect("its leg");
+    println!("skipped: {} steps", reveal.steps);
+    assert!(
+        matches!(reveal.outcome, Outcome::Reached { .. }),
+        "{}",
+        reveal.outcome
+    );
+    assert!(reveal.steps < SKIPPED_REVEAL_AT_MOST, "{}", reveal.steps);
+    let fight = report.leg("Setup_002").expect("its leg");
+    println!("Setup_002 after the skip: {}", fight.outcome);
+    assert!(
+        !matches!(fight.outcome, Outcome::Reached { .. }),
+        "Setup_002 won after a skip: AS.2954 is answered, flip this test"
+    );
+    let chompy = run.placement(REVEAL_CHOMPY);
+    assert!(!run.vm.removed(chompy), "the reveal's Chompy taken off");
+    assert_eq!(run.vm.behaviour(chompy), Some("disabled"));
     assert!(stops.is_empty(), "{stops:#?}");
 }

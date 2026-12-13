@@ -155,12 +155,13 @@ pub const CARD_GATE: [&str; 2] = ["CardGame_Template(1)", "GateWatcher"];
 pub const SETUP_2: [&str; 2] = ["Setup_002_Controller", "IGC_Fire_Chompy"];
 
 /// Setup_002's foes, walked: the fire Chompy its reveal shows, then the
-/// clones its swappers spawn.
+/// clones its swappers spawn, the Tree Rex's ranged attack's clone
+/// (`TreeRex_special_homing_actor`) steered, as 209's.
 pub const WAY_2: Encounter = Encounter {
     level: LEVEL,
     placements: &["Enemy_Chompy_Fire(1)"],
     clones: &["Enemy_Chompy_Fire", "Enemy_TreeRex"],
-    steered: &[],
+    steered: &["TreeRex_special_homing_actor"],
 };
 
 /// Setup_003 past Setup_002 (openspec AS.2948): its controller, which has
