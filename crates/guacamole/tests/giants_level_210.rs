@@ -50,7 +50,7 @@ const FENCE: &str = "Fence Spawner_Template";
 /// script and the watcher read on. Whether he was waiting.
 fn won_the_card_gate(run: &mut Run) -> bool {
     let id = run.placement(CARD_PLAYER);
-    run.vm.behaviour(id).as_deref() == Some("wait for player")
+    run.vm.behaviour(id) == Some("wait for player")
         && run.vm.set_local(id, "win val", Value::Int(1))
 }
 
@@ -577,14 +577,14 @@ fn level_210s_card_gate_stays_shut_on_a_quit_game() {
         still(&mut run, &mut stops, [false; 4]);
         up = answer_after(&mut run, up, 30);
     }
-    assert_eq!(run.vm.behaviour(player).as_deref(), Some("wait for player"));
+    assert_eq!(run.vm.behaviour(player), Some("wait for player"));
     assert_ne!(win(&run), Some(Value::Int(1)), "nothing won");
     assert!(
         !run.vm.removed(run.placement(GATE_WATCHER)),
         "the watcher stays"
     );
     assert_eq!(
-        run.vm.behaviour(run.placement(CARD_GATE)).as_deref(),
+        run.vm.behaviour(run.placement(CARD_GATE)),
         Some("wait to be opened")
     );
     let from = run.hero().pivot;
@@ -637,8 +637,7 @@ fn level_210s_room_key_comes_out_of_the_house_with_him() {
     println!("watcher gone at {gone:?}, the card gate {gate:?}");
     assert!(gone.is_some(), "the watcher gone");
     assert!(
-        gate.as_deref()
-            .is_some_and(|b| b.starts_with("spikes in down")),
+        gate.is_some_and(|b| b.starts_with("spikes in down")),
         "{gate:?}"
     );
     let room_keys = |run: &Run| {
