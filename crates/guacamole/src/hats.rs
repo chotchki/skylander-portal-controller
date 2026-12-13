@@ -52,6 +52,14 @@ pub fn asked(text: &str) -> Option<&'static str> {
     guac_extract::hats::asked(text).map(|n| archives()[box_hat().unwrap_or(n)])
 }
 
+/// Whether a figure's saved hat word (the scripts' `pp_Hat`: the hat's
+/// number and one, 0 bare) names a hat of the disc (openspec AS.2106): 0
+/// and a word past the disc's hats (a later game's, a hand-edited row) name
+/// none, so the TV puts neither in his tag.
+pub fn wearable(word: u32) -> bool {
+    word != 0 && usize::try_from(word - 1).is_ok_and(|n| n < guac_extract::hats::COUNT)
+}
+
 /// `GUAC_TEST_BOX_HAT` (a `test-hooks` build alone): every box gives hat
 /// `N`, linked and joined in its own's place, so a TV run shows any hat of
 /// the disc through a box's reveal (openspec AS.2104's sheet). The box's

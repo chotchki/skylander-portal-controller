@@ -1,7 +1,8 @@
 //! The TV-to-server path for a figure's progress (openspec AH.1, design
 //! decision 8). The TV hands over absolute values, never changes: per
 //! (profile, figure) the latest experience, gold and playtime with the
-//! generation they were earned under, in a latest-wins map the server thread
+//! generation they were earned under, and the hat he wears once the TV's
+//! scripts moved it (openspec AS.2106), in a latest-wins map the server thread
 //! drains, so a burst can't overflow it and nothing queues behind a slow write.
 //!
 //! The drainer writes experience and gold at once and playtime every
@@ -24,7 +25,7 @@ use skylander_rpcs3_control::FigureProgress;
 use tokio::sync::{Notify, broadcast};
 use tracing::{debug, info, warn};
 
-use crate::instances::Caps;
+use crate::instances::{Caps, PlacedHats};
 use crate::profiles::ProfileStore;
 
 /// Playtime reaches the row once this much more of it has been played, so a
@@ -117,6 +118,11 @@ type Key = (String, FigureId);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sent {
     pub progress: FigureProgress,
+    /// The hat he wears (the scripts' `pp_Hat` word), once the TV's scripts
+    /// moved it off what he came in wearing; `None` leaves the row's, so a
+    /// word the TV can't wear (a later game's) is never written over by his
+    /// coming in bare. A later send without one keeps an earlier one's.
+    pub hat: Option<u32>,
     /// Written whole at the next drain: the figure left the portal.
     pub whole: bool,
 }
@@ -133,6 +139,8 @@ struct Mailbox {
 #[derive(Default)]
 struct Shared {
     mailbox: Mutex<Mailbox>,
+    /// The hat each placement read off its row, for the TV's arrival.
+    placed_hats: PlacedHats,
     wake: Notify,
     drained: AtomicBool,
 }
@@ -149,24 +157,59 @@ impl ProgressSink {
         Self::default()
     }
 
+    /// The hat each placement read off its figure's row (openspec AS.2106):
+    /// the store notes, the TV reads at a figure's arrival.
+    pub fn placed_hats(&self) -> PlacedHats {
+        self.shared.placed_hats.clone()
+    }
+
     /// The latest values for `profile_id`'s `figure_id`, replacing any not
-    /// yet drained.
-    pub fn send(&self, profile_id: &str, figure_id: &FigureId, progress: FigureProgress) {
-        self.put(profile_id, figure_id, progress, false);
+    /// yet drained; `hat` as [`Sent::hat`].
+    pub fn send(
+        &self,
+        profile_id: &str,
+        figure_id: &FigureId,
+        progress: FigureProgress,
+        hat: Option<u32>,
+    ) {
+        self.put(profile_id, figure_id, progress, hat, false);
     }
 
     /// As [`Self::send`], for a figure that just left the portal: its playtime
     /// goes in with the rest instead of waiting for the next minute.
-    pub fn send_final(&self, profile_id: &str, figure_id: &FigureId, progress: FigureProgress) {
-        self.put(profile_id, figure_id, progress, true);
+    pub fn send_final(
+        &self,
+        profile_id: &str,
+        figure_id: &FigureId,
+        progress: FigureProgress,
+        hat: Option<u32>,
+    ) {
+        self.put(profile_id, figure_id, progress, hat, true);
     }
 
-    fn put(&self, profile_id: &str, figure_id: &FigureId, progress: FigureProgress, whole: bool) {
+    fn put(
+        &self,
+        profile_id: &str,
+        figure_id: &FigureId,
+        progress: FigureProgress,
+        hat: Option<u32>,
+        whole: bool,
+    ) {
         let mut mailbox = self.lock();
         let key = (profile_id.to_string(), figure_id.clone());
-        // A figure put back before the drain still owes its whole write.
-        let whole = whole || mailbox.latest.get(&key).is_some_and(|s| s.whole);
-        mailbox.latest.insert(key, Sent { progress, whole });
+        let before = mailbox.latest.get(&key);
+        // A figure put back before the drain still owes its whole write, and
+        // a hat sent before it still owes its own.
+        let whole = whole || before.is_some_and(|s| s.whole);
+        let hat = hat.or(before.and_then(|s| s.hat));
+        mailbox.latest.insert(
+            key,
+            Sent {
+                progress,
+                hat,
+                whole,
+            },
+        );
         drop(mailbox);
         self.shared.wake.notify_one();
     }
@@ -275,8 +318,11 @@ impl Drainer {
         } = std::mem::take(&mut *self.sink.lock());
         let mut due: Vec<Key> = Vec::with_capacity(latest.len());
         for (key, sent) in latest {
-            let whole = sent.whole || self.pending.get(&key).is_some_and(|p| p.whole);
-            self.pending.insert(key.clone(), Sent { whole, ..sent });
+            let before = self.pending.get(&key);
+            let whole = sent.whole || before.is_some_and(|p| p.whole);
+            let hat = sent.hat.or(before.and_then(|p| p.hat));
+            self.pending
+                .insert(key.clone(), Sent { whole, hat, ..sent });
             due.push(key);
         }
         if flush {
@@ -298,8 +344,8 @@ impl Drainer {
         let (profile_id, figure_id) = (&key.0, key.1.as_str());
         let whole = flush || sent.whole;
         let instances = self.store.instances();
-        let row = match instances.read(profile_id, figure_id).await {
-            Ok(Some(row)) => row.progress,
+        let (row, row_hat) = match instances.read(profile_id, figure_id).await {
+            Ok(Some(row)) => (row.progress, row.hat),
             Ok(None) => {
                 debug!(profile_id, figure_id, "no row; dropped what the TV sent");
                 self.pending.remove(&key);
@@ -323,18 +369,25 @@ impl Drainer {
         }
         let caps = progression.map_or(Caps::NONE, Progression::caps);
         let p = sent.progress;
-        let earned = caps.clamp(p.xp, p.gold) != (row.xp, row.gold);
+        let earned = caps.clamp(p.xp, p.gold) != (row.xp, row.gold)
+            || sent.hat.is_some_and(|h| h != row_hat);
         let playtime = if whole {
             p.playtime_secs != row.playtime_secs
         } else {
             p.playtime_secs >= row.playtime_secs.saturating_add(PLAYTIME_WRITE_SECS)
         };
+        let mut hat_missed = false;
         if earned || playtime {
             let after = match instances
-                .write(profile_id, figure_id, p, playtime, caps)
+                .write(profile_id, figure_id, p, sent.hat, playtime, caps)
                 .await
             {
-                Ok(Some(after)) => after.progress,
+                Ok(Some(after)) => {
+                    // A hat the store wouldn't take stays for the next
+                    // drain; the values beside it are in.
+                    hat_missed = sent.hat.is_some_and(|h| h != after.hat);
+                    after.progress
+                }
                 Ok(None) => {
                     debug!(profile_id, figure_id, "the row moved on mid-write; dropped");
                     self.pending.remove(&key);
@@ -355,7 +408,7 @@ impl Drainer {
             }
         }
         // Playtime short of the next minute waits; the rest is in.
-        let waits = !whole && !playtime && p.playtime_secs != row.playtime_secs;
+        let waits = hat_missed || (!whole && !playtime && p.playtime_secs != row.playtime_secs);
         if !waits {
             self.pending.remove(&key);
         }
@@ -421,7 +474,7 @@ mod tests {
                 playtime_secs,
                 ..self.placed
             };
-            self.sink.send(&self.alice, &self.eruptor, p);
+            self.sink.send(&self.alice, &self.eruptor, p, None);
         }
 
         async fn row(&self) -> FigureProgress {
@@ -557,7 +610,7 @@ mod tests {
             playtime_secs: 31,
             ..r.placed
         };
-        r.sink.send_final(&r.alice, &r.eruptor, p);
+        r.sink.send_final(&r.alice, &r.eruptor, p, None);
         r.drainer.drain().await;
         assert_eq!(r.row().await.playtime_secs, 31);
         assert_eq!(r.updates(), vec![(1, 0)]);
@@ -621,7 +674,8 @@ mod tests {
             xp: 4,
             ..FigureProgress::default()
         };
-        r.sink.send(&r.alice, &FigureId::new("000070-0000"), p);
+        r.sink
+            .send(&r.alice, &FigureId::new("000070-0000"), p, None);
         r.drainer.drain().await;
         assert_eq!(
             r.store
@@ -670,7 +724,7 @@ mod tests {
                 playtime_secs: n / 400,
                 ..placed
             };
-            sink.send(&alice, &eruptor, p);
+            sink.send(&alice, &eruptor, p, None);
         }
         quit(&sink).await;
         let row = store.instances().read(&alice, ERUPTOR).await.unwrap();
@@ -690,7 +744,7 @@ mod tests {
             playtime_secs: 30,
             ..placed
         };
-        sink.send(&alice, &FigureId::new(ERUPTOR), p);
+        sink.send(&alice, &FigureId::new(ERUPTOR), p, None);
         quit(&sink).await;
         let row = store.instances().read(&alice, ERUPTOR).await.unwrap();
         let row = row.unwrap().progress;
@@ -711,9 +765,9 @@ mod tests {
             xp,
             ..FigureProgress::default()
         };
-        sink.send_final("alice", &eruptor, at(3));
-        sink.send("alice", &eruptor, at(4));
-        sink.send("bob", &eruptor, at(9));
+        sink.send_final("alice", &eruptor, at(3), None);
+        sink.send("alice", &eruptor, at(4), None);
+        sink.send("bob", &eruptor, at(9), None);
         let waiting = sink.waiting();
         assert_eq!(waiting.len(), 2);
         assert_eq!(waiting[0].0, "alice");
@@ -721,6 +775,7 @@ mod tests {
             waiting[0].2,
             Sent {
                 progress: at(4),
+                hat: None,
                 whole: true
             }
         );
@@ -728,6 +783,7 @@ mod tests {
             waiting[1].2,
             Sent {
                 progress: at(9),
+                hat: None,
                 whole: false
             }
         );

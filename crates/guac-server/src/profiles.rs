@@ -529,6 +529,9 @@ impl SessionRegistry {
 pub struct ProfileStore {
     pub pool: Pool<Sqlite>,
     pub lockouts: Arc<Lockouts>,
+    /// The hat each placement read off its figure's row, for the TV
+    /// (openspec AS.2106); guacamole's boot shares it with the progress sink.
+    pub placed_hats: crate::instances::PlacedHats,
 }
 
 impl ProfileStore {
@@ -552,6 +555,7 @@ impl ProfileStore {
         Ok(Self {
             pool,
             lockouts: Arc::new(Lockouts::default()),
+            placed_hats: Default::default(),
         })
     }
 
@@ -570,6 +574,7 @@ impl ProfileStore {
         Ok(Self {
             pool,
             lockouts: Arc::new(Lockouts::default()),
+            placed_hats: Default::default(),
         })
     }
 
@@ -1154,9 +1159,10 @@ mod tests {
     }
 
     /// guacamole's own tables: settings (AA), the figure store (AH.1) and
-    /// the story saves (AU.3).
-    const GUACAMOLE_ONLY: [&str; 4] = [
+    /// its hats (AS.2106), and the story saves (AU.3).
+    const GUACAMOLE_ONLY: [&str; 5] = [
         "figure_generation",
+        "figure_hats",
         "figure_instances",
         "settings",
         "story_saves",

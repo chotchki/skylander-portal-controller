@@ -964,6 +964,13 @@ Level 209 SHALL run its enemy war machines and third ride on their scripts: the 
 - **WHEN** he holds fire, punches what stands ahead and each boss's open wind-up
 - **THEN** both bosses die and the machine sets him down by the vault, nothing stopping
 
+### Requirement: Level 209's vault and its end
+Level 209 SHALL run its vault area on its scripts from the third machine's set-down: the arrival, the coil, the hopping fences, Setup_008, the fence lock and the vault's lock, both boards played; the vault lock's win SHALL play the outro and its death scene to the level end, the completion screen and the hub's first stage at one more level done, Flynn then asking for the level after (headless on four streams from the level's start: the change at 77,848-79,051 steps, never fed).
+
+#### Scenario: A kid from the set-down to the hub
+- **WHEN** he works the coil, waits out each fence's beams, fights Setup_008 and wins both boards
+- **THEN** the outro plays, the level ends to the hub with 209 saved done, nothing stopping
+
 ### Requirement: A hat box shows its hat at the reveal
 
 A hat box's hat SHALL be linked with its level and joined when the box asks for it, so the box's clone of the hat is drawn on the hat's own model where and at the size the box's script moves it (50 to 200 %), and goes at the box's give, the box off 538-603 steps after it wakes. A box whose hat never joins SHALL still open and give, cloning nothing, its hero left walking.
@@ -986,6 +993,20 @@ A hat box's report SHALL show a Continue with the pad's button and pass on the k
 
 - **WHEN** he answers no
 - **THEN** he walks on bare and the hat is in the collection
+
+### Requirement: A worn hat stays with his figure
+
+A hat his figure wears SHALL be kept with that figure in guacamole's store, per profile per figure, and SHALL be on his head with its buffs from the first step of every join after, a new session's included, never another figure's or profile's hat even for a step. A reset figure and a figure the profile never hatted SHALL come in bare, and so SHALL a saved hat the disc has none for, nothing stopping.
+
+#### Scenario: The next day
+
+- **WHEN** a kid quits with a hat on and starts again on his profile
+- **THEN** his figure comes in wearing it on the level his save resumes at
+
+#### Scenario: Another kid's copy
+
+- **WHEN** another profile puts the same figure down
+- **THEN** it wears that profile's hat, or none
 
 ### Requirement: Level 210's opening and first stretch
 Level 210 SHALL be open from the hub at six adventures done and SHALL run on its scripts from its opening to the terrace: the opening hands the hero over on his feet, played or skipped; the first switch post swaps the world real; Setup_001's scene plays at its trigger, its trolls and Chompies fought down end it, its exit scene plays and its jump pad takes him up to the terrace, nothing stopping.

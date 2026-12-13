@@ -319,7 +319,7 @@ pub fn boot(options: BootOptions) -> Result<ServerHandles> {
                     }
                 };
                 info!(db = %db_path.display(), "opening profile db");
-                let profile_store =
+                let mut profile_store =
                     match crate::profiles::ProfileStore::open(&db_path, migrator).await {
                         Ok(s) => s,
                         Err(e) => {
@@ -327,6 +327,9 @@ pub fn boot(options: BootOptions) -> Result<ServerHandles> {
                             return;
                         }
                     };
+                // What a placement reads of a figure's hat reaches the TV
+                // through the sink (openspec AS.2106).
+                profile_store.placed_hats = progress_for_task.placed_hats();
                 let sessions = Arc::new(crate::profiles::SessionRegistry::default());
                 // Figure progress lives in guacamole's own store: its arm alone (AH.1).
                 if hooks.figure_files.is_none() {
@@ -1143,7 +1146,7 @@ mod tests {
             ..row.progress
         };
         let eruptor = skylander_core::FigureId::new("000009-0000");
-        handles.progress.send(&alice, &eruptor, earned);
+        handles.progress.send(&alice, &eruptor, earned, None);
         assert!(handles.progress.flush_and_wait(Duration::from_secs(20)));
         let after = rt
             .block_on(store.instances().read(&alice, "000009-0000"))

@@ -712,7 +712,8 @@ fn creature_hp(run: &mut Run, name: &str) -> Option<f32> {
 /// with fire held alone, then the kid's rule ([`Pad3::Kid`]). Every loss
 /// rides again from the machine's start with both bosses whole; the kid's go
 /// beats (3) and (2) by his own punches, and the machine sets him down at
-/// `_Init_Temp(3)`, on his feet and walking. Nothing stops.
+/// `_Init_Temp(3)`; the vault's arrival plays (openspec AS.2661) and leaves him
+/// there on his feet and walking. Nothing stops.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_209s_third_ride_beats_its_bosses_and_sets_him_down_driven() {
@@ -830,10 +831,30 @@ fn level_209s_third_ride_beats_its_bosses_and_sets_him_down_driven() {
     }
     let me = run.hero().pivot;
     assert!(me.distance(AREA_3) < 0.5, "set down by the vault: {me}");
+    // The vault area's controller, by the set-down, plays its arrival and
+    // sets him on `_Init_Temp(3)`'s first waypoint (openspec AS.2661).
+    let mut seen = false;
+    for _ in 0..3000 {
+        seen |= cutscene_name(&run).as_deref() == Some("209_VaultArrival");
+        if seen && behaviour(&run, "AreaSetup_3_Vault") == "wait" {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(seen, "the vault's arrival played");
+    assert_eq!(
+        behaviour(&run, "AreaSetup_3_Vault"),
+        "wait",
+        "its controller waits on the lock"
+    );
     for _ in 0..120 {
         still(&mut run, &mut stops, [false; 4]);
     }
     let me = run.hero().pivot;
+    assert!(
+        me.distance(AREA_3) < 2.0,
+        "by the set-down after the arrival: {me}"
+    );
     assert!(run.hero().footing.supported, "on his feet at {me}");
     for _ in 0..90 {
         step(
@@ -847,5 +868,484 @@ fn level_209s_third_ride_beats_its_bosses_and_sets_him_down_driven() {
     let walked = flat(run.hero().pivot, me);
     println!("set down at {me}, walked {walked:.2} m");
     assert!(walked > 3.0, "walks on from the set-down: {walked}");
+    assert!(stops.is_empty(), "{stops:?}");
+}
+
+/// The vault's coil, its fences on the floor strip and on the walkway, and its
+/// two locks (openspec AS.2661).
+const COIL_3: &str = "Shake_Coil_Template(3)";
+const FLOOR_FENCES: [&str; 2] = ["ElectricFence(4)", "ElectricFence(5)"];
+const WALKWAY_FENCES: [&str; 3] = ["ElectricFence(7)", "ElectricFence(8)", "ElectricFence(9)"];
+const FENCE_LOCK: &str = "Lock_Template_6";
+const VAULT_LOCK: &str = "Lock_Template_7";
+const SETUP_008_FOES: [&str; 4] = [
+    "Enemy_TreeRex(3)",
+    "PandoranGrunt(10)",
+    "Enemy_PandoranLobber(7)",
+    "Enemy_PandoranLobber(8)",
+];
+
+/// Where the floor strip's way west ends, past fences (4) and (5).
+const PAST_FENCE_5: Vec3 = Vec3::new(-700.0, -1.5, -625.6);
+/// The west ledge's stairs, climbed west then round to the ledge, corner by
+/// corner (`logs/fine1.log`: they rise in steps along z -603 westward, turn
+/// south at x -727 and come back east to the landing at y 7).
+const STAIRS: [Vec3; 6] = [
+    Vec3::new(-712.0, 1.0, -603.0),
+    Vec3::new(-718.0, 3.2, -603.0),
+    Vec3::new(-725.0, 4.5, -603.0),
+    Vec3::new(-727.0, 5.0, -609.0),
+    Vec3::new(-726.0, 6.0, -614.0),
+    Vec3::new(-720.0, 7.0, -620.0),
+];
+/// From the landing toward the ledge (the landing's west end, then the slope
+/// up to the lip by Setup_008's trigger, which the trigger's leg climbs).
+const LEDGE: [Vec3; 3] = [
+    Vec3::new(-728.0, 8.0, -625.0),
+    Vec3::new(-734.0, 9.0, -630.0),
+    Vec3::new(-728.0, 10.5, -637.0),
+];
+/// The open floor 6 m south of the vault's lock, on its plateau.
+const BY_THE_VAULT_LOCK: Vec3 = Vec3::new(-627.8, 22.3, -664.0);
+
+thread_local! {
+    /// Set while a list's lock leg plays its board: outside one a board the
+    /// driver's swings opened is backed out of, as a kid does.
+    static AT_A_BOARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Boards backed out of.
+    static BACKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A kid's back out of a board he didn't mean to open (his swings near a lock
+/// talk to it): the board's back, outside a lock leg. Run before every step
+/// the driver plays.
+pub(super) fn back_out_of_boards(run: &mut Run) {
+    if !AT_A_BOARD.get()
+        && run
+            .world
+            .lock_puzzles
+            .live
+            .as_ref()
+            .is_some_and(|l| l.phase == guacamole::lock_puzzle::Phase::Playing)
+    {
+        run.world
+            .lock_puzzles
+            .press(guacamole::lock_puzzle::Press::Back);
+        BACKED.set(BACKED.get() + 1);
+    }
+}
+
+/// The live beams of `fences`: start to mid and mid to end, off each fence's
+/// own script references (`startpoint`, `midpoint`, `endpoint`).
+fn beams(run: &Run, fences: &[&str]) -> Vec<(Vec3, Vec3)> {
+    let mut out = Vec::new();
+    for f in fences {
+        let id = run.placement(f);
+        if run.vm.removed(id) || run.vm.asleep(id) {
+            continue;
+        }
+        let at = |name: &str| match run.vm.value(run.vm.local(id, name)?) {
+            Value::Entity(e) => run
+                .world
+                .actor(e)
+                .filter(|a| !a.removed)
+                .map(|a| a.position),
+            _ => None,
+        };
+        if let (Some(a), Some(b), Some(c)) = (at("startpoint"), at("midpoint"), at("endpoint")) {
+            out.push((a, b));
+            out.push((b, c));
+        }
+    }
+    out
+}
+
+/// Across the ground from `p` to the segment `a`-`b`, and the segment's point
+/// nearest.
+fn off_segment(p: Vec3, a: Vec3, b: Vec3) -> (f32, Vec3) {
+    let ab = Vec3::new(b.x - a.x, 0.0, b.z - a.z);
+    let ap = Vec3::new(p.x - a.x, 0.0, p.z - a.z);
+    let t = if ab.length_squared() < 1e-6 {
+        0.0
+    } else {
+        (ap.dot(ab) / ab.length_squared()).clamp(0.0, 1.0)
+    };
+    let c = a + (b - a) * t;
+    (flat(p, c), c)
+}
+
+/// What a kid does at the vault's hopping fences, to `to` (openspec AS.2661):
+/// walks the way the bench plans (replanned each 2 s, round what stands) while
+/// the next 3 m stay 1.2 m clear of every live beam; waits while they don't;
+/// steps back from a beam within 1.5 m. Whether he got within a metre, and
+/// the hits he took. With `GUAC_TEST_TRAIL` set it prints his place every
+/// quarter second, the trail a Mac driver follows.
+fn past_the_fences(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    fences: &[&str],
+    to: Vec3,
+    cap: u32,
+) -> (bool, u32) {
+    let (mut hits, mut path, mut i) = (0, Vec::new(), 0usize);
+    let trail = std::env::var_os("GUAC_TEST_TRAIL").is_some();
+    for k in 0..cap {
+        let me = run.hero().pivot;
+        if trail && run.steps.is_multiple_of(15) {
+            println!("trail {} {:.2} {:.2} {:.2}", run.steps, me.x, me.y, me.z);
+        }
+        if flat(me, to) < 1.0 {
+            run.bench.hold_view = false;
+            return (true, hits);
+        }
+        if k % 120 == 0 || i >= path.len() {
+            path = way_to(run, me, to);
+            i = 0;
+            if path.is_empty() {
+                path = vec![to];
+            }
+        }
+        while i + 1 < path.len() && flat(path[i], me) < 1.5 {
+            i += 1;
+        }
+        let aim = path[(i + 1).min(path.len() - 1)];
+        let live = beams(run, fences);
+        let dir = Vec3::new(aim.x - me.x, 0.0, aim.z - me.z).normalize_or_zero();
+        let nearest = live
+            .iter()
+            .map(|(a, b)| off_segment(me, *a, *b))
+            .min_by(|x, y| x.0.total_cmp(&y.0));
+        let clear = (1..=6)
+            .map(|n| me + dir * (n as f32 * 0.5))
+            .all(|q| live.iter().all(|(a, b)| off_segment(q, *a, *b).0 > 1.2));
+        let health = run.health();
+        match nearest {
+            Some((d, c)) if d < 1.5 && !clear => {
+                run.bench.view = heading_to(c, me);
+                run.bench.hold_view = true;
+                step(
+                    run,
+                    stops,
+                    Stick::new(0.0, 1.0),
+                    Stick::new(0.0, 0.0),
+                    [false; 4],
+                );
+            }
+            _ if clear => {
+                run.bench.view = heading_to(me, aim);
+                run.bench.hold_view = true;
+                step(
+                    run,
+                    stops,
+                    Stick::new(0.0, 1.0),
+                    Stick::new(0.0, 0.0),
+                    [false; 4],
+                );
+            }
+            _ => still(run, stops, [false; 4]),
+        }
+        if run.health() < health {
+            hits += 1;
+        }
+    }
+    run.bench.hold_view = false;
+    (false, hits)
+}
+
+/// The stick full at each of `points` in turn, `cap` steps each, the bench's
+/// way to each followed: whether he got within a metre of the last.
+fn by_corners(run: &mut Run, stops: &mut Vec<String>, points: &[Vec3], cap: u32) -> bool {
+    for p in points {
+        if !past_the_fences(run, stops, &[], *p, cap).0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// The vault area from the third machine's set-down to the vault's lock won
+/// (openspec AS.2661): the arrival; the third coil mashed (its fence startup
+/// done); west along the floor strip past fences (4) and (5) as they hop; the
+/// west ledge's stairs; Setup_008 fought; the fence lock's board won; the
+/// fourth startup done; east along the walkway past fences (7), (8), (9) as
+/// they hop, round to the vault lock's plateau; its board won and the lock
+/// burst.
+pub(super) fn the_vault() -> Vec<Leg> {
+    vec![
+        Leg::until(
+            "the vault's arrival",
+            Cond::All(vec![
+                Cond::seen("209_VaultArrival"),
+                Cond::is("AreaSetup_3_Vault", "wait"),
+            ]),
+            3000,
+        ),
+        Leg::new(
+            "to the third coil",
+            Goal::Reach {
+                to: Place::thing(COIL_3),
+                within: Some(4.0),
+            },
+            3000,
+        )
+        .must(Cond::is(COIL_3, "check shake")),
+        Leg::new(
+            "the third coil",
+            Goal::Press {
+                at: Place::thing(COIL_3),
+                within: 4.0,
+                button: 3,
+                mash: true,
+                until: Cond::removed("ThirdFenceStartup"),
+            },
+            2400,
+        ),
+        Leg::custom("past fences (4) and (5)", "floor fences", 5000),
+        Leg::custom("up the west ledge's stairs", "stairs", 5000),
+        Leg::reach(
+            "to Setup_008's trigger",
+            Place::thing("Setup_008_Trigger(1)"),
+            3000,
+        ),
+        Leg::new(
+            "Setup_008",
+            Goal::EndGroup {
+                set: None,
+                members: SETUP_008_FOES.map(str::to_owned).to_vec(),
+                except: Vec::new(),
+                until: Some(Cond::removed("Setup_008_Controller")),
+                home: Some(Place::At(Vec3::new(-725.0, 10.5, -640.0))),
+            },
+            12000,
+        ),
+        Leg::new(
+            "to the fence lock",
+            Goal::Reach {
+                to: Place::At(Vec3::new(-721.3, 10.5, -642.0)),
+                within: Some(1.5),
+            },
+            3000,
+        ),
+        Leg::custom("the fence lock's board", "fence lock", 2000),
+        Leg::until(
+            "the fourth startup",
+            Cond::removed("FourthFenceStartup"),
+            1200,
+        ),
+        Leg::custom("the walkway past fences (7), (8), (9)", "walkway", 12000),
+        Leg::custom("the vault lock's board", "vault lock", 2000),
+        Leg::until("the vault lock bursts", Cond::removed(VAULT_LOCK), 900),
+    ]
+}
+
+/// The walkway's way, the bench's from the ledge to the vault lock's plateau
+/// at the fourth startup's end (`logs/fl2.log`), every fourth metre: along the
+/// walkway past the vault's doors, down to the east ledge's foot, up its ramp
+/// north then back south and west onto the plateau.
+const WALKWAY: [Vec3; 26] = [
+    Vec3::new(-714.9, 10.5, -636.6),
+    Vec3::new(-702.9, 10.6, -636.6),
+    Vec3::new(-694.9, 10.6, -634.6),
+    Vec3::new(-687.9, 10.6, -631.6),
+    Vec3::new(-677.9, 10.6, -629.6),
+    Vec3::new(-665.9, 10.6, -629.6),
+    Vec3::new(-656.9, 10.6, -632.6),
+    Vec3::new(-651.9, 10.6, -639.6),
+    Vec3::new(-647.9, 10.6, -647.6),
+    Vec3::new(-643.9, 10.5, -651.6),
+    Vec3::new(-631.9, 10.6, -651.6),
+    Vec3::new(-619.9, 10.7, -651.6),
+    Vec3::new(-614.9, 12.0, -648.6),
+    Vec3::new(-614.9, 13.0, -640.6),
+    Vec3::new(-614.9, 13.7, -628.6),
+    Vec3::new(-612.0, 14.5, -621.0),
+    Vec3::new(-608.9, 15.0, -622.6),
+    Vec3::new(-608.9, 16.8, -634.6),
+    Vec3::new(-610.9, 18.4, -644.6),
+    Vec3::new(-614.9, 20.1, -652.6),
+    Vec3::new(-621.9, 20.7, -651.6),
+    Vec3::new(-630.9, 21.5, -648.6),
+    Vec3::new(-635.9, 22.2, -651.6),
+    Vec3::new(-630.9, 22.3, -654.6),
+    Vec3::new(-627.9, 22.3, -659.6),
+    BY_THE_VAULT_LOCK,
+];
+
+/// What the two boards came to: (lock, its board's name, turns).
+#[derive(Debug, Default)]
+pub(super) struct Vault {
+    pub boards: Vec<(String, String, usize)>,
+    pub hits: u32,
+}
+
+/// [`the_vault`]'s custom pieces, `None` for another list's.
+pub(super) fn vault_piece(
+    piece: &str,
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    out: &mut Vault,
+) -> Option<Outcome> {
+    let unmet = |c: &str| Some(Outcome::Unmet { cond: c.to_owned() });
+    match piece {
+        "floor fences" => {
+            let (got, hits) = past_the_fences(run, stops, &FLOOR_FENCES, PAST_FENCE_5, 5000);
+            out.hits += hits;
+            if !got {
+                return unmet("past fence (5)");
+            }
+        }
+        "stairs" => {
+            if !by_corners(run, stops, &STAIRS, 800) {
+                return unmet("up the stairs");
+            }
+            // The stick straight at each: the bench's way off the landing
+            // doubles back (`logs/p11.log`).
+            for p in LEDGE {
+                push_at(run, stops, p, 400);
+            }
+            run.bench.hold_view = false;
+            if run.hero().pivot.y < 9.0 {
+                return unmet("up to the west ledge's lip");
+            }
+        }
+        "fence lock" | "vault lock" => {
+            let lock = if piece == "fence lock" {
+                FENCE_LOCK
+            } else {
+                VAULT_LOCK
+            };
+            AT_A_BOARD.set(true);
+            let name = std::cell::RefCell::new(String::new());
+            let turns = the_board_won_named(run, stops, lock, &name);
+            AT_A_BOARD.set(false);
+            let Some(turns) = turns else {
+                return unmet("the board up by talk");
+            };
+            out.boards.push((lock.to_owned(), name.into_inner(), turns));
+            for _ in 0..300 {
+                still(run, stops, [false; 4]);
+            }
+        }
+        "walkway" => {
+            for p in WALKWAY {
+                let (_, hits) = past_the_fences(run, stops, &WALKWAY_FENCES, p, 2400);
+                out.hits += hits;
+            }
+            if flat(run.hero().pivot, BY_THE_VAULT_LOCK) > 1.5 {
+                return unmet("by the vault's lock");
+            }
+        }
+        _ => return None,
+    }
+    Some(Outcome::Reached {
+        how: Reach::Planned,
+        ratio: 1.0,
+    })
+}
+
+/// openspec AS.2661, AS.1805, AV.22: the vault area from the third machine's
+/// set-down to the level's change. The test's start, said here: both figures
+/// at level 8 on the level's real start, the opening skipped, the first
+/// machine taken off as its path's end takes it, and the hero PUT at
+/// `_Init_Temp(3)`, where the third machine sets him down (nothing of the
+/// first two areas or the rides done: the vault's controller reads none of
+/// it). The real way there is [`level_209s_third_ride_beats_its_bosses_and_sets_him_down_driven`],
+/// whose set-down now plays the arrival too. From the put the driver plays
+/// [`the_vault`] on the run's stream and the level's own end: the outro's
+/// scene and its death scene to the change to the hub's first stage. The
+/// boards read as the lock ids' order has them; nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_vault_from_the_set_down_to_the_level_change_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "209's vault",
+        suite: "giants_level_209",
+        test: "drive_lists::level_209s_vault_from_the_set_down_to_the_level_change_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let mut run = at_the_vaults_set_down(&mut stops, seed);
+    let mut legs = the_vault();
+    legs.push(Leg::custom("the outro to the level change", "end", 12_000));
+    let mut vault = Vault::default();
+    let mut scenes: Vec<String> = Vec::new();
+    BACKED.set(0);
+    let report = play_with(
+        &mut run,
+        &mut stops,
+        &named,
+        &legs,
+        Policy {
+            health: Health::AsIs,
+            foes: vec!["Setup_008_Enemies".to_owned()],
+            ..Policy::default()
+        },
+        &mut |piece, run, stops| {
+            if let Some(o) = vault_piece(piece, run, stops, &mut vault) {
+                return o;
+            }
+            assert_eq!(piece, "end");
+            for _ in 0..12_000 {
+                if let Some(cs) = cutscene_name(run)
+                    && scenes.last() != Some(&cs)
+                {
+                    scenes.push(cs);
+                }
+                if run.world.level_change().is_some() {
+                    break;
+                }
+                still(run, stops, [false; 4]);
+            }
+            if run.world.level_change().is_none() {
+                return Outcome::Unmet {
+                    cond: "the level change".to_owned(),
+                };
+            }
+            Outcome::Reached {
+                how: Reach::Planned,
+                ratio: 1.0,
+            }
+        },
+        &mut |run, _| back_out_of_boards(run),
+    );
+    for l in &report.legs {
+        println!("  health lost in `{}`: {:.0}", l.name, l.lost);
+    }
+    println!(
+        "the vault: {vault:?}; boards backed out of {}; scenes {scenes:?}",
+        BACKED.get()
+    );
+    assert_passed(&report, &named, &run);
+    // The boards by the lock ids' order: the fence lock (id 2) the third of
+    // `209_LevelDef`'s five, the vault's (id 3) the fourth.
+    let boards: Vec<(&str, &str)> = vault
+        .boards
+        .iter()
+        .map(|(l, b, _)| (l.as_str(), b.as_str()))
+        .collect();
+    assert_eq!(
+        boards,
+        [
+            (FENCE_LOCK, "LP_209_Medium_2"),
+            (VAULT_LOCK, "LP_209_Medium_Hard_2")
+        ]
+    );
+    // The ring turned twice: at the fourth startup's end and at the vault
+    // lock's win.
+    assert_eq!(
+        run.vm
+            .local(run.placement("Vault_Ring_Controller"), "index")
+            .map(|v| run.vm.value(v)),
+        Some(Value::Int(2)),
+        "the vault ring's turns"
+    );
+    for s in ["209 Outro IGC", "209 Outro IGC_DeathScene"] {
+        assert!(scenes.iter().any(|n| n == s), "{s}: {scenes:?}");
+    }
+    assert_eq!(
+        run.world.level_change().map(|c| c.name.as_str()),
+        Some("level_hub_2_stage_1")
+    );
     assert!(stops.is_empty(), "{stops:?}");
 }

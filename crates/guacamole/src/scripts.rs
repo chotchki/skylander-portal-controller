@@ -664,6 +664,12 @@ pub struct ScriptWorld {
     /// ([`crate::treasure::wear_at_join`], openspec AS.2105).
     pub(crate) hats_read: Vec<(Value, Value)>,
     pub(crate) hats_loading: Vec<(Value, Value)>,
+    /// Each tag whose saved hat a join asked into his slot before his spawn
+    /// ([`crate::treasure::load_hat_before_spawn`], openspec AS.2686), and
+    /// those it finished for, which [`crate::treasure::wear_at_join`] then
+    /// leaves to his spawn's own equip.
+    pub(crate) hats_before_spawn: Vec<Value>,
+    pub hats_loaded_before_spawn: Vec<Value>,
     /// Each figure's tag data and the hat its saved values hold, as the TV
     /// last read it through the scripts' own getter, at a join or a yes
     /// ([`crate::treasure::saved_hat`], openspec AS.2105).
@@ -1198,6 +1204,8 @@ impl ScriptWorld {
             hat_respawns: Vec::new(),
             hats_read: Vec::new(),
             hats_loading: Vec::new(),
+            hats_before_spawn: Vec::new(),
+            hats_loaded_before_spawn: Vec::new(),
             saved_hats: Vec::new(),
             treasure_reports_passed: true,
             ship_parts: Default::default(),
@@ -4215,6 +4223,8 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_209::WAY_5))
         .chain(std::iter::once(&crate::level_209::WAY_6))
         .chain(std::iter::once(&crate::level_209::WAY_7))
+        .chain(std::iter::once(&crate::level_209::WAY_8))
+        .chain(std::iter::once(&crate::level_209::WAY_9))
         .chain(std::iter::once(&crate::level_210::WAY))
         .filter(move |e| e.level == level)
 }
@@ -5472,6 +5482,9 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_209::door_2(name).map(str::to_owned));
         placements.extend(crate::level_209::setup_7(name).map(str::to_owned));
         placements.extend(crate::level_209::sticky(name).map(str::to_owned));
+        // Its third area from the third machine's set-down to the outro
+        // (openspec AS.2661, AS.1805).
+        placements.extend(crate::level_209::area_3(name).map(str::to_owned));
         // Level 210's opening and its first stretch: Flynn and Cali at the
         // start, the swap's ripple, Setup_001 (openspec AS.2846, AS.2849,
         // AS.2850).

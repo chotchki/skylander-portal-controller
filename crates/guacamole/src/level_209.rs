@@ -729,6 +729,121 @@ pub const WAY_5: Encounter = Encounter {
     steered: &["TreeRex_special_homing_actor"],
 };
 
+/// The third area's controller, its vault and its arrival (openspec AS.2661),
+/// listed and never walked. The controller (`AreaSetup_3_Vault`,
+/// `209_AreaSetup_3.ai`) stands by the third machine's set-down and wakes as he
+/// lands: it wakes the vault's doors and ring, plays the arrival
+/// (`209_VaultArrival`: the vault's war machine prop, `209_DamRobot.ai`, carries
+/// both players to the vault floor), sets them on `_Init_Temp(3)`'s waypoints
+/// and waits on the area's lock (`Lock_Template_7`); won, it turns the ring
+/// again, takes the vault's fences off and spawns the outro ([`END`]). The ring's
+/// controller (`209_VaultRingController.ai`) clones its ring platforms and turns
+/// the next pair each time it's told to, first when the fence lock's startup is
+/// done ([`AREA_3_WAY`]), then at the area's lock.
+pub const AREA_3: [&str; 5] = [
+    "AreaSetup_3_Vault",
+    "VaultDoor_Left",
+    "VaultDoor_Right",
+    "Vault_Ring_Controller",
+    "Prop_CS_WarMachine_Vault",
+];
+
+/// The third area's way to its lock (openspec AS.2661), listed and never
+/// walked: the third coil and its fence's startup (`209_ElectricFence_1.ai`,
+/// which picks coil (3) and fence (4) by its own name, as the first two), the
+/// fourth startup (the same script: it waits on the fence lock,
+/// `Lock_Template_6`, then pans to the rings and sets fence (7) going), the
+/// vault's five fences, the runner the arrival wakes, the teleporter's starter,
+/// its pads and the helper a start clones to carry him (`Teleporter_Helper.ai`,
+/// as 201's, 203's and 205's teleporters list it; without it a start stood
+/// ready and never carried him, AS.2795), and Setup_008's controller and
+/// trigger (its fight wakes Setup_009's twelve too: [`WAY_8`], [`WAY_9`]).
+pub const AREA_3_WAY: [&str; 17] = [
+    "Shake_Coil_Template(3)",
+    "ThirdFenceStartup",
+    "FourthFenceStartup",
+    "ElectricFence(4)",
+    "ElectricFence(5)",
+    "ElectricFence(7)",
+    "ElectricFence(8)",
+    "ElectricFence(9)",
+    "PandoranGrunt_PWM(6)",
+    "Teleporterchecker_209",
+    "TeleporterStart(1)",
+    "TeleporterStart(2)",
+    "TeleporterEnd(1)",
+    "TeleporterEnd(2)",
+    "TeleporterHelper",
+    "Setup_008_Controller",
+    "Setup_008_Trigger(1)",
+];
+
+/// The level's end (openspec AS.1805): the outro the area's controller spawns
+/// at the lock's win (`209_Outro_IGC.ai`: its scene, then the vault opened, the
+/// avalanche it clones, and its death scene, whose last step is the level change
+/// to the village with `Game - Level End`), the two its scene wakes
+/// (`Kaos_Robot2`, `209_KaosRobotClosingIGC.ai`; `ClosingIGC_Boulders`,
+/// `209_ClosingIGC_Controller.ai`) and the boulders the death scene throws
+/// (`209_Boulder.ai`).
+pub const END: [&str; 8] = [
+    "209_Outro_IGC",
+    "Avalanche_Controller",
+    "Kaos_Robot2",
+    "ClosingIGC_Boulders",
+    "BoulderProp01",
+    "BoulderProp02",
+    "BoulderProp03",
+    "BoulderProp04",
+];
+
+/// [`AREA_3`], [`AREA_3_WAY`] and [`END`] on 209 alone.
+pub fn area_3(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    AREA_3
+        .iter()
+        .chain(&AREA_3_WAY)
+        .chain(&END)
+        .copied()
+        .filter(move |_| on)
+}
+
+/// Setup_008's foes, walked (openspec AS.2661): the enemy Giant, a grunt and
+/// two lobbers (`Setup_008_Enemies`), west of the vault by the fence lock.
+pub const WAY_8: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_TreeRex(3)",
+        "PandoranGrunt(10)",
+        "Enemy_PandoranLobber(7)",
+        "Enemy_PandoranLobber(8)",
+    ],
+    clones: &[],
+    steered: &["TreeRex_special_homing_actor"],
+};
+
+/// Setup_009's foes, walked (openspec AS.2661): the twelve Setup_008's
+/// controller wakes at range 200, the heavy, five Chompies and two lobbers on
+/// the ledges east of the vault and four lobbers by the area's lock.
+pub const WAY_9: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_Arkeyan_Heavy(2)",
+        "Enemy_Chompy(12)",
+        "Enemy_Chompy(13)",
+        "Enemy_Chompy(14)",
+        "Enemy_Chompy(15)",
+        "Enemy_Chompy(16)",
+        "Enemy_PandoranLobber(6)",
+        "Enemy_PandoranLobber(9)",
+        "Enemy_PandoranLobber(10)",
+        "Enemy_PandoranLobber(11)",
+        "Enemy_PandoranLobber(12)",
+        "Enemy_PandoranLobber(13)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
 /// What Level 209 leaves off the list on purpose, each with its box
 /// ([`crate::off_list`], openspec AV.1).
 pub const OFF_LIST: &[crate::off_list::Excused] = &[
@@ -789,8 +904,8 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     },
     crate::off_list::Excused {
         what: "Lock_Casing04",
-        why: "a lock casing not played",
-        owner: "AS.1804",
+        why: "played with the lock feature",
+        owner: "AS.2661",
     },
     crate::off_list::Excused {
         what: "Lock_Template_2",
@@ -798,9 +913,14 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.1690",
     },
     crate::off_list::Excused {
+        what: "Lock_Template_6",
+        why: "played with the lock feature",
+        owner: "AS.2661",
+    },
+    crate::off_list::Excused {
         what: "Lock_Template_7",
-        why: "a lock not played",
-        owner: "AS.1804",
+        why: "played with the lock feature",
+        owner: "AS.2661",
     },
     crate::off_list::Excused {
         what: "Lock_Template_LegTreasure",
@@ -831,21 +951,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         what: "StoryTabletPickup(2)",
         why: "a story tablet, unbuilt collectible",
         owner: "AS.2405",
-    },
-    crate::off_list::Excused {
-        what: "VaultDoor_Left",
-        why: "the opening's vault",
-        owner: "AS.2413",
-    },
-    crate::off_list::Excused {
-        what: "VaultDoor_Right",
-        why: "the opening's vault",
-        owner: "AS.2413",
-    },
-    crate::off_list::Excused {
-        what: "Vault_Ring_Controller",
-        why: "the opening's vault",
-        owner: "AS.2413",
     },
     crate::off_list::Excused {
         what: "_Init_Temp(1)",
@@ -1118,6 +1223,76 @@ mod tests {
             assert_eq!(ride_3(other).count(), 0, "{other}");
             assert!(ride_2(other).all(|n| n != "EndWarMachine(4)"), "{other}");
             for name in RIDE_3.iter().chain(&RIDE_2_BOSS).chain(&BOSS_PARTS) {
+                assert!(
+                    !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
+                    "{name} on {other}"
+                );
+            }
+        }
+    }
+
+    /// openspec AS.2661, AS.1805: the vault area's controller, its way to the
+    /// vault's lock and the level's end are on 209's listing, Setup_008's and
+    /// Setup_009's foes walked as 209's encounters, on 209 alone.
+    #[test]
+    fn the_vault_area_and_the_end_are_209s_alone() {
+        use crate::scripts::{Files, encounters, level_config};
+        use guac_script::Mode;
+        let files = Files::default();
+        let on = level_config(Mode::Play, &files, 5, LEVEL);
+        assert_eq!(
+            AREA_3,
+            [
+                "AreaSetup_3_Vault",
+                "VaultDoor_Left",
+                "VaultDoor_Right",
+                "Vault_Ring_Controller",
+                "Prop_CS_WarMachine_Vault",
+            ]
+        );
+        for n in [
+            "Shake_Coil_Template(3)",
+            "ThirdFenceStartup",
+            "FourthFenceStartup",
+            "ElectricFence(4)",
+            "ElectricFence(5)",
+            "ElectricFence(7)",
+            "ElectricFence(8)",
+            "ElectricFence(9)",
+            "Setup_008_Controller",
+            "Setup_008_Trigger(1)",
+        ] {
+            assert!(AREA_3_WAY.contains(&n), "{n}");
+        }
+        for n in [
+            "209_Outro_IGC",
+            "Avalanche_Controller",
+            "Kaos_Robot2",
+            "ClosingIGC_Boulders",
+        ] {
+            assert!(END.contains(&n), "{n}");
+        }
+        assert_eq!(
+            area_3(LEVEL).count(),
+            AREA_3.len() + AREA_3_WAY.len() + END.len()
+        );
+        // AS.2795: the helper a teleporter start clones to carry him.
+        let helper = "C:/tfb/Content/Levels/Includes/Teleporter/scripts/Teleporter_Helper.ai";
+        assert!(on.whitelist.lists("TeleporterHelper", helper));
+        assert_eq!(WAY_8.placements.len(), 4);
+        assert_eq!(WAY_9.placements.len(), 12);
+        assert!(encounters(LEVEL).any(|e| *e == WAY_8));
+        assert!(encounters(LEVEL).any(|e| *e == WAY_9));
+        for name in area_3(LEVEL)
+            .chain(WAY_8.placements.iter().copied())
+            .chain(WAY_9.placements.iter().copied())
+        {
+            assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
+        }
+        for other in ["level_208_ice", "level_214_tutotial_2", "level_201"] {
+            let off = level_config(Mode::Play, &files, 5, other);
+            assert_eq!(area_3(other).count(), 0, "{other}");
+            for name in AREA_3.iter().chain(&END) {
                 assert!(
                     !off.whitelist.lists(name, "C:/l/Unlisted.ai"),
                     "{name} on {other}"

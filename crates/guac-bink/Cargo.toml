@@ -1,0 +1,52 @@
+[package]
+name = "guac-bink"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A Bink decoder of our own (openspec AW), written from docs/native/bink/ and
+# nothing else: the container of both families, Bink Audio's DCT variant, Bink 1
+# and Bink 2 video. Pure: it takes bytes the caller read and does no I/O, no
+# `unsafe` and has no dependencies (design decisions 2 and 3). The one
+# exception is the `harness` feature below, which nothing that ships turns on.
+[lib]
+name = "guac_bink"
+path = "src/lib.rs"
+# No doctests here, so `cargo test` skips the empty doc-test run (openspec AQ.36).
+doctest = false
+
+[dev-dependencies]
+# Itself, with the writers and the harness on: the integration tests
+# (tests/properties.rs) build their movies with the writers, and without this
+# `cargo test --workspace` (the pre-push) would skip tests gated on either
+# feature. Nothing outside the crate.
+guac-bink = { path = ".", features = ["test-fixtures", "harness"] }
+
+[features]
+# The bit writer, the container writer and the tables check, for tests here and
+# in other crates' tests. Nothing that ships turns it on.
+test-fixtures = []
+# The comparison harness (AW.8): our decode against a reference program's over
+# a pipe. It spawns processes and reads files, so it stays off the shipping
+# path; the disc tests and examples/bink_cmp.rs use it.
+harness = []
+
+[[example]]
+name = "bink_cmp"
+# test-fixtures for the Bink 2 decoder's switches that reproduce the open
+# reference's faults (openspec AW.165); nothing that ships turns it on.
+required-features = ["harness", "test-fixtures"]
+# Its argument parsing, filter, exit code and track loop have unit tests.
+test = true
+
+[[example]]
+name = "fuzz_seeds"
+# The writers make the seeds; nothing that ships turns test-fixtures on.
+required-features = ["test-fixtures"]
+
+[[example]]
+# The perf pass's hashes and timings over whole files (openspec AW.170): run
+# by hand, never by a test.
+name = "bink_perf"
+required-features = ["harness"]
+test = false

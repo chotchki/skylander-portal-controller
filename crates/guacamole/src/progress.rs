@@ -20,6 +20,14 @@
 //!   run here, so the words keep the playtime they were made with and the
 //!   map gets the count (stand-in ledger: `playtime`).
 //!
+//! - The hat he wears (openspec AS.2106): the scripts' `pp_Hat` word,
+//!   which the row keeps beside the values. He comes in wearing what the
+//!   session last left on him, else what his placement read off the row
+//!   (a word the disc has no hat for comes in bare); it goes in his tag at
+//!   his join and his spawn equips it. Once the scripts move it (a yes at a
+//!   box, a hat taken off) it goes to the server with the rest, and only
+//!   then, so a word he came in bare over is never written away.
+//!
 //! A figure placed with no profile unlocked earns too, its values starting
 //! fresh, but they go nowhere and are dropped when it leaves the portal.
 
@@ -27,6 +35,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use bevy::prelude::*;
+use guac_server::instances::PlacedHats;
 use guac_server::progress::{ProgressSink, ProgressionSlot};
 use guacamole::figure::{Tag, Values};
 use skylander_core::{FigureId, SLOT_COUNT};
@@ -67,11 +76,15 @@ pub struct Earner {
     /// The hat his figure wears (`pp_Hat`'s word, openspec AS.2105): what a
     /// yes at a hat box writes into his words, read back as the experience
     /// is, and put in his words at every join so his spawn equips it. Kept
-    /// beside the server's values, which hold none (AS.2106 keeps it in the
-    /// store).
+    /// beside the server's values, which are the product's shape; the store
+    /// keeps it in its own column (AS.2106).
     pub hat: u32,
+    /// The scripts moved `hat` off what he came in wearing (this session),
+    /// so it goes to the server: until then the row's word stands.
+    hat_moved: bool,
     /// What the server was last handed.
     sent: FigureProgress,
+    sent_hat: Option<u32>,
     /// Its playtime as it arrived, and its time on the portal since while a
     /// level showed.
     playtime_at: u32,
@@ -79,6 +92,11 @@ pub struct Earner {
 }
 
 impl Earner {
+    /// The hat the server is handed: his once the scripts moved it.
+    fn hat_out(&self) -> Option<u32> {
+        self.hat_moved.then_some(self.hat)
+    }
+
     /// The tag its figure's words are made from (AH.23): its toy, its
     /// serial and its values now.
     pub fn tag(&self) -> Tag {
@@ -106,15 +124,41 @@ pub struct Earning {
     /// starts from the row.
     held: HashMap<(String, FigureId), FigureProgress>,
     /// The hat each (profile, figure) last wore, under the generation it
-    /// wore it in (openspec AS.2105): put back with it, so a hat stays on
-    /// through a lift, a swap and a new level for the session; an edit or a
-    /// reset since starts it bare.
-    held_hats: HashMap<(String, FigureId), (u32, i64)>,
+    /// wore it in, and whether the scripts moved it this session (openspec
+    /// AS.2105): put back with it, so a hat stays on through a lift, a swap
+    /// and a new level for the session; an edit or a reset since starts it
+    /// from the row.
+    held_hats: HashMap<(String, FigureId), HeldHat>,
     /// Each (profile or none, figure)'s serial for the session.
     serials: HashMap<(Option<String>, FigureId), u32>,
     /// What a hero whose figure came off under a scene's lock earned, to
     /// hand the server next (openspec AS.112).
-    earned_off: Vec<(String, FigureId, FigureProgress)>,
+    earned_off: Vec<(String, FigureId, FigureProgress, Option<u32>)>,
+}
+
+/// A hat kept across a removal ([`Earning`]'s `held_hats`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HeldHat {
+    hat: u32,
+    generation: i64,
+    moved: bool,
+}
+
+/// The hat a figure comes in wearing off its row's word: the word, when the
+/// disc has a hat for it ([`guacamole::hats::wearable`]); bare otherwise (a
+/// later game's word, a hand-edited row), the row keeping it.
+fn row_hat(word: u32) -> u32 {
+    if guacamole::hats::wearable(word) {
+        word
+    } else {
+        if word != 0 {
+            warn!(
+                word,
+                "a figure's saved hat names none of the disc's: he comes in bare"
+            );
+        }
+        0
+    }
 }
 
 impl Earning {
@@ -124,20 +168,27 @@ impl Earning {
         let Some(e) = self.slots[slot].take() else {
             return;
         };
+        let hat = e.hat_out();
         let Some(profile_id) = e.profile_id else {
             return;
         };
         if let Some(out) = out {
-            out.send_final(&profile_id, &e.figure_id, e.progress);
+            out.send_final(&profile_id, &e.figure_id, e.progress, hat);
         }
         self.held_hats.insert(
             (profile_id.clone(), e.figure_id.clone()),
-            (e.hat, e.progress.generation),
+            HeldHat {
+                hat: e.hat,
+                generation: e.progress.generation,
+                moved: e.hat_moved,
+            },
         );
         self.held.insert((profile_id, e.figure_id), e.progress);
     }
 
-    fn arrive(&mut self, slot: usize, placement: &Placement) {
+    /// The slot's figure arrived; `placed` is what its placement read off
+    /// the row of its hat (absent with no server).
+    fn arrive(&mut self, slot: usize, placement: &Placement, placed: Option<&PlacedHats>) {
         let profile_id = placement.owner.as_ref().map(|o| o.profile_id.clone());
         let progress = match &placement.owner {
             Some(owner) => {
@@ -150,15 +201,27 @@ impl Earning {
             // Fresh for the session alone.
             None => FigureProgress::default(),
         };
-        let hat = placement
-            .owner
-            .as_ref()
-            .and_then(|o| {
-                self.held_hats
-                    .get(&(o.profile_id.clone(), placement.figure_id.clone()))
-                    .filter(|(_, generation)| *generation == o.progress.generation)
-            })
-            .map_or(0, |(hat, _)| *hat);
+        // The session's, else the row's as the placement read it, under the
+        // owner's generation alone (AS.2106).
+        let (hat, hat_moved) = match &placement.owner {
+            Some(o) => {
+                let key = (o.profile_id.clone(), placement.figure_id.clone());
+                match self.held_hats.get(&key) {
+                    Some(h) if h.generation == o.progress.generation => (h.hat, h.moved),
+                    _ => {
+                        let word = placed.and_then(|p| {
+                            p.get(
+                                &o.profile_id,
+                                placement.figure_id.as_str(),
+                                o.progress.generation,
+                            )
+                        });
+                        (row_hat(word.unwrap_or(0)), false)
+                    }
+                }
+            }
+            None => (0, false),
+        };
         let next = self.serials.len() as u32 + 1;
         let serial = *self
             .serials
@@ -172,7 +235,9 @@ impl Earning {
             serial,
             progress,
             hat,
+            hat_moved,
             sent: progress,
+            sent_hat: if hat_moved { Some(hat) } else { None },
             playtime_at: progress.playtime_secs,
             played: Duration::ZERO,
         });
@@ -187,7 +252,10 @@ impl Earning {
             Some(e) if e.progress.generation == generation => {
                 e.progress.xp = values.xp;
                 e.progress.gold = values.gold;
-                e.hat = values.hat;
+                if values.hat != e.hat {
+                    e.hat_moved = true;
+                    e.hat = values.hat;
+                }
                 true
             }
             _ => false,
@@ -229,11 +297,22 @@ impl Earning {
         let key = (owner.profile_id.clone(), placement.figure_id.clone());
         match self.held.get_mut(&key) {
             Some(held) if held.generation == generation => {
-                self.held_hats.insert(key.clone(), (values.hat, generation));
-                if (held.xp, held.gold) != (values.xp, values.gold) {
+                let was = self.held_hats.get(&key).copied();
+                let moved = was.map_or(values.hat != 0, |h| h.moved || h.hat != values.hat);
+                self.held_hats.insert(
+                    key.clone(),
+                    HeldHat {
+                        hat: values.hat,
+                        generation,
+                        moved,
+                    },
+                );
+                let hat_changed = was.map(|h| h.hat) != Some(values.hat);
+                if (held.xp, held.gold) != (values.xp, values.gold) || hat_changed {
                     held.xp = values.xp;
                     held.gold = values.gold;
-                    self.earned_off.push((key.0, key.1, *held));
+                    let hat = moved.then_some(values.hat);
+                    self.earned_off.push((key.0, key.1, *held, hat));
                 }
                 true
             }
@@ -269,11 +348,12 @@ fn follow_portal(
     out: Option<Res<ProgressOut>>,
 ) {
     let out = out.as_deref().map(|o| &o.0);
+    let placed = out.map(ProgressSink::placed_hats);
     for PortalChanged(change) in heard.read() {
         match change {
             PortalChange::Placed { slot, placement } => {
                 earning.leave(slot.as_usize(), out);
-                earning.arrive(slot.as_usize(), placement);
+                earning.arrive(slot.as_usize(), placement, placed.as_ref());
             }
             PortalChange::Cleared { slot } => earning.leave(slot.as_usize(), out),
         }
@@ -311,16 +391,18 @@ fn send_changes(
         earning.earned_off.clear();
         return;
     };
-    for (profile_id, figure_id, progress) in earning.earned_off.drain(..) {
-        out.0.send(&profile_id, &figure_id, progress);
+    for (profile_id, figure_id, progress, hat) in earning.earned_off.drain(..) {
+        out.0.send(&profile_id, &figure_id, progress, hat);
     }
     for e in earning.slots.iter_mut().flatten() {
         let Some(profile_id) = &e.profile_id else {
             continue;
         };
-        if e.progress != e.sent {
-            out.0.send(profile_id, &e.figure_id, e.progress);
+        let hat = e.hat_out();
+        if e.progress != e.sent || hat != e.sent_hat {
+            out.0.send(profile_id, &e.figure_id, e.progress, hat);
             e.sent = e.progress;
+            e.sent_hat = hat;
         }
     }
 }
@@ -424,6 +506,7 @@ mod tests {
     fn sent(xp: u32, generation: i64, whole: bool) -> Sent {
         Sent {
             progress: row(xp, generation),
+            hat: None,
             whole,
         }
     }
@@ -503,6 +586,7 @@ mod tests {
                         gold: 3,
                         ..row(1_000, 7)
                     },
+                    hat: None,
                     whole: false
                 }
             )]
@@ -657,6 +741,73 @@ mod tests {
         assert_eq!(worn(&tv, 1), Some(0), "an edit since keeps the hat");
     }
 
+    /// AS.2106: a figure comes in wearing the hat his placement read off his
+    /// own profile's row, under that row's generation alone; a word the disc
+    /// has no hat for comes in bare. Nothing of the hat goes to the server
+    /// until the scripts move it; then it goes with the rest and on every
+    /// send after, his figure lifted and put back too.
+    #[test]
+    fn a_figure_comes_in_wearing_his_rows_hat_and_sends_it_once_moved() {
+        let mut tv = tv();
+        let placed = tv.sink.placed_hats();
+        placed.note("alice", ERUPTOR, 66, 7);
+        placed.note("bob", ERUPTOR, 53, 4);
+        let worn = |tv: &Tv, n: usize| {
+            tv.app.world().resource::<Earning>().slots[n]
+                .as_ref()
+                .map(|e| e.hat)
+        };
+        tv.place(0, eruptor(Some(("alice", row(0, 7)))));
+        tv.place(1, eruptor(Some(("bob", row(0, 4)))));
+        assert_eq!((worn(&tv, 0), worn(&tv, 1)), (Some(66), Some(53)));
+        tv.clear(1);
+        // A placement under another generation than the note's: bare.
+        tv.place(1, eruptor(Some(("bob", row(0, 9)))));
+        assert_eq!(worn(&tv, 1), Some(0), "an older row's hat");
+        tv.clear(1);
+        // A later game's word: bare, and never sent back over the row.
+        placed.note("bob", ERUPTOR, 500, 10);
+        tv.place(1, eruptor(Some(("bob", row(0, 10)))));
+        assert_eq!(worn(&tv, 1), Some(0));
+        tv.clear(1);
+        let hats = |tv: &Tv| -> Vec<(String, Option<u32>)> {
+            tv.waiting().into_iter().map(|(p, s)| (p, s.hat)).collect()
+        };
+        assert_eq!(hats(&tv), [("bob".to_string(), None)]);
+
+        // Alice's yes at a box: 83 over her 65, sent as it moves.
+        let earn = |tv: &mut Tv, hat: u32| {
+            let values = Values {
+                hat,
+                ..Values::default()
+            };
+            assert!(
+                tv.app
+                    .world_mut()
+                    .resource_mut::<Earning>()
+                    .earned(0, values, 7)
+            );
+            tv.app.update();
+        };
+        earn(&mut tv, 66);
+        assert_eq!(
+            hats(&tv),
+            [("bob".to_string(), None)],
+            "the hat she came in with"
+        );
+        earn(&mut tv, 84);
+        assert_eq!(
+            hats(&tv),
+            [("alice".to_string(), Some(84)), ("bob".to_string(), None)]
+        );
+        // Lifted and back: hers, and still sent as hers.
+        tv.clear(0);
+        tv.place(0, eruptor(Some(("alice", row(0, 7)))));
+        assert_eq!(worn(&tv, 0), Some(84));
+        let earning = tv.app.world().resource::<Earning>();
+        assert_eq!(earning.slots[0].as_ref().unwrap().hat_out(), Some(84));
+    }
+
     /// AS.112: a hero whose figure came off under a scene's lock earns on:
     /// onto what's kept for his own figure and on to the server, under the
     /// generation his words were made from, not onto whoever stands in the
@@ -772,6 +923,7 @@ mod tests {
                 "alice".into(),
                 Sent {
                     progress: want,
+                    hat: None,
                     whole: false
                 }
             )]

@@ -740,12 +740,20 @@ mod tests {
         let earlier = tmp.path().join("migrations");
         std::fs::create_dir_all(&earlier).unwrap();
         let ours = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        // This one run alone over them: a later migration (AS.2106's hat)
+        // changes another table by design.
+        let through = tmp.path().join("through");
+        std::fs::create_dir_all(&through).unwrap();
         let mut copied = 0;
         for entry in std::fs::read_dir(&ours).unwrap() {
             let path = entry.unwrap().path();
-            if path.file_name().unwrap().to_str().unwrap() < THIS {
-                std::fs::copy(&path, earlier.join(path.file_name().unwrap())).unwrap();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if name < THIS {
+                std::fs::copy(&path, earlier.join(name)).unwrap();
                 copied += 1;
+            }
+            if name <= THIS {
+                std::fs::copy(&path, through.join(name)).unwrap();
             }
         }
         assert_eq!(copied, 4);
@@ -799,7 +807,8 @@ mod tests {
                 .any(|(t, _, rows)| t == "figure_instances" && rows.len() == 1)
         );
 
-        crate::setup::MIGRATOR.run(&pool).await.unwrap();
+        let through = sqlx::migrate::Migrator::new(through).await.unwrap();
+        through.run(&pool).await.unwrap();
 
         assert_eq!(
             dump(pool.clone()).await,
@@ -815,6 +824,7 @@ mod tests {
         let s = ProfileStore {
             pool: pool.clone(),
             lockouts: Default::default(),
+            placed_hats: Default::default(),
         };
         assert_eq!(s.saves().all("a", GIANTS).await.unwrap(), []);
         s.saves()

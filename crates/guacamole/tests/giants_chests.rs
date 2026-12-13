@@ -2141,7 +2141,8 @@ fn a_figure_joining_with_his_saved_hat_wears_it_through_a_swap() {
     let (g, stale) = wears_within(&mut s, 52, 600).expect("Tree Rex: his saved hat not on him");
     assert_ne!(g, e);
     println!("Tree Rex wore the last figure's hat {stale} steps first");
-    assert!(stale < 30, "Tree Rex: the last figure's hat {stale} steps");
+    // His hat loads into his slot before his spawn (openspec AS.2686).
+    assert_eq!(stale, 0, "Tree Rex: the last figure's hat {stale} steps");
     hung(&s, g, 52, "Tree Rex");
     assert_eq!(
         hat_added(&s),
@@ -2167,6 +2168,312 @@ fn a_figure_joining_with_his_saved_hat_wears_it_through_a_swap() {
     assert_eq!(hat_added(&s), [0.0; 4], "Tree Rex bare: buffs");
     left_free(&mut s, "Tree Rex bare");
     assert!(s.stops.is_empty(), "{:#?}", s.stops);
+    println!(
+        "{:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+}
+
+/// Which hat he wears now: the unit of his worn clone's template.
+fn worn_unit(s: &Story) -> Option<u16> {
+    worn(s).map(|e| {
+        s.run
+            .world
+            .actor(e)
+            .and_then(|a| a.template)
+            .map_or(u16::MAX, |t| t.unit)
+    })
+}
+
+/// `steps` steps from his join on, each read: none wears a hat but `id`'s
+/// (or none, for `None`); the step his own first shows, if it does.
+fn only_his_hat(s: &mut Story, id: Option<i32>, steps: u32, who: &str) -> Option<u32> {
+    let want = id.map(|id| hat_unit(s, id));
+    let mut first = None;
+    for k in 0..steps {
+        match (worn_unit(s), want) {
+            (None, _) => {}
+            (Some(u), Some(w)) if u == w => {
+                first.get_or_insert(k);
+            }
+            (Some(u), _) => panic!("{who}: step {k} wears unit {u}'s hat, his is {want:?}"),
+        }
+        s.step([false; 4]);
+    }
+    first
+}
+
+/// openspec AS.2686: his figure's saved hat goes into his slot before his
+/// spawn, as the original's tag load holds the spawn for it, so no step of
+/// a join or a swap wears another figure's hat: Eruptor joining level 205
+/// with hat 65, Tree Rex swapped in with 52 (hatted after hatted), Eruptor
+/// back bare (bare after hatted), Tree Rex again with 52 (hatted after
+/// bare). Each figure's own hat shows from his first step. A minute or so.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn no_step_of_a_join_or_a_swap_wears_another_figures_hat() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut s = Story::on_with(
+        "level_205_piratecards",
+        Session::new(Some(HOST.into())),
+        Setup {
+            spare: Some(TREE_REX),
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        s.step([false; 4]);
+    }
+    let hat_of = |id: Option<i32>| guacamole::figure::Values {
+        hat: id.map_or(0, |id| id as u32 + 1),
+        ..Default::default()
+    };
+    s.run
+        .join_with(hat_of(Some(65)))
+        .unwrap_or_else(|h| panic!("{h}"));
+    let first = only_his_hat(&mut s, Some(65), 240, "Eruptor joined");
+    println!("Eruptor joined with 65: his from step {first:?}");
+    assert_eq!(first, Some(0), "Eruptor: his own hat late");
+    past_the_intro(&mut s);
+
+    s.run
+        .swap_to_with(hat_of(Some(52)))
+        .unwrap_or_else(|h| panic!("{h}"));
+    let first = only_his_hat(&mut s, Some(52), 240, "Tree Rex after Eruptor's 65");
+    println!("Tree Rex with 52 after 65: his from step {first:?}");
+    assert_eq!(first, Some(0), "Tree Rex: his own hat late");
+
+    s.run
+        .swap_back_with(hat_of(None))
+        .unwrap_or_else(|h| panic!("{h}"));
+    only_his_hat(&mut s, None, 240, "Eruptor bare after Tree Rex's 52");
+    assert_eq!(hat_added(&s), [0.0; 4], "Eruptor bare: buffs");
+
+    s.run
+        .swap_to_with(hat_of(Some(52)))
+        .unwrap_or_else(|h| panic!("{h}"));
+    let first = only_his_hat(&mut s, Some(52), 240, "Tree Rex after Eruptor bare");
+    println!("Tree Rex with 52 after bare: his from step {first:?}");
+    assert_eq!(first, Some(0), "Tree Rex again: his own hat late");
+    assert_eq!(hat_added(&s), table_buffs(&mut s, 52), "Tree Rex's buffs");
+    left_free(&mut s, "Tree Rex again");
+    assert!(s.stops.is_empty(), "{:#?}", s.stops);
+    println!(
+        "{:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+}
+
+/// openspec AS.2106: a worn hat is kept with his figure across sessions,
+/// per profile. Session one: Alice's Eruptor opens chapter 1's first hat
+/// box and answers yes; the word his figure's saved values hold after
+/// (read back as the TV reads it) goes to guacamole's store through the
+/// progress sink and its drain, as the TV hands it over. Session two, a
+/// new run of the level: his figure joins with the row's hat and wears it
+/// from his first step with its buffs on his totals; Bob's copy of the
+/// same figure, whose row holds none, joins bare. A minute or so.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_worn_hat_goes_to_the_store_and_comes_back_the_next_session() {
+    use guac_server::profiles::ProfileStore;
+    use guac_server::progress::{Drainer, ProgressSink, ProgressionSlot};
+    use skylander_core::FigureId;
+
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    // Session one: the box's yes.
+    let mut s = Story::joined(CHAPTER_1, Session::new(Some(HOST.into())));
+    s.run.hat_kid = HatKid::Answers { yes: true };
+    past_the_intro(&mut s);
+    let (h, at) = s
+        .run
+        .files
+        .placed
+        .iter()
+        .filter(|p| p.obj.unit == LEVEL && p.activity_state == 4 && p.range > 0.0)
+        .filter(|p| {
+            p.script
+                .as_deref()
+                .is_some_and(|x| x.ends_with("/Hat_Pickup.ai"))
+        })
+        .min_by(|a, b| a.name.cmp(&b.name))
+        .map(|p| (s.run.handles[&p.obj], Vec3::from_array(p.position)))
+        .expect("a hat box");
+    let id = s.run.world.actor(h).unwrap().id;
+    assert!(mash_off(&mut s, h, at, 2400).is_some(), "the box stayed");
+    for _ in 0..30 {
+        s.step([false; 4]);
+    }
+    assert!(worn(&s).is_some(), "the yes put no hat on him");
+    let data = s.run.figure.expect("his tag");
+    let word = guacamole::treasure::saved_hat(&s.run.world, data).expect("his hat read back");
+    assert_eq!(word, id as u32 + 1, "his figure's word");
+    let worn_buffs = hat_added(&s);
+
+    // The TV hands it over; the store keeps it, Alice's alone.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (alices, bobs) = rt.block_on(async {
+        let store = ProfileStore::open_in_memory(&guac_server::setup::MIGRATOR)
+            .await
+            .unwrap();
+        let alice = store.create("Alice", "1234", "#e63946").await.unwrap();
+        let bob = store.create("Bob", "1234", "#457b9d").await.unwrap();
+        let row = store
+            .instances()
+            .fresh(&alice, ERUPTOR_FIGURE)
+            .await
+            .unwrap();
+        store.instances().fresh(&bob, ERUPTOR_FIGURE).await.unwrap();
+        let (tx, _rx) = tokio::sync::broadcast::channel(64);
+        let sink = ProgressSink::new();
+        let mut drainer = Drainer::new(sink.clone(), store.clone(), tx, ProgressionSlot::default());
+        let figure = FigureId::new(ERUPTOR_FIGURE);
+        sink.send_final(&alice, &figure, row.progress, Some(word));
+        drainer.drain().await;
+        let read = |p: String| {
+            let store = store.clone();
+            async move {
+                store
+                    .instances()
+                    .read(&p, ERUPTOR_FIGURE)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .hat
+            }
+        };
+        (read(alice).await, read(bob).await)
+    });
+    assert_eq!((alices, bobs), (word, 0), "the rows' hats");
+    drop(s);
+
+    // Session two: each profile's figure joins with its own row's hat.
+    for (who, hat) in [("Alice", alices), ("Bob", bobs)] {
+        let mut s = Story::on(CHAPTER_1, Session::new(Some(HOST.into())));
+        for _ in 0..2 {
+            s.step([false; 4]);
+        }
+        s.run
+            .join_with(guacamole::figure::Values {
+                hat,
+                ..Default::default()
+            })
+            .unwrap_or_else(|h| panic!("{h}"));
+        let want = (hat != 0).then_some(id);
+        let first = only_his_hat(&mut s, want, 120, who);
+        println!("{who}'s Eruptor, row hat {hat}: his from step {first:?}");
+        match want {
+            Some(_) => {
+                assert_eq!(first, Some(0), "{who}: his hat late");
+                assert_eq!(hat_added(&s), worn_buffs, "{who}: the hat's buffs");
+            }
+            None => assert_eq!(hat_added(&s), [0.0; 4], "{who}: buffs bare"),
+        }
+        assert!(s.stops.is_empty(), "{who}: {:#?}", s.stops);
+    }
+    println!(
+        "{:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+}
+
+/// openspec AS.2106: a saved hat word the disc has no hat for (one past its
+/// hats: a later game's, a hand-edited row), if it ever reached his tag,
+/// holds his join no longer than the TV's cap (its stream, linked nowhere,
+/// reads done in a few steps), and he comes in with no hat drawn and walks
+/// with nothing stopped. The scripts' buff table still gives some such
+/// words a buff, so the TV puts none in his tag
+/// (`guacamole::hats::wearable`). Tens of seconds.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_hat_word_the_disc_lacks_joins_him_bare() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let word = guac_extract::hats::COUNT as u32 + 1;
+    assert!(!guacamole::hats::wearable(word));
+    let mut s = Story::on(CHAPTER_1, Session::new(Some(HOST.into())));
+    for _ in 0..2 {
+        s.step([false; 4]);
+    }
+    s.run
+        .request_tag(guacamole::figure::Tag {
+            toy_id: 9,
+            ..eruptor_tag(guacamole::figure::Values {
+                hat: word,
+                ..Default::default()
+            })
+        })
+        .unwrap_or_else(|h| panic!("{h}"));
+    s.run.step().unwrap_or_else(|h| panic!("{h}"));
+    let waited = s.run.hat_before_spawn().unwrap_or_else(|h| panic!("{h}"));
+    s.run.activate().unwrap_or_else(|h| panic!("{h}"));
+    println!("word {word}: his join held {waited} steps");
+    assert!(waited <= guacamole::treasure::HAT_BEFORE_SPAWN_STEPS);
+    for _ in 0..300 {
+        s.step([false; 4]);
+        assert_eq!(worn(&s), None, "a hat on him");
+    }
+    // The scripts' buff table reaches past the disc's hat archives, so such
+    // a word in his tag would buff him with no hat drawn: the TV's arrival
+    // keeps it out (`progress::row_hat`), the row keeping it.
+    println!("word {word}: buffs {:?}, no hat drawn", hat_added(&s));
+    past_the_intro(&mut s);
+    left_free(&mut s, "word past the disc's hats");
+    assert!(s.stops.is_empty(), "{:#?}", s.stops);
+    println!(
+        "{:.1} s, load at end: {}",
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+}
+
+/// openspec AS.2686 (the as-hat-keep review): how long the hold before his
+/// spawn keeps each hat's join, on chapter 1 in its opening scene, for the
+/// fifteen hats of the landed levels' boxes and three that draw wrong or
+/// nothing (087, 053, 081): never past the cap, his own hat (or none, for
+/// one that draws nothing) from his first step, nothing stopped. A few
+/// minutes.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn every_hats_join_waits_a_few_steps_and_wears_his_own() {
+    let started = std::time::Instant::now();
+    println!("load at start: {}", load());
+    let mut held = Vec::new();
+    for id in [
+        65, 83, 54, 56, 86, 69, 55, 64, 60, 51, 52, 49, 57, 48, 58, 87, 53, 81,
+    ] {
+        let mut s = Story::on(CHAPTER_1, Session::new(Some(HOST.into())));
+        for _ in 0..2 {
+            s.step([false; 4]);
+        }
+        s.run
+            .request_tag(eruptor_tag(guacamole::figure::Values {
+                hat: id as u32 + 1,
+                ..Default::default()
+            }))
+            .unwrap_or_else(|h| panic!("{h}"));
+        s.run.step().unwrap_or_else(|h| panic!("{h}"));
+        let waited = s.run.hat_before_spawn().unwrap_or_else(|h| panic!("{h}"));
+        s.run.activate().unwrap_or_else(|h| panic!("{h}"));
+        assert!(s.run.minion.is_some(), "hat {id}: no join");
+        // 5 steps for every one of them (the review, 2026-12-10).
+        assert!(waited <= 8, "hat {id}: his join held {waited} steps");
+        let first = only_his_hat(&mut s, Some(id), 120, &format!("hat {id}"));
+        println!("hat {id:03}: held {waited} steps, his own from step {first:?}");
+        if id != 87 {
+            assert_eq!(first, Some(0), "hat {id}: his own hat late");
+        }
+        assert!(s.stops.is_empty(), "hat {id}: {:#?}", s.stops);
+        held.push((id, waited));
+    }
+    println!("held: {held:?}");
     println!(
         "{:.1} s, load at end: {}",
         started.elapsed().as_secs_f64(),

@@ -672,18 +672,20 @@ PARAM.SFO), not taken from the wiki.
 
 | Game | Engine | Container | Logic | Meshes | Physics / SPU | Audio | Video |
 |---|---|---|---|---|---|---|---|
-| Spyro's Adventure BLUS30779 | XPEC "Lux" port | loose `.lxb/.str/.apk/.lsa/.fnt` | Lua 5.1 (138 plaintext files) + native + `.lxb` trigger graphs | `.str`, encoding unknown | no Havok; SPURS jobs of unknown purpose | Wwise | Bink 1 |
-| Giants BLUS30968 | Alchemy + TfbTool | IGA v0x08 (LE header, LZMA), IGZ v6 | native + tfbScript op graphs | `igPS3EdgeGeometry` | Havok 2011.2, probably on PPU; 20 SPU ELF images, all FMOD, plus Sony Edge's SPURS jobs inside the EBOOT | FSB5 MPEG | Bink 1 `.mov` |
-| Trap Team BLUS31442 | Alchemy + TfbTool | IGA 0x0B LE, IGZ v8 | native + tfbScript | Edge | Havok 2013.1; FMOD on SPU | FSB5 | Bink 2 |
-| Swap Force BLUS31076 | Alchemy + VV Laboratory | IGA 0x0A BE `.pak` (zlib), IGZ v7 | VVL (VV's .NET-like IL) | Edge | Havok 2012.1 + `.hkb` behavior graphs; 33 SPU images incl. Havok | FSB5 | Bink 2 (+ a few Bink 1) |
-| SuperChargers BLUS31545 | Alchemy + VV Laboratory | IGA 0x0B BE `.pak` (LZMA), IGZ v9 | VVL | Edge | Havok 2014.1; 31 SPU images | FSB5 | Bink 2 |
-| Imaginators BLUS31600 | Alchemy + VV Laboratory | IGA 0x0B BE `.pak` (LZMA), IGZ v9 | VVL | Edge | Havok 2014.1; 31 SPU images | FSB5 | Bink 2 |
+| Spyro's Adventure BLUS30779 | XPEC "Lux" port | loose `.lxb/.str/.apk/.lsa/.fnt` | Lua 5.1 (138 plaintext files) + native + `.lxb` trigger graphs | `.str`, encoding unknown | no Havok; SPURS jobs of unknown purpose | Wwise | Bink 1 (66) |
+| Giants BLUS30968 | Alchemy + TfbTool | IGA v0x08 (LE header, LZMA), IGZ v6 | native + tfbScript op graphs | `igPS3EdgeGeometry` | Havok 2011.2, probably on PPU; 20 SPU ELF images, all FMOD, plus Sony Edge's SPURS jobs inside the EBOOT | FSB5 MPEG | Bink 1 `.mov` (61) |
+| Trap Team BLUS31442 | Alchemy + TfbTool | IGA 0x0B LE, IGZ v8 | native + tfbScript | Edge | Havok 2013.1; FMOD on SPU | FSB5 | Bink 2 `i` (53) |
+| Swap Force BLUS31076 | Alchemy + VV Laboratory | IGA 0x0A BE `.pak` (zlib), IGZ v7 | VVL (VV's .NET-like IL) | Edge | Havok 2012.1 + `.hkb` behavior graphs; 33 SPU images incl. Havok | FSB5 | Bink 2 `g` (72) and `f` (17), Bink 1 (5) |
+| SuperChargers BLUS31545 | Alchemy + VV Laboratory | IGA 0x0B BE `.pak` (LZMA), IGZ v9 | VVL | Edge | Havok 2014.1; 31 SPU images | FSB5 | Bink 2 `i` (86) and `f` (1) |
+| Imaginators BLUS31600 | Alchemy + VV Laboratory | IGA 0x0B BE `.pak` (LZMA), IGZ v9 | VVL | Edge | Havok 2014.1; 31 SPU images | FSB5 | Bink 2 `i` (133), Bink 1 (1) |
+
+The Video column counts movies by their first four bytes, not their names (openspec AW.7: 495 files, 569,841 frames; [`bink/README.md`](bink/README.md) has the sizes and tracks). Every one of them decodes with `guac-bink`, our own decoder since AW, each frame and each sample measured against a reference (The extractor, guac-bink and the bink verbs).
 
 ### The whole-disc census (2026-12-07)
 
 chotchki asked whether the later games' engines are "straight additive" over Giants'. They are not. Read off all six discs in place (18,392 files; every archive opened, 16,310 of 16,310; type names and sizes from every IGZ, 372,556 files; nothing decrypted, no emulator), the table above holds, and three things are now counted where they were sampled:
 
-- **Trap Team is Giants' engine a version on.** Same folders, same archive and object-file family. Giants' script layout applied unchanged to Trap Team's 1,343 level files reads 12,163 scripts and 3,792,497 op positions with the same 44 op classes and no violation (Giants under the same code: 14,207 scripts, 4,617,339 positions, none). All 55 script class names are on both discs at the same size; 52 mark the same reference offsets, and the two RHS stacks moved their class word by 4 bytes. Of Trap Team's engine-member references, 396,183 of 402,164 (98.5%) go through pairs Giants' disc already uses; 156 pairs are new, 65 of them in 13 new namespaces. That is a count of names, not of behaviour. Nothing of ours reads the disc today: every container refuses the new version (IGA 0x0B, IGZ v8 with 27-bit offsets on 181 of its level files), 25 of the 170 type names shared with Giants changed size and 153 are new (the scene walk and the materials fork: `igSpatialNode` is gone, `Entity`, `Drawable` and 64 `C*Material` types arrive). Its movies are Bink 2, which the ffmpeg here doesn't decode, and 34,410 of its sound banks use FSB codec 7, which we have no decoder for.
+- **Trap Team is Giants' engine a version on.** Same folders, same archive and object-file family. Giants' script layout applied unchanged to Trap Team's 1,343 level files reads 12,163 scripts and 3,792,497 op positions with the same 44 op classes and no violation (Giants under the same code: 14,207 scripts, 4,617,339 positions, none). All 55 script class names are on both discs at the same size; 52 mark the same reference offsets, and the two RHS stacks moved their class word by 4 bytes. Of Trap Team's engine-member references, 396,183 of 402,164 (98.5%) go through pairs Giants' disc already uses; 156 pairs are new, 65 of them in 13 new namespaces. That is a count of names, not of behaviour. Nothing of ours reads the disc today: every container refuses the new version (IGA 0x0B, IGZ v8 with 27-bit offsets on 181 of its level files), 25 of the 170 type names shared with Giants changed size and 153 are new (the scene walk and the materials fork: `igSpatialNode` is gone, `Entity`, `Drawable` and 64 `C*Material` types arrive). Its movies are Bink 2, which the ffmpeg here doesn't decode (`guac-bink` has since AW: What carries past Giants), and 34,410 of its sound banks use FSB codec 7, which we have no decoder for.
 - **Swap Force, SuperChargers and Imaginators share the asset layer and nothing above it.** Archives, object files, textures, Edge meshes, FSB5 and Havok packfiles are the same families at other versions (big-endian IGA; IGZ v7 and v9; Havok 2012.1 and 2014.1, the last with `hknp` in place of `hkp`). No file among their 353,571 object files names a tfbScript class: logic is 541, 1,808 and 2,900 `.vvl` files with .NET-shaped metadata, Havok Behavior graphs and an entity model. The types they share with Giants' 200 are 54, 40 and 41, every one an `ig*` class. SuperChargers and Imaginators are one engine (3,855 shared type names, every container version the same), though Toys for Bob built the second.
 - **Spyro's Adventure on PS3 shares no game format with Giants.** Giants is not additive over this disc; its ancestor is Toys for Bob's own Wii build, which isn't on the shelf.
 
@@ -772,7 +774,8 @@ The order this suggests after Giants: Trap Team; then SuperChargers and Imaginat
   and syncs to the beat (145 BPM) off the sequence members.
 - Video: 61 Bink 1 `.mov` at 1280×720: 48 per-character intros named by character (`eruptor.mov`), one
   per playable character; 11 FMV (`fmv01`-`fmv12`, no `fmv05`); 2 logos. FFmpeg decodes Bink 1 (probed on
-  a Giants file). Tracks, from AB.5's census: fmv01-fmv04 and fmv06-fmv11 carry 13 44.1 kHz
+  a Giants file), and so does `guac-bink` since AW, byte for byte with it on every frame of all 133 Bink 1
+  movies on the six discs (AW.10). Tracks, from AB.5's census: fmv01-fmv04 and fmv06-fmv11 carry 13 44.1 kHz
   `binkaudio_dct` tracks each, 12 mono (presumably per-language voice) plus one stereo track with Bink id
   0x0 (probably the music and effects bed, unverified); fmv12, both logos and all 48 intros carry one
   stereo track (id 0x0; 2 of those 51 at 48 kHz, the rest 44.1 kHz), so an intro's voice is its only track.
@@ -1179,10 +1182,16 @@ does.
 - Spyro's Adventure (PS3): nothing at the format level, XPEC's Lux shares no formats with Alchemy. The
   Bevy runtime, the extractor framework, the oracle and the method carry. (TfB's own SSA is the Wii
   Alchemy build with IGZ v5 and tfbScript; it isn't on the shelf.)
-- Bink 2, for every later game: FFmpeg can't decode it (probed: "Bink 2 video is not implemented");
-  [NihAV](https://nihav.org) and [librempeg](https://github.com/librempeg/librempeg) have decoders, NihAV's
-  author says with imperfect reconstruction (no in-loop deblock). That's every later game's M0 and its
-  cutscenes.
+- Bink 2, for every later game: FFmpeg can't decode it (probed: "Bink 2 video is not implemented"), and
+  the open decoders that exist can't be shipped from a GPL-2.0-only repo ([librempeg](https://github.com/librempeg/librempeg)'s
+  is GPL-3-or-later, [NihAV](https://nihav.org)'s AGPL-3 and without the in-loop deblock) or leave out
+  revision `i`, three quarters of the Bink 2 files and all of Trap Team (AW's proposal). So AW wrote one of
+  our own, `guac-bink`, spec-first from [`bink/`](bink/README.md): all 362 Bink 2 movies decode (revisions
+  `f`, `g` and `i`), equal to RAD's own decoder pixel for pixel on every frame RAD judged, which is every
+  frame of every `f` and `g` movie and of every 1024 by 576 `i` one, plus sampled runs at 1280 by 720, where
+  the open reference also equals ours byte for byte (AW.13, AW.90, AW.93, AW.186; guac-bink and the bink
+  verbs). That's every later game's M0 and its cutscenes, once the player takes its frames from it (the
+  backlog's player line).
 
 ## Why Giants first
 
@@ -1375,7 +1384,7 @@ code), 4 of them hazardous (`on-screen` none since AH.107, `start-set` struck at
 | `ship-parts` | a ship part equipped as it's collected (AS.157, 2026-11-08; AS.151's collecting before it): a legendary treasure runs on its own scripts to its gold, its report's continue passed as a hat box's is (`treasure::answer_hats`) and its name shown on the hint box (`level-words`), in place of the report's bar; its part (the level's adventure's, a part a kind: the engines, mastheads, paint and roofs, four each over the ship's own default) is equipped in its kind's place the step its report shows (`ship_parts::on_collection`, the menu's own rule: one part a kind), and at a run's start a collected part on a kind still on its default (a save from before this) is equipped the same way, the highest id of two (`ship_parts::settle`), in place of the treasure menu (`LegendaryTreasureData.ai`), which alone writes `equipped` and where a kid picks among the parts he holds, a default among them. The hub's load, the streams and `_Utilities_Controller` hanging them are the original's own | level-flow: A collected ship part hangs on the ship | AK's line (the treasure menu) | visible: a kid's newest part replaces its kind's, the default and an earlier find alike, and he can't put either back; nothing else rides on which hangs but the Dragon Engine's galley, which only opens. AK's menu takes both out with it: `settle` left in would put a kind's newest find back over a default the kid picked, at his next start. What they leave it is the menu's own record, one part a kind set in `collection - legendary treasure equipped` (the save's layout `1:50eea71a` unchanged; a row this build wrote loads and saves on the build before it, the au-ship-parts review), which the menu reads as it stands, so a kid's parts carry over as they hang | [`ship_parts.rs`](../../crates/guacamole/src/ship_parts.rs), [`treasure.rs`](../../crates/guacamole/src/treasure.rs) |
 | `game-room` | the hub's game room shut on stage 1 (AS.154, 2026-11-07; AS.1690, 2026-12-02): `Door_Game_Room` waits on `PuzzleLock` (`PuzzleLock_Template.ai`), whose talk starts the lock puzzle by `Lockpuzzle - Start Puzzle` (the original streams `character/lockpuzzle_stream_all.bld` and swaps the hero for its gremlin), a win bursting the lock and opening the door by its own script. A build without `played-lock-puzzles` keeps the lock off the listing and its placement holds the doorway, so the room stays shut; one with it lists the lock and plays its board (`lock-board`), and the lock's own startup sphere (no longer meeting actors but still a surface, solid by `props::actor_body`'s rule, AS.1697) holds a walk about 5 m short of the lock until a win bursts it: a reading, the original's stop unrecorded. Stages 2 to 4 place no lock. Behind it Dreadbeard's card game, Auric's store and the vault's pile (`hub-screens`) | level-flow: The hub's people | the feature in the playtest builds, the session's call | visible: a door that stays shut until stage 2 in a build without the feature; with it the walk stops some 5 m out of the lock, before the door, where the original's stop is unread; nothing the story needs | none |
 | `lock-board` | a puzzle lock's board played by the TV's own rules and screen (AS.1690, 2026-12-02; `lock_rules.rs`, `lock_puzzle.rs`, the binary's `lock_screen.rs`, behind `played-lock-puzzles`, off by default, with `test-hooks`): the TV answers `Lockpuzzle - Start Puzzle` itself, so the original's stream and its scripts (`Mechanics_LockPuzzle.ai`, `Gremlin_LockPuzzle.ai`, `GeneralBoardSetup.ai`) never run and the hero is never swapped; the board is read off the lock's puzzle data at run time and drawn flat in the TV's look (gold blocks, orb rings, a diamond per teleporter pair, a green disc for the gremlin), a turn instant (no camera swing, no fall animation, no sounds), back quits (no pause menu: no Reset, no Bribe), teleporters play (AS.1692), a board with a danger ball or belts quits at once with a line of ours saying it can't be played yet (AS.1714), and either end is told only once the lock has taken its control (AS.1710); a win reads his turns against the fewest the board allows, in our words, not the original's rating (AS.1711); the board steps aside while the level is paused or held (AS.1712); and the level runs on under it, where the original holds the minions and creatures (AS.1713). Listed: the hub's `PuzzleLock` and 203's `Lock_Template_control_room` | level-scene: A puzzle lock's board plays by turns and gravity | AS.1691 (danger ball), AS.1750 (belts), AS.1693 (look, sound), AS.1694 (pause menu), AS.1695 (the other levels' locks) | visible: a flat board in place of the original's 3D one, no turn swing or sounds, no pause menu | none |
-| `hats` | a hat box's end (AU's; AU.39, 2026-11-06): the box's own scripts shake it open, take the hat into the save's `collection - hats` (the box gone at every start after, the level's hats objective counting it) and hold the hero through their report and a wear question; the TV passes the report's continue (`UI_TheatricalReporter.ai` on the listing, its stage 12 raised; since AS.670 a joined player's bottom face passes it too, as the scripts' own `accept button`, which only a theatrical report takes, but nothing the TV draws tells a kid to press, so the pass stays: `ScriptWorld::pass_hat_reports` turns it off for a test) and answers the question no, so a taken hat is kept and worn by nobody, its buffs off, and shows its name on the hint box for its report's stages (`level-words`), in place of the report's bar and the menu's Yes and No (the host feeds no menu buttons, and a Yes would ask for a hat load and a respawn nothing draws). Since AS.2104 (2026-12-08) the hat itself draws at the reveal: `Portal - Load Hat`'s stream, `outfit/hat_NNN.bld`, is the extract's hats part's, linked with the level and joined as the box asks, its own placement registering the hat's template, so the box's clone rises, turns and comes down on the hat's model as its script moves it. The empty outfit AS.158 registers stays, once a run before any box asks, so a box whose hat never joins (the hats part missing or failed, an archive the dump lacks) clones nothing rather than the hero; a hat that joins registers over it. Since AS.2105 (2026-12-09) the report is the kid's (the collected box draws its Continue, `treasure::hat_report_box`, and his press passes it) and so is the wear question (the yes-or-no modal, answered by the box's own page, `treasure::answer_wear`); what's still ours: the portal's `Portal - Respawn Player` after a yes is answered by the TV (`treasure::answer_respawn`), which runs his totals again (`Minion - Calc Minion Stats`) and the spawn's `Game - Equip Minion Hat` in place of the portal's exit and entry, so he isn't seen leaving and coming back; and at every join the TV asks the slot's `Portal - Load Hat` for his figure's saved hat and then that equip (`treasure::wear_at_join`), in place of the portal's tag load, his own spawn's equip having run first on what his slot held (a swap shows the last figure's hat for about 4 steps); every level links every hat the part holds | level-flow: A hat box gives its hat; level-scene: A kid answers whether to wear a hat | AK's line (the portal's own entry, the pause screen's hat pick AS.2107) | visible: no beam or step out after a yes, the hat simply appears on him; a swap's first steps wear the last figure's hat | [`treasure.rs`](../../crates/guacamole/src/treasure.rs) |
+| `hats` | a hat box's end (AU's; AU.39, 2026-11-06): the box's own scripts shake it open, take the hat into the save's `collection - hats` (the box gone at every start after, the level's hats objective counting it) and hold the hero through their report and a wear question; the TV passes the report's continue (`UI_TheatricalReporter.ai` on the listing, its stage 12 raised; since AS.670 a joined player's bottom face passes it too, as the scripts' own `accept button`, which only a theatrical report takes, but nothing the TV draws tells a kid to press, so the pass stays: `ScriptWorld::pass_hat_reports` turns it off for a test) and answers the question no, so a taken hat is kept and worn by nobody, its buffs off, and shows its name on the hint box for its report's stages (`level-words`), in place of the report's bar and the menu's Yes and No (the host feeds no menu buttons, and a Yes would ask for a hat load and a respawn nothing draws). Since AS.2104 (2026-12-08) the hat itself draws at the reveal: `Portal - Load Hat`'s stream, `outfit/hat_NNN.bld`, is the extract's hats part's, linked with the level and joined as the box asks, its own placement registering the hat's template, so the box's clone rises, turns and comes down on the hat's model as its script moves it. The empty outfit AS.158 registers stays, once a run before any box asks, so a box whose hat never joins (the hats part missing or failed, an archive the dump lacks) clones nothing rather than the hero; a hat that joins registers over it. Since AS.2105 (2026-12-09) the report is the kid's (the collected box draws its Continue, `treasure::hat_report_box`, and his press passes it) and so is the wear question (the yes-or-no modal, answered by the box's own page, `treasure::answer_wear`); what's still ours: the portal's `Portal - Respawn Player` after a yes is answered by the TV (`treasure::answer_respawn`), which runs his totals again (`Minion - Calc Minion Stats`) and the spawn's `Game - Equip Minion Hat` in place of the portal's exit and entry, so he isn't seen leaving and coming back; and at every join, in place of the portal's tag load, the TV asks the slot's `Portal - Load Hat` for his figure's saved hat between his tag and his activation and holds the activation on it (`treasure::load_hat_before_spawn`, AS.2686, up to 30 steps, `wear_at_join` putting on a hat the hold gave up on), so his own spawn's equip hangs it; every level links every hat the part holds. Since AS.2106 (2026-12-10) the worn hat outlives the session: the word his figure's values hold goes to guacamole's store with his experience and gold once the scripts move it (`figure_hats`, per profile per figure, where the original keeps it on the toy) and comes back in his tag at every join, a word the disc has no hat for coming in bare | level-flow: A hat box gives its hat; level-scene: A kid answers whether to wear a hat | AK's line (the portal's own entry, the pause screen's hat pick AS.2107) | visible: no beam or step out after a yes, the hat simply appears on him | [`treasure.rs`](../../crates/guacamole/src/treasure.rs) |
 | `level-words` | the words the scripts put up over a level (AS's; AS.131, 2026-11-06): the enemy intro's card while its structure holds a sprite, and the hints on `all notifications` (their stay the original's `Notification - Manage Queue`, one of the loop's update macros since), read off the run and drawn in the TV's own look, the hints not while a scene or a zone title hides the announce container (the title's `Zone Title System Update` on the loop since the AS.153 review, its own sprites drawn nowhere), under the pause overlay, the completion screen and the modals, in place of the original's sprites (the card's backdrop sliding up, the hint's box); since AU.39 (2026-11-06) a gesture manager's words (`UI_Controller_Prompt.ai`: what says mash at a chest) and a hat box's hat's name on the same hint box, in place of the controller's prompt box and the hat's report bar; since AS.1910 (2026-12-03) the player notifications (a level's lessons, 209's war machine's; a skipped scene's line; a turret game lost) in a box of their own at the top under the hints' box, where the original stacks its pokes under its hints, at a size up from the hints', each disc button character drawn as the walking pad's glyph by position and each stick as a ring with its side's letter, in place of the poke box and the font's PlayStation icons | level-scene: An enemy's intro names him | AT.15's line (the original's interface drawn) | visible: the layout is ours, no recording of either; a lesson's shoulder words are the disc's PS3 ones (AS.1863) | [`announcements.rs`](../../crates/guacamole/src/announcements.rs), [`announce.rs`](../../crates/guacamole/src/announce.rs), [`lessons.rs`](../../crates/guacamole/src/lessons.rs) |
 | `ui-blur` | a drawn script box's blur pane (AS's; AS.1930, 2026-12-04): the TV draws a timer's whole clock box as the interface model lays it out (`interface_host::DRAWN_BOXES`), all but its `UI_Blurbox_Warp`, the mask the original blurs the picture under the box through; drawn as an image it is a grey square of noise over the digits, so it is left out and the box's own fills stand over the level unblurred | level-scene: A timer door counts down | AT.15's line (the original's interface drawn) | visible: the clock's box shows the level sharp behind it, where the original's is blurred | [`interface_host.rs`](../../crates/guacamole/src/interface_host.rs), [`script_sprites.rs`](../../crates/guacamole/src/script_sprites.rs) |
 | `held-attacks` | ~~an attack the TV holds back~~ (AU's; AU.10, 2026-11-06, struck at AU.37, 2026-11-07): Pop Fizz's second, and his red's, never reached his scripts. Since AU.37 they do, his beast read, timed, drawn and walked, and the mechanism is gone | hero-attacks: Which characters attack | AU.37 | none | none |
@@ -2038,8 +2047,10 @@ into one cache dir outside any checkout; anything else gets a report and nothing
   build.
 - `guac-extract`: the filesystem, hashing, the manifest and ffmpeg, as the library guacamole calls on its
   own thread (progress over a channel, the seam AA uses for portal events) and as a dev CLI over the same
-  code, `guac-extract identify | census | intros | transcode <dump>`. The CLI reads `GUAC_EXTRACT_DIR`,
-  `GUAC_FFMPEG` and `GUAC_FFPROBE` from the environment, else from `.env.dev` in the current folder.
+  code, `guac-extract identify | census | intros | transcode <dump>`, plus `bink info | convert <movie>`
+  since AW (a movie as Y4M and WAV through `guac-bink`, no ffmpeg: guac-bink and the bink verbs, below). The
+  CLI reads `GUAC_EXTRACT_DIR`, `GUAC_FFMPEG` and `GUAC_FFPROBE` from the environment, else from `.env.dev`
+  in the current folder; the bink verbs need none of them.
 
 The plan the crates serve:
 
@@ -2094,7 +2105,9 @@ AS.180 never opens them; his palette keeps them as networks.
   plus an MP3 of the voice track (AB.7's pick, below). Logic data (scenes, collision, tfbScript graphs,
   tuning, localization) → IR. Content-hash dedupe (Giants is more than half duplicate bytes by name).
 - ffmpeg is a tool the user installs, found at extract time and never needed after; bundling it waits
-  until guacamole ships alone (ffmpeg and the transcode, below).
+  until guacamole ships alone (ffmpeg and the transcode, below). Since AW it decodes nothing on the six discs
+  that `guac-bink` can't, so the backlog's player line takes it out with the transcode rather than bundling
+  it.
 - Nothing in the repo: unit tests use synthetic byte fixtures built in code, the e2e intro is ffmpeg's
   `testsrc` made at run time, and tests that need a disc are `#[ignore]`d and read the dump path from
   `.env.dev` (No game bytes in the repo).
@@ -2214,6 +2227,74 @@ chains); how long a full pass takes gets measured when the pipeline runs.
   microsecond (363 frames, 11.094 s), and over all 48 the frame rate equals the source's and the duration
   is within 1 ms.
 
+### guac-bink and the bink verbs (AW)
+
+Verdict (AW, 2026-12-11): every Bink movie on the six discs decodes with code of our own, each frame and
+each sample measured against a reference run as a black box. `guac-bink` is a pure crate (no I/O on its
+shipping features, no dependencies, `#![forbid(unsafe_code)]` in the library) written spec-first: one party
+read the public sources and wrote the format in our own words under [`bink/`](bink/README.md), another wrote
+the decoder from those pages alone. The README says what that is and isn't (a procedural clean room, not a
+legal one). Its API is pull-shaped, the caller reading the file a frame's byte range at a time off the
+index, so an 80 MB cinematic streams. File by file: [`guacamole-crate-map.md`](guacamole-crate-map.md).
+
+| Family | Movies, frames | Measured against | Result | Box |
+|---|---|---|---|---|
+| Bink 1 `i` | 133, 138,936 | stock FFmpeg | every plane byte for byte | AW.10 |
+| Bink 2 `g` | 72, 93,269 | RAD's frames through [`colour.md`](bink/colour.md)'s arithmetic | 0 differing pixels on every frame | AW.90, AW.13 |
+| Bink 2 `i`, 1024 by 576 | 154, 180,867 | RAD, the same way | 0 differing pixels on every frame | AW.93 |
+| Bink 2 `i`, 1280 by 720 | 118, 136,853 | the open reference; RAD on runs of 40 | byte for byte; 0 differing pixels on the runs | AW.12, AW.13, AW.179 |
+| Bink 2 `f` | 18, 19,916 | RAD | 0 differing pixels on every frame | AW.186 |
+| Bink Audio (DCT) | 4,371 tracks | stock FFmpeg | [`audio.md`](bink/audio.md)'s pass, none of 10,990,414,080 values more than 1 apart as 16-bit | AW.9, AW.71 |
+
+- RAD is the measure for Bink 2. The open reference (a librempeg build, AGPL-3, run as a tool and never
+  read) has three faults on `g` and `i`, and two more in `f`'s residual blocks that take it off RAD on
+  inter frames (AW.56; `fmv12a` falls to 25.5 dB by frame 299 in AW.2's sampled run). As it is, it leaves
+  RAD on 7,639 `g` frames and on 133,162 frames of the 1024 by 576 `i` files, by up to 97 levels (AW.92,
+  AW.93).
+  With two of those faults reproduced behind test-only switches the decoder equals it byte for byte on 343
+  of the 344 `g` and `i` files (AW.12), and the switches never reach a shipping build (AW.165, AW.220).
+- Colour: RAD reads BT.601, full range when header video flag `0x10` is set (every `g` and `i` file) and
+  limited without it (every Bink 1 file, 6 of the 18 `f`) (AW.2). `colour::to_rgba` is what a player draws
+  with, plain BT.601 by that flag and no dither, within 2 levels of RAD on every frame judged; RAD's exact
+  arithmetic, dither and all, is the judge's ruler and nothing else (AW.17, AW.55). Today's limited-range
+  picture of Giants' intros is right, and reading a later game's movie that way would wash it out (the
+  change's design decision 10).
+- Sound: a track ends at the lesser of the movie's length and its packets' decoded sum, nothing padded,
+  where RAD's converter ends one (AW.59, AW.156); on every disc track the length is the lesser, by 1 or 2
+  samples on 168. The transform's cos and sin and section 2's `Q` are [audio.md](bink/audio.md)'s
+  constants, built from IEEE add, subtract, multiply and divide alone, no libm and no fused multiply-add
+  ([`audio_dct/exact.rs`](../../crates/guac-bink/src/audio_dct/exact.rs), AW.172), so every track decodes
+  to the same bits on aarch64 and x86-64: 263 tracks hashed equal under Rosetta 2 at the default CPU, the
+  Windows target's features and `x86-64-v3` (AW.23's merge-6 note); a Windows build itself is the
+  bring-up's to check.
+- Speed, AW.20's table (the shipping crate on one thread, mean ms a frame over whole files, the M3 Max at
+  a 1-minute load of 1.1 to 3.1, 2026-12-12, after AW.170's pass): under `--profile disc` Bink 1 at 1280
+  by 720 Giants' `eruptor.mov` 1.155 and `fmv01.mov` 1.344; Bink 2 `i` at 1024 by 576 1.215 and at 1280
+  by 720 1.486, `g` at 1040 by 620 1.465 and at 1280 by 720 1.552, `f` at 1280 by 704 1.842 to 1.848 and
+  at 1024 by 608 1.057; every family under 2 under `release` (`fmv12a` 1.943 the most) and under 3 in
+  dev, against a frame's 33.4 ms. Sound decodes `fmv01.mov`'s 13 tracks in 2.805 s, about 1,180 times
+  real time a track (91 times the movie's own 254.8 s for all 13), and `to_rgba` takes 0.544 ms a 1280 by 720 frame limited and 0.560 full. The 95th
+  percentiles, the reference decoders' times and the x86-64 ratios are in AW.20's table; every number is
+  the Mac's, and the 5800X3D's are the bring-up's (the change's design decision 9).
+- `guac-extract bink info <movie>` prints the header and writes nothing. `guac-extract bink convert <movie>
+  [--video <y4m>] [--audio <wav>] [--track <id>]` writes Y4M (the rate as its exact fraction, 4:2:0,
+  centred chroma, the range tag) and a 16-bit WAV of the track asked for by id, one frame in memory at a
+  time, the two outputs renamed into place together or not at all. Stock FFmpeg reads its Y4Ms back to the
+  reference's frame hashes on every frame of four Bink 1 movies, a `g` one and an `i` one (AW.16, AW.145,
+  AW.221); two `f` ones, flagged and not, give the crate's own decode on every frame and RAD's on 120
+  frames each from start, middle and end (AW.16). Refused before anything is written: an output inside a git working tree, inside a dump or under
+  the folder holding the dump the movie is read from (`game_discs/` itself on chotchki's Mac, Spyro's
+  Adventure's by a widening), that folder never a filesystem root, home or a folder holding it. The rule and
+  its known limits are design decision 11 of [`aw-bink-decoder`](../../openspec/changes/aw-bink-decoder/design.md),
+  the error codes the crate map's.
+- `guac_formats::bink` stays for now: AS.8's Bink 1 header reader (frames, size, rate, each track's rate,
+  flags and id), which the transcode picks a movie's English voice with (`transcode::english_voice`). It
+  reads nothing past the header and leaves with the transcode, its one caller, in the player change.
+- What doesn't change yet: guacamole's player still plays the transcoded MP4 and MP3 (Playing video in
+  Bevy, First run and intros), and the cinematics still convert through ffmpeg (Levels and cinematics on
+  demand). Taking frames from `guac-bink`, with ffmpeg, the transcode and openh264 leaving, is the
+  backlog's player line, which AW left out while three AS lanes held guacamole.
+
 ### Playing video in Bevy: the spike's pick (AB.7)
 
 openh264 0.9.9 (its `source` feature) decoding H.264 Constrained Baseline, with the sound as MP3 through
@@ -2239,6 +2320,13 @@ on Bevy 0.9-0.19, the newest on FFmpeg). Measured on the M3 Max with the display
   (below) none in its runs.
 - Nothing at runtime but the binary: OpenH264 links statically and symphonia is pure Rust. Building
   OpenH264 from source forgoes Cisco's patent coverage, which covers only Cisco's own binaries.
+
+AW gave guacamole a decoder of its own (guac-bink and the bink verbs, above): on one thread under
+`--profile disc` Giants' `eruptor.mov`, an intro, takes 1.155 ms a frame mean (the cinematic `fmv01.mov`
+1.344) plus 0.544 to 0.560 ms to RGBA (AW.20's table, load 1.1 to 3.1), against openh264's 2.0-2.4 plus
+1.1-1.4, AB.7's means over the 48 intros' transcoded copies, with no transcode and no ffmpeg behind it.
+The player doesn't take it yet: its `intro-decode` thread still decodes the transcoded H.264 until the
+backlog's player line moves it onto `guac-bink`.
 
 ### First run and intros in guacamole (AB.9, AB.10, AB.20, AB.21)
 
@@ -3150,7 +3238,7 @@ Ranked by how much each could move the plan, each with the experiment that answe
 | RPCS3 run-to-run divergence | decides whether the oracle can be a test at all, and how loose the tolerances get | MEASURED 2026-10-19 (AF.11, AF.12): exact only for what doesn't integrate host time (a still hero and camera to F0 + 7,200, the game's frame count, the state at F0); a walk agrees to 2 cm for 60 flips, then splits at the level's branches; the RNG parts within 60 flips; pausing to observe moves the run. Tolerances calibrated on it pass their own leave-one-out and catch a push moved 2 flips (The oracle) | done, AF (the HTPC's runs: the Windows/HTPC bring-up) |
 | A tagged MSI reinstalls the product from current source | the kids' other five games run on it. (Guacamole tables in its `db.sqlite` were the old risk here; `guacamole`'s own database resolves that one by design.) | AA's split lands as moves only and passes the product's e2e suite on the Mac at its pre-AA count before any native code; the bring-up runs the HTPC live smoke and checks the installed product from the MSI | AA, then the Windows/HTPC bring-up and every tagged release |
 | How much of Giants is script data | sizes the VM vs the native built-ins | RETIRED 2026-10-18: the whole-disc census (Giants in detail, tfbScript) confirmed the Wii offsets on PS3 and sized the built-ins as 414 engine members in 66 namespaces; `OpFlowBuiltInBehavior` was the wrong yardstick | done, before AJ |
-| Bevy video playback | M0 depends on it, Bevy has no video player | RETIRED 2026-10-18: AB.7's spike picked openh264 (2.0-2.4 ms a frame against 33.4, an upload under 1 ms on average, A/V drift under 0.06 of a frame), AB.10 plays intros full screen against the audio clock and AB.20 heard Eruptor's through the Mac's speakers (The extractor). Still unmeasured: decode on the HTPC CPU (the bring-up) and lip sync over HDMI (the TV pass in the backlog) | done, AB |
+| Bevy video playback | M0 depends on it, Bevy has no video player | RETIRED 2026-10-18: AB.7's spike picked openh264 (2.0-2.4 ms a frame against 33.4, an upload under 1 ms on average, A/V drift under 0.06 of a frame), AB.10 plays intros full screen against the audio clock and AB.20 heard Eruptor's through the Mac's speakers (The extractor). The later games' Bink 2, which no ffmpeg decodes, MEASURED 2026-12-11: AW's own decoder, `guac-bink`, decodes all 495 movies on the six discs, Bink 1 byte for byte with FFmpeg and Bink 2 pixel for pixel with RAD wherever RAD judged, at 1.06 to 1.85 ms a frame mean on one thread under `--profile disc` on the Mac (AW.20's table, 2026-12-12: `fmv02` at 1024 by 608 1.057 to `fmv11` at 1280 by 704 1.848; under 2 under `release`, under 3 in dev; guac-bink and the bink verbs). Still unmeasured: decode on the HTPC CPU, now `guac-bink`'s (the bring-up), lip sync over HDMI (the TV pass in the backlog) and the player on `guac-bink` (the backlog's player line) | done, AB and AW |
 | Embedding the server in a Bevy app | the bootstrap was eframe-shaped | RETIRED 2026-10-18: AA.2 lifted it into `guac_server::boot`, `guacamole` boots it from Bevy with the native driver (AA.6) and the product's phone e2e on the Mac passes every test that passed at the pre-AA base (AA.10: 32 of 35, the 3 failures the base's) | done, AA |
 | The Mac's renderer floor | the Enhanced stack at the TV's resolution with no temporal upscaler, plus synchronous pipeline compiles | a Bevy scene with CSM, SSAO, TAA and bloom at the TV's resolution on the M3 Max, GPU timings from `RenderDiagnosticsPlugin`, pipelines pre-warmed at load | AE |
 | HTPC performance floor | 4K on a 2080 Ti with the Enhanced stack | the same scene at 4K on the 2080 Ti, DLSS on Vulkan | the Windows/HTPC bring-up (backlog) |

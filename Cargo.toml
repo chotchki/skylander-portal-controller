@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/guac-bink",
     "crates/guac-drive",
     "crates/guac-extract",
     "crates/guac-formats",
@@ -30,7 +31,7 @@ members = [
 # cargo-fuzz targets build on nightly with sanitizer flags, so they're their own
 # workspace (openspec AB, design decision 3); the stable property test in
 # guac-formats is what `cargo test --workspace` runs.
-exclude = ["crates/guac-formats/fuzz", "crates/guac-script/fuzz"]
+exclude = ["crates/guac-bink/fuzz", "crates/guac-formats/fuzz", "crates/guac-script/fuzz"]
 # Bare cargo commands from the repo root narrow to the server, which has
 # one bin (`skylander-portal-controller`), plus the guac-server library it
 # links (no bin, so `cargo run` stays unambiguous). Without this, `cargo run`
@@ -79,6 +80,11 @@ walkdir = "2"
 opt-level = 1
 
 [profile.dev.package."*"]
+opt-level = 3
+
+# The Bink decoder at the dependencies' level (openspec AW, design decision 9):
+# at the workspace's 1 a decoder would not keep up with a movie in a dev run.
+[profile.dev.package.guac-bink]
 opt-level = 3
 
 # The disc tests' own (openspec AQ.159): release with incremental compilation

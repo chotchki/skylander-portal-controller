@@ -3,15 +3,24 @@
 //! set has. Every query here runs on guacamole's arm alone (no `FigureFiles`
 //! hook), so the product's database never sees one.
 //!
+//! Each row also has the hat the figure wears (openspec AS.2106): the
+//! scripts' `pp_Hat` word, the hat's number and one, 0 bare, kept in
+//! `figure_hats` beside it (no row there is bare) and gone with it. A fresh
+//! row (a first placement, a reset) is bare; the phone's edit keeps it.
+//!
 //! Each row carries a generation. An edit or a reset moves it on, and values the
 //! TV sends under an older one are dropped, so nothing earned before an edit or
 //! a reset lands on top of it. Every generation comes from one counter
 //! (`figure_generation`), so a row made fresh after a delete never reuses one.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use anyhow::{Context, Result};
 use chrono::Utc;
 use skylander_rpcs3_control::FigureProgress;
-use sqlx::{Pool, Sqlite, SqliteConnection};
+use sqlx::{Connection, Pool, Sqlite, SqliteConnection};
+use tracing::warn;
 
 use crate::profiles::ProfileStore;
 
@@ -42,6 +51,9 @@ pub struct FigureInstance {
     pub profile_id: String,
     pub figure_id: String,
     pub progress: FigureProgress,
+    /// The hat he wears, as the scripts' `pp_Hat` word (0 bare). Beside
+    /// `progress`, which is the frozen product's shape.
+    pub hat: u32,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -54,6 +66,7 @@ struct Row {
     gold: i64,
     playtime_secs: i64,
     generation: i64,
+    hat: i64,
     created_at: String,
     updated_at: String,
 }
@@ -74,14 +87,56 @@ impl From<Row> for FigureInstance {
                 playtime_secs: count(r.playtime_secs),
                 generation: r.generation,
             },
+            hat: count(r.hat),
             created_at: r.created_at,
             updated_at: r.updated_at,
         }
     }
 }
 
-const COLUMNS: &str =
-    "profile_id, figure_id, xp, gold, playtime_secs, generation, created_at, updated_at";
+/// The hat each placement read off its row, by profile and figure with the
+/// row's generation (openspec AS.2106): the TV's way to the hat a figure
+/// comes in wearing. The placement the frozen product's `PlacementOwner`
+/// carries holds only `FigureProgress`, so the hat rides beside it here,
+/// noted by the placement before the TV hears of it. Shared by the store
+/// (which notes) and the progress sink (which the TV reads it through).
+#[derive(Clone, Default, Debug)]
+pub struct PlacedHats(Arc<Mutex<HatNotes>>);
+
+/// By (profile, figure): the hat word and the row's generation it was read
+/// under.
+type HatNotes = HashMap<(String, String), (u32, i64)>;
+
+impl PlacedHats {
+    /// What the row read for `profile_id`'s `figure_id` under `generation`.
+    pub fn note(&self, profile_id: &str, figure_id: &str, hat: u32, generation: i64) {
+        self.lock().insert(
+            (profile_id.to_string(), figure_id.to_string()),
+            (hat, generation),
+        );
+    }
+
+    /// The hat the row held when it was last placed under `generation`;
+    /// `None` for another generation or a figure never placed.
+    pub fn get(&self, profile_id: &str, figure_id: &str, generation: i64) -> Option<u32> {
+        self.lock()
+            .get(&(profile_id.to_string(), figure_id.to_string()))
+            .filter(|(_, g)| *g == generation)
+            .map(|(hat, _)| *hat)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HatNotes> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A figure's row with its hat (none in `figure_hats` reads bare), by
+/// profile (`?1`) and figure (`?2`).
+const SELECT: &str = "SELECT f.profile_id, f.figure_id, f.xp, f.gold, f.playtime_secs, \
+     f.generation, COALESCE(h.hat, 0) AS hat, f.created_at, f.updated_at \
+     FROM figure_instances f LEFT JOIN figure_hats h \
+     ON h.profile_id = f.profile_id AND h.figure_id = f.figure_id \
+     WHERE f.profile_id = ?1 AND f.figure_id = ?2";
 
 impl ProfileStore {
     /// guacamole's figure rows. Only guacamole's migration set has the table.
@@ -128,36 +183,36 @@ impl Instances<'_> {
     }
 
     pub async fn read(self, profile_id: &str, figure_id: &str) -> Result<Option<FigureInstance>> {
-        let row = sqlx::query_as::<_, Row>(&format!(
-            "SELECT {COLUMNS} FROM figure_instances WHERE profile_id = ?1 AND figure_id = ?2"
-        ))
-        .bind(profile_id)
-        .bind(figure_id)
-        .fetch_optional(self.pool)
-        .await?;
+        let row = sqlx::query_as::<_, Row>(SELECT)
+            .bind(profile_id)
+            .bind(figure_id)
+            .fetch_optional(self.pool)
+            .await?;
         Ok(row.map(Into::into))
     }
 
     /// Values the TV sent, written as they are (absolute, clamped at `caps`)
     /// when their generation is no older than the row's; playtime only when
-    /// `playtime` says so. `None` when the row is gone or has moved on, so
+    /// `playtime` says so, the hat only when `hat` holds one (the TV's
+    /// scripts moved it). `None` when the row is gone or has moved on, so
     /// nothing was written.
     pub async fn write(
         self,
         profile_id: &str,
         figure_id: &str,
         sent: FigureProgress,
+        hat: Option<u32>,
         playtime: bool,
         caps: Caps,
     ) -> Result<Option<FigureInstance>> {
         let (xp, gold) = caps.clamp(sent.xp, sent.gold);
         let playtime_secs = playtime.then_some(i64::from(sent.playtime_secs));
-        let row = sqlx::query_as::<_, Row>(&format!(
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let written = sqlx::query(
             "UPDATE figure_instances \
              SET xp = ?1, gold = ?2, playtime_secs = COALESCE(?3, playtime_secs), updated_at = ?4 \
-             WHERE profile_id = ?5 AND figure_id = ?6 AND generation <= ?7 \
-             RETURNING {COLUMNS}"
-        ))
+             WHERE profile_id = ?5 AND figure_id = ?6 AND generation <= ?7",
+        )
         .bind(i64::from(xp))
         .bind(i64::from(gold))
         .bind(playtime_secs)
@@ -165,13 +220,45 @@ impl Instances<'_> {
         .bind(profile_id)
         .bind(figure_id)
         .bind(sent.generation)
-        .fetch_optional(self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(row.map(Into::into))
+        if written.rows_affected() == 0 {
+            tx.commit().await?;
+            return Ok(None);
+        }
+        if let Some(hat) = hat {
+            // In a savepoint of its own: a hat that won't write costs the
+            // hat alone, never the experience and gold beside it (the
+            // returned row's hat then isn't the one sent, and the drainer
+            // keeps it for the next drain).
+            let mut part = tx.begin().await?;
+            let hat_written = sqlx::query(
+                "INSERT INTO figure_hats (profile_id, figure_id, hat) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (profile_id, figure_id) DO UPDATE SET hat = excluded.hat",
+            )
+            .bind(profile_id)
+            .bind(figure_id)
+            .bind(i64::from(hat))
+            .execute(&mut *part)
+            .await;
+            match hat_written {
+                Ok(_) => part.commit().await?,
+                Err(e) => {
+                    warn!(
+                        profile_id,
+                        figure_id, hat, "write the figure's hat: {e:#}; the rest kept"
+                    );
+                    part.rollback().await?;
+                }
+            }
+        }
+        let row = select(&mut tx, profile_id, figure_id).await?;
+        tx.commit().await?;
+        Ok(row)
     }
 
     /// The phone's edit: experience and gold set (clamped at `caps`),
-    /// playtime kept, under a new generation so nothing sent under the old
+    /// playtime and the hat kept, under a new generation so nothing sent under the old
     /// one lands on top. Makes the row when the profile has none.
     pub async fn set(
         self,
@@ -185,26 +272,28 @@ impl Instances<'_> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let generation = next_generation(&mut tx).await?;
         let now = Utc::now().to_rfc3339();
-        let row = sqlx::query_as::<_, Row>(&format!(
+        sqlx::query(
             "INSERT INTO figure_instances \
              (profile_id, figure_id, xp, gold, playtime_secs, generation, created_at, updated_at) \
              VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?6) \
              ON CONFLICT (profile_id, figure_id) DO UPDATE SET \
                 xp = excluded.xp, gold = excluded.gold, \
-                generation = excluded.generation, updated_at = excluded.updated_at \
-             RETURNING {COLUMNS}"
-        ))
+                generation = excluded.generation, updated_at = excluded.updated_at",
+        )
         .bind(profile_id)
         .bind(figure_id)
         .bind(i64::from(xp))
         .bind(i64::from(gold))
         .bind(generation)
         .bind(&now)
-        .fetch_one(&mut *tx)
+        .execute(&mut *tx)
         .await
         .with_context(|| format!("set {profile_id}'s {figure_id}"))?;
+        let row = select(&mut tx, profile_id, figure_id)
+            .await?
+            .context("the row just set")?;
         tx.commit().await?;
-        Ok(row.into())
+        Ok(row)
     }
 
     /// Drops the row, so the profile's next placement of the figure is
@@ -247,13 +336,11 @@ async fn select(
     profile_id: &str,
     figure_id: &str,
 ) -> Result<Option<FigureInstance>> {
-    let row = sqlx::query_as::<_, Row>(&format!(
-        "SELECT {COLUMNS} FROM figure_instances WHERE profile_id = ?1 AND figure_id = ?2"
-    ))
-    .bind(profile_id)
-    .bind(figure_id)
-    .fetch_optional(conn)
-    .await?;
+    let row = sqlx::query_as::<_, Row>(SELECT)
+        .bind(profile_id)
+        .bind(figure_id)
+        .fetch_optional(conn)
+        .await?;
     Ok(row.map(Into::into))
 }
 
@@ -307,7 +394,7 @@ mod tests {
 
         let p = earned(&first, 16, 3, 61);
         s.instances()
-            .write(&alice, ERUPTOR, p, true, GIANTS)
+            .write(&alice, ERUPTOR, p, None, true, GIANTS)
             .await
             .unwrap()
             .unwrap();
@@ -339,7 +426,7 @@ mod tests {
         let over = earned(&row, 100_000, 70_000, 5);
         let after = s
             .instances()
-            .write(&alice, ERUPTOR, over, true, GIANTS)
+            .write(&alice, ERUPTOR, over, None, true, GIANTS)
             .await
             .unwrap()
             .unwrap();
@@ -392,7 +479,9 @@ mod tests {
             .await
             .unwrap();
         assert!(edited.progress.generation > row.progress.generation);
-        let w = s.instances().write(&alice, ERUPTOR, stale, true, GIANTS);
+        let w = s
+            .instances()
+            .write(&alice, ERUPTOR, stale, None, true, GIANTS);
         assert_eq!(w.await.unwrap(), None);
         let now = s.instances().read(&alice, ERUPTOR).await.unwrap().unwrap();
         assert_eq!((now.progress.xp, now.progress.gold), (33_000, 50));
@@ -400,7 +489,9 @@ mod tests {
         // A reset: the row goes, and the one made at the next placement is
         // newer than anything sent before, so the stale values stay out.
         assert!(s.instances().delete(&alice, ERUPTOR).await.unwrap());
-        let w = s.instances().write(&alice, ERUPTOR, stale, true, GIANTS);
+        let w = s
+            .instances()
+            .write(&alice, ERUPTOR, stale, None, true, GIANTS);
         assert_eq!(w.await.unwrap(), None, "a write made a row");
         assert_eq!(s.instances().read(&alice, ERUPTOR).await.unwrap(), None);
         let again = s.instances().fresh(&alice, ERUPTOR).await.unwrap();
@@ -411,7 +502,7 @@ mod tests {
         };
         let w = s
             .instances()
-            .write(&alice, ERUPTOR, edited_stale, true, GIANTS);
+            .write(&alice, ERUPTOR, edited_stale, None, true, GIANTS);
         assert_eq!(w.await.unwrap(), None);
         let fresh = s.instances().read(&alice, ERUPTOR).await.unwrap().unwrap();
         assert_eq!((fresh.progress.xp, fresh.progress.gold), (0, 0));
@@ -424,7 +515,7 @@ mod tests {
         let row = s.instances().fresh(&alice, ERUPTOR).await.unwrap();
         let after = s
             .instances()
-            .write(&alice, ERUPTOR, earned(&row, 4, 0, 59), false, GIANTS)
+            .write(&alice, ERUPTOR, earned(&row, 4, 0, 59), None, false, GIANTS)
             .await
             .unwrap()
             .unwrap();
@@ -480,7 +571,14 @@ mod tests {
             let row = s.instances().fresh(&alice, ERUPTOR).await.unwrap();
             let kept = s
                 .instances()
-                .write(&alice, ERUPTOR, earned(&row, 16, 3, 120), true, GIANTS)
+                .write(
+                    &alice,
+                    ERUPTOR,
+                    earned(&row, 16, 3, 120),
+                    None,
+                    true,
+                    GIANTS,
+                )
                 .await
                 .unwrap()
                 .unwrap();

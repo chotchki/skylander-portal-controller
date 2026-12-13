@@ -716,7 +716,8 @@ fn first_grapheme_uppercase(name: &str) -> Option<String> {
 /// The identity placement for a file-less load (openspec AA, design decision
 /// 4): the subtype word as the id spells it (AE.4) and the roster's portrait.
 /// An owner carries its row for the figure, made fresh on the profile's first
-/// placement of it (AH.1), so a load, a resume and a Kaos swap all make it.
+/// placement of it (AH.1), so a load, a resume and a Kaos swap all make it;
+/// the row's hat is noted in the store's `placed_hats` for the TV (AS.2106).
 /// Errors for an id that isn't in the list or isn't tag-form, and for a row
 /// that can't be made or read; an owner whose profile can't be read is logged
 /// and left off.
@@ -736,16 +737,25 @@ async fn build_placement(
     let owner = match placed_by {
         None => None,
         Some(profile_id) => match profiles.get(profile_id).await {
-            Ok(Some(row)) => Some(skylander_rpcs3_control::PlacementOwner {
-                profile_id: profile_id.to_string(),
-                initial: first_grapheme_uppercase(&row.display_name).unwrap_or_default(),
-                color: row.color,
-                progress: profiles
+            Ok(Some(row)) => {
+                let instance = profiles
                     .instances()
                     .fresh(profile_id, figure_id.as_str())
-                    .await?
-                    .progress,
-            }),
+                    .await?;
+                // The hat rides beside the product's owner shape (AS.2106).
+                profiles.placed_hats.note(
+                    profile_id,
+                    figure_id.as_str(),
+                    instance.hat,
+                    instance.progress.generation,
+                );
+                Some(skylander_rpcs3_control::PlacementOwner {
+                    profile_id: profile_id.to_string(),
+                    initial: first_grapheme_uppercase(&row.display_name).unwrap_or_default(),
+                    color: row.color,
+                    progress: instance.progress,
+                })
+            }
             Ok(None) => {
                 warn!(profile_id, "place: placing profile is gone; no owner pip");
                 None

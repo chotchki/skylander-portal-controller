@@ -1136,7 +1136,7 @@ impl Run {
         })
     }
 
-    fn request_tag(&mut self, tag: Tag) -> Result<(), Halt> {
+    pub fn request_tag(&mut self, tag: Tag) -> Result<(), Halt> {
         let files = self.files.clone();
         let handles = self.handles.clone();
         let layout = self.layout.clone();
@@ -1149,12 +1149,33 @@ impl Run {
         Ok(())
     }
 
-    /// The join's second half ([`Run::request`]'s): his minion activated.
+    /// The join's second half ([`Run::request`]'s): his figure's saved hat
+    /// into his slot first, stepping while it loads (openspec AS.2686, as
+    /// the TV's join holds), then his minion activated.
     pub fn activate(&mut self) -> Result<(), Halt> {
+        self.hat_before_spawn()?;
         let hero = self.hero;
         let minion = self.with_host(|vm, host| scripts::join_activate(vm, host, hero))?;
         self.minion = Some(minion);
         Ok(())
+    }
+
+    /// His figure's saved hat loaded into his slot before his spawn, as
+    /// the TV's join does (openspec AS.2686): stepped while it loads, up to
+    /// the TV's own cap. The steps it took.
+    pub fn hat_before_spawn(&mut self) -> Result<u32, Halt> {
+        let Some(tag) = self.figure else {
+            return Ok(0);
+        };
+        for waited in 0..guacamole::treasure::HAT_BEFORE_SPAWN_STEPS {
+            if self
+                .with_host(|vm, host| guacamole::treasure::load_hat_before_spawn(vm, host, tag))?
+            {
+                return Ok(waited);
+            }
+            self.step()?;
+        }
+        Ok(guacamole::treasure::HAT_BEFORE_SPAWN_STEPS)
     }
 
     /// The TV's join (openspec AH.224, AS.218): the tag and the request as
@@ -1177,6 +1198,7 @@ impl Run {
         let unit = self.unit;
         self.with_host(|vm, host| scripts::join_request(vm, host, &files, unit, &handles))?;
         self.step()?;
+        self.hat_before_spawn()?;
         let hero = self.hero;
         let entry = self.with_host(|vm, host| scripts::join_enter(vm, host, hero, true))?;
         Ok(match entry {
@@ -2446,6 +2468,7 @@ pub fn row_after(sent: &[Values]) -> FigureProgress {
                     playtime_secs: v.playtime_secs,
                     generation: fresh.progress.generation,
                 },
+                (v.hat != 0).then_some(v.hat),
             );
         }
         drainer.drain().await;
