@@ -1504,16 +1504,31 @@ fn a_value_cell_beneath_an_empty_object_cell_is_kept() {
     let mut c = Config::new(Mode::Strict);
     c.members
         .value_cell("test", "effect", MemberSpec::new(Kind::Reference, 0.0, 0.0))
-        .value_cell("testeffect", "level", MemberSpec::new(Kind::Float, 0.0, 100.0));
+        .value_cell(
+            "testeffect",
+            "level",
+            MemberSpec::new(Kind::Float, 0.0, 100.0),
+        );
     let (vm, id) = run(&p, c, 1);
     assert_eq!(vm.local(id, "back"), Some(Value::Float(60.0)), "read back");
-    assert_eq!(vm.local(id, "other"), Some(Value::Int(7)), "ran on past the drop");
+    assert_eq!(
+        vm.local(id, "other"),
+        Some(Value::Int(7)),
+        "ran on past the drop"
+    );
     let (effect, level) = (
         MemberId::named("test", "effect"),
         MemberId::named("testeffect", "level"),
     );
-    assert_eq!(vm.value_cell_beneath(effect, level), Some(Value::Float(60.0)));
-    assert_eq!(vm.value_cell(None, effect), Some(Value::Null), "the effect still names nothing");
+    assert_eq!(
+        vm.value_cell_beneath(effect, level),
+        Some(Value::Float(60.0))
+    );
+    assert_eq!(
+        vm.value_cell(None, effect),
+        Some(Value::Null),
+        "the effect still names nothing"
+    );
 }
 
 #[test]

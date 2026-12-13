@@ -512,7 +512,10 @@ fn level_210s_drain_is_set_by_the_opening_and_slid_away_by_the_first_post() {
     let mut stops = Vec::new();
     let mut run = joined_210(&mut stops);
     let start = guacamole::viewport::drain(&run.vm);
-    assert!((start - 0.6).abs() < 1e-4, "set as the opening begins: {start}");
+    assert!(
+        (start - 0.6).abs() < 1e-4,
+        "set as the opening begins: {start}"
+    );
     let o = opening(&mut run, &mut stops, true, &mut |_, _| {});
     assert!(o.ended.is_some(), "the opening ends");
     let flat = guacamole::viewport::drain(&run.vm);

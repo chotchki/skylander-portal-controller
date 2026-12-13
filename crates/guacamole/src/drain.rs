@@ -24,10 +24,8 @@ pub(crate) struct DrainPlugin;
 
 impl Plugin for DrainPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Drain>().add_systems(
-            Update,
-            (read_drain, drain_view).chain().after(PlaySystems),
-        );
+        app.init_resource::<Drain>()
+            .add_systems(Update, (read_drain, drain_view).chain().after(PlaySystems));
     }
 }
 

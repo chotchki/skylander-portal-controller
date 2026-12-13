@@ -4861,7 +4861,10 @@ mod tests {
             ("percent", Kind::Float, Place::ValueCell)
         );
         assert_eq!(convert(&r.spec(), Value::Int(60)), Some(Value::Float(60.0)));
-        assert_eq!(convert(&r.spec(), Value::Int(900)), Some(Value::Float(100.0)));
+        assert_eq!(
+            convert(&r.spec(), Value::Int(900)),
+            Some(Value::Float(100.0))
+        );
         assert_eq!(convert(&r.spec(), Value::Int(-5)), Some(Value::Float(0.0)));
     }
 
