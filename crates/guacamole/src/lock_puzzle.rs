@@ -123,6 +123,9 @@ pub struct Live {
     /// its camera in) would drop the board under it and leave it waiting on
     /// that control for good, its talk gone.
     pub taken: bool,
+    /// Whether the board's hold on the minions and the enemies is on
+    /// ([`board_holds`]): set once the lock has taken control.
+    pub held: bool,
     /// The puzzle's string, by its object's name (for the log; its text
     /// is never kept).
     pub name: Option<String>,
@@ -146,6 +149,12 @@ pub struct LockPuzzles {
     /// players' minions and the level's enemies as they stood, released at
     /// the board's end.
     pub holding: Vec<Value>,
+    /// The board's player's creature info and the `invulnerable` it had
+    /// before the board shielded him ([`shield`]), given back at its end.
+    pub shielded: Option<(Value, Value)>,
+    /// The board's player as its hold found him: watched while it's up, so a
+    /// board whose player has gone quits.
+    pub player: Option<Handle>,
 }
 
 impl LockPuzzles {
@@ -359,6 +368,43 @@ pub fn board_holds(vm: &Vm) -> Vec<Value> {
     out
 }
 
+/// A creature's description in `combat control data`'s list, as the
+/// scripts' own `Combat - Set Creature State` finds it (its `creature`).
+fn description_of(vm: &Vm, creature: Value) -> Option<Value> {
+    let g = vm.program().global_named("combat control data")?;
+    let ccd = vm.global_peek(g)?;
+    let list = vm.set(vm.field(ccd, "creature descriptions")?)?;
+    list.iter()
+        .copied()
+        .find(|d| vm.field(*d, "creature").map(|c| vm.value(c)) == Some(creature))
+}
+
+/// The minion of the player who talked to `lock` (its `player activating
+/// lock`: 1 the second player's, anything else the first's), if one is
+/// joined.
+fn board_player(vm: &Vm, lock: Option<Handle>) -> Option<Value> {
+    let second = lock
+        .and_then(|h| vm.placement_of(h))
+        .and_then(|id| vm.local(id, "player activating lock"))
+        .and_then(|v| vm.value(v).as_i32())
+        == Some(1);
+    let g = vm.program().global_named(PLAYERS[usize::from(second)])?;
+    Some(vm.value(vm.global_peek(g)?)).filter(|v| *v != Value::Null)
+}
+
+/// The board's player kept from every hurt while it's up (openspec
+/// AS.2880): in the original his figure has left the field for the
+/// board's own actor (`Portal - Load Replacement Character Stream`'s exit),
+/// so nothing there can reach him; ours stays where he talked, so his
+/// creature info's `invulnerable` is up, as the lock's own cutscene leaves
+/// it the moment before. Returns his creature info and what it held.
+fn shield(vm: &mut Vm, player: Value) -> Option<(Value, Value)> {
+    let info = vm.field(description_of(vm, player)?, "creature info")?;
+    let before = vm.value(vm.field(info, "invulnerable")?);
+    vm.set_field(info, "invulnerable", Value::Int(1))
+        .then_some((info, before))
+}
+
 /// `state` set on each of `held` by the scripts' own `Combat - Set Creature
 /// State` (state -1, no magnitude, no duration), in the game systems' name:
 /// the board's hold ([`UNDER_DESIGNER_CONTROL`]) or its release
@@ -454,15 +500,10 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
             phase,
             lock: None,
             taken: false,
+            held: false,
             name,
         });
-        // The board's mechanics hold the minions and the enemies while it's
-        // up (openspec AS.2880).
-        let held = board_holds(vm);
-        set_state(vm, host, &held, UNDER_DESIGNER_CONTROL)?;
-        host.world.lock_puzzles.holding = held;
     }
-    let world = &mut *host.world;
     let Some(live) = world.lock_puzzles.live.as_ref() else {
         return Ok(());
     };
@@ -472,9 +513,53 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
             l.lock = lock;
         }
     }
+    // The board's mechanics hold the minions and the enemies while it's up
+    // (openspec AS.2880), from when its actor would be there to take: the
+    // lock's take of control. Held at the start, the lock's own cutscene
+    // end, at its camera pull's close, would clear them again at once.
+    if world
+        .lock_puzzles
+        .live
+        .as_ref()
+        .is_some_and(|l| l.taken && !l.held)
+    {
+        let held = board_holds(vm);
+        set_state(vm, host, &held, UNDER_DESIGNER_CONTROL)?;
+        let lock = host.world.lock_puzzles.live.as_ref().and_then(|l| l.lock);
+        let player = board_player(vm, lock);
+        host.world.lock_puzzles.shielded = player.and_then(|p| shield(vm, p));
+        host.world.lock_puzzles.player = match player {
+            Some(Value::Entity(h)) => Some(h),
+            _ => None,
+        };
+        host.world.lock_puzzles.holding = held;
+        if let Some(l) = &mut host.world.lock_puzzles.live {
+            l.held = true;
+        }
+    }
+    // The shield kept up while the board is, whatever the step wrote.
+    if let Some((info, _)) = host.world.lock_puzzles.shielded {
+        vm.set_field(info, "invulnerable", Value::Int(1));
+    }
+    // A board whose player has gone (his minion off, or removed: a fall
+    // by some path the shield doesn't cover) quits, so no board stands
+    // over nobody and the level's defeat runs as anywhere.
+    let gone = host.world.lock_puzzles.live.is_some()
+        && host.world.lock_puzzles.player.is_some_and(|h| {
+            host.world.actor(h).is_none_or(|a| a.removed)
+                || vm.placement_of(h).is_none_or(|id| vm.removed(id))
+        });
+    let world = &mut *host.world;
     let Some(live) = &mut world.lock_puzzles.live else {
         return Ok(());
     };
+    if gone && matches!(live.phase, Phase::Playing | Phase::Rating(_)) {
+        tracing::info!(
+            puzzle = live.name.as_deref().unwrap_or("?"),
+            "a lock's board's player has gone: quit"
+        );
+        live.phase = Phase::Quit;
+    }
     let end = match &mut live.phase {
         Phase::Playing => None,
         Phase::Rating(0) => Some(WON),
@@ -503,6 +588,10 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
         world.lock_puzzles.live = None;
         // Its win and its shutdown let them go (openspec AS.2880).
         let held = std::mem::take(&mut world.lock_puzzles.holding);
+        world.lock_puzzles.player = None;
+        if let Some((info, before)) = world.lock_puzzles.shielded.take() {
+            vm.set_field(info, "invulnerable", before);
+        }
         set_state(vm, host, &held, CLEAR_STATE)?;
         if let Some(gs) = running(vm, host.world, GAME_SYSTEMS_SCRIPT) {
             let args: Vec<(&str, Value)> = SHOW_AGAIN
@@ -545,6 +634,7 @@ mod tests {
             phase: Phase::Playing,
             lock: Some(7),
             taken: true,
+            held: false,
             name: None,
         });
         l
