@@ -53,9 +53,11 @@ fuzz_target!(|data: &[u8]| {
         }
     };
     let (width, height) = (h.width() as usize, h.height() as usize);
-    let mut budget = match h.family() {
-        Family::Bink1 => video1::heap_bound(&h),
-        Family::Bink2 => video2::heap_bound(width, height),
+    let mut budget = match (h.family(), h.revision()) {
+        (Family::Bink1, _) => video1::heap_bound(&h),
+        // Revision `f`'s own bound, as the video2 target holds it (AW.296).
+        (Family::Bink2, b'f') => video2::revf::heap_bound(width, height),
+        (Family::Bink2, _) => video2::heap_bound(width, height),
     };
     let entry = size_of::<(usize, Box<dyn AudioDecoder>)>()
         + size_of::<Option<guac_bink::AudioPacket<'_>>>();

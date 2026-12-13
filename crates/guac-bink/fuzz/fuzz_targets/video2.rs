@@ -5,19 +5,15 @@
 //! any video flags, the rest as packets through `video::open` and the
 //! `VideoDecoder` trait with the keyframe bits the input gives
 //! (`common/input.rs` has the layout, `common/video.rs` the pass and what it
-//! asserts). The bound is `video2::heap_bound`, and no decode allocates once
-//! two frames have decoded. Two, not the one the decoder's docs promise
-//! ("allocated on its first frame"): the record of a frame's slice bits is
-//! a pair swapped on each frame, and the second of the pair takes its
-//! capacity on the second decoded frame (AW.241). 1 once that is fixed.
-//!
-//! Revision `f` decodes here through the same pass (AW.14), held to the same
-//! bound, which covers `revf::heap_bound`: both size the picture by the one
-//! `Geometry`, and `revf`'s counts 32 bytes a macroblock where this counts
-//! 64. On its seeds `f` allocates nothing after its first decoded frame, so
-//! the two is `g` and `i`'s (AW.241).
+//! asserts). Each revision is held to its own decoder's bound:
+//! `video2::heap_bound` for `g` and `i`, `revf::heap_bound` for `f`, which
+//! counts 32 bytes a macroblock where `video2`'s counts 64. No decode
+//! allocates once one frame has decoded, as the decoders' docs promise
+//! ("allocated on its first frame"): the frame record's pair is sized on the
+//! first decode since AW.241.
 
-use guac_bink::{Header, video2};
+use guac_bink::Header;
+use guac_bink::video2::{self, revf};
 use libfuzzer_sys::fuzz_target;
 
 #[path = "../common/heap.rs"]
@@ -31,6 +27,10 @@ fuzz_target!(|data: &[u8]| {
     let input = input::Video::read2(data);
     let file = input::header(input.magic, input.width, input.height, input.flags, &[]);
     let h = Header::read(&file, file.len() as u64).expect("the built header reads");
-    let bound = video2::heap_bound(input.width as usize, input.height as usize);
-    pass::run(&h, input.packets, bound, 2);
+    let (w, ht) = (input.width as usize, input.height as usize);
+    let bound = match input.magic[3] {
+        b'f' => revf::heap_bound(w, ht),
+        _ => video2::heap_bound(w, ht),
+    };
+    pass::run(&h, input.packets, bound, 1);
 });

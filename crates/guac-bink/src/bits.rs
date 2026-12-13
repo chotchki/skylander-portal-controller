@@ -72,7 +72,8 @@ impl<'a> BitReader<'a> {
         let byte = (self.pos / 8) as usize;
         let shift = (self.pos % 8) as u32;
         // A fixed 8-byte copy while 8 bytes remain: no run-time length, so no
-        // memcpy call a read (AW.260). The packet's last 7 bytes pad.
+        // memcpy call on that path (AW.260). The packet's last 7 bytes take
+        // `tail`'s padded copy, whose run-time length still calls memcpy.
         let word = match self.data.get(byte..).and_then(<[u8]>::first_chunk::<8>) {
             Some(w) => *w,
             None => self.tail(byte),

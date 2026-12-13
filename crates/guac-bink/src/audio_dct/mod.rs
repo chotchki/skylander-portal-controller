@@ -432,7 +432,11 @@ impl Decoder {
     }
 
     /// After a seek or any other jump in the packet sequence (section 8): the
-    /// next block passes through unfaded, and the stated count restarts.
+    /// first-block flag set, so the next block passes through unfaded, and
+    /// the stated count restarts. The tails stay as they are: the caller
+    /// primes them by decoding the packet before the one holding the target
+    /// sample and throwing its samples away (section 8, After a seek, and
+    /// [`crate::audio::AudioDecoder::reset`]).
     pub fn reset(&mut self) {
         self.first = true;
         self.stated = 0;

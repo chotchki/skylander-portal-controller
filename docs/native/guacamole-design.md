@@ -2260,15 +2260,21 @@ index, so an 80 MB cinematic streams. File by file: [`guacamole-crate-map.md`](g
   change's design decision 10).
 - Sound: a track ends at the lesser of the movie's length and its packets' decoded sum, nothing padded,
   where RAD's converter ends one (AW.59, AW.156); on every disc track the length is the lesser, by 1 or 2
-  samples on 168. The transform's cos and sin tables come from the platform's libm, so an x86-64 build
-  differs from an aarch64 one in a float's last bit on some tracks, inside the pass, until AW.172.
-- Speed on one thread under `--profile disc`, measured at (the M3 Max, with the 1-minute load): Bink 1 at
-  1280 by 720, Giants' `eruptor.mov` 1.58 to 1.68 ms a frame mean and `fmv01.mov` 1.87 to 1.98 (load 6.9
-  to 16; AW.10, AW.23); Bink 2 `i` at 1024 by 576 1.87, `g` at 1040 by 620 2.42, `g` and `i` at 1280 by
-  720 2.51 to 2.75 (load 27 to 29; AW.12); `f` at 1280 by 704 2.75 to 2.95 (load 1.7 to 9.0; AW.20's `f`
-  rows); against a frame's 33.4 ms. Sound decodes about 500 times real time (load 10; AW.9), and `to_rgba`
-  takes 0.57 to 0.64 ms median a 1280 by 720 frame (load 9.6 to 27; AW.17). AW.20's table and AW.170's
-  performance pass move these.
+  samples on 168. The transform's cos and sin and section 2's `Q` are [audio.md](bink/audio.md)'s
+  constants, built from IEEE add, subtract, multiply and divide alone, no libm and no fused multiply-add
+  ([`audio_dct/exact.rs`](../../crates/guac-bink/src/audio_dct/exact.rs), AW.172), so every track decodes
+  to the same bits on aarch64 and x86-64: 263 tracks hashed equal under Rosetta 2 at the default CPU, the
+  Windows target's features and `x86-64-v3` (AW.23's merge-6 note); a Windows build itself is the
+  bring-up's to check.
+- Speed, AW.20's table (the shipping crate on one thread, mean ms a frame over whole files, the M3 Max at
+  a 1-minute load of 1.1 to 3.1, 2026-12-12, after AW.170's pass): under `--profile disc` Bink 1 at 1280
+  by 720 Giants' `eruptor.mov` 1.155 and `fmv01.mov` 1.344; Bink 2 `i` at 1024 by 576 1.215 and at 1280
+  by 720 1.486, `g` at 1040 by 620 1.465 and at 1280 by 720 1.552, `f` at 1280 by 704 1.842 to 1.848 and
+  at 1024 by 608 1.057; every family under 2 under `release` (`fmv12a` 1.943 the most) and under 3 in
+  dev, against a frame's 33.4 ms. Sound decodes `fmv01.mov`'s 13 tracks in 2.805 s, about 1,180 times
+  real time, and `to_rgba` takes 0.544 ms a 1280 by 720 frame limited and 0.560 full. The 95th
+  percentiles, the reference decoders' times and the x86-64 ratios are in AW.20's table; every number is
+  the Mac's, and the 5800X3D's are the bring-up's (the change's design decision 9).
 - `guac-extract bink info <movie>` prints the header and writes nothing. `guac-extract bink convert <movie>
   [--video <y4m>] [--audio <wav>] [--track <id>]` writes Y4M (the rate as its exact fraction, 4:2:0,
   centred chroma, the range tag) and a 16-bit WAV of the track asked for by id, one frame in memory at a
@@ -2314,11 +2320,12 @@ on Bevy 0.9-0.19, the newest on FFmpeg). Measured on the M3 Max with the display
 - Nothing at runtime but the binary: OpenH264 links statically and symphonia is pure Rust. Building
   OpenH264 from source forgoes Cisco's patent coverage, which covers only Cisco's own binaries.
 
-AW gave guacamole a decoder of its own (guac-bink and the bink verbs, above): on one thread Giants'
-`eruptor.mov`, an intro, takes 1.58 to 1.68 ms a frame (the cinematic `fmv01.mov` 1.87 to 1.98) plus 0.57
-to 0.64 ms to RGBA, against openh264's 2.0-2.4 plus 1.1-1.4 on the intros' transcoded copies here, with no
-transcode and no ffmpeg behind it. The player doesn't take it yet: its `intro-decode` thread still
-decodes the transcoded H.264 until the backlog's player line moves it onto `guac-bink`.
+AW gave guacamole a decoder of its own (guac-bink and the bink verbs, above): on one thread under
+`--profile disc` Giants' `eruptor.mov`, an intro, takes 1.155 ms a frame mean (the cinematic `fmv01.mov`
+1.344) plus 0.544 to 0.560 ms to RGBA (AW.20's table, load 1.1 to 3.1), against openh264's 2.0-2.4 plus
+1.1-1.4, AB.7's means over the 48 intros' transcoded copies, with no transcode and no ffmpeg behind it.
+The player doesn't take it yet: its `intro-decode` thread still decodes the transcoded H.264 until the
+backlog's player line moves it onto `guac-bink`.
 
 ### First run and intros in guacamole (AB.9, AB.10, AB.20, AB.21)
 
@@ -3230,7 +3237,7 @@ Ranked by how much each could move the plan, each with the experiment that answe
 | RPCS3 run-to-run divergence | decides whether the oracle can be a test at all, and how loose the tolerances get | MEASURED 2026-10-19 (AF.11, AF.12): exact only for what doesn't integrate host time (a still hero and camera to F0 + 7,200, the game's frame count, the state at F0); a walk agrees to 2 cm for 60 flips, then splits at the level's branches; the RNG parts within 60 flips; pausing to observe moves the run. Tolerances calibrated on it pass their own leave-one-out and catch a push moved 2 flips (The oracle) | done, AF (the HTPC's runs: the Windows/HTPC bring-up) |
 | A tagged MSI reinstalls the product from current source | the kids' other five games run on it. (Guacamole tables in its `db.sqlite` were the old risk here; `guacamole`'s own database resolves that one by design.) | AA's split lands as moves only and passes the product's e2e suite on the Mac at its pre-AA count before any native code; the bring-up runs the HTPC live smoke and checks the installed product from the MSI | AA, then the Windows/HTPC bring-up and every tagged release |
 | How much of Giants is script data | sizes the VM vs the native built-ins | RETIRED 2026-10-18: the whole-disc census (Giants in detail, tfbScript) confirmed the Wii offsets on PS3 and sized the built-ins as 414 engine members in 66 namespaces; `OpFlowBuiltInBehavior` was the wrong yardstick | done, before AJ |
-| Bevy video playback | M0 depends on it, Bevy has no video player | RETIRED 2026-10-18: AB.7's spike picked openh264 (2.0-2.4 ms a frame against 33.4, an upload under 1 ms on average, A/V drift under 0.06 of a frame), AB.10 plays intros full screen against the audio clock and AB.20 heard Eruptor's through the Mac's speakers (The extractor). The later games' Bink 2, which no ffmpeg decodes, MEASURED 2026-12-11: AW's own decoder, `guac-bink`, decodes all 495 movies on the six discs, Bink 1 byte for byte with FFmpeg and Bink 2 pixel for pixel with RAD wherever RAD judged, at 1.6 to 3.0 ms a frame on one thread on the Mac (guac-bink and the bink verbs). Still unmeasured: decode on the HTPC CPU, now `guac-bink`'s (the bring-up), lip sync over HDMI (the TV pass in the backlog) and the player on `guac-bink` (the backlog's player line) | done, AB and AW |
+| Bevy video playback | M0 depends on it, Bevy has no video player | RETIRED 2026-10-18: AB.7's spike picked openh264 (2.0-2.4 ms a frame against 33.4, an upload under 1 ms on average, A/V drift under 0.06 of a frame), AB.10 plays intros full screen against the audio clock and AB.20 heard Eruptor's through the Mac's speakers (The extractor). The later games' Bink 2, which no ffmpeg decodes, MEASURED 2026-12-11: AW's own decoder, `guac-bink`, decodes all 495 movies on the six discs, Bink 1 byte for byte with FFmpeg and Bink 2 pixel for pixel with RAD wherever RAD judged, at 1.06 to 1.85 ms a frame mean on one thread under `--profile disc` on the Mac (AW.20's table, 2026-12-12: `fmv02` at 1024 by 608 1.057 to `fmv11` at 1280 by 704 1.848; under 2 under `release`, under 3 in dev; guac-bink and the bink verbs). Still unmeasured: decode on the HTPC CPU, now `guac-bink`'s (the bring-up), lip sync over HDMI (the TV pass in the backlog) and the player on `guac-bink` (the backlog's player line) | done, AB and AW |
 | Embedding the server in a Bevy app | the bootstrap was eframe-shaped | RETIRED 2026-10-18: AA.2 lifted it into `guac_server::boot`, `guacamole` boots it from Bevy with the native driver (AA.6) and the product's phone e2e on the Mac passes every test that passed at the pre-AA base (AA.10: 32 of 35, the 3 failures the base's) | done, AA |
 | The Mac's renderer floor | the Enhanced stack at the TV's resolution with no temporal upscaler, plus synchronous pipeline compiles | a Bevy scene with CSM, SSAO, TAA and bloom at the TV's resolution on the M3 Max, GPU timings from `RenderDiagnosticsPlugin`, pipelines pre-warmed at load | AE |
 | HTPC performance floor | 4K on a 2080 Ti with the Enhanced stack | the same scene at 4K on the 2080 Ti, DLSS on Vulkan | the Windows/HTPC bring-up (backlog) |

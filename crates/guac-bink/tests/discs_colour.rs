@@ -74,8 +74,9 @@ const WANTED: [Wanted; 3] = [
         keyframes_only: false,
     },
     // Swap Force: an unflagged KB2f, limited, keyframes only (the open
-    // reference equals the page on this file's keyframes, none of video2f.md
-    // 11's 16, and leaves RAD on every inter frame): frame 0 alone, a run of one
+    // reference equals the page on all 13 of this file's keyframes, none of
+    // video2f.md 11's 16, and on none of its 322 inter frames, the README's
+    // count): frame 0 alone, a run of one
     // (rad-frames.sh takes one since AW.111), then keyframes 11 and 12.
     Wanted {
         rel: "PS3_GAME/USRDIR/archives/soul_gem_ninjini_mix_360.bk2",

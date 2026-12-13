@@ -56,8 +56,9 @@ pub fn mb_type(r: &mut Reader<'_>) -> MbType {
 }
 
 /// Section 5.1: a luma CBP against its history `prev`. Bit k: block k has
-/// AC; bit 16 + k: block k reads the codebook-1 tables. "Each set bit j" is
-/// the bit itself, ORed into the mask.
+/// AC; bit 16 + k: block k reads the codebook-1 tables. In the codebook loop
+/// `j` is a set bit's VALUE (1, 2, 4 or 8), as the patch's loop runs it
+/// (video2f.md 5.1): `h |= j` sets that very bit and `h &= m` keeps it.
 pub fn luma_cbp(r: &mut Reader<'_>, prev: u32) -> u32 {
     let lo = if r.bit() {
         if r.bit() {
@@ -98,7 +99,8 @@ pub fn luma_cbp(r: &mut Reader<'_>, prev: u32) -> u32 {
     lo | (hi << 16)
 }
 
-/// Section 5.2: a chroma CBP against its history.
+/// Section 5.2: a chroma CBP against its history; `j` in the codebook loop
+/// is a set bit's value, as in [`luma_cbp`] (5.1).
 pub fn chroma_cbp(r: &mut Reader<'_>, prev: u32) -> u32 {
     let lo = if r.bit() {
         if r.bit() {

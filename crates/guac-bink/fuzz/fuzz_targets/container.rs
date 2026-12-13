@@ -13,10 +13,17 @@
 //! inside the file and under `longest_frame`, and once one is cut off every
 //! later one is; a split covers its frame exactly, refuses a byte more or
 //! less naming the frame, and holds one entry a track.
+//!
+//! The prefix path, `Header::split_audio` (AW.296), at every prefix length of
+//! each held frame and on the pull walk from the length `first` picks: an ask
+//! names the frame and lies past the prefix, inside the frame and, when the
+//! frame splits, inside its audio part, one ask a packet at most; a refusal
+//! allocates nothing and equals `split_frame`'s; an answer equals
+//! `split_frame`'s audio packets and where its video starts.
 
 use std::mem::size_of;
 
-use guac_bink::{AudioPacket, FrameEntry, Header, Kind};
+use guac_bink::{AudioPacket, Error, FrameEntry, FrameParts, Header, Kind};
 use libfuzzer_sys::fuzz_target;
 
 #[path = "../common/heap.rs"]
@@ -25,6 +32,67 @@ mod heap;
 mod input;
 
 use heap::Span;
+
+/// `split_audio` of frame `i` from its first `n` bytes against the whole
+/// frame's split; answers the ask, if it asked.
+fn prefix_of(
+    h: &Header,
+    i: u32,
+    frame: &[u8],
+    n: usize,
+    whole: &Result<FrameParts<'_>, Error>,
+) -> Option<usize> {
+    let entry = size_of::<Option<AudioPacket<'_>>>();
+    let span = Span::start();
+    let got = h.split_audio(i, &frame[..n]);
+    let seen = span.end();
+    match got {
+        Ok(a) => {
+            let Ok(parts) = whole else {
+                panic!("frame {i}: a {n}-byte prefix split where the frame refused")
+            };
+            assert!(
+                seen.peak <= entry * h.tracks().len(),
+                "{} heap bytes",
+                seen.peak
+            );
+            assert_eq!(
+                a.audio_packets(),
+                parts.audio_packets(),
+                "frame {i}, {n} bytes"
+            );
+            assert_eq!(
+                a.video_at(),
+                frame.len() - parts.video().len(),
+                "frame {i}, {n} bytes"
+            );
+            assert!(n >= a.video_at(), "frame {i}: answered from {n} bytes");
+            None
+        }
+        Err(e) => {
+            assert_eq!(seen.peak, 0, "allocated, then answered {e}");
+            let Some(total) = e.needs_more_of_frame() else {
+                assert_eq!(Err(&e), whole.as_ref().map(|_| ()), "frame {i}, {n} bytes");
+                return None;
+            };
+            let total = total as usize;
+            assert_eq!((e.frame(), e.needs_more()), (Some(i), None), "{e}");
+            assert!(
+                total > n && total <= frame.len(),
+                "asked {total} holding {n} of {}",
+                frame.len()
+            );
+            if let Ok(parts) = whole {
+                let audio = frame.len() - parts.video().len();
+                assert!(
+                    total <= audio,
+                    "asked {total} past the {audio}-byte audio part"
+                );
+            }
+            Some(total)
+        }
+    }
+}
 
 fuzz_target!(|data: &[u8]| {
     let input = input::Container::read(data);
@@ -131,7 +199,7 @@ fuzz_target!(|data: &[u8]| {
         let span = Span::start();
         let split = h.split_frame(i, frame);
         let seen = span.end();
-        match split {
+        match &split {
             Ok(parts) => {
                 assert!(
                     seen.peak <= entry * h.tracks().len(),
@@ -164,6 +232,24 @@ fuzz_target!(|data: &[u8]| {
         if end < held.len() {
             let long = h.split_frame(i, &held[start..end + 1]).unwrap_err();
             assert!(matches!(long.kind(), Kind::Inconsistent(_)) && long.frame() == Some(i));
+            let long = h.split_audio(i, &held[start..end + 1]).unwrap_err();
+            assert!(matches!(long.kind(), Kind::Inconsistent(_)) && long.frame() == Some(i));
+        }
+
+        // The prefix path: every length, then a caller's pull walk.
+        for n in 0..=frame.len() {
+            prefix_of(&h, i, frame, n, &split);
+        }
+        let mut n = usize::from(input.first) % (frame.len() + 1);
+        let mut frame_asks = 0;
+        while let Some(total) = prefix_of(&h, i, frame, n, &split) {
+            frame_asks += 1;
+            assert!(
+                frame_asks <= h.tracks().len() + 1,
+                "frame {i}: {frame_asks} asks for {} tracks",
+                h.tracks().len()
+            );
+            n = total;
         }
     }
 });

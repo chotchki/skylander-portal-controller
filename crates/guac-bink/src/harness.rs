@@ -333,9 +333,11 @@ pub enum NoMeasure {
     /// [`Ours::Shipping`] on `g` or `i`: the reference's V14 and V18 faults
     /// act on our side's rules (V15 counts the files).
     Shipping,
-    /// Revision `f`, by either decoder: the reference leaves RAD on every
-    /// inter frame and, a level now and then, on 16 of the discs' 149
-    /// keyframes (video2f.md 11), so no `f` frame is held to it.
+    /// Revision `f`, by either decoder, so no `f` frame is held to the
+    /// reference: its faults (video2f.md 11) leave it equal to our decode
+    /// (RAD's on every `f` frame) on 1,240 of the discs' 19,767 inter frames,
+    /// 1,195 in the six placeholders and 45 before a run's first difference
+    /// (the bink README's count), and on 133 of the 149 keyframes.
     RevisionF,
     /// A Bink 2 revision other than `f`, `g` and `i`: the container refuses
     /// one first, so only a test's [`MovieInfo`] meets this.

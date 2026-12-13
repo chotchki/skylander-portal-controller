@@ -567,25 +567,46 @@ fn a_track_is_taken_by_its_id_wherever_it_sits() {
     }
 }
 
-/// container.md, Header (restated 2026-12-11): asked for an id two tracks
-/// carry, the first in header order is taken and the file isn't refused.
+/// container.md, Header (restated 2026-12-11, pinned at AW.171): asked for an
+/// id two tracks carry, the first in header order is taken (RAD's DLL's rule;
+/// RAD's converter takes the last) and the file isn't refused. Ids 4, 0, 0;
+/// 0, 0; and 0, 0, 7, where 7 still takes its own; each track a tone of its
+/// own, so the last id-0 track is plainly another sound.
 #[test]
 fn a_repeated_id_takes_the_first_track_in_header_order() {
-    let tracks = [
-        T::new(4, MONO, 48_000, 0, &[2, 1]),
-        T::new(0, STEREO, 48_000, 2, &[2, 1]),
-        T::new(0, STEREO, 48_000, -3, &[2, 1]),
-    ];
-    let bytes = movie(&tracks, 2, (30, 1));
-    let (first, second) = (own_samples(&bytes, 1).0, own_samples(&bytes, 2).0);
-    assert!(
-        first[..6_400] != second[..6_400],
-        "the two id-0 tracks decode alike"
-    );
-    let (r, _, wav) = convert_mem(&bytes, want_all(Some(0)));
-    let t = r.unwrap().audio.unwrap();
-    assert_eq!((t.id, t.position), (0, 1));
-    assert_eq!(wav_read(&wav).2, &first[..3_200 * 2]);
+    for ids in [&[4u32, 0, 0][..], &[0, 0], &[0, 0, 7]] {
+        let tones = [(MONO, 0), (STEREO, 2), (STEREO, -3)];
+        let tracks: Vec<T> = ids
+            .iter()
+            .zip(tones)
+            .map(|(&id, (flags, tone))| T::new(id, flags, 48_000, tone, &[2, 1]))
+            .collect();
+        let bytes = movie(&tracks, 2, (30, 1));
+        let first = ids.iter().position(|&id| id == 0).unwrap();
+        let own: Vec<Vec<i16>> = (0..ids.len()).map(|k| own_samples(&bytes, k).0).collect();
+        // 2 frames at 30 fps end at 3,200 samples a channel.
+        let n = 3_200 * tracks[first].params().channels();
+        for (k, o) in own.iter().enumerate() {
+            if k != first && ids[k] == 0 {
+                let apart = o
+                    .iter()
+                    .zip(&own[first])
+                    .map(|(&a, &b)| (i32::from(a) - i32::from(b)).unsigned_abs());
+                assert!(
+                    apart.max() > Some(100),
+                    "{ids:?}: the id-0 tracks sound alike"
+                );
+            }
+        }
+        let (r, _, wav) = convert_mem(&bytes, want_all(Some(0)));
+        let t = r.unwrap().audio.unwrap();
+        assert_eq!((t.id, t.position), (0, first), "{ids:?}");
+        assert_eq!(wav_read(&wav).2, &own[first][..n], "{ids:?}");
+        if let Some(seven) = ids.iter().position(|&id| id == 7) {
+            let (r, _, _) = convert_mem(&bytes, want_all(Some(7)));
+            assert_eq!(r.unwrap().audio.unwrap().position, seven);
+        }
+    }
 }
 
 #[test]

@@ -501,10 +501,12 @@ fn watch_a_macroblock() {
 // ---- Revision f (openspec AW.14, AW.91's f half, AW.20's f row) -------------
 //
 // `GUAC_BINK2F_ONLY` keeps the `KB2f` files whose path holds that text. RAD is
-// the measure for `f` (design decision 5): the open reference is wrong on every
-// `f` inter frame (video2f.md 11 items 1 and 2), and on keyframes it equals a
-// decode from the page only through two test switches (items 3 and 4, F13), so
-// it is asked about keyframes alone.
+// the measure for `f` (design decision 5), so the open reference is asked about
+// keyframes alone: its residual faults (video2f.md 11 items 1 and 2) leave it
+// equal to the page's decode on 1,240 of the 19,767 inter frames (1,195 in the
+// six placeholders, 45 before a run's first difference: the bink README's
+// count), and it equals 133 of the 149 keyframes, all 149 with two test
+// switches (items 3 and 4, F13).
 
 use guac_bink::harness::judge::{JudgeOptions, JudgeOutcome, OurPlanes, judge};
 use guac_bink::video2::revf;

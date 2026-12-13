@@ -202,7 +202,11 @@ pub struct Decoder {
     ops: TransformOps,
     state: Option<Box<State>>,
     have_ref: bool,
+    /// The last decoded frame's record, and the one being written: swapped
+    /// in once both slices decode, so a refusal leaves the record whole
+    /// (AW.225), each sized for two slices on the first decode (AW.241).
     bits: FrameBits,
+    next: FrameBits,
     #[cfg(any(test, feature = "test-fixtures"))]
     stats: Option<Box<Stats>>,
 }
@@ -222,15 +226,19 @@ impl Decoder {
                 Kind::Unsupported("video flag bits video2f.md does not list"),
             ));
         }
-        if width == 0 || height == 0 || width > 4096 || height > 4096 {
-            return Err(err(
-                "picture size",
-                Kind::OutOfRange {
-                    value: i64::from(width.max(height)),
-                    min: 1,
-                    max: 4096,
-                },
-            ));
+        // container.md's sizes, each side on its own (AW.180's rule, AW.225).
+        let max = crate::container::MAX_DIMENSION;
+        for (field, v) in [("width", width), ("height", height)] {
+            if !(1..=max).contains(&v) {
+                return Err(err(
+                    field,
+                    Kind::OutOfRange {
+                        value: i64::from(v),
+                        min: 1,
+                        max: i64::from(max),
+                    },
+                ));
+            }
         }
         if !width.is_multiple_of(32) || !height.is_multiple_of(32) {
             return Err(err(
@@ -250,6 +258,7 @@ impl Decoder {
             state: None,
             have_ref: false,
             bits: FrameBits::default(),
+            next: FrameBits::default(),
             #[cfg(any(test, feature = "test-fixtures"))]
             stats: None,
         })
@@ -265,7 +274,8 @@ impl Decoder {
     }
 
     /// Where the last decoded frame's slices started and its macroblocks
-    /// ended, in bits from the packet's start.
+    /// ended, in bits from the packet's start. A refused frame leaves it as
+    /// it was.
     pub fn frame_bits(&self) -> &FrameBits {
         &self.bits
     }
@@ -330,9 +340,11 @@ impl Decoder {
             t.order = self.order;
             st.ops = self.ops;
         }
+        self.bits.make_room(2);
+        self.next.make_room(2);
         let mut r = Reader::new(packet, 64);
-        self.bits.slice_starts.clear();
-        self.bits.slice_ends.clear();
+        self.next.slice_starts.clear();
+        self.next.slice_ends.clear();
         for k in 0..2 {
             let (first, end) = (self.rows[k], self.rows[k + 1]);
             if first >= end {
@@ -345,7 +357,7 @@ impl Decoder {
             if r.pos() > r.len_bits() {
                 return Err(err("slice start", Kind::Truncated).at_bit(r.pos()));
             }
-            self.bits.slice_starts.push(r.pos());
+            self.next.slice_starts.push(r.pos());
             for y in first..end {
                 let mut row = Row::new();
                 for x in 0..geo.mbw {
@@ -365,9 +377,11 @@ impl Decoder {
                     }
                 }
             }
-            self.bits.slice_ends.push(r.pos());
+            self.next.slice_ends.push(r.pos());
         }
-        self.bits.end = r.pos();
+        self.next.end = r.pos();
+        // Every refusal is behind: the record is this frame's from here.
+        std::mem::swap(&mut self.bits, &mut self.next);
         let smoother = &t.smoother;
         // The smoother's sums, counted only while the stats are on.
         #[cfg(any(test, feature = "test-fixtures"))]

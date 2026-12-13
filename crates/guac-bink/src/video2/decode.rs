@@ -186,6 +186,16 @@ pub struct FrameBits {
     pub end: u64,
 }
 
+impl FrameBits {
+    /// Room for `slices` slices' starts and ends, so writing a frame's
+    /// record never allocates (AW.241); nothing once the room is there.
+    pub(super) fn make_room(&mut self, slices: usize) {
+        for v in [&mut self.slice_starts, &mut self.slice_ends] {
+            v.reserve_exact(slices.saturating_sub(v.len()));
+        }
+    }
+}
+
 /// The six CBP histories of a row (section 8.3), by kind.
 const IY: usize = 0;
 const IC1: usize = 1;
@@ -346,7 +356,8 @@ pub struct Decoder {
     frame_filters: bool,
     /// The last decoded frame's record, and the one being written: swapped
     /// in once a frame's slices all decode, so a refusal leaves the record
-    /// whole (no allocation a frame, a few slices' words each).
+    /// whole. Both are sized for the slice count on the first decode, a few
+    /// words each, so no later frame allocates (AW.241).
     bits: FrameBits,
     next: FrameBits,
 }
@@ -521,6 +532,9 @@ impl Decoder {
         }
         let geo = self.geo;
         let st = self.state.get_or_insert_with(|| Box::new(State::new(&geo)));
+        let slices = self.slices.len() - 1;
+        self.bits.make_room(slices);
+        self.next.make_room(slices);
         #[cfg(any(test, feature = "test-fixtures"))]
         {
             st.padding = self.padding;
@@ -553,7 +567,7 @@ impl Decoder {
         }
         self.next.slice_starts.clear();
         self.next.slice_ends.clear();
-        for k in 0..self.slices.len() - 1 {
+        for k in 0..slices {
             let (first, end) = (self.slices[k], self.slices[k + 1]);
             if first >= end {
                 // No rows: reads nothing and takes no alignment (6.3).

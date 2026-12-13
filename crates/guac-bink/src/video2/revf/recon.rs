@@ -275,19 +275,22 @@ pub fn add_block(dst: &mut [u8], stride: usize, out: &[f32; 64]) {
     }
 }
 
-/// The intra and residual stores as they were before AW.264, a sample at a
-/// time through the plane: the oracle [`put_block`] and [`add_block`] are
-/// held to (`with_add` picks the residual one).
+/// The intra and residual stores a sample at a time through the plane, as
+/// the loops ran before AW.264, with 5.8's arithmetic written out again from
+/// the page rather than called through [`put`] and [`add`] (AW.295): the
+/// oracle [`put_block`] and [`add_block`] are held to (`with_add` picks the
+/// residual one), so a change to their arithmetic fails it as a change to
+/// their rows does.
 #[cfg(test)]
 pub fn block_by_sample(dst: &mut [u8], stride: usize, out: &[f32; 64], with_add: bool) {
     for y in 0..8 {
         let line = &mut dst[y * stride..][..8];
         for (x, px) in line.iter_mut().enumerate() {
-            *px = if with_add {
-                add(*px, out[8 * y + x])
-            } else {
-                put(out[8 * y + x])
-            };
+            // 5.8: `out - 512.0` in float32 first, the prediction added for
+            // RESIDUAL, `trunc` toward zero, then `clip8`.
+            let v = out[8 * y + x] - 512.0f32;
+            let v = if with_add { f32::from(*px) + v } else { v };
+            *px = (v as i32).clamp(0, 255) as u8;
         }
     }
 }
@@ -438,7 +441,8 @@ mod tests {
     use super::*;
 
     /// AW.264: the block stores by rows give the plane the per-sample loops
-    /// gave, over 1,000,000 random blocks for each of PUT and ADD: outputs
+    /// gave, with 5.8's arithmetic of their own (AW.295), over 1,000,000
+    /// random blocks for each of PUT and ADD: outputs
     /// of any bit pattern (NaN and the infinities among them), whole
     /// numbers, samples a quarter step either side of every half from -1024
     /// to 1536 and a fixed list of edges, onto random predictions or all 0

@@ -321,6 +321,20 @@ fn bad_length_word(m: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The movie with frame 1's first audio packet running to the frame's end,
+/// so the next track's length word lies past it: the split refuses, and a
+/// short prefix's ask for the packet and that word stops at the frame's end
+/// (`split_audio`, AW.296).
+fn packet_to_the_end(m: &[u8]) -> Vec<u8> {
+    let h = Header::read(m, m.len() as u64).unwrap();
+    assert!(h.tracks().len() > 1 && h.frame_count() > 1);
+    let r = h.frame_range(1).unwrap();
+    let (at, len) = (r.start as usize, (r.end - r.start) as u32);
+    let mut out = m.to_vec();
+    out[at..at + 4].copy_from_slice(&(len - 4).to_le_bytes());
+    out
+}
+
 /// A stream with its first inter packet also sent cut in half just before
 /// it: a refusal after a decoded frame, whose trace (if it left one) the
 /// next packet shows against a decoder that never saw it.
@@ -451,7 +465,8 @@ fn main() -> std::io::Result<()> {
 
     // container: each movie whole, cut inside its last frame, and cut there
     // with the rest of its length stated as bytes the target never holds;
-    // then the refused-split movies whole.
+    // then the refused-split movies whole, and each movie of several tracks
+    // with frame 1's first packet running to the frame's end.
     let mut seeds = Vec::new();
     for m in fixture.iter().chain(&real) {
         let h = Header::read(m, m.len() as u64).unwrap();
@@ -466,6 +481,11 @@ fn main() -> std::io::Result<()> {
         ));
     }
     seeds.extend(refused.iter().map(|m| input::Container::write(0, 0, m)));
+    for m in &real {
+        if Header::read(m, m.len() as u64).unwrap().tracks().len() > 1 {
+            seeds.push(input::Container::write(0, 0, &packet_to_the_end(m)));
+        }
+    }
     let (mut read, mut splits, mut split_refused) = (0, 0, 0);
     for s in &seeds {
         let c = input::Container::read(s);

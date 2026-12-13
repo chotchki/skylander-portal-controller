@@ -1127,6 +1127,95 @@ fn a_reset_starts_unfaded_and_restarts_the_stated_count() {
     assert_eq!((boxed.channels(), boxed.sample_rate()), (2, 48_000));
 }
 
+/// audio.md section 8, After a seek, as the player's rule reads: reset (the
+/// first-block flag set), find packet `m` holding sample `s` (the last whose
+/// first sample on the clock is at most `s`), decode the packet before it
+/// and throw its samples away, then decode from `m` on and drop what comes
+/// before `s`. Answers the samples from `s` on, interleaved.
+fn after_a_seek(d: &mut Decoder, packets: &[Vec<u8>], clock: &[usize], s: usize) -> Vec<f32> {
+    d.reset();
+    let m = clock.iter().rposition(|&c| c <= s).unwrap();
+    if m > 0 {
+        decode(d, &packets[m - 1]);
+    }
+    let mut out = Vec::new();
+    for p in &packets[m..] {
+        out.extend(decode(d, p));
+    }
+    out.split_off((s - clock[m]) * d.params().channels())
+}
+
+/// AW.174: after a seek to any sample `s`, the rule in [`after_a_seek`]
+/// gives every sample from `s` on as a continuous decode gives it, bit for
+/// bit, on a built stereo track of seven packets of 4, 1, 2, 1, 1, 3 and 1
+/// blocks, each block a tone of its own. The seek points sit at a packet's
+/// first sample and inside its crossfade (where the priming packet's tail
+/// is read), inside the track's first packet (where nothing primes and the
+/// flag alone keeps the first block unfaded), inside a packet's later
+/// blocks and at the track's last sample. One decoder serves every seek,
+/// after the whole track, so a stale tail would show.
+#[test]
+fn a_seek_primed_with_the_packet_before_plays_the_continuous_decode() {
+    let p = params(48_000, STEREO);
+    let (l, ov, c) = (p.block_len(), p.overlap(), p.channels());
+    let mut salt = 0;
+    let packets: Vec<Vec<u8>> = [4, 1, 2, 1, 1, 3, 1]
+        .iter()
+        .map(|&n| {
+            let blocks: Vec<Block> = (0..n)
+                .map(|_| {
+                    salt += 1;
+                    let head = [HeadValue::new(20, 1 << 22, salt % 2 == 0), HeadValue::ZERO];
+                    tone(
+                        &p,
+                        3 + 11 * salt,
+                        5 + salt as i32 % 3,
+                        50 + salt as u8,
+                        head,
+                    )
+                })
+                .collect();
+            packet(decoded_for(&p, n), &blocks)
+        })
+        .collect();
+    let mut d = Decoder::new(p.clone());
+    let (mut whole, mut clock) = (Vec::new(), Vec::new());
+    for pk in &packets {
+        clock.push(whole.len() / c);
+        whole.extend(decode(&mut d, pk));
+    }
+    assert_eq!(clock, [0, 4 * l, 5 * l, 7 * l, 8 * l, 9 * l, 12 * l]);
+    let end = whole.len() / c;
+    let seeks = [
+        0,
+        7,
+        ov - 1,
+        ov,
+        l + 3,
+        clock[1],
+        clock[1] + 5,
+        clock[1] + ov - 1,
+        clock[1] + ov,
+        clock[2] - 1,
+        clock[3],
+        clock[3] - l + 2,
+        clock[5] + 70,
+        clock[5] + 2 * l + 1,
+        clock[6],
+        end - 1,
+    ];
+    for s in seeks {
+        let got = after_a_seek(&mut d, &packets, &clock, s);
+        let want = &whole[s * c..];
+        assert_eq!(got.len(), want.len(), "seek to {s}");
+        let unequal = got
+            .iter()
+            .zip(want)
+            .position(|(a, b)| a.to_bits() != b.to_bits());
+        assert_eq!(unequal, None, "seek to {s}: first unequal value");
+    }
+}
+
 #[test]
 fn a_refused_packet_leaves_the_state_as_it_was() {
     let p = params(48_000, STEREO);

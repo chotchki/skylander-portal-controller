@@ -359,6 +359,91 @@ fn open_refuses_alpha_other_video_flags_and_padded_sizes_by_name() {
     );
 }
 
+/// AW.180 for `f` (AW.225): width and height are refused a side at a time,
+/// each by its own field and value against container.md's 1 to 4,096, before
+/// `f`'s own multiple-of-32 rule, which keeps its name.
+#[test]
+fn a_size_out_of_range_is_refused_naming_its_side() {
+    for (w, h, field, value) in [
+        (0, 96, "width", 0),
+        (96, 0, "height", 0),
+        (0, 0, "width", 0),
+        (5000, 96, "width", 5000),
+        (96, 5000, "height", 5000),
+        (4097, 4096, "width", 4097),
+        (4096, 4097, "height", 4097),
+        (4128, 32, "width", 4128),
+    ] {
+        let Err(e) = Decoder::new(w, h, 0x10) else {
+            panic!("{w} by {h} opened")
+        };
+        assert_eq!(e.field(), field, "{w} by {h}");
+        assert_eq!(
+            e.kind(),
+            &Kind::OutOfRange {
+                value,
+                min: 1,
+                max: 4096
+            },
+            "{w} by {h}"
+        );
+    }
+    for (w, h) in [(32, 32), (4096, 4096), (32, 4096), (4096, 32)] {
+        assert!(Decoder::new(w, h, 0x10).is_ok(), "{w} by {h}");
+    }
+    let e = Decoder::new(48, 4096, 0x10)
+        .err()
+        .expect("48 needs padding");
+    assert_eq!(e.field(), "picture size");
+    assert!(matches!(e.kind(), Kind::Unsupported(w) if w.contains("multiple of 32")));
+}
+
+/// AW.181 for `f` (AW.225): a refusal inside the slices leaves
+/// [`Decoder::frame_bits`] as the last decoded frame's, never the refused
+/// frame's partial starts and ends. A keyframe then an inter frame of 64 by
+/// 96 (two slices), then each refusal after the keyframe: a cut in slice 1, a
+/// cut in slice 2 and the last macroblock's quantiser past 15.
+#[test]
+fn a_refusal_in_the_slices_keeps_the_last_decoded_record() {
+    let (w, h) = (64u32, 96u32);
+    let k1 = key(
+        w,
+        h,
+        PLAIN,
+        (0..6).map(|i| MbSpec::flat(8, i - 2, 1, -1)).collect(),
+    );
+    let inter_mbs = |last: MbSpec| {
+        let mut mbs: Vec<MbSpec> = (0..5).map(|i| residual_y(4 + i, &[i - 1; 16])).collect();
+        mbs.push(last);
+        inter(w, h, PLAIN, mbs)
+    };
+    let m1 = inter_mbs(residual_y(9, &[3; 16]));
+    let mut d = decoder(w, h);
+    d.decode_packet(&k1, true).unwrap();
+    let k1_bits = d.frame_bits().clone();
+    d.decode_packet(&m1, false).unwrap();
+    let m1_bits = d.frame_bits().clone();
+    assert_ne!(k1_bits, m1_bits);
+    assert_eq!(m1_bits.slice_starts.len(), 2, "two slices");
+    let mid = |k: usize| ((m1_bits.slice_starts[k] + m1_bits.slice_ends[k]) / 2 / 8) as usize;
+    let quantiser = inter_mbs(intra(
+        PlaneSpec::dc(8, &[0; 16]),
+        PlaneSpec::dc(16, &[0; 4]),
+        PlaneSpec::dc(8, &[0; 4]),
+    ));
+    for (bad, field) in [
+        (&m1[..mid(0)], "macroblock"),
+        (&m1[..mid(1)], "macroblock"),
+        (&quantiser[..], "quantiser"),
+    ] {
+        let mut d = decoder(w, h);
+        d.decode_packet(&k1, true).unwrap();
+        let e = d.decode_packet(bad, false).unwrap_err();
+        assert_eq!(e.field(), field);
+        assert_eq!(d.frame_bits(), &k1_bits, "{field}");
+    }
+}
+
 /// Video2.md 17's refusals: a packet under its two words, an inter frame with
 /// nothing before it, a macroblock read past the packet, a slice starting
 /// past it. Each keeps the reference: the SKIP frame after them shows the

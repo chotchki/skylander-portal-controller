@@ -11,8 +11,8 @@ use crate::error::{Error, Kind, Layer};
 /// track's packets in file order. A frame with no packet for the track is no
 /// gap, and neither is a packet the decoder refused. Any other jump (a seek, a
 /// loop back to frame 0): call [`AudioDecoder::reset`], or drop the decoder
-/// and [`open`] another; either leaves the state audio.md section 8 asks for
-/// after a jump (the first-block flag set, the tails never read).
+/// and [`open`] another, which sets the first-block flag; then prime it as
+/// audio.md section 8's After a seek says (see [`AudioDecoder::reset`]).
 pub trait AudioDecoder: Send {
     /// Decodes one packet (what [`crate::container::FrameParts::audio`] gives)
     /// and appends its samples to `out`, channels interleaved, in the reference
@@ -28,8 +28,16 @@ pub trait AudioDecoder: Send {
     /// Hz.
     fn sample_rate(&self) -> u32;
 
-    /// After a seek or any other jump in the packet sequence: the next packet
-    /// starts afresh, with no overlap from the last one decoded.
+    /// After a seek or any other jump in the packet sequence: sets the
+    /// first-block flag, so the next block passes through unfaded, and
+    /// restarts [`stated_samples`](Self::stated_samples) at 0. The priming is
+    /// the caller's (audio.md section 8, After a seek): to play from sample
+    /// `s`, find the packet `m` holding it (the last whose first sample on
+    /// the clock is at most `s`), decode the packet before `m` and throw its
+    /// samples away, which leaves the tails a continuous decode leaves, then
+    /// decode from `m` on and drop what comes before `s`. Every sample from
+    /// `s` on is then the continuous decode's, bit for bit (AW.174's tests).
+    /// With `m` the track's first packet there is nothing to prime.
     fn reset(&mut self);
 
     /// Samples a channel the packets decoded since open or the last reset

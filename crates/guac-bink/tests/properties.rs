@@ -3,7 +3,9 @@
 //! movies and every value of every audio length word of the seeds' frames.
 //! Each asserts no panic, a peak heap within the input's length plus what the
 //! header may declare, and nothing allocated before a refusal (container.md,
-//! What a reader refuses). AW.18 adds the codec layers here as they land.
+//! What a reader refuses), and holds `split_audio` at every prefix of each
+//! frame to the frame's split (AW.296). AW.18 adds the codec layers here as
+//! they land.
 //!
 //! No dependency: the cases come from a SplitMix64 seeded per test, so a
 //! failure names a case that reruns the same. The heap is measured by a
@@ -105,18 +107,25 @@ thread_local! {
     static READS: Cell<u64> = const { Cell::new(0) };
     static SPLITS_OK: Cell<u64> = const { Cell::new(0) };
     static SPLITS_REFUSED: Cell<u64> = const { Cell::new(0) };
+    static PREFIX_OK: Cell<u64> = const { Cell::new(0) };
+    static PREFIX_ASKS: Cell<u64> = const { Cell::new(0) };
+    static PREFIX_REFUSED: Cell<u64> = const { Cell::new(0) };
 }
 
 fn bump(counter: &'static LocalKey<Cell<u64>>) {
     counter.with(|c| c.set(c.get() + 1));
 }
 
-/// Headers read, frames split and frames refused, since the last [`reach`].
+/// Headers read, frames split and frames refused, and `split_audio`'s
+/// prefixes answered, asking for more and refused, since the last [`reach`].
 #[derive(Debug, Clone, Copy)]
 struct Reach {
     reads: u64,
     splits_ok: u64,
     splits_refused: u64,
+    prefix_ok: u64,
+    prefix_asks: u64,
+    prefix_refused: u64,
 }
 
 fn reach() -> Reach {
@@ -125,6 +134,9 @@ fn reach() -> Reach {
         reads: take(&READS),
         splits_ok: take(&SPLITS_OK),
         splits_refused: take(&SPLITS_REFUSED),
+        prefix_ok: take(&PREFIX_OK),
+        prefix_asks: take(&PREFIX_ASKS),
+        prefix_refused: take(&PREFIX_REFUSED),
     }
 }
 
@@ -200,8 +212,15 @@ fn exercise(file: &[u8], have: usize) -> Result<Option<u64>, String> {
             }
             Err(_) => bump(&SPLITS_REFUSED),
         }
+        split_audio_agrees(&header, f.index, &file[start..end])?;
         if end < file.len() && header.split_frame(f.index, &file[start..=end]).is_ok() {
             return Err(format!("split frame {} from a slice a byte long", f.index));
+        }
+        if end < file.len() && header.split_audio(f.index, &file[start..=end]).is_ok() {
+            return Err(format!(
+                "frame {}'s audio from a slice a byte long",
+                f.index
+            ));
         }
         if end > start && header.split_frame(f.index, &file[start..end - 1]).is_ok() {
             return Err(format!("split frame {} from a slice a byte short", f.index));
@@ -216,6 +235,71 @@ fn exercise(file: &[u8], have: usize) -> Result<Option<u64>, String> {
         let _ = black_box(audio::open(&header, k));
     }
     Ok(None)
+}
+
+/// `Header::split_audio` against the whole frame's split (AW.296), as the
+/// fuzz package's container target asks it: at every prefix length, then on
+/// a caller's pull walk from each length. An ask names the frame and lies
+/// past the prefix, inside the frame and, when the frame splits, inside its
+/// audio part; a refusal allocates nothing and equals `split_frame`'s; an
+/// answer equals `split_frame`'s audio packets and where its video starts.
+/// From any prefix a walk asks once a track and once more at most.
+fn split_audio_agrees(h: &Header, i: u32, frame: &[u8]) -> Result<(), String> {
+    let whole = h.split_frame(i, frame);
+    let audio = whole.as_ref().ok().map(|p| frame.len() - p.video().len());
+    let at = |n: usize| -> Result<Option<usize>, String> {
+        let mut got = None;
+        let peak = peak_heap_of(|| got = Some(h.split_audio(i, &frame[..n])));
+        match (got.expect("the split ran"), &whole) {
+            (Ok(a), Ok(parts)) => {
+                if a.audio_packets() != parts.audio_packets() || Some(a.video_at()) != audio {
+                    return Err(format!(
+                        "frame {i}: {n} bytes answered other than the frame's"
+                    ));
+                }
+                bump(&PREFIX_OK);
+                Ok(None)
+            }
+            (Ok(_), Err(e)) => Err(format!("frame {i}: {n} bytes answered, the frame: {e}")),
+            (Err(e), _) if peak != 0 => Err(format!("allocated {peak}, then answered {e}")),
+            (Err(e), whole) => match e.needs_more_of_frame() {
+                Some(total) => {
+                    let total = total as usize;
+                    let inside = total <= audio.unwrap_or(frame.len());
+                    if e.frame() != Some(i) || e.needs_more().is_some() || total <= n || !inside {
+                        return Err(format!(
+                            "frame {i}: asked {total} holding {n} of {} (audio part {audio:?}): {e}",
+                            frame.len()
+                        ));
+                    }
+                    bump(&PREFIX_ASKS);
+                    Ok(Some(total))
+                }
+                None if whole.as_ref().err() == Some(&e) => {
+                    bump(&PREFIX_REFUSED);
+                    Ok(None)
+                }
+                None => Err(format!(
+                    "frame {i}: {n} bytes refused unlike the frame: {e}"
+                )),
+            },
+        }
+    };
+    for n in 0..=frame.len() {
+        at(n)?;
+    }
+    // The walk holds nothing between asks: the pass's heap budget counts it.
+    for start in [0, frame.len() / 2] {
+        let (mut n, mut asks) = (start, 0);
+        while let Some(total) = at(n)? {
+            asks += 1;
+            if asks > h.tracks().len() + 1 {
+                return Err(format!("frame {i}: {asks} asks from {start} bytes"));
+            }
+            n = total;
+        }
+    }
+    Ok(())
 }
 
 /// A caller's pass over a file of which it holds the first `have` bytes.
@@ -528,7 +612,8 @@ fn run_mutated(f: Pass, seed: u64, n: usize) -> Result<Reach, String> {
 
 /// A generator's cases reached past the header to the frames: a share of
 /// them read a header, and many frames split and many were refused (each case
-/// is checked twice, from an empty prefix and whole).
+/// is checked twice, from an empty prefix and whole), and as many of
+/// `split_audio`'s prefixes each answered, asked for more and were refused.
 fn assert_reach(what: &str, r: Reach, cases: usize, reads_per_100: u64, splits: u64) {
     println!("{what}: {cases} cases, {r:?}");
     assert!(
@@ -538,6 +623,10 @@ fn assert_reach(what: &str, r: Reach, cases: usize, reads_per_100: u64, splits: 
     );
     assert!(
         r.splits_ok >= splits && r.splits_refused >= splits,
+        "{what}: {r:?}"
+    );
+    assert!(
+        r.prefix_ok >= splits && r.prefix_asks >= splits && r.prefix_refused >= splits,
         "{what}: {r:?}"
     );
 }
@@ -570,7 +659,9 @@ fn every_truncation_of_every_seed() {
 fn random_movies() {
     let n = cases(8_192);
     let r = run_random(exercise, 0x5eed_0001, n).unwrap_or_else(|e| panic!("{e}"));
-    // Measured 2026-12-10: 2,022 reads, 7,244 splits and 38,496 refusals.
+    // Measured 2026-12-10: 2,022 reads, 7,244 splits and 38,496 refusals;
+    // 2026-12-12: prefixes 869,390 answered, 835,682 asking and 4,393,220
+    // refused.
     assert_reach("random movies", r, n, 15, 3_000);
 }
 
@@ -578,7 +669,9 @@ fn random_movies() {
 fn mutated_movies() {
     let n = cases(16_384);
     let r = run_mutated(exercise, 0x5eed_0002, n).unwrap_or_else(|e| panic!("{e}"));
-    // Measured 2026-12-10: 5,294 reads, 8,266 splits and 2,020 refusals.
+    // Measured 2026-12-10: 5,294 reads, 8,266 splits and 2,020 refusals;
+    // 2026-12-12: prefixes 136,196 answered, 177,638 asking and 57,014
+    // refused.
     assert_reach("mutated movies", r, n, 20, 1_000);
 }
 
@@ -2355,6 +2448,54 @@ mod video2 {
             check(&mut d, 3..6, "a seek after a refusal");
         }
     }
+
+    /// AW.241: a decoder's heap is allocated on its first decoded frame
+    /// (video2's module doc), the frame record's pair included, so no
+    /// decode after it makes an allocation call: over every stream seed,
+    /// through [`video::open`], on [`bink2_allocating_decodes`]'s walk.
+    #[test]
+    fn no_decode_after_the_first_decoded_frame_allocates() {
+        for s in stream_seeds() {
+            let mut d = s.open();
+            let (bad, seen) = bink2_allocating_decodes(d.as_mut(), &s.packets, &s.name());
+            assert_eq!(seen, 15, "{}", s.name());
+            assert!(bad.is_empty(), "{}: {bad:?}", s.name());
+        }
+    }
+}
+
+/// AW.241's walk over a Bink 2 stream seed (K1 M1 M2 K2 M3 M4): the six
+/// frames, M1 cut in half and refused, the six again from K1 (a seek back),
+/// then K2 to the end. Answers each decode after the first decoded frame
+/// that made an allocation call, and how many decodes came after it.
+fn bink2_allocating_decodes(
+    d: &mut dyn guac_bink::VideoDecoder,
+    p: &[(Vec<u8>, bool)],
+    name: &str,
+) -> (Vec<String>, usize) {
+    let mut steps: Vec<(usize, bool)> = (0..6).map(|i| (i, false)).collect();
+    steps.push((1, true));
+    steps.extend((0..6).map(|i| (i, false)));
+    steps.extend((3..6).map(|i| (i, false)));
+    let (mut decoded, mut seen, mut bad) = (false, 0, Vec::new());
+    for (n, &(i, cut)) in steps.iter().enumerate() {
+        let whole = &p[i].0;
+        let bytes = if cut {
+            &whole[..whole.len() / 2]
+        } else {
+            &whole[..]
+        };
+        let (ok, calls) = calls_of(|| d.decode(bytes, p[i].1).is_ok());
+        assert_eq!(ok, !cut, "{name}: step {n}, frame {i}");
+        if decoded {
+            seen += 1;
+            if calls != 0 {
+                bad.push(format!("step {n}, frame {i}: {calls} allocation calls"));
+            }
+        }
+        decoded |= ok;
+    }
+    (bad, seen)
 }
 
 // ---- Bink 2 video, revision f (AW.14; AW.18's arms, AW.54's contract) -------
@@ -3002,6 +3143,19 @@ mod video2f {
             check(&mut d, 0..2, "start");
             assert!(d.decode(&p[2].0[..p[2].0.len() / 2], false).is_err());
             check(&mut d, 3..6, "a seek after a refusal");
+        }
+    }
+
+    /// AW.241 for `f`: its decoder allocates everything on its first decoded
+    /// frame too, the record's pair of AW.225 included, so no decode after it
+    /// makes an allocation call (`video2`'s arm, on these stream seeds).
+    #[test]
+    fn no_decode_after_the_first_decoded_frame_allocates() {
+        for s in stream_seeds() {
+            let mut d = s.open();
+            let (bad, seen) = super::bink2_allocating_decodes(d.as_mut(), &s.packets, &s.name());
+            assert_eq!(seen, 15, "{}", s.name());
+            assert!(bad.is_empty(), "{}: {bad:?}", s.name());
         }
     }
 

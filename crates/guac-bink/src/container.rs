@@ -1112,6 +1112,78 @@ mod tests {
         assert!(h.track_by_id(1).is_none());
     }
 
+    /// container.md, Header (AW.171): asked for an id two tracks carry, the
+    /// reader takes the FIRST in header order (RAD's DLL's rule, where RAD's
+    /// converter takes the last) and reads the file whole. Ids 0, 0 and
+    /// 0, 0, 7, each track a tone of its own at a rate of its own, so the
+    /// last id-0 track is plainly another sound; 7 still finds its own.
+    #[test]
+    fn a_repeated_id_finds_the_first_track_in_header_order() {
+        use crate::audio_dct::writer::HeadValue;
+        use crate::audio_dct::{Decoder, TrackParams, writer as aw};
+        let tone = |rate: u32, k: usize, negative: bool| {
+            let p = TrackParams::new(Family::Bink2, b'g', rate, 0x5000, 1 << 16).unwrap();
+            let block = aw::Block::new(vec![aw::channel(
+                &p,
+                [HeadValue::new(20, 1 << 22, negative), HeadValue::ZERO],
+                60,
+                &[(k, 7)],
+                3,
+            )]);
+            (p.clone(), aw::decoded_for(&p, 1), aw::bitstream(&[block]))
+        };
+        for ids in [&[0u32, 0][..], &[0, 0, 7]] {
+            let tracks: Vec<_> = [(48_000, 4, false), (44_100, 30, true), (32_000, 90, false)]
+                [..ids.len()]
+                .iter()
+                .map(|&(rate, k, negative)| tone(rate, k, negative))
+                .collect();
+            let mut m = Movie::new(Family::Bink2, b'g', 16, 16);
+            for (t, &id) in tracks.iter().zip(ids) {
+                m = m.track(TrackSpec::new(
+                    0x5000,
+                    t.0.sample_rate() as u16,
+                    id,
+                    1 << 16,
+                ));
+            }
+            let audio = tracks
+                .iter()
+                .map(|(_, d, bits)| Some(AudioSpec::new(*d, bits.clone())))
+                .collect();
+            let bytes = m.frame(FrameSpec::new(true, audio, vec![0; 4])).build();
+            let h = read_ok(&bytes);
+            let r = h.frame_range(0).unwrap();
+            let parts = h
+                .split_frame(0, &bytes[r.start as usize..r.end as usize])
+                .unwrap();
+            let sound: Vec<Vec<f32>> = tracks
+                .iter()
+                .enumerate()
+                .map(|(k, (p, _, _))| {
+                    let mut out = Vec::new();
+                    let pkt = parts.audio(k).unwrap();
+                    Decoder::new(p.clone())
+                        .decode_packet(pkt.bytes(), &mut out)
+                        .unwrap();
+                    out
+                })
+                .collect();
+            let apart = sound[0].iter().zip(&sound[1]).map(|(a, b)| (a - b).abs());
+            let apart = apart.fold(0f32, f32::max);
+            assert!(
+                apart > 0.1,
+                "{ids:?}: the id-0 tracks {apart} apart at most"
+            );
+            let (k, t) = h.track_by_id(0).unwrap();
+            assert_eq!((k, t.sample_rate()), (0, 48_000), "{ids:?}");
+            if ids.len() == 3 {
+                assert_eq!(h.track_by_id(7).unwrap().0, 2);
+            }
+            assert_eq!(h.tracks().len(), ids.len(), "read whole");
+        }
+    }
+
     #[test]
     fn time_is_the_exact_fraction() {
         let h = read_ok(&two_track_bink2().build());
