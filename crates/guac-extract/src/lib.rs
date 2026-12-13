@@ -22,11 +22,14 @@
 //! of the shared, character and menu archives, and each level's.
 //! [`qos`] (AG.298) keeps what the extractor starts at the class of the
 //! thread that runs it, so guacamole's extraction stays below the TV.
+//! [`bink`] (AW.16) is `guac-extract bink info` and `bink convert`: a Bink
+//! movie's header, and the movie as Y4M and WAV through guac-bink.
 //! [`stages`] (AE.3) runs everything after identity in guacamole's order:
 //! the roster and its portraits first, then the models with their hero side
 //! (AG.14) and palettes (AH.22), then the levels, then the scripts, then
 //! ffmpeg and the intros.
 
+pub mod bink;
 pub mod census;
 pub mod dump;
 mod error;

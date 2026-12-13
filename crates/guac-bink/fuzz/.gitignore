@@ -1,0 +1,7 @@
+# cargo-fuzz output stays local: every seed movie starts with a Bink magic,
+# which the game-magic guard fails on, and a corpus grown from a real dump
+# would be game bytes.
+target
+corpus
+artifacts
+coverage
