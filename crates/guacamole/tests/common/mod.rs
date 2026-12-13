@@ -2090,11 +2090,15 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
     if let Some(name) = setup.stage {
         guacamole::staging::list(&mut config, &[name]);
     }
-    let walker = setup.character.map(|c| {
-        scripts::walker_scripts(&program, &files, &[(c.load_file.to_owned(), ERUPTOR)])
+    // The hero's own file's running placements on the listing as the TV's
+    // link lists every modelled character's (openspec AS.2955): the default
+    // Eruptor's too, whose three macro placements ran on the TV alone.
+    let hero_load = setup.character.map_or("009_Eruptor", |c| c.load_file);
+    let walker = Some(
+        scripts::walker_scripts(&program, &files, &[(hero_load.to_owned(), ERUPTOR)])
             .pop()
-            .expect("his scripts")
-    });
+            .expect("his scripts"),
+    );
     if let Some(w) = &walker {
         config = scripts::with_walkers(config, std::slice::from_ref(w));
     }

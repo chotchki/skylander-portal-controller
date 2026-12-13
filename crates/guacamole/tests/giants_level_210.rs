@@ -1053,6 +1053,34 @@ fn level_210s_tv_install_and_the_benchs_agree() {
         let world = scripts::ScriptWorld::new(files, &handles, objects);
         rows(&vm, &world, level)
     };
+    // Each scripted placement of the named units its whitelist lists, as
+    // `unit-name/placement#n`: the files the scripts join later (the card
+    // game's streams, the hero's) read here, since none of them is on the VM
+    // at the install.
+    let listing =
+        |w: &guac_script::Whitelist, files: &guacamole::scripts::Files, units: &[(String, u16)]| {
+            let mut out = std::collections::BTreeSet::new();
+            for (name, unit) in units {
+                let mut seen = std::collections::HashMap::<&str, u32>::new();
+                let mut placed: Vec<_> = files
+                    .placed
+                    .iter()
+                    .filter(|p| p.obj.unit == *unit)
+                    .collect();
+                placed.sort_by_key(|p| p.obj);
+                for p in placed {
+                    let Some(script) = p.script.as_deref() else {
+                        continue;
+                    };
+                    let n = seen.entry(p.name.as_str()).or_default();
+                    *n += 1;
+                    if w.lists(&p.name, script) {
+                        out.insert(format!("{name}/{}#{n}", p.name));
+                    }
+                }
+            }
+            out
+        };
     let tv_rows = {
         let linked = guacamole::level_scripts::load(&dir, LEVEL).expect("the TV's link");
         let level = *linked.order.last().unwrap();
@@ -1068,18 +1096,76 @@ fn level_210s_tv_install_and_the_benchs_agree() {
             true,
         );
         let config = guacamole::interface_host::with_interface(config);
-        fresh(program, &linked.placements, &linked.order, config, level)
+        let eruptor = linked
+            .fighters
+            .iter()
+            .find(|(f, _)| f.to_ascii_lowercase().contains("eruptor"))
+            .map(|(_, u)| *u)
+            .expect("Eruptor's file");
+        let units: Vec<(String, u16)> = [("level".to_owned(), level), ("hero".to_owned(), eruptor)]
+            .into_iter()
+            .chain(
+                linked
+                    .card_streams
+                    .units
+                    .iter()
+                    .map(|(a, u)| ((*a).to_owned(), *u)),
+            )
+            .collect();
+        let listed = listing(&config.whitelist, &linked.placements, &units);
+        (
+            fresh(program, &linked.placements, &linked.order, config, level),
+            listed,
+        )
     };
     let bench_rows = {
         let (run, _) = run_on_level(Mode::Play, LEVEL, setup());
-        fresh(
-            run.vm.program_arc(),
-            &run.files,
-            &ORDER,
-            run.vm.config().clone(),
-            common::LEVEL,
+        let units: Vec<(String, u16)> = [
+            ("level".to_owned(), common::LEVEL),
+            ("hero".to_owned(), ERUPTOR),
+        ]
+        .into_iter()
+        .chain(
+            run.world
+                .card_streams
+                .units
+                .iter()
+                .map(|(a, u)| ((*a).to_owned(), *u)),
+        )
+        .collect();
+        let listed = listing(&run.vm.config().whitelist, &run.files, &units);
+        (
+            fresh(
+                run.vm.program_arc(),
+                &run.files,
+                &ORDER,
+                run.vm.config().clone(),
+                common::LEVEL,
+            ),
+            listed,
         )
     };
+    let ((tv_rows, tv_listed), (bench_rows, bench_listed)) = (tv_rows, bench_rows);
+    let listed_differ: Vec<_> = tv_listed.symmetric_difference(&bench_listed).collect();
+    for l in &listed_differ {
+        let side = if tv_listed.contains(*l) {
+            "TV"
+        } else {
+            "bench"
+        };
+        println!("listed on the {side} alone: {l}");
+    }
+    println!(
+        "{} placements listed on the TV, {} on the bench, {} on one alone",
+        tv_listed.len(),
+        bench_listed.len(),
+        listed_differ.len()
+    );
+    assert!(
+        listed_differ.is_empty(),
+        "{} listed on one side alone",
+        listed_differ.len()
+    );
     let differ = diff(&tv_rows, &bench_rows);
     for (name, tv, bench) in &differ {
         println!("{name}: tv {tv:?} bench {bench:?}");
