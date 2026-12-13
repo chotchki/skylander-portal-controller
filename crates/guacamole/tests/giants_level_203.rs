@@ -4294,6 +4294,32 @@ fn level_203s_control_rooms_lock_won_on_its_board_and_into_the_room() {
     println!("load at end: {}", load());
 }
 
+/// openspec AS.2880: a board opens by the talk button alone. A level-1
+/// Eruptor by his own play to the control room's door, its lock listed and
+/// played: attack mashed (pressed 4 steps in 8) there for 600 steps opens
+/// no board; the talk button then does.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_control_rooms_lock_opens_by_the_talk_button_and_never_by_attack() {
+    println!("load at start: {}", load());
+    LOCK_PLAYED.set(true);
+    let mut stops = Vec::new();
+    let mut run = to_the_control_rooms_door(&mut stops);
+    let mut up = 0;
+    for k in 0..600u32 {
+        still(&mut run, &mut stops, [k % 8 < 4, false, false, false]);
+        up += u32::from(run.world.lock_puzzles.live.is_some());
+    }
+    println!(
+        "a board up {up} of 600 mashed steps, him at {}",
+        run.hero().pivot
+    );
+    assert_eq!(up, 0, "no board while attack is mashed");
+    talk_to_the_lock(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.1681, AS.1692: a level-1 Eruptor PUT by the control room's
 /// door (as [`pressed_at_the_control_rooms_door`] puts him) with its lock
 /// listed and played: a quit after a turn, a back the moment the board is

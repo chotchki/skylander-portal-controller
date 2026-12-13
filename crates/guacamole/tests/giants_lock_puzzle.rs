@@ -111,6 +111,28 @@ fn talk_to_the_board(run: &mut Run, stops: &mut Vec<String>) {
     );
 }
 
+/// openspec AS.2880: a board opens by the talk button alone. By the hub's
+/// lock, attack mashed (pressed 4 steps in 8) for 600 steps opens no board;
+/// the talk button then does.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn the_hubs_lock_opens_by_the_talk_button_and_never_by_attack() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = by_the_lock(&mut stops);
+    let mut up = 0;
+    for k in 0..600u32 {
+        pad(&mut run, 0.0, [k % 8 < 4, false, false, false]);
+        step(&mut run, &mut stops);
+        up += u32::from(run.world.lock_puzzles.live.is_some());
+    }
+    println!("a board up {up} of 600 mashed steps");
+    assert_eq!(up, 0, "no board while attack is mashed");
+    talk_to_the_board(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// Steps with the pads at rest until `done`, failing on a stall.
 fn until(run: &mut Run, stops: &mut Vec<String>, what: &str, done: impl Fn(&Run) -> bool) -> u32 {
     let from = run.steps;
