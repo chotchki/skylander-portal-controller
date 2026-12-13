@@ -177,7 +177,7 @@ fn running(run: &Run, script: &str) -> Vec<(String, i32)> {
                 .as_deref()
                 .is_some_and(|s| s.ends_with(script) && wl.lists(&p.name, s))
         })
-        .map(|p| (p.name.clone(), p.id as i32))
+        .map(|p| (p.name.clone(), p.id))
         .collect();
     v.sort();
     v
