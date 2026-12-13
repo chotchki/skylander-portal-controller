@@ -600,7 +600,15 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
             && description_of(vm, Value::Entity(h)).is_some()
         {
             let first = lp.first_before;
+            let old = lp.shielded;
             lp.shielded = shield(vm, Value::Entity(h)).map(|(i, b)| (i, first.unwrap_or(b)));
+            // The figure swapped off gets back what the board took of his
+            // own creature info: a figure's info is his, not the player's.
+            if let Some((info, before)) = old
+                && lp.shielded.is_none_or(|(now, _)| now != info)
+            {
+                vm.set_field(info, "invulnerable", before);
+            }
             lp.player_held = true;
         }
     }

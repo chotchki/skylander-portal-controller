@@ -1736,6 +1736,12 @@ fn level_209s_setup_008s_board_quits_when_he_falls() {
     );
     assert_eq!(seen.end, Some(guacamole::lock_puzzle::QUIT));
     assert_eq!(seen.lock_after, "1. manage external lock ");
+    assert!(
+        !seen.foes_up.is_empty() && seen.foes_kept.is_empty(),
+        "the foes let go as he fell: {:?} of {:?}",
+        seen.foes_kept,
+        seen.foes_up
+    );
     println!("load at end: {}", load());
 }
 
