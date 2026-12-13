@@ -4350,3 +4350,215 @@ fn level_208s_every_ice_trap_hurts_and_every_jump_pad_throws() {
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
+
+/// Stealth Elf, the figure chotchki swapped in on the ship part's ledge
+/// (openspec AS.3035, capture `2026-12-13T21-55-16.732Z-pad`).
+const STEALTH_ELF: Character = Character {
+    archive: "character/026_stealthelf.bld",
+    load_file: "026_StealthElf",
+    toy: 26,
+};
+
+/// The ship part's ledge's way down (openspec AS.3035): the brick wall
+/// across the step at its south-west side, and a place on the ground below
+/// the step (the bomber yard, y 8.4).
+const LEDGE_WALL: &str = "Wall_Spawner_Template(8)";
+const BELOW_THE_LEDGE: Vec3 = Vec3::new(-136.8, 8.3, -40.0);
+
+/// What [`off_the_ledge`] saw: the step he was carried onto the ledge, the
+/// step the wall laid its bricks and the step it was beaten, the step he
+/// stood on the ground below, and how far a full stick moved him there on
+/// each of eight headings.
+#[derive(Debug, Default)]
+struct OffTheLedge {
+    up: Option<u32>,
+    laid: Option<u32>,
+    beaten: Option<u32>,
+    down: Option<u32>,
+    free: Vec<f32>,
+}
+
+/// openspec AS.3035: 208 joined as `character` (Eruptor if none), the intro
+/// skipped, walked onto `TeleporterStart(1)` from 8 m east (or, with
+/// `put_on`, set down on it, as AS.1214's test: on the bench a small figure
+/// slides on the pad's rim 2.9 m out, AS.3036) and carried to
+/// `TeleporterEnd(2)` on the ship part's ledge; with `spare`, that figure
+/// swapped in where he stands; then the stick at the ledge's wall with the
+/// attack every third of a second while it stands within 8 m, and on past
+/// it down the step to the ground below. Each wait ends at its own bound.
+fn off_the_ledge(
+    character: Option<Character>,
+    spare: Option<Character>,
+    put_on: bool,
+) -> OffTheLedge {
+    let mut stops = Vec::new();
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_208,
+        Setup {
+            character,
+            spare,
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let mut seen = OffTheLedge::default();
+    assert!(
+        still_until(&mut run, &mut stops, 6000, &intro_off).is_some(),
+        "the intro over"
+    );
+    let (start, end) = (run.at("TeleporterStart(1)"), run.at("TeleporterEnd(2)"));
+    if put_on {
+        run.put(start, 0.0);
+    } else {
+        run.put(start + Vec3::new(8.0, 0.5, 0.0), 270.0);
+    }
+    let on_ledge = |r: &Run| {
+        let me = r.hero().pivot;
+        flat(me, end) < 6.0 && (me.y - end.y).abs() < 4.0
+    };
+    for _ in 0..1500 {
+        if on_ledge(&run) {
+            seen.up = Some(run.steps);
+            break;
+        }
+        let me = run.hero().pivot;
+        if flat(me, start) > 1.0 {
+            run.bench.view = (start.x - me.x).atan2(start.z - me.z).to_degrees();
+            run.bench.hold_view = true;
+            step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        } else {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    run.bench.hold_view = false;
+    let Some(up) = seen.up else {
+        panic!("not carried up: him {}", run.hero().pivot)
+    };
+    println!("carried up at step {up}: him {}", run.hero().pivot);
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    if spare.is_some() {
+        run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..60 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        println!("swapped in at {}", run.hero().pivot);
+    }
+    let wall = run.at(LEDGE_WALL);
+    let gone = [
+        "wait a few seconds before shutting down",
+        "reset",
+        "removed",
+    ];
+    let (from, mut best, mut since) = (run.steps, f32::MAX, 0u32);
+    while run.steps < from + 3600 && since < 600 {
+        let w = behaviour(&run, LEDGE_WALL);
+        if seen.laid.is_none() && w == "main loop" {
+            seen.laid = Some(run.steps);
+        }
+        if seen.beaten.is_none() && gone.contains(&w.as_str()) {
+            seen.beaten = Some(run.steps);
+        }
+        let me = run.hero().pivot;
+        if run.hero().footing.supported && me.y < 9.0 && flat(me, BELOW_THE_LEDGE) < 4.5 {
+            seen.down = Some(run.steps);
+            break;
+        }
+        // The stall bound: no nearer to the ground below in 600 steps.
+        let d = flat(me, BELOW_THE_LEDGE) + (me.y - BELOW_THE_LEDGE.y).abs();
+        if d < best - 0.05 {
+            (best, since) = (d, 0);
+        } else {
+            since += 1;
+        }
+        let to = if me.y > 10.5 && seen.beaten.is_none() && flat(me, wall) > 1.5 {
+            wall
+        } else {
+            BELOW_THE_LEDGE
+        };
+        run.bench.view = (to.x - me.x).atan2(to.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        let swing = w == "main loop" && flat(me, wall) < 8.0 && run.steps.is_multiple_of(20);
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, 1.0),
+            [swing, false, false, false],
+        );
+    }
+    println!(
+        "wall laid {:?} beaten {:?}, down {:?}: him {}",
+        seen.laid,
+        seen.beaten,
+        seen.down,
+        run.hero().pivot
+    );
+    if seen.down.is_some() {
+        let home = run.hero().pivot;
+        for k in 0..8u8 {
+            run.put(home, 0.0);
+            for _ in 0..10 {
+                still(&mut run, &mut stops, [false; 4]);
+            }
+            let at = run.hero().pivot;
+            for _ in 0..120 {
+                run.bench.view = f32::from(k) * 45.0;
+                run.bench.hold_view = true;
+                step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+            }
+            seen.free.push(flat(at, run.hero().pivot));
+        }
+        run.bench.hold_view = false;
+        println!("free on the ground, metres a heading: {:.1?}", seen.free);
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+    seen
+}
+
+/// [`off_the_ledge`]'s claims: the wall laid and beaten, him on the ground
+/// below the step, and the stick moving him at least 3 m there on three
+/// headings or more.
+fn assert_off_the_ledge(seen: &OffTheLedge) {
+    assert!(seen.laid.is_some(), "the ledge's wall laid: {seen:?}");
+    assert!(seen.beaten.is_some(), "the ledge's wall beaten: {seen:?}");
+    assert!(seen.down.is_some(), "down on the ground below: {seen:?}");
+    let free = seen.free.iter().filter(|m| **m >= 3.0).count();
+    assert!(free >= 3, "free to walk on the ground: {seen:?}");
+}
+
+/// openspec AS.3035: a small figure (Eruptor, set down on the start) rides
+/// up to the ship part's ledge and gets back down by its brick wall and the
+/// step past it.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_ship_part_ledge_down_as_a_small_figure() {
+    println!("load at start: {}", load());
+    assert_off_the_ledge(&off_the_ledge(None, None, true));
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.3035: a Giant (Ninjini, as chotchki played) rides up to the
+/// ship part's ledge and gets back down the same way.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_ship_part_ledge_down_as_a_giant() {
+    println!("load at start: {}", load());
+    assert_off_the_ledge(&off_the_ledge(Some(NINJINI), None, false));
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.3035: Ninjini rides up and Stealth Elf is swapped in on the
+/// ledge where he stands (a figure that never rode the pad); she gets down
+/// the same way.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_ship_part_ledge_down_as_a_figure_swapped_in_there() {
+    println!("load at start: {}", load());
+    assert_off_the_ledge(&off_the_ledge(Some(NINJINI), Some(STEALTH_ELF), false));
+    println!("load at end: {}", load());
+}
