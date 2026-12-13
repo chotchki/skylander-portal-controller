@@ -37,6 +37,10 @@ const CARD_PLAYER: &str = "CardGame_Template(1)";
 const GATE_WATCHER: &str = "GateWatcher";
 /// The room's spike gate before the room key, its open set the watcher.
 const CARD_GATE: &str = "Spike_Gate_Wooden_Template(1)";
+/// Setup_002's controller and the fire Chompy's reveal, placement and scene.
+const SETUP_002: &str = "Setup_002_Controller";
+const REVEAL: &str = "IGC_Fire_Chompy";
+const REVEAL_SCENE: &str = "IGC_Fire_Chompy_Reveal_210";
 /// The fences the square's post's flat world spawns across the terrace key.
 const FENCE: &str = "Fence Spawner_Template";
 

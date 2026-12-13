@@ -148,13 +148,30 @@ pub const WAY: Encounter = Encounter {
 /// tells a yes the game quit, so the gate stays shut there.
 pub const CARD_GATE: [&str; 2] = ["CardGame_Template(1)", "GateWatcher"];
 
-/// [`POST`], [`SETUP_1`], [`SHOP`] and [`CARD_GATE`] on 210 alone.
+/// Setup_002 past the east gate (openspec AS.2946): its controller, which
+/// waits on the gate's `door is open` and wakes its trigger, and the fire
+/// Chompy's reveal (`IGC_Fire_Chompy_Reveal_210.ai`), which plays in the
+/// flat world once the trigger is awake.
+pub const SETUP_2: [&str; 2] = ["Setup_002_Controller", "IGC_Fire_Chompy"];
+
+/// Setup_002's foes, walked: the fire Chompy its reveal shows, then the
+/// clones its swappers spawn.
+pub const WAY_2: Encounter = Encounter {
+    level: LEVEL,
+    placements: &["Enemy_Chompy_Fire(1)"],
+    clones: &["Enemy_Chompy_Fire", "Enemy_TreeRex"],
+    steered: &[],
+};
+
+/// [`POST`], [`SETUP_1`], [`SHOP`], [`CARD_GATE`] and [`SETUP_2`] on 210
+/// alone.
 pub fn first_stretch(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     POST.iter()
         .chain(&SETUP_1)
         .chain(&SHOP)
         .chain(&CARD_GATE)
+        .chain(&SETUP_2)
         .copied()
         .filter(move |_| on)
 }
@@ -226,7 +243,7 @@ mod tests {
         assert_eq!(opening(LEVEL).collect::<Vec<_>>(), OPENING);
         assert_eq!(
             first_stretch(LEVEL).count(),
-            POST.len() + SETUP_1.len() + SHOP.len() + CARD_GATE.len()
+            POST.len() + SETUP_1.len() + SHOP.len() + CARD_GATE.len() + SETUP_2.len()
         );
         assert_eq!(
             own_scripts(LEVEL).count(),

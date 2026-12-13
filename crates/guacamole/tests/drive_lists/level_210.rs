@@ -469,3 +469,84 @@ fn level_210s_east_gate_driven() {
         story_save::Resume::Hub("level_hub_2_stage_1".into())
     );
 }
+
+/// Setup_002's trigger west of its swappers, which its controller wakes
+/// once the east gate is open.
+const SETUP_002_TRIGGER: Vec3 = Vec3::new(132.0, -15.5, -227.0);
+/// The middle of Setup_002's ground, among its swappers.
+const SETUP_002_GROUND: Vec3 = Vec3::new(150.0, -15.5, -227.0);
+
+/// Past the east gate ([`to_the_east_gate`]): Setup_002's trigger, the fire
+/// Chompy's reveal, and its foes beaten, the reveal's fire Chompy, the fire
+/// Chompies its swappers spawn and the Tree Rex.
+fn through_setup_002() -> Vec<Leg> {
+    let mut legs = to_the_east_gate();
+    legs.extend([
+        Leg::new(
+            "to Setup_002's trigger",
+            Goal::Reach {
+                to: Place::At(SETUP_002_TRIGGER),
+                within: Some(2.0),
+            },
+            1500,
+        ),
+        Leg::new(
+            "the fire Chompy's reveal",
+            Goal::Until(Cond::removed(REVEAL)),
+            1500,
+        )
+        .must(Cond::seen(REVEAL_SCENE)),
+        Leg::new(
+            "Setup_002",
+            Goal::EndGroup {
+                set: None,
+                members: guacamole::level_210::WAY_2
+                    .placements
+                    .iter()
+                    .chain(guacamole::level_210::WAY_2.clones)
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+                except: Vec::new(),
+                until: Some(Cond::removed(SETUP_002)),
+                home: Some(Place::At(SETUP_002_GROUND)),
+            },
+            6000,
+        ),
+    ]);
+    legs
+}
+
+/// openspec AS.2946: past the east gate on the test driver, Setup_002's
+/// trigger plays the fire Chompy's reveal, and the reveal's fire Chompy,
+/// the swappers' fire Chompies and the Tree Rex are beaten, its controller
+/// gone. The seed is the run's stream (`GUAC_TEST_STREAM`, else 5489).
+/// Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_002_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210 through Setup_002",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_setup_002_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let (mut run, mut session) = saved_run(&mut stops);
+    let mut up = 0u32;
+    let report = play_with(
+        &mut run,
+        &mut stops,
+        &named,
+        &through_setup_002(),
+        policy_210(),
+        &mut |piece, run, stops| east_gate_piece(piece, run, stops),
+        &mut |run, _| {
+            serve(run, &mut session);
+            up = answer_after(run, up, 90);
+        },
+    );
+    assert_passed(&report, &named, &run);
+    println!("health at the end {:?}", run.health());
+    assert!(stops.is_empty(), "{stops:#?}");
+}
