@@ -3939,14 +3939,19 @@ pub const THIRD_ISLAND: Encounter = Encounter {
 /// plays nothing. Level 209's (openspec AS.1801), woken by the level's
 /// controller at its start, flies the first players in on a war machine and
 /// hangs them on it, then hands them to the first ride's machine
-/// ([`crate::level_209`]).
-pub const INTROS: [(&str, &str); 10] = [
+/// ([`crate::level_209`]). Level 210's (openspec AS.2846), woken by the
+/// level's definition on the first visit, lands him by pod beside Flynn and
+/// Cali on the drained hill and takes its plank off as it ends or is
+/// skipped; his start stays the level's own (`InitializeLevel.ai`), since
+/// none of the intro rules above names 210's places ([`crate::level_210`]).
+pub const INTROS: [(&str, &str); 11] = [
     ("level_214_tutotial_2", "214_Intro_IGC"),
     ("level_201", "_Level_201_Intro_CS"),
     ("level_205_piratecards", "205_Intro_IGC"),
     ("level_208_ice", "208_Intro_IGC"),
     ("level_203_the_machine", "203_Intro_IGC"),
     ("level_209_giantrobot", "OpeningIGC_Controller"),
+    ("level_210_thevillage", "210_Intro_IGC"),
     ("level_hub_2_stage_1", "CS_Intro_Controller"),
     ("level_hub_2_stage_2", "CS_Hub_Intro_Stage2"),
     ("level_hub_2_stage_3", "CS_Hub_Intro_Stage3"),
@@ -4220,6 +4225,7 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_209::WAY_7))
         .chain(std::iter::once(&crate::level_209::WAY_8))
         .chain(std::iter::once(&crate::level_209::WAY_9))
+        .chain(std::iter::once(&crate::level_210::WAY))
         .filter(move |e| e.level == level)
 }
 
@@ -5479,6 +5485,11 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // Its third area from the third machine's set-down to the outro
         // (openspec AS.2661, AS.1805).
         placements.extend(crate::level_209::area_3(name).map(str::to_owned));
+        // Level 210's opening and its first stretch: Flynn and Cali at the
+        // start, the swap's ripple, Setup_001 (openspec AS.2846, AS.2849,
+        // AS.2850).
+        placements.extend(crate::level_210::opening(name).map(str::to_owned));
+        placements.extend(crate::level_210::first_stretch(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).
@@ -5495,6 +5506,9 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         scripts.extend(crate::level_208::traps(name).map(str::to_owned));
         // Every played level's jump pads, by their script (openspec AS.2480).
         scripts.extend(jump_pads(name).map(str::to_owned));
+        // Level 210's people, flats and switch posts (openspec AS.2846,
+        // AS.2848, AS.2849).
+        scripts.extend(crate::level_210::own_scripts(name).map(str::to_owned));
         // Level 205's music (openspec AS.289).
         scripts.extend(
             crate::level_205::music(name)

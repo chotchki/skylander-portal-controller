@@ -573,6 +573,115 @@ fn flynn_sends_a_kid_past_208_into_209() {
     );
 }
 
+/// openspec AS.2854: hub stage 1 with six story levels done (213, 214, 201,
+/// 205, 208, 209: `Levels_Completed` 6, as a save past 209 or one made
+/// inside 210 loads it), past Cali, Flynn's question answered yes asks for
+/// level 210 by its archive's name, which the TV plays: no refusal.
+/// Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn flynn_sends_a_kid_past_209_into_210() {
+    let (mut run, _found) = run_on_level(Mode::Play, HUB_1, setup(&[]));
+    let done = run
+        .vm
+        .program()
+        .global_named("Levels_Completed")
+        .expect("Levels_Completed");
+    assert!(run.vm.set_global(done, Value::Int(6)));
+    let mut stops = Vec::new();
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap());
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let intro = run.placement("CS_Intro_Controller");
+    while !run.vm.removed(intro) {
+        assert!(run.steps < 3600, "the intro's end");
+        stops.extend(run.step_play().unwrap());
+    }
+    assert_eq!(global(&run, "Levels_Completed"), Some(Value::Int(6)));
+    let cali = run.vm.program().global_named("Cali_Intro").unwrap();
+    assert!(run.vm.set_global(cali, Value::Int(1)));
+    let v = guac_motion::seam::Vec3::from_array;
+    let flynn = talk(&mut run, &mut stops, v(BY_FLYNN), |_| true);
+    let change = run.world.level_change().cloned();
+    println!("Flynn: {flynn:?}; the level change {change:?}");
+    assert_eq!(flynn.asked.len(), 1, "his question: {flynn:?}");
+    assert!(flynn.asked[0].yes, "{flynn:?}");
+    assert_eq!(run.world.refused_level(), None);
+    assert_eq!(
+        change.expect("a level change").name,
+        guacamole::level_210::LEVEL
+    );
+    assert!(
+        stops.is_empty(),
+        "{:#?}",
+        stops.iter().map(ToString::to_string).collect::<Vec<_>>()
+    );
+}
+
+/// openspec AS.2854: the hub after 210's end. With the seven story levels
+/// through 210 done, 210 just done (as its level end leaves the run), the
+/// village opens at stage 2 (`story_save::hub_stage`, 210 one of its
+/// unlocks), and there Flynn's yes asks for the level after 210, 206: not
+/// built, so refused with the TV's notice (`played_levels`, ledger
+/// `unbuilt-door`), no level change, and the stand-in notice is 206's now,
+/// not 210's. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn after_210_the_hub_is_stage_2_and_flynns_206_is_refused() {
+    let stage = guacamole::story_save::hub_stage(1);
+    assert_eq!(stage, "level_hub_2_stage_2");
+    let (mut run, _found) = run_on_level(Mode::Play, &stage, setup(&[]));
+    let definition = guacamole::story_save::definition(&run.vm, &run.world).expect("a definition");
+    run.vm.native_first(definition);
+    let mut village = None;
+    let mut stops: Vec<_> = run
+        .step_play_with(&mut |vm, id, _| {
+            if id == definition {
+                mark(vm, 7, true);
+                // The seven marked hold one of the village's unlocks (210):
+                // the Pause Controller's switch goes to stage 2.
+                village = guacamole::story_save::village(vm);
+            }
+            Ok(())
+        })
+        .unwrap();
+    stops.extend(run.step_play().unwrap());
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    assert_eq!(village.as_deref(), Some(stage.as_str()));
+    assert_eq!(global(&run, "Levels_Completed"), Some(Value::Int(7)));
+    let intro = run.placement("CS_Hub_Intro_Stage2");
+    let joined = run.steps;
+    while !run.vm.removed(intro) || cutscene_name(&run).is_some() {
+        assert!(run.steps < joined + 18000, "the arrival never let him go");
+        stops.extend(run.step_play().unwrap());
+    }
+    let v = guac_motion::seam::Vec3::from_array;
+    let flynn = talk(&mut run, &mut stops, v(BY_FLYNN), |_| true);
+    let after = run.steps;
+    while cutscene_name(&run).is_some() || guacamole::anchors::scene_holds(&run.vm) {
+        assert!(run.steps < after + 3000, "held after the refusal");
+        stops.extend(run.step_play().unwrap());
+    }
+    let refused = run.world.refused_level().map(|(l, k)| (l.to_owned(), k));
+    println!(
+        "Flynn: {flynn:?}; refused {refused:?}; change {:?}",
+        run.world.level_change()
+    );
+    assert_eq!(flynn.asked.len(), 1, "his question: {flynn:?}");
+    assert!(flynn.asked[0].yes, "{flynn:?}");
+    let (level, _) = refused.expect("Flynn's 206 refused");
+    assert!(level.starts_with("level_206"), "{level}");
+    assert!(!guacamole::played_levels::PLAYED.contains(&level.as_str()));
+    assert_eq!(run.world.level_change(), None);
+    assert!(run.world.level_end().is_none());
+    assert!(
+        stops.is_empty(),
+        "{:#?}",
+        stops.iter().map(ToString::to_string).collect::<Vec<_>>()
+    );
+}
+
 /// openspec AS.1125: Flynn's departure for level 205 (hub stage 1 with the
 /// story past 201, `Levels_Completed` 3: his question asked from the same
 /// spot, the scene `HS3 - Outro`) clones its sky and strike bolts at the

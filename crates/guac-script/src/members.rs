@@ -2544,6 +2544,21 @@ pub const LEVELS: &[Registered] = &[
         0.0,
         Cell,
     ),
+    // Level 210's drained world (openspec AS.2846): its opening, Flynn at
+    // its start and its switch posts reach the viewport's black and white
+    // effect to set how far the screen is drained of colour (60 at the
+    // start, slid to 0 as a post turns the world real). A cell: nothing
+    // drains the TV's picture (ledger `black-and-white`), and the drain's
+    // own `level`, written through it, goes nowhere. Name read by its hash.
+    m(
+        "viewportinfo",
+        "black and white effect",
+        "ReferenceVariant",
+        "",
+        0.0,
+        0.0,
+        Cell,
+    ),
 ];
 
 /// The war machine's controls (openspec AS.1840), the host's: level 209's
@@ -4816,6 +4831,14 @@ mod tests {
         );
         assert_eq!(r.spec().default, Value::Null);
         assert_eq!(convert(&r.spec(), Value::Int(2)), None);
+    }
+
+    /// AS.2846: level 210's drained world, an object cell reading nothing.
+    #[test]
+    fn level_210s_drained_world_is_a_cell() {
+        let (r, place) = level_member("viewportinfo", "black and white effect");
+        assert_eq!((r.kind(), place), (Kind::Reference, Place::ValueCell));
+        assert_eq!(r.spec().default, Value::Null);
     }
 
     /// AS.53: what a level's end reaches: the viewport's filter effect an

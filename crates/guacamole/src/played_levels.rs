@@ -15,6 +15,7 @@ pub const PLAYED: &[&str] = &[
     crate::level_205::LEVEL,
     crate::level_208::LEVEL,
     crate::level_209::LEVEL,
+    crate::level_210::LEVEL,
     crate::level_203::LEVEL,
     "level_hub_2_stage_1",
     "level_hub_2_stage_2",
