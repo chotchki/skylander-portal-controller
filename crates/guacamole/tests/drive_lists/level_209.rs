@@ -1406,97 +1406,6 @@ struct Board8Seen {
     fed: u32,
 }
 
-/// A creature's `state macro` in `combat control data`, by its handle.
-fn state_of(run: &Run, h: guac_script::Handle) -> Option<String> {
-    let vm = &run.vm;
-    let g = vm.program().global_named("combat control data")?;
-    let ds = vm.field(vm.global_peek(g)?, "creature descriptions")?;
-    let d = vm
-        .set(ds)?
-        .iter()
-        .copied()
-        .find(|d| vm.field(*d, "creature").map(|c| vm.value(c)) == Some(Value::Entity(h)))?;
-    match vm.value(vm.field(d, "state macro")?) {
-        Value::Object(o) => vm.program().name_of(o).map(str::to_owned),
-        _ => None,
-    }
-}
-
-/// His creature info's `invulnerable` set to `to`, as a script that clears
-/// it would.
-fn set_invulnerable(run: &mut Run, to: i32) {
-    let Some(mh) = run.minion.and_then(|m| run.vm.handle_of(m)) else {
-        return;
-    };
-    let vm = &mut run.vm;
-    let Some(ds) = vm
-        .program()
-        .global_named("combat control data")
-        .and_then(|g| vm.global_peek(g))
-        .and_then(|c| vm.field(c, "creature descriptions"))
-        .and_then(|s| vm.set(s))
-        .map(<[Value]>::to_vec)
-    else {
-        return;
-    };
-    for d in ds {
-        if vm.field(d, "creature").map(|c| vm.value(c)) == Some(Value::Entity(mh))
-            && let Some(ci) = vm.field(d, "creature info").map(|v| vm.value(v))
-        {
-            vm.set_field(ci, "invulnerable", Value::Int(to));
-        }
-    }
-}
-
-/// His creature info's `invulnerable`.
-fn invulnerable(run: &Run) -> Option<i32> {
-    let vm = &run.vm;
-    let me = run.minion.and_then(|m| vm.handle_of(m))?;
-    let ds = vm.field(
-        vm.global_peek(vm.program().global_named("combat control data")?)?,
-        "creature descriptions",
-    )?;
-    let d = vm
-        .set(ds)?
-        .iter()
-        .copied()
-        .find(|d| vm.field(*d, "creature").map(|c| vm.value(c)) == Some(Value::Entity(me)))?;
-    vm.value(vm.field(vm.field(d, "creature info")?, "invulnerable")?)
-        .as_i32()
-}
-
-/// A hit of `damage` on him put through the scripts' own `Combat - Hurt
-/// Creature`, in the fence lock's name.
-fn scripted_hit(run: &mut Run, damage: f32) {
-    let lock = run.placement(FENCE_LOCK);
-    let me = run.minion.and_then(|m| run.vm.handle_of(m)).unwrap();
-    run.with_host(|vm, host| {
-        vm.call_for(
-            lock,
-            "Combat - Hurt Creature",
-            &[
-                ("damage", Value::Float(damage)),
-                ("target", Value::Entity(me)),
-            ],
-            &[],
-            host,
-        )
-        .map(|_| ())
-    })
-    .unwrap_or_else(|h| panic!("the hurt: {h}"));
-}
-
-/// How many of the portal manager's `players dying` there are.
-fn players_dying(run: &Run) -> usize {
-    let vm = &run.vm;
-    vm.program()
-        .global_named("portal control data")
-        .and_then(|g| vm.global_peek(g))
-        .and_then(|p| vm.field(p, "players dying"))
-        .and_then(|s| vm.set(s))
-        .map_or(0, <[Value]>::len)
-}
-
 /// Setup_008's fight by the fence lock (`Lock_Template_6`) for a level-1
 /// Eruptor from the third area's set-down on `stream`'s draws: the vault
 /// list to the fight's trigger (health fed), then a kid who turns to the
@@ -1632,13 +1541,13 @@ fn setup_008s_board(stream: u32, how: Board8) -> Board8Seen {
             }
             if how == Board8::Shaken && t == 100 {
                 let before = run.health().unwrap_or(0.0);
-                scripted_hit(&mut run, 40.0);
+                scripted_hit(&mut run, FENCE_LOCK, 40.0);
                 seen.hit = Some(before - run.health().unwrap_or(0.0));
             }
             if how == Board8::Falls && t == 200 {
                 run.world.lock_puzzles.shielded = None;
                 set_invulnerable(&mut run, 0);
-                scripted_hit(&mut run, 5000.0);
+                scripted_hit(&mut run, FENCE_LOCK, 5000.0);
                 hit_at = Some(run.steps);
             }
             if how == Board8::Lifted && t == 200 {
@@ -1655,7 +1564,7 @@ fn setup_008s_board(stream: u32, how: Board8) -> Board8Seen {
                 let h = run.minion.and_then(|m| run.vm.handle_of(m));
                 seen.back_held = Some(h.is_some() && run.world.lock_puzzles.player == h);
                 let before = run.health().unwrap_or(0.0);
-                scripted_hit(&mut run, 40.0);
+                scripted_hit(&mut run, FENCE_LOCK, 40.0);
                 seen.hit = Some(before - run.health().unwrap_or(0.0));
             }
             if t >= 600 {
