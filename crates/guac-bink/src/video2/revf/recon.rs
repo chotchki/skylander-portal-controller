@@ -243,6 +243,55 @@ pub fn add(prediction: u8, out: f32) -> u8 {
     clip_trunc(f32::from(prediction) + (out - k(5)))
 }
 
+/// [`put`] over an 8 by 8 block: `out` in raster order into the block at
+/// `dst[0]` with `stride`. Each row of `out` is read into a value before any
+/// of its samples is stored (AW.264): a store into the plane then can't
+/// reach a later read of `out`, so LLVM needs no overlap check to take the
+/// row's samples at once.
+#[inline]
+pub fn put_block(dst: &mut [u8], stride: usize, out: &[f32; 64]) {
+    for (y, &from) in out.as_chunks::<8>().0.iter().enumerate() {
+        let line = dst[y * stride..]
+            .first_chunk_mut::<8>()
+            .expect("a whole block");
+        for (px, v) in line.iter_mut().zip(from) {
+            *px = put(v);
+        }
+    }
+}
+
+/// [`add`] over an 8 by 8 block, its prediction the block at `dst[0]` with
+/// `stride`, each row of `out` read into a value first as [`put_block`]
+/// does.
+#[inline]
+pub fn add_block(dst: &mut [u8], stride: usize, out: &[f32; 64]) {
+    for (y, &from) in out.as_chunks::<8>().0.iter().enumerate() {
+        let line = dst[y * stride..]
+            .first_chunk_mut::<8>()
+            .expect("a whole block");
+        for (px, v) in line.iter_mut().zip(from) {
+            *px = add(*px, v);
+        }
+    }
+}
+
+/// The intra and residual stores as they were before AW.264, a sample at a
+/// time through the plane: the oracle [`put_block`] and [`add_block`] are
+/// held to (`with_add` picks the residual one).
+#[cfg(test)]
+pub fn block_by_sample(dst: &mut [u8], stride: usize, out: &[f32; 64], with_add: bool) {
+    for y in 0..8 {
+        let line = &mut dst[y * stride..][..8];
+        for (x, px) in line.iter_mut().enumerate() {
+            *px = if with_add {
+                add(*px, out[8 * y + x])
+            } else {
+                put(out[8 * y + x])
+            };
+        }
+    }
+}
+
 /// 5.8, a residual quadrant with no non-zero AC level: what each block adds
 /// to its prediction, `trunc(dc/8 + 1/2)` toward zero but for dc 4 (0) and
 /// dc 12 (1), the only DCs where `dc/8 + 1/2` is exactly 1 or 2
@@ -278,8 +327,13 @@ pub const SMOOTH_R: u32 = 0x3810_78c5;
 /// sample and grid cell, `W = box[x][i] * par[y][j] + par[x][i] * box[y][j]`.
 #[derive(Debug, Clone)]
 pub struct Smoother {
-    /// `w[8y + x][3i + j]`, `i` the grid column and `j` the grid row.
+    /// `w[8y + x][3i + j]`, `i` the grid column and `j` the grid row: the
+    /// layout [`Smoother::surface_by_sample`], the tests' oracle, reads.
+    #[cfg(test)]
     w: Box<[[f32; 9]; 64]>,
+    /// The same weights by grid cell first, `wt[3i + j][8y + x]`, so a row's
+    /// eight samples take one cell's weights side by side (AW.262).
+    wt: Box<[[f32; 64]; 9]>,
 }
 
 /// 7.1's whole-number weight of grid cell (column `i`, row `j`) at sample
@@ -293,17 +347,22 @@ pub fn kernel_weight(x: usize, y: usize, i: usize, j: usize) -> u32 {
 impl Smoother {
     pub fn new() -> Smoother {
         let r = f32::from_bits(SMOOTH_R);
-        let mut w = Box::new([[0f32; 9]; 64]);
+        // Each weight made once, by grid cell first (AW.262).
+        let mut wt = Box::new([[0f32; 64]; 9]);
         for y in 0..8 {
             for x in 0..8 {
                 for i in 0..3 {
                     for j in 0..3 {
-                        w[8 * y + x][3 * i + j] = kernel_weight(x, y, i, j) as f32 * r;
+                        wt[3 * i + j][8 * y + x] = kernel_weight(x, y, i, j) as f32 * r;
                     }
                 }
             }
         }
-        Smoother { w }
+        Smoother {
+            #[cfg(test)]
+            w: Box::new(std::array::from_fn(|p| std::array::from_fn(|k| wt[k][p]))),
+            wt,
+        }
     }
 
     /// The 8 by 8 block at `block[0]` with `stride` from the grid
@@ -312,6 +371,26 @@ impl Smoother {
     #[inline]
     pub fn surface(&self, g: &[[i32; 3]; 3], block: &mut [u8], stride: usize) {
         self.surface_seen(g, block, stride, |_| {});
+    }
+
+    /// [`Smoother::surface`] as it was before AW.262, one sample's nine
+    /// products at a time: the oracle the side-by-side rows are held to.
+    #[cfg(test)]
+    pub fn surface_by_sample(&self, g: &[[i32; 3]; 3], block: &mut [u8], stride: usize) {
+        let gf: [[f32; 3]; 3] = g.map(|row| row.map(|v| v as f32));
+        for y in 0..8 {
+            let line = &mut block[y * stride..][..8];
+            for (x, px) in line.iter_mut().enumerate() {
+                let w = &self.w[8 * y + x];
+                let mut acc = 0f32;
+                for i in 0..3 {
+                    for j in 0..3 {
+                        acc += w[3 * i + j] * gf[j][i];
+                    }
+                }
+                *px = smooth_round(acc);
+            }
+        }
     }
 
     /// [`Smoother::surface`], handing each sample's float32 sum to `seen`
@@ -327,17 +406,201 @@ impl Smoother {
     ) {
         let gf: [[f32; 3]; 3] = g.map(|row| row.map(|v| v as f32));
         for y in 0..8 {
+            // A row's eight sums side by side (AW.262): each lane adds the
+            // same products in the same order (grid columns outer, rows
+            // inner) as one sample's loop did.
+            let mut acc = [0f32; 8];
+            // `i` and `j` pick the weights' cell (3i + j) and the grid's
+            // transposed place (j, i) at once: the page's order, kept.
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..3 {
+                for j in 0..3 {
+                    let w = self.wt[3 * i + j][8 * y..]
+                        .first_chunk::<8>()
+                        .expect("a row of weights");
+                    let gv = gf[j][i];
+                    for (a, &wv) in acc.iter_mut().zip(w) {
+                        *a += wv * gv;
+                    }
+                }
+            }
             let line = &mut block[y * stride..][..8];
-            for (x, px) in line.iter_mut().enumerate() {
-                let w = &self.w[8 * y + x];
+            for (px, &a) in line.iter_mut().zip(&acc) {
+                seen(a);
+                *px = smooth_round(a);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AW.264: the block stores by rows give the plane the per-sample loops
+    /// gave, over 1,000,000 random blocks for each of PUT and ADD: outputs
+    /// of any bit pattern (NaN and the infinities among them), whole
+    /// numbers, samples a quarter step either side of every half from -1024
+    /// to 1536 and a fixed list of edges, onto random predictions or all 0
+    /// or all 255, at the block's own stride and inside a wider plane whose
+    /// other bytes must not move.
+    #[test]
+    fn the_block_stores_by_rows_equal_the_stores_by_sample() {
+        let mut z = 0x0264_b10c_u64;
+        let mut next = || {
+            z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut v = z;
+            v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            v ^ (v >> 31)
+        };
+        let edges = [
+            0.0,
+            -0.0,
+            511.5,
+            512.0,
+            512.5,
+            767.0,
+            767.5,
+            768.0,
+            256.0,
+            255.999_97,
+            -1.0,
+            f32::MAX,
+            f32::MIN,
+            f32::MIN_POSITIVE,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            2_147_483_520.0,
+            -2_147_483_648.0,
+        ];
+        for n in 0..2_000_000u32 {
+            let with_add = n % 2 == 1;
+            let stride = if n % 4 < 2 { 8 } else { 24 };
+            let mut out = [0f32; 64];
+            for v in out.iter_mut() {
+                let r = next();
+                *v = match r % 4 {
+                    0 => f32::from_bits((r >> 32) as u32),
+                    1 => ((r >> 32) % 4096) as f32 - 2048.0,
+                    2 => {
+                        let half = ((r >> 32) % 2560) as f32 - 1024.0 + 0.5;
+                        half + [-0.25, 0.0, 0.25][((r >> 16) % 3) as usize]
+                    }
+                    _ => edges[((r >> 32) % edges.len() as u64) as usize],
+                };
+            }
+            let plane: Vec<u8> = match n % 7 {
+                0 => vec![0; 8 * stride],
+                1 => vec![255; 8 * stride],
+                _ => (0..8 * stride).map(|_| next() as u8).collect(),
+            };
+            let (mut got, mut want) = (plane.clone(), plane);
+            if with_add {
+                add_block(&mut got, stride, &out);
+            } else {
+                put_block(&mut got, stride, &out);
+            }
+            block_by_sample(&mut want, stride, &out, with_add);
+            assert_eq!(
+                got, want,
+                "block {n}, add {with_add}, stride {stride}: {out:?}"
+            );
+        }
+    }
+
+    /// AW.271: the block stores against the per-sample loops on EVERY
+    /// float32 bit pattern, 64 consecutive patterns a block (2^26 blocks,
+    /// each through PUT and ADD), predictions ascending or random, at the
+    /// block's stride and inside a wider plane. Ignored for its 2^33 stores;
+    /// the lane runs it under `--profile disc`, the vector code's profile,
+    /// on aarch64 and under Rosetta 2 at the Windows features and
+    /// `x86-64-v3` whenever a store changes.
+    #[test]
+    #[ignore = "every float32 twice: run under --profile disc"]
+    fn the_block_stores_equal_the_stores_by_sample_on_every_f32() {
+        let mut z = 0x0271_f32a_u64;
+        let mut plane = [0u8; 8 * 20];
+        for block in 0..1u64 << 26 {
+            let out: [f32; 64] =
+                std::array::from_fn(|i| f32::from_bits(((block << 6) + i as u64) as u32));
+            let stride = if block % 3 == 0 { 8 } else { 20 };
+            for (i, p) in plane.iter_mut().enumerate() {
+                z = z
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                *p = if block % 2 == 0 {
+                    (i as u64 + block) as u8
+                } else {
+                    (z >> 56) as u8
+                };
+            }
+            for with_add in [false, true] {
+                let (mut got, mut want) = (plane, plane);
+                if with_add {
+                    add_block(&mut got, stride, &out);
+                } else {
+                    put_block(&mut got, stride, &out);
+                }
+                block_by_sample(&mut want, stride, &out, with_add);
+                assert_eq!(got, want, "block {block}, add {with_add}, stride {stride}");
+            }
+        }
+    }
+
+    /// AW.262: the smoother's rows side by side give the samples the
+    /// per-sample loop gave, bit for bit after the rounding, over 1,000,000
+    /// random grids of intra DCs (0 to 2047) plus grids at 0, at 2047, of
+    /// alternating extremes and with one cell apart, into blocks at the
+    /// block's own stride and a wider one; and each sample's float sum, as
+    /// `surface_seen` hands it on, equals the oracle's in its bits. The
+    /// shipping instance (`surface`, whose closure does nothing, compiled
+    /// apart from the counting one) is held to the oracle on the same grids
+    /// (AW.271).
+    #[test]
+    fn the_smoother_by_rows_equals_the_smoother_by_sample() {
+        let sm = Smoother::new();
+        let mut z = 0x0262_5300_u64;
+        let mut next = || {
+            z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut v = z;
+            v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            v ^ (v >> 31)
+        };
+        let mut grids: Vec<[[i32; 3]; 3]> = vec![
+            [[0; 3]; 3],
+            [[2047; 3]; 3],
+            [[0, 2047, 0], [2047, 0, 2047], [0, 2047, 0]],
+            [[2047, 0, 2047], [0, 2047, 0], [2047, 0, 2047]],
+            [[1024, 1024, 1024], [1024, 1025, 1024], [1024, 1024, 1024]],
+        ];
+        for _ in 0..1_000_000 {
+            grids.push(std::array::from_fn(|_| {
+                std::array::from_fn(|_| (next() % 2048) as i32)
+            }));
+        }
+        for (n, g) in grids.iter().enumerate() {
+            let stride = if n % 2 == 0 { 8 } else { 24 };
+            let (mut got, mut want) = (vec![7u8; 8 * stride], vec![7u8; 8 * stride]);
+            let mut sums = Vec::with_capacity(64);
+            sm.surface_seen(g, &mut got, stride, |acc| sums.push(acc.to_bits()));
+            sm.surface_by_sample(g, &mut want, stride);
+            assert_eq!(got, want, "grid {n}: {g:?}");
+            let mut shipped = vec![7u8; 8 * stride];
+            sm.surface(g, &mut shipped, stride);
+            assert_eq!(shipped, want, "grid {n}, the shipping instance: {g:?}");
+            let gf: [[f32; 3]; 3] = g.map(|row| row.map(|v| v as f32));
+            for (k, &bits) in sums.iter().enumerate() {
+                let w = &sm.w[k];
                 let mut acc = 0f32;
                 for i in 0..3 {
                     for j in 0..3 {
                         acc += w[3 * i + j] * gf[j][i];
                     }
                 }
-                seen(acc);
-                *px = smooth_round(acc);
+                assert_eq!(bits, acc.to_bits(), "grid {n} sample {k}");
             }
         }
     }

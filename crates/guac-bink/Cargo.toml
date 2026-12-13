@@ -43,3 +43,10 @@ test = true
 name = "fuzz_seeds"
 # The writers make the seeds; nothing that ships turns test-fixtures on.
 required-features = ["test-fixtures"]
+
+[[example]]
+# The perf pass's hashes and timings over whole files (openspec AW.170): run
+# by hand, never by a test.
+name = "bink_perf"
+required-features = ["harness"]
+test = false

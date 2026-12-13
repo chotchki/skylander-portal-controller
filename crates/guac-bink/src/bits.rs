@@ -71,6 +71,36 @@ impl<'a> BitReader<'a> {
         // n <= 32 and the shift <= 7, so 5 bytes always hold the window.
         let byte = (self.pos / 8) as usize;
         let shift = (self.pos % 8) as u32;
+        // A fixed 8-byte copy while 8 bytes remain: no run-time length, so no
+        // memcpy call a read (AW.260). The packet's last 7 bytes pad.
+        let word = match self.data.get(byte..).and_then(<[u8]>::first_chunk::<8>) {
+            Some(w) => *w,
+            None => self.tail(byte),
+        };
+        let v = u64::from_le_bytes(word) >> shift;
+        (v & ((1u64 << n) - 1)) as u32
+    }
+
+    /// The bytes from `byte` on, fewer than 8, zero-padded to 8.
+    #[cold]
+    fn tail(&self, byte: usize) -> [u8; 8] {
+        let mut word = [0u8; 8];
+        if byte < self.data.len() {
+            let take = (self.data.len() - byte).min(8);
+            word[..take].copy_from_slice(&self.data[byte..byte + take]);
+        }
+        word
+    }
+
+    /// [`window`](Self::window) as it read before AW.260, every read through
+    /// a padded copy: the oracle the fixed read is held to.
+    #[cfg(test)]
+    fn window_padded(&self, n: u32) -> u32 {
+        if n == 0 {
+            return 0;
+        }
+        let byte = (self.pos / 8) as usize;
+        let shift = (self.pos % 8) as u32;
         let mut word = [0u8; 8];
         if byte < self.data.len() {
             let take = (self.data.len() - byte).min(8);
@@ -299,6 +329,64 @@ mod tests {
         let mut r = reader(&bytes);
         r.skip(5).unwrap();
         assert_eq!(r.peek(32).unwrap(), 0x34_5678 >> 5);
+    }
+
+    /// AW.260: the fixed 8-byte read equals the padded copy it replaced on
+    /// every buffer of 0 to 17 bytes (both ends of a packet, the 8-byte read
+    /// and the tail, and the switch between them), at every bit position up to
+    /// the end and every width 0 to 32, in four fillings; and `bits` and
+    /// `peek` answer and refuse as the padded reader's arithmetic says.
+    #[test]
+    fn the_fixed_read_equals_the_padded_one_near_both_ends() {
+        let mut seed = 0x0260_b175_u64;
+        let mut random = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as u8
+        };
+        let mut checked = 0u64;
+        for len in 0..=17usize {
+            let fills: [Vec<u8>; 4] = [
+                (0..len).map(|_| random()).collect(),
+                vec![0xff; len],
+                (0..len)
+                    .map(|i| if i % 2 == 0 { 0xaa } else { 0x55 })
+                    .collect(),
+                (0..len).map(|i| i as u8 + 1).collect(),
+            ];
+            for bytes in &fills {
+                for pos in 0..=8 * len as u64 {
+                    for n in 0..=MAX_READ + 1 {
+                        let mut r = reader(bytes);
+                        r.pos = pos;
+                        if n <= MAX_READ {
+                            let want = r.window_padded(n);
+                            assert_eq!(r.window(n), want, "len {len} pos {pos} n {n}");
+                            assert_eq!(r.peek(n).unwrap(), want);
+                            if u64::from(n) <= 8 * len as u64 - pos {
+                                assert_eq!(r.bits(n).unwrap(), want);
+                                assert_eq!(r.position(), pos + u64::from(n));
+                            } else {
+                                assert_eq!(r.bits(n).unwrap_err().kind(), &Kind::Truncated);
+                                assert_eq!(r.position(), pos);
+                            }
+                        } else {
+                            assert!(matches!(
+                                r.bits(n).unwrap_err().kind(),
+                                Kind::OutOfRange { value: 33, .. }
+                            ));
+                            assert!(r.peek(n).is_err());
+                            assert_eq!(r.position(), pos);
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        // 18 lengths, 4 fillings, every position 0 ..= 8 * len, 34 widths.
+        assert_eq!(
+            checked,
+            4 * 34 * (0..=17u64).map(|l| 8 * l + 1).sum::<u64>()
+        );
     }
 
     #[test]

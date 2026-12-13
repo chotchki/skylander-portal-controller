@@ -54,6 +54,34 @@ pub fn adjust_clamp(p0: i64, m: i64, n: i64) -> i64 {
     }
 }
 
+/// The rows of a `W` by `H` rectangle of the reference plane at (`x0`,
+/// `y0`): borrowed from the plane itself when the rectangle lies inside it,
+/// otherwise from [`window`]'s clamped copy in `edge`, which the caller
+/// declares and only this fills (AW.262: the common case copies nothing).
+#[inline(always)]
+fn rows_at<'a, const W: usize, const H: usize>(
+    src: &'a [u8],
+    stride: usize,
+    rows: usize,
+    x0: i64,
+    y0: i64,
+    edge: &'a mut Option<[[u8; W]; H]>,
+) -> [&'a [u8; W]; H] {
+    let (sw, sh) = (stride as i64, rows as i64);
+    if x0 >= 0 && y0 >= 0 && x0 + W as i64 <= sw && y0 + H as i64 <= sh {
+        let at = y0 as usize * stride + x0 as usize;
+        std::array::from_fn(|j| {
+            src[at + j * stride..]
+                .first_chunk::<W>()
+                .expect("a rectangle inside the plane")
+        })
+    } else {
+        let win = edge.insert(window::<W, H>(src, stride, rows, x0, y0));
+        let win: &'a [[u8; W]; H] = win;
+        std::array::from_fn(|j| &win[j])
+    }
+}
+
 /// A rectangle of the reference plane starting at (`x0`, `y0`), every read
 /// outside the plane taking the nearest pixel (13.4's last paragraph).
 fn window<const W: usize, const H: usize>(
@@ -89,8 +117,102 @@ pub fn six_tap(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) -> i32 {
 
 /// One quadrant's 16 by 16 luma prediction (13.5) into `dst` at its own
 /// stride, from source start (`sx`, `sy`) with half-pel fractions `fx`, `fy`.
+/// Each filtered arm reslices a destination row once (AW.261), so none of a
+/// row's 16 pixels falls to a scalar epilogue for a bounds check.
 #[allow(clippy::too_many_arguments)]
 pub fn luma(
+    dst: &mut [u8],
+    dst_stride: usize,
+    src: &[u8],
+    stride: usize,
+    rows: usize,
+    sx: i64,
+    sy: i64,
+    fx: bool,
+    fy: bool,
+) {
+    let mut edge = None;
+    let win = rows_at::<21, 21>(src, stride, rows, sx - 2, sy - 2, &mut edge);
+    let px = |x: usize, y: usize| i32::from(win[y][x]);
+    match (fx, fy) {
+        (false, false) => {
+            for y in 0..16 {
+                dst[y * dst_stride..y * dst_stride + 16].copy_from_slice(&win[y + 2][2..18]);
+            }
+        }
+        (true, false) => {
+            for y in 0..16 {
+                let line = &mut dst[y * dst_stride..][..16];
+                for (x, o) in line.iter_mut().enumerate() {
+                    let r = y + 2;
+                    let v = six_tap(
+                        px(x, r),
+                        px(x + 1, r),
+                        px(x + 2, r),
+                        px(x + 3, r),
+                        px(x + 4, r),
+                        px(x + 5, r),
+                    );
+                    *o = clip8(v);
+                }
+            }
+        }
+        (false, true) => {
+            for y in 0..16 {
+                let line = &mut dst[y * dst_stride..][..16];
+                for (x, o) in line.iter_mut().enumerate() {
+                    let c = x + 2;
+                    let v = six_tap(
+                        px(c, y),
+                        px(c, y + 1),
+                        px(c, y + 2),
+                        px(c, y + 3),
+                        px(c, y + 4),
+                        px(c, y + 5),
+                    );
+                    *o = clip8(v);
+                }
+            }
+        }
+        (true, true) => {
+            // Horizontal first over rows sy-2 .. sy+18, the intermediate NOT
+            // clamped [byroredux:P20,P26].
+            let mut h = [[0i32; 16]; 21];
+            for (r, hr) in h.iter_mut().enumerate() {
+                for (x, v) in hr.iter_mut().enumerate() {
+                    *v = six_tap(
+                        px(x, r),
+                        px(x + 1, r),
+                        px(x + 2, r),
+                        px(x + 3, r),
+                        px(x + 4, r),
+                        px(x + 5, r),
+                    );
+                }
+            }
+            for y in 0..16 {
+                let line = &mut dst[y * dst_stride..][..16];
+                for (x, o) in line.iter_mut().enumerate() {
+                    let v = six_tap(
+                        h[y][x],
+                        h[y + 1][x],
+                        h[y + 2][x],
+                        h[y + 3][x],
+                        h[y + 4][x],
+                        h[y + 5][x],
+                    );
+                    *o = clip8(v);
+                }
+            }
+        }
+    }
+}
+
+/// [`luma`] as it was before AW.261, a store indexed a pixel: the oracle the
+/// resliced rows are held to.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn luma_by_index(
     dst: &mut [u8],
     dst_stride: usize,
     src: &[u8],
@@ -175,9 +297,52 @@ pub fn luma(
 }
 
 /// One quadrant's 8 by 8 chroma prediction (13.6): one bilinear step in
-/// quarter pels, no intermediate rounding.
+/// quarter pels, no intermediate rounding. `fx` and `fy` are 0 to 3, which
+/// [`compensate_quadrant`](super::decode::compensate_quadrant), the one
+/// caller, makes sure of by masking (`& 3`).
 #[allow(clippy::too_many_arguments)]
 pub fn chroma(
+    dst: &mut [u8],
+    dst_stride: usize,
+    src: &[u8],
+    stride: usize,
+    rows: usize,
+    sx: i64,
+    sy: i64,
+    fx: i32,
+    fy: i32,
+) {
+    debug_assert!(
+        (0..4).contains(&fx) && (0..4).contains(&fy),
+        "chroma fractions ({fx}, {fy}) outside 0 to 3"
+    );
+    let mut edge = None;
+    let win = rows_at::<9, 9>(src, stride, rows, sx, sy, &mut edge);
+    // In 16 bits (AW.261): with fractions 0 to 3 the weights are 0 to 16 and
+    // sum to 16, so a sum is at most 16 * 255 + 8 = 4088 and nothing wraps;
+    // the same values as 32 bits in twice the lanes, and x86-64's baseline
+    // multiplies 16-bit lanes where it has no 32-bit lane multiply.
+    let (fx, fy) = (fx as u16, fy as u16);
+    let (wa, wb, wc, wd) = ((4 - fx) * (4 - fy), fx * (4 - fy), (4 - fx) * fy, fx * fy);
+    for y in 0..8 {
+        // One bounds check a row, so the row's eight stores vectorise.
+        let line = &mut dst[y * dst_stride..][..8];
+        let (top, bottom) = (win[y], win[y + 1]);
+        for (x, px) in line.iter_mut().enumerate() {
+            let a = u16::from(top[x]);
+            let b = u16::from(top[x + 1]);
+            let c = u16::from(bottom[x]);
+            let d = u16::from(bottom[x + 1]);
+            *px = ((wa * a + wb * b + wc * c + wd * d + 8) >> 4) as u8;
+        }
+    }
+}
+
+/// [`chroma`] as it was before AW.261, in 32 bits a pixel: the oracle the
+/// 16-bit rows are held to.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn chroma_i32(
     dst: &mut [u8],
     dst_stride: usize,
     src: &[u8],
@@ -339,6 +504,176 @@ mod tests {
         let mut dst = [0u8; 64];
         chroma(&mut dst, 8, &p, 2, 2, 0, 0, 1, 2);
         assert_eq!(dst[0], 0);
+    }
+
+    /// SplitMix64, for the oracle tests' inputs.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// Planes the oracle tests read: random, all 0, all 255, a checkerboard
+    /// of 0 and 255, and 255 with one dark pixel in nine; `w` by `h`, so a
+    /// size that isn't a whole number of blocks is among them.
+    fn fills(rng: &mut Rng, w: usize, h: usize) -> Vec<Vec<u8>> {
+        vec![
+            (0..w * h).map(|_| rng.next() as u8).collect(),
+            vec![0; w * h],
+            vec![255; w * h],
+            (0..w * h)
+                .map(|i| {
+                    if (i % w + i / w).is_multiple_of(2) {
+                        0
+                    } else {
+                        255
+                    }
+                })
+                .collect(),
+            (0..w * h)
+                .map(|i| if i % 9 == 4 { 0 } else { 255 })
+                .collect(),
+        ]
+    }
+
+    /// AW.261: chroma in 16-bit rows equals the 32-bit pixel loop it replaced
+    /// on every fraction pair (all 16), over 1,000,000 random windows of
+    /// random planes plus every fraction pair at 1,000 places on each
+    /// extreme plane, the windows inside the plane and past each edge, into
+    /// a destination of the block's width and of a wider stride.
+    #[test]
+    fn chroma_in_16_bits_equals_32_bits() {
+        let mut rng = Rng(0x0261_c0de);
+        let mut cases = 0u64;
+        for (w, h) in [(37usize, 29usize), (64, 40), (9, 9)] {
+            let planes = fills(&mut rng, w, h);
+            for (i, p) in planes.iter().enumerate() {
+                let n = if i == 0 { 333_334 } else { 1_000 };
+                for _ in 0..n {
+                    let sx = rng.below(w as u64 + 24) as i64 - 12;
+                    let sy = rng.below(h as u64 + 24) as i64 - 12;
+                    let ds = [8, 24][rng.below(2) as usize];
+                    let pairs: Vec<(i32, i32)> = if i == 0 {
+                        vec![(rng.below(4) as i32, rng.below(4) as i32)]
+                    } else {
+                        (0..16).map(|f| (f & 3, f >> 2)).collect()
+                    };
+                    for (fx, fy) in pairs {
+                        let (mut got, mut want) = ([7u8; 8 * 24], [7u8; 8 * 24]);
+                        chroma(&mut got, ds, p, w, h, sx, sy, fx, fy);
+                        chroma_i32(&mut want, ds, p, w, h, sx, sy, fx, fy);
+                        assert_eq!(got, want, "{w}x{h} fill {i} at ({sx}, {sy}) ({fx}, {fy})");
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert!(cases >= 1_000_000, "{cases} cases");
+    }
+
+    /// AW.261: luma's resliced rows equal the indexed stores they replaced in
+    /// all four arms, over 1,000,000 random windows of random planes, and in
+    /// every arm at 1,000 places on each extreme plane (all 0, all 255, a
+    /// checkerboard, columns and rows dark at the six-tap's negative taps,
+    /// which drive the sum to both ends of its range); windows inside the
+    /// plane and past each edge, into a destination of the block's width and
+    /// of a wider stride.
+    #[test]
+    fn luma_by_rows_equals_luma_by_index() {
+        let mut rng = Rng(0x0261_1a4a);
+        let mut cases = 0u64;
+        for (w, h) in [(45usize, 37usize), (64, 40), (21, 21)] {
+            let mut planes = fills(&mut rng, w, h);
+            // Dark at every third column or row, light between: a, c, d and f
+            // light with b and e dark somewhere in every window, and the
+            // reverse a column on.
+            planes.push(
+                (0..w * h)
+                    .map(|i| if i % w % 3 == 1 { 0 } else { 255 })
+                    .collect(),
+            );
+            planes.push(
+                (0..w * h)
+                    .map(|i| if i / w % 3 == 1 { 0 } else { 255 })
+                    .collect(),
+            );
+            planes.push(
+                (0..w * h)
+                    .map(|i| if i % w % 3 == 1 { 255 } else { 0 })
+                    .collect(),
+            );
+            for (i, p) in planes.iter().enumerate() {
+                let n = if i == 0 { 333_334 } else { 1_000 };
+                for _ in 0..n {
+                    let sx = rng.below(w as u64 + 40) as i64 - 20;
+                    let sy = rng.below(h as u64 + 40) as i64 - 20;
+                    let ds = [16, 40][rng.below(2) as usize];
+                    let arms: Vec<(bool, bool)> = if i == 0 {
+                        vec![(rng.below(2) == 1, rng.below(2) == 1)]
+                    } else {
+                        vec![(false, false), (true, false), (false, true), (true, true)]
+                    };
+                    for (fx, fy) in arms {
+                        let (mut got, mut want) = ([7u8; 16 * 40], [7u8; 16 * 40]);
+                        luma(&mut got, ds, p, w, h, sx, sy, fx, fy);
+                        luma_by_index(&mut want, ds, p, w, h, sx, sy, fx, fy);
+                        assert_eq!(got, want, "{w}x{h} fill {i} at ({sx}, {sy}) ({fx}, {fy})");
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert!(cases >= 1_000_000, "{cases} cases");
+    }
+
+    /// The 16-bit sums are exact only while the fractions are 0 to 3: a
+    /// fourth would make a weight negative, which u16 wraps. Debug builds
+    /// refuse one.
+    #[test]
+    #[should_panic(expected = "chroma fractions")]
+    #[cfg(debug_assertions)]
+    fn a_chroma_fraction_of_4_is_a_bug() {
+        let p = [0u8; 81];
+        chroma(&mut [0u8; 64], 8, &p, 9, 9, 0, 0, 4, 0);
+    }
+
+    /// Every chroma fraction the shared quadrant compensation hands on is 0 to
+    /// 3, for vectors of either sign and parity in half luma pels, which is
+    /// what revision `f`'s compensation passes it too (video2f.md 6.3): with
+    /// the masking gone, [`chroma`]'s assertion fires here.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn the_quadrant_compensation_hands_chroma_fractions_0_to_3() {
+        use crate::frame::{Frame, Plane};
+        let plane = |w: usize, h: usize| {
+            let mut p = Plane::new(w, h);
+            for (i, v) in p.data_mut().iter_mut().enumerate() {
+                *v = (i * 7 % 251) as u8;
+            }
+            p
+        };
+        let src = Frame::new(plane(64, 64), plane(32, 32), plane(32, 32));
+        let mut dst = Frame::new(Plane::new(64, 64), Plane::new(32, 32), Plane::new(32, 32));
+        for k in 0..4 {
+            for mx in -67i64..=67 {
+                for my in [
+                    -67i64, -66, -65, -64, -3, -2, -1, 0, 1, 2, 3, 64, 65, 66, 67,
+                ] {
+                    super::super::decode::compensate_quadrant(&src, &mut dst, 1, 1, k, mx, my);
+                    super::super::decode::compensate_quadrant(&src, &mut dst, 0, 0, k, my, mx);
+                }
+            }
+        }
     }
 
     #[test]

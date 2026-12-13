@@ -154,7 +154,26 @@ fn transform<T: Lane + Into<i64>>(coef: &[i32; 64], out: &mut [i32; 64], widen: 
 /// stream reaches (the page's OPEN on 16-bit intermediates stays open: no
 /// disc frame comes near).
 pub fn idct(coef: &[i32; 64], out: &mut [i32; 64]) {
-    const WIDE: i32 = 1 << 24;
+    // The block's smallest and largest coefficient in one pass with no early
+    // exit, so the scan vectorises (AW.261); every coefficient is in range
+    // exactly when both ends are, the same choice `all` made.
+    let (lo, hi) = coef
+        .iter()
+        .fold((i32::MAX, i32::MIN), |(lo, hi), &c| (lo.min(c), hi.max(c)));
+    if lo > -WIDE && hi < WIDE {
+        transform(coef, out, |v| v);
+    } else {
+        transform(coef, out, i64::from);
+    }
+}
+
+/// The bound under which [`idct`] keeps 32-bit lanes.
+const WIDE: i32 = 1 << 24;
+
+/// [`idct`] as it was before AW.261, its range test an `all` that stops at
+/// the first wide coefficient: the oracle the fold is held to.
+#[cfg(test)]
+fn idct_all(coef: &[i32; 64], out: &mut [i32; 64]) {
     if coef.iter().all(|&c| c > -WIDE && c < WIDE) {
         transform(coef, out, |v| v);
     } else {
@@ -165,6 +184,27 @@ pub fn idct(coef: &[i32; 64], out: &mut [i32; 64]) {
 /// Section 11.4: 8 times a block's mean in DC units, by the halving cascade
 /// down each column, from the 8 by 8 pixels at `px` with `stride`.
 pub fn offered_dc(px: &[u8], stride: usize) -> i32 {
+    let avg = |x: i32, y: i32| (x + y + 1) >> 1;
+    // The eight rows resliced once each (AW.261), so no read below can fail
+    // its bounds check and the columns run side by side.
+    let rows: [&[u8]; 8] = std::array::from_fn(|y| &px[y * stride..][..8]);
+    let mut sum = 0;
+    // `x` is the column across all eight rows, not an index into `rows`.
+    #[allow(clippy::needless_range_loop)]
+    for x in 0..8 {
+        let p = |y: usize| i32::from(rows[y][x]);
+        sum += avg(
+            avg(avg(p(0), p(1)), avg(p(2), p(3))),
+            avg(avg(p(4), p(5)), avg(p(6), p(7))),
+        );
+    }
+    sum
+}
+
+/// [`offered_dc`] as it was before AW.261, a bounds check a pixel: the
+/// oracle the resliced rows are held to.
+#[cfg(test)]
+fn offered_dc_by_index(px: &[u8], stride: usize) -> i32 {
     let avg = |x: i32, y: i32| (x + y + 1) >> 1;
     let mut sum = 0;
     for x in 0..8 {
@@ -180,6 +220,112 @@ pub fn offered_dc(px: &[u8], stride: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AW.261: the resliced rows give the offered DC the indexed reads gave,
+    /// over 1,000,000 random blocks at random strides (8, the block's own
+    /// width, and wider, as a padded plane's) and offsets, and on blocks of
+    /// all 0, all 255, alternating rows and columns of 0 and 255, and every
+    /// rounding pair at each place of the cascade.
+    #[test]
+    fn the_offered_dc_by_rows_equals_the_indexed_one() {
+        let mut z = 0x0261_00dc_u64;
+        let mut next = || {
+            z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut v = z;
+            v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            v ^ (v >> 31)
+        };
+        let mut buf = vec![0u8; 64 * 40];
+        for i in 0..1_000_000u32 {
+            let stride = [8usize, 16, 40, 64][i as usize % 4];
+            let at = (next() % (stride as u64 - 7)) as usize + stride * (next() % 4) as usize;
+            for v in buf.iter_mut() {
+                *v = next() as u8;
+            }
+            let px = &buf[at..];
+            assert_eq!(
+                offered_dc(px, stride),
+                offered_dc_by_index(px, stride),
+                "{i}"
+            );
+        }
+        let blocks: [Box<dyn Fn(usize, usize) -> u8>; 6] = [
+            Box::new(|_, _| 0),
+            Box::new(|_, _| 255),
+            Box::new(|x, _| if x % 2 == 0 { 0 } else { 255 }),
+            Box::new(|_, y| if y % 2 == 0 { 0 } else { 255 }),
+            Box::new(|x, y| ((x + y) % 2) as u8),
+            Box::new(|x, y| ((x * 3 + y * 5) % 3) as u8 + 253),
+        ];
+        for f in &blocks {
+            let mut b = [0u8; 64];
+            for y in 0..8 {
+                for x in 0..8 {
+                    b[y * 8 + x] = f(x, y);
+                }
+            }
+            assert_eq!(offered_dc(&b, 8), offered_dc_by_index(&b, 8));
+        }
+    }
+
+    /// AW.261: the min/max fold picks the same lanes as the `all` it
+    /// replaced, so the outputs are equal: over 1,000,000 random blocks, a
+    /// quarter each of small coefficients, coefficients up to the bound,
+    /// blocks with one coefficient at an edge of it (±(2^24 - 1), ±2^24,
+    /// ±(2^24 + 1), `i32::MIN`, `i32::MAX`) at a random place among values
+    /// up to the bound, and coefficients anywhere in `i32`.
+    #[test]
+    fn the_folded_guard_equals_the_short_circuit() {
+        let mut z = 0x0261_1dc7_u64;
+        let mut next = || {
+            z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut v = z;
+            v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            v ^ (v >> 31)
+        };
+        let edges = [
+            WIDE - 1,
+            -(WIDE - 1),
+            WIDE,
+            -WIDE,
+            WIDE + 1,
+            -WIDE - 1,
+            i32::MIN,
+            i32::MAX,
+        ];
+        let (mut wide, mut narrow) = (0u32, 0u32);
+        for i in 0..1_000_000u32 {
+            let mut coef = [0i32; 64];
+            for c in coef.iter_mut() {
+                let r = next();
+                *c = match i % 4 {
+                    0 => (r % 8192) as i32 - 4096,
+                    1 | 2 => (r % (2 * WIDE as u64 - 1)) as i32 - (WIDE - 1),
+                    _ => r as i32,
+                };
+            }
+            if i % 4 == 2 {
+                let r = next();
+                coef[(r % 64) as usize] = edges[(r >> 8) as usize % edges.len()];
+            }
+            let (mut got, mut want) = ([0i32; 64], [0i32; 64]);
+            idct(&coef, &mut got);
+            idct_all(&coef, &mut want);
+            assert_eq!(got, want, "block {i}: {coef:?}");
+            if coef.iter().all(|&c| c > -WIDE && c < WIDE) {
+                narrow += 1;
+            } else {
+                wide += 1;
+            }
+        }
+        // Both lanes taken, each many times.
+        assert!(
+            wide > 400_000 && narrow > 400_000,
+            "{wide} wide, {narrow} narrow"
+        );
+    }
 
     #[test]
     fn med_and_grad() {

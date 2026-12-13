@@ -7,9 +7,11 @@
 //! track's first block's first samples; section 6 (`[probe:firstblock]`)
 //! gives its size and the pass in What was checked allows for it.
 //!
-//! The direct sum it replaces lives only in the tests, as the check.
+//! The direct sum it replaces lives only in the tests, as the check. Every
+//! cosine and sine is section 6's constant, the binary64 nearest the real
+//! value at the exact angle, from [`super::exact`] (AW.172), never a libm's.
 
-use std::f64::consts::{PI, TAU};
+use super::exact;
 
 /// `N` coefficients in, `N` samples out, for one `N` (a power of two). Holds
 /// its twiddles and its work buffers, so a block allocates nothing.
@@ -28,17 +30,17 @@ pub(crate) struct Dct3 {
 
 impl Dct3 {
     /// # Panics
-    /// When `n` is not a power of two of at least 2: the track parameters
-    /// only ever ask for 512, 1024 or 2048.
+    /// When `n` is not a power of two from 2 to 2048: the track parameters
+    /// only ever ask for 512, 1024 or 2048, and every angle is then a whole
+    /// multiple of π/4096 (audio.md section 6).
     pub(crate) fn new(n: usize) -> Self {
-        assert!(n >= 2 && n.is_power_of_two(), "transform size {n}");
+        assert!(
+            (2..=2048).contains(&n) && n.is_power_of_two(),
+            "transform size {n}"
+        );
         let m = 2 * n;
-        let pre = (0..n)
-            .map(|k| {
-                let a = PI * k as f64 / m as f64;
-                (a.cos(), a.sin())
-            })
-            .collect();
+        // πk/(2N) = π·(k·2048/N)/4096.
+        let pre = (0..n).map(|k| exact::unit(k * (2048 / n))).collect();
         Dct3 {
             n,
             bits: m.trailing_zeros(),
@@ -91,14 +93,11 @@ impl Dct3 {
 }
 
 /// `e^{+2πi j/m}` for `j < m/2`, each from its own angle (no recurrence, so
-/// no error builds up along the table).
+/// no error builds up along the table): 2πj/m = π·(j·8192/m)/4096, `m` a
+/// power of two up to 8192.
 fn twiddles(m: usize) -> Vec<(f64, f64)> {
-    (0..m / 2)
-        .map(|j| {
-            let a = TAU * j as f64 / m as f64;
-            (a.cos(), a.sin())
-        })
-        .collect()
+    debug_assert!(m.is_power_of_two() && m <= 8192, "twiddles for {m}");
+    (0..m / 2).map(|j| exact::unit(j * (8192 / m))).collect()
 }
 
 /// `v[n] = Σ_k z[k] e^{+2πi kn/m}` in place, `m` a power of two, with the
@@ -132,6 +131,7 @@ fn fft_bit_reversed(re: &mut [f64], im: &mut [f64], twiddles: &[(f64, f64)]) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::f64::consts::{PI, TAU};
 
     /// The page's definition, summed directly: the check on the fast route.
     pub(crate) fn direct(x: &[f32]) -> Vec<f64> {
@@ -244,6 +244,98 @@ pub(crate) mod tests {
             }
             assert!((re[n] - sr).abs() < 1e-12, "re {n}");
             assert!((im[n] - si).abs() < 1e-12, "im {n}");
+        }
+    }
+
+    /// 64-bit FNV-1a over bit patterns.
+    fn fnv(h: &mut u64, bytes: &[u8]) {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+
+    /// `Q`'s 96 arguments, as section 2 makes them.
+    fn q_arguments() -> impl Iterator<Item = f64> {
+        (0..=crate::audio_dct::MAX_SCALE)
+            .map(|i| f64::from(i as f32 * crate::audio_dct::SCALE_STEP))
+    }
+
+    /// AW.172: the constants are audio.md's, the binary64 nearest the real
+    /// value, at points worked out by hand or by the page.
+    #[test]
+    fn the_constants_at_points_the_page_fixes() {
+        let c = exact::cosines();
+        assert_eq!(c[0], 1.0);
+        assert_eq!(c[2048], 0.0, "cos(π/2) is 0, not the 6.1e-17 a libm gives");
+        assert_eq!(c[1024].to_bits(), 0x3fe6_a09e_667f_3bcd, "√2/2");
+        assert_eq!(c[1].to_bits(), 0x3fef_ffff_6216_1a34);
+        assert_eq!(c[2047].to_bits(), 0x3f49_21fb_2aec_b360);
+        // The quadrant identities: π, 3π/2, and 2π less a step.
+        assert_eq!(exact::unit(4096), (-1.0, 0.0));
+        assert_eq!(exact::unit(6144), (-0.0, -1.0));
+        assert_eq!(exact::unit(8191), (c[1], -c[2047]));
+        assert_eq!(exact::exp(0.0), 1.0);
+        let e1 = q_arguments().nth(1).unwrap();
+        assert_eq!(exact::exp(e1).to_bits(), 0x3ff2_a4a7_6abd_77f7);
+    }
+
+    /// AW.172: one hash over every constant's bits, so a moved entry fails
+    /// here: the 2,049 cosines, the 96 exponentials, each transform size's
+    /// pre-twiddles and twiddles (512, 1024, 2048), and `Q` at the discs'
+    /// three rates. The page's part (the cosines then the exponentials) is
+    /// pinned on its own too: the perf lane's `aw172/exact.py` computes it
+    /// from a 110-digit table, entry by entry the nearest binary64.
+    #[test]
+    fn a_hash_pins_every_constants_bits() {
+        let mut page = 0xcbf2_9ce4_8422_2325_u64;
+        for v in exact::cosines() {
+            fnv(&mut page, &v.to_bits().to_le_bytes());
+        }
+        for x in q_arguments() {
+            fnv(&mut page, &exact::exp(x).to_bits().to_le_bytes());
+        }
+        assert_eq!(page, PAGE_HASH, "the page's constants moved");
+        let mut all = page;
+        for n in [512, 1024, 2048] {
+            let t = Dct3::new(n);
+            for &(c, s) in t.pre.iter().chain(&t.twiddles) {
+                fnv(&mut all, &c.to_bits().to_le_bytes());
+                fnv(&mut all, &s.to_bits().to_le_bytes());
+            }
+        }
+        for rate in [32_000, 44_100, 48_000] {
+            let p = crate::audio_dct::TrackParams::new(
+                crate::error::Family::Bink1,
+                b'i',
+                rate,
+                crate::audio_dct::FLAG_DCT,
+                1000,
+            )
+            .unwrap();
+            for i in 0..=crate::audio_dct::MAX_SCALE as u32 {
+                fnv(&mut all, &p.scale(i).to_bits().to_le_bytes());
+            }
+        }
+        assert_eq!(all, ALL_HASH, "a derived table moved");
+    }
+
+    const PAGE_HASH: u64 = 0xa870_d260_4fc2_ea78;
+    const ALL_HASH: u64 = 0x5897_97b4_5651_c545;
+
+    /// AW.172's dump for the offline check: every cosine and exponential as
+    /// exact.py prints them (`c m bits`, `e i bits64 bits32`), compared there
+    /// line by line with the 110-digit table. Writes nothing; run by hand
+    /// with `--ignored --nocapture`.
+    #[test]
+    #[ignore = "prints the constants for the perf lane's aw172/exact.py check"]
+    fn print_the_constants() {
+        for (m, v) in exact::cosines().iter().enumerate() {
+            println!("c {m} {:016x}", v.to_bits());
+        }
+        for (i, x) in q_arguments().enumerate() {
+            let e = exact::exp(x);
+            println!("e {i} {:016x} {:08x}", e.to_bits(), (e as f32).to_bits());
         }
     }
 

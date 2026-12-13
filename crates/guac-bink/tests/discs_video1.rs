@@ -150,7 +150,7 @@ fn every_bink1_frame_equals_stock_ffmpeg() {
 /// already in memory, nothing compared), over every frame of each file
 /// named by `GUAC_BINK1_SPEED` (colon-separated paths), by default Giants'
 /// `eruptor.mov`, by AW.20's one method (`common::milliseconds_a_frame`:
-/// the best of three passes by mean, with its 95th percentile and the
+/// the best of five passes by mean, with its 95th percentile and the
 /// 1-minute load). Run it alone, by name: with `--ignored` and no name it
 /// shares the Mac with the comparison above and its numbers mean less.
 #[test]

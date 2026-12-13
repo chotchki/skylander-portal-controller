@@ -20,6 +20,28 @@ fn edge(p1: i32, p0: i32, q0: i32, q1: i32, na: u32, nb: u32) -> [i32; 4] {
     ]
 }
 
+/// [`edge`] on four pixels, each result `clip8`-ed, in 16-bit lanes (AW.263):
+/// the step is -255 to 255 and a moved value -64 to 319, so nothing wraps
+/// and every result is `edge`'s. SSE2 has 16-bit max and min and a
+/// saturating pack where it has no 32-bit ones, so a horizontal segment's
+/// eight columns vectorise at the Windows baseline too. Horizontal segments
+/// only: across a vertical edge's four taps `edge` then `clip8` measured
+/// faster (AW.270).
+#[inline(always)]
+fn edge_px(p1: u8, p0: u8, q0: u8, q1: u8, na: u32, nb: u32) -> [u8; 4] {
+    let (p1, p0, q0, q1) = (i16::from(p1), i16::from(p0), i16::from(q0), i16::from(q1));
+    let step = q0 - p0;
+    let d0 = (step + 2) >> 2;
+    let d1 = (step + 4) >> 3;
+    let px = |v: i16| v.clamp(0, 255) as u8;
+    [
+        px(if na <= 3 { p1 + d1 } else { p1 }),
+        px(if na < 8 { p0 + d0 } else { p0 }),
+        px(if nb < 8 { q0 - d0 } else { q0 }),
+        px(if nb <= 3 { q1 - d1 } else { q1 }),
+    ]
+}
+
 /// Section 14 on one plane of one RESIDUAL macroblock: `res` is the plane's
 /// `size` by `size` residual (32 or 16), `n` and `dc` each block's AC count
 /// and clamped residual DC in raster order of the macroblock's block grid.
@@ -209,6 +231,79 @@ pub fn frame_edges(plane: &mut [u8], stride: usize, b: &BlockView<'_>, edges: &E
                     continue;
                 };
                 for y in 8 * by..8 * by + 8 {
+                    // The four pixels across the edge resliced once (AW.262),
+                    // in 32-bit lanes: aarch64 and x86-64-v3 take the four
+                    // taps at once that way, and `edge_px` measured slower
+                    // here (AW.270).
+                    let i = y * stride + 8 * bx;
+                    let q = &mut plane[i - 2..i + 2];
+                    let o = edge(
+                        i32::from(q[0]),
+                        i32::from(q[1]),
+                        i32::from(q[2]),
+                        i32::from(q[3]),
+                        na,
+                        nb,
+                    );
+                    for (d, v) in q.iter_mut().zip(o) {
+                        *d = clip8(v);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(on) = edges.horz {
+        for by in 1..b.bh {
+            if !on(by) {
+                continue;
+            }
+            // The edge's four rows (p1, p0 above it, q0, q1 below) carved
+            // apart once a block row (AW.262), so a segment's eight columns
+            // read and write disjoint slices with no bounds check between.
+            let (above, below) = plane.split_at_mut(8 * by * stride);
+            let (above, p0_row) = above.split_at_mut((8 * by - 1) * stride);
+            let p1_row = &mut above[(8 * by - 2) * stride..];
+            let (q0_row, q1_row) = below.split_at_mut(stride);
+            for bx in 0..b.bw {
+                let (a, bb) = ((by - 1) * b.bw + bx, by * b.bw + bx);
+                let Some((na, nb)) = decide(b, a, bb, (bx, by - 1), (bx, by)) else {
+                    continue;
+                };
+                let x = 8 * bx;
+                let [p1, p0, q0, q1] = [&mut *p1_row, &mut *p0_row, &mut *q0_row, &mut *q1_row]
+                    .map(|row| row[x..].first_chunk_mut::<8>().expect("a whole block"));
+                // Read into values, filtered there, written back whole
+                // (AW.263): no store can reach a later read, so LLVM needs
+                // no overlap check to take the eight columns at once.
+                let (a, b, c, d) = (*p1, *p0, *q0, *q1);
+                let mut out = [[0u8; 8]; 4];
+                for k in 0..8 {
+                    let o = edge_px(a[k], b[k], c[k], d[k], na, nb);
+                    for (row, v) in out.iter_mut().zip(o) {
+                        row[k] = v;
+                    }
+                }
+                [*p1, *p0, *q0, *q1] = out;
+            }
+        }
+    }
+}
+
+/// [`frame_edges`] as it was before AW.262, every tap indexed in the whole
+/// plane: the oracle the resliced rows are held to.
+#[cfg(test)]
+pub fn frame_edges_by_index(plane: &mut [u8], stride: usize, b: &BlockView<'_>, edges: &Edges<'_>) {
+    if let Some(on) = edges.vert {
+        for bx in 1..b.bw {
+            if !on(bx) {
+                continue;
+            }
+            for by in 0..b.bh {
+                let (a, bb) = (by * b.bw + bx - 1, by * b.bw + bx);
+                let Some((na, nb)) = decide(b, a, bb, (bx - 1, by), (bx, by)) else {
+                    continue;
+                };
+                for y in 8 * by..8 * by + 8 {
                     let i = y * stride + 8 * bx;
                     let px = |k: usize| i32::from(plane[k]);
                     let o = edge(px(i - 2), px(i - 1), px(i), px(i + 1), na, nb);
@@ -253,6 +348,122 @@ pub fn frame_edges(plane: &mut [u8], stride: usize, b: &BlockView<'_>, edges: &E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SplitMix64, for the oracle tests.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// AW.262: the frame edge filter by resliced rows equals the indexed one
+    /// it replaced, over 20,000 random planes (each a whole grid of 8 by 8
+    /// blocks, 1 to 12 across and down, every edge-on pattern, intra and
+    /// motion blocks mixed with AC counts on both sides of 3 and 8 and
+    /// vectors near the decision's 2, pixels random or at both extremes),
+    /// so well over a million edge segments.
+    #[test]
+    fn the_frame_edges_by_rows_equal_the_indexed_ones() {
+        let mut rng = Rng(0x0262_ed9e);
+        let mut segments = 0u64;
+        for case in 0..20_000u32 {
+            let (bw, bh) = (1 + rng.below(12) as usize, 1 + rng.below(12) as usize);
+            let stride = 8 * bw + 8 * rng.below(2) as usize;
+            let rows = 8 * bh;
+            let plane: Vec<u8> = match case % 4 {
+                0 => vec![if case % 8 == 0 { 0 } else { 255 }; stride * rows],
+                1 => (0..stride * rows)
+                    .map(|i| {
+                        if (i / 8 + i / stride).is_multiple_of(2) {
+                            0
+                        } else {
+                            255
+                        }
+                    })
+                    .collect(),
+                _ => (0..stride * rows).map(|_| rng.next() as u8).collect(),
+            };
+            let n_blocks = bw * bh;
+            let intra: Vec<bool> = (0..n_blocks).map(|_| rng.below(2) == 0).collect();
+            let n: Vec<u8> = (0..n_blocks)
+                .map(|_| [0, 0, 1, 3, 4, 7, 8, 64][rng.below(8) as usize])
+                .collect();
+            let dc: Vec<i32> = (0..n_blocks).map(|_| rng.below(2048) as i32).collect();
+            let qvec: Vec<[i32; 2]> = (0..n_blocks)
+                .map(|_| [rng.below(5) as i32 - 2, rng.below(5) as i32 - 2])
+                .collect();
+            let vector = |x: usize, y: usize| qvec[y * bw + x];
+            let view = BlockView {
+                bw,
+                bh,
+                intra: &intra,
+                n: &n,
+                dc: &dc,
+                vector: &vector,
+            };
+            let (v_on, h_on) = (rng.next(), rng.next());
+            let vert = |bx: usize| v_on >> (bx % 64) & 1 == 1 || case % 3 == 0;
+            let horz = |by: usize| h_on >> (by % 64) & 1 == 1 || case % 3 == 0;
+            let edges = Edges {
+                vert: (case % 5 != 1).then_some(&vert as &dyn Fn(usize) -> bool),
+                horz: (case % 5 != 2).then_some(&horz as &dyn Fn(usize) -> bool),
+            };
+            let (mut got, mut want) = (plane.clone(), plane);
+            frame_edges(&mut got, stride, &view, &edges);
+            frame_edges_by_index(&mut want, stride, &view, &edges);
+            assert_eq!(got, want, "case {case}: {bw}x{bh} blocks, stride {stride}");
+            segments += (2 * n_blocks) as u64;
+        }
+        assert!(segments > 1_000_000, "{segments}");
+    }
+
+    /// AW.263, widened at AW.270: the 16-bit pixel form equals `edge` then
+    /// `clip8` on every input. An output should read three pixels and one
+    /// side's count (p1, p0, q0 and nA; q1, p0, q0 and nB), so p1 = x and q1
+    /// = 255 - x over every (p0, q0, x), with nA and nB each over counts on
+    /// both sides of both thresholds (3 and 8) and the 64 a side that must
+    /// not move gets, every pair of them, hands each output every input it
+    /// reads; and since the two sides' pixels and counts differ, an output
+    /// that reads the other side's shows too.
+    #[test]
+    fn the_pixel_edge_equals_the_edge_then_clip8_everywhere() {
+        let counts = [0u32, 1, 3, 4, 7, 8, 9, 64];
+        for na in counts {
+            for nb in counts {
+                for p0 in 0..=255u8 {
+                    for q0 in 0..=255u8 {
+                        for x in 0..=255u8 {
+                            let q1 = 255 - x;
+                            let want = edge(
+                                i32::from(x),
+                                i32::from(p0),
+                                i32::from(q0),
+                                i32::from(q1),
+                                na,
+                                nb,
+                            )
+                            .map(clip8);
+                            assert_eq!(
+                                edge_px(x, p0, q0, q1, na, nb),
+                                want,
+                                "{x} {p0} {q0} {q1} n {na} {nb}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_edge_arithmetic_and_its_strength_thresholds() {

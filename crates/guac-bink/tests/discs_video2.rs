@@ -452,7 +452,7 @@ fn write_frames_for_the_judge() {
 /// AW.20's Bink 2 `g` and `i` rows: milliseconds a frame on one thread over
 /// a whole file (`GUAC_BINK2_SPEED`, a path) by AW.20's one method
 /// (`common::milliseconds_a_frame`: every packet read before the clock, the
-/// best of three passes by mean with its 95th percentile, the 1-minute load).
+/// best of five passes by mean with its 95th percentile, the 1-minute load).
 #[test]
 #[ignore = "times a whole-file decode named by GUAC_BINK2_SPEED"]
 fn milliseconds_a_frame() {
