@@ -32,6 +32,13 @@ const TELEPORTER: &str = "/Teleporter.ai";
 const JUMP_PAD: &str = "/PR_PvP_jumpPad.ai";
 const WALL: &str = "/Brick_Wall_Spawner.ai";
 const BRICK: &str = "C:/tfb/Content/Levels/Includes/GameElement_BrickWall/Scripts/brick.ai";
+/// Levels whose join leaves him held, with why: their pads can't be
+/// ridden from the join, so each reads `Held` and doesn't fail; the test
+/// asserts he IS held there, so the excuse can't outlive its cause.
+const HELD_AT_JOIN: [(&str, &str); 1] = [(
+    "level_209_giantrobot",
+    "hung in the war machine from the join (the opening's ride, AS.3043)",
+)];
 /// A flood this big has opened out into the level.
 const OPEN: usize = 4000;
 /// Within this of where he left (across the ground, and up or down), the
@@ -91,18 +98,28 @@ fn joined(level: &str, stops: &mut Vec<String>) -> Run {
     if level == "level_214_tutotial_2" {
         stops.extend(skip_214s_intro(&mut run).iter().map(ToString::to_string));
     }
-    let cutscene = run.vm.program().global_named("Cutscene State");
     for k in 0..9000 {
-        let state = cutscene
-            .and_then(|c| run.vm.global_peek(c))
-            .and_then(|v| run.vm.value(v).as_i32());
-        let held = guacamole::anchors::scene_holds(&run.vm) || run.hero().hung;
-        if k > 200 && !held && state.unwrap_or(0) == 0 && run.hero().footing.supported {
+        if k > 200 && free(&run) {
             break;
         }
         step(&mut run, stops, Stick::new(0.0, 0.0));
     }
     run
+}
+
+/// He's his own: no scene holds him, he isn't hung, the cutscene state is
+/// 0 and he stands on something.
+fn free(run: &Run) -> bool {
+    let state = run
+        .vm
+        .program()
+        .global_named("Cutscene State")
+        .and_then(|c| run.vm.global_peek(c))
+        .and_then(|v| run.vm.value(v).as_i32());
+    !guacamole::anchors::scene_holds(&run.vm)
+        && !run.hero().hung
+        && state.unwrap_or(0) == 0
+        && run.hero().footing.supported
 }
 
 /// One pad's trip: where it was, where it set him down, how that landing
@@ -128,6 +145,8 @@ enum Way {
     WalkedBack(f32),
     /// None of those: a one-way trip, with the flood's size.
     Stuck(usize),
+    /// Never free of a scene to ride it: untested, so a failure.
+    Held,
     /// Not ridden (a pad that didn't throw him there, a start with no end).
     Inert(&'static str),
     /// Its way on waits on what a kid's walk there does first, walked out
@@ -271,13 +290,23 @@ fn way_from(run: &Run, landed: Vec3, from: Vec3, pad: &str, exits: &[(String, Ve
 
 /// Ridden as a kid rides one: set down 2.5 m behind it, the stick on along
 /// its facing until thrown and landed (900 steps at most, 300 to be thrown).
-fn ride_pad(run: &mut Run, stops: &mut Vec<String>, pad: &str) -> Option<Vec3> {
+fn ride_pad(run: &mut Run, stops: &mut Vec<String>, pad: &str) -> Result<Vec3, &'static str> {
     let (h, _) = run.placed(pad);
     let (at, f) = {
         let a = run.world.actor(h).unwrap();
         (a.position, a.angles.facing)
     };
     let fwd = Vec3::new(f.to_radians().sin(), 0.0, f.to_radians().cos());
+    // A scene a landing woke (a teleporter stood on) holds him: waited out,
+    // or the pad isn't ridden and the trip says so.
+    let mut k = 0;
+    while !free(run) && k < 6000 {
+        step(run, stops, Stick::new(0.0, 0.0));
+        k += 1;
+    }
+    if !free(run) {
+        return Err("held, never free to ride it");
+    }
     run.put(at - fwd * 2.5 + Vec3::new(0.0, 0.5, 0.0), f);
     for _ in 0..10 {
         step(run, stops, Stick::new(0.0, 0.0));
@@ -307,7 +336,9 @@ fn ride_pad(run: &mut Run, stops: &mut Vec<String>, pad: &str) -> Option<Vec3> {
     for _ in 0..30 {
         step(run, stops, Stick::new(0.0, 0.0));
     }
-    landed.map(|_| run.hero().pivot)
+    landed
+        .map(|_| run.hero().pivot)
+        .ok_or("didn't throw him here")
 }
 
 /// A closed flood's second look, the stick's: set down at `landed`, a full
@@ -342,12 +373,37 @@ fn walk_back(run: &mut Run, stops: &mut Vec<String>, landed: Vec3, from: Vec3) -
     found
 }
 
+/// A stuck trip's second look, taken right after it (before a later trip
+/// wakes anything that would hold him).
+fn walked_back(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    way: Way,
+    landed: Option<Vec3>,
+    from: Vec3,
+) -> Way {
+    match (way, landed) {
+        (Way::Stuck(n), Some(l)) => match walk_back(run, stops, l, from) {
+            Some(heading) => Way::WalkedBack(heading),
+            None => Way::Stuck(n),
+        },
+        (way, _) => way,
+    }
+}
+
 /// Every running teleporter pair and jump pad of `level`, each landing's
 /// way back. Panics naming each one-way trip.
 fn no_one_way_trips(level: &str) -> Vec<Trip> {
     println!("load at start: {}", load());
     let mut stops = Vec::new();
     let mut run = joined(level, &mut stops);
+    let held_at_join = HELD_AT_JOIN.iter().find(|(l, _)| *l == level);
+    assert_eq!(
+        !free(&run),
+        held_at_join.is_some(),
+        "{level}: held after the join {}, listed as held {held_at_join:?}",
+        !free(&run)
+    );
     let teleporters = running(&run, TELEPORTER);
     let pads = running(&run, JUMP_PAD);
     let mut exits: Vec<(String, Vec3)> = teleporters
@@ -357,6 +413,25 @@ fn no_one_way_trips(level: &str) -> Vec<Trip> {
         .collect();
     exits.extend(pads.iter().map(|(n, _)| (n.clone(), run.at(n))));
     let mut trips = Vec::new();
+    // The pads first, from the level as he joined it: a teleporter's
+    // landing stood on can wake a scene that holds him past the bench's
+    // patience (209's).
+    for (pad, _) in &pads {
+        let from = run.at(pad);
+        let landed = ride_pad(&mut run, &mut stops, pad);
+        let (landed, way) = match landed {
+            Err(why) if why.starts_with("held") => (None, Way::Held),
+            Err(why) => (None, Way::Inert(why)),
+            Ok(l) => (Some(l), way_from(&run, l, from, pad, &exits)),
+        };
+        let way = walked_back(&mut run, &mut stops, way, landed, from);
+        trips.push(Trip {
+            pad: pad.clone(),
+            from,
+            landed,
+            way,
+        });
+    }
     // A start (even id) sends him to the teleporter whose id is its own
     // plus one (`Teleporter.ai`); an end does nothing.
     for (start, id) in teleporters.iter().filter(|(_, id)| id % 2 == 0) {
@@ -385,6 +460,7 @@ fn no_one_way_trips(level: &str) -> Vec<Trip> {
                     Some(t) => Way::Walked(t),
                     None => way_from(&run, landed, from, start, &exits),
                 };
+                let way = walked_back(&mut run, &mut stops, way, Some(landed), from);
                 Trip {
                     pad: start.clone(),
                     from,
@@ -395,27 +471,6 @@ fn no_one_way_trips(level: &str) -> Vec<Trip> {
         };
         trips.push(trip);
     }
-    for (pad, _) in &pads {
-        let from = run.at(pad);
-        let landed = ride_pad(&mut run, &mut stops, pad);
-        let way = match landed {
-            None => Way::Inert("didn't throw him here"),
-            Some(l) => way_from(&run, l, from, pad, &exits),
-        };
-        trips.push(Trip {
-            pad: pad.clone(),
-            from,
-            landed,
-            way,
-        });
-    }
-    for t in trips.iter_mut() {
-        if let (Way::Stuck(_), Some(l)) = (&t.way, t.landed)
-            && let Some(heading) = walk_back(&mut run, &mut stops, l, t.from)
-        {
-            t.way = Way::WalkedBack(heading);
-        }
-    }
     for t in &trips {
         println!(
             "TRIP {level}\t{}\tfrom {}\tlanded {:?}\t{:?}",
@@ -424,7 +479,11 @@ fn no_one_way_trips(level: &str) -> Vec<Trip> {
     }
     let stuck: Vec<&Trip> = trips
         .iter()
-        .filter(|t| matches!(t.way, Way::Stuck(_)))
+        .filter(|t| match t.way {
+            Way::Stuck(_) => true,
+            Way::Held => held_at_join.is_none(),
+            _ => false,
+        })
         .collect();
     assert!(stuck.is_empty(), "{level}: one-way trips {stuck:#?}");
     assert!(stops.is_empty(), "{stops:#?}");
@@ -441,11 +500,25 @@ fn found(trips: &[Trip], names: &[&str]) {
     }
 }
 
+/// The pads that throw him from the level as he joined it: each must land
+/// him somewhere, so a trip that stops being ridden (an `Inert` passes)
+/// fails here.
+fn threw(trips: &[Trip], names: &[&str]) {
+    for n in names {
+        let t = trips.iter().find(|t| t.pad == *n);
+        assert!(
+            t.is_some_and(|t| t.landed.is_some()),
+            "{n} didn't throw him: {t:?}"
+        );
+    }
+}
+
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_201_has_no_one_way_trips() {
     let trips = no_one_way_trips("level_201");
     found(&trips, &["TeleporterStart(1)"]);
+    threw(&trips, &["PvP_JumpPad_NORMAL(2)", "PvP_JumpPad_NORMAL(5)"]);
 }
 
 #[test]
@@ -453,12 +526,31 @@ fn level_201_has_no_one_way_trips() {
 fn level_203_has_no_one_way_trips() {
     let trips = no_one_way_trips("level_203_the_machine");
     found(&trips, &["TeleporterStart_introduction"]);
+    threw(
+        &trips,
+        &[
+            "PvP_JumpPad_NORMAL(8)",
+            "PvP_JumpPad_ON_to_final_moving_blocks",
+            "PvP_JumpPad_start_hidden",
+            "PvP_JumpPad_behind_start_hidden",
+        ],
+    );
 }
 
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_205_has_no_one_way_trips() {
-    no_one_way_trips("level_205_piratecards");
+    let trips = no_one_way_trips("level_205_piratecards");
+    threw(
+        &trips,
+        &[
+            "PvP_JumpPad_SUPER(2)",
+            "PvP_JumpPad_SUPER(3)",
+            "PvP_JumpPad_SUPER(4)",
+            "PvP_JumpPad_SUPER(5)",
+            "PvP_JumpPad_SUPER(6)",
+        ],
+    );
 }
 
 #[test]
@@ -471,6 +563,24 @@ fn level_208_has_no_one_way_trips() {
             "TeleporterStart(1)",
             "TeleporterStart(2)",
             "TeleporterStart(3)",
+        ],
+    );
+    threw(
+        &trips,
+        &[
+            "PvP_JumpPad_NORMAL(1)",
+            "PvP_JumpPad_NORMAL(10)",
+            "PvP_JumpPad_NORMAL(11)",
+            "PvP_JumpPad_NORMAL(12)",
+            "PvP_JumpPad_NORMAL(13)",
+            "PvP_JumpPad_NORMAL(14)",
+            "PvP_JumpPad_NORMAL(16)",
+            "PvP_JumpPad_NORMAL(2)_dont tilt",
+            "PvP_JumpPad_NORMAL(3)",
+            "PvP_JumpPad_NORMAL(6)",
+            "PvP_JumpPad_NORMAL(7)",
+            "PvP_JumpPad_NORMAL(8)",
+            "PvP_JumpPad_NORMAL(9)",
         ],
     );
 }
@@ -491,11 +601,35 @@ fn level_210_has_no_one_way_trips() {
 #[test]
 #[ignore = "reads the Giants dump"]
 fn chapter_1_first_stage_has_no_one_way_trips() {
-    no_one_way_trips("level_213_tutotial");
+    let trips = no_one_way_trips("level_213_tutotial");
+    threw(
+        &trips,
+        &[
+            "PvP_JumpPad_NORMAL(10)",
+            "PvP_JumpPad_NORMAL(11)",
+            "PvP_JumpPad_NORMAL(2)",
+            "PvP_JumpPad_NORMAL(3)",
+            "PvP_JumpPad_NORMAL(4)",
+            "PvP_JumpPad_NORMAL(6)",
+            "PvP_JumpPad_NORMAL(7)",
+            "PvP_JumpPad_NORMAL(8)",
+        ],
+    );
 }
 
 #[test]
 #[ignore = "reads the Giants dump"]
 fn chapter_1_second_stage_has_no_one_way_trips() {
-    no_one_way_trips("level_214_tutotial_2");
+    let trips = no_one_way_trips("level_214_tutotial_2");
+    threw(
+        &trips,
+        &[
+            "PvP_JumpPad_NORMAL(1)",
+            "PvP_JumpPad_NORMAL(2)",
+            "PvP_JumpPad_SUPER(4)",
+            "PvP_JumpPad_SUPER(5)",
+            "PvP_JumpPad_SUPER(6)",
+            "PvP_JumpPad_SUPER(7)",
+        ],
+    );
 }
