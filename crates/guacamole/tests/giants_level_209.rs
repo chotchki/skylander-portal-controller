@@ -4012,7 +4012,9 @@ fn hub_talk(run: &mut Run, stops: &mut Vec<String>, at: Vec3, yes: bool) -> Vec<
 /// first stage, 209 just done. At the hub on the carried words: six
 /// adventures done, the start's save holding the
 /// six done, 209's part not on the ship, and Flynn's question the one for the
-/// level after 209, his yes asking for it (refused, unbuilt). Nothing stops.
+/// level after 209, his yes entering it (openspec AS.2854). In 210 on the
+/// words the hub carried: its opening played to its end, him handed over by
+/// the level's start on his feet with the HUD up. Nothing stops.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_209s_end_saves_it_done_and_flynn_offers_the_next_level() {
@@ -4313,19 +4315,86 @@ fn level_209s_end_saves_it_done_and_flynn_offers_the_next_level() {
     let change = hub.world.level_change().cloned();
     let refused = hub.world.refused_level().map(|(l, k)| (l.to_owned(), k));
     println!("Cali: {cali:?}; Flynn: {flynn:?}; the level change {change:?}; refused {refused:?}");
-    // Flynn's question is the one for the level after 209, and his yes asks for
-    // it: refused, as an unbuilt level is (`played_levels`, ledger
-    // `unbuilt-door`), the TV's notice up and the hub going on.
+    // Flynn's question is the one for the level after 209, and his yes enters
+    // it: 210 is on `played_levels::PLAYED` (openspec AS.2854), so no refusal
+    // and no notice.
     assert_eq!(flynn, [Some("210_Flynn_YES/NO_string".to_owned())]);
-    assert!(change.is_none(), "{change:?}");
+    assert_eq!(refused, None);
     assert_eq!(
-        refused.map(|(l, _)| l.to_ascii_lowercase()).as_deref(),
-        Some(NEXT_LEVEL)
+        change
+            .expect("Flynn's level change")
+            .name
+            .to_ascii_lowercase(),
+        NEXT_LEVEL
     );
     assert!(hub_stops.is_empty(), "{hub_stops:#?}");
+    let hub_steps = hub.steps;
+    drop(hub);
+
+    // 210 on the words the hub carried: its opening plays to its end and
+    // hands him over by the level's start on his feet, the HUD up.
+    let (mut v, _) = run_on_level(Mode::Play, NEXT_LEVEL, setup());
+    let (mut v_stops, mut v_rows) = (Vec::new(), Vec::new());
+    for _ in 0..2 {
+        saved(
+            &mut v,
+            &mut session,
+            NEXT_LEVEL,
+            &mut v_stops,
+            &mut v_rows,
+            [false; 4],
+        );
+    }
+    v.join().unwrap_or_else(|h| panic!("{h}"));
+    let opening = v.placement("210_Intro_IGC");
+    let mut held = 0u32;
+    loop {
+        saved(
+            &mut v,
+            &mut session,
+            NEXT_LEVEL,
+            &mut v_stops,
+            &mut v_rows,
+            [false; 4],
+        );
+        held += u32::from(v.hero().hung);
+        if v.steps > 200
+            && v.vm.removed(opening)
+            && cutscene_name(&v).is_none()
+            && !guacamole::anchors::scene_holds(&v.vm)
+        {
+            break;
+        }
+        assert!(v.steps < 6000, "210's opening never handed over");
+    }
+    for _ in 0..120 {
+        saved(
+            &mut v,
+            &mut session,
+            NEXT_LEVEL,
+            &mut v_stops,
+            &mut v_rows,
+            [false; 4],
+        );
+    }
+    let at = v.hero().pivot;
     println!(
-        "209 {steps_209} steps, the hub {} steps; {:.1} s; load at end: {}",
-        hub.steps,
+        "210's opening over at {} (held {held}), him at {at}, saves {}",
+        v.steps,
+        v_rows.len()
+    );
+    assert!(v.steps > 1500, "played, not skipped: {}", v.steps);
+    assert!(held > 500, "held in its scenes: {held}");
+    assert!(
+        at.distance(Vec3::new(63.732, -12.731, -108.652)) < 6.0,
+        "by 210's start: {at}"
+    );
+    assert!(v.hero().footing.supported, "on his feet");
+    assert!(!guacamole::scripts::player_hud_hidden(&v.vm), "the HUD up");
+    assert!(v_stops.is_empty(), "{v_stops:#?}");
+    println!(
+        "209 {steps_209} steps, the hub {hub_steps} steps, 210 {} steps; {:.1} s; load at end: {}",
+        v.steps,
         started.elapsed().as_secs_f64(),
         load()
     );
