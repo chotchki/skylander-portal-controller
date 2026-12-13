@@ -398,9 +398,60 @@ fn east_gate_piece(
                 cond: "the square's post never swapped".into(),
             }
         }
-        "fences" => {
-            // A kid steering at the key behind them, swinging once one holds
-            // him: the router plans no way through a fence.
+        "to the bomb" => {
+            // The flat world's fence stands between the bomb post and the
+            // bomb: a kid steering at the bomb, swinging once it holds him.
+            let (mut last, mut held) = (run.hero().pivot, 0u32);
+            for k in 0..3000u32 {
+                let at = run.hero().pivot;
+                let bomb = run
+                    .world
+                    .clones()
+                    .into_iter()
+                    .filter(|h| !run.world.removed(*h) && run.world.name(*h) == BOMB)
+                    .find_map(|h| run.world.actor(h).map(|a| a.position));
+                let Some(bomb) = bomb else {
+                    step(run, stops, Stick::new(0.0, 0.0), [false; 4]);
+                    continue;
+                };
+                if Vec3::new(bomb.x - at.x, 0.0, bomb.z - at.z).length() < 3.0 {
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+                run.bench.view = (bomb.x - at.x).atan2(bomb.z - at.z).to_degrees();
+                run.bench.hold_view = true;
+                held = if at.distance(last) < 0.02 {
+                    held + 1
+                } else {
+                    0
+                };
+                last = at;
+                let swing = held > 10 && k % 20 == 0;
+                let push = if swing { 0.0 } else { 1.0 };
+                step(
+                    run,
+                    stops,
+                    Stick::new(0.0, push),
+                    [swing, false, false, false],
+                );
+            }
+            Outcome::Unmet {
+                cond: format!("never by the bomb: {}", run.hero().pivot),
+            }
+        }
+        "fences" | "Setup_002's fence" => {
+            // A kid steering at what's behind them, swinging once one holds
+            // him: the router plans no way through a fence. The terrace's
+            // end when no fence stands; Setup_002's, two sections across its
+            // ground, once he's through the gap he broke.
+            let terrace = piece == "fences";
+            let goal = if terrace {
+                TERRACE_KEY
+            } else {
+                SETUP_002_GROUND
+            };
             let (mut last, mut held) = (run.hero().pivot, 0u32);
             for k in 0..2800u32 {
                 let fences = run
@@ -409,16 +460,16 @@ fn east_gate_piece(
                     .into_iter()
                     .filter(|h| !run.world.removed(*h) && run.world.name(*h) == FENCE)
                     .count();
-                if fences == 0 {
+                let at = run.hero().pivot;
+                let through =
+                    !terrace && Vec3::new(goal.x - at.x, 0.0, goal.z - at.z).length() < 2.0;
+                if (terrace && fences == 0) || through {
                     return Outcome::Reached {
                         how: Reach::Planned,
                         ratio: 1.0,
                     };
                 }
-                let at = run.hero().pivot;
-                run.bench.view = (TERRACE_KEY.x - at.x)
-                    .atan2(TERRACE_KEY.z - at.z)
-                    .to_degrees();
+                run.bench.view = (goal.x - at.x).atan2(goal.z - at.z).to_degrees();
                 run.bench.hold_view = true;
                 held = if at.distance(last) < 0.02 {
                     held + 1
@@ -531,6 +582,9 @@ fn through_setup_002() -> Vec<Leg> {
             1500,
         )
         .must(Cond::seen(REVEAL_SCENE)),
+        // Zone 2's switch west of the trigger (`Turn_on_Zone_2`) puts a
+        // flat-world fence on the fight's ground.
+        Leg::custom("Setup_002's fence", "Setup_002's fence", 3000),
         Leg::new(
             "Setup_002",
             Goal::EndGroup {
@@ -583,5 +637,87 @@ fn level_210s_setup_002_driven() {
     // it wakes them, so a leg ending on its removal fought nothing.
     assert!(!fight.fought.is_empty(), "{fight:?}");
     assert!(run.vm.removed(run.placement(SETUP_002)));
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// Setup_002's post, faced from its front (it answers a press only within
+/// its 120° field of view, `WorldSwapper.ai`).
+const BEFORE_SETUP_002_POST: Vec3 = Vec3::new(141.7, -15.5, -229.5);
+/// North of Setup_003's first trigger, among the magnets' line.
+const AMONG_THE_MAGNETS: Vec3 = Vec3::new(210.5, -15.5, -210.0);
+/// The bomb post (`WorldSwapper(10)`), faced from its front.
+const BEFORE_BOMB_POST: Vec3 = Vec3::new(211.1, -15.5, -187.2);
+/// The flat world's bomb, which the bomb post's swapper (`Swapping_Bomb`)
+/// spawns.
+const BOMB: &str = "bomb_templ8(1)";
+/// The wall across the way to Setup_003's first Chompies.
+const BOMB_WALL: &str = "Breakable_StoneWall_3(3)";
+
+/// Past Setup_002 ([`through_setup_002`]): real by its post (the flat
+/// world's bridge east is a cut-out a kid can't cross), Setup_003's first
+/// trigger, north up the magnets' line to the bomb post, flat by it, and to
+/// the bomb its swapper spawns behind the flat world's fence.
+fn to_the_bomb() -> Vec<Leg> {
+    let mut legs = through_setup_002();
+    legs.extend([
+        Leg::new(
+            "to Setup_002's post",
+            Goal::Reach {
+                to: Place::At(BEFORE_SETUP_002_POST),
+                within: Some(1.0),
+            },
+            1500,
+        ),
+        Leg::custom("Setup_002's post", "square post", 3000),
+        Leg::new(
+            "to Setup_003's first trigger",
+            Goal::Reach {
+                to: Place::thing("Setup_003_Trigger(1)"),
+                within: Some(2.0),
+            },
+            2500,
+        ),
+        Leg::reach("up the magnets' line", Place::At(AMONG_THE_MAGNETS), 2500),
+        Leg::new(
+            "to the bomb post",
+            Goal::Reach {
+                to: Place::At(BEFORE_BOMB_POST),
+                within: Some(1.0),
+            },
+            2500,
+        ),
+        Leg::custom("the bomb post", "square post", 3000),
+        Leg::custom("to the bomb", "to the bomb", 3000),
+    ]);
+    legs
+}
+
+/// openspec AS.2948: past Setup_002 on the test driver, to the bomb by the
+/// way the zone switches leave: Setup_002's fence broken, real by its post,
+/// Setup_003's first trigger woken, flat by the bomb post and the bomb
+/// reached through the fence before it. Where the list ends a kid is held:
+/// the bomb takes his push and stops (AS.2952), so the wall stands. The
+/// seed is the run's stream (`GUAC_TEST_STREAM`, else 5489). Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_way_to_the_bomb_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210 to the bomb",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_way_to_the_bomb_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let (run, _session, report) = driven(&mut stops, &named, &to_the_bomb());
+    assert_passed(&report, &named, &run);
+    let controller = run.placement("Setup_003_Controller");
+    assert_eq!(
+        run.vm.behaviour(controller),
+        Some("check 2nd trigger"),
+        "Setup_003's first trigger"
+    );
+    assert_eq!(global(&run, "Global_World_State"), Some(Value::Int(1)));
+    assert!(!run.vm.removed(run.placement(BOMB_WALL)), "the wall stands");
     assert!(stops.is_empty(), "{stops:#?}");
 }

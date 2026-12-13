@@ -163,8 +163,14 @@ pub const WAY_2: Encounter = Encounter {
     steered: &[],
 };
 
-/// [`POST`], [`SETUP_1`], [`SHOP`], [`CARD_GATE`] and [`SETUP_2`] on 210
-/// alone.
+/// Setup_003 past Setup_002 (openspec AS.2948): its controller, which has
+/// no scene: its first trigger wakes its first Chompies, its second wakes
+/// its second group and sends a Tree Rex's swapper to its place, and it
+/// ends once every one of its swappers is gone.
+pub const SETUP_3: [&str; 1] = ["Setup_003_Controller"];
+
+/// [`POST`], [`SETUP_1`], [`SHOP`], [`CARD_GATE`], [`SETUP_2`] and
+/// [`SETUP_3`] on 210 alone.
 pub fn first_stretch(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     POST.iter()
@@ -172,17 +178,66 @@ pub fn first_stretch(level: &str) -> impl Iterator<Item = &'static str> {
         .chain(&SHOP)
         .chain(&CARD_GATE)
         .chain(&SETUP_2)
+        .chain(&SETUP_3)
         .copied()
         .filter(move |_| on)
 }
 
-/// [`OPENING_SCRIPTS`], [`ROOM_SCRIPTS`] and [`POST_SCRIPTS`] on 210 alone.
+/// Setup_003's bomb wall (openspec AS.2948), by its scripts' paths: the
+/// stone wall across the way to its first Chompies (`Stonewall_210.ai`,
+/// unkillable, broken only by a rolling bomb or the rolling cage), the bomb
+/// spawners, the rolling bombs (the flat world's) and cage (the real
+/// world's) and the bombs' burn marks, the magnets that pull a
+/// bomb, the zones that end one and the camera's turn once one is taken.
+pub const BOMB_SCRIPTS: [&str; 10] = [
+    "Level_210/Scripts/Stonewall_210.ai",
+    "Includes/GameElement_StoneWall/Scripts/StoneWall_Piece.ai",
+    "Level_040/scripts/Bomb_Spawner.ai",
+    "Level_210/Scripts/Bomb_Spawner.ai",
+    "Level_210/Scripts/Rolling_Bomb.ai",
+    "Level_210/Scripts/210_Rolling_Ball.ai",
+    "Level_210/Scripts/210_RollingBomb_Burnmark.ai",
+    "Level_210/Scripts/Bomb_Magnet.ai",
+    "Level_210/Scripts/Bomb_Destroy_Zone.ai",
+    "Level_210/Scripts/Rotate_Post_Bomb.ai",
+];
+
+/// The level's zone switches, by their scripts' paths (openspec AS.2948):
+/// the opening takes the water tower's zone (`Zone_2_WaterTower`, the bomb
+/// puzzle's spawner, magnets and zones among it) off, and the switch past
+/// Setup_002 (`Turn_on_Zone_2`, (107.8, -15.5, -226.9)) puts it back; the
+/// one by Setup_003's first trigger lets the first village's zone go, the
+/// lower area's switch puts that zone back, and the first village's own
+/// puts it back and takes the tower and crushers off.
+pub const ZONE_SCRIPTS: [&str; 4] = [
+    "Level_210/Scripts/Turn_on_zone_2.ai",
+    "Level_210/Scripts/Turn_Off_Zone_1.ai",
+    "Level_210/Scripts/Turn_on_zone_3.ai",
+    "Level_210/Scripts/Turn_on_Zone_1.ai",
+];
+
+/// What the water tower's zone wakes on the way to the bombs (openspec
+/// AS.2948), by its scripts' paths: the guide's hints the first village's
+/// switch wakes (`Passive_Hints.ai`) and the lift down to the crushers'
+/// pit with its other world's dead lift, the pair its swapper clones
+/// (`Elevator.ai`, `Elevator_Wall.ai`).
+pub const TOWER_SCRIPTS: [&str; 3] = [
+    "Level_210/Scripts/Passive_Hints.ai",
+    "Level_210/Scripts/Elevator.ai",
+    "Level_210/Scripts/Elevator_Wall.ai",
+];
+
+/// [`OPENING_SCRIPTS`], [`ROOM_SCRIPTS`], [`POST_SCRIPTS`],
+/// [`BOMB_SCRIPTS`], [`ZONE_SCRIPTS`] and [`TOWER_SCRIPTS`] on 210 alone.
 pub fn own_scripts(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     OPENING_SCRIPTS
         .iter()
         .chain(&ROOM_SCRIPTS)
         .chain(&POST_SCRIPTS)
+        .chain(&BOMB_SCRIPTS)
+        .chain(&ZONE_SCRIPTS)
+        .chain(&TOWER_SCRIPTS)
         .copied()
         .filter(move |_| on)
 }
@@ -243,11 +298,21 @@ mod tests {
         assert_eq!(opening(LEVEL).collect::<Vec<_>>(), OPENING);
         assert_eq!(
             first_stretch(LEVEL).count(),
-            POST.len() + SETUP_1.len() + SHOP.len() + CARD_GATE.len() + SETUP_2.len()
+            POST.len()
+                + SETUP_1.len()
+                + SHOP.len()
+                + CARD_GATE.len()
+                + SETUP_2.len()
+                + SETUP_3.len()
         );
         assert_eq!(
             own_scripts(LEVEL).count(),
-            OPENING_SCRIPTS.len() + ROOM_SCRIPTS.len() + POST_SCRIPTS.len()
+            OPENING_SCRIPTS.len()
+                + ROOM_SCRIPTS.len()
+                + POST_SCRIPTS.len()
+                + BOMB_SCRIPTS.len()
+                + ZONE_SCRIPTS.len()
+                + TOWER_SCRIPTS.len()
         );
         for other in ["level_209_giantrobot", "level_214_tutotial_2", "level_201"] {
             assert_eq!(opening(other).count(), 0, "{other}");
