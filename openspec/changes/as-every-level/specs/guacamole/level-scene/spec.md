@@ -937,7 +937,7 @@ A teleporter on a lock's board SHALL act as a piece he lands against: landing ag
 - **THEN** the lock bursts, the spikes lower by their own scripts and he walks in to the room's button
 
 ### Requirement: A puzzle lock's board holds the level
-A puzzle lock's board SHALL hold the level while it is up: from the lock's take of control to the board's end the players' minions and every enemy stand under designer control and nothing hurts the board's player, and its end lets them go. A board opens only by the talk button, which also shakes off a sticky bomb, so a shake by a lock opens it. A board whose player falls quits; a figure lifted and put back keeps it.
+A puzzle lock's board SHALL hold the level while it is up: from the lock's take of control to the board's end the players' minions and every enemy stand under designer control and nothing hurts its player (our stand-in: the original takes his figure off the field); its end lets them go and gives his own back. It opens only by the talk button, which also shakes off a sticky bomb, so a shake by a lock opens it. A board whose player falls quits; a figure lifted and put back keeps it.
 
 #### Scenario: A board opened mid-fight
 - **WHEN** a kid fighting Setup_008 on level 209's west ledge shakes a sticky bomb off by the fence lock and its board comes up
