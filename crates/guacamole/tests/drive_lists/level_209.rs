@@ -916,8 +916,9 @@ thread_local! {
     static BACKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// A kid's back out of a board he didn't mean to open (his swings near a lock
-/// talk to it): the board's back, outside a lock leg. Run before every step
+/// A kid's back out of a board he didn't mean to open (a sticky bomb shaken
+/// off by a lock talks to it: the top face is both, as in the original,
+/// openspec AS.2880): the board's back, outside a lock leg. Run before every step
 /// the driver plays.
 pub(super) fn back_out_of_boards(run: &mut Run) {
     if !AT_A_BOARD.get()
