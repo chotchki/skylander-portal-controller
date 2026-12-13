@@ -593,9 +593,6 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
         };
         let lp = &mut host.world.lock_puzzles;
         if now.is_some() && now != lp.player {
-            if let Some((info, before)) = lp.shielded.take() {
-                vm.set_field(info, "invulnerable", before);
-            }
             lp.player = now;
             lp.player_held = false;
         }
