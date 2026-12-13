@@ -24,9 +24,9 @@
 //!   and forth the same way.
 //! - **Setup_001** ([`SETUP_1`], [`WAY`]). At its trigger south of the post
 //!   its controller plays the town attack scene (three trolls and four
-//!   Chompies, the scene's Livingston a clone), then sets the seven on him;
-//!   with them beaten, the jump pad's activator gone and the world real it
-//!   plays its exit scene and opens Setup_002 onward.
+//!   Chompies, one villager a clone of `Setup_001_CS_Livingston(1)`), then
+//!   sets the seven on him; with them beaten, the jump pad's activator gone
+//!   and the world real it plays its exit scene and opens Setup_002 onward.
 
 use crate::scripts::Encounter;
 
@@ -40,9 +40,9 @@ pub const LEVEL: &str = "level_210_thevillage";
 pub const OPENING: [&str; 2] = ["Flynn_Start", "Cali_Start"];
 
 /// The opening's people and flats, by their scripts' paths: Flynn's, the
-/// village's walking people and Livingston, the flat houses and the street's
-/// end house the opening clones, the wooden fence's spawner and its planks
-/// and braces, and the floating furniture of the flat world.
+/// village's walking people and `Livingston.ai`'s, the flat houses and the
+/// street's end house the opening clones, the wooden fence's spawner and its
+/// planks and braces, and the floating furniture of the flat world.
 pub const OPENING_SCRIPTS: [&str; 9] = [
     "Level_210/Scripts/Flynn_at_Start.ai",
     "Level_210/Scripts/Wilikin_Walker.ai",
@@ -102,9 +102,9 @@ pub const POST_SCRIPTS: [&str; 3] = [
 /// manager (`Village_1_Manager.ai`), which the first post tells as it swaps.
 pub const POST: [&str; 2] = ["Ghost_Effect_Ripple", "Village_Manager"];
 
-/// Setup_001's controller, the scene's Livingston (a clone of this
-/// template), the mayor it reads through the fight (`NPC_Mayor.ai`) and the
-/// jump pad's activator it waits on.
+/// Setup_001's controller, the villager its scene clones from
+/// `Setup_001_CS_Livingston(1)`, the mayor it reads through the fight
+/// (`NPC_Mayor.ai`) and the jump pad's activator it waits on.
 pub const SETUP_1: [&str; 4] = [
     "Setup_001_Controller",
     "Setup_001_CS_Livingston(1)",

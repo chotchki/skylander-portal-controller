@@ -1009,7 +1009,7 @@ A hat his figure wears SHALL be kept with that figure in guacamole's store, per 
 - **THEN** it wears that profile's hat, or none
 
 ### Requirement: Level 210's opening and first stretch
-Level 210 SHALL be open from the hub at six adventures done and SHALL run on its scripts from its opening to the terrace: the opening hands the hero over on his feet, played or skipped; the first switch post swaps the world real; Setup_001's scene plays at its trigger, its trolls and Chompies fought down end it, its exit scene plays and its jump pad takes him up to the terrace, nothing stopping.
+Level 210 SHALL be open from the hub at six adventures done and SHALL run on its scripts from its opening to the terrace: the opening hands the hero over by the start on his feet, played (2,004 steps) or skipped by the top face (205); the first post's yes swaps the world real; Setup_001's scene plays at its trigger, its four Chompies and three trolls fought down end it, its exit scene plays and its pad takes him onto the terrace, 8,328-8,531 steps from the start, nothing stopping.
 
 #### Scenario: From Flynn to the terrace
 - **WHEN** a kid at six adventures done answers Flynn yes, talks to the first post, fights Setup_001 and rides its pad
