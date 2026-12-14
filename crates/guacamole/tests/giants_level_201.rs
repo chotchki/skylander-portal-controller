@@ -45,6 +45,9 @@ const LEVEL_201: &str = "level_201";
 /// where he and his foes stand, his lobs land and that fight ends further
 /// south, where the straight line west is blocked at (120.5, -143.3) (a
 /// stick on eight headings there moves him on four, so the spot is left).
+/// The push yard's last fight keeps to 15 m (openspec AS.3039: with the
+/// Titan boulders' script running, a foe the 40 m one chased drew him 38 m
+/// west through the yard, shoving its first block out of turn).
 const WAY: [(&str, &str); 18] = [
     (
         "the landing to Setup_001",
@@ -484,12 +487,10 @@ impl Walker {
     }
 
     /// Walked to within 1 m of `to`, his first attack every 7 steps while
-    /// he's been held up half a second, and a step aside (a side at a time)
-    /// once 5 s get him no nearer, as a hand goes round what the line runs
-    /// into (a fight that ends off the recorded spot leaves the walk on from
-    /// it across a wall); false if 2400 steps don't get him there.
+    /// he's been held up half a second; false if 2400 steps don't get him
+    /// there.
     fn walk(&mut self, to: [f32; 2]) -> bool {
-        let (mut best, mut since, mut side) = (f32::MAX, 0u32, 1.0f32);
+        let (mut best, mut since) = (f32::MAX, 0u32);
         for k in 0..2400u32 {
             let at = self.run.hero().pivot;
             let d = (to[0] - at.x).hypot(to[1] - at.z);
@@ -500,16 +501,6 @@ impl Walker {
                 (best, since) = (d, 0);
             } else {
                 since += 1;
-            }
-            if since > 300 {
-                let (dx, dz) = ((to[0] - at.x) / d, (to[1] - at.z) / d);
-                let aside = [at.x - dz * side * 4.0, at.z + dx * side * 4.0];
-                for _ in 0..40 {
-                    let stick = self.toward(aside, 1.0);
-                    self.step(stick, [false; 4]);
-                }
-                (best, since, side) = (f32::MAX, 0, -side);
-                continue;
             }
             let stick = self.toward(to, 1.0);
             self.step(stick, [since > 30 && k % 7 == 0, false, false, false]);
