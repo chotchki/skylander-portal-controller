@@ -5689,14 +5689,6 @@ fn sweep_sliding(
                 }
             }
         }
-        // Stopped on ground it could stand on, what doesn't slide keeps no
-        // speed along it (openspec AS.2959): gravity's part down a slope
-        // grew there step after step with the actor still, and 210's
-        // respawned bomb, its script then rewriting that speed, shot off
-        // down its slope into the pit.
-        if !slide && ground.is_some() {
-            v = Vec3::ZERO;
-        }
         if !slide || stopped || rest.length() <= guac_motion::steer::STOP {
             break;
         }

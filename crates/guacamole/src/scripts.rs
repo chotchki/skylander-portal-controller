@@ -3427,9 +3427,6 @@ impl ScriptWorld {
         a.attach = Value::Null;
         a.velocity = Vec3::ZERO;
         a.launched = false;
-        // A spawn on a handle a removed actor left starts still, not rolling
-        // as that one was (openspec AS.2959).
-        self.rolling.remove(&h);
         a.contacts = Vec::new();
         a.remembered = None;
         if a.id == 0
