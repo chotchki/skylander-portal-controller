@@ -707,6 +707,8 @@ const BEFORE_SETUP_002_POST: Vec3 = Vec3::new(141.7, -15.5, -229.5);
 const AMONG_THE_MAGNETS: Vec3 = Vec3::new(210.5, -15.5, -210.0);
 /// The bomb post (`WorldSwapper(10)`), faced from its front.
 const BEFORE_BOMB_POST: Vec3 = Vec3::new(211.1, -15.5, -187.2);
+/// The bomb post itself.
+const BOMB_POST: Vec3 = Vec3::new(214.1, -15.5, -186.6);
 /// The flat world's bomb, which the bomb post's swapper (`Swapping_Bomb`)
 /// spawns.
 const BOMB: &str = "bomb_templ8(1)";
@@ -762,6 +764,16 @@ fn the_bomb(run: &Run) -> Option<(Vec3, Vec3)> {
         .find_map(|h| run.world.actor(h).map(|a| (a.position, a.velocity)))
 }
 
+/// Which bomb is in, by its clone (a burst one can be made again within
+/// the step).
+fn bomb_id(run: &Run) -> Option<String> {
+    run.world
+        .clones()
+        .into_iter()
+        .find(|h| !run.world.removed(*h) && run.world.name(*h) == BOMB)
+        .map(|h| format!("{h:?}"))
+}
+
 /// One step steering at `to` along the ground, or standing with none.
 fn steer_at(run: &mut Run, stops: &mut Vec<String>, to: Option<Vec3>) {
     let at = run.hero().pivot;
@@ -778,7 +790,22 @@ fn steer_at(run: &mut Run, stops: &mut Vec<String>, to: Option<Vec3>) {
         {
             run.bench.view = (to.x - at.x).atan2(to.z - at.z).to_degrees();
             run.bench.hold_view = true;
-            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+            // Held still on the way (the flat world's fence, back after
+            // each swap): a swing every 20 steps, as at the first bomb.
+            let held = HELD.with(|h| {
+                let (last, n) = h.get();
+                let n = if at.distance(last) < 0.02 { n + 1 } else { 0 };
+                h.set((at, n));
+                n
+            });
+            let swing = held > 10 && held % 20 == 0;
+            let push = if swing { 0.0 } else { 1.0 };
+            step(
+                run,
+                stops,
+                Stick::new(0.0, push),
+                [swing, false, false, false],
+            );
         }
         _ => still(run, stops, [false; 4]),
     }
@@ -883,6 +910,45 @@ fn by_the_cave_door(p: Vec3) -> bool {
     p.x > 214.0 && (p.z + 173.6).abs() < 6.0
 }
 
+/// A kid at the bomb post (`WorldSwapper(10)`) swapping the world twice:
+/// walked to its front, turned to it, Triangle every 20 steps till the
+/// world state changes, twice. The steps it took.
+fn swap_twice_at_the_post(run: &mut Run, stops: &mut Vec<String>) -> u32 {
+    BOMBS.with(|b| b.borrow_mut().swaps += 1);
+    let mut k = 0;
+    for _ in 0..900 {
+        let at = run.hero().pivot;
+        if Vec3::new(BEFORE_BOMB_POST.x - at.x, 0.0, BEFORE_BOMB_POST.z - at.z).length() < 0.8 {
+            break;
+        }
+        steer_at(run, stops, Some(BEFORE_BOMB_POST));
+        k += 1;
+    }
+    let at = run.hero().pivot;
+    run.bench.view = (BOMB_POST.x - at.x).atan2(BOMB_POST.z - at.z).to_degrees();
+    run.bench.hold_view = true;
+    for _ in 0..8 {
+        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+        k += 1;
+    }
+    for _ in 0..2 {
+        let before = global(run, "Global_World_State");
+        for j in 0..1500u32 {
+            let tri = j % 20 == 10
+                && cutscene_name(run).is_none()
+                && !guacamole::anchors::scene_holds(&run.vm);
+            still(run, stops, [false, false, false, tri]);
+            k += 1;
+            if global(run, "Global_World_State") != before
+                && !guacamole::anchors::scene_holds(&run.vm)
+            {
+                break;
+            }
+        }
+    }
+    k
+}
+
 /// How a kid's bombs went ([`bomb_to_the_walls`]).
 #[derive(Debug, Default)]
 struct Bombs {
@@ -899,12 +965,17 @@ struct Bombs {
     in_the_doorway: u32,
     /// Times (by 30 steps) he stepped out from under a bomb sitting on him.
     under: u32,
+    /// Times he swapped twice at the bomb post for a bomb held in the
+    /// doorway or one three pushes didn't move.
+    swaps: u32,
     /// Every 250 steps: the step, the bomb's place if in, the hero's.
     trail: Vec<(u32, Option<[i32; 3]>, [i32; 3])>,
 }
 
 thread_local! {
     static BOMBS: RefCell<Bombs> = RefCell::new(Bombs::default());
+    /// Where [`steer_at`] last had him and for how many steps.
+    static HELD: std::cell::Cell<(Vec3, u32)> = const { std::cell::Cell::new((Vec3::ZERO, 0)) };
     /// [`bomb_to_the_walls`] done once the line's wall is down and a bomb
     /// gone has come back (openspec AS.2952's verify), not at Setup_003's
     /// wall (AS.2960).
@@ -923,6 +994,9 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
     BOMBS.with(|b| *b.borrow_mut() = Bombs::default());
     let mut had = true;
     let mut moved: Option<Vec3> = None;
+    let mut last_id: Option<String> = None;
+    let mut pushed_from: Option<Vec3> = None;
+    let mut stale = 0u32;
     let mut k = 0u32;
     let mut next_trail = 0u32;
     while k < 9000 {
@@ -980,11 +1054,22 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
             k += 1;
             continue;
         };
+        let id = bomb_id(run);
+        if had && last_id.is_some() && id != last_id {
+            // Gone and made again within the step.
+            BOMBS.with(|b| {
+                let mut b = b.borrow_mut();
+                b.gone += 1;
+                b.back += 1;
+            });
+            moved = None;
+        }
         if !had {
             BOMBS.with(|b| b.borrow_mut().back += 1);
             had = true;
             moved = None;
         }
+        last_id = id;
         // Rolling is the bomb going somewhere, read off its place step to
         // step: one wedged on him or a wall keeps the speed it can't use.
         let going = moved.is_some_and(|m: Vec3| m.distance(bomb) > 0.01);
@@ -1038,7 +1123,17 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
             // Rolled into the cave's doorway: no pushing it out from inside
             // (the doorway takes him in), so he waits clear of it for the
             // bomb to go and the post to make the next.
-            BOMBS.with(|b| b.borrow_mut().in_the_doorway += 1);
+            let waited = BOMBS.with(|b| {
+                let mut b = b.borrow_mut();
+                b.in_the_doorway += 1;
+                b.in_the_doorway
+            });
+            if waited % 5 == 0 {
+                // Resting there (it has no fuse): the bomb post swapped
+                // real and back takes it and its swapper makes the next.
+                k += swap_twice_at_the_post(run, stops);
+                continue;
+            }
             let clear = Vec3::new(205.0, at.y, -180.0);
             for _ in 0..60 {
                 steer_at(run, stops, Some(clear));
@@ -1059,6 +1154,21 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
                 steer_at(run, stops, Some(to));
                 k += 1;
             }
+        }
+        // A push that left the bomb where it was, three times running
+        // (wedged where he can't get behind it): the post swapped twice
+        // makes the next.
+        if pushed_from.is_some_and(|p: Vec3| p.distance(bomb) < 0.5) {
+            stale += 1;
+        } else {
+            stale = 0;
+        }
+        pushed_from = Some(bomb);
+        if stale >= 3 && run.vm.removed(line) {
+            stale = 0;
+            pushed_from = None;
+            k += swap_twice_at_the_post(run, stops);
+            continue;
         }
         BOMBS.with(|b| b.borrow_mut().pushes.push(k));
         for _ in 0..40 {
@@ -1176,6 +1286,96 @@ fn level_210s_bomb_breaks_both_walls_driven() {
         "drive_lists::level_210s_bomb_breaks_both_walls_driven",
         true,
     );
+}
+
+/// openspec AS.2948: Setup_003 past its wall: its first Chompies (woken by
+/// its first trigger on the way to the bomb), its second trigger, its
+/// second group and its controller's end once its swappers are gone.
+fn through_setup_003() -> Vec<Leg> {
+    let mut legs = bomb_through_the_walls();
+    let group = |name: &'static str, set: &str, until: Option<Cond>, cap: u32| {
+        Leg::new(
+            name,
+            Goal::EndGroup {
+                set: Some(set.into()),
+                members: Vec::new(),
+                except: Vec::new(),
+                until,
+                home: Some(Place::thing("Setup_003_Trigger(2)")),
+            },
+            cap,
+        )
+    };
+    legs.extend([
+        group(
+            "Setup_003's first Chompies",
+            "Setup_003_1st_Chompies",
+            None,
+            6000,
+        ),
+        Leg::new(
+            "to Setup_003's second trigger",
+            Goal::Reach {
+                to: Place::thing("Setup_003_Trigger(2)"),
+                within: Some(2.0),
+            },
+            2500,
+        ),
+        // Its second group's swappers wait on a world change: the post
+        // beside them (`WorldSwapper(8)`).
+        Leg::new(
+            "to Setup_003's post",
+            Goal::Reach {
+                to: Place::thing("WorldSwapper(8)"),
+                within: Some(2.5),
+            },
+            4000,
+        ),
+        Leg::custom("Setup_003's post", "square post", 3000),
+        group(
+            "Setup_003's second group",
+            "Setup_003_2nd_Enemies",
+            Some(Cond::removed(SETUP_003_CONTROLLER)),
+            9000,
+        ),
+        Leg::until("Setup_003's end", Cond::removed(SETUP_003_CONTROLLER), 1500),
+    ]);
+    legs
+}
+const SETUP_003_CONTROLLER: &str = "Setup_003_Controller";
+
+/// openspec AS.2948: Setup_003 on the test driver, through both walls and
+/// its two groups to its controller's end. The seed is the run's stream
+/// (`GUAC_TEST_STREAM`, else 5489). Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_003_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210 through Setup_003",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_setup_003_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    UP_TO_THE_LINE.set(false);
+    let (run, _session, report) = driven_on(
+        setup(),
+        policy_210(),
+        &mut stops,
+        &named,
+        &through_setup_003(),
+    );
+    println!("bombs: {:?}", BOMBS.with(|b| format!("{:?}", b.borrow())));
+    for leg in &report.legs {
+        println!(
+            "leg {} steps {} lost {} fed {} fought {:?} {:?}",
+            leg.name, leg.steps, leg.lost, leg.fed, leg.fought, leg.outcome
+        );
+    }
+    assert_passed(&report, &named, &run);
+    assert!(run.vm.removed(run.placement(SETUP_003_CONTROLLER)));
+    assert!(stops.is_empty(), "{stops:#?}");
 }
 
 /// openspec AS.2948: past Setup_002 on the test driver, to the bomb by the
