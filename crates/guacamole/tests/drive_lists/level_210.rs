@@ -1363,42 +1363,74 @@ fn level_210s_fire_chompy_reveal_played_hands_over() {
 /// The reveal's own fire Chompy, the one its scene sends to its death.
 const REVEAL_CHOMPY: &str = "Enemy_Chompy_Fire(1)";
 
-/// openspec AS.2947, AS.2954: the fire Chompy's reveal skipped by Triangle
-/// (its `skippable` 1) ends long before the played one, but its last
-/// sequence (the scene's Chompy sent to `EnemySystem_State_Death`) is
-/// skipped with it: that Chompy stands `disabled` 5 m over Setup_002's
-/// ground for good and the fight never ends, where the played reveal takes
-/// it off. What the original's skip does with it is AS.2954's question; this
-/// pins what a kid meets until it's answered. Nothing stops.
+/// Past the east gate with the fire Chompy's reveal skipped by Triangle
+/// (openspec AS.2954), then the way on to the bomb as [`to_the_bomb`] has
+/// it. The skip's fast-forward (`Fast Forward All Action Queues`) finishes
+/// the queue's animations but has no arm for its last action, `Execute
+/// State` into the kamikaze, and the end state it then sets, Death, is no
+/// state of this Chompy's, so the scripts leave it `disabled` on its perch
+/// till Setup_002's post's swap sets it fighting. Nothing on the way reads
+/// it, so Setup_002's leg is its swappers' foes.
+fn reveal_skipped_then_on() -> Vec<Leg> {
+    to_the_bomb()
+        .into_iter()
+        .filter(|l| l.name != "to Setup_002's trigger")
+        .map(|l| match l.name {
+            "the fire Chompy's reveal" => {
+                Leg::custom("the fire Chompy's reveal", "reveal skipped", 4000)
+            }
+            "Setup_002" => {
+                let mut l = l;
+                if let Goal::EndGroup { except, .. } = &mut l.goal {
+                    except.push(REVEAL_CHOMPY.to_owned());
+                }
+                l
+            }
+            _ => l,
+        })
+        .collect()
+}
+
+/// openspec AS.2954: the fire Chompy's reveal skipped by Triangle (its
+/// `skippable` 1) ends long before the played one and strands no one: the
+/// reveal's Chompy is left standing `disabled` (the skip ends its queue
+/// without its attack, and its end state is none of its states), Setup_002
+/// is won without it, Setup_002's post's swap sets it fighting, and he goes
+/// on to the bomb ([`reveal_skipped_then_on`]). The
+/// seed is the run's stream (`GUAC_TEST_STREAM`, else 5489). Nothing stops.
 #[test]
 #[ignore = "reads the Giants dump"]
-fn level_210s_fire_chompy_reveal_skipped_leaves_its_chompy() {
+fn level_210s_fire_chompy_reveal_skipped_driven() {
     let seed = stream_seed(None);
     let named = Named {
         list: "210's reveal skipped",
         suite: "giants_level_210",
-        test: "drive_lists::level_210s_fire_chompy_reveal_skipped_leaves_its_chompy",
+        test: "drive_lists::level_210s_fire_chompy_reveal_skipped_driven",
         seed,
     };
     let mut stops = Vec::new();
-    let (run, _session, report) =
-        driven(&mut stops, &named, &reveal_then_setup_002("reveal skipped"));
+    let (run, _session, report) = driven(&mut stops, &named, &reveal_skipped_then_on());
+    assert_passed(&report, &named, &run);
     let reveal = report.leg("the fire Chompy's reveal").expect("its leg");
     println!("skipped: {} steps", reveal.steps);
-    assert!(
-        matches!(reveal.outcome, Outcome::Reached { .. }),
-        "{}",
-        reveal.outcome
-    );
     assert!(reveal.steps < SKIPPED_REVEAL_AT_MOST, "{}", reveal.steps);
     let fight = report.leg("Setup_002").expect("its leg");
-    println!("Setup_002 after the skip: {}", fight.outcome);
-    assert!(
-        !matches!(fight.outcome, Outcome::Reached { .. }),
-        "Setup_002 won after a skip: AS.2954 is answered, flip this test"
+    println!(
+        "Setup_002 after the skip: fought {:?}, lost {:.0}, fed {}",
+        fight.fought, fight.lost, fight.fed
     );
+    assert!(!fight.fought.is_empty(), "{fight:?}");
+    // Left standing by the skip, it's out of `disabled` once the post has
+    // swapped the world (where the hero is by then, it may have burst).
     let chompy = run.placement(REVEAL_CHOMPY);
-    assert!(!run.vm.removed(chompy), "the reveal's Chompy taken off");
-    assert_eq!(run.vm.behaviour(chompy), Some("disabled"));
+    println!(
+        "the reveal's Chompy at the end: {:?}, removed {}",
+        run.vm.behaviour(chompy),
+        run.vm.removed(chompy)
+    );
+    assert!(
+        run.vm.removed(chompy) || run.vm.behaviour(chompy) != Some("disabled"),
+        "the reveal's Chompy still disabled past the post"
+    );
     assert!(stops.is_empty(), "{stops:#?}");
 }
