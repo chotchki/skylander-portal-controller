@@ -527,6 +527,11 @@ pub struct ScriptWorld {
     /// one-shot: its sequence's index and the steps it has been held
     /// ([`crate::hands::note_scene_holds`], openspec AS.1820).
     pub scene_held: HashMap<Handle, (usize, u32)>,
+    /// The linked scripts with no clip start in them (openspec AS.3039), by
+    /// source path, read off the program at the first step: an actor such a
+    /// script runs is posed by others' scripts alone
+    /// ([`ScriptWorld::posed_by_others`]).
+    pub clipless_scripts: Option<std::collections::HashSet<String>>,
     /// The placements that reset themselves this step: what a player was
     /// carrying among them he's carrying no more ([`add_scripted`]).
     pub(crate) went_round: Vec<Handle>,
@@ -1155,6 +1160,7 @@ impl ScriptWorld {
             in_scene: false,
             scene_objects: Vec::new(),
             scene_held: HashMap::new(),
+            clipless_scripts: None,
             went_round: Vec::new(),
             rigs: Default::default(),
             rig_held: Vec::new(),
@@ -1753,6 +1759,52 @@ impl ScriptWorld {
                 .and_then(|o| self.templates.get(&o))
                 .is_some_and(|p| p.script.is_none())
         })
+    }
+
+    /// Whether `h` is posed by other scripts alone (openspec AS.3039): an
+    /// actor on, neither walked nor one of the [`ScriptWorld::people`] nor in
+    /// the running cutscene, whose placement's or template's script starts no
+    /// clip anywhere ([`ScriptWorld::clipless_scripts`]: 208's pushable
+    /// statue's base, `Titan_Pushable_Statue_Animation.ai`, whose fall the
+    /// statue's own script plays on it). What a one-shot left it in, nothing
+    /// of its own puts back.
+    pub fn posed_by_others(&self, h: Handle) -> bool {
+        let Some(clipless) = &self.clipless_scripts else {
+            return false;
+        };
+        self.scene_objects.binary_search(&h).is_err()
+            && self.actors.get(&h).is_some_and(|a| {
+                a.walker.is_none()
+                    && !a.removed
+                    && a.obj
+                        .or(a.template)
+                        .and_then(|o| self.templates.get(&o))
+                        .is_some_and(|p| {
+                            p.script.as_deref().is_some_and(|s| {
+                                clipless.contains(s)
+                                    && !is_hub_person(s)
+                                    && !crate::treasure::is_treasure(s)
+                            }) && !is_level_person(
+                                self.level.as_deref().unwrap_or_default(),
+                                &p.name,
+                            )
+                        })
+            })
+    }
+
+    /// The source paths of `program`'s scripts with no clip start
+    /// (`start sequence`) in them ([`ScriptWorld::clipless_scripts`]).
+    pub fn clipless(program: &guac_script::Program) -> std::collections::HashSet<String> {
+        program
+            .scripts
+            .iter()
+            .filter(|s| {
+                !s.ops.iter().any(|&op| {
+                    program.op_info[op as usize].class == guac_formats::script::Class::StartSequence
+                })
+            })
+            .map(|s| s.name.clone())
+            .collect()
     }
 
     /// Whether `h` is a clone of a file's template (file state 5) that has
@@ -4370,6 +4422,21 @@ pub const LOBBER_SCRIPTS: [&str; 1] = ["/Elf_Lobber_arrow_onground.ai"];
 /// laid brick takes no hit.
 pub const WALL_SCRIPTS: [&str; 2] = ["/Brick_Wall_Spawner.ai", "/brick.ai"];
 
+/// The Giants' pushable statues (openspec AS.3039), every tick, by script,
+/// on every level: a `Titan_Pushable_Statue_Template.ai` placement stands
+/// solid with the Giant icon over it, prompts a Giant (`is titan`) within
+/// 40 ft, and on his accept plays its feat in a cutscene: the gesture
+/// worked, the statue rattles and falls, and the fallen piece is the way on
+/// (208's to `Chest(1)`'s island); then its own box goes off and the level's
+/// `Statue_Pushed` is set. Its art is `Titan_Pushable_Statue_Animation.ai`'s,
+/// a skinned base whose clip lays the statue's two solid pieces down. Off
+/// the listing the statue drew nothing, stood nowhere and nothing reached
+/// what it bridges.
+pub const STATUE_SCRIPTS: [&str; 2] = [
+    "/Titan_Pushable_Statue_Template.ai",
+    "/Titan_Pushable_Statue_Animation.ai",
+];
+
 /// Broken things' pieces (openspec AS.2407, found by AV.1's record), every
 /// tick, by script, on every level, beside [`START_PROPS`]' own pieces:
 /// chapter 1's Titan floor's (`Pieces.ai`), a chain post's loop and a
@@ -4983,6 +5050,8 @@ pub fn smash_config(mode: Mode) -> Config {
         scripts.extend(LOBBER_SCRIPTS.iter().map(|s| (*s).to_owned()));
         // The brick walls (openspec AS.3035).
         scripts.extend(WALL_SCRIPTS.iter().map(|s| (*s).to_owned()));
+        // The Giants' pushable statues (openspec AS.3039).
+        scripts.extend(STATUE_SCRIPTS.iter().map(|s| (*s).to_owned()));
         // The chests and hat boxes off the way (openspec AU.39).
         scripts.extend(
             crate::treasure::CHEST_SCRIPTS
@@ -6649,6 +6718,9 @@ pub fn settle_wakes(vm: &mut Vm, world: &mut ScriptWorld) {
 /// of those waits for this.
 pub fn add_scripted(vm: &mut Vm, world: &mut ScriptWorld) -> Vec<PlacementId> {
     let program = vm.program_arc();
+    if world.clipless_scripts.is_none() {
+        world.clipless_scripts = Some(ScriptWorld::clipless(&program));
+    }
     world.in_scene = crate::anchors::scene_holds(vm);
     world.scene_objects = crate::anchors::scene_objects(vm);
     crate::hands::note_scene_holds(world);
@@ -8696,6 +8768,44 @@ mod tests {
             assert!(l214.whitelist.lists(name, "C:/x/Any.ai"), "{name}");
             assert!(!other.whitelist.lists(name, "C:/x/Any.ai"), "{name}");
             assert!(!e.placements.contains(&name), "{name} never walked");
+        }
+    }
+
+    /// openspec AS.3039: the Giants' pushable statue and its art on every
+    /// level's listing, by file, so no statue's box stands unseen across the
+    /// way it opens (208's to `Chest(1)`).
+    #[test]
+    fn the_pushable_statues_are_listed_by_script_on_every_level() {
+        let files = Files::default();
+        let dir = "C:/tfb/Content/Levels/Includes/Titan_Includes/Titan_Pushable_Statue/Scripts/";
+        for level in [
+            guac_extract::levels::FIRST_RUN[0],
+            "level_214_tutotial_2",
+            "level_203_the_machine",
+            "level_208_ice",
+            "level_hub_2_stage_1",
+        ] {
+            let c = level_config(Mode::Play, &files, 4, level);
+            for (name, script) in [
+                (
+                    "A_Titan_Pushable_Statue_Template(1)",
+                    "Titan_Pushable_Statue_Template.ai",
+                ),
+                (
+                    "Titan_Pushable_Statue_animated_Base",
+                    "Titan_Pushable_Statue_Animation.ai",
+                ),
+            ] {
+                assert!(
+                    c.whitelist.lists(name, &format!("{dir}{script}")),
+                    "{level}: {script}"
+                );
+            }
+            assert!(
+                !c.whitelist
+                    .lists("Statue_Art", "C:/x/Titan_Pushable_Statue_Template_Other.ai"),
+                "{level}"
+            );
         }
     }
 
