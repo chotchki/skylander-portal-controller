@@ -4753,12 +4753,21 @@ impl Vm {
                         let v = self.read(prev, host)?;
                         let v = self.materialize(v);
                         if v == Value::Null {
-                            // An object value cell reading nothing stands for
-                            // an object the host doesn't hand over (a
-                            // viewport's effect): a value-cell member beneath
-                            // it is kept on it (crate docs, Members).
-                            if let (Recv::ValueCell(_), Some((_, Place::ValueCell))) =
-                                (key, self.config.members.get(m))
+                            // An object value cell reading nothing on an
+                            // owner stands for that owner's own object the
+                            // host doesn't hand over (a viewport's effect): a
+                            // value-cell member beneath it is kept on it. One
+                            // heading its path has no owner, one cell for the
+                            // whole VM, and keeps nothing (crate docs,
+                            // Members; openspec AS.3070).
+                            if let (
+                                Spot::Member {
+                                    receiver: Some(_),
+                                    cell: Some(_),
+                                    ..
+                                },
+                                Some((_, Place::ValueCell)),
+                            ) = (prev, self.config.members.get(m))
                             {
                                 return self.member(None, m, key);
                             }
