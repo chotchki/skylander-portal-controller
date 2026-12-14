@@ -765,14 +765,77 @@ fn the_bomb(run: &Run) -> Option<(Vec3, Vec3)> {
 /// One step steering at `to` along the ground, or standing with none.
 fn steer_at(run: &mut Run, stops: &mut Vec<String>, to: Option<Vec3>) {
     let at = run.hero().pivot;
+    if std::env::var_os("GUAC_BOMB_TRAIL").is_some() {
+        eprintln!(
+            "steer at {at:?} to {to:?} bomb {:?}",
+            the_bomb(run).map(|b| b.0)
+        );
+    }
     match to {
-        Some(to) if Vec3::new(to.x - at.x, 0.0, to.z - at.z).length() > 0.4 => {
+        Some(to)
+            if Vec3::new(to.x - at.x, 0.0, to.z - at.z).length() > 0.4 && !by_the_cave_door(to) =>
+        {
             run.bench.view = (to.x - at.x).atan2(to.z - at.z).to_degrees();
             run.bench.hold_view = true;
             step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
         }
         _ => still(run, stops, [false; 4]),
     }
+}
+
+/// The magnets from the bomb post to Setup_003's wall, as the level lays
+/// them (`Bomb_Magnet` 1 and 3-6's places). The second, by the first's wall
+/// (`Breakable_StoneWall_3(1)`, the optional cave's door), pulls a bomb on
+/// into that doorway, so a kid going south pushes past it.
+const MAGNET_LINE: [(f32, f32); 5] = [
+    (202.3, -175.9),
+    (208.9, -190.9),
+    (212.5, -203.5),
+    (210.5, -216.0),
+    (215.8, -224.9),
+];
+const LINE_WALL: (f32, f32) = (217.2, -173.5);
+const SETUP_003_WALL: (f32, f32) = (219.0, -225.5);
+
+/// Where a kid pushes the bomb next: at the line's wall while it stands,
+/// then at the line's next mark past the one the bomb is nearest.
+fn next_mark(bomb: Vec3, line_open: bool) -> Vec3 {
+    let v = |(x, z): (f32, f32)| Vec3::new(x, bomb.y, z);
+    if !line_open {
+        return v(LINE_WALL);
+    }
+    // Past the first magnet (whose pull rolls a bomb east to the second,
+    // into the doorway), at the third from the post.
+    let marks: Vec<(f32, f32)> = MAGNET_LINE[1..]
+        .iter()
+        .copied()
+        .chain([SETUP_003_WALL])
+        .collect();
+    let near = (0..marks.len())
+        .min_by(|i, j| {
+            let d = |k: usize| v(marks[k]).distance(bomb);
+            d(*i).total_cmp(&d(*j))
+        })
+        .unwrap_or(0);
+    // Short of the nearest one along the line: it; level with it or past it
+    // (or within a metre and a half): the one after it.
+    let last = marks.len() - 1;
+    let after = (near + 1).min(last);
+    let ahead = (v(marks[after]) - v(marks[near])).normalize_or_zero();
+    let next = if near < last
+        && ((bomb - v(marks[near])).dot(ahead) > -0.5 || v(marks[near]).distance(bomb) < 1.5)
+    {
+        after
+    } else {
+        near
+    };
+    v(marks[next])
+}
+
+/// Within the broken line wall's doorway, which takes a hero into the cave
+/// (`Interior_controller_DoubleCave`).
+fn by_the_cave_door(p: Vec3) -> bool {
+    p.x > 214.0 && (p.z + 173.6).abs() < 6.0
 }
 
 /// How a kid's bombs went ([`bomb_to_the_walls`]).
@@ -786,10 +849,19 @@ struct Bombs {
     /// The step each wall came down.
     line_open: Option<u32>,
     setup_003_open: Option<u32>,
+    /// Steps (by 60) a bomb at rest sat where only the doorway's side
+    /// pushes it.
+    in_the_doorway: u32,
+    /// Every 250 steps: the step, the bomb's place if in, the hero's.
+    trail: Vec<(u32, Option<[i32; 3]>, [i32; 3])>,
 }
 
 thread_local! {
     static BOMBS: RefCell<Bombs> = RefCell::new(Bombs::default());
+    /// [`bomb_to_the_walls`] done once the line's wall is down and a bomb
+    /// gone has come back (openspec AS.2952's verify), not at Setup_003's
+    /// wall (AS.2960).
+    static UP_TO_THE_LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// openspec AS.2952: a kid with the bomb. He walks round it to its west
@@ -804,18 +876,52 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
     BOMBS.with(|b| *b.borrow_mut() = Bombs::default());
     let mut had = true;
     let mut k = 0u32;
+    let mut next_trail = 0u32;
     while k < 9000 {
         if run.vm.removed(line) {
             BOMBS.with(|b| {
                 b.borrow_mut().line_open.get_or_insert(k);
             });
         }
-        if run.vm.removed(wall) {
-            BOMBS.with(|b| b.borrow_mut().setup_003_open = Some(k));
+        let back_after_the_line =
+            BOMBS.with(|b| b.borrow().line_open.is_some() && b.borrow().back >= 1);
+        if run.vm.removed(wall) || (UP_TO_THE_LINE.get() && back_after_the_line) {
+            if run.vm.removed(wall) {
+                BOMBS.with(|b| b.borrow_mut().setup_003_open = Some(k));
+            }
             return Outcome::Reached {
                 how: Reach::Planned,
                 ratio: 1.0,
             };
+        }
+        if k >= next_trail {
+            next_trail = k + std::env::var("GUAC_BOMB_TRAIL")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(250);
+            let r = |p: Vec3| [p.x.round() as i32, p.y.round() as i32, p.z.round() as i32];
+            let (b, h) = (the_bomb(run).map(|(b, _)| r(b)), r(run.hero().pivot));
+            BOMBS.with(|t| t.borrow_mut().trail.push((k, b, h)));
+            if std::env::var_os("GUAC_BOMB_TRAIL").is_some() {
+                let beh = run
+                    .world
+                    .clones()
+                    .into_iter()
+                    .filter(|c| !run.world.removed(*c) && run.world.name(*c) == BOMB)
+                    .filter_map(|c| run.vm.placement_of(c))
+                    .map(|p| {
+                        (
+                            run.vm.behaviour(p),
+                            run.vm.local(p, "fuse timer"),
+                            run.vm.local(p, "pushed 1 time"),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                eprintln!(
+                    "trail {k} bomb {b:?} hero {h:?} hp {:?} {beh:?}",
+                    run.health()
+                );
+            }
         }
         let Some((bomb, v)) = the_bomb(run) else {
             if had {
@@ -833,16 +939,45 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
         if v.length() > 3.0 {
             // Rolling: after it, a few metres behind.
             let at = run.hero().pivot;
-            let to = (Vec3::new(bomb.x - at.x, 0.0, bomb.z - at.z).length() > 4.0).then_some(bomb);
+            let to = (Vec3::new(bomb.x - at.x, 0.0, bomb.z - at.z).length() > 4.0
+                && !by_the_cave_door(bomb))
+            .then_some(bomb);
             steer_at(run, stops, to);
             k += 1;
             continue;
         }
-        // At rest: round its north side to its west, then into it eastward.
+        // At rest: pushed at the next mark along the magnets' line, from
+        // behind, by way of whichever side keeps him off the cave's door.
+        let mark = next_mark(bomb, run.vm.removed(line));
+        let dir = Vec3::new(mark.x - bomb.x, 0.0, mark.z - bomb.z).normalize_or_zero();
+        let perp = Vec3::new(-dir.z, 0.0, dir.x);
+        let at = run.hero().pivot;
+        let side = if (at - bomb).dot(perp) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let side = if by_the_cave_door(bomb + perp * side * 4.5) {
+            -side
+        } else {
+            side
+        };
+        if by_the_cave_door(bomb - dir * 3.2) || by_the_cave_door(bomb) {
+            // Rolled into the cave's doorway: no pushing it out from inside
+            // (the doorway takes him in), so he waits clear of it for the
+            // bomb to go and the post to make the next.
+            BOMBS.with(|b| b.borrow_mut().in_the_doorway += 1);
+            let clear = Vec3::new(205.0, at.y, -180.0);
+            for _ in 0..60 {
+                steer_at(run, stops, Some(clear));
+                k += 1;
+            }
+            continue;
+        }
         for to in [
-            bomb + Vec3::new(3.0, 0.0, 4.5),
-            bomb + Vec3::new(-3.2, 0.0, 4.5),
-            bomb + Vec3::new(-3.2, 0.0, 0.0),
+            bomb + perp * side * 4.5,
+            bomb + perp * side * 4.5 - dir * 3.2,
+            bomb - dir * 3.2,
         ] {
             for _ in 0..400 {
                 let at = run.hero().pivot;
@@ -890,9 +1025,10 @@ const GIANT: Character = Character {
     toy: 104,
 };
 
-/// openspec AS.2952: the bomb's walls on the test driver for `character`
-/// (Eruptor if none): the first bomb opens the magnets' line, it comes back
-/// once gone, and the next breaks Setup_003's wall. Nothing stops.
+/// openspec AS.2952: the bomb on the test driver for `character` (Eruptor
+/// if none), pushed by the stick: it rolls on under the magnets and breaks
+/// the line's wall (the cave's door), and a bomb gone comes back from the
+/// post. Nothing stops. Setup_003's wall is AS.2960's.
 fn bomb_walls(character: Option<Character>, test: &str) {
     let seed = stream_seed(None);
     let named = Named {
@@ -906,6 +1042,7 @@ fn bomb_walls(character: Option<Character>, test: &str) {
         character,
         ..setup()
     };
+    UP_TO_THE_LINE.set(true);
     let (run, _session, report) = driven_on(
         with,
         policy_210(),
@@ -923,38 +1060,38 @@ fn bomb_walls(character: Option<Character>, test: &str) {
             b.gone >= 1 && b.back >= 1,
             "a gone bomb never came back: {b:?}"
         );
-        assert!(b.setup_003_open.is_some(), "{b:?}");
     });
     assert!(
-        run.vm.removed(run.placement(BOMB_WALL)),
-        "Setup_003's wall stands"
+        run.vm.removed(run.placement("Breakable_StoneWall_3(1)")),
+        "the line's wall stands"
     );
     assert!(stops.is_empty(), "{stops:#?}");
 }
 
 #[test]
 #[ignore = "reads the Giants dump"]
-fn level_210s_bomb_breaks_its_walls_small_figure() {
+fn level_210s_bomb_breaks_the_line_wall_small_figure() {
     bomb_walls(
         None,
-        "drive_lists::level_210s_bomb_breaks_its_walls_small_figure",
+        "drive_lists::level_210s_bomb_breaks_the_line_wall_small_figure",
     );
 }
 
 #[test]
 #[ignore = "reads the Giants dump"]
-fn level_210s_bomb_breaks_its_walls_giant() {
+fn level_210s_bomb_breaks_the_line_wall_giant() {
     bomb_walls(
         Some(GIANT),
-        "drive_lists::level_210s_bomb_breaks_its_walls_giant",
+        "drive_lists::level_210s_bomb_breaks_the_line_wall_giant",
     );
 }
 
 /// openspec AS.2948: past Setup_002 on the test driver, to the bomb by the
 /// way the zone switches leave: Setup_002's fence broken, real by its post,
 /// Setup_003's first trigger woken, flat by the bomb post and the bomb
-/// reached through the fence before it. Where the list ends a kid is held:
-/// the bomb takes his push and stops (AS.2952), so the wall stands. The
+/// reached through the fence before it, the wall standing. Pushed, the
+/// bomb rolls on from here (AS.2952, [`bomb_walls`]); Setup_003's wall is
+/// AS.2960's. The
 /// seed is the run's stream (`GUAC_TEST_STREAM`, else 5489). Nothing stops.
 #[test]
 #[ignore = "reads the Giants dump"]

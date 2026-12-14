@@ -4823,6 +4823,18 @@ impl ScriptWorld {
             };
             let dt = dt * a.physics.time_scale / 100.0;
             let mut v = a.velocity;
+            // Rolling along the ground, it slows by its ground deceleration
+            // till it stands (AS.2959: a magnet's one pull rolls 210's bomb
+            // on to the next, not on for ever).
+            if self.rolling.contains(&h) && a.physics.ground_deceleration > 0.0 {
+                let along = Vec3::new(v.x, 0.0, v.z);
+                let speed = along.length();
+                if speed > 0.0 {
+                    let left = (speed - a.physics.ground_deceleration * dt).max(0.0);
+                    let kept = along * (left / speed);
+                    v = Vec3::new(kept.x, v.y, kept.z);
+                }
+            }
             if a.physics.gravity_acceleration > 0.0 {
                 v.y -= a.physics.gravity_acceleration * dt;
                 if a.physics.gravity_max_speed > 0.0 {
@@ -11688,12 +11700,14 @@ mod fight_tests {
     /// openspec AS.2959: a launched actor its script sets going while it
     /// rests on the ground (210's rolling bomb, pushed once, then pulled by
     /// the magnets) rolls along a floor of many triangles at that speed and
-    /// stays on it, carrying no one; one set going in the air, as a thrown
+    /// stays on it, carrying no one, and one with a ground deceleration
+    /// slows by it till it stands; one set going in the air, as a thrown
     /// pickup is, lands and stops there. Before, gravity pressed the bomb
     /// into the floor each step, the sweep stopped there at its start and
     /// the bomb stood under its speed.
     #[test]
-    fn a_launched_actor_set_rolling_on_the_ground_rolls_one_set_going_aloft_lands_and_stops() {
+    fn a_launched_actor_set_rolling_on_the_ground_rolls_and_brakes_one_set_going_aloft_lands_and_stops()
+     {
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
         for i in 0..=20 {
@@ -11747,8 +11761,13 @@ mod fight_tests {
         };
         let mut thrown = ball.clone();
         thrown.position = Vec3::new(0.0, 0.0, 6.0);
+        // A third, braked by its ground deceleration as the bomb is.
+        let mut braked = ball.clone();
+        braked.position = Vec3::new(0.0, 0.0, -6.0);
+        braked.physics.ground_deceleration = 30.0;
         w.actors.insert(C1, ball);
         w.actors.insert(C3, thrown);
+        w.actors.insert(C2, braked);
         let speed = 25.0;
         // Both settle on the floor first, as the bomb lay before its push.
         for _ in 0..20 {
@@ -11756,6 +11775,9 @@ mod fight_tests {
         }
         let start = w.actor(C1).unwrap().position;
         w.set_velocity(C1, Vec3::new(speed, 0.0, 0.0), &mut e)
+            .unwrap();
+        let braked_from = w.actor(C2).unwrap().position;
+        w.set_velocity(C2, Vec3::new(speed, 0.0, 0.0), &mut e)
             .unwrap();
         // The other lifted 3 m and thrown along x from there.
         let aloft = w.actor(C3).unwrap().position + Vec3::new(0.0, 3.0, 0.0);
@@ -11776,6 +11798,13 @@ mod fight_tests {
             "{start} to {rolled}, want {want} along"
         );
         assert!(rolled.y.abs() < 0.1, "on the floor: {rolled}");
+        // 25 ft/s braked at 30 ft/s² stands after 625/60 ft.
+        let braked_to = w.actor(C2).unwrap().position;
+        let stands = speed * speed / (2.0 * 30.0) * FOOT;
+        assert!(
+            ((braked_to.x - braked_from.x) - stands).abs() < 0.15 * stands,
+            "{braked_from} to {braked_to}, want {stands} along"
+        );
         let (landed, still) = (landed.unwrap(), w.actor(C3).unwrap().position);
         assert!(landed.y.abs() < 0.1, "down on the floor: {landed}");
         assert!(
