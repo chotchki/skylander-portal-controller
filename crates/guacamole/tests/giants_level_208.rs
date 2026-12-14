@@ -4954,7 +4954,7 @@ fn level_208s_ai_is_drawn_while_it_talks() {
             |p| models.iter().any(|m| m == p),
         )
         .iter()
-        .any(|(h, _)| *h == npc)
+        .any(|(h, path)| *h == npc && models.contains(path))
     };
     let ai = run.at(AI);
     let talking = fight_to(&mut run, &mut stops, &[], &[AI], ai, 3000, &|run: &Run| {

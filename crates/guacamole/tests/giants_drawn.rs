@@ -45,7 +45,9 @@ fn stood(level: &str, steps: u32) -> (Run, Vec<String>) {
 }
 
 /// The placements named `name` the TV's rule draws, with the level's
-/// creature set as the TV loads it.
+/// creature set as the TV loads it, each on a model the set holds (a walked
+/// creature is wanted whether or not its model loaded; the TV draws it only
+/// once it has).
 fn drawn(run: &Run, level: &str, name: &str) -> usize {
     let models: Vec<String> = skinned_models_of(level)
         .into_iter()
@@ -58,7 +60,7 @@ fn drawn(run: &Run, level: &str, name: &str) -> usize {
         |p| models.iter().any(|m| m == p),
     )
     .iter()
-    .filter(|(h, _)| run.world.name(*h) == name)
+    .filter(|(h, path)| run.world.name(*h) == name && models.contains(path))
     .count()
 }
 
