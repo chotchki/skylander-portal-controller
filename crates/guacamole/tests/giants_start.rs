@@ -203,23 +203,6 @@ fn level_214s_start_clones_draw_by_the_rule() {
     assert!(stops.is_empty(), "{stops:?}");
 }
 
-/// Every landed level and hub stage, each installed fresh the TV's way and
-/// the bench's ([`tv_install_against_the_bench`], openspec AS.3090).
-const INSTALLED: [&str; 12] = [
-    "level_213_tutotial",
-    "level_214_tutotial_2",
-    "level_201",
-    "level_203_the_machine",
-    "level_205_piratecards",
-    "level_208_ice",
-    "level_209_giantrobot",
-    "level_210_thevillage",
-    "level_hub_2_stage_1",
-    "level_hub_2_stage_2",
-    "level_hub_2_stage_3",
-    "level_hub_2_stage_4",
-];
-
 /// What the TV's listing lists of each landed level's install (openspec
 /// AS.3090), counted by the file a placement is in: the level's, the hero's
 /// own (his walker scripts) and the card streams'; and the level's
