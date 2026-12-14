@@ -496,6 +496,7 @@ fn east_gate_piece(
                 cond: format!("never by the bomb: {}", run.hero().pivot),
             }
         }
+        "the bomb to the walls" => bomb_to_the_walls(run, stops),
         "fences" | "Setup_002's fence" => {
             // A kid steering at what's behind them, swinging once one holds
             // him: the router plans no way through a fence. The terrace's
@@ -749,6 +750,204 @@ fn to_the_bomb() -> Vec<Leg> {
         Leg::custom("to the bomb", "to the bomb", 3000),
     ]);
     legs
+}
+
+/// The bomb's place as a kid finds it, if it's in (the bomb post's
+/// swapper makes one at a time).
+fn the_bomb(run: &Run) -> Option<(Vec3, Vec3)> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| !run.world.removed(*h) && run.world.name(*h) == BOMB)
+        .find_map(|h| run.world.actor(h).map(|a| (a.position, a.velocity)))
+}
+
+/// One step steering at `to` along the ground, or standing with none.
+fn steer_at(run: &mut Run, stops: &mut Vec<String>, to: Option<Vec3>) {
+    let at = run.hero().pivot;
+    match to {
+        Some(to) if Vec3::new(to.x - at.x, 0.0, to.z - at.z).length() > 0.4 => {
+            run.bench.view = (to.x - at.x).atan2(to.z - at.z).to_degrees();
+            run.bench.hold_view = true;
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+        }
+        _ => still(run, stops, [false; 4]),
+    }
+}
+
+/// How a kid's bombs went ([`bomb_to_the_walls`]).
+#[derive(Debug, Default)]
+struct Bombs {
+    /// Each push's step.
+    pushes: Vec<u32>,
+    /// Bombs gone (burst or lost) and bombs back in.
+    gone: u32,
+    back: u32,
+    /// The step each wall came down.
+    line_open: Option<u32>,
+    setup_003_open: Option<u32>,
+}
+
+thread_local! {
+    static BOMBS: RefCell<Bombs> = RefCell::new(Bombs::default());
+}
+
+/// openspec AS.2952: a kid with the bomb. He walks round it to its west
+/// side, pushes it east at the magnets' line and runs after it, the
+/// magnets (each awake only with a hero within 40 ft) rolling it on: the
+/// first bomb bursts on the wall across the line (`Breakable_StoneWall_3(1)`),
+/// the next, once the bomb post's swapper has made it again, rides the line
+/// south to Setup_003's wall. Done once that wall is down.
+fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+    let line = run.placement("Breakable_StoneWall_3(1)");
+    let wall = run.placement(BOMB_WALL);
+    BOMBS.with(|b| *b.borrow_mut() = Bombs::default());
+    let mut had = true;
+    let mut k = 0u32;
+    while k < 9000 {
+        if run.vm.removed(line) {
+            BOMBS.with(|b| {
+                b.borrow_mut().line_open.get_or_insert(k);
+            });
+        }
+        if run.vm.removed(wall) {
+            BOMBS.with(|b| b.borrow_mut().setup_003_open = Some(k));
+            return Outcome::Reached {
+                how: Reach::Planned,
+                ratio: 1.0,
+            };
+        }
+        let Some((bomb, v)) = the_bomb(run) else {
+            if had {
+                BOMBS.with(|b| b.borrow_mut().gone += 1);
+                had = false;
+            }
+            still(run, stops, [false; 4]);
+            k += 1;
+            continue;
+        };
+        if !had {
+            BOMBS.with(|b| b.borrow_mut().back += 1);
+            had = true;
+        }
+        if v.length() > 3.0 {
+            // Rolling: after it, a few metres behind.
+            let at = run.hero().pivot;
+            let to = (Vec3::new(bomb.x - at.x, 0.0, bomb.z - at.z).length() > 4.0).then_some(bomb);
+            steer_at(run, stops, to);
+            k += 1;
+            continue;
+        }
+        // At rest: round its north side to its west, then into it eastward.
+        for to in [
+            bomb + Vec3::new(3.0, 0.0, 4.5),
+            bomb + Vec3::new(-3.2, 0.0, 4.5),
+            bomb + Vec3::new(-3.2, 0.0, 0.0),
+        ] {
+            for _ in 0..400 {
+                let at = run.hero().pivot;
+                if Vec3::new(to.x - at.x, 0.0, to.z - at.z).length() < 0.6 {
+                    break;
+                }
+                steer_at(run, stops, Some(to));
+                k += 1;
+            }
+        }
+        BOMBS.with(|b| b.borrow_mut().pushes.push(k));
+        for _ in 0..40 {
+            let to = the_bomb(run).map(|(b, _)| b);
+            let at = run.hero().pivot;
+            if let Some(b) = to {
+                run.bench.view = (b.x - at.x).atan2(b.z - at.z).to_degrees();
+                run.bench.hold_view = true;
+            }
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+            k += 1;
+        }
+    }
+    let b = BOMBS.with(|b| format!("{:?}", b.borrow()));
+    Outcome::Unmet {
+        cond: format!("Setup_003's wall stands: {b}"),
+    }
+}
+
+/// openspec AS.2952: [`to_the_bomb`], then the bomb pushed by the stick to
+/// the walls ([`bomb_to_the_walls`]).
+fn bomb_through_the_walls() -> Vec<Leg> {
+    let mut legs = to_the_bomb();
+    legs.push(Leg::custom(
+        "the bomb to the walls",
+        "the bomb to the walls",
+        9000,
+    ));
+    legs
+}
+
+/// A Giant for the bomb (openspec AS.2952): the `104_OilBlazer` archive.
+const GIANT: Character = Character {
+    archive: "character/104_oilblazer.bld",
+    load_file: "104_OilBlazer",
+    toy: 104,
+};
+
+/// openspec AS.2952: the bomb's walls on the test driver for `character`
+/// (Eruptor if none): the first bomb opens the magnets' line, it comes back
+/// once gone, and the next breaks Setup_003's wall. Nothing stops.
+fn bomb_walls(character: Option<Character>, test: &str) {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210's bomb to its walls",
+        suite: "giants_level_210",
+        test,
+        seed,
+    };
+    let mut stops = Vec::new();
+    let with = Setup {
+        character,
+        ..setup()
+    };
+    let (run, _session, report) = driven_on(
+        with,
+        policy_210(),
+        &mut stops,
+        &named,
+        &bomb_through_the_walls(),
+    );
+    let bombs = BOMBS.with(|b| format!("{:?}", b.borrow()));
+    println!("bombs: {bombs}");
+    assert_passed(&report, &named, &run);
+    BOMBS.with(|b| {
+        let b = b.borrow();
+        assert!(b.line_open.is_some(), "the line's wall stands: {b:?}");
+        assert!(
+            b.gone >= 1 && b.back >= 1,
+            "a gone bomb never came back: {b:?}"
+        );
+        assert!(b.setup_003_open.is_some(), "{b:?}");
+    });
+    assert!(
+        run.vm.removed(run.placement(BOMB_WALL)),
+        "Setup_003's wall stands"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_bomb_breaks_its_walls_small_figure() {
+    bomb_walls(
+        None,
+        "drive_lists::level_210s_bomb_breaks_its_walls_small_figure",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_bomb_breaks_its_walls_giant() {
+    bomb_walls(
+        Some(GIANT),
+        "drive_lists::level_210s_bomb_breaks_its_walls_giant",
+    );
 }
 
 /// openspec AS.2948: past Setup_002 on the test driver, to the bomb by the

@@ -840,6 +840,10 @@ pub struct ScriptWorld {
     /// The heroes whose walk a script set this step (openspec AU.37): the
     /// engine's own model leaves it as written ([`ScriptWorld::engine_walk`]).
     pub(crate) walk_written: std::collections::HashSet<Handle>,
+    /// The launched actors a script set going while they rested on the
+    /// ground (openspec AS.2959), till one sets them still: each slides on
+    /// what it rolls along ([`ScriptWorld::move_actors`]).
+    pub(crate) rolling: std::collections::HashSet<Handle>,
     /// The VM's step [`crate::knock::note_knocks`] last read its knocks to
     /// (openspec AS.1562).
     pub(crate) knocks_read: Option<u64>,
@@ -1256,6 +1260,7 @@ impl ScriptWorld {
             scene_bodies: HashMap::new(),
             pad_walked: HashMap::new(),
             walk_written: std::collections::HashSet::new(),
+            rolling: std::collections::HashSet::new(),
             knocks_read: None,
             told: Value::Null,
             interface: None,
@@ -3422,6 +3427,9 @@ impl ScriptWorld {
         a.attach = Value::Null;
         a.velocity = Vec3::ZERO;
         a.launched = false;
+        // A spawn on a handle a removed actor left starts still, not rolling
+        // as that one was (openspec AS.2959).
+        self.rolling.remove(&h);
         a.contacts = Vec::new();
         a.remembered = None;
         if a.id == 0
