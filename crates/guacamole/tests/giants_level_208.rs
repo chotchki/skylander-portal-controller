@@ -13,7 +13,7 @@ use guac_motion::ground;
 use guac_motion::seam::Vec3;
 use guac_motion::stick::Stick;
 use guac_script::Mode;
-use guacamole::script_engine::Pad;
+use guacamole::script_engine::{Engine, Pad};
 
 mod common;
 #[path = "drive_lists/level_208.rs"]
@@ -4436,6 +4436,23 @@ struct OffTheLedge {
     beaten: Option<u32>,
     down: Option<u32>,
     free: Vec<f32>,
+    /// As the wall laid: its bricks standing, whether its box stands, and
+    /// its hit points (openspec AS.3112).
+    at_laid: Option<(usize, bool, Option<i32>)>,
+}
+
+/// The ledge wall's hit points as its script holds them.
+fn wall_hp(run: &Run) -> Option<i32> {
+    let id = run.placement(LEDGE_WALL);
+    run.vm
+        .local(id, "hit points")
+        .and_then(|v| run.vm.value(v).as_i32())
+}
+
+/// The ledge wall's bricks standing and whether its box stands.
+fn wall_whole(run: &Run) -> (usize, bool) {
+    let (h, at) = run.placed(LEDGE_WALL);
+    (bricks(run, at).0, run.bench.body(h).is_some())
 }
 
 /// openspec AS.3035: 208 joined as `character` (Eruptor if none), the intro
@@ -4451,64 +4468,7 @@ fn off_the_ledge(
     spare: Option<Character>,
     put_on: bool,
 ) -> OffTheLedge {
-    let mut stops = Vec::new();
-    let (mut run, _) = run_on_level(
-        Mode::Play,
-        LEVEL_208,
-        Setup {
-            character,
-            spare,
-            ..setup()
-        },
-    );
-    for _ in 0..2 {
-        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
-    }
-    run.join().unwrap_or_else(|h| panic!("{h}"));
-    let mut seen = OffTheLedge::default();
-    assert!(
-        still_until(&mut run, &mut stops, 6000, &intro_off).is_some(),
-        "the intro over"
-    );
-    let (start, end) = (run.at("TeleporterStart(1)"), run.at("TeleporterEnd(2)"));
-    if put_on {
-        run.put(start, 0.0);
-    } else {
-        run.put(start + Vec3::new(8.0, 0.5, 0.0), 270.0);
-    }
-    let on_ledge = |r: &Run| {
-        let me = r.hero().pivot;
-        flat(me, end) < 6.0 && (me.y - end.y).abs() < 4.0
-    };
-    for _ in 0..1500 {
-        if on_ledge(&run) {
-            seen.up = Some(run.steps);
-            break;
-        }
-        let me = run.hero().pivot;
-        if flat(me, start) > 1.0 {
-            run.bench.view = (start.x - me.x).atan2(start.z - me.z).to_degrees();
-            run.bench.hold_view = true;
-            step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
-        } else {
-            still(&mut run, &mut stops, [false; 4]);
-        }
-    }
-    run.bench.hold_view = false;
-    let Some(up) = seen.up else {
-        panic!("not carried up: him {}", run.hero().pivot)
-    };
-    println!("carried up at step {up}: him {}", run.hero().pivot);
-    for _ in 0..60 {
-        still(&mut run, &mut stops, [false; 4]);
-    }
-    if spare.is_some() {
-        run.swap_to().unwrap_or_else(|h| panic!("{h}"));
-        for _ in 0..60 {
-            still(&mut run, &mut stops, [false; 4]);
-        }
-        println!("swapped in at {}", run.hero().pivot);
-    }
+    let (mut run, mut stops, mut seen) = up_to_the_ledge(character, spare, put_on);
     let wall = run.at(LEDGE_WALL);
     let gone = [
         "wait a few seconds before shutting down",
@@ -4520,6 +4480,8 @@ fn off_the_ledge(
         let w = behaviour(&run, LEDGE_WALL);
         if seen.laid.is_none() && w == "main loop" {
             seen.laid = Some(run.steps);
+            let (n, boxed) = wall_whole(&run);
+            seen.at_laid = Some((n, boxed, wall_hp(&run)));
         }
         if seen.beaten.is_none() && gone.contains(&w.as_str()) {
             seen.beaten = Some(run.steps);
@@ -4580,6 +4542,74 @@ fn off_the_ledge(
     seen
 }
 
+/// [`off_the_ledge`]'s first half: 208 joined as `character`, the intro
+/// over, carried up to the ship part's ledge (and `spare` swapped in there).
+fn up_to_the_ledge(
+    character: Option<Character>,
+    spare: Option<Character>,
+    put_on: bool,
+) -> (Run, Vec<String>, OffTheLedge) {
+    let mut stops = Vec::new();
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_208,
+        Setup {
+            character,
+            spare,
+            ..setup()
+        },
+    );
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let mut seen = OffTheLedge::default();
+    assert!(
+        still_until(&mut run, &mut stops, 6000, &intro_off).is_some(),
+        "the intro over"
+    );
+    let (start, end) = (run.at("TeleporterStart(1)"), run.at("TeleporterEnd(2)"));
+    if put_on {
+        run.put(start, 0.0);
+    } else {
+        run.put(start + Vec3::new(8.0, 0.5, 0.0), 270.0);
+    }
+    let on_ledge = |r: &Run| {
+        let me = r.hero().pivot;
+        flat(me, end) < 6.0 && (me.y - end.y).abs() < 4.0
+    };
+    for _ in 0..1500 {
+        if on_ledge(&run) {
+            seen.up = Some(run.steps);
+            break;
+        }
+        let me = run.hero().pivot;
+        if flat(me, start) > 1.0 {
+            run.bench.view = (start.x - me.x).atan2(start.z - me.z).to_degrees();
+            run.bench.hold_view = true;
+            step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        } else {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    run.bench.hold_view = false;
+    let Some(up) = seen.up else {
+        panic!("not carried up: him {}", run.hero().pivot)
+    };
+    println!("carried up at step {up}: him {}", run.hero().pivot);
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    if spare.is_some() {
+        run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..60 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        println!("swapped in at {}", run.hero().pivot);
+    }
+    (run, stops, seen)
+}
+
 /// [`off_the_ledge`]'s claims: the wall laid and beaten, him on the ground
 /// below the step within 200 steps of its beating, and the stick moving him at least 3 m there on three
 /// headings or more.
@@ -4596,6 +4626,104 @@ fn assert_off_the_ledge(seen: &OffTheLedge) {
     );
     let free = seen.free.iter().filter(|m| **m >= 3.0).count();
     assert!(free >= 3, "free to walk on the ground: {seen:?}");
+}
+
+/// openspec AS.3112: the ledge wall struck in one run, beaten (`half`
+/// false) or hit until its hit points drop and left standing (`half`), then
+/// his defeat (his health set to 0) and Restart chapter: a new run of the
+/// level with the session's words carried (the wall's script keeps no saved
+/// flag, so the part alone lays it). The new run's wall must lay as the
+/// first run's did, its bricks and its box both standing at its full hit
+/// points, and he must get down past it as [`assert_off_the_ledge`] asks.
+fn ledge_wall_after_a_restart(half: bool) {
+    println!("load at start: {}", load());
+    SAVES.set(Some(guacamole::story_save::Session::new(Some(
+        "01HOSTPROFILE".into(),
+    ))));
+    let (mut run, mut stops, _) = up_to_the_ledge(None, None, true);
+    let wall = run.at(LEDGE_WALL);
+    let gone = [
+        "wait a few seconds before shutting down",
+        "reset",
+        "removed",
+    ];
+    let (mut laid, mut struck) = (None, None);
+    let start = run.steps;
+    while run.steps < start + 3000 {
+        let w = behaviour(&run, LEDGE_WALL);
+        if laid.is_none() && w == "main loop" {
+            let (n, boxed) = wall_whole(&run);
+            laid = Some((n, boxed, wall_hp(&run)));
+        }
+        let hp = wall_hp(&run);
+        let full = laid.and_then(|l| l.2);
+        if half && w == "main loop" && hp.is_some() && full.is_some() && hp < full {
+            struck = Some((run.steps, w.clone(), hp, wall_whole(&run)));
+            break;
+        }
+        if !half && gone.contains(&w.as_str()) {
+            struck = Some((run.steps, w.clone(), hp, wall_whole(&run)));
+            break;
+        }
+        let me = run.hero().pivot;
+        run.bench.view = (wall.x - me.x).atan2(wall.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        let push = if flat(me, wall) > 1.5 { 1.0 } else { 0.0 };
+        let swing = w == "main loop" && run.steps.is_multiple_of(20);
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, push),
+            [swing, false, false, false],
+        );
+    }
+    run.bench.hold_view = false;
+    println!("first run: laid {laid:?}, struck {struck:?}");
+    let laid = laid.expect("the ledge's wall laid in the first run");
+    let struck = struck.expect("the wall struck as asked");
+    if half {
+        assert!(
+            struck.2.is_some_and(|hp| hp > 0),
+            "still standing: {struck:?}"
+        );
+    }
+    // His defeat where he stands.
+    set_health(&mut run, 0.0);
+    for _ in 0..240 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!(
+        "defeated: health {:?}, the wall {} hp {:?} {:?}",
+        run.health(),
+        behaviour(&run, LEDGE_WALL),
+        wall_hp(&run),
+        wall_whole(&run)
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    drop(run);
+    // Restart chapter: the level again, the session's words carried.
+    let seen = off_the_ledge(None, None, true);
+    let carried = SAVES.with_borrow(|s| s.as_ref().map(|s| s.report.start.clone()));
+    println!("restarted ({carried:?}): {seen:?}");
+    let again = seen.at_laid.expect("the wall laid again");
+    assert_eq!(again, laid, "laid whole again, as the first run laid it");
+    assert!(again.1, "its box stands with its bricks: {again:?}");
+    assert_off_the_ledge(&seen);
+    println!("load at end: {}", load());
+}
+
+/// [`ledge_wall_after_a_restart`] with the wall beaten in the first run.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_ledge_wall_beaten_is_whole_after_a_restart() {
+    ledge_wall_after_a_restart(false);
+}
+
+/// [`ledge_wall_after_a_restart`] with the wall hit and left standing.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_ledge_wall_half_beaten_is_whole_after_a_restart() {
+    ledge_wall_after_a_restart(true);
 }
 
 /// openspec AS.3035: a small figure (Eruptor, set down on the start) rides
