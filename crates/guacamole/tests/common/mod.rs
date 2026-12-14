@@ -3011,3 +3011,92 @@ impl FadeTrace {
         )
     }
 }
+
+// The lock board's hold and shield, read and tried (openspec AS.2880).
+
+/// A creature's `state macro` in `combat control data`, by its handle.
+pub fn state_of(run: &Run, h: guac_script::Handle) -> Option<String> {
+    let vm = &run.vm;
+    let g = vm.program().global_named("combat control data")?;
+    let ds = vm.field(vm.global_peek(g)?, "creature descriptions")?;
+    let d = vm.set(ds)?.iter().copied().find(|d| {
+        vm.field(*d, "creature").map(|c| vm.value(c)) == Some(guac_script::Value::Entity(h))
+    })?;
+    match vm.value(vm.field(d, "state macro")?) {
+        guac_script::Value::Object(o) => vm.program().name_of(o).map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// His creature info's `invulnerable` set to `to`, as a script that clears
+/// it would.
+pub fn set_invulnerable(run: &mut Run, to: i32) {
+    let Some(mh) = run.minion.and_then(|m| run.vm.handle_of(m)) else {
+        return;
+    };
+    let vm = &mut run.vm;
+    let Some(ds) = vm
+        .program()
+        .global_named("combat control data")
+        .and_then(|g| vm.global_peek(g))
+        .and_then(|c| vm.field(c, "creature descriptions"))
+        .and_then(|s| vm.set(s))
+        .map(<[guac_script::Value]>::to_vec)
+    else {
+        return;
+    };
+    for d in ds {
+        if vm.field(d, "creature").map(|c| vm.value(c)) == Some(guac_script::Value::Entity(mh))
+            && let Some(ci) = vm.field(d, "creature info").map(|v| vm.value(v))
+        {
+            vm.set_field(ci, "invulnerable", guac_script::Value::Int(to));
+        }
+    }
+}
+
+/// His creature info's `invulnerable`.
+pub fn invulnerable(run: &Run) -> Option<i32> {
+    let vm = &run.vm;
+    let me = run.minion.and_then(|m| vm.handle_of(m))?;
+    let ds = vm.field(
+        vm.global_peek(vm.program().global_named("combat control data")?)?,
+        "creature descriptions",
+    )?;
+    let d = vm.set(ds)?.iter().copied().find(|d| {
+        vm.field(*d, "creature").map(|c| vm.value(c)) == Some(guac_script::Value::Entity(me))
+    })?;
+    vm.value(vm.field(vm.field(d, "creature info")?, "invulnerable")?)
+        .as_i32()
+}
+
+/// A hit of `damage` on him put through the scripts' own `Combat - Hurt
+/// Creature`, in `by`'s name.
+pub fn scripted_hit(run: &mut Run, by: &str, damage: f32) {
+    let lock = run.placement(by);
+    let me = run.minion.and_then(|m| run.vm.handle_of(m)).unwrap();
+    run.with_host(|vm, host| {
+        vm.call_for(
+            lock,
+            "Combat - Hurt Creature",
+            &[
+                ("damage", guac_script::Value::Float(damage)),
+                ("target", guac_script::Value::Entity(me)),
+            ],
+            &[],
+            host,
+        )
+        .map(|_| ())
+    })
+    .unwrap_or_else(|h| panic!("the hurt: {h}"));
+}
+
+/// How many of the portal manager's `players dying` there are.
+pub fn players_dying(run: &Run) -> usize {
+    let vm = &run.vm;
+    vm.program()
+        .global_named("portal control data")
+        .and_then(|g| vm.global_peek(g))
+        .and_then(|p| vm.field(p, "players dying"))
+        .and_then(|s| vm.set(s))
+        .map_or(0, <[guac_script::Value]>::len)
+}

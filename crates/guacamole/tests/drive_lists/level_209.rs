@@ -916,8 +916,9 @@ thread_local! {
     static BACKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// A kid's back out of a board he didn't mean to open (his swings near a lock
-/// talk to it): the board's back, outside a lock leg. Run before every step
+/// A kid's back out of a board he didn't mean to open (a sticky bomb shaken
+/// off by a lock talks to it: the top face is both, as in the original,
+/// openspec AS.2880): the board's back, outside a lock leg. Run before every step
 /// the driver plays.
 pub(super) fn back_out_of_boards(run: &mut Run) {
     if !AT_A_BOARD.get()
@@ -1348,4 +1349,421 @@ fn level_209s_vault_from_the_set_down_to_the_level_change_driven() {
         Some("level_hub_2_stage_1")
     );
     assert!(stops.is_empty(), "{stops:?}");
+}
+
+/// How [`setup_008s_board`] opens Setup_008's fence lock's board mid-fight
+/// and what it does with the board up (openspec AS.2880).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Board8 {
+    /// The kid shakes each sticky bomb off by the top face as the bench
+    /// does; a shake by the lock talks to it (the top face is the talk's
+    /// button too, the original's own). 100 steps in, his `invulnerable`
+    /// cleared and a 40-point hit put through `Combat - Hurt Creature`.
+    Shaken,
+    /// No bomb shaken; the talk taken (its status `activated`, as the
+    /// interface sets it on a fresh press of the top face) while a lobber's
+    /// bomb that doesn't stick is out.
+    InTheAir,
+    /// [`Board8::Shaken`]'s board; 200 steps in, the shield taken off and a
+    /// killing hit put through `Combat - Hurt Creature`.
+    Falls,
+    /// [`Board8::Shaken`]'s board; 200 steps in his figure lifted off, put
+    /// back 120 steps later; 80 steps on, [`Board8::Shaken`]'s scripted hit.
+    Lifted,
+}
+
+/// What [`setup_008s_board`] saw.
+#[derive(Debug, Default)]
+struct Board8Seen {
+    /// The step the fence lock's board came up.
+    opened: Option<u32>,
+    /// Health he lost by the fight with the board up.
+    lost_up: f32,
+    /// Health the scripted hit took ([`Board8::Shaken`], [`Board8::Lifted`]).
+    hit: Option<f32>,
+    /// Setup_008's foes standing (not asleep, dead or gone) 20 steps after
+    /// the board came up, and those of them under `State - Under Designer
+    /// Control` then.
+    foes_up: Vec<String>,
+    foes_held: Vec<String>,
+    /// Of those, the ones still under it 30 steps after the board went down.
+    foes_kept: Vec<String>,
+    /// His creature info's `invulnerable` on the step the board went down
+    /// (the lock's own scripts clear it again soon after, so only this read
+    /// sees the board's give-back), and 30 steps after.
+    inv_down: Option<i32>,
+    inv_after: Option<i32>,
+    /// The lock's behaviour 120 steps after the board went down.
+    lock_after: String,
+    /// The board's last end told.
+    end: Option<i32>,
+    /// Whether he was among the players dying as the board went down
+    /// ([`Board8::Falls`]), and the steps from the hit to it.
+    fell_to_quit: Option<u32>,
+    /// Whether the board stood with his new minion its player after the
+    /// figure came back ([`Board8::Lifted`]).
+    back_held: Option<bool>,
+    /// Whether Setup_008's fight was won after, and the times his health
+    /// was set back up after nearly falling outside a board.
+    won: bool,
+    fed: u32,
+}
+
+/// Setup_008's fight by the fence lock (`Lock_Template_6`) for a level-1
+/// Eruptor from the third area's set-down on `stream`'s draws: the vault
+/// list to the fight's trigger (health fed), then a kid who turns to the
+/// nearest foe and mashes attack where he stands, the fence lock's board
+/// opened as `how` says, backed out of 600 steps in, and the fight played
+/// on to its end (health set back up below a twentieth outside a board).
+fn setup_008s_board(stream: u32, how: Board8) -> Board8Seen {
+    let mut stops = Vec::new();
+    let mut seen = Board8Seen::default();
+    let locks: &'static [&'static str] = Box::leak(
+        guacamole::lock_puzzle::listed(LEVEL_209)
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    );
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL_209,
+        Setup {
+            placements: locks,
+            stream: Some(stream),
+            ..setup()
+        },
+    );
+    run.world.lock_puzzles.play();
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join_with(guacamole::figure::Values::default())
+        .unwrap_or_else(|h| panic!("{h}"));
+    opening(&mut run, &mut stops, true);
+    let first = run.placed(MACHINE).0;
+    assert!(run.vm.remove(first), "the first machine off");
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let (_, set_down) = run.placed("_Init_Temp(3)");
+    run.put(set_down, 0.0);
+    for _ in 0..3000 {
+        if behaviour(&run, "AreaSetup_3_Vault") == "wait" {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let named = Named {
+        list: "209's vault to Setup_008",
+        suite: "giants_level_209",
+        test: "drive_lists::level_209s_setup_008",
+        seed: stream,
+    };
+    let mut vault = Vault::default();
+    let legs: Vec<Leg> = the_vault().into_iter().skip(1).take(5).collect();
+    let r = play_with(
+        &mut run,
+        &mut stops,
+        &named,
+        &legs,
+        Policy {
+            health: Health::Fed {
+                under: 0.5,
+                to: 1.0,
+                most: 50,
+            },
+            ..Policy::default()
+        },
+        &mut |piece, run, stops| vault_piece(piece, run, stops, &mut vault).unwrap(),
+        &mut |run, _| back_out_of_boards(run),
+    );
+    assert_passed(&r, &named, &run);
+    let full = run.health().unwrap();
+    let lock = run.placed(FENCE_LOCK).0;
+    let ctl = run.placement("Setup_008_Controller");
+    let mut since: Option<u32> = None;
+    let mut down: Option<u32> = None;
+    let mut ready = 0u32;
+    let mut asked = false;
+    let mut hit_at: Option<u32> = None;
+    let shakes = how != Board8::InTheAir;
+    for k in 0..12_000u32 {
+        if run.vm.removed(ctl) {
+            seen.won = true;
+            break;
+        }
+        let me = run.hero().pivot;
+        let near = SETUP_008_FOES
+            .iter()
+            .filter_map(|f| {
+                let h = run.placement(f);
+                (!run.vm.removed(h) && !run.vm.asleep(h)).then(|| run.at(f))
+            })
+            .min_by(|a, b| flat(*a, me).total_cmp(&flat(*b, me)));
+        if let Some(n) = near {
+            run.bench.view = heading_to(me, n);
+            run.bench.hold_view = true;
+        }
+        let up = run
+            .world
+            .lock_puzzles
+            .live
+            .as_ref()
+            .is_some_and(|l| l.lock == Some(lock));
+        if up {
+            let b = *since.get_or_insert_with(|| {
+                seen.opened = Some(run.steps);
+                run.steps
+            });
+            let t = run.steps - b;
+            if t == 20 {
+                seen.foes_up = SETUP_008_FOES
+                    .iter()
+                    .filter(|f| {
+                        let h = run.placement(f);
+                        !run.vm.removed(h)
+                            && !run.vm.asleep(h)
+                            && state_of(&run, run.placed(f).0).as_deref() != Some("State - Dead")
+                    })
+                    .map(|f| (*f).to_owned())
+                    .collect();
+                seen.foes_held = seen
+                    .foes_up
+                    .iter()
+                    .filter(|f| {
+                        state_of(&run, run.placed(f).0).as_deref()
+                            == Some("State - Under Designer Control")
+                    })
+                    .cloned()
+                    .collect();
+            }
+            if how == Board8::Shaken && t == 99 {
+                set_invulnerable(&mut run, 0);
+            }
+            if how == Board8::Shaken && t == 100 {
+                let before = run.health().unwrap_or(0.0);
+                scripted_hit(&mut run, FENCE_LOCK, 40.0);
+                seen.hit = Some(before - run.health().unwrap_or(0.0));
+            }
+            if how == Board8::Falls && t == 200 {
+                run.world.lock_puzzles.shielded = None;
+                set_invulnerable(&mut run, 0);
+                scripted_hit(&mut run, FENCE_LOCK, 5000.0);
+                hit_at = Some(run.steps);
+            }
+            if how == Board8::Lifted && t == 200 {
+                run.deactivate().unwrap_or_else(|h| panic!("{h}"));
+            }
+            if how == Board8::Lifted && t == 320 {
+                run.join_with(guacamole::figure::Values::default())
+                    .unwrap_or_else(|h| panic!("{h}"));
+            }
+            if how == Board8::Lifted && t == 399 {
+                set_invulnerable(&mut run, 0);
+            }
+            if how == Board8::Lifted && t == 400 {
+                let h = run.minion.and_then(|m| run.vm.handle_of(m));
+                seen.back_held = Some(h.is_some() && run.world.lock_puzzles.player == h);
+                let before = run.health().unwrap_or(0.0);
+                scripted_hit(&mut run, FENCE_LOCK, 40.0);
+                seen.hit = Some(before - run.health().unwrap_or(0.0));
+            }
+            if t >= 600 {
+                run.world
+                    .lock_puzzles
+                    .press(guacamole::lock_puzzle::Press::Back);
+            }
+        } else if since.take().is_some() {
+            down = Some(run.steps);
+            seen.inv_down = invulnerable(&run);
+            if let Some(h) = hit_at {
+                seen.fell_to_quit = (players_dying(&run) > 0).then(|| run.steps - h);
+            }
+        }
+        if let Some(d) = down {
+            if run.steps == d + 30 {
+                seen.inv_after = invulnerable(&run);
+                seen.foes_kept = seen
+                    .foes_up
+                    .iter()
+                    .filter(|f| {
+                        let h = run.placed(f).0;
+                        !run.vm.removed(run.placement(f))
+                            && state_of(&run, h).as_deref()
+                                == Some("State - Under Designer Control")
+                    })
+                    .cloned()
+                    .collect();
+            }
+            if run.steps == d + 120 {
+                seen.lock_after = behaviour(&run, FENCE_LOCK);
+                seen.end = run.world.lock_puzzles.ends.last().copied();
+                if how == Board8::Falls {
+                    return seen;
+                }
+            }
+        }
+        super::LET_BOMBS_BLOW.set(!shakes);
+        if how == Board8::InTheAir && seen.opened.is_none() && !asked {
+            let lk = run.placement(FENCE_LOCK);
+            let standing =
+                run.vm.local(lk, "toggle").map(|v| run.vm.value(v)) == Some(Value::Int(2));
+            ready = if standing { ready + 1 } else { 0 };
+            let flying = run.world.clones().into_iter().any(|h| {
+                run.world.actor(h).is_some_and(|a| !a.removed) && {
+                    let n = run.world.name(h);
+                    n.contains("Bomb") && !n.contains("Sticky")
+                }
+            });
+            if ready > 60 && flying {
+                let lh = run.placed(FENCE_LOCK).0;
+                let me = run.minion.and_then(|m| run.vm.handle_of(m)).unwrap();
+                let st = run
+                    .with_host(|vm, host| {
+                        vm.call_for(
+                            lk,
+                            "Dialogue - Dialogue Check",
+                            &[("origin", Value::Entity(lh))],
+                            &["status"],
+                            host,
+                        )
+                    })
+                    .unwrap_or_else(|h| panic!("the talk's check: {h}"))
+                    .1[0]
+                    .expect("the talk's status");
+                assert!(run.vm.set_field(st, "activated", Value::Int(1)));
+                assert!(run.vm.set_reference(st, "activator", Value::Entity(me)));
+                asked = true;
+            }
+        }
+        let hp0 = run.health().unwrap_or(0.0);
+        let push = near.is_some_and(|n| flat(n, me) > 3.0) && k % 60 < 20;
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, if push { 1.0 } else { 0.0 }),
+            Stick::new(0.0, 0.0),
+            [k % 8 < 4, false, false, false],
+        );
+        let hp = run.health();
+        if let Some(hp) = hp
+            && up
+            && run.minion.is_some()
+            && hit_at.is_none()
+        {
+            seen.lost_up += (hp0 - hp).max(0.0);
+        }
+        if !up && hp.is_some_and(|h| h < full * 0.05) {
+            seen.fed += 1;
+            common::drive::set_health(&mut run, full);
+        }
+    }
+    super::LET_BOMBS_BLOW.set(false);
+    assert!(stops.is_empty(), "{stops:#?}");
+    seen
+}
+
+/// The asserts every Setup_008 board shares: the board came up, the foes
+/// standing then were all held by it, none hurt him by the fight while it
+/// was up, its back quit it, the foes were let go and the lock stands
+/// again.
+fn assert_the_board_held(seen: &Board8Seen) {
+    println!("{seen:?}");
+    assert!(seen.opened.is_some(), "the fence lock's board came up");
+    assert!(!seen.foes_up.is_empty(), "foes standing as it came up");
+    assert_eq!(seen.foes_held, seen.foes_up, "every foe standing held");
+    assert_eq!(seen.lost_up, 0.0, "nothing hurt him with the board up");
+    assert_eq!(seen.end, Some(guacamole::lock_puzzle::QUIT), "quit by back");
+    assert!(
+        seen.foes_kept.is_empty(),
+        "the foes let go: {:?}",
+        seen.foes_kept
+    );
+    assert_eq!(
+        seen.lock_after, "1. manage external lock ",
+        "the lock stands again"
+    );
+    assert_eq!(seen.inv_down, Some(0), "his own given back as it went down");
+    assert_eq!(seen.inv_after, Some(0), "his shield given back");
+}
+
+/// openspec AS.2880: Setup_008's fight at a level-1 Eruptor's mashing, on
+/// three streams; a sticky bomb shaken off by the lock opens its board
+/// (the top face is the talk's button, as in the original). With it up
+/// every foe is under designer control, no foe hurts him, and a hit put
+/// through the scripts with his `invulnerable` cleared takes nothing; back
+/// quits it, the foes go free, the lock stands, and the fight is won after.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_setup_008s_board_holds_the_fight_and_shields_him() {
+    println!("load at start: {}", load());
+    for stream in 1..=3 {
+        let seen = setup_008s_board(stream, Board8::Shaken);
+        println!("stream {stream}");
+        assert_the_board_held(&seen);
+        assert_eq!(seen.hit, Some(0.0), "the scripted hit took nothing");
+        assert!(seen.won, "the fight won after the board");
+    }
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.2880: the fence lock's board taken while a lobber's bomb
+/// that doesn't stick is out: it hurts him neither in the air nor landing
+/// with the board up, and the board holds as with
+/// [`level_209s_setup_008s_board_holds_the_fight_and_shields_him`]. This
+/// kid shakes no sticky bomb off, so the fight after isn't asserted won.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_setup_008s_board_taken_with_a_bomb_in_the_air() {
+    println!("load at start: {}", load());
+    let seen = setup_008s_board(1, Board8::InTheAir);
+    assert_the_board_held(&seen);
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.2880: a killing hit with the fence lock's board up (its
+/// shield taken off first): he is among the players dying as the board
+/// quits within 10 steps, and the lock stands again.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_setup_008s_board_quits_when_he_falls() {
+    println!("load at start: {}", load());
+    let seen = setup_008s_board(1, Board8::Falls);
+    println!("{seen:?}");
+    assert!(seen.opened.is_some(), "the fence lock's board came up");
+    assert!(
+        seen.fell_to_quit.is_some_and(|s| s <= 10),
+        "the board quit as he fell: {:?}",
+        seen.fell_to_quit
+    );
+    assert_eq!(seen.end, Some(guacamole::lock_puzzle::QUIT));
+    assert_eq!(seen.lock_after, "1. manage external lock ");
+    assert!(
+        !seen.foes_up.is_empty() && seen.foes_kept.is_empty(),
+        "the foes let go as he fell: {:?} of {:?}",
+        seen.foes_kept,
+        seen.foes_up
+    );
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.2880 with AS.1681: his figure lifted off with the fence
+/// lock's board up and put back keeps the board, his new minion its player
+/// and shielded (a hit put through the scripts with his `invulnerable`
+/// cleared takes nothing), and the board holds as the others do.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_setup_008s_board_keeps_a_figure_lifted_and_put_back() {
+    println!("load at start: {}", load());
+    let seen = setup_008s_board(1, Board8::Lifted);
+    assert_the_board_held(&seen);
+    assert_eq!(
+        seen.back_held,
+        Some(true),
+        "the new minion the board's player"
+    );
+    assert_eq!(seen.hit, Some(0.0), "the scripted hit took nothing");
+    println!("load at end: {}", load());
 }

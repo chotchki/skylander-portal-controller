@@ -513,6 +513,7 @@ mod tests {
             phase: Phase::Playing,
             lock: Some(7),
             taken: true,
+            held: false,
             name: None,
         };
         assert!(board_up(true, false, Some(&live)));

@@ -936,6 +936,17 @@ A teleporter on a lock's board SHALL act as a piece he lands against: landing ag
 - **WHEN** a kid at level 203's control-room door solves its board in a build that plays lock puzzles
 - **THEN** the lock bursts, the spikes lower by their own scripts and he walks in to the room's button
 
+### Requirement: A puzzle lock's board holds the level
+A puzzle lock's board SHALL hold the level while it is up: from the lock's take of control to the board's end the players' minions and every enemy stand under designer control and nothing hurts its player (our stand-in: the original takes his figure off the field); its end lets them go and gives his own back. It opens only by the talk button, which also shakes off a sticky bomb, so a shake by a lock opens it. A board whose player falls quits; a figure lifted and put back keeps it.
+
+#### Scenario: A board opened mid-fight
+- **WHEN** a kid fighting Setup_008 on level 209's west ledge shakes a sticky bomb off by the fence lock and its board comes up
+- **THEN** the foes stand still and nothing hurts him until he backs out, and the fight goes on after
+
+#### Scenario: Attack mashed by a lock
+- **WHEN** a kid mashes attack beside a lock
+- **THEN** no board opens
+
 ### Requirement: A standing puzzle lock holds its doorway
 A listed puzzle lock SHALL keep a hero out of what it guards until its board is won: its own volume, which its startup leaves meeting no actors but standing as a surface, is solid to a hero. A small hero stops about 5.2 to 5.4 m from the lock, a Giant about 6.6 m, both inside its talk's reach. A quit leaves it standing; a win's burst takes it away.
 

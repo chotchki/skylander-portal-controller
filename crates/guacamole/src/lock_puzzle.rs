@@ -123,6 +123,9 @@ pub struct Live {
     /// its camera in) would drop the board under it and leave it waiting on
     /// that control for good, its talk gone.
     pub taken: bool,
+    /// Whether the board's hold on the minions and the enemies is on
+    /// ([`board_holds`]): set once the lock has taken control.
+    pub held: bool,
     /// The puzzle's string, by its object's name (for the log; its text
     /// is never kept).
     pub name: Option<String>,
@@ -142,6 +145,23 @@ pub struct LockPuzzles {
     /// Steps left of the TV's line that a lock's board can't be played yet
     /// (AS.1714): set as a refused board's quit is told.
     pub notice: u32,
+    /// What the board's start put under designer control ([`board_holds`]): the
+    /// players' minions and the level's enemies as they stood, released at
+    /// the board's end.
+    pub holding: Vec<Value>,
+    /// The board's player's creature info and the `invulnerable` it had
+    /// before the board shielded him ([`shield`]), given back at its end.
+    pub shielded: Option<(Value, Value)>,
+    /// The board's player as its hold found him: watched while it's up, so a
+    /// board whose player falls quits.
+    pub player: Option<Handle>,
+    /// Whether [`Self::player`] is shielded yet: a figure put back with the
+    /// board up has no creature description for a step or more.
+    pub player_held: bool,
+    /// The `invulnerable` his creature info had when the board first
+    /// shielded him, kept over a figure lifted and put back (whose spawn
+    /// raises it for a while) and given back at the board's end.
+    pub first_before: Option<Value>,
 }
 
 impl LockPuzzles {
@@ -322,6 +342,138 @@ fn write_end(vm: &mut Vm, end: i32) -> bool {
     vm.set_field(systems, COMPLETE, Value::Int(end))
 }
 
+/// The macro the stream's board mechanics hold and release creatures by.
+const SET_STATE: &str = "Combat - Set Creature State";
+/// The state a board holds them in, and the one that releases them.
+const UNDER_DESIGNER_CONTROL: &str = "State - Under Designer Control";
+const CLEAR_STATE: &str = "_Clear Creature State";
+/// The players' minions the board holds, by global.
+const PLAYERS: [&str; 2] = ["Minion - Player 1", "Minion - Player 2"];
+/// The level's enemies' set.
+const ENEMIES: &str = "Enemies";
+
+/// What the original's board holds as it's set up (openspec AS.2880,
+/// `Mechanics_LockPuzzle.ai`'s `initialize board`, which the TV's run never
+/// links): both players' minions and every member of `Enemies` as they are
+/// that step.
+pub fn board_holds(vm: &Vm) -> Vec<Value> {
+    let program = vm.program();
+    let mut out: Vec<Value> = PLAYERS
+        .iter()
+        .filter_map(|n| program.global_named(n))
+        .filter_map(|g| vm.global_peek(g))
+        .map(|v| vm.value(v))
+        .filter(|v| *v != Value::Null)
+        .collect();
+    if let Some(set) = program
+        .global_named(ENEMIES)
+        .and_then(|g| vm.global_peek(g))
+        .and_then(|v| vm.set(v))
+    {
+        out.extend(set.iter().copied());
+    }
+    out
+}
+
+/// A creature's description in `combat control data`'s list, as the
+/// scripts' own `Combat - Set Creature State` finds it (its `creature`).
+fn description_of(vm: &Vm, creature: Value) -> Option<Value> {
+    let g = vm.program().global_named("combat control data")?;
+    let ccd = vm.global_peek(g)?;
+    let list = vm.set(vm.field(ccd, "creature descriptions")?)?;
+    list.iter()
+        .copied()
+        .find(|d| vm.field(*d, "creature").map(|c| vm.value(c)) == Some(creature))
+}
+
+/// The minion of the player who talked to `lock` (its `player activating
+/// lock`: 1 the second player's, anything else the first's), if one is
+/// joined.
+fn board_player(vm: &Vm, lock: Option<Handle>) -> Option<Value> {
+    let second = lock
+        .and_then(|h| vm.placement_of(h))
+        .and_then(|id| vm.local(id, "player activating lock"))
+        .and_then(|v| vm.value(v).as_i32())
+        == Some(1);
+    let g = vm.program().global_named(PLAYERS[usize::from(second)])?;
+    Some(vm.value(vm.global_peek(g)?)).filter(|v| *v != Value::Null)
+}
+
+/// Whether `player` is among `portal control data`'s `players dying`, the
+/// set the portal manager puts a falling player's joined data in: his
+/// creature description's `creature info` is the joined data's own.
+fn dying(vm: &Vm, player: Value) -> bool {
+    let mine = description_of(vm, player)
+        .and_then(|d| vm.field(d, "creature info"))
+        .map(|i| vm.value(i));
+    let list = vm
+        .program()
+        .global_named("portal control data")
+        .and_then(|g| vm.global_peek(g))
+        .and_then(|pcd| vm.field(pcd, "players dying"))
+        .and_then(|s| vm.set(s));
+    let (Some(mine), Some(list)) = (mine, list) else {
+        return false;
+    };
+    list.iter().any(|d| {
+        vm.field(*d, "player")
+            .and_then(|j| vm.field(j, "creature info"))
+            .map(|i| vm.value(i))
+            == Some(mine)
+    })
+}
+
+/// The board's player kept from every hurt while it's up (openspec
+/// AS.2880): in the original his figure has left the field for the
+/// board's own actor (`Portal - Load Replacement Character Stream`'s exit),
+/// so nothing there can reach him; ours stays where he talked, so his
+/// creature info's `invulnerable` is up, as the lock's own cutscene leaves
+/// it the moment before. Returns his creature info and what it held.
+fn shield(vm: &mut Vm, player: Value) -> Option<(Value, Value)> {
+    let info = vm.field(description_of(vm, player)?, "creature info")?;
+    let before = vm.value(vm.field(info, "invulnerable")?);
+    vm.set_field(info, "invulnerable", Value::Int(1))
+        .then_some((info, before))
+}
+
+/// `state` set on each of `held` by the scripts' own `Combat - Set Creature
+/// State` (state -1, no magnitude, no duration), in the game systems' name:
+/// the board's hold ([`UNDER_DESIGNER_CONTROL`]) or its release
+/// ([`CLEAR_STATE`]), as the original's board mechanics set and clear it.
+fn set_state(
+    vm: &mut Vm,
+    host: &mut WorldHost<'_, '_>,
+    held: &[Value],
+    state: &str,
+) -> Result<(), Halt> {
+    let Some(gs) = running(vm, host.world, GAME_SYSTEMS_SCRIPT) else {
+        return Ok(());
+    };
+    let (Some(_), Some(def)) = (
+        vm.program().macro_named(SET_STATE),
+        vm.program().macro_named(state),
+    ) else {
+        return Ok(());
+    };
+    let state = Value::Object(vm.program().defs[def as usize].obj);
+    for creature in held {
+        vm.call_for(
+            gs,
+            SET_STATE,
+            &[
+                ("creature", *creature),
+                ("state macro", state),
+                ("state", Value::Int(-1)),
+                ("magnitude", Value::Int(0)),
+                ("duration", Value::Int(0)),
+            ],
+            &[],
+            host,
+        )?;
+    }
+    Ok(())
+}
+
 /// What the original's stream does as it ends (`GeneralBoardSetup.ai`'s
 /// shutdown), which the TV's run never streams: the player's HUD, the
 /// announcements and the dialogue shown again (1 shows, 0 leaves, as `UI -
@@ -379,6 +531,7 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
             phase,
             lock: None,
             taken: false,
+            held: false,
             name,
         });
     }
@@ -391,9 +544,94 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
             l.lock = lock;
         }
     }
+    // The board's mechanics hold the minions and the enemies while it's up
+    // (openspec AS.2880), from when its actor would be there to take: the
+    // lock's take of control. Held at the start, the lock's own cutscene
+    // end, at its camera pull's close, would clear them again at once.
+    if world
+        .lock_puzzles
+        .live
+        .as_ref()
+        .is_some_and(|l| l.taken && !l.held)
+    {
+        let held = board_holds(vm);
+        set_state(vm, host, &held, UNDER_DESIGNER_CONTROL)?;
+        let lock = host.world.lock_puzzles.live.as_ref().and_then(|l| l.lock);
+        let player = board_player(vm, lock);
+        host.world.lock_puzzles.shielded = player.and_then(|p| shield(vm, p));
+        host.world.lock_puzzles.first_before = host.world.lock_puzzles.shielded.map(|(_, b)| b);
+        host.world.lock_puzzles.player_held = host.world.lock_puzzles.shielded.is_some();
+        host.world.lock_puzzles.player = match player {
+            Some(Value::Entity(h)) => Some(h),
+            _ => None,
+        };
+        host.world.lock_puzzles.holding = held;
+        if let Some(l) = &mut host.world.lock_puzzles.live {
+            l.held = true;
+        }
+    }
+    // The shield kept up while the board is, whatever the step wrote.
+    if let Some((info, _)) = host.world.lock_puzzles.shielded {
+        vm.set_field(info, "invulnerable", Value::Int(1));
+    }
+    // His figure swapped or put back with the board up (AS.1681 keeps the
+    // board his): the new minion shielded in the old one's place once his
+    // creature description is there. Not held: the board's mechanics hold
+    // the players once, at its start, and the new minion's own entry
+    // clears a state set on it (the pads are the board's meanwhile).
+    if host
+        .world
+        .lock_puzzles
+        .live
+        .as_ref()
+        .is_some_and(|l| l.held)
+    {
+        let lock = host.world.lock_puzzles.live.as_ref().and_then(|l| l.lock);
+        let now = match board_player(vm, lock) {
+            Some(Value::Entity(h)) => Some(h),
+            _ => None,
+        };
+        let lp = &mut host.world.lock_puzzles;
+        if now.is_some() && now != lp.player {
+            lp.player = now;
+            lp.player_held = false;
+        }
+        if let Some(h) = lp.player.filter(|_| !lp.player_held)
+            && description_of(vm, Value::Entity(h)).is_some()
+        {
+            let first = lp.first_before;
+            let old = lp.shielded;
+            lp.shielded = shield(vm, Value::Entity(h)).map(|(i, b)| (i, first.unwrap_or(b)));
+            // The figure swapped off gets back what the board took of his
+            // own creature info: a figure's info is his, not the player's.
+            if let Some((info, before)) = old
+                && lp.shielded.is_none_or(|(now, _)| now != info)
+            {
+                vm.set_field(info, "invulnerable", before);
+            }
+            lp.player_held = true;
+        }
+    }
+    // A board whose player falls (by a path the shield doesn't cover)
+    // quits, so the level's defeat runs as anywhere. His figure lifted off
+    // is no fall: the board waits for him.
+    let gone = host.world.lock_puzzles.live.is_some()
+        && host
+            .world
+            .lock_puzzles
+            .player
+            .is_some_and(|h| dying(vm, Value::Entity(h)));
+    let world = &mut *host.world;
     let Some(live) = &mut world.lock_puzzles.live else {
         return Ok(());
     };
+    if gone && matches!(live.phase, Phase::Playing | Phase::Rating(_)) {
+        tracing::info!(
+            puzzle = live.name.as_deref().unwrap_or("?"),
+            "a lock's board's player has gone: quit"
+        );
+        live.phase = Phase::Quit;
+    }
     let end = match &mut live.phase {
         Phase::Playing => None,
         Phase::Rating(0) => Some(WON),
@@ -420,7 +658,16 @@ pub fn step(vm: &mut Vm, host: &mut WorldHost<'_, '_>) -> Result<(), Halt> {
         write_end(vm, end);
         world.lock_puzzles.told(end, refused);
         world.lock_puzzles.live = None;
-        if let Some(gs) = running(vm, world, GAME_SYSTEMS_SCRIPT) {
+        // Its win and its shutdown let them go (openspec AS.2880).
+        let held = std::mem::take(&mut world.lock_puzzles.holding);
+        world.lock_puzzles.player = None;
+        world.lock_puzzles.player_held = false;
+        world.lock_puzzles.first_before = None;
+        if let Some((info, before)) = world.lock_puzzles.shielded.take() {
+            vm.set_field(info, "invulnerable", before);
+        }
+        set_state(vm, host, &held, CLEAR_STATE)?;
+        if let Some(gs) = running(vm, host.world, GAME_SYSTEMS_SCRIPT) {
             let args: Vec<(&str, Value)> = SHOW_AGAIN
                 .iter()
                 .map(|(n, v)| (*n, Value::Int(*v)))
@@ -461,6 +708,7 @@ mod tests {
             phase: Phase::Playing,
             lock: Some(7),
             taken: true,
+            held: false,
             name: None,
         });
         l
