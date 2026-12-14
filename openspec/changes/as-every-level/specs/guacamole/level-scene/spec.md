@@ -462,6 +462,17 @@ A chain pull's chain SHALL be drawn and posed by the clips its peg plays on it, 
 - **WHEN** a hero who isn't a Giant presses △ and mashes there
 - **THEN** the need-a-Giant hint stays up and the galleon doesn't move
 
+### Requirement: A Giant's push topples a statue and lifts a boulder
+A pushable statue SHALL prompt a Giant within 40 ft, fall for his tap and mash, take its box away and open the way to the chest behind it (208, 203, 214, headless 2026-12-14). A Titan boulder SHALL be lifted and thrown by a Giant's tap and mash, clearing what it stood in. A hero who isn't a Giant SHALL get no prompt from either, and both SHALL stand.
+
+#### Scenario: Ninjini down to 208's yard chest
+- **WHEN** a Giant throws the boulder at the terrace's gap, drops to the yard and pushes the statue
+- **THEN** it falls clear, the chest pays, and pad (1) throws him back to the terrace
+
+#### Scenario: Eruptor at 208's boulder
+- **WHEN** a hero who isn't a Giant presses △ at the boulder in the terrace's gap
+- **THEN** it stays where it stands, he stays on the terrace and walks away
+
 ### Requirement: Level 205's galleon cannon blows the gate
 On the galleon pulled in, any hero SHALL board by the deck, set Cali's pan to the gate off at her trigger there and fire the cannon with △; its ball SHALL fly over the bluff into the gate's blocker, and the gate's controller SHALL blow the gate into its pieces and break its padlock and chains. Setup_003's last three SHALL then walk through to their markers, and beaten, its controller SHALL go, nothing stopped (headless, 2026-11-15).
 
