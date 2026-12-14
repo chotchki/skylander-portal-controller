@@ -780,13 +780,22 @@ fn level_214() {
     // creature's timing over the 40,000 steps moved with AS.442's clip
     // rules (its idle and run now loop), not the set-down. He walks off
     // it (no hang). The set-down beside a creature: AS.504.
+    //
+    // One hang since AS.3035 (2026-12-13): with 214's brick walls running
+    // the hunt makes one swap fewer (2,294 against 2,295), the samples
+    // after it shift, and the set-down at (82.4, -26.8, 27.6) is walked.
+    // It's the cave
+    // island's door: `Interior_Controller_cave_island 1` takes him in, its
+    // scene holding him (cutscene state 1) until he's carried to the
+    // interior, which the hunt reads as a hang. Telling an interior's
+    // carry from a hang: AS.3047.
     check(
         &t,
         Known {
             stuck: 0,
             unwalked: 1,
             leaned: 4,
-            hung: 0,
+            hung: 1,
         },
     );
 }

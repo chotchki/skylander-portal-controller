@@ -261,6 +261,8 @@ fn level_214s_carried_bomb_counts_down_over_him() {
     let mut burst = None;
     let mut drawn: BTreeMap<i32, (u32, u32, u8)> = BTreeMap::new();
     let mut off: f32 = 0.0;
+    // Each live timer's place on the screen the step before, by its count.
+    let mut was: BTreeMap<i32, f32> = BTreeMap::new();
     let mut dy_range = (f32::MAX, f32::MIN);
     let mut lay_out_time: Vec<f64> = Vec::new();
     for k in 0..1000u32 {
@@ -301,6 +303,11 @@ fn level_214s_carried_bomb_counts_down_over_him() {
                 t.gone.get_or_insert(run.steps);
             } else if let Some(b) = b
                 && run.steps > t.made
+                // While the bomb's in his hands: burst, it's cloned again on
+                // its spawner while its last timer still fades where it was
+                // (openspec AS.3046: 10.6 m off it there on the default
+                // stream).
+                && burst.is_none()
             {
                 t.off = t
                     .off
@@ -347,9 +354,26 @@ fn level_214s_carried_bomb_counts_down_over_him() {
             if let Some(a) = timer.and_then(|h| run.world.actor(h))
                 && let Some((x, y)) = run.world.viewport().project(a.position)
             {
-                off = off.max(((r[0] + r[2]) / 2.0 - x).abs());
+                // Off the stretch its timer crossed on the screen this
+                // step (from the step before's place to this one's), so a
+                // step's lag is none and the camera's own turn isn't counted
+                // (openspec AS.3046: 20.2 px off the timer's place this
+                // step on half the streams, 3.7 px off the stretch).
+                let c = (r[0] + r[2]) / 2.0;
+                let (lo, hi) = was.get(&count).map_or((x, x), |w| (w.min(x), w.max(x)));
+                off = off.max((lo - c).max(c - hi).max(0.0));
                 let dy = (r[1] + r[3]) / 2.0 - y;
                 dy_range = (dy_range.0.min(dy), dy_range.1.max(dy));
+            }
+        }
+        was.clear();
+        for h in run.world.clones() {
+            if run.world.name(h) == "Bomb_Timer"
+                && let Some(a) = run.world.actor(h)
+                && !a.removed
+                && let Some((x, _)) = run.world.viewport().project(a.position)
+            {
+                was.insert(a.id, x);
             }
         }
         for (count, glyphs) in quads.iter().fold(HashMap::new(), |mut m, q| {
@@ -379,7 +403,7 @@ fn level_214s_carried_bomb_counts_down_over_him() {
     // from 30 px under it at its start to the top of its 2 s rise. With the
     // offset's halves the other way round (2.0) it stood 30 px right and
     // started level with it.
-    assert!(off < 20.0, "{off}");
+    assert!(off < 8.0, "{off}");
     assert!(
         dy_range.0 > -200.0 && dy_range.1 > 25.0 && dy_range.1 < 35.0,
         "{dy_range:?}: under its timer at the start, risen no further than its slide"
@@ -2399,6 +2423,10 @@ fn level_214s_idle_bone_chompies_run_round_where_they_stand() {
         })
         .collect();
     let (mut runs, mut turns, mut steps, mut far) = (0, 0, 0, 0.0f32);
+    // Steps each moved on at all: `Enemy System - Movement - Move From
+    // Safely` stands it a step (no move asked) when its walkable check
+    // ahead fails, so a Chompy by a rise stands part of its circle.
+    let mut moving = vec![0usize; hs.len()];
     for k in 0..180 {
         step(&mut run, &mut stops, [false; 4]);
         let me = run.hero().pivot;
@@ -2433,6 +2461,9 @@ fn level_214s_idle_bone_chompies_run_round_where_they_stand() {
                 if (0.09..=0.11).contains(&moved) {
                     steps += 1;
                 }
+                if moved > 0.005 {
+                    moving[i] += 1;
+                }
             }
             if k % 30 == 0 {
                 println!(
@@ -2455,16 +2486,25 @@ fn level_214s_idle_bone_chompies_run_round_where_they_stand() {
         }
     }
     let n = hs.len() * 150;
+    let moved: usize = moving.iter().sum();
     println!(
-        "runs {runs} of {}, turns {turns} and steps {steps} of {n}, farthest {far:.2} m",
+        "runs {runs} of {}, turns {turns} of {n}, steps {steps} of the {moved} it moved on \
+         (each {moving:?} of 150), farthest {far:.2} m",
         hs.len() * 180
     );
     assert_eq!(runs, hs.len() * 180, "the run plays every step");
     assert!(turns * 10 >= n * 9, "3 degrees a step: {turns} of {n}");
+    // A run's step on each step it moves (openspec AS.3046: 900-1037 of
+    // 1050 counted against every step, short where a Chompy stood by a
+    // rise, which the stream decides), and each moving on at least half its
+    // steps: on 2.0 none moved.
     assert!(
-        steps * 10 >= n * 9,
-        "a run's step each step: {steps} of {n}"
+        steps * 10 >= moved * 9,
+        "a run's step each step it moves: {steps} of {moved}"
     );
+    for (i, m) in moving.iter().enumerate() {
+        assert!(m * 2 >= 150, "{} moves round: {m} of 150", names[i]);
+    }
     assert!(far < 6.0, "round where they stand, never off: {far} m");
     assert!(stops.is_empty(), "{stops:#?}");
     println!(

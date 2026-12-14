@@ -4360,6 +4360,16 @@ pub const FOOD_SCRIPTS: [&str; 2] = ["/Healing_Food.ai", "/FoodInit.ai"];
 /// hurting no one.
 pub const LOBBER_SCRIPTS: [&str; 1] = ["/Elf_Lobber_arrow_onground.ai"];
 
+/// The brick walls (openspec AS.3035), every tick, by script, on every level:
+/// a `Brick_Wall_Spawner.ai` placement's own box stands solid to actors
+/// whether its script runs or not, so one left off the listing was a wall
+/// nothing could beat (208's `Wall_Spawner_Template(8)` across the only way
+/// down off the ship part's ledge). Running, it lays its bricks along the
+/// box when he comes in range, loses one to each hit and, beaten, turns the
+/// box off; each brick (`brick`, `brick2`) runs `brick.ai`, off which a
+/// laid brick takes no hit.
+pub const WALL_SCRIPTS: [&str; 2] = ["/Brick_Wall_Spawner.ai", "/brick.ai"];
+
 /// Broken things' pieces (openspec AS.2407, found by AV.1's record), every
 /// tick, by script, on every level, beside [`START_PROPS`]' own pieces:
 /// chapter 1's Titan floor's (`Pieces.ai`), a chain post's loop and a
@@ -4971,6 +4981,8 @@ pub fn smash_config(mode: Mode) -> Config {
         scripts.extend(FOOD_SCRIPTS.iter().map(|s| (*s).to_owned()));
         // The lobbers' volleys (openspec AS.217).
         scripts.extend(LOBBER_SCRIPTS.iter().map(|s| (*s).to_owned()));
+        // The brick walls (openspec AS.3035).
+        scripts.extend(WALL_SCRIPTS.iter().map(|s| (*s).to_owned()));
         // The chests and hat boxes off the way (openspec AU.39).
         scripts.extend(
             crate::treasure::CHEST_SCRIPTS
@@ -8684,6 +8696,42 @@ mod tests {
             assert!(l214.whitelist.lists(name, "C:/x/Any.ai"), "{name}");
             assert!(!other.whitelist.lists(name, "C:/x/Any.ai"), "{name}");
             assert!(!e.placements.contains(&name), "{name} never walked");
+        }
+    }
+
+    /// openspec AS.3035: the brick wall's script on every level's listing,
+    /// by file, so no wall's box stands without the bricks a kid beats.
+    #[test]
+    fn the_brick_walls_are_listed_by_script_on_every_level() {
+        let files = Files::default();
+        let wall =
+            "C:/tfb/Content/Levels/Includes/GameElement_BrickWall/Scripts/Brick_Wall_Spawner.ai";
+        for level in [
+            guac_extract::levels::FIRST_RUN[0],
+            "level_214_tutotial_2",
+            "level_201",
+            "level_208_ice",
+            "level_210_thevillage",
+        ] {
+            let c = level_config(Mode::Play, &files, 4, level);
+            assert!(
+                c.whitelist.lists("Wall_Spawner_Template(8)", wall),
+                "{level}"
+            );
+            assert!(
+                !c.whitelist.lists(
+                    "Wall_Spawner_Template(8)",
+                    "C:/x/Brick_Wall_Spawner_Other.ai"
+                ),
+                "{level}"
+            );
+            assert!(
+                c.whitelist.lists(
+                    "brick2",
+                    "C:/tfb/Content/Levels/Includes/GameElement_BrickWall/Scripts/brick.ai"
+                ),
+                "{level}: the bricks"
+            );
         }
     }
 

@@ -1060,8 +1060,18 @@ fn level_214s_earth_area_pick_mines_a_rock_for_any_earth_hero() {
     assert!(left(&w).is_empty(), "{rock} stands: {sizes:?}");
     assert!(sizes.len() >= 3, "a size a strike: {sizes:?}");
     // openspec AS.2407: the bits each strike throws fly and go. Off the
-    // listing each stood where it was made.
-    for _ in 0..300 {
+    // listing each stood where it was made. Waited on until they're gone
+    // (1200 steps at most): one thrown off the rise falls to the kill plane
+    // and goes at step 325 on the default stream once 214's brick walls
+    // draw from it (AS.3035).
+    for _ in 0..1200 {
+        let flying =
+            w.run.world.clones().into_iter().any(|c| {
+                w.run.world.name(c).starts_with("Mining_Rock_Bit") && !w.run.world.removed(c)
+            });
+        if !flying {
+            break;
+        }
         w.act(Stick::new(0.0, 0.0), [false; 4]);
     }
     let bits: Vec<(String, bool)> = w
