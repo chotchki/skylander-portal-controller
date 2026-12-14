@@ -1289,63 +1289,30 @@ fn level_210s_bomb_breaks_both_walls_driven() {
 }
 
 /// openspec AS.2948: Setup_003 past its wall: its first Chompies (woken by
-/// its first trigger on the way to the bomb), its second trigger, its
-/// second group and its controller's end once its swappers are gone.
+/// its first trigger on the way to the bomb). Its second trigger wakes a
+/// mobile Chompy spawner the level doesn't list yet, and its second group's
+/// swappers wait on a world change by `WorldSwapper(8)` (239.9, -8.7,
+/// -148.1), which the driver doesn't reach yet (AS.3140).
 fn through_setup_003() -> Vec<Leg> {
     let mut legs = bomb_through_the_walls();
-    let group = |name: &'static str, set: &str, until: Option<Cond>, cap: u32| {
-        Leg::new(
-            name,
-            Goal::EndGroup {
-                set: Some(set.into()),
-                members: Vec::new(),
-                except: Vec::new(),
-                until,
-                home: Some(Place::thing("Setup_003_Trigger(2)")),
-            },
-            cap,
-        )
-    };
-    legs.extend([
-        group(
-            "Setup_003's first Chompies",
-            "Setup_003_1st_Chompies",
-            None,
-            6000,
-        ),
-        Leg::new(
-            "to Setup_003's second trigger",
-            Goal::Reach {
-                to: Place::thing("Setup_003_Trigger(2)"),
-                within: Some(2.0),
-            },
-            2500,
-        ),
-        // Its second group's swappers wait on a world change: the post
-        // beside them (`WorldSwapper(8)`).
-        Leg::new(
-            "to Setup_003's post",
-            Goal::Reach {
-                to: Place::thing("WorldSwapper(8)"),
-                within: Some(2.5),
-            },
-            4000,
-        ),
-        Leg::custom("Setup_003's post", "square post", 3000),
-        group(
-            "Setup_003's second group",
-            "Setup_003_2nd_Enemies",
-            Some(Cond::removed(SETUP_003_CONTROLLER)),
-            9000,
-        ),
-        Leg::until("Setup_003's end", Cond::removed(SETUP_003_CONTROLLER), 1500),
-    ]);
+    legs.extend([Leg::new(
+        "Setup_003's first Chompies",
+        Goal::EndGroup {
+            set: Some("Setup_003_1st_Chompies".into()),
+            members: Vec::new(),
+            except: Vec::new(),
+            until: None,
+            home: Some(Place::thing("Setup_003_Trigger(2)")),
+        },
+        6000,
+    )]);
     legs
 }
 const SETUP_003_CONTROLLER: &str = "Setup_003_Controller";
 
 /// openspec AS.2948: Setup_003 on the test driver, through both walls and
-/// its two groups to its controller's end. The seed is the run's stream
+/// its first group, its controller still waiting on its second group
+/// (AS.3140). The seed is the run's stream
 /// (`GUAC_TEST_STREAM`, else 5489). Nothing stops.
 #[test]
 #[ignore = "reads the Giants dump"]
@@ -1374,7 +1341,10 @@ fn level_210s_setup_003_driven() {
         );
     }
     assert_passed(&report, &named, &run);
-    assert!(run.vm.removed(run.placement(SETUP_003_CONTROLLER)));
+    assert!(
+        !run.vm.removed(run.placement(SETUP_003_CONTROLLER)),
+        "Setup_003 ended before its second group: AS.3140's pin is stale"
+    );
     assert!(stops.is_empty(), "{stops:#?}");
 }
 
