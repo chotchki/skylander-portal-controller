@@ -4449,10 +4449,18 @@ fn wall_hp(run: &Run) -> Option<i32> {
         .and_then(|v| run.vm.value(v).as_i32())
 }
 
-/// The ledge wall's bricks standing and whether its box stands.
+/// The ledge wall's bricks standing and whether its box blocks: in the
+/// seam, and solid to a hero (the flag its body's kind follows,
+/// `props::actor_body`; a beaten wall's body stays in the seam with it off).
 fn wall_whole(run: &Run) -> (usize, bool) {
     let (h, at) = run.placed(LEDGE_WALL);
-    (bricks(run, at).0, run.bench.body(h).is_some())
+    let blocks = run.bench.body(h).is_some()
+        && run.world.actor(h).is_some_and(|a| {
+            a.active
+                && !a.removed
+                && (a.solid.interacts_with_actors != 0 || a.solid.acts_as_actor_surface != 0)
+        });
+    (bricks(run, at).0, blocks)
 }
 
 /// openspec AS.3035: 208 joined as `character` (Eruptor if none), the intro
@@ -4679,6 +4687,20 @@ fn ledge_wall_after_a_restart(half: bool) {
     }
     run.bench.hold_view = false;
     println!("first run: laid {laid:?}, struck {struck:?}");
+    if !half {
+        // Beaten: its box off within the 200 steps he walks through in.
+        for _ in 0..200 {
+            if !wall_whole(&run).1 {
+                break;
+            }
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        assert!(
+            !wall_whole(&run).1,
+            "a beaten wall's box off: {:?}",
+            wall_whole(&run)
+        );
+    }
     let laid = laid.expect("the ledge's wall laid in the first run");
     let struck = struck.expect("the wall struck as asked");
     if half {
