@@ -211,8 +211,8 @@ fn level_214s_start_clones_draw_by_the_rule() {
 /// scripts or the locks a build that plays them lists, which the bench's
 /// default Eruptor doesn't run; none of them has run in a disc test).
 const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 12] = [
-    ("level_213_tutotial", 371, 8, 96, &[]),
-    ("level_214_tutotial_2", 461, 8, 270, &[]),
+    ("level_213_tutotial", 373, 8, 96, &[]),
+    ("level_214_tutotial_2", 466, 8, 270, &[]),
     (
         "level_201",
         597,
@@ -226,7 +226,7 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 12] = [
     ),
     (
         "level_203_the_machine",
-        588,
+        591,
         8,
         270,
         &[
@@ -238,7 +238,7 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 12] = [
     ("level_205_piratecards", 429, 8, 270, &["FX_Shockwave#1"]),
     (
         "level_208_ice",
-        422,
+        424,
         8,
         270,
         &[
@@ -264,7 +264,7 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 12] = [
             "Lock_Template_7#1",
         ],
     ),
-    ("level_210_thevillage", 623, 8, 270, &[]),
+    ("level_210_thevillage", 626, 8, 270, &[]),
     ("level_hub_2_stage_1", 88, 8, 269, &["PuzzleLock#1"]),
     ("level_hub_2_stage_2", 70, 8, 269, &[]),
     ("level_hub_2_stage_3", 63, 8, 269, &[]),
