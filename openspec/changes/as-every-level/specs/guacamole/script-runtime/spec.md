@@ -154,3 +154,14 @@ A launched actor (a shot or a thrown thing in flight) SHALL answer the scripts' 
 #### Scenario: Chill's first throw on 213
 - **WHEN** Chill stands at anchor A facing `gourd_01(10)`, then `pottery_2(5)`, and throws once
 - **THEN** each breaks on that throw, as the oracle's do
+
+### Requirement: A roller set going along the ground rolls and slows
+An actor its scripts gave `move type` 2, with no walker, set going with under 0.05 ft/s up while its bottom is within 0.1 m of its ground SHALL roll on: it follows the ground, slides off what it meets and slows by its own ground deceleration. One set going higher flies and stops where it lands; anything else its scripts set going (loot, a homing actor) is placed, never rolled.
+
+#### Scenario: Level 210's bomb at the line's wall
+- **WHEN** a small figure pushes the rolling bomb toward the near wall on stream 5489
+- **THEN** it rolls into the wall and the wall comes down after 2 pushes, at step 255
+
+#### Scenario: Level 209's dropped gear
+- **WHEN** a `3_Pandoran_Gear` drops on the slope past Setup_006 and its script sets it going 0.11 ft/s every step
+- **THEN** it stays where it settled, as on 360adabc, rather than rolling 17 m off the ledge

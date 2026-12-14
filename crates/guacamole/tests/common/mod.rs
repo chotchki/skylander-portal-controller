@@ -2090,11 +2090,15 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
     if let Some(name) = setup.stage {
         guacamole::staging::list(&mut config, &[name]);
     }
-    let walker = setup.character.map(|c| {
-        scripts::walker_scripts(&program, &files, &[(c.load_file.to_owned(), ERUPTOR)])
+    // The hero's own file's running placements on the listing as the TV's
+    // link lists every modelled character's (openspec AS.2955): the default
+    // Eruptor's too, whose three macro placements ran on the TV alone.
+    let hero_load = setup.character.map_or("009_Eruptor", |c| c.load_file);
+    let walker = Some(
+        scripts::walker_scripts(&program, &files, &[(hero_load.to_owned(), ERUPTOR)])
             .pop()
-            .expect("his scripts")
-    });
+            .expect("his scripts"),
+    );
     if let Some(w) = &walker {
         config = scripts::with_walkers(config, std::slice::from_ref(w));
     }
@@ -3095,4 +3099,185 @@ pub fn players_dying(run: &Run) -> usize {
         .and_then(|p| vm.field(p, "players dying"))
         .and_then(|s| vm.set(s))
         .map_or(0, <[guac_script::Value]>::len)
+}
+
+/// What [`tv_install_against_the_bench`] found.
+pub struct Installs {
+    /// The scripted placements of the level's file the TV's install holds.
+    pub tv_rows: usize,
+    /// Every placement the TV's listing lists, as `unit/placement#n`
+    /// (`level`, `hero`, a card stream's name).
+    pub tv_listed: std::collections::BTreeSet<String>,
+    /// The placements one side's listing lists and the other's doesn't.
+    pub listed_differ: Vec<String>,
+    /// The rows ([`guacamole::placement_states::rows`]) the two disagree on.
+    pub rows_differ: Vec<String>,
+}
+
+/// openspec AS.2955, AS.3090: a level installed fresh the TV's way and the
+/// bench's, side by side. The TV's is its own link off the extract
+/// (`level_scripts::load`, every fighter, walker and screen linked before
+/// the level) and its own listing (`scripts::tv_config`, a build that plays
+/// the locks, with the interface); the bench's is `run_on_level`'s, built
+/// piece by piece without `tv_config`, so a piece the TV's listing drops
+/// shows as listed on the bench alone. The level's script part is extracted
+/// into `GUAC_EXTRACT_DIR`'s dump folder first when it isn't there yet, as
+/// the TV's first pick of the level does.
+pub fn tv_install_against_the_bench(level_name: &str, setup: Setup) -> Installs {
+    use guacamole::placement_states::{diff, rows};
+    use guacamole::scripts;
+    let dump_dir = dump();
+    let base = std::path::PathBuf::from(
+        std::env::var("GUAC_EXTRACT_DIR").expect("GUAC_EXTRACT_DIR, the extract the TV reads"),
+    );
+    let root = guac_extract::ExtractRoot::checked(base).unwrap();
+    let mut opened =
+        guac_extract::open(&dump_dir, &root, guac_extract::known::KNOWN_DUMPS, &|_| {}).unwrap();
+    let dir = opened.dir.path().to_path_buf();
+    if !dir
+        .join(guac_extract::levels::script_path(level_name))
+        .is_file()
+    {
+        let st = guac_extract::stages::extract_level(
+            &mut opened.dir,
+            level_name,
+            guac_extract::intros::IrFormat::Ron,
+            &|_| {},
+        )
+        .unwrap();
+        assert!(st.failed.is_empty(), "{:?}", st.failed);
+    }
+    let fresh = |program: std::sync::Arc<guac_script::Program>,
+                 files: &guacamole::scripts::Files,
+                 order: &[u16],
+                 config: guac_script::Config,
+                 level: u16| {
+        let mut handles = std::collections::HashMap::new();
+        for (i, p) in files.placed.iter().enumerate() {
+            handles.insert(p.obj, 0x1000 + i as u64);
+        }
+        let objects = std::array::from_fn(|i| 0x0100_0000 + i as u64);
+        let vm = scripts::init_chain(program, files, &handles, order, config);
+        let world = scripts::ScriptWorld::new(files, &handles, objects);
+        rows(&vm, &world, level)
+    };
+    // Each scripted placement of the named units its whitelist lists, as
+    // `unit-name/placement#n`: the files the scripts join later (the card
+    // game's streams, the hero's) read here, since none of them is on the VM
+    // at the install.
+    let listing =
+        |w: &guac_script::Whitelist, files: &guacamole::scripts::Files, units: &[(String, u16)]| {
+            let mut out = std::collections::BTreeSet::new();
+            for (name, unit) in units {
+                let mut seen = std::collections::HashMap::<&str, u32>::new();
+                let mut placed: Vec<_> = files
+                    .placed
+                    .iter()
+                    .filter(|p| p.obj.unit == *unit)
+                    .collect();
+                placed.sort_by_key(|p| p.obj);
+                for p in placed {
+                    let Some(script) = p.script.as_deref() else {
+                        continue;
+                    };
+                    let n = seen.entry(p.name.as_str()).or_default();
+                    *n += 1;
+                    if w.lists(&p.name, script) {
+                        out.insert(format!("{name}/{}#{n}", p.name));
+                    }
+                }
+            }
+            out
+        };
+    let tv_rows = {
+        let linked = guacamole::level_scripts::load(&dir, level_name).expect("the TV's link");
+        let level = *linked.order.last().unwrap();
+        let program = std::sync::Arc::new(linked.program);
+        let config = scripts::tv_config(
+            &program,
+            &linked.placements,
+            Some(level),
+            level_name,
+            &linked.streams,
+            &linked.card_streams.unit_list(),
+            &linked.walkers,
+            true,
+        );
+        let config = guacamole::interface_host::with_interface(config);
+        let eruptor = linked
+            .fighters
+            .iter()
+            .find(|(f, _)| f.to_ascii_lowercase().contains("eruptor"))
+            .map(|(_, u)| *u)
+            .expect("Eruptor's file");
+        let units: Vec<(String, u16)> = [("level".to_owned(), level), ("hero".to_owned(), eruptor)]
+            .into_iter()
+            .chain(
+                linked
+                    .card_streams
+                    .units
+                    .iter()
+                    .map(|(a, u)| ((*a).to_owned(), *u)),
+            )
+            .collect();
+        let listed = listing(&config.whitelist, &linked.placements, &units);
+        (
+            fresh(program, &linked.placements, &linked.order, config, level),
+            listed,
+        )
+    };
+    let bench_rows = {
+        let (run, _) = run_on_level(Mode::Play, level_name, setup);
+        let units: Vec<(String, u16)> = [("level".to_owned(), LEVEL), ("hero".to_owned(), ERUPTOR)]
+            .into_iter()
+            .chain(
+                run.world
+                    .card_streams
+                    .units
+                    .iter()
+                    .map(|(a, u)| ((*a).to_owned(), *u)),
+            )
+            .collect();
+        let listed = listing(&run.vm.config().whitelist, &run.files, &units);
+        (
+            fresh(
+                run.vm.program_arc(),
+                &run.files,
+                &ORDER,
+                run.vm.config().clone(),
+                LEVEL,
+            ),
+            listed,
+        )
+    };
+    let ((tv_rows, tv_listed), (bench_rows, bench_listed)) = (tv_rows, bench_rows);
+    let mut listed_differ = Vec::new();
+    for l in tv_listed.symmetric_difference(&bench_listed) {
+        let side = if tv_listed.contains(l) { "TV" } else { "bench" };
+        println!("{level_name}: listed on the {side} alone: {l}");
+        listed_differ.push(format!("{side}: {l}"));
+    }
+    println!(
+        "{level_name}: {} placements listed on the TV, {} on the bench, {} on one alone",
+        tv_listed.len(),
+        bench_listed.len(),
+        listed_differ.len()
+    );
+    let mut rows_differ = Vec::new();
+    for (name, tv, bench) in diff(&tv_rows, &bench_rows) {
+        println!("{level_name}: {name}: tv {tv:?} bench {bench:?}");
+        rows_differ.push(name.to_owned());
+    }
+    println!(
+        "{level_name}: {} rows on the TV, {} on the bench, {} differ",
+        tv_rows.len(),
+        bench_rows.len(),
+        rows_differ.len()
+    );
+    Installs {
+        tv_rows: tv_rows.len(),
+        tv_listed: tv_listed.clone(),
+        listed_differ,
+        rows_differ,
+    }
 }

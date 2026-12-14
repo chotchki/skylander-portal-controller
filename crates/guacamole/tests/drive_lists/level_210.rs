@@ -4,6 +4,7 @@
 use guac_drive::{Cond, Goal, Health, Leg, Outcome, Place, Policy, Reach};
 use guac_motion::seam::Vec3;
 use guac_motion::stick::Stick;
+use std::cell::RefCell;
 
 use super::common::drive::{Named, assert_passed, play_with};
 use super::*;
@@ -160,4 +161,1244 @@ fn level_210s_way_to_the_terrace_driven() {
         story_save::resume(Some(&quit)),
         story_save::Resume::Hub("level_hub_2_stage_1".into())
     );
+}
+
+/// House Left_3's door, whose box warps him into the room the card gate
+/// stands in, and the street east of it.
+const LEFT_3: &str = "Interior_controller_First_Village_Left_3";
+const EAST_OF_LEFT_3: Vec3 = Vec3::new(61.0, -15.5, -200.6);
+/// 2 m east of the card gate's player, inside his talk's reach.
+const BY_THE_CARD_PLAYER: Vec3 = Vec3::new(374.9, -300.2, 212.9);
+/// East of the room's spike gate, past the room's tables.
+const BY_THE_CARD_GATE: Vec3 = Vec3::new(372.0, -300.2, 220.5);
+/// Where `Key Spawner(5)` puts the room key, behind the spike gate.
+const ROOM_KEY: Vec3 = Vec3::new(356.5, -300.2, 218.3);
+/// Where the room sets him down from any of the three doors that share it.
+const ROOM_DOOR: Vec3 = Vec3::new(398.9, -300.2, 211.0);
+/// 3 m north of the town square's post, inside its talk range.
+const AT_SQUARE_POST: Vec3 = Vec3::new(73.2, -15.5, -206.7);
+/// Where `Key Spawner(4)` puts the terrace key, behind the fences the
+/// square's post's swap spawns.
+const TERRACE_KEY: Vec3 = Vec3::new(30.9, -9.5, -209.3);
+/// The terrace's south-east corner, over the street's drop.
+const OFF_THE_TERRACE: Vec3 = Vec3::new(40.0, -15.5, -236.0);
+/// The east gate's two locks are 3.6 m apart along it: he stands before each.
+const BEFORE_LOCK_1: Vec3 = Vec3::new(103.5, -15.5, -230.5);
+const BEFORE_LOCK_2: Vec3 = Vec3::new(103.5, -15.5, -225.5);
+
+/// Past Setup_001 (the first seven legs of [`to_the_terrace`]): into house
+/// Left_3, the card gate's game played to a win by a strong player (a loss's
+/// replay played again on the next seed, [`strong_till_won`]), the room key taken out
+/// to the street, the square's post swapped flat, the pad to the terrace,
+/// its fences broken and its key taken, and both keys turned in the east
+/// gate, which opens.
+fn to_the_east_gate() -> Vec<Leg> {
+    let mut legs: Vec<Leg> = to_the_terrace().into_iter().take(7).collect();
+    let terrace: Vec<Leg> = to_the_terrace().into_iter().skip(7).collect();
+    legs.extend([
+        Leg::reach("to house Left_3's door", Place::At(EAST_OF_LEFT_3), 1200),
+        Leg::custom("into house Left_3", "into the room", 600),
+        Leg::new(
+            "to the card gate's player",
+            Goal::Reach {
+                to: Place::At(BY_THE_CARD_PLAYER),
+                within: Some(1.0),
+            },
+            900,
+        ),
+        Leg::custom("the card gate's game won", "card gate", 80_000),
+        Leg::new(
+            "the card gate's watcher",
+            Goal::Until(Cond::removed(GATE_WATCHER)),
+            300,
+        ),
+        Leg::new(
+            "by the card gate",
+            Goal::Reach {
+                to: Place::At(BY_THE_CARD_GATE),
+                within: Some(1.5),
+            },
+            900,
+        ),
+        Leg::new(
+            "the room key",
+            Goal::Reach {
+                to: Place::At(ROOM_KEY),
+                within: Some(1.5),
+            },
+            900,
+        ),
+        Leg::new(
+            "back to the room's door",
+            Goal::Reach {
+                to: Place::At(ROOM_DOOR),
+                within: Some(1.5),
+            },
+            1200,
+        ),
+        Leg::custom("out of the house", "out of the room", 600),
+        Leg::reach("to the square's post", Place::At(AT_SQUARE_POST), 900),
+        Leg::custom("the square's post", "square post", 3000),
+    ]);
+    legs.extend(terrace);
+    legs.extend([
+        Leg::custom("the terrace's fences", "fences", 3000),
+        Leg::new(
+            "the terrace key",
+            Goal::Reach {
+                to: Place::At(TERRACE_KEY),
+                within: Some(2.0),
+            },
+            900,
+        ),
+        Leg::custom("down off the terrace", "off the terrace", 900),
+        Leg::reach(
+            "round the end house's door again",
+            Place::At(PAST_END_HOUSE),
+            900,
+        ),
+        Leg::new(
+            "the east gate's first lock",
+            Goal::Press {
+                at: Place::At(BEFORE_LOCK_1),
+                within: 1.5,
+                button: 3,
+                mash: false,
+                until: Cond::Local(EAST_GATE.into(), "keys turned".into(), 1),
+            },
+            1500,
+        ),
+        Leg::new(
+            "the east gate's second lock",
+            Goal::Press {
+                at: Place::At(BEFORE_LOCK_2),
+                within: 1.5,
+                button: 3,
+                mash: false,
+                until: Cond::is(EAST_GATE, "done"),
+            },
+            1500,
+        ),
+    ]);
+    legs
+}
+
+/// `legs` played on the test driver from [`saved_run`]'s start, the story's
+/// session served every step and the TV's modal answering a question yes
+/// once it has been up 90 steps; the run, its session and the report.
+fn driven(
+    stops: &mut Vec<String>,
+    named: &Named<'_>,
+    legs: &[Leg],
+) -> (Run, RefCell<Session>, guac_drive::Report) {
+    driven_on(setup(), policy_210(), stops, named, legs)
+}
+
+/// [`driven`] on another setup (a figure, a stream) and policy.
+fn driven_on(
+    with: Setup,
+    policy: Policy,
+    stops: &mut Vec<String>,
+    named: &Named<'_>,
+    legs: &[Leg],
+) -> (Run, RefCell<Session>, guac_drive::Report) {
+    let seed = stream_seed(with.stream);
+    let (mut run, session) = saved_run_with(with, stops);
+    let session = RefCell::new(session);
+    let mut up = 0u32;
+    let report = play_with(
+        &mut run,
+        stops,
+        named,
+        legs,
+        policy,
+        &mut |piece, run, stops| east_gate_piece(piece, run, stops, &session, seed),
+        &mut |run, _| {
+            serve(run, &mut session.borrow_mut());
+            up = answer_after(run, up, 90);
+        },
+    );
+    (run, session, report)
+}
+
+/// The custom pieces of [`to_the_east_gate`], the story's `session` served
+/// through the card game as every step serves it; `seed` the run's stream,
+/// which the card gate's strong player draws from too, so a run replays from
+/// its printed seed whatever `GUAC_TEST_STREAM` holds.
+fn east_gate_piece(
+    piece: &str,
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    session: &RefCell<Session>,
+    seed: u32,
+) -> Outcome {
+    match piece {
+        "terrace" => up_onto_the_terrace(run, stops),
+        "into the room" => {
+            let door = run.at(LEFT_3);
+            for _ in 0..380u32 {
+                let at = run.hero().pivot;
+                run.bench.view = (door.x - at.x).atan2(door.z - at.z).to_degrees();
+                run.bench.hold_view = true;
+                step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+                if run.hero().pivot.y < -250.0 {
+                    for _ in 0..200 {
+                        still(run, stops, [false; 4]);
+                    }
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+            }
+            Outcome::Unmet {
+                cond: format!("never in the room: {}", run.hero().pivot),
+            }
+        }
+        "card gate" => {
+            let sitting = card_gate_sitting(run, stops, &strong_till_won(seed), &mut |run| {
+                serve(run, &mut session.borrow_mut());
+            });
+            if sitting.won() {
+                Outcome::Reached {
+                    how: Reach::Planned,
+                    ratio: 1.0,
+                }
+            } else {
+                Outcome::Unmet {
+                    cond: format!("the card gate's game not won: {:?}", sitting.games),
+                }
+            }
+        }
+        "out of the room" => {
+            for _ in 0..380u32 {
+                run.bench.view = 45.0;
+                run.bench.hold_view = true;
+                step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+                if run.hero().pivot.y > -100.0 {
+                    for _ in 0..200 {
+                        still(run, stops, [false; 4]);
+                    }
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+            }
+            Outcome::Unmet {
+                cond: format!("never out of the room: {}", run.hero().pivot),
+            }
+        }
+        "square post" => {
+            let before = global(run, "Global_World_State");
+            let mut asked = 0;
+            for k in 0..3000u32 {
+                asked = answer_after(run, asked, 90);
+                let tri = k % 20 == 10
+                    && cutscene_name(run).is_none()
+                    && !guacamole::anchors::scene_holds(&run.vm);
+                still(run, stops, [false, false, false, tri]);
+                if global(run, "Global_World_State") != before
+                    && cutscene_name(run).is_none()
+                    && !guacamole::anchors::scene_holds(&run.vm)
+                {
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+            }
+            Outcome::Unmet {
+                cond: "the square's post never swapped".into(),
+            }
+        }
+        "reveal played" | "reveal skipped" => {
+            // Walking at Setup_002's trigger until the fire Chompy's reveal
+            // comes up; the skipping kid presses Triangle once it has been
+            // up 30 steps, every 20 after. Done once it's down and its
+            // controller gone.
+            let skip = piece == "reveal skipped";
+            let mut up: Option<u32> = None;
+            for k in 0..4000u32 {
+                let on = cutscene_name(run).as_deref() == Some(REVEAL_SCENE);
+                if on && up.is_none() {
+                    up = Some(k);
+                }
+                if let Some(u) = up
+                    && !on
+                    && !guacamole::anchors::scene_holds(&run.vm)
+                    && run.vm.removed(run.placement(REVEAL))
+                {
+                    println!("{piece}: up {} steps", k - u);
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+                match up {
+                    None => {
+                        let at = run.hero().pivot;
+                        let to = SETUP_002_TRIGGER;
+                        run.bench.view = (to.x - at.x).atan2(to.z - at.z).to_degrees();
+                        run.bench.hold_view = true;
+                        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+                    }
+                    Some(u) => {
+                        let tri = skip && k - u >= 30 && (k - u) % 20 == 10;
+                        still(run, stops, [false, false, false, tri]);
+                    }
+                }
+            }
+            Outcome::Unmet {
+                cond: format!("the reveal never ended: up {up:?}"),
+            }
+        }
+        "to the bomb" => {
+            // The flat world's fence stands between the bomb post and the
+            // bomb: a kid steering at the bomb, swinging once it holds him.
+            let (mut last, mut held) = (run.hero().pivot, 0u32);
+            for k in 0..3000u32 {
+                let at = run.hero().pivot;
+                let bomb = run
+                    .world
+                    .clones()
+                    .into_iter()
+                    .filter(|h| !run.world.removed(*h) && run.world.name(*h) == BOMB)
+                    .find_map(|h| run.world.actor(h).map(|a| a.position));
+                let Some(bomb) = bomb else {
+                    step(run, stops, Stick::new(0.0, 0.0), [false; 4]);
+                    continue;
+                };
+                if Vec3::new(bomb.x - at.x, 0.0, bomb.z - at.z).length() < 3.0 {
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+                run.bench.view = (bomb.x - at.x).atan2(bomb.z - at.z).to_degrees();
+                run.bench.hold_view = true;
+                held = if at.distance(last) < 0.02 {
+                    held + 1
+                } else {
+                    0
+                };
+                last = at;
+                let swing = held > 10 && k % 20 == 0;
+                let push = if swing { 0.0 } else { 1.0 };
+                step(
+                    run,
+                    stops,
+                    Stick::new(0.0, push),
+                    [swing, false, false, false],
+                );
+            }
+            Outcome::Unmet {
+                cond: format!("never by the bomb: {}", run.hero().pivot),
+            }
+        }
+        "the bomb to the walls" => bomb_to_the_walls(run, stops),
+        "fences" | "Setup_002's fence" => {
+            // A kid steering at what's behind them, swinging once one holds
+            // him: the router plans no way through a fence. The terrace's
+            // end when no fence stands; Setup_002's, two sections across its
+            // ground, once he's through the gap he broke.
+            let terrace = piece == "fences";
+            let goal = if terrace {
+                TERRACE_KEY
+            } else {
+                SETUP_002_GROUND
+            };
+            let (mut last, mut held) = (run.hero().pivot, 0u32);
+            for k in 0..2800u32 {
+                let fences = run
+                    .world
+                    .clones()
+                    .into_iter()
+                    .filter(|h| !run.world.removed(*h) && run.world.name(*h) == FENCE)
+                    .count();
+                let at = run.hero().pivot;
+                let through =
+                    !terrace && Vec3::new(goal.x - at.x, 0.0, goal.z - at.z).length() < 2.0;
+                if (terrace && fences == 0) || through {
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+                run.bench.view = (goal.x - at.x).atan2(goal.z - at.z).to_degrees();
+                run.bench.hold_view = true;
+                held = if at.distance(last) < 0.02 {
+                    held + 1
+                } else {
+                    0
+                };
+                last = at;
+                let swing = held > 10 && k % 20 == 0;
+                let push = if swing { 0.0 } else { 1.0 };
+                step(
+                    run,
+                    stops,
+                    Stick::new(0.0, push),
+                    [swing, false, false, false],
+                );
+            }
+            Outcome::Unmet {
+                cond: "a fence stands".into(),
+            }
+        }
+        "off the terrace" => {
+            // The street is a drop below its south edge, which the router
+            // doesn't plan: a kid walks off it.
+            for k in 0..800u32 {
+                let at = run.hero().pivot;
+                let to = if k < 300 && at.distance(OFF_THE_TERRACE) > 1.5 {
+                    OFF_THE_TERRACE
+                } else {
+                    PAST_END_HOUSE
+                };
+                run.bench.view = (to.x - at.x).atan2(to.z - at.z).to_degrees();
+                run.bench.hold_view = true;
+                step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+                if run.hero().footing.supported && run.hero().pivot.y < -14.0 {
+                    return Outcome::Reached {
+                        how: Reach::Planned,
+                        ratio: 1.0,
+                    };
+                }
+            }
+            Outcome::Unmet {
+                cond: format!("still on the terrace: {}", run.hero().pivot),
+            }
+        }
+        other => panic!("no piece {other}"),
+    }
+}
+
+/// openspec AS.2856: past Setup_001 on the test driver, the east gate
+/// (`Door_Template_Skylanders_2(1)`, id 2) takes two keys, the room key from
+/// behind house Left_3's card gate (its game played to a win by 205's card
+/// driver, AS.2945) and the terrace's from behind the fences the square's post
+/// spawns; both turned, it opens and Setup_002's controller wakes. A quit
+/// there with the keys spent resumes at hub stage 1, 210 not done. The seed
+/// is the run's stream (`GUAC_TEST_STREAM`, else 5489). Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_east_gate_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210 to the east gate",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_east_gate_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let (mut run, session, report) = driven(&mut stops, &named, &to_the_east_gate());
+    assert_passed(&report, &named, &run);
+    let door = run.placement(EAST_GATE);
+    let locals = |v: &str| run.vm.local(door, v).map(|v| run.vm.value(v));
+    assert_eq!(locals("locks on door"), Some(Value::Int(2)));
+    assert_eq!(locals("locks openned"), Some(Value::Int(2)));
+    assert!(!run.vm.asleep(run.placement("Setup_002_Controller")));
+    assert!(stops.is_empty(), "{stops:#?}");
+    let (_, quit) = quit_save(&mut run, &mut session.borrow_mut());
+    assert!(
+        !story_save::done(&quit, "Level_210_Wilikins"),
+        "210 not done"
+    );
+    assert_eq!(
+        story_save::resume(Some(&quit)),
+        story_save::Resume::Hub("level_hub_2_stage_1".into())
+    );
+}
+
+/// Setup_002's trigger west of its swappers, which its controller wakes
+/// once the east gate is open.
+const SETUP_002_TRIGGER: Vec3 = Vec3::new(132.0, -15.5, -227.0);
+/// The middle of Setup_002's ground, among its swappers.
+const SETUP_002_GROUND: Vec3 = Vec3::new(150.0, -15.5, -227.0);
+
+/// Past the east gate ([`to_the_east_gate`]): Setup_002's trigger, the fire
+/// Chompy's reveal, and its foes beaten, the reveal's fire Chompy, the fire
+/// Chompies its swappers spawn and the Tree Rex.
+fn through_setup_002() -> Vec<Leg> {
+    let mut legs = to_the_east_gate();
+    legs.extend([
+        Leg::new(
+            "to Setup_002's trigger",
+            Goal::Reach {
+                to: Place::At(SETUP_002_TRIGGER),
+                within: Some(2.0),
+            },
+            1500,
+        ),
+        Leg::new(
+            "the fire Chompy's reveal",
+            Goal::Until(Cond::removed(REVEAL)),
+            1500,
+        )
+        .must(Cond::seen(REVEAL_SCENE)),
+        // Zone 2's switch west of the trigger (`Turn_on_Zone_2`) puts a
+        // flat-world fence on the fight's ground.
+        Leg::custom("Setup_002's fence", "Setup_002's fence", 3000),
+        Leg::new(
+            "Setup_002",
+            Goal::EndGroup {
+                set: None,
+                members: guacamole::level_210::WAY_2
+                    .placements
+                    .iter()
+                    .chain(guacamole::level_210::WAY_2.clones)
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+                except: Vec::new(),
+                // Its foes gone: the controller removes itself as it wakes
+                // them, so its removal ends nothing (the as-210-way2 lane).
+                until: None,
+                home: Some(Place::At(SETUP_002_GROUND)),
+            },
+            6000,
+        ),
+    ]);
+    legs
+}
+
+/// openspec AS.2946: past the east gate on the test driver, Setup_002's
+/// trigger plays the fire Chompy's reveal, and the reveal's fire Chompy,
+/// the swappers' fire Chompies and the Tree Rex are beaten, its controller
+/// gone. The seed is the run's stream (`GUAC_TEST_STREAM`, else 5489).
+/// Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_002_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210 through Setup_002",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_setup_002_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let (run, _session, report) = driven(&mut stops, &named, &through_setup_002());
+    assert_passed(&report, &named, &run);
+    let fight = report.leg("Setup_002").expect("its leg");
+    println!(
+        "Setup_002: fought {:?}, lost {:.0}, fed {}, health at the end {:?}",
+        fight.fought,
+        fight.lost,
+        fight.fed,
+        run.health()
+    );
+    // Its foes met and fought, not walked past: the controller is gone as
+    // it wakes them, so a leg ending on its removal fought nothing.
+    assert!(!fight.fought.is_empty(), "{fight:?}");
+    assert!(run.vm.removed(run.placement(SETUP_002)));
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// The reveal's leg, in steps: played more than this (250 on stream 5489,
+/// 2026-12-13), skipped fewer than the other (73: Triangle at 40 steps up).
+const PLAYED_REVEAL_AT_LEAST: u32 = 200;
+const SKIPPED_REVEAL_AT_MOST: u32 = 120;
+
+/// Setup_002's post, faced from its front (it answers a press only within
+/// its 120° field of view, `WorldSwapper.ai`).
+const BEFORE_SETUP_002_POST: Vec3 = Vec3::new(141.7, -15.5, -229.5);
+/// North of Setup_003's first trigger, among the magnets' line.
+const AMONG_THE_MAGNETS: Vec3 = Vec3::new(210.5, -15.5, -210.0);
+/// The bomb post (`WorldSwapper(10)`), faced from its front.
+const BEFORE_BOMB_POST: Vec3 = Vec3::new(211.1, -15.5, -187.2);
+/// The flat world's bomb, which the bomb post's swapper (`Swapping_Bomb`)
+/// spawns.
+const BOMB: &str = "bomb_templ8(1)";
+/// The wall across the way to Setup_003's first Chompies.
+const BOMB_WALL: &str = "Breakable_StoneWall_3(3)";
+
+/// Past Setup_002 ([`through_setup_002`]): real by its post (the flat
+/// world's bridge east is a cut-out a kid can't cross), Setup_003's first
+/// trigger, north up the magnets' line to the bomb post, flat by it, and to
+/// the bomb its swapper spawns behind the flat world's fence.
+fn to_the_bomb() -> Vec<Leg> {
+    let mut legs = through_setup_002();
+    legs.extend([
+        Leg::new(
+            "to Setup_002's post",
+            Goal::Reach {
+                to: Place::At(BEFORE_SETUP_002_POST),
+                within: Some(1.0),
+            },
+            1500,
+        ),
+        Leg::custom("Setup_002's post", "square post", 3000),
+        Leg::new(
+            "to Setup_003's first trigger",
+            Goal::Reach {
+                to: Place::thing("Setup_003_Trigger(1)"),
+                within: Some(2.0),
+            },
+            2500,
+        ),
+        Leg::reach("up the magnets' line", Place::At(AMONG_THE_MAGNETS), 2500),
+        Leg::new(
+            "to the bomb post",
+            Goal::Reach {
+                to: Place::At(BEFORE_BOMB_POST),
+                within: Some(1.0),
+            },
+            2500,
+        ),
+        Leg::custom("the bomb post", "square post", 3000),
+        Leg::custom("to the bomb", "to the bomb", 3000),
+    ]);
+    legs
+}
+
+/// The bomb's place as a kid finds it, if it's in (the bomb post's
+/// swapper makes one at a time).
+fn the_bomb(run: &Run) -> Option<(Vec3, Vec3)> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| !run.world.removed(*h) && run.world.name(*h) == BOMB)
+        .find_map(|h| run.world.actor(h).map(|a| (a.position, a.velocity)))
+}
+
+/// One step steering at `to` along the ground, or standing with none.
+fn steer_at(run: &mut Run, stops: &mut Vec<String>, to: Option<Vec3>) {
+    let at = run.hero().pivot;
+    if std::env::var_os("GUAC_BOMB_TRAIL").is_some() {
+        eprintln!(
+            "steer at {at:?} to {to:?} bomb {:?}",
+            the_bomb(run).map(|b| b.0)
+        );
+    }
+    match to {
+        Some(to)
+            if Vec3::new(to.x - at.x, 0.0, to.z - at.z).length() > 0.4 && !by_the_cave_door(to) =>
+        {
+            run.bench.view = (to.x - at.x).atan2(to.z - at.z).to_degrees();
+            run.bench.hold_view = true;
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+        }
+        _ => still(run, stops, [false; 4]),
+    }
+}
+
+/// The magnets from the bomb post to Setup_003's wall, as the level lays
+/// them (`Bomb_Magnet` 1 and 3-6's places). The second, by the first's wall
+/// (`Breakable_StoneWall_3(1)`, the optional cave's door), pulls a bomb on
+/// into that doorway, so a kid going south pushes past it.
+const MAGNET_LINE: [(f32, f32); 5] = [
+    (202.3, -175.9),
+    (208.9, -190.9),
+    (212.5, -203.5),
+    (210.5, -216.0),
+    (215.8, -224.9),
+];
+const LINE_WALL: (f32, f32) = (217.2, -173.5);
+const SETUP_003_WALL: (f32, f32) = (219.0, -225.5);
+
+/// Where a kid pushes the bomb next: at the line's wall while it stands,
+/// then at the line's next mark past the one the bomb is nearest.
+fn next_mark(bomb: Vec3, line_open: bool) -> Vec3 {
+    let v = |(x, z): (f32, f32)| Vec3::new(x, bomb.y, z);
+    if !line_open {
+        return v(LINE_WALL);
+    }
+    // Past the first magnet (whose pull rolls a bomb east to the second,
+    // into the doorway), at the third from the post.
+    let marks: Vec<(f32, f32)> = MAGNET_LINE[1..]
+        .iter()
+        .copied()
+        .chain([SETUP_003_WALL])
+        .collect();
+    let near = (0..marks.len())
+        .min_by(|i, j| {
+            let d = |k: usize| v(marks[k]).distance(bomb);
+            d(*i).total_cmp(&d(*j))
+        })
+        .unwrap_or(0);
+    // Short of the nearest one along the line: it; level with it or past it
+    // (or within a metre and a half): the one after it.
+    let last = marks.len() - 1;
+    let after = (near + 1).min(last);
+    let ahead = (v(marks[after]) - v(marks[near])).normalize_or_zero();
+    let next = if near < last
+        && ((bomb - v(marks[near])).dot(ahead) > -0.5 || v(marks[near]).distance(bomb) < 1.5)
+    {
+        after
+    } else {
+        near
+    };
+    v(marks[next])
+}
+
+/// Within the broken line wall's doorway, which takes a hero into the cave
+/// (`Interior_controller_DoubleCave`).
+fn by_the_cave_door(p: Vec3) -> bool {
+    p.x > 214.0 && (p.z + 173.6).abs() < 6.0
+}
+
+/// How a kid's bombs went ([`bomb_to_the_walls`]).
+#[derive(Debug, Default)]
+struct Bombs {
+    /// Each push's step.
+    pushes: Vec<u32>,
+    /// Bombs gone (burst or lost) and bombs back in.
+    gone: u32,
+    back: u32,
+    /// The step each wall came down.
+    line_open: Option<u32>,
+    setup_003_open: Option<u32>,
+    /// Steps (by 60) a bomb at rest sat where only the doorway's side
+    /// pushes it.
+    in_the_doorway: u32,
+    /// Every 250 steps: the step, the bomb's place if in, the hero's.
+    trail: Vec<(u32, Option<[i32; 3]>, [i32; 3])>,
+}
+
+thread_local! {
+    static BOMBS: RefCell<Bombs> = RefCell::new(Bombs::default());
+    /// [`bomb_to_the_walls`] done once the line's wall is down and a bomb
+    /// gone has come back (openspec AS.2952's verify), not at Setup_003's
+    /// wall (AS.2960).
+    static UP_TO_THE_LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// openspec AS.2952: a kid with the bomb. He walks round it to its west
+/// side, pushes it east at the magnets' line and runs after it, the
+/// magnets (each awake only with a hero within 40 ft) rolling it on: the
+/// first bomb bursts on the wall across the line (`Breakable_StoneWall_3(1)`),
+/// the next, once the bomb post's swapper has made it again, rides the line
+/// south to Setup_003's wall. Done once that wall is down.
+fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+    let line = run.placement("Breakable_StoneWall_3(1)");
+    let wall = run.placement(BOMB_WALL);
+    BOMBS.with(|b| *b.borrow_mut() = Bombs::default());
+    let mut had = true;
+    let mut k = 0u32;
+    let mut next_trail = 0u32;
+    while k < 9000 {
+        if run.vm.removed(line) {
+            BOMBS.with(|b| {
+                b.borrow_mut().line_open.get_or_insert(k);
+            });
+        }
+        let back_after_the_line =
+            BOMBS.with(|b| b.borrow().line_open.is_some() && b.borrow().back >= 1);
+        if run.vm.removed(wall) || (UP_TO_THE_LINE.get() && back_after_the_line) {
+            if run.vm.removed(wall) {
+                BOMBS.with(|b| b.borrow_mut().setup_003_open = Some(k));
+            }
+            return Outcome::Reached {
+                how: Reach::Planned,
+                ratio: 1.0,
+            };
+        }
+        if k >= next_trail {
+            next_trail = k + std::env::var("GUAC_BOMB_TRAIL")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(250);
+            let r = |p: Vec3| [p.x.round() as i32, p.y.round() as i32, p.z.round() as i32];
+            let (b, h) = (the_bomb(run).map(|(b, _)| r(b)), r(run.hero().pivot));
+            BOMBS.with(|t| t.borrow_mut().trail.push((k, b, h)));
+            if std::env::var_os("GUAC_BOMB_TRAIL").is_some() {
+                let beh = run
+                    .world
+                    .clones()
+                    .into_iter()
+                    .filter(|c| !run.world.removed(*c) && run.world.name(*c) == BOMB)
+                    .filter_map(|c| run.vm.placement_of(c))
+                    .map(|p| {
+                        (
+                            run.vm.behaviour(p),
+                            run.vm.local(p, "fuse timer"),
+                            run.vm.local(p, "pushed 1 time"),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                eprintln!(
+                    "trail {k} bomb {b:?} hero {h:?} hp {:?} {beh:?}",
+                    run.health()
+                );
+            }
+        }
+        let Some((bomb, v)) = the_bomb(run) else {
+            if had {
+                BOMBS.with(|b| b.borrow_mut().gone += 1);
+                had = false;
+            }
+            still(run, stops, [false; 4]);
+            k += 1;
+            continue;
+        };
+        if !had {
+            BOMBS.with(|b| b.borrow_mut().back += 1);
+            had = true;
+        }
+        if v.length() > 3.0 {
+            // Rolling: after it, a few metres behind.
+            let at = run.hero().pivot;
+            let to = (Vec3::new(bomb.x - at.x, 0.0, bomb.z - at.z).length() > 4.0
+                && !by_the_cave_door(bomb))
+            .then_some(bomb);
+            steer_at(run, stops, to);
+            k += 1;
+            continue;
+        }
+        // At rest: pushed at the next mark along the magnets' line, from
+        // behind, by way of whichever side keeps him off the cave's door.
+        let mark = next_mark(bomb, run.vm.removed(line));
+        let dir = Vec3::new(mark.x - bomb.x, 0.0, mark.z - bomb.z).normalize_or_zero();
+        let perp = Vec3::new(-dir.z, 0.0, dir.x);
+        let at = run.hero().pivot;
+        let side = if (at - bomb).dot(perp) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let side = if by_the_cave_door(bomb + perp * side * 4.5) {
+            -side
+        } else {
+            side
+        };
+        if by_the_cave_door(bomb - dir * 3.2) || by_the_cave_door(bomb) {
+            // Rolled into the cave's doorway: no pushing it out from inside
+            // (the doorway takes him in), so he waits clear of it for the
+            // bomb to go and the post to make the next.
+            BOMBS.with(|b| b.borrow_mut().in_the_doorway += 1);
+            let clear = Vec3::new(205.0, at.y, -180.0);
+            for _ in 0..60 {
+                steer_at(run, stops, Some(clear));
+                k += 1;
+            }
+            continue;
+        }
+        for to in [
+            bomb + perp * side * 4.5,
+            bomb + perp * side * 4.5 - dir * 3.2,
+            bomb - dir * 3.2,
+        ] {
+            for _ in 0..400 {
+                let at = run.hero().pivot;
+                if Vec3::new(to.x - at.x, 0.0, to.z - at.z).length() < 0.6 {
+                    break;
+                }
+                steer_at(run, stops, Some(to));
+                k += 1;
+            }
+        }
+        BOMBS.with(|b| b.borrow_mut().pushes.push(k));
+        for _ in 0..40 {
+            let to = the_bomb(run).map(|(b, _)| b);
+            let at = run.hero().pivot;
+            if let Some(b) = to {
+                run.bench.view = (b.x - at.x).atan2(b.z - at.z).to_degrees();
+                run.bench.hold_view = true;
+            }
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+            k += 1;
+        }
+    }
+    let b = BOMBS.with(|b| format!("{:?}", b.borrow()));
+    Outcome::Unmet {
+        cond: format!("Setup_003's wall stands: {b}"),
+    }
+}
+
+/// openspec AS.2952: [`to_the_bomb`], then the bomb pushed by the stick to
+/// the walls ([`bomb_to_the_walls`]).
+fn bomb_through_the_walls() -> Vec<Leg> {
+    let mut legs = to_the_bomb();
+    legs.push(Leg::custom(
+        "the bomb to the walls",
+        "the bomb to the walls",
+        9000,
+    ));
+    legs
+}
+
+/// openspec AS.2952: the bomb on the test driver for `character` (Eruptor
+/// if none), pushed by the stick: it rolls on under the magnets and breaks
+/// the line's wall (the cave's door), and a bomb gone comes back from the
+/// post. Nothing stops. Setup_003's wall is AS.2960's.
+fn bomb_walls(character: Option<Character>, test: &str) {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210's bomb to its walls",
+        suite: "giants_level_210",
+        test,
+        seed,
+    };
+    let mut stops = Vec::new();
+    let with = Setup {
+        character,
+        ..setup()
+    };
+    UP_TO_THE_LINE.set(true);
+    let (run, _session, report) = driven_on(
+        with,
+        policy_210(),
+        &mut stops,
+        &named,
+        &bomb_through_the_walls(),
+    );
+    let bombs = BOMBS.with(|b| format!("{:?}", b.borrow()));
+    println!("bombs: {bombs}");
+    assert_passed(&report, &named, &run);
+    BOMBS.with(|b| {
+        let b = b.borrow();
+        assert!(b.line_open.is_some(), "the line's wall stands: {b:?}");
+        // Rolling, a push or two takes it there (2 pushes, 255 steps on
+        // 5489); pushed along without rolling it moves once a push, and the
+        // driver's 31 pushes over 6,728 steps are no kid's (AS.3093).
+        let open = b.line_open.unwrap_or(u32::MAX);
+        let pushed = b.pushes.iter().filter(|&&p| p < open).count();
+        assert!(
+            pushed <= 6 && open <= 1500,
+            "the line's wall down after {pushed} pushes at step {open}: {b:?}"
+        );
+        assert!(
+            b.gone >= 1 && b.back >= 1,
+            "a gone bomb never came back: {b:?}"
+        );
+    });
+    assert!(
+        run.vm.removed(run.placement("Breakable_StoneWall_3(1)")),
+        "the line's wall stands"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_bomb_breaks_the_line_wall_small_figure() {
+    bomb_walls(
+        None,
+        "drive_lists::level_210s_bomb_breaks_the_line_wall_small_figure",
+    );
+}
+
+/// openspec AS.2948: past Setup_002 on the test driver, to the bomb by the
+/// way the zone switches leave: Setup_002's fence broken, real by its post,
+/// Setup_003's first trigger woken, flat by the bomb post and the bomb
+/// reached through the fence before it, the wall standing. Pushed, the
+/// bomb rolls on from here (AS.2952, [`bomb_walls`]); Setup_003's wall is
+/// AS.2960's. The
+/// seed is the run's stream (`GUAC_TEST_STREAM`, else 5489). Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_way_to_the_bomb_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210 to the bomb",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_way_to_the_bomb_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let (run, _session, report) = driven(&mut stops, &named, &to_the_bomb());
+    assert_passed(&report, &named, &run);
+    let controller = run.placement("Setup_003_Controller");
+    assert_eq!(
+        run.vm.behaviour(controller),
+        Some("check 2nd trigger"),
+        "Setup_003's first trigger"
+    );
+    assert_eq!(global(&run, "Global_World_State"), Some(Value::Int(1)));
+    assert!(!run.vm.removed(run.placement(BOMB_WALL)), "the wall stands");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// A level-1 small figure in Eruptor's place: Cynder, the undead dragon.
+const CYNDER: Character = Character {
+    archive: "character/032_cynder.bld",
+    load_file: "032_Cynder",
+    toy: 32,
+};
+
+/// The three streams each kid fights Setup_002 on.
+const BOUT_STREAMS: [u32; 3] = [5489, 7, 1031];
+
+/// The mash kid's steps before his bout is called held.
+const MASH_CAP: u32 = 8000;
+
+/// How one kid's Setup_002 came out.
+#[derive(Debug)]
+struct Bout {
+    seed: u32,
+    won: bool,
+    died: bool,
+    /// His health as the fight starts, and when it ended.
+    start: Option<f32>,
+    left: Option<f32>,
+    steps: u32,
+}
+
+/// Setup_002's foes standing: the reveal's fire Chompy, the swappers' fire
+/// Chompies and the Tree Rex, each until it's taken off.
+fn setup_002_foes(run: &Run) -> usize {
+    let w = &guacamole::level_210::WAY_2;
+    let placed = w
+        .placements
+        .iter()
+        .filter(|n| !run.vm.removed(run.placement(n)))
+        .count();
+    let cloned = run
+        .world
+        .clones()
+        .into_iter()
+        .filter(|h| !run.world.removed(*h) && w.clones.contains(&run.world.name(*h).as_str()))
+        .count();
+    placed + cloned
+}
+
+/// openspec AS.2947: a kid's Setup_002, unfed. The way there is the driven
+/// list's ([`through_setup_002`] up to the fight, the card gate won and the
+/// fence broken); from the fight's start he has the health it left him. A
+/// driven kid is the driver's group leg with no food; a mash-only kid lets
+/// the stick go on the fight's ground and mashes South two steps in four.
+/// The bout ends on the last foe gone (a win) or his health at nothing (a
+/// death: his minion goes and no other joins on the bench).
+fn setup_002_bout(character: Option<Character>, mash: bool, seed: u32, test: &str) -> Bout {
+    let named = Named {
+        list: "210 to Setup_002's fight",
+        suite: "giants_level_210",
+        test,
+        seed,
+    };
+    let mut stops = Vec::new();
+    let mut legs = through_setup_002();
+    let fight = legs.pop().expect("Setup_002's leg");
+    assert_eq!(fight.name, "Setup_002");
+    // A kid walks there on Eruptor and puts the other figure on at the
+    // fight: Cynder's swings break none of the terrace's fences (AS.2953).
+    let with = Setup {
+        spare: character,
+        stream: Some(seed),
+        ..setup()
+    };
+    let (mut run, session, report) = driven_on(with, policy_210(), &mut stops, &named, &legs);
+    assert_passed(&report, &named, &run);
+    if character.is_some() {
+        run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..60 {
+            serve(&mut run, &mut session.borrow_mut());
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    let start = run.health();
+    let dead = |run: &Run| run.health().is_none_or(|h| h <= 0.0);
+    let mut steps = 0u32;
+    let mut seen = false;
+    if mash {
+        let mut up = 0u32;
+        for k in 0..MASH_CAP {
+            serve(&mut run, &mut session.borrow_mut());
+            up = answer_after(&mut run, up, 90);
+            let foes = setup_002_foes(&run);
+            seen |= foes > 0;
+            if dead(&run) || (seen && foes == 0 && k > 300) {
+                break;
+            }
+            step(
+                &mut run,
+                &mut stops,
+                Stick::new(0.0, 0.0),
+                [k % 4 < 2, false, false, false],
+            );
+            steps = k + 1;
+        }
+    } else {
+        let unfed = Policy {
+            health: Health::AsIs,
+            ..policy_210()
+        };
+        let report = play_with(
+            &mut run,
+            &mut stops,
+            &named,
+            &[fight],
+            unfed,
+            &mut |piece, run, stops| east_gate_piece(piece, run, stops, &session, seed),
+            &mut |run, _| serve(run, &mut session.borrow_mut()),
+        );
+        let leg = report.leg("Setup_002").expect("its leg");
+        println!("{test} {seed}: {:?}, fought {:?}", leg.outcome, leg.fought);
+        steps = leg.steps;
+        seen = !leg.fought.is_empty();
+    }
+    let died = dead(&run);
+    let won = !died && seen && setup_002_foes(&run) == 0;
+    assert!(stops.is_empty(), "{stops:#?}");
+    Bout {
+        seed,
+        won,
+        died,
+        start,
+        left: run.health(),
+        steps,
+    }
+}
+
+/// One kind of kid's bouts on every stream, printed, each ending won, dead
+/// or (a mash kid only, who never walks to the foes) held at the mash's cap
+/// with foes up.
+fn setup_002_kids(character: Option<Character>, mash: bool, test: &str) {
+    let bouts: Vec<Bout> = BOUT_STREAMS
+        .iter()
+        .map(|&seed| setup_002_bout(character, mash, seed, test))
+        .collect();
+    for b in &bouts {
+        let ended = if b.won {
+            "won"
+        } else if b.died {
+            "died"
+        } else {
+            "held, foes up"
+        };
+        println!(
+            "{test}: stream {} {ended} after {} steps, health {:?} -> {:?}",
+            b.seed, b.steps, b.start, b.left
+        );
+        assert!(
+            b.won || b.died || (mash && b.steps == MASH_CAP),
+            "a bout neither won, died nor held at the mash's cap: {b:?}"
+        );
+    }
+    println!(
+        "{test}: {} won, {} died, {} held of {}",
+        bouts.iter().filter(|b| b.won).count(),
+        bouts.iter().filter(|b| b.died).count(),
+        bouts.iter().filter(|b| !b.won && !b.died).count(),
+        bouts.len()
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_002_small_figure_driven() {
+    setup_002_kids(
+        Some(CYNDER),
+        false,
+        "drive_lists::level_210s_setup_002_small_figure_driven",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_002_small_figure_mashing() {
+    setup_002_kids(
+        Some(CYNDER),
+        true,
+        "drive_lists::level_210s_setup_002_small_figure_mashing",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_002_eruptor_driven() {
+    setup_002_kids(
+        None,
+        false,
+        "drive_lists::level_210s_setup_002_eruptor_driven",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_002_eruptor_mashing() {
+    setup_002_kids(
+        None,
+        true,
+        "drive_lists::level_210s_setup_002_eruptor_mashing",
+    );
+}
+
+/// Past the east gate with the fire Chompy's reveal met by `piece` ("reveal
+/// played" or "reveal skipped"), then Setup_002's fence and fight as
+/// [`through_setup_002`] has them.
+fn reveal_then_setup_002(piece: &'static str) -> Vec<Leg> {
+    let mut legs = to_the_east_gate();
+    let after = through_setup_002();
+    let fence = after
+        .iter()
+        .position(|l| l.name == "Setup_002's fence")
+        .expect("the fence's leg");
+    // The piece reaches only once the scene was up (a custom piece's steps
+    // aren't the driver's to see scenes in, so no `must` here).
+    legs.push(Leg::custom("the fire Chompy's reveal", piece, 4000));
+    legs.extend(after.into_iter().skip(fence));
+    legs
+}
+
+/// openspec AS.2947: the fire Chompy's reveal played to its end, how long it
+/// holds him (the length the skip is measured against), and Setup_002 won
+/// after it. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_fire_chompy_reveal_played_hands_over() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210's reveal played",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_fire_chompy_reveal_played_hands_over",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let (run, _session, report) =
+        driven(&mut stops, &named, &reveal_then_setup_002("reveal played"));
+    assert_passed(&report, &named, &run);
+    let reveal = report.leg("the fire Chompy's reveal").expect("its leg");
+    println!("played: {} steps", reveal.steps);
+    assert!(reveal.steps > PLAYED_REVEAL_AT_LEAST, "{}", reveal.steps);
+    assert!(
+        run.vm.removed(run.placement(REVEAL_CHOMPY)),
+        "the reveal's Chompy left standing"
+    );
+    assert!(!report.leg("Setup_002").expect("its leg").fought.is_empty());
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// The reveal's own fire Chompy, the one its scene sends to its death.
+const REVEAL_CHOMPY: &str = "Enemy_Chompy_Fire(1)";
+
+/// openspec AS.2947, AS.2954: the fire Chompy's reveal skipped by Triangle
+/// (its `skippable` 1) ends long before the played one, but its last
+/// sequence (the scene's Chompy sent to `EnemySystem_State_Death`) is
+/// skipped with it: that Chompy stands `disabled` 5 m over Setup_002's
+/// ground for good and the fight never ends, where the played reveal takes
+/// it off. What the original's skip does with it is AS.2954's question; this
+/// pins what a kid meets until it's answered. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_fire_chompy_reveal_skipped_leaves_its_chompy() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210's reveal skipped",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_fire_chompy_reveal_skipped_leaves_its_chompy",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let (run, _session, report) =
+        driven(&mut stops, &named, &reveal_then_setup_002("reveal skipped"));
+    let reveal = report.leg("the fire Chompy's reveal").expect("its leg");
+    println!("skipped: {} steps", reveal.steps);
+    assert!(
+        matches!(reveal.outcome, Outcome::Reached { .. }),
+        "{}",
+        reveal.outcome
+    );
+    assert!(reveal.steps < SKIPPED_REVEAL_AT_MOST, "{}", reveal.steps);
+    let fight = report.leg("Setup_002").expect("its leg");
+    println!("Setup_002 after the skip: {}", fight.outcome);
+    assert!(
+        !matches!(fight.outcome, Outcome::Reached { .. }),
+        "Setup_002 won after a skip: AS.2954 is answered, flip this test"
+    );
+    let chompy = run.placement(REVEAL_CHOMPY);
+    assert!(!run.vm.removed(chompy), "the reveal's Chompy taken off");
+    assert_eq!(run.vm.behaviour(chompy), Some("disabled"));
+    assert!(stops.is_empty(), "{stops:#?}");
 }

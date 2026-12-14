@@ -98,9 +98,17 @@ pub const POST_SCRIPTS: [&str; 3] = [
 ];
 
 /// The ripple a post's swap clones over the swapped things (its template's
-/// script is level 36's, `Test_ghost_world_effect.ai`), and the village's
-/// manager (`Village_1_Manager.ai`), which the first post tells as it swaps.
-pub const POST: [&str; 2] = ["Ghost_Effect_Ripple", "Village_Manager"];
+/// script is level 36's, `Test_ghost_world_effect.ai`), the village's
+/// manager (`Village_1_Manager.ai`), which the first post tells as it swaps,
+/// and the ring every later post's swap clones at the hero who swapped
+/// (openspec AS.2930: `WorldSwapper.ai` calls the boss scripts' shared
+/// `Switch Bullet - Switch`, whose ring, `112_TitanLife_warpRing.ai`, grows
+/// for half a second, fades and removes itself).
+pub const POST: [&str; 3] = [
+    "Ghost_Effect_Ripple",
+    "Village_Manager",
+    "112_Hammerfist_warpRing(1)",
+];
 
 /// Setup_001's controller, the villager its scene clones from
 /// `Setup_001_CS_Livingston(1)`, the mayor it reads through the fight
@@ -131,23 +139,106 @@ pub const WAY: Encounter = Encounter {
     steered: &[],
 };
 
-/// [`POST`], [`SETUP_1`] and [`SHOP`] on 210 alone.
+/// The east gate's second key's guard (openspec AS.2856): the gate
+/// (`Door_Template_Skylanders_2(1)`, id 2) takes two keys, the terrace's and
+/// the one `Key Spawner(5)` puts in house Left_3's room behind a spike gate
+/// whose open set is the watcher alone. The watcher (`CardGateWatcher.ai`)
+/// removes itself once this card player's `win val` reads 1, a won game.
+/// Listed as 205's card players are: a build without `played-card-games`
+/// tells a yes the game quit, so the gate stays shut there.
+pub const CARD_GATE: [&str; 2] = ["CardGame_Template(1)", "GateWatcher"];
+
+/// Setup_002 past the east gate (openspec AS.2946): its controller, which
+/// waits on the gate's `door is open` and wakes its trigger, and the fire
+/// Chompy's reveal (`IGC_Fire_Chompy_Reveal_210.ai`), which plays in the
+/// flat world once the trigger is awake.
+pub const SETUP_2: [&str; 2] = ["Setup_002_Controller", "IGC_Fire_Chompy"];
+
+/// Setup_002's foes, walked: the fire Chompy its reveal shows, then the
+/// clones its swappers spawn, the Tree Rex's ranged attack's clone
+/// (`TreeRex_special_homing_actor`) steered, as 209's.
+pub const WAY_2: Encounter = Encounter {
+    level: LEVEL,
+    placements: &["Enemy_Chompy_Fire(1)"],
+    clones: &["Enemy_Chompy_Fire", "Enemy_TreeRex"],
+    steered: &["TreeRex_special_homing_actor"],
+};
+
+/// Setup_003 past Setup_002 (openspec AS.2948): its controller, which has
+/// no scene: its first trigger wakes its first Chompies, its second wakes
+/// its second group and sends a Tree Rex's swapper to its place, and it
+/// ends once every one of its swappers is gone.
+pub const SETUP_3: [&str; 1] = ["Setup_003_Controller"];
+
+/// [`POST`], [`SETUP_1`], [`SHOP`], [`CARD_GATE`], [`SETUP_2`] and
+/// [`SETUP_3`] on 210 alone.
 pub fn first_stretch(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     POST.iter()
         .chain(&SETUP_1)
         .chain(&SHOP)
+        .chain(&CARD_GATE)
+        .chain(&SETUP_2)
+        .chain(&SETUP_3)
         .copied()
         .filter(move |_| on)
 }
 
-/// [`OPENING_SCRIPTS`], [`ROOM_SCRIPTS`] and [`POST_SCRIPTS`] on 210 alone.
+/// Setup_003's bomb wall (openspec AS.2948), by its scripts' paths: the
+/// stone wall across the way to its first Chompies (`Stonewall_210.ai`,
+/// unkillable, broken only by a rolling bomb or the rolling cage), the bomb
+/// spawners, the rolling bombs (the flat world's) and cage (the real
+/// world's) and the bombs' burn marks, the magnets that pull a
+/// bomb, the zones that end one and the camera's turn once one is taken.
+pub const BOMB_SCRIPTS: [&str; 10] = [
+    "Level_210/Scripts/Stonewall_210.ai",
+    "Includes/GameElement_StoneWall/Scripts/StoneWall_Piece.ai",
+    "Level_040/scripts/Bomb_Spawner.ai",
+    "Level_210/Scripts/Bomb_Spawner.ai",
+    "Level_210/Scripts/Rolling_Bomb.ai",
+    "Level_210/Scripts/210_Rolling_Ball.ai",
+    "Level_210/Scripts/210_RollingBomb_Burnmark.ai",
+    "Level_210/Scripts/Bomb_Magnet.ai",
+    "Level_210/Scripts/Bomb_Destroy_Zone.ai",
+    "Level_210/Scripts/Rotate_Post_Bomb.ai",
+];
+
+/// The level's zone switches, by their scripts' paths (openspec AS.2948):
+/// the opening takes the water tower's zone (`Zone_2_WaterTower`, the bomb
+/// puzzle's spawner, magnets and zones among it) off, and the switch past
+/// Setup_002 (`Turn_on_Zone_2`, (107.8, -15.5, -226.9)) puts it back; the
+/// one by Setup_003's first trigger lets the first village's zone go, the
+/// lower area's switch puts that zone back, and the first village's own
+/// puts it back and takes the tower and crushers off.
+pub const ZONE_SCRIPTS: [&str; 4] = [
+    "Level_210/Scripts/Turn_on_zone_2.ai",
+    "Level_210/Scripts/Turn_Off_Zone_1.ai",
+    "Level_210/Scripts/Turn_on_zone_3.ai",
+    "Level_210/Scripts/Turn_on_Zone_1.ai",
+];
+
+/// What the water tower's zone wakes on the way to the bombs (openspec
+/// AS.2948), by its scripts' paths: the guide's hints the first village's
+/// switch wakes (`Passive_Hints.ai`) and the lift down to the crushers'
+/// pit with its other world's dead lift, the pair its swapper clones
+/// (`Elevator.ai`, `Elevator_Wall.ai`).
+pub const TOWER_SCRIPTS: [&str; 3] = [
+    "Level_210/Scripts/Passive_Hints.ai",
+    "Level_210/Scripts/Elevator.ai",
+    "Level_210/Scripts/Elevator_Wall.ai",
+];
+
+/// [`OPENING_SCRIPTS`], [`ROOM_SCRIPTS`], [`POST_SCRIPTS`],
+/// [`BOMB_SCRIPTS`], [`ZONE_SCRIPTS`] and [`TOWER_SCRIPTS`] on 210 alone.
 pub fn own_scripts(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     OPENING_SCRIPTS
         .iter()
         .chain(&ROOM_SCRIPTS)
         .chain(&POST_SCRIPTS)
+        .chain(&BOMB_SCRIPTS)
+        .chain(&ZONE_SCRIPTS)
+        .chain(&TOWER_SCRIPTS)
         .copied()
         .filter(move |_| on)
 }
@@ -166,24 +257,19 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.2849",
     },
     crate::off_list::Excused {
-        what: "CardGame_Template(1)",
-        why: "a card player in a house, not on 210's list",
-        owner: "AS.2853",
-    },
-    crate::off_list::Excused {
         what: "CardGame_Template(2)",
         why: "a card player in a house, not on 210's list",
-        owner: "AS.2853",
-    },
-    crate::off_list::Excused {
-        what: "GateWatcher",
-        why: "the card gate's watcher, its card players not on 210's list",
         owner: "AS.2853",
     },
     crate::off_list::Excused {
         what: "Lock_Template(1)",
         why: "a lock in a house, not played on 210",
         owner: "AS.2853",
+    },
+    crate::off_list::Excused {
+        what: "Switch Bullet Overseer",
+        why: "a post's swap clones it: for 4 s it recolours the boss arena's bullets, none outside it",
+        owner: "AS.2852",
     },
     crate::off_list::Excused {
         what: "Spyro_LevelInitializer",
@@ -213,11 +299,21 @@ mod tests {
         assert_eq!(opening(LEVEL).collect::<Vec<_>>(), OPENING);
         assert_eq!(
             first_stretch(LEVEL).count(),
-            POST.len() + SETUP_1.len() + SHOP.len()
+            POST.len()
+                + SETUP_1.len()
+                + SHOP.len()
+                + CARD_GATE.len()
+                + SETUP_2.len()
+                + SETUP_3.len()
         );
         assert_eq!(
             own_scripts(LEVEL).count(),
-            OPENING_SCRIPTS.len() + ROOM_SCRIPTS.len() + POST_SCRIPTS.len()
+            OPENING_SCRIPTS.len()
+                + ROOM_SCRIPTS.len()
+                + POST_SCRIPTS.len()
+                + BOMB_SCRIPTS.len()
+                + ZONE_SCRIPTS.len()
+                + TOWER_SCRIPTS.len()
         );
         for other in ["level_209_giantrobot", "level_214_tutotial_2", "level_201"] {
             assert_eq!(opening(other).count(), 0, "{other}");

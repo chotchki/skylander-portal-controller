@@ -44,6 +44,7 @@ pub mod off_list;
 pub mod on_screen;
 pub mod particles;
 pub mod picks;
+pub mod placement_states;
 pub mod played_levels;
 pub mod player_loop;
 pub mod prompt;
