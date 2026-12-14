@@ -60,7 +60,7 @@ const WAY: [(&str, &str); 18] = [
     ),
     (
         "down to the push blocks",
-        "w 90 -132; w 85.8 -131.8; w 81.8 -131.8; w 77.8 -131.8; w 76.2 -134.2; w 76.2 -138.2; w 76.2 -142.2; w 76.2 -146.2; w 76.2 -150.2; w 76.2 -150.8; s 60; f 40 3000; w 76.1 -150.9; w 76.2 -155.2; w 76.2 -159.2; w 76.2 -163.2; w 76.8 -164.8; s 60; f 40 3000; w 69.3 -153.7; w 76.8 -169.2; w 74.2 -170.8; w 72.8 -173.2; w 68.8 -173.2; w 64.8 -173.2; w 60.8 -173.2; w 59.8 -170.2; w 59.8 -166.2; w 59.8 -162.2; w 59.8 -158.2; w 59.8 -154.2; w 59.8 -150.2; w 59.8 -148.8; s 60; f 40 2000; w 53.9 -147.9",
+        "w 90 -132; w 85.8 -131.8; w 81.8 -131.8; w 77.8 -131.8; w 76.2 -134.2; w 76.2 -138.2; w 76.2 -142.2; w 76.2 -146.2; w 76.2 -150.2; w 76.2 -150.8; s 60; f 40 3000; w 76.1 -150.9; w 76.2 -155.2; w 76.2 -159.2; w 76.2 -163.2; w 76.8 -164.8; s 60; f 40 3000; w 69.3 -153.7; w 76.8 -169.2; w 74.2 -170.8; w 72.8 -173.2; w 68.8 -173.2; w 64.8 -173.2; w 60.8 -173.2; w 59.8 -170.2; w 59.8 -166.2; w 59.8 -162.2; w 59.8 -158.2; w 59.8 -154.2; w 59.8 -150.2; w 59.8 -148.8; s 60; f 15 2000; w 53.9 -147.9",
     ),
     (
         "the push blocks, the practice pit and its waves",
@@ -484,10 +484,12 @@ impl Walker {
     }
 
     /// Walked to within 1 m of `to`, his first attack every 7 steps while
-    /// he's been held up half a second; false if 2400 steps don't get him
-    /// there.
+    /// he's been held up half a second, and a step aside (a side at a time)
+    /// once 5 s get him no nearer, as a hand goes round what the line runs
+    /// into (a fight that ends off the recorded spot leaves the walk on from
+    /// it across a wall); false if 2400 steps don't get him there.
     fn walk(&mut self, to: [f32; 2]) -> bool {
-        let (mut best, mut since) = (f32::MAX, 0u32);
+        let (mut best, mut since, mut side) = (f32::MAX, 0u32, 1.0f32);
         for k in 0..2400u32 {
             let at = self.run.hero().pivot;
             let d = (to[0] - at.x).hypot(to[1] - at.z);
@@ -498,6 +500,16 @@ impl Walker {
                 (best, since) = (d, 0);
             } else {
                 since += 1;
+            }
+            if since > 300 {
+                let (dx, dz) = ((to[0] - at.x) / d, (to[1] - at.z) / d);
+                let aside = [at.x - dz * side * 4.0, at.z + dx * side * 4.0];
+                for _ in 0..40 {
+                    let stick = self.toward(aside, 1.0);
+                    self.step(stick, [false; 4]);
+                }
+                (best, since, side) = (f32::MAX, 0, -side);
+                continue;
             }
             let stick = self.toward(to, 1.0);
             self.step(stick, [since > 30 && k % 7 == 0, false, false, false]);
@@ -606,6 +618,10 @@ impl Walker {
 
     fn fight_for(&mut self, reach: f32, n: u32, trail: &mut Vec<[f32; 2]>) {
         let (mut pressed, mut idle) = (0u32, 0u32);
+        // Where a chase last got anywhere, and the side it steps to next
+        // when it doesn't: a straight line at a foe across a wall holds him
+        // still (the plateau's at (120.5, -143.3)).
+        let (mut moved, mut side) = ((self.run.hero().pivot, 0u32), 1.0f32);
         for k in 0..n {
             let me = self.run.hero().pivot;
             if k % 15 == 0 {
@@ -650,6 +666,21 @@ impl Walker {
                     self.step(stick, [false; 4]);
                 }
                 pressed = 0;
+                continue;
+            }
+            if far <= 2.5 || me.distance(moved.0) > 0.5 {
+                moved = (me, k);
+            } else if k - moved.1 > 90 {
+                // Chased 1.5 s without getting anywhere: stepped aside,
+                // square to the line at him, a side at a time.
+                let (dx, dz) = ((near.x - me.x) / far, (near.z - me.z) / far);
+                let aside = [me.x - dz * side * 6.0, me.z + dx * side * 6.0];
+                for _ in 0..45 {
+                    let stick = self.toward(aside, 1.0);
+                    self.step(stick, [false; 4]);
+                }
+                side = -side;
+                moved = (self.run.hero().pivot, k);
                 continue;
             }
             let stick = self.toward([near.x, near.z], if far > 2.5 { 1.0 } else { 0.35 });
