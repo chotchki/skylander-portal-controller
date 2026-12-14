@@ -256,8 +256,9 @@ pub fn way_from(
 /// Where an [`Way::Exit`] chain from `start` ends: the trips it passes
 /// through in order, `Ok` when the last one [`Way::leaves`], `Err` when it
 /// comes to a trip that doesn't (stuck, unclosed, held, inert, no trip of
-/// that name) or round to one it passed (a ring of landings that only lead
-/// to each other).
+/// that name) or round to one it passed other than `start` (a ring he can't
+/// leave). Round to `start` itself is a way back: the ring ends at the
+/// launch he left from.
 pub fn exit_ends(ways: &[(String, Way)], start: &str) -> Result<Vec<String>, Vec<String>> {
     let mut chain = vec![start.to_string()];
     let mut at = start.to_string();
@@ -268,6 +269,12 @@ pub fn exit_ends(ways: &[(String, Way)], start: &str) -> Result<Vec<String>, Vec
         match way {
             w if w.leaves() => return Ok(chain),
             Way::Exit(next) => {
+                // Round to the trip it started from: he rides back to that
+                // trip's own launch, the ground he walked to it on.
+                if *next == start {
+                    chain.push(next.clone());
+                    return Ok(chain);
+                }
                 if chain.contains(next) {
                     chain.push(next.clone());
                     return Err(chain);
