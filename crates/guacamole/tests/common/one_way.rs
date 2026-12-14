@@ -2,12 +2,12 @@
 //! and the level tests that ride a pad only a fight wakes (AS.3042): the
 //! walkable ground from a landing and what it says about the way out.
 //!
-//! A landing leaves when its flood comes back to where he left ([`Way::Back`]),
-//! reaches the ground he joined the level on ([`Way::Joined`]), or holds
-//! another running teleporter start or jump pad ([`Way::Exit`]), whose own
-//! trip must then leave the same way ([`exit_ends`]). A flood that fills
-//! [`CAP`] cells and reaches none of those is [`Way::Unclosed`]: big ground
-//! nothing here proves joins the level (openspec AS.3110's reading).
+//! A landing leaves when its flood comes back to where he left ([`Way::Back`])
+//! or holds another running teleporter start or jump pad ([`Way::Exit`]),
+//! whose own trip must then leave ([`exit_ends`]). A flood that fills [`CAP`]
+//! cells reaching neither is [`Way::Unclosed`]: big ground, but nothing here
+//! proves it joins the level (openspec AS.3110; the 4,000-cell "open" it
+//! replaces passed 208's late pads with their launches hidden).
 //!
 //! What the flood treats as passable: a brick wall whose script runs and
 //! the bricks it lays, since a kid beats them; every other solid as the
@@ -45,8 +45,6 @@ const FOOT_GAP: f32 = 0.45;
 pub enum Way {
     /// The flood walked back to where he left.
     Back,
-    /// The flood reached the ground he joined the level on.
-    Joined,
     /// Another running start or pad to leave by; it passes only if that
     /// one's own trip leaves ([`exit_ends`]).
     Exit(String),
@@ -70,10 +68,7 @@ pub enum Way {
 impl Way {
     /// Whether this way leaves on its own, with no other trip to follow.
     pub fn leaves(&self) -> bool {
-        matches!(
-            self,
-            Way::Back | Way::Joined | Way::WalkedBack(_) | Way::Walked(_)
-        )
+        matches!(self, Way::Back | Way::WalkedBack(_) | Way::Walked(_))
     }
 }
 
@@ -209,35 +204,15 @@ pub fn flood(run: &Run, from: Vec3, through: &[BodyId], cap: usize) -> Vec<Vec3>
     cells
 }
 
-/// The ground he joined on: the cells of the flood from where he stood
-/// free after the join, by [`key`].
-pub fn home(run: &Run, joined_at: Vec3) -> HashSet<(i32, i32, i32)> {
-    flood(run, joined_at, &beatable(run), CAP)
-        .into_iter()
-        .map(key)
-        .collect()
-}
-
-/// How `landed` leaves: back to `from`, onto the ground he joined on
-/// (`home`), or by another running start or pad (`exits`, the one ridden
-/// aside); else unclosed at the cap or stuck.
-pub fn way_from(
-    run: &Run,
-    landed: Vec3,
-    from: Vec3,
-    pad: &str,
-    exits: &[(String, Vec3)],
-    home: &HashSet<(i32, i32, i32)>,
-) -> Way {
+/// How `landed` leaves: back to `from`, or by another running start or pad
+/// (`exits`, the one ridden aside); else unclosed at the cap or stuck.
+pub fn way_from(run: &Run, landed: Vec3, from: Vec3, pad: &str, exits: &[(String, Vec3)]) -> Way {
     let cells = flood(run, landed, &beatable(run), CAP);
     if cells
         .iter()
         .any(|c| flat(*c, from) < BACK && (c.y - from.y).abs() < BACK)
     {
         return Way::Back;
-    }
-    if cells.iter().any(|c| home.contains(&key(*c))) {
-        return Way::Joined;
     }
     for (name, at) in exits.iter().filter(|(n, _)| n != pad) {
         if cells

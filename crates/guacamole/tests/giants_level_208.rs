@@ -2440,17 +2440,13 @@ fn key_held(run: &Run) -> bool {
 }
 
 /// openspec AS.3042: a pad only a fight wakes, its landing held to the
-/// one-way rule (`common::one_way`, AS.3038's flood): back to the pad, onto
-/// the ground the intro hands him (from [`HAND_OVER`]), or to another
-/// running start or pad. Read right after the landing, as he stands there.
+/// one-way rule (`common::one_way`, AS.3038's flood): back to the pad, or
+/// to another running start or pad, whose own landing the caller holds to
+/// the rule. Read right after the landing, as he stands there.
 fn way_back(run: &Run, pad: &str, landed: Vec3) -> Way {
     let from = run.at(pad);
-    let home = one_way::home(run, HAND_OVER);
-    let way = one_way::way_from(run, landed, from, pad, &one_way::exits(run), &home);
-    println!(
-        "WAY {pad}: landed {landed}, its ground's home {} cells, {way:?}",
-        home.len()
-    );
+    let way = one_way::way_from(run, landed, from, pad, &one_way::exits(run));
+    println!("WAY {pad}: landed {landed}, {way:?}");
     way
 }
 

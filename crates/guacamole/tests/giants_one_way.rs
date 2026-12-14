@@ -2,13 +2,15 @@
 //! pad on each landed level, ridden or read to where it sets a hero down,
 //! and from that landing a walk back to the level's own ground. A landing
 //! has a way back when the walkable ground flooded from it
-//! (`common::one_way`) comes back to where he left, reaches the ground he
-//! joined the level on, or holds another running teleporter start or jump
-//! pad whose own trip leaves (followed onward: round to the trip it began
-//! with is a way back, a ring short of it fails, AS.3110); where the flood closes, a full stick
-//! on eight headings from the landing has the last word, passing if one
-//! walks him onto ground the launch point's flood reaches. A flood that
-//! fills its cap and reaches none of those fails too. Found at chotchki's
+//! (`common::one_way`) comes back to where he left, or holds another
+//! running teleporter start or jump pad whose own trip leaves (followed
+//! onward: round to the trip it began with is a way back, a ring short of
+//! it fails, AS.3110); where the flood closes, a full stick on eight
+//! headings from the landing has the last word, passing if one walks him
+//! onto ground the launch point's flood reaches. A landing a named level
+//! test walks a kid on from passes by that test (`WALKED`), and one with
+//! no proof either way is excused under its box (`UNPROVEN`); anything
+//! else fails, a flood that fills its cap included. Found at chotchki's
 //! 2026-12-13 playtest: 208's ship part's ledge, where an end is only a
 //! place to land and the way down was a brick wall that couldn't be beaten
 //! off the listing (AS.3035).
@@ -28,7 +30,7 @@ use guac_script::Mode;
 use guacamole::script_engine::Pad;
 
 use common::one_way::{
-    CAP, JUMP_PAD, TELEPORTER, Way, beatable, exit_ends, flood, home, running, way_from,
+    CAP, JUMP_PAD, TELEPORTER, Way, beatable, exit_ends, flood, running, way_from,
 };
 use common::*;
 
@@ -267,9 +269,6 @@ fn no_one_way_trips(level: &str) -> Vec<Trip> {
     let teleporters = running(&run, TELEPORTER);
     let pads = running(&run, JUMP_PAD);
     let exits = common::one_way::exits(&run);
-    let joined_at = run.hero().pivot;
-    let home = home(&run, joined_at);
-    println!("joined at {joined_at}, its ground {} cells", home.len());
     let mut trips = Vec::new();
     // The pads first, from the level as he joined it: after a teleporter
     // ride 203's `PvP_JumpPad_behind_start_hidden` no longer throws, and a
@@ -283,7 +282,7 @@ fn no_one_way_trips(level: &str) -> Vec<Trip> {
             Ok(l) => (
                 Some(l),
                 walked(level, pad)
-                    .map_or_else(|| way_from(&run, l, from, pad, &exits, &home), Way::Walked),
+                    .map_or_else(|| way_from(&run, l, from, pad, &exits), Way::Walked),
             ),
         };
         let way = walked_back(&mut run, &mut stops, way, landed, from);
@@ -316,7 +315,7 @@ fn no_one_way_trips(level: &str) -> Vec<Trip> {
                 }
                 let way = match walked(level, start) {
                     Some(t) => Way::Walked(t),
-                    None => way_from(&run, landed, from, start, &exits, &home),
+                    None => way_from(&run, landed, from, start, &exits),
                 };
                 let way = walked_back(&mut run, &mut stops, way, Some(landed), from);
                 Trip {
@@ -339,36 +338,44 @@ fn no_one_way_trips(level: &str) -> Vec<Trip> {
         .iter()
         .map(|t| (t.pad.clone(), t.way.clone()))
         .collect();
-    let unproven = |t: &Trip| UNPROVEN.iter().find(|(l, p, _)| *l == level && *p == t.pad);
-    let stuck: Vec<(&Trip, Option<Vec<String>>)> = trips
-        .iter()
-        .filter_map(|t| match &t.way {
-            _ if unproven(t).is_some() => {
-                assert!(
-                    matches!(t.way, Way::Stuck(_) | Way::Unclosed(_)),
-                    "{level}: {} now leaves ({:?}): take it off UNPROVEN",
-                    t.pad,
-                    t.way
-                );
-                println!("UNPROVEN {level}\t{}\t{:?}", t.pad, unproven(t));
-                None
-            }
-            Way::Stuck(_) | Way::Unclosed(_) => Some((t, None)),
-            Way::Held if held_at_join.is_none() => Some((t, None)),
-            Way::Exit(_) => match exit_ends(&ways, &t.pad) {
-                Ok(chain) => {
-                    println!("EXIT {level}\t{}\t{chain:?}", t.pad);
-                    None
-                }
-                Err(chain) => Some((t, Some(chain))),
-            },
-            _ => None,
-        })
-        .collect();
-    assert!(stuck.is_empty(), "{level}: one-way trips {stuck:#?}");
+    let mut failed = Vec::new();
+    for t in &trips {
+        let unproven = UNPROVEN.iter().any(|(l, p, _)| *l == level && *p == t.pad);
+        match verdict(&t.pad, &t.way, &ways, held_at_join.is_some(), unproven) {
+            Ok(why) => println!("PASS {level}\t{}\t{why}", t.pad),
+            Err(why) => failed.push((t, why)),
+        }
+    }
+    assert!(failed.is_empty(), "{level}: one-way trips {failed:#?}");
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
     trips
+}
+
+/// What one trip's way says once every trip of its level is read: `Ok`
+/// with what it passed by, `Err` with why it's a one-way trip. `held_ok`:
+/// the level is on [`HELD_AT_JOIN`]; `unproven`: the trip is on
+/// [`UNPROVEN`], which passes it only while it still fails.
+fn verdict(
+    pad: &str,
+    way: &Way,
+    ways: &[(String, Way)],
+    held_ok: bool,
+    unproven: bool,
+) -> Result<String, String> {
+    let closed = matches!(way, Way::Stuck(_) | Way::Unclosed(_));
+    match way {
+        _ if unproven && closed => Ok(format!("unproven, under its box: {way:?}")),
+        _ if unproven => Err(format!("now leaves ({way:?}): take it off UNPROVEN")),
+        Way::Stuck(_) | Way::Unclosed(_) => Err(format!("{way:?}")),
+        Way::Held if held_ok => Ok("held at the join, excused".into()),
+        Way::Held => Err("never free to ride it".into()),
+        Way::Exit(_) => exit_ends(ways, pad)
+            .map(|chain| format!("by {chain:?}"))
+            .map_err(|chain| format!("its exits end nowhere that leaves: {chain:?}")),
+        Way::Inert(why) => Ok(format!("not ridden: {why}")),
+        Way::Back | Way::WalkedBack(_) | Way::Walked(_) => Ok(format!("{way:?}")),
+    }
 }
 
 /// The pads a level runs that its test must find: what it rides, so a level
@@ -532,7 +539,7 @@ fn an_exit_passes_only_where_its_chain_leaves() {
         ("k", Way::Exit("l".into())),
         ("l", Way::Unclosed(20_000)),
         ("m", Way::Exit("n".into())),
-        ("n", Way::Joined),
+        ("n", Way::WalkedBack(45.0)),
         ("o", Way::Exit("p".into())),
         ("p", Way::Exit("q".into())),
         ("q", Way::Exit("p".into())),
@@ -549,4 +556,35 @@ fn an_exit_passes_only_where_its_chain_leaves() {
     assert_eq!(exit_ends(&ways, "i"), Err(s(&["i", "j"])));
     assert_eq!(exit_ends(&ways, "k"), Err(s(&["k", "l"])));
     assert_eq!(exit_ends(&ways, "m"), Ok(s(&["m", "n"])));
+}
+
+/// The suite's verdict (openspec AS.3110), no disc: what passes and what
+/// fails, the excuses held to their causes.
+#[test]
+fn a_trips_verdict_says_what_it_means() {
+    let ways: Vec<(String, Way)> = [
+        ("a", Way::Exit("b".into())),
+        ("b", Way::Back),
+        ("c", Way::Exit("d".into())),
+        ("d", Way::Unclosed(20_000)),
+    ]
+    .into_iter()
+    .map(|(n, w)| (n.to_string(), w))
+    .collect();
+    let v = |pad: &str, way: Way, held_ok: bool, unproven: bool| {
+        verdict(pad, &way, &ways, held_ok, unproven).is_ok()
+    };
+    assert!(v("x", Way::Back, false, false));
+    assert!(v("x", Way::WalkedBack(90.0), false, false));
+    assert!(v("x", Way::Walked("a test"), false, false));
+    assert!(!v("x", Way::Stuck(400), false, false));
+    assert!(!v("x", Way::Unclosed(20_000), false, false));
+    assert!(v("x", Way::Unclosed(20_000), false, true));
+    assert!(v("x", Way::Stuck(4_316), false, true));
+    assert!(!v("x", Way::Back, false, true));
+    assert!(!v("x", Way::Held, false, false));
+    assert!(v("x", Way::Held, true, false));
+    assert!(v("a", Way::Exit("b".into()), false, false));
+    assert!(!v("c", Way::Exit("d".into()), false, false));
+    assert!(v("x", Way::Inert("didn't throw him here"), false, false));
 }
