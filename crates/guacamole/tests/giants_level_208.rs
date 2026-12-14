@@ -310,6 +310,7 @@ fn walk_out(run: &mut Run, stops: &mut Vec<String>, cap: u32) -> WalkedOut {
         ..WalkedOut::default()
     };
     let start = run.steps;
+    let (mut last, mut since) = (run.hero().pivot, 0u32);
     while run.steps < start + cap {
         if out.trigger_off.is_none() && behaviour(run, TRIGGER) == "removed" {
             out.trigger_off = Some(run.steps);
@@ -353,11 +354,19 @@ fn walk_out(run: &mut Run, stops: &mut Vec<String>, cap: u32) -> WalkedOut {
         run.bench.hold_view = true;
         let swing = standing && flat(me, wall) < 8.0 && run.steps.is_multiple_of(20);
         out.swings += u32::from(swing);
+        // Held a second where he stands (a Chompy idle across the way, as
+        // the session's rolls stand them), he hits what holds him.
+        if me.distance(last) > 0.05 {
+            (last, since) = (me, 0);
+        } else {
+            since += 1;
+        }
+        let stuck = since > 60 && run.steps.is_multiple_of(20);
         step(
             run,
             stops,
             Stick::new(0.0, 1.0),
-            [swing, false, false, false],
+            [swing || stuck, false, false, false],
         );
     }
     out
