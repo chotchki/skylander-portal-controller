@@ -3751,6 +3751,127 @@ fn the_board_won_named(
     Some(way.len())
 }
 
+/// Beside `lock_name`, standing on ground he was put on within 4 m of it
+/// across and up or down
+/// and turned to it: attack mashed (pressed 4 steps in 8) for 600 steps
+/// with no bomb shaken off, then the talk button pressed every 20 steps.
+/// The steps a board stood up while he mashed, and the step of the talk's
+/// board (None when no board came up in 300 steps of talk).
+fn mashed_beside_then_talked(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    lock_name: &str,
+) -> (u32, Option<u32>) {
+    let at = run.at(lock_name);
+    let lock = run.placed(lock_name).0;
+    let mut stood = None;
+    for (dx, dz) in [(3.0, 0.0), (-3.0, 0.0), (0.0, 3.0), (0.0, -3.0)] {
+        run.put(at + Vec3::new(dx, 0.5, dz), 0.0);
+        for _ in 0..30 {
+            still(run, stops, [false; 4]);
+        }
+        let me = run.hero().pivot;
+        println!("{lock_name}: put {dx} {dz} off, stands at {me}");
+        if flat(me, at) < 4.0 && (me.y - at.y).abs() < 4.0 && !run.hero().hung {
+            stood = Some(me);
+            break;
+        }
+    }
+    let me = stood.unwrap_or_else(|| panic!("no ground beside {lock_name} at {at}"));
+    let full = run.health().unwrap_or(0.0);
+    println!(
+        "{lock_name}: he stands {:.2} m off at {me}, the lock {}",
+        flat(me, at),
+        behaviour(run, lock_name)
+    );
+    let up = |run: &Run| {
+        run.world
+            .lock_puzzles
+            .live
+            .as_ref()
+            .is_some_and(|l| l.lock == Some(lock))
+    };
+    let mut mashed_up = 0;
+    LET_BOMBS_BLOW.set(true);
+    for k in 0..600u32 {
+        run.bench.view = heading_to(run.hero().pivot, at);
+        run.bench.hold_view = true;
+        if k % 60 == 0 && run.health().is_some_and(|h| h < full) {
+            common::drive::set_health(run, full);
+        }
+        step(
+            run,
+            stops,
+            Stick::new(0.0, 0.0),
+            Stick::new(0.0, 0.0),
+            [k % 8 < 4, false, false, false],
+        );
+        mashed_up += u32::from(up(run));
+    }
+    let mut talked = None;
+    for k in 0..300u32 {
+        run.bench.view = heading_to(run.hero().pivot, at);
+        run.bench.hold_view = true;
+        step(
+            run,
+            stops,
+            Stick::new(0.0, 0.0),
+            Stick::new(0.0, 0.0),
+            [false, false, false, k % 20 == 0],
+        );
+        if up(run) {
+            talked = Some(k);
+            break;
+        }
+    }
+    LET_BOMBS_BLOW.set(false);
+    if talked.is_some() {
+        for _ in 0..600u32 {
+            if run.world.lock_puzzles.live.is_none() {
+                break;
+            }
+            run.world
+                .lock_puzzles
+                .press(guacamole::lock_puzzle::Press::Back);
+            still(run, stops, [false; 4]);
+        }
+        assert!(
+            run.world.lock_puzzles.live.is_none(),
+            "{lock_name}'s board quit"
+        );
+        for _ in 0..120 {
+            still(run, stops, [false; 4]);
+        }
+    }
+    println!(
+        "{lock_name}: a board up {mashed_up} of 600 mashed steps, the talk's board at {talked:?}"
+    );
+    (mashed_up, talked)
+}
+
+/// openspec AS.2880: a board opens by the talk button alone. Beside each of
+/// the four locks 209 places (`Lock_Template_2`, `_4`, `_6` and `_7`), put
+/// on ground within 4 m and turned to it, attack mashed 600 steps opens no
+/// board; the talk button then opens its board, quit by back.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_209s_locks_open_their_boards_by_the_talk_button_and_never_by_attack() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = in_the_first_area_playing_locks(&mut stops);
+    for lock in [
+        LOCK_1,
+        "Lock_Template_4",
+        "Lock_Template_6",
+        "Lock_Template_7",
+    ] {
+        let (mashed, talked) = mashed_beside_then_talked(&mut run, &mut stops, lock);
+        assert_eq!(mashed, 0, "{lock}: no board while attack is mashed");
+        assert!(talked.is_some(), "{lock}: the talk button opens its board");
+    }
+    println!("load at end: {}", load());
+}
+
 /// The vault list's start (openspec AS.2661), the test's and said where it's
 /// used: both figures at level 8 on the level's real start, playing locks, the
 /// opening skipped, the first machine taken off as its path's end takes it,
