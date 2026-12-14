@@ -5119,9 +5119,30 @@ fn on_to_setup_004(setup: Setup, giant: bool) -> AtCali {
     // Cyclopes take their places: fought there.
     let upper = "Push_Block_Template(12)";
     let s12 = run.at(upper) + Vec3::new(0.0, 0.0, -2.6);
-    walk_near(&mut run, &mut stops, &mut scenes, &mut trail, s12, 2.0);
-    println!("on the upper town at step {}", run.steps);
     let cyclopes = &SETUP_004_FOES[3..6];
+    // Or as far as the three let him: on some streams of the session's
+    // draws (the Titan boulders', AS.3039) they're down before him and
+    // stand round the spot, a Cyclops in his way.
+    walk_until(
+        &mut run,
+        &mut stops,
+        &mut scenes,
+        &mut trail,
+        s12,
+        2.0,
+        &|r: &Run| {
+            let p = r.hero().pivot;
+            (p.x - s12.x).hypot(p.z - s12.z) < 1.6 + wider_than_eruptor(r)
+                || cyclopes
+                    .iter()
+                    .any(|n| (p.y - r.at(n).y).abs() < 2.0 && r.at(n).distance(p) < 3.0)
+        },
+    );
+    println!(
+        "on the upper town at step {} at {}",
+        run.steps,
+        run.hero().pivot
+    );
     let three = fight_to(
         &mut run,
         &mut stops,
