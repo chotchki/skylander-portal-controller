@@ -726,7 +726,9 @@ pub const HEROES_GLOW_STATIC: &[Row] = &[];
 /// mesh that [`HEROES`] and [`TURNTABLE`] don't hold (openspec AH.25: the four Chompies'
 /// and Norticus' models; AG.150 and AS.63: every skinned template's whose
 /// clones draw, the push blocks' tortoises' and the cannon top's among
-/// them, `crate::creature_models`, in the walking hero's scene),
+/// them, `crate::creature_models`, in the walking hero's scene; AS.3040's
+/// placements listed by their script's path, 208's `NPC_AI` and chapter 1's
+/// goats among them, bring `0x3c24`'s pair),
 /// and each opaque one blending as a fading creature draws it (AH.139),
 /// each once.
 pub const CREATURES: &[Row] = &[
@@ -743,6 +745,8 @@ pub const CREATURES: &[Row] = &[
     row(0x3c20, 0x3420, O, true, true, false, 1, true, true),
     row(0x3c20, 0x3420, A, true, true, false, 1, true, true),
     row(0x3c23, 0x3423, ADD, true, false, false, 3, true, true),
+    row(0x3c24, 0x3424, O, true, false, false, 1, true, true),
+    row(0x3c24, 0x3424, A, true, false, false, 1, true, true),
     row(0x3c3c, 0x343c, O, true, true, false, 1, true, true),
     row(0x3c3c, 0x343c, A, true, true, false, 1, true, true),
 ];
@@ -753,7 +757,8 @@ pub const CREATURES_GLOW: &[Row] = &[row(0x3c23, 0x3423, ADD, true, false, false
 /// Every key the skinned models in the walkers' own archives draw on a
 /// skinned mesh past [`HEROES`], [`TURNTABLE`] and [`CREATURES`] (openspec
 /// AU.37: Pop Fizz's beast, Stealth Elf's knives; each opaque one blending as
-/// it fades, `creature_models::keys`), asked with [`WALKER_SPAWNS`].
+/// it fades, `creature_models::keys`), asked with [`WALKER_SPAWNS`];
+/// `0x3c24`'s pair moved to [`CREATURES`] at AS.3040.
 pub const WALKER_CREATURES: &[Row] = &[
     row(0x0400, 0x0400, A, false, true, false, 1, true, false),
     row(0x0424, 0x1424, O, true, true, false, 1, true, true),
@@ -763,8 +768,6 @@ pub const WALKER_CREATURES: &[Row] = &[
     row(0x3c20, 0x3420, O, true, false, false, 1, true, true),
     row(0x3c20, 0x3420, A, true, false, false, 1, true, true),
     row(0x3c20, 0x3420, ADD, false, false, false, 1, true, true),
-    row(0x3c24, 0x3424, O, true, false, false, 1, true, true),
-    row(0x3c24, 0x3424, A, true, false, false, 1, true, true),
     row(0x3c25, 0x3425, O, true, false, false, 2, true, true),
     row(0x3c25, 0x3425, A, true, false, false, 2, true, true),
 ];
@@ -1029,8 +1032,8 @@ mod tests {
             (WALKER_SPAWNS, false, 79),
             (HEROES, true, 52),
             (HEROES_STATIC, false, 23),
-            (CREATURES, true, 15),
-            (WALKER_CREATURES, true, 12),
+            (CREATURES, true, 17),
+            (WALKER_CREATURES, true, 10),
             (PARTICLES, false, 1),
         ] {
             assert_eq!(rows.len(), n);
