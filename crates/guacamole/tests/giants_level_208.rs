@@ -49,6 +49,7 @@ fn step(run: &mut Run, stops: &mut Vec<String>, stick: Stick, actions: [bool; 4]
         connected: true,
     };
     stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    serve_saves(run);
 }
 
 fn still(run: &mut Run, stops: &mut Vec<String>, actions: [bool; 4]) {
@@ -590,6 +591,35 @@ fn way_to(run: &Run, from: Vec3, to: Vec3) -> Vec<Vec3> {
 thread_local! {
     /// Whether [`fight_to`] steps away from a foe in its spin attack.
     static DODGE_SPINS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The story save session a run serves after each step, as the TV's
+    /// save system does: none where a test doesn't ask for it. The chests
+    /// wait for it (openspec AU.39).
+    static SAVES: std::cell::RefCell<Option<guacamole::story_save::Session>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The save system's requests answered after a step as the TV's system
+/// answers them, each write handed back done at once, where [`SAVES`]
+/// holds a session.
+fn serve_saves(run: &mut Run) {
+    SAVES.with_borrow_mut(|saves| {
+        let Some(session) = saves.as_mut() else {
+            return;
+        };
+        let mut spawn = guacamole::scripts::headless_spawner(1 << 50);
+        let mut engine = guacamole::script_engine::NoEngine;
+        let mut host = guacamole::scripts::WorldHost {
+            world: &mut run.world,
+            engine: &mut engine,
+            generator: &mut run.generator,
+            spawn: &mut spawn,
+        };
+        guacamole::story_save::serve(&mut run.vm, &mut host, session, LEVEL_208)
+            .unwrap_or_else(|h| panic!("{h}"));
+        if session.take_write().is_some() {
+            session.written(&mut run.world.save, Ok(()));
+        }
+    });
 }
 
 /// What a fight did ([`fight_to`]).
@@ -4567,5 +4597,308 @@ fn level_208s_ship_part_ledge_down_as_a_giant() {
 fn level_208s_ship_part_ledge_down_as_a_figure_swapped_in_there() {
     println!("load at start: {}", load());
     assert_off_the_ledge(&off_the_ledge(Some(NINJINI), Some(STEALTH_ELF), false));
+    println!("load at end: {}", load());
+}
+
+/// Where chotchki stood over the statue's yard (capture `2026-12-13T21-52-38`).
+const HIS_TERRACE: Vec3 = Vec3::new(-96.2, 5.2, -36.4);
+/// The Titan boulder in the terrace balustrade's one gap down to the yard.
+const GAP_BOULDER: &str = "Titan_CarriableObject_Boulder_v1_(3)";
+/// The yard below the gap, by pad (1).
+const BELOW_THE_GAP: Vec3 = Vec3::new(-93.6, -2.85, -27.5);
+const STATUE: &str = "A_Titan_Pushable_Statue_Template(1)";
+const YARD_CHEST: &str = "Chest(1)";
+const PAD_1: &str = "PvP_JumpPad_NORMAL(1)";
+const CHEST_AT_THE_APEX: &str =
+    "chest bouncing at apex waiting for player to open me or go out of range";
+const CHEST_PAYING: &str = "shoot treasure at player";
+
+/// What [`to_the_yard_chest`] saw, each script's behaviours as they changed.
+#[derive(Debug, Default)]
+struct YardChest {
+    boulder: Vec<(u32, String)>,
+    /// Where he first stood in the yard below the gap.
+    down: Option<Vec3>,
+    statue: Vec<(u32, String)>,
+    /// The statue's bottom piece once it had fallen.
+    fallen: Option<Vec3>,
+    /// Where he stood by the chest.
+    by_chest: Option<Vec3>,
+    chest: Vec<(u32, String)>,
+    /// Where pad (1), steered home, set him down.
+    back: Option<Vec3>,
+    /// Never down: whether he left the terrace south past brick wall (7).
+    left: bool,
+    stops: Vec<String>,
+}
+
+fn logged(run: &Run, name: &str, log: &mut Vec<(u32, String)>) -> String {
+    let b = behaviour(run, name);
+    if log.last().map(|(_, l)| l) != Some(&b) {
+        log.push((run.steps, b.clone()));
+    }
+    b
+}
+
+/// The full stick at `to` until within a metre of it, `cap` steps, or 4 s
+/// without getting nearer: whether he got there.
+fn walked_to(run: &mut Run, stops: &mut Vec<String>, to: Vec3, cap: u32) -> bool {
+    let (mut best, mut since) = (f32::MAX, 0);
+    for _ in 0..cap {
+        let me = run.hero().pivot;
+        let d = flat(me, to);
+        if d < 1.0 {
+            run.bench.hold_view = false;
+            return true;
+        }
+        if d < best - 0.05 {
+            (best, since) = (d, 0);
+        } else {
+            since += 1;
+            if since > 240 {
+                break;
+            }
+        }
+        run.bench.view = (to.x - me.x).atan2(to.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    run.bench.hold_view = false;
+    false
+}
+
+/// openspec AS.3039: from where chotchki stood, `character` as a kid plays
+/// the yard's chest: at the gap's boulder △ tapped for its prompt, then
+/// mashed through the lift and the throw; through the gap and down; at the
+/// statue's front △ tapped and mashed through its push; at the chest △
+/// mashed till it pays; pad (1) ridden steered home.
+fn to_the_yard_chest(character: Option<Character>) -> YardChest {
+    let mut seen = YardChest::default();
+    let mut stops = Vec::new();
+    let mut run = joined_208_as(character, &mut stops);
+    assert!(
+        still_until(&mut run, &mut stops, 6000, &intro_off).is_some(),
+        "the intro over"
+    );
+    run.put(HIS_TERRACE + Vec3::new(0.0, 0.5, 0.0), 45.0);
+    for _ in 0..30 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let boulder = run.at(GAP_BOULDER);
+    // To the boulder, △ tapped once a second, then mashed.
+    for k in 0..1800u32 {
+        let me = run.hero().pivot;
+        run.bench.view = (boulder.x - me.x).atan2(boulder.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        let push = if flat(me, boulder) > 3.0 { 1.0 } else { 0.0 };
+        let b = logged(&run, GAP_BOULDER, &mut seen.boulder);
+        let press = if b == "wait for button press" {
+            k % 30 == 0
+        } else {
+            k % 8 < 4
+        };
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, push),
+            [false, false, false, press],
+        );
+        if ["removed", "allow vfx time to finish"].contains(&b.as_str()) {
+            break;
+        }
+    }
+    run.bench.hold_view = false;
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+        logged(&run, GAP_BOULDER, &mut seen.boulder);
+    }
+    walked_to(&mut run, &mut stops, BELOW_THE_GAP, 600);
+    let low = |r: &Run| r.hero().pivot.y < 0.0 && r.hero().footing.supported;
+    if still_until(&mut run, &mut stops, 120, &low).is_some() {
+        seen.down = Some(run.hero().pivot);
+    }
+    // To the statue's front (its yaw 170: 6.7 m out along it).
+    let statue = run.at(STATUE);
+    let front = statue + Vec3::new(1.2, 0.0, -6.6);
+    walked_to(&mut run, &mut stops, front, 900);
+    for k in 0..2400u32 {
+        let b = logged(&run, STATUE, &mut seen.statue);
+        if b == "relase" {
+            break;
+        }
+        let press = if b == "wait for prompt" {
+            k % 30 == 0
+        } else {
+            k % 8 < 4
+        };
+        if cutscene_name(&run).is_none() && b == "wait for prompt" && k > 600 {
+            break;
+        }
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, 0.0),
+            [false, false, false, press],
+        );
+    }
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+        logged(&run, STATUE, &mut seen.statue);
+    }
+    seen.fallen = run
+        .world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == "Statue_Art")
+        .find_map(|h| {
+            run.world
+                .actor(h)
+                .filter(|a| !a.removed)
+                .map(|a| a.position)
+        });
+    // To the chest, then △ mashed till it pays.
+    let chest = run.at(YARD_CHEST);
+    let to_chest = walked_to(
+        &mut run,
+        &mut stops,
+        chest + Vec3::new(0.0, 0.0, -4.5),
+        1500,
+    );
+    if to_chest {
+        seen.by_chest = Some(run.hero().pivot);
+        for k in 0..900u32 {
+            let b = logged(&run, YARD_CHEST, &mut seen.chest);
+            if b == CHEST_PAYING {
+                break;
+            }
+            let mash = b == CHEST_AT_THE_APEX && k % 8 < 2;
+            step(
+                &mut run,
+                &mut stops,
+                Stick::new(0.0, 0.0),
+                [false, false, false, mash],
+            );
+        }
+        for _ in 0..120 {
+            still(&mut run, &mut stops, [false; 4]);
+            logged(&run, YARD_CHEST, &mut seen.chest);
+        }
+    }
+    // Back by pad (1), steered home over the balustrade once thrown.
+    let north_of_pad = run.at(PAD_1) + Vec3::new(0.0, 0.0, 4.0);
+    let near_pad = move |r: &Run| flat(r.hero().pivot, north_of_pad) < 1.5;
+    if fight_to(
+        &mut run,
+        &mut stops,
+        &[],
+        &[],
+        north_of_pad,
+        2400,
+        &near_pad,
+    )
+    .ended
+    {
+        seen.back = ride(&mut run, &mut stops, PAD_1, HIS_TERRACE);
+    }
+    if seen.down.is_none() {
+        // Held on the terrace: whether he leaves it the way it's entered,
+        // south through brick wall (7)'s place (beaten here, as kids beat it
+        // on the way in, [`west_to_setup_003`]).
+        let wall = "Wall_Spawner_Template(7)";
+        let south = Vec3::new(-95.0, 5.0, -57.0);
+        let past = move |r: &Run| flat(r.hero().pivot, south) < 2.0;
+        seen.left = fight_to(&mut run, &mut stops, &[wall], &[wall], south, 6000, &past).ended;
+    }
+    seen.stops = stops;
+    seen
+}
+
+/// openspec AS.3039: Ninjini, as chotchki played, from where he stood: she
+/// lifts and throws the gap's boulder, drops to the yard, pushes the statue
+/// over, opens the chest and rides pad (1) back up onto the terrace.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_yard_chest_as_a_giant() {
+    println!("load at start: {}", load());
+    SAVES.set(Some(guacamole::story_save::Session::new(Some(
+        "01HOSTPROFILE".into(),
+    ))));
+    let seen = to_the_yard_chest(Some(NINJINI));
+    println!("{seen:?}");
+    assert!(seen.stops.is_empty(), "{:?}", seen.stops);
+    let had = |log: &[(u32, String)], b: &str| log.iter().any(|(_, l)| l == b);
+    assert!(
+        had(&seen.boulder, "carrying") && had(&seen.boulder, "object thrown"),
+        "the boulder lifted and thrown: {:?}",
+        seen.boulder
+    );
+    assert!(
+        seen.down.is_some_and(|d| d.y < 0.0),
+        "down through the gap: {:?}",
+        seen.down
+    );
+    assert!(
+        had(&seen.statue, "fall") && had(&seen.statue, "relase"),
+        "the statue pushed over: {:?}",
+        seen.statue
+    );
+    // Fallen, its bottom piece holds where the clip left it, 3 m nearer
+    // the chest and 3.6 m down, not back on its feet.
+    let statue_at = Vec3::new(-96.8, -2.9, -15.8);
+    assert!(
+        seen.fallen
+            .is_some_and(|f| f.y < statue_at.y - 2.0 && f.z > statue_at.z + 2.0),
+        "{:?}",
+        seen.fallen
+    );
+    assert!(seen.by_chest.is_some(), "he got to the chest");
+    assert!(
+        had(&seen.chest, CHEST_PAYING),
+        "the chest opened: {:?}",
+        seen.chest
+    );
+    assert!(
+        seen.back
+            .is_some_and(|b| flat(b, HIS_TERRACE) < 5.0 && (b.y - HIS_TERRACE.y).abs() < 1.0),
+        "pad (1) back onto the terrace: {:?}",
+        seen.back
+    );
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.3039: Eruptor, a small figure, from where chotchki stood:
+/// the gap's boulder gives him no prompt and stays put, so he can't get
+/// down to the yard; he leaves the terrace south through brick wall (7).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_yard_chest_as_a_small_figure() {
+    println!("load at start: {}", load());
+    SAVES.set(Some(guacamole::story_save::Session::new(Some(
+        "01HOSTPROFILE".into(),
+    ))));
+    let seen = to_the_yard_chest(None);
+    println!("{seen:?}");
+    assert!(seen.stops.is_empty(), "{:?}", seen.stops);
+    assert!(
+        seen.boulder
+            .iter()
+            .all(|(_, b)| b == "wait for button press"),
+        "{:?}",
+        seen.boulder
+    );
+    assert_eq!(seen.down, None, "held on the terrace");
+    assert!(
+        seen.statue
+            .iter()
+            .all(|(_, b)| b == "wait for prompt" || b == "asleep"),
+        "{:?}",
+        seen.statue
+    );
+    assert!(
+        seen.chest.iter().all(|(_, b)| b != CHEST_PAYING),
+        "{:?}",
+        seen.chest
+    );
+    assert!(seen.left, "he leaves the terrace south past wall (7)");
     println!("load at end: {}", load());
 }
