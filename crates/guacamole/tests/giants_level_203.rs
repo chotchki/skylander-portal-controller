@@ -4294,6 +4294,124 @@ fn level_203s_control_rooms_lock_won_on_its_board_and_into_the_room() {
     println!("load at end: {}", load());
 }
 
+/// openspec AS.2880: a board opens by the talk button alone. A level-1
+/// Eruptor by his own play to the control room's door, its lock listed and
+/// played: attack mashed (pressed 4 steps in 8) there for 600 steps opens
+/// no board; the talk button then does.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_control_rooms_lock_opens_by_the_talk_button_and_never_by_attack() {
+    println!("load at start: {}", load());
+    LOCK_PLAYED.set(true);
+    let mut stops = Vec::new();
+    let mut run = to_the_control_rooms_door(&mut stops);
+    let mut up = 0;
+    for k in 0..600u32 {
+        still(&mut run, &mut stops, [k % 8 < 4, false, false, false]);
+        up += u32::from(run.world.lock_puzzles.live.is_some());
+    }
+    println!(
+        "a board up {up} of 600 mashed steps, him at {}",
+        run.hero().pivot
+    );
+    assert_eq!(up, 0, "no board while attack is mashed");
+    talk_to_the_lock(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// The level's `Enemies` standing (not asleep, dead or gone), and those of
+/// them under `State - Under Designer Control`.
+fn enemies_held(run: &Run) -> (Vec<String>, Vec<String>) {
+    let vm = &run.vm;
+    let all: Vec<guac_script::Handle> = vm
+        .program()
+        .global_named("Enemies")
+        .and_then(|g| vm.global_peek(g))
+        .and_then(|s| vm.set(s))
+        .map(|l| {
+            l.iter()
+                .filter_map(|v| match vm.value(*v) {
+                    guac_script::Value::Entity(h) => Some(h),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let standing: Vec<guac_script::Handle> = all
+        .into_iter()
+        .filter(|h| {
+            vm.placement_of(*h)
+                .is_some_and(|id| !vm.removed(id) && !vm.asleep(id))
+                && state_of(run, *h).as_deref() != Some("State - Dead")
+        })
+        .collect();
+    let held = standing
+        .iter()
+        .filter(|h| state_of(run, **h).as_deref() == Some("State - Under Designer Control"))
+        .map(|h| run.world.name(*h).to_string())
+        .collect();
+    (
+        standing
+            .iter()
+            .map(|h| run.world.name(*h).to_string())
+            .collect(),
+        held,
+    )
+}
+
+/// openspec AS.2880: the control room's lock talked to by a level-1 Eruptor
+/// who walked there, its lock listed and played: 20 steps into the board
+/// every enemy standing in the level is under designer control, nothing
+/// hurts him while it's up, and a hit put through the scripts with his
+/// `invulnerable` cleared takes nothing; back quits it, the enemies go
+/// free and his shield is given back.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_203s_control_rooms_board_holds_the_enemies_and_shields_him() {
+    println!("load at start: {}", load());
+    LOCK_PLAYED.set(true);
+    let mut stops = Vec::new();
+    let mut run = to_the_control_rooms_door(&mut stops);
+    talk_to_the_lock(&mut run, &mut stops);
+    let (mut standing, mut held, mut lost, mut hit) = (Vec::new(), Vec::new(), 0.0f32, None);
+    for t in 1..=600u32 {
+        if t == 99 {
+            set_invulnerable(&mut run, 0);
+        }
+        if t == 100 {
+            let before = run.health().unwrap_or(0.0);
+            scripted_hit(&mut run, LOCK, 40.0);
+            hit = Some(before - run.health().unwrap_or(0.0));
+        }
+        let hp0 = run.health().unwrap_or(0.0);
+        still(&mut run, &mut stops, [false; 4]);
+        lost += (hp0 - run.health().unwrap_or(0.0)).max(0.0);
+        if t == 20 {
+            (standing, held) = enemies_held(&run);
+        }
+    }
+    println!("standing {standing:?}, held {held:?}, lost {lost}, the hit took {hit:?}");
+    assert!(!standing.is_empty(), "enemies standing");
+    assert_eq!(held, standing, "every enemy standing held");
+    assert_eq!(lost, 0.0, "nothing hurt him with the board up");
+    assert_eq!(hit, Some(0.0), "the scripted hit took nothing");
+    run.world
+        .lock_puzzles
+        .press(guacamole::lock_puzzle::Press::Back);
+    until_203(&mut run, &mut stops, "the board quit", |r| {
+        r.world.lock_puzzles.live.is_none()
+    });
+    for _ in 0..30 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let (_, kept) = enemies_held(&run);
+    assert!(kept.is_empty(), "the enemies let go: {kept:?}");
+    assert_eq!(invulnerable(&run), Some(0), "his shield given back");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// openspec AS.1681, AS.1692: a level-1 Eruptor PUT by the control room's
 /// door (as [`pressed_at_the_control_rooms_door`] puts him) with its lock
 /// listed and played: a quit after a turn, a back the moment the board is
