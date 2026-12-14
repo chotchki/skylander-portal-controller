@@ -798,11 +798,22 @@ A level material's tint track SHALL move its material tint through its keys from
 - **THEN** its tint comes back through the keys it passed, with no snap to the first
 
 ### Requirement: A placement's replace colour is drawn
-A drawn placement SHALL take its own replace colour by its percent on its parts, as a creature does, its tint left neutral: a breakable's flash as it's hit.
+A drawn placement SHALL take its own replace colour by its percent on its parts, as a creature does, and its tint as a clone's is laid: its colour on its parts, an alpha under 255 fading them, at 0 not drawn. A breakable's flash as it's hit; a sky dome cross-fading at a post.
 
 #### Scenario: A placement washed then clear
 - **WHEN** a placement's scripts write red at 75 percent, then 0
 - **THEN** its parts draw washed red at 75, then as their model's own
+
+#### Scenario: A placement tinted and faded
+- **WHEN** a placement's scripts leave its tint dark grey, then set its alpha to 200
+- **THEN** its parts draw darkened, then darkened and see-through
+
+### Requirement: The drained world is drawn
+The level's view SHALL be drawn drained toward grey by the viewport's black and white effect's level, 0 in full colour to 100 grey, each frame as the scripts leave it (210's set-down at 60 measured at 0.40 of full colour's spread on the Mac); a level that never sets it SHALL draw as without the effect. Ours, unread against the original: a linear blend toward luma, and the HUD and join code left in colour.
+
+#### Scenario: Level 210's flat world and its first post
+- **WHEN** level 210's opening sets the drain to 60 and the first post's scene lowers it
+- **THEN** the view draws 60 percent grey, then 30, then in full colour, with the HUD in colour throughout
 
 ### Requirement: A level's lightning draws to its target
 A level's own emitter whose generator is a lightning SHALL be drawn as a strip from its generator to the target its clone's scripts set (`lightningfields.target`), at the width and tint they set or else its file's, its texture repeating along it; with none set it SHALL end where the level's file places its emitter, unless that is the origin or the clone's own place. Level 208's reflect beams are these.
@@ -935,6 +946,17 @@ A teleporter on a lock's board SHALL act as a piece he lands against: landing ag
 #### Scenario: Level 203's control-room lock won
 - **WHEN** a kid at level 203's control-room door solves its board in a build that plays lock puzzles
 - **THEN** the lock bursts, the spikes lower by their own scripts and he walks in to the room's button
+
+### Requirement: A puzzle lock's board holds the level
+A puzzle lock's board SHALL hold the level while it is up: from the lock's take of control to the board's end the players' minions and every enemy stand under designer control and nothing hurts its player (our stand-in: the original takes his figure off the field); its end lets them go and gives his own back. It opens only by the talk button, which also shakes off a sticky bomb, so a shake by a lock opens it. A board whose player falls quits; a figure lifted and put back keeps it.
+
+#### Scenario: A board opened mid-fight
+- **WHEN** a kid fighting Setup_008 on level 209's west ledge shakes a sticky bomb off by the fence lock and its board comes up
+- **THEN** the foes stand still and nothing hurts him until he backs out, and the fight goes on after
+
+#### Scenario: Attack mashed by a lock
+- **WHEN** a kid mashes attack beside a lock
+- **THEN** no board opens
 
 ### Requirement: A standing puzzle lock holds its doorway
 A listed puzzle lock SHALL keep a hero out of what it guards until its board is won: its own volume, which its startup leaves meeting no actors but standing as a surface, is solid to a hero. A small hero stops about 5.2 to 5.4 m from the lock, a Giant about 6.6 m, both inside its talk's reach. A quit leaves it standing; a win's burst takes it away.

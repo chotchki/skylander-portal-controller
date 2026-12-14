@@ -111,6 +111,112 @@ fn talk_to_the_board(run: &mut Run, stops: &mut Vec<String>) {
     );
 }
 
+/// openspec AS.2880: a board opens by the talk button alone. By the hub's
+/// lock, attack mashed (pressed 4 steps in 8) for 600 steps opens no board;
+/// the talk button then does.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn the_hubs_lock_opens_by_the_talk_button_and_never_by_attack() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = by_the_lock(&mut stops);
+    let mut up = 0;
+    for k in 0..600u32 {
+        pad(&mut run, 0.0, [k % 8 < 4, false, false, false]);
+        step(&mut run, &mut stops);
+        up += u32::from(run.world.lock_puzzles.live.is_some());
+    }
+    println!("a board up {up} of 600 mashed steps");
+    assert_eq!(up, 0, "no board while attack is mashed");
+    talk_to_the_board(&mut run, &mut stops);
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
+/// openspec AS.2880 with AS.1681: his figure swapped for Tree Rex with the
+/// hub's board up keeps the board, Tree Rex its player and shielded; the
+/// figure swapped off gets his own `invulnerable` back as Tree Rex's shield
+/// goes up; back quits it, Tree Rex's is given back and a hit lands on him.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn a_figure_swapped_with_the_hubs_board_up_gives_the_first_his_own_back() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let setup = Setup {
+        interface: true,
+        props: true,
+        sounds: true,
+        placements: &[LOCK],
+        spare: Some(TREE_REX),
+        ..Setup::default()
+    };
+    let (mut run, _) = run_on_level(Mode::Play, HUB, setup);
+    run.world.lock_puzzles.play();
+    for _ in 0..2 {
+        step(&mut run, &mut stops);
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let intro = run.placement(INTRO);
+    while !run.vm.removed(intro) {
+        assert!(run.steps < 3600, "the intro's end");
+        step(&mut run, &mut stops);
+    }
+    for _ in 0..60 {
+        step(&mut run, &mut stops);
+    }
+    let (_, at) = run.placed(LOCK);
+    run.put(at + Vec3::new(0.0, 0.5, 6.0), 0.0);
+    for _ in 0..10 {
+        step(&mut run, &mut stops);
+    }
+    talk_to_the_board(&mut run, &mut stops);
+    until(&mut run, &mut stops, "the board's hold", |r| {
+        r.world.lock_puzzles.shielded.is_some()
+    });
+    let (first, before) = run.world.lock_puzzles.shielded.unwrap();
+    assert_eq!(before.as_i32(), Some(0), "his own before the board");
+    for _ in 0..100 {
+        step(&mut run, &mut stops);
+    }
+    run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+    until(&mut run, &mut stops, "Tree Rex shielded", |r| {
+        r.world.lock_puzzles.player_held
+            && r.world.lock_puzzles.player == r.minion.and_then(|m| r.vm.handle_of(m))
+    });
+    let kept = |run: &Run| {
+        run.vm
+            .field(first, "invulnerable")
+            .and_then(|v| run.vm.value(v).as_i32())
+    };
+    println!(
+        "Tree Rex's {:?}, the first figure's {:?}",
+        invulnerable(&run),
+        kept(&run)
+    );
+    assert_eq!(invulnerable(&run), Some(1), "Tree Rex shielded");
+    assert_eq!(kept(&run), Some(0), "the first figure's own given back");
+    for _ in 0..60 {
+        step(&mut run, &mut stops);
+    }
+    run.world
+        .lock_puzzles
+        .press(guacamole::lock_puzzle::Press::Back);
+    until(&mut run, &mut stops, "the board quit", |r| {
+        r.world.lock_puzzles.live.is_none()
+    });
+    for _ in 0..30 {
+        step(&mut run, &mut stops);
+    }
+    assert_eq!(run.world.lock_puzzles.ends, vec![QUIT]);
+    assert_eq!(invulnerable(&run), Some(0), "Tree Rex's given back");
+    assert_eq!(kept(&run), Some(0), "the first figure's still his own");
+    let hp = run.health().unwrap_or(0.0);
+    scripted_hit(&mut run, LOCK, 10.0);
+    assert_eq!(hp - run.health().unwrap_or(0.0), 10.0, "a hit lands after");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
+
 /// Steps with the pads at rest until `done`, failing on a stall.
 fn until(run: &mut Run, stops: &mut Vec<String>, what: &str, done: impl Fn(&Run) -> bool) -> u32 {
     let from = run.steps;
@@ -210,6 +316,13 @@ fn the_hubs_lock_is_won_by_the_pad_and_opens_its_door() {
         !r.world.lock_puzzles.ends.is_empty()
     });
     assert_eq!(run.world.lock_puzzles.ends, vec![WON]);
+    // openspec AS.2880: given back on the step the win is told; the lock's
+    // burst clears it again later, so a read after can't tell.
+    assert_eq!(
+        invulnerable(&run),
+        Some(0),
+        "his own given back as the win's told"
+    );
     println!("told {told} steps after the last turn");
     let burst = until(&mut run, &mut stops, "the lock's burst", |r| {
         behaviour(r, lock).as_deref() == Some(DESTROYED) || r.vm.removed(r.placement(LOCK))
@@ -229,6 +342,19 @@ fn the_hubs_lock_is_won_by_the_pad_and_opens_its_door() {
     assert!(
         !guacamole::scripts::player_hud_hidden(&run.vm),
         "the HUD shown again as the board ends"
+    );
+    // openspec AS.2880: the win gives his shield back, and a hit lands.
+    assert_eq!(
+        invulnerable(&run),
+        Some(0),
+        "his shield given back at the win"
+    );
+    let before = run.health().unwrap_or(0.0);
+    scripted_hit(&mut run, LOCK, 10.0);
+    assert_eq!(
+        before - run.health().unwrap_or(0.0),
+        10.0,
+        "a hit lands after the win"
     );
     let walked = walks(&mut run, &mut stops);
     println!("walked {walked:.2} m");

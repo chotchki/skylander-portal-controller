@@ -155,12 +155,14 @@ fn tint_parts(
     }
 }
 
-/// Each drawn placement's own replace colour onto its parts (openspec
-/// AS.631: a barrel, a pot or a crate flashing as it's hit, the FireBlaster),
-/// as a creature's is laid ([`wash_part`]); its tint stays the neutral one
-/// the props' path draws with. A part never washed stays on its model's
-/// shared material; one washed goes back to neutral on its copy once the
-/// percent's back at 0.
+/// Each drawn placement's tint and its own replace colour onto its parts,
+/// as a clone's are laid ([`wash_part`]; openspec AS.631: a barrel, a pot or
+/// a crate flashing as it's hit, the FireBlaster; AS.2995: the tint the
+/// scripts leave on a placement, as on a clone: level 205's push blocks
+/// darkened, 208's ghost green and see-through at 200, 209's arch and tunnel
+/// darkened as their clone parts are, 210's skies cross-fading at a post).
+/// A part never tinted or washed stays on its model's shared material; one
+/// that was goes back to neutral on its copy once its tint and wash are.
 #[allow(clippy::too_many_arguments)]
 fn wash_placed(
     mut commands: Commands,
@@ -192,7 +194,7 @@ fn wash_placed(
                 })
                 .copied()
         },
-        |h| guacamole::props::actor_wash(&runtime.vm, h),
+        placed_tint(&world, &runtime.vm),
         &children,
         &mut commands,
         &mut parts,
@@ -200,13 +202,23 @@ fn wash_placed(
     );
 }
 
-/// [`wash_placed`]'s lay: each draw's parts washed by its placement's own
-/// replace colour, the placement found by its object (`actor_of`) and its
-/// wash read off it (`wash_of`); a draw with no actor is left as it is.
+/// A placement's tint and wash as [`wash_placed`] lays them: its actor's
+/// own, as a clone's ([`guacamole::props::clone_tint`], openspec AS.2995).
+fn placed_tint<'a>(
+    world: &'a ScriptWorld,
+    vm: &'a guac_script::Vm,
+) -> impl Fn(guac_script::Handle) -> Option<(u32, Option<[f32; 4]>)> + 'a {
+    move |h| guacamole::props::clone_tint(world, Some(vm), h)
+}
+
+/// [`wash_placed`]'s lay: each draw's parts tinted and washed by its
+/// placement's own tint and replace colour, the placement found by its
+/// object (`actor_of`) and both read off it (`tint_of`); a draw with no
+/// actor is left as it is.
 fn lay_placed(
     draws: &[(u32, Entity)],
     actor_of: impl Fn(u32) -> Option<guac_script::Handle>,
-    wash_of: impl Fn(guac_script::Handle) -> Option<[f32; 4]>,
+    tint_of: impl Fn(guac_script::Handle) -> Option<(u32, Option<[f32; 4]>)>,
     children: &Query<&Children>,
     commands: &mut Commands,
     parts: &mut Query<(&mut MeshMaterial3d<CharacterMaterial>, Option<&TintedPart>)>,
@@ -216,9 +228,11 @@ fn lay_placed(
         let Some(h) = actor_of(object) else {
             continue;
         };
-        let wash = wash_of(h);
+        let Some((tint, wash)) = tint_of(h) else {
+            continue;
+        };
         for &part in children.get(draw).map(|c| &**c).unwrap_or_default() {
-            wash_part(part, NEUTRAL, wash, commands, parts, materials);
+            wash_part(part, tint, wash, commands, parts, materials);
         }
     }
 }
@@ -334,7 +348,7 @@ mod tests {
                 lay_placed(
                     &draws,
                     |o| (o == 7).then_some(0x77),
-                    |h| now.filter(|_| h == 0x77),
+                    |h| (h == 0x77).then_some((NEUTRAL, now)),
                     &children,
                     &mut commands,
                     &mut parts,
@@ -370,6 +384,150 @@ mod tests {
             lava().uniform.replace,
             "back to the shared one's"
         );
+    }
+
+    /// openspec AS.2995: a placement's own tint reaches its drawn parts as a
+    /// clone's does: its colour in light (level 205's push blocks at 464646),
+    /// a fade under full alpha blending the opaque part (208's ghost at 200),
+    /// and back on the shared numbers once neutral again.
+    #[test]
+    fn a_placements_tint_reaches_its_drawn_parts() {
+        use std::sync::{Arc, Mutex};
+        let mut app = App::new();
+        app.init_resource::<Assets<CharacterMaterial>>();
+        let shared = app
+            .world_mut()
+            .resource_mut::<Assets<CharacterMaterial>>()
+            .add(lava());
+        let draw = app.world_mut().spawn_empty().id();
+        let part = app
+            .world_mut()
+            .spawn((MeshMaterial3d(shared.clone()), ChildOf(draw)))
+            .id();
+        let tint = Arc::new(Mutex::new(0x4646_46FF_u32));
+        let t = tint.clone();
+        app.add_systems(
+            Update,
+            move |mut commands: Commands,
+                  children: Query<&Children>,
+                  mut parts: Query<(
+                &mut MeshMaterial3d<CharacterMaterial>,
+                Option<&TintedPart>,
+            )>,
+                  mut materials: ResMut<Assets<CharacterMaterial>>| {
+                let now = *t.lock().unwrap();
+                lay_placed(
+                    &[(7, draw)],
+                    |_| Some(0x77),
+                    |_| Some((now, None)),
+                    &children,
+                    &mut commands,
+                    &mut parts,
+                    &mut materials,
+                );
+            },
+        );
+        let drawn = |app: &App| {
+            let h = &app
+                .world()
+                .get::<MeshMaterial3d<CharacterMaterial>>(part)
+                .unwrap()
+                .0;
+            app.world()
+                .resource::<Assets<CharacterMaterial>>()
+                .get(h)
+                .unwrap()
+                .clone()
+        };
+        app.update();
+        let dark = drawn(&app);
+        assert_eq!(dark.uniform.placement_tint, tint_of(0x4646_46FF));
+        assert_eq!(dark.key.states, StateKey::OPAQUE, "full alpha stays opaque");
+        *tint.lock().unwrap() = 0x55FF_7FC8;
+        app.update();
+        let ghost = drawn(&app);
+        assert_eq!(ghost.uniform.placement_tint, tint_of(0x55FF_7FC8));
+        assert_eq!(ghost.key.states.blend, Blend::Alpha, "faded");
+        *tint.lock().unwrap() = NEUTRAL;
+        app.update();
+        let back = drawn(&app);
+        assert!(same(&back, &lava()), "back on the shared numbers");
+    }
+
+    /// openspec AS.2996: what [`wash_placed`] lays is the tint the scripts
+    /// left on the placement's actor in the run's world (205's push block at
+    /// 464646), not the neutral one the props' path draws with.
+    #[test]
+    fn wash_placed_lays_the_tint_the_scripts_left() {
+        use guac_formats::igz::Igz;
+        use guac_formats::script::{Graph, builder};
+        use guacamole::scripts::{Files, Placed, headless_handles, headless_objects};
+        let block = guac_script::Obj { unit: 0, index: 7 };
+        let files = Files {
+            placed: vec![Placed::named(block, "Block01", None, 4)],
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let h = handles[&block];
+        let mut world = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        assert!(world.set_tint(h, 0x4646_46FF));
+        let bytes = builder::ui_containers();
+        let igz = Igz::parse(&bytes).unwrap();
+        let graph = Graph::read(&igz).unwrap();
+        let unit = guac_script::Unit {
+            name: "global",
+            role: guac_script::Role::Other,
+            igz: &igz,
+            graph: &graph,
+        };
+        let program = std::sync::Arc::new(guac_script::Program::link(&[unit]).unwrap());
+        let vm = guac_script::Vm::new(program, guac_script::Config::new(guac_script::Mode::Strict));
+        let mut app = App::new();
+        app.init_resource::<Assets<CharacterMaterial>>();
+        let shared = app
+            .world_mut()
+            .resource_mut::<Assets<CharacterMaterial>>()
+            .add(lava());
+        let draw = app.world_mut().spawn_empty().id();
+        let part = app
+            .world_mut()
+            .spawn((MeshMaterial3d(shared.clone()), ChildOf(draw)))
+            .id();
+        app.insert_resource(world);
+        app.add_systems(
+            Update,
+            move |mut commands: Commands,
+                  world: Res<ScriptWorld>,
+                  children: Query<&Children>,
+                  mut parts: Query<(
+                &mut MeshMaterial3d<CharacterMaterial>,
+                Option<&TintedPart>,
+            )>,
+                  mut materials: ResMut<Assets<CharacterMaterial>>| {
+                lay_placed(
+                    &[(block.index, draw)],
+                    |o| (o == block.index).then_some(h),
+                    placed_tint(&world, &vm),
+                    &children,
+                    &mut commands,
+                    &mut parts,
+                    &mut materials,
+                );
+            },
+        );
+        app.update();
+        let m = &app
+            .world()
+            .get::<MeshMaterial3d<CharacterMaterial>>(part)
+            .unwrap()
+            .0;
+        let drawn = app
+            .world()
+            .resource::<Assets<CharacterMaterial>>()
+            .get(m)
+            .unwrap()
+            .clone();
+        assert_eq!(drawn.uniform.placement_tint, tint_of(0x4646_46FF));
     }
 
     /// AG.24: the level-up's ring, a warp, keeps its states (its

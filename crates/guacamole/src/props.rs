@@ -336,16 +336,13 @@ impl LevelProps {
     }
 
     /// Every key the props' models draw in `scene`, each once, and those
-    /// the spawned clones' models draw while a tint fades them
-    /// ([`faded_keys`]): what the warm compiles beside the level's.
+    /// they draw while a tint fades them ([`faded_keys`]), placed or spawned
+    /// alike (openspec AS.2995: a script fades a placement as it does a
+    /// clone, 210's skies at a post): what the warm compiles beside the
+    /// level's.
     pub fn keys(&self, scene: &Scene) -> Result<Vec<WarmKey>, LevelError> {
         let mut keys = models_keys(&self.models, scene)?;
-        let spawned: Vec<PropModel> = self
-            .spawn_models
-            .iter()
-            .map(|&i| self.models[i].clone())
-            .collect();
-        for k in faded_keys(&spawned, scene)? {
+        for k in faded_keys(&self.models, scene)? {
             if !keys.contains(&k) {
                 keys.push(k);
             }
@@ -369,7 +366,7 @@ pub fn actor_transform(a: &Actor) -> Transform {
 
 /// Whether a prop's actor draws: its tint isn't see-through (the walkway
 /// fence's spawner sets its own alpha to 0 and draws as its planks). A tint
-/// in between draws whole: no start script fades a prop.
+/// in between draws faded, as a clone's does (`tints`, openspec AS.2995).
 pub fn actor_shows(a: &Actor) -> bool {
     a.tint & 0xFF != 0
 }
@@ -1861,6 +1858,51 @@ mod tests {
         let mut faded = key;
         faded.material.states = key.material.states.faded();
         assert_eq!(p.keys(&scene).unwrap(), [key, glow, faded]);
+    }
+
+    /// openspec AS.2995: a standing placement no clone draws still has its
+    /// faded key warmed, since a script fades a placement's tint as it does
+    /// a clone's (210's skies cross-fade at each post).
+    #[test]
+    fn a_placement_no_clone_draws_warms_its_faded_key() {
+        let a = actor(
+            1,
+            UNDRAWN_SPAWNS[0],
+            4,
+            160.0,
+            [1.0, 2.0, 3.0],
+            0.0,
+            Some("gourd.mdl"),
+            None,
+            None,
+        );
+        let props = Props {
+            identity: identity(),
+            level: LEVEL.into(),
+            props: vec![model("gourd.mdl", false)],
+            refused: Vec::new(),
+        };
+        let placements = Placements {
+            identity: identity(),
+            level: LEVEL.into(),
+            actors: vec![a],
+            waypoints: Vec::new(),
+        };
+        let p = LevelProps::new(&props, &placements).unwrap();
+        assert_eq!(p.spawn_models, [] as [usize; 0], "no clone draws it");
+        assert_eq!(p.props.len(), 1, "it stands");
+        let scene = Scene {
+            fog: true,
+            ..Scene::new()
+        };
+        let key = census::LEVEL[0].key(false).unwrap();
+        let mut faded = key;
+        faded.material.states = key.material.states.faded();
+        assert!(
+            p.keys(&scene).unwrap().contains(&faded),
+            "{:?}",
+            p.keys(&scene).unwrap()
+        );
     }
 
     /// What only a Giant moves stays put (openspec AH.27; breakables' Tree

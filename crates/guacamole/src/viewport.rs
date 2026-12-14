@@ -270,6 +270,22 @@ pub fn chain_from(view: &View, feet: Vec3) -> GameCamera {
     GameCamera::resting(def, follow, feet, feet)
 }
 
+/// How far the view is drained of colour, 0 to 1 (openspec AS.2847): the
+/// viewport's black and white effect's `level` as the scripts leave it, a
+/// percent (level 210's flat world 60, slid to 0 as a post turns it real).
+/// The effect itself is an object cell reading nothing, so the scripts'
+/// write lands on `level` kept beneath it ([`guac_script::Vm::value_cell_beneath`]).
+/// 0 on a level that never sets it.
+pub fn drain(vm: &guac_script::Vm) -> f32 {
+    let effect = guac_script::MemberId::named("viewportinfo", "black and white effect");
+    let level = guac_script::MemberId::named("viewportblackandwhiteeffectinfo", "level");
+    match vm.value_cell_beneath(effect, level) {
+        Some(guac_script::Value::Float(p)) => (p / 100.0).clamp(0.0, 1.0),
+        Some(guac_script::Value::Int(p)) => (p as f32 / 100.0).clamp(0.0, 1.0),
+        _ => 0.0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
