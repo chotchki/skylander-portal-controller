@@ -19,6 +19,7 @@ mod common;
 #[path = "drive_lists/level_208.rs"]
 mod drive_lists;
 
+use common::one_way::{self, Way};
 use common::*;
 
 const LEVEL_208: &str = "level_208_ice";
@@ -2250,10 +2251,17 @@ fn to_the_big_battle() -> (Run, Vec<String>) {
     println!("pad (4): landed at {up:?}");
     let up = up.expect("pad (4) carried him");
     assert!(up.y > -7.5, "onto the ledge: {up}");
+    let way_4 = way_back(&run, PAD_4, up);
     let upper = ride(&mut run, &mut stops, PAD_5, UPPER);
     println!("pad (5): landed at {upper:?}");
     let upper = upper.expect("pad (5) carried him");
     assert!(upper.y > -5.0, "onto the upper level: {upper}");
+    let way_5 = way_back(&run, PAD_5, upper);
+    assert!(
+        way_4.leaves() || way_4 == Way::Exit(PAD_5.into()) && way_5.leaves(),
+        "pad (4)'s landing: {way_4:?}, pad (5)'s: {way_5:?}"
+    );
+    assert!(way_5.leaves(), "pad (5)'s landing: {way_5:?}");
     let wall = run.at(WALL_4);
     let broke = fight_to(
         &mut run,
@@ -2411,6 +2419,8 @@ fn big_battle_won() -> (Run, Vec<String>) {
     println!("pad (15): landed at {out:?}");
     let out = out.expect("pad (15) carried him");
     assert!(out.y > -2.0, "onto the plateau: {out}");
+    let way_15 = way_back(&run, PAD_15, out);
+    assert!(way_15.leaves(), "pad (15)'s landing: {way_15:?}");
     (run, stops)
 }
 
@@ -2427,6 +2437,21 @@ fn key_held(run: &Run) -> bool {
                 .and_then(|i| run.vm.behaviour(i))
                 .is_some_and(|b| b == "grabbed by player")
     })
+}
+
+/// openspec AS.3042: a pad only a fight wakes, its landing held to the
+/// one-way rule (`common::one_way`, AS.3038's flood): back to the pad, onto
+/// the ground the intro hands him (from [`HAND_OVER`]), or to another
+/// running start or pad. Read right after the landing, as he stands there.
+fn way_back(run: &Run, pad: &str, landed: Vec3) -> Way {
+    let from = run.at(pad);
+    let home = one_way::home(run, HAND_OVER);
+    let way = one_way::way_from(run, landed, from, pad, &one_way::exits(run), &home);
+    println!(
+        "WAY {pad}: landed {landed}, its ground's home {} cells, {way:?}",
+        home.len()
+    );
+    way
 }
 
 /// The arena's jump pad and the plateau north of it (openspec AS.404).
