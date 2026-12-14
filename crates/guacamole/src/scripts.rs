@@ -4426,15 +4426,17 @@ pub const WALL_SCRIPTS: [&str; 2] = ["/Brick_Wall_Spawner.ai", "/brick.ai"];
 /// on every level: a `Titan_Pushable_Statue_Template.ai` placement stands
 /// solid with the Giant icon over it, prompts a Giant (`is titan`) within
 /// 40 ft, and on his accept plays its feat in a cutscene: the gesture
-/// worked, the statue rattles and falls, and the fallen piece is the way on
-/// (208's to `Chest(1)`'s island); then its own box goes off and the level's
-/// `Statue_Pushed` is set. Its art is `Titan_Pushable_Statue_Animation.ai`'s,
-/// a skinned base whose clip lays the statue's two solid pieces down. Off
-/// the listing the statue drew nothing, stood nowhere and nothing reached
-/// what it bridges.
-pub const STATUE_SCRIPTS: [&str; 2] = [
+/// worked, the statue rattles and falls out of the way it stood across
+/// (208's to `Chest(1)`, 203's to `Chest_giant_push`, 214's to `Chest(3)`);
+/// then its own box goes off and the level's `Statue_Pushed` is set. Its art
+/// is `Titan_Pushable_Statue_Animation.ai`'s, a skinned base whose clip lays
+/// the statue's two solid pieces down; 214's head piece sets its own height
+/// (`Statue_Art_Head.ai`). Off the listing the statue was inert: its box
+/// stood across the way for every hero.
+pub const STATUE_SCRIPTS: [&str; 3] = [
     "/Titan_Pushable_Statue_Template.ai",
     "/Titan_Pushable_Statue_Animation.ai",
+    "/Statue_Art_Head.ai",
 ];
 
 /// Broken things' pieces (openspec AS.2407, found by AV.1's record), every
@@ -8828,6 +8830,13 @@ mod tests {
                     "{level}: {script}"
                 );
             }
+            assert!(
+                c.whitelist.lists(
+                    "Statue_Art_head",
+                    "C:/tfb/Content/Levels/Level_214/Scripts/Statue_Art_Head.ai"
+                ),
+                "{level}: the head's script"
+            );
             assert!(
                 !c.whitelist
                     .lists("Statue_Art", "C:/x/Titan_Pushable_Statue_Template_Other.ai"),
