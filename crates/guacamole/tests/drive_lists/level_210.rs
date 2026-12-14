@@ -771,6 +771,7 @@ fn steer_at(run: &mut Run, stops: &mut Vec<String>, to: Option<Vec3>) {
             the_bomb(run).map(|b| b.0)
         );
     }
+    let to = to.map(|to| by_the_corridor(at, to));
     match to {
         Some(to)
             if Vec3::new(to.x - at.x, 0.0, to.z - at.z).length() > 0.4 && !by_the_cave_door(to) =>
@@ -780,6 +781,38 @@ fn steer_at(run: &mut Run, stops: &mut Vec<String>, to: Option<Vec3>) {
             step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
         }
         _ => still(run, stops, [false; 4]),
+    }
+}
+
+/// The way between the bomb post's spawn and Setup_003's wall a hero
+/// walks, north to south (the corridor's middle by the magnets).
+const CORRIDOR: [(f32, f32); 4] = [
+    (202.3, -178.0),
+    (208.9, -190.9),
+    (212.5, -203.5),
+    (210.5, -216.0),
+];
+
+/// Where a hero at `at` steers to get to `to`: straight when they're near
+/// the same stretch of the corridor, otherwise along it (walls cut the
+/// straight line between its ends).
+fn by_the_corridor(at: Vec3, to: Vec3) -> Vec3 {
+    let p = |(x, z): (f32, f32)| Vec3::new(x, at.y, z);
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    let nearest = |q: Vec3| {
+        (0..CORRIDOR.len())
+            .min_by(|i, j| flat(p(CORRIDOR[*i]), q).total_cmp(&flat(p(CORRIDOR[*j]), q)))
+            .unwrap_or(0)
+    };
+    let (from, goal) = (nearest(at), nearest(to));
+    if from.abs_diff(goal) < 1 || flat(at, to) < 10.0 {
+        return to;
+    }
+    let toward = if goal > from { from + 1 } else { from - 1 };
+    if flat(at, p(CORRIDOR[from])) < 2.0 {
+        p(CORRIDOR[toward])
+    } else {
+        p(CORRIDOR[from])
     }
 }
 
@@ -795,6 +828,11 @@ const MAGNET_LINE: [(f32, f32); 5] = [
     (215.8, -224.9),
 ];
 const LINE_WALL: (f32, f32) = (217.2, -173.5);
+/// South of the post's spawn, then south-east of the first magnet: a way
+/// round it beyond its pull's reach.
+const ROUND_THE_FIRST: [(f32, f32); 2] = [(195.0, -185.0), (205.0, -187.0)];
+/// The bomb's sphere's radius, metres (its solid at its script's scale 600).
+const BOMB_RADIUS: f32 = 2.1;
 const SETUP_003_WALL: (f32, f32) = (219.0, -225.5);
 
 /// Where a kid pushes the bomb next: at the line's wall while it stands,
@@ -803,6 +841,13 @@ fn next_mark(bomb: Vec3, line_open: bool) -> Vec3 {
     let v = |(x, z): (f32, f32)| Vec3::new(x, bomb.y, z);
     if !line_open {
         return v(LINE_WALL);
+    }
+    // West of the first magnet with the line open: round it to the south
+    // first, outside its pull (a bomb it wakes on rolls east to the second
+    // and on into the cave's doorway), then east past it.
+    if bomb.x < ROUND_THE_FIRST[1].0 - 2.0 && bomb.z > ROUND_THE_FIRST[1].1 - 5.0 {
+        let [south, east] = ROUND_THE_FIRST;
+        return v(if bomb.z > south.1 + 1.0 { south } else { east });
     }
     // Past the first magnet (whose pull rolls a bomb east to the second,
     // into the doorway), at the third from the post.
@@ -852,6 +897,8 @@ struct Bombs {
     /// Steps (by 60) a bomb at rest sat where only the doorway's side
     /// pushes it.
     in_the_doorway: u32,
+    /// Times (by 30 steps) he stepped out from under a bomb sitting on him.
+    under: u32,
     /// Every 250 steps: the step, the bomb's place if in, the hero's.
     trail: Vec<(u32, Option<[i32; 3]>, [i32; 3])>,
 }
@@ -875,6 +922,7 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
     let wall = run.placement(BOMB_WALL);
     BOMBS.with(|b| *b.borrow_mut() = Bombs::default());
     let mut had = true;
+    let mut moved: Option<Vec3> = None;
     let mut k = 0u32;
     let mut next_trail = 0u32;
     while k < 9000 {
@@ -935,8 +983,32 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
         if !had {
             BOMBS.with(|b| b.borrow_mut().back += 1);
             had = true;
+            moved = None;
         }
-        if v.length() > 3.0 {
+        // Rolling is the bomb going somewhere, read off its place step to
+        // step: one wedged on him or a wall keeps the speed it can't use.
+        let going = moved.is_some_and(|m: Vec3| m.distance(bomb) > 0.01);
+        moved = Some(bomb);
+        let at = run.hero().pivot;
+        let flat_gap = Vec3::new(bomb.x - at.x, 0.0, bomb.z - at.z).length();
+        if !going && flat_gap < BOMB_RADIUS && bomb.y > at.y {
+            // Sitting on him (he has no body against it): he steps out
+            // from under it, the way he faces away from it.
+            BOMBS.with(|b| b.borrow_mut().under += 1);
+            let away = Vec3::new(at.x - bomb.x, 0.0, at.z - bomb.z).normalize_or_zero();
+            let away = if away == Vec3::ZERO {
+                Vec3::new(0.0, 0.0, 1.0)
+            } else {
+                away
+            };
+            for _ in 0..30 {
+                let at = run.hero().pivot;
+                steer_at(run, stops, Some(at + away * 3.0));
+                k += 1;
+            }
+            continue;
+        }
+        if going && v.length() > 3.0 {
             // Rolling: after it, a few metres behind.
             let at = run.hero().pivot;
             let to = (Vec3::new(bomb.x - at.x, 0.0, bomb.z - at.z).length() > 4.0
@@ -1022,7 +1094,7 @@ fn bomb_through_the_walls() -> Vec<Leg> {
 /// if none), pushed by the stick: it rolls on under the magnets and breaks
 /// the line's wall (the cave's door), and a bomb gone comes back from the
 /// post. Nothing stops. Setup_003's wall is AS.2960's.
-fn bomb_walls(character: Option<Character>, test: &str) {
+fn bomb_walls(character: Option<Character>, test: &str, both: bool) {
     let seed = stream_seed(None);
     let named = Named {
         list: "210's bomb to its walls",
@@ -1035,7 +1107,7 @@ fn bomb_walls(character: Option<Character>, test: &str) {
         character,
         ..setup()
     };
-    UP_TO_THE_LINE.set(true);
+    UP_TO_THE_LINE.set(!both);
     let (run, _session, report) = driven_on(
         with,
         policy_210(),
@@ -1067,6 +1139,20 @@ fn bomb_walls(character: Option<Character>, test: &str) {
         run.vm.removed(run.placement("Breakable_StoneWall_3(1)")),
         "the line's wall stands"
     );
+    if both {
+        BOMBS.with(|b| {
+            let b = b.borrow();
+            println!(
+                "Setup_003's wall down at step {:?} after {} pushes",
+                b.setup_003_open,
+                b.pushes.len()
+            );
+        });
+        assert!(
+            run.vm.removed(run.placement(BOMB_WALL)),
+            "Setup_003's wall stands"
+        );
+    }
     assert!(stops.is_empty(), "{stops:#?}");
 }
 
@@ -1076,6 +1162,19 @@ fn level_210s_bomb_breaks_the_line_wall_small_figure() {
     bomb_walls(
         None,
         "drive_lists::level_210s_bomb_breaks_the_line_wall_small_figure",
+        false,
+    );
+}
+
+/// openspec AS.2960: on past the line's wall, the next bomb pushed south
+/// down the magnets' line to Setup_003's wall and that wall broken.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_bomb_breaks_both_walls_driven() {
+    bomb_walls(
+        None,
+        "drive_lists::level_210s_bomb_breaks_both_walls_driven",
+        true,
     );
 }
 
