@@ -1571,6 +1571,101 @@ fn a_value_cell_beneath_an_ownerless_empty_object_cell_drops() {
     );
 }
 
+/// A script reading `level` beneath `my.effect` into `back`, then writing 60
+/// to it.
+fn read_then_write_program() -> Arc<Program> {
+    program(|w| {
+        let back = var(w, "back");
+        idle(
+            w,
+            |_| {},
+            |w| {
+                let level = [
+                    El::Member("optoplevelbehavior", "my"),
+                    El::Member("test", "effect"),
+                    El::Member("testeffect", "level"),
+                ];
+                let v = w.rhs(INT, &level);
+                w.set(&[El::Local(back)], v);
+                let sixty = w.int(60);
+                w.set(&level, sixty);
+            },
+        );
+    })
+}
+
+/// openspec AS.3070 (the as-210-look2 review): what is kept beneath an
+/// owner's empty object cell is that owner's. A second placement reads its
+/// own default through its own `my`, not the first's write, and each reads
+/// back its own.
+#[test]
+fn a_value_cell_kept_beneath_one_owner_is_not_read_by_another() {
+    let p = read_then_write_program();
+    let mut vm = Vm::new(p, effect_config());
+    let a = vm.add(HANDLE, "Thing", 0);
+    let b = vm.add(HANDLE + 1, "Other", 0);
+    vm.tick(a, &mut Bare).unwrap_or_else(|h| panic!("{h}"));
+    assert_eq!(vm.local(a, "back"), Some(Value::Float(0.0)), "a's default");
+    vm.tick(b, &mut Bare).unwrap_or_else(|h| panic!("{h}"));
+    assert_eq!(
+        vm.local(b, "back"),
+        Some(Value::Float(0.0)),
+        "b reads its own default, not a's 60"
+    );
+    vm.tick(a, &mut Bare).unwrap_or_else(|h| panic!("{h}"));
+    assert_eq!(vm.local(a, "back"), Some(Value::Float(60.0)), "a's own");
+}
+
+/// [`Bare`], answering every member with nothing.
+struct Nothing;
+
+impl Host for Nothing {
+    fn get(&mut self, _: &Access) -> Result<Value, HostFault> {
+        Ok(Value::Null)
+    }
+    fn set(&mut self, _: &Access, _: Value) -> Result<(), HostFault> {
+        Err(HostFault::Unmodelled)
+    }
+    fn reset(&mut self, _: &Access) -> Result<(), HostFault> {
+        Err(HostFault::Unmodelled)
+    }
+    fn draw(&mut self) -> u32 {
+        0
+    }
+}
+
+/// openspec AS.3070 (the as-210-look2 review): only an object VALUE cell
+/// reading nothing keeps a member beneath it. A host member the host answers
+/// with nothing, on an owner, is a path through nothing as any other: the
+/// write beneath it drops and the read skips.
+#[test]
+fn a_value_cell_beneath_a_host_member_reading_nothing_drops() {
+    let p = read_then_write_program();
+    let mut c = Config::new(Mode::Strict);
+    c.members
+        .host("test", "effect", MemberSpec::new(Kind::Reference, 0.0, 0.0))
+        .value_cell(
+            "testeffect",
+            "level",
+            MemberSpec::new(Kind::Float, 0.0, 100.0),
+        );
+    let mut vm = Vm::new(p, c);
+    let a = vm.add(HANDLE, "Thing", 0);
+    let b = vm.add(HANDLE + 1, "Other", 0);
+    for id in [a, b, a] {
+        vm.tick(id, &mut Nothing).unwrap_or_else(|h| panic!("{h}"));
+    }
+    assert_eq!(vm.local(a, "back"), Some(Value::Int(0)), "skipped");
+    assert_eq!(vm.local(b, "back"), Some(Value::Int(0)), "skipped");
+    assert_eq!(
+        vm.value_cell_beneath(
+            MemberId::named("test", "effect"),
+            MemberId::named("testeffect", "level")
+        ),
+        None
+    );
+}
+
 #[test]
 fn the_budget_stops_a_long_loop_and_a_loop_that_never_ends() {
     let long = program(|w| {
