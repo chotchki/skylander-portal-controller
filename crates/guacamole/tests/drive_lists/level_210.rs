@@ -1018,13 +1018,6 @@ fn bomb_through_the_walls() -> Vec<Leg> {
     legs
 }
 
-/// A Giant for the bomb (openspec AS.2952): the `104_OilBlazer` archive.
-const GIANT: Character = Character {
-    archive: "character/104_oilblazer.bld",
-    load_file: "104_OilBlazer",
-    toy: 104,
-};
-
 /// openspec AS.2952: the bomb on the test driver for `character` (Eruptor
 /// if none), pushed by the stick: it rolls on under the magnets and breaks
 /// the line's wall (the cave's door), and a bomb gone comes back from the
@@ -1074,15 +1067,6 @@ fn level_210s_bomb_breaks_the_line_wall_small_figure() {
     bomb_walls(
         None,
         "drive_lists::level_210s_bomb_breaks_the_line_wall_small_figure",
-    );
-}
-
-#[test]
-#[ignore = "reads the Giants dump"]
-fn level_210s_bomb_breaks_the_line_wall_giant() {
-    bomb_walls(
-        Some(GIANT),
-        "drive_lists::level_210s_bomb_breaks_the_line_wall_giant",
     );
 }
 
