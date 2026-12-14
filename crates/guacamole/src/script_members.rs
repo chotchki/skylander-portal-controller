@@ -1595,9 +1595,16 @@ impl ScriptWorld {
         // there (AS.2959: 210's bomb, pushed and pulled level); set going in
         // the air, or up or down off the ground as 203's debris and coins
         // are, it lands and stops (with those rolling, 203's Setup_007
-        // never ended).
+        // never ended). Only what its scripts made a roller rolls, its
+        // `move type` 2 (AS.3092: `Rolling_Bomb.ai` sets it with its ground
+        // physics; loot and a foe's homing actor keep 0, and a gear of 209's
+        // loot, rolling on its own settle, crept 17 m down a slope off a
+        // ledge on gravity's slide).
         let resting = v.y.abs() < 0.05
-            && self.actors.get(&h).is_some_and(|a| a.walker.is_none())
+            && self.actors.get(&h).is_some_and(|a| {
+                a.walker.is_none()
+                    && MoveType::from_value(a.physics.move_type) == MoveType::Unconstrained
+            })
             && match (self.bottom(h, engine), self.ground(h, engine)) {
                 (Some(low), Some((g, ..))) => low - g.y <= DROP_GAP,
                 _ => false,
@@ -11695,9 +11702,10 @@ mod fight_tests {
 
     /// openspec AS.2959: a launched actor its script sets going while it
     /// rests on the ground (210's rolling bomb, pushed once, then pulled by
-    /// the magnets) rolls along a floor of many triangles at that speed and
-    /// stays on it, carrying no one, and one with a ground deceleration
-    /// slows by it till it stands; one thrown up off the floor, as debris
+    /// the magnets, its script's `move type` 2) rolls along a floor of many
+    /// triangles at that speed and stays on it, carrying no one, and one
+    /// with a ground deceleration slows by it till it stands; one with the
+    /// default `move type`, as loot is, set level stays; one thrown up off the floor, as debris
     /// is, lands and stops, one set going down into it, as a dropped coin
     /// is, stays, and so does one set going in the air, as a thrown
     /// pickup is, lands and stops there. Before, gravity pressed the bomb
@@ -11748,6 +11756,8 @@ mod fight_tests {
         ball.launched = true;
         ball.physics.gravity_acceleration = 60.0;
         ball.physics.gravity_max_speed = 24.0;
+        // A roller by its script's `move type`, as 210's bomb (AS.3092).
+        ball.physics.move_type = 2;
         ball.solid = Solid {
             width: 3.0,
             length: 3.0,
@@ -11776,6 +11786,13 @@ mod fight_tests {
         let mut dropped = w.actor(C1).unwrap().clone();
         dropped.position = Vec3::new(0.0, 0.0, 4.0);
         w.actors.insert(C5, dropped);
+        // A sixth with the default `move type`, as loot is (AS.3092).
+        const C6: Handle = 0x6100_0006;
+        let mut loot = w.actor(C1).unwrap().clone();
+        loot.position = Vec3::new(0.0, 0.0, 8.0);
+        loot.physics.move_type = 0;
+        loot.physics.ground_deceleration = 10.0;
+        w.actors.insert(C6, loot);
         let speed = 25.0;
         // Both settle on the floor first, as the bomb lay before its push.
         for _ in 0..20 {
@@ -11788,6 +11805,9 @@ mod fight_tests {
             .unwrap();
         let dropped_from = w.actor(C5).unwrap().position;
         w.set_velocity(C5, Vec3::new(speed, -15.0, 0.0), &mut e)
+            .unwrap();
+        let loot_from = w.actor(C6).unwrap().position;
+        w.set_velocity(C6, Vec3::new(speed, 0.0, 0.0), &mut e)
             .unwrap();
         let braked_from = w.actor(C2).unwrap().position;
         w.set_velocity(C2, Vec3::new(speed, 0.0, 0.0), &mut e)
@@ -11819,6 +11839,11 @@ mod fight_tests {
         assert!(
             ((braked_to.x - braked_from.x) - stands).abs() < 0.15 * stands,
             "{braked_from} to {braked_to}, want {stands} along"
+        );
+        let loot_to = w.actor(C6).unwrap().position;
+        assert!(
+            (loot_to - loot_from).length() < 0.1,
+            "no roller by its `move type`, set level it stays: {loot_from} to {loot_to}"
         );
         let dropped_to = w.actor(C5).unwrap().position;
         assert!(
