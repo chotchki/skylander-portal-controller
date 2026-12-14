@@ -174,16 +174,6 @@ pub const LEVEL_214: &[Excused] = &[
         owner: "AS.2405",
     },
     Excused {
-        what: "Wall_Spawner_Template(1)",
-        why: "held by the intro",
-        owner: "AS.2415",
-    },
-    Excused {
-        what: "Wall_Spawner_Template(2)",
-        why: "held by the intro",
-        owner: "AS.2415",
-    },
-    Excused {
         what: "Windmill_Blades",
         why: "windmill blades",
         owner: "AS.2410",

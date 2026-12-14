@@ -880,11 +880,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.2405",
     },
     crate::off_list::Excused {
-        what: "Wall_Spawner_Template(8)",
-        why: "held by the intro, unread",
-        owner: "AV.31",
-    },
-    crate::off_list::Excused {
         what: "_SG_Def_107_Whale(1)",
         why: "a soul gem, unbuilt collectible",
         owner: "AS.2405",
@@ -1152,16 +1147,21 @@ mod tests {
         for name in ["Wall_Spawner_Template(9)", "Snow_Push_Block_Art_Crystal"] {
             assert!(on.whitelist.lists(name, "C:/l/Unlisted.ai"), "{name}");
         }
-        // 208's other walls stay off until a kid's way reaches them (the
-        // fifth set is on since AS.348).
+        // Wall (8) isn't listed by name: every brick wall runs by its
+        // script (openspec AS.3035).
         assert!(
             !on.whitelist
                 .lists("Wall_Spawner_Template(8)", "C:/l/Unlisted.ai")
         );
+        assert!(on.whitelist.lists(
+            "Wall_Spawner_Template(8)",
+            "C:/tfb/Content/Levels/Includes/GameElement_BrickWall/Scripts/Brick_Wall_Spawner.ai"
+        ));
     }
 
     /// openspec AS.776: the way west of the second ice block is on 208's
-    /// listing and on no other level's; the wall past it stays off.
+    /// listing and on no other level's; the wall past it isn't listed by
+    /// name (it runs by its script, openspec AS.3035).
     #[test]
     fn level_208s_way_west_and_its_traps_are_on_its_listing_alone() {
         let files = Files::default();
