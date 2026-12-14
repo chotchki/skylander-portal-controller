@@ -949,6 +949,10 @@ fn level_208s_first_fights_by_their_own_triggers() {
             .distance(to)
     };
     let before = past_gate(&run);
+    // Out of the spinners' way as Setup_003's fight is (openspec AS.2150):
+    // with the Titan boulders running every tick (AS.3039) the draws moved
+    // and standing in the spins he fell to them.
+    DODGE_SPINS.set(true);
     let fought = fight_to(
         &mut run,
         &mut stops,
@@ -958,6 +962,7 @@ fn level_208s_first_fights_by_their_own_triggers() {
         12000,
         &|run: &Run| removed(run, SETUP_002_CONTROLLER),
     );
+    DODGE_SPINS.set(false);
     // What its end opens, once its scene's out.
     let mut tail: Vec<(u32, String, String)> = Vec::new();
     let mut last: HashMap<&str, String> = HashMap::new();
@@ -3900,14 +3905,22 @@ fn level_208s_ship_part_crypt_opens_to_a_bomb_and_wakes_the_paint() {
         "Wood_Plank_Rock_Wall(1)",
         "Wood_Plank_Rock_Wall(2)",
     ];
+    // A piece the burst throws off the crypt's cliff falls on with no
+    // ground under it (one does on the draws since AS.3039): it counts as
+    // gone 30 m under the crypt, what the original does with it being
+    // AS.3119's.
+    let floor = run.placed(crypt).1.y - 30.0;
     let made: Vec<(String, bool)> = run
         .world
         .clones()
         .into_iter()
-        .map(|c| (run.world.name(c), run.world.removed(c)))
+        .map(|c| {
+            let off = run.world.actor(c).is_some_and(|a| a.position.y < floor);
+            (run.world.name(c), run.world.removed(c) || off)
+        })
         .filter(|(n, _)| pieces.contains(&n.as_str()))
         .collect();
-    println!("the crypt's pieces (name, gone): {made:?}");
+    println!("the crypt's pieces (name, gone or fallen off): {made:?}");
     assert!(!made.is_empty(), "no piece made");
     assert!(made.iter().all(|(_, gone)| *gone), "{made:?}");
     assert!(stops.is_empty(), "{stops:#?}");
