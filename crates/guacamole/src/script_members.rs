@@ -1591,9 +1591,12 @@ impl ScriptWorld {
             self.walk_written.insert(h);
             return Ok(());
         }
-        // Set going where it rests on the ground, it rolls along it
-        // (AS.2959); set going in the air, it lands and stops.
-        let resting = self.actors.get(&h).is_some_and(|a| a.walker.is_none())
+        // Set going along the ground where it rests on it, it rolls there
+        // (AS.2959: 210's bomb, pushed and pulled level); set going in the
+        // air, or thrown up off the ground as 203's debris is, it lands and
+        // stops (with that debris rolling, 203's Setup_007 never ended).
+        let resting = v.y < 1.0
+            && self.actors.get(&h).is_some_and(|a| a.walker.is_none())
             && match (self.bottom(h, engine), self.ground(h, engine)) {
                 (Some(low), Some((g, ..))) => low - g.y <= DROP_GAP,
                 _ => false,
@@ -11693,7 +11696,8 @@ mod fight_tests {
     /// rests on the ground (210's rolling bomb, pushed once, then pulled by
     /// the magnets) rolls along a floor of many triangles at that speed and
     /// stays on it, carrying no one, and one with a ground deceleration
-    /// slows by it till it stands; one set going in the air, as a thrown
+    /// slows by it till it stands; one thrown up off the floor, as debris
+    /// is, lands and stops, and so does one set going in the air, as a thrown
     /// pickup is, lands and stops there. Before, gravity pressed the bomb
     /// into the floor each step, the sweep stopped there at its start and
     /// the bomb stood under its speed.
@@ -11760,6 +11764,11 @@ mod fight_tests {
         w.actors.insert(C1, ball);
         w.actors.insert(C3, thrown);
         w.actors.insert(C2, braked);
+        // A fourth thrown up off the floor, as debris is.
+        const C4: Handle = 0x6100_0004;
+        let mut tossed = w.actor(C1).unwrap().clone();
+        tossed.position = Vec3::new(0.0, 0.0, 2.0);
+        w.actors.insert(C4, tossed);
         let speed = 25.0;
         // Both settle on the floor first, as the bomb lay before its push.
         for _ in 0..20 {
@@ -11767,6 +11776,8 @@ mod fight_tests {
         }
         let start = w.actor(C1).unwrap().position;
         w.set_velocity(C1, Vec3::new(speed, 0.0, 0.0), &mut e)
+            .unwrap();
+        w.set_velocity(C4, Vec3::new(speed, 30.0, 0.0), &mut e)
             .unwrap();
         let braked_from = w.actor(C2).unwrap().position;
         w.set_velocity(C2, Vec3::new(speed, 0.0, 0.0), &mut e)
@@ -11777,10 +11788,12 @@ mod fight_tests {
         w.set_velocity(C3, Vec3::new(speed, 0.0, 0.0), &mut e)
             .unwrap();
         let mut landed = None;
+        let mut tossed_landed = None;
         for k in 0..90 {
             w.advance(STEP, &mut e);
             if k == 59 {
                 landed = Some(w.actor(C3).unwrap().position);
+                tossed_landed = Some(w.actor(C4).unwrap().position);
             }
         }
         let rolled = w.actor(C1).unwrap().position;
@@ -11796,6 +11809,12 @@ mod fight_tests {
         assert!(
             ((braked_to.x - braked_from.x) - stands).abs() < 0.15 * stands,
             "{braked_from} to {braked_to}, want {stands} along"
+        );
+        let (tossed_landed, tossed_still) = (tossed_landed.unwrap(), w.actor(C4).unwrap().position);
+        assert!(tossed_landed.y.abs() < 0.1, "tossed, down: {tossed_landed}");
+        assert!(
+            (tossed_still - tossed_landed).length() < 0.05,
+            "tossed up off the floor, it stops where it lands: {tossed_landed} to {tossed_still}"
         );
         let (landed, still) = (landed.unwrap(), w.actor(C3).unwrap().position);
         assert!(landed.y.abs() < 0.1, "down on the floor: {landed}");
