@@ -1049,6 +1049,15 @@ fn bomb_walls(character: Option<Character>, test: &str) {
     BOMBS.with(|b| {
         let b = b.borrow();
         assert!(b.line_open.is_some(), "the line's wall stands: {b:?}");
+        // Rolling, a push or two takes it there (2 pushes, 255 steps on
+        // 5489); pushed along without rolling it moves once a push, and the
+        // driver's 31 pushes over 6,728 steps are no kid's (AS.3093).
+        let open = b.line_open.unwrap_or(u32::MAX);
+        let pushed = b.pushes.iter().filter(|&&p| p < open).count();
+        assert!(
+            pushed <= 6 && open <= 1500,
+            "the line's wall down after {pushed} pushes at step {open}: {b:?}"
+        );
         assert!(
             b.gone >= 1 && b.back >= 1,
             "a gone bomb never came back: {b:?}"

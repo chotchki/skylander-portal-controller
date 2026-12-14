@@ -11705,7 +11705,8 @@ mod fight_tests {
     /// the magnets, its script's `move type` 2) rolls along a floor of many
     /// triangles at that speed and stays on it, carrying no one, and one
     /// with a ground deceleration slows by it till it stands; one with the
-    /// default `move type`, as loot is, set level stays; one thrown up off the floor, as debris
+    /// default `move type`, as loot is, set level stays; one set going along
+    /// it a little up (0.25 ft/s, as 209's lobber's dummy) lands and stops; one thrown up off the floor, as debris
     /// is, lands and stops, one set going down into it, as a dropped coin
     /// is, stays, and so does one set going in the air, as a thrown
     /// pickup is, lands and stops there. Before, gravity pressed the bomb
@@ -11793,6 +11794,12 @@ mod fight_tests {
         loot.physics.move_type = 0;
         loot.physics.ground_deceleration = 10.0;
         w.actors.insert(C6, loot);
+        // A seventh, a roller set going along the floor a little up, as
+        // 209's lobber's bomb dummy is (0.25 ft/s up, AS.3092).
+        const C7: Handle = 0x6100_0007;
+        let mut lobbed = w.actor(C1).unwrap().clone();
+        lobbed.position = Vec3::new(0.0, 0.0, -2.0);
+        w.actors.insert(C7, lobbed);
         let speed = 25.0;
         // Both settle on the floor first, as the bomb lay before its push.
         for _ in 0..20 {
@@ -11805,6 +11812,8 @@ mod fight_tests {
             .unwrap();
         let dropped_from = w.actor(C5).unwrap().position;
         w.set_velocity(C5, Vec3::new(speed, -15.0, 0.0), &mut e)
+            .unwrap();
+        w.set_velocity(C7, Vec3::new(speed, 0.25, 0.0), &mut e)
             .unwrap();
         let loot_from = w.actor(C6).unwrap().position;
         w.set_velocity(C6, Vec3::new(speed, 0.0, 0.0), &mut e)
@@ -11839,6 +11848,11 @@ mod fight_tests {
         assert!(
             ((braked_to.x - braked_from.x) - stands).abs() < 0.15 * stands,
             "{braked_from} to {braked_to}, want {stands} along"
+        );
+        let lobbed_to = w.actor(C7).unwrap().position;
+        assert!(
+            lobbed_to.x < 1.0,
+            "set going a little up, it lands and stops: at {lobbed_to}"
         );
         let loot_to = w.actor(C6).unwrap().position;
         assert!(
