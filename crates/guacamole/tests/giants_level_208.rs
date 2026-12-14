@@ -4521,12 +4521,19 @@ fn off_the_ledge(
 }
 
 /// [`off_the_ledge`]'s claims: the wall laid and beaten, him on the ground
-/// below the step, and the stick moving him at least 3 m there on three
+/// below the step within 200 steps of its beating, and the stick moving him at least 3 m there on three
 /// headings or more.
 fn assert_off_the_ledge(seen: &OffTheLedge) {
     assert!(seen.laid.is_some(), "the ledge's wall laid: {seen:?}");
     assert!(seen.beaten.is_some(), "the ledge's wall beaten: {seen:?}");
     assert!(seen.down.is_some(), "down on the ground below: {seen:?}");
+    // Through the gap as it's beaten: its box off then (57-81 steps on),
+    // not once the wall takes itself off 6 s later (413 steps, the box
+    // left on).
+    assert!(
+        seen.down.unwrap() < seen.beaten.unwrap() + 200,
+        "through as it's beaten: {seen:?}"
+    );
     let free = seen.free.iter().filter(|m| **m >= 3.0).count();
     assert!(free >= 3, "free to walk on the ground: {seen:?}");
 }
