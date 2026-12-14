@@ -4902,3 +4902,65 @@ fn level_208s_yard_chest_as_a_small_figure() {
     assert!(seen.left, "he leaves the terrace south past wall (7)");
     println!("load at end: {}", load());
 }
+
+/// openspec AS.3040: the AI's follower (`NPC_AI`) is drawn by the TV's rule
+/// while its scene talks through it, and still after the scene sets it on
+/// to follow: out of the plaza and through the reveal's five Chompies as
+/// [`level_208s_way_by_the_stick_to_the_second_beam`] goes, then to the AI.
+/// Unlisted it ran no script, so the TV gave it no draw record.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_208s_ai_is_drawn_while_it_talks() {
+    println!("load at start: {}", load());
+    let mut stops = Vec::new();
+    let mut run = joined_208(&mut stops);
+    for k in 0..6000u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if k > 200 && scene_of(&run).is_none() && !guacamole::anchors::scene_holds(&run.vm) {
+            break;
+        }
+    }
+    let out = walk_out(&mut run, &mut stops, 6000);
+    assert!(out.reached.is_some(), "at Setup_002's place: {out:?}");
+    let chompies = fight_to(
+        &mut run,
+        &mut stops,
+        &CHOMPIES,
+        &[],
+        SETUP_002,
+        6000,
+        &|run: &Run| CHOMPIES.iter().all(|n| removed(run, n)),
+    );
+    assert!(chompies.ended, "the five beaten");
+    let models: Vec<String> = skinned_models_of(LEVEL_208)
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    let npc = run.placed("NPC_AI").0;
+    let drawn = |run: &Run| {
+        let inert = run.vm.inert();
+        guacamole::creature_models::wanted(
+            &run.world,
+            |h| run.vm.placement_of(h).is_some() && !inert.contains(&h),
+            |p| models.iter().any(|m| m == p),
+        )
+        .iter()
+        .any(|(h, _)| *h == npc)
+    };
+    let ai = run.at(AI);
+    let talking = fight_to(&mut run, &mut stops, &[], &[AI], ai, 3000, &|run: &Run| {
+        cutscene_name(run).is_some() && drawn(run)
+    });
+    println!(
+        "drawn in its scene {} at step {}, scenes {:?}",
+        talking.ended, run.steps, talking.scenes
+    );
+    assert!(talking.ended, "drawn while it talks: {:?}", talking.log);
+    let after = fight_to(&mut run, &mut stops, &[], &[AI], ai, 3000, &|run: &Run| {
+        gone_actor(run, AI_BLOCKER) && cutscene_name(run).is_none()
+    });
+    assert!(after.ended, "the scene over: {:?}", after.log);
+    assert!(drawn(&run), "drawn after its scene");
+    assert!(stops.is_empty(), "{stops:#?}");
+    println!("load at end: {}", load());
+}
