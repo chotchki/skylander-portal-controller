@@ -361,6 +361,76 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.3197",
     },
     crate::off_list::Excused {
+        what: "Seal_up_Final_Fight_Area",
+        why: "the seal on the boss's fight area, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_Troll_Near(1)",
+        why: "the boss's fight at the level's end, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_Troll_Near(7)",
+        why: "the boss's fight at the level's end, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_Troll_Near(8)",
+        why: "the boss's fight at the level's end, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_Troll_Near(12)",
+        why: "the boss's fight at the level's end, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_TrollExp_Lobber_S2(1)",
+        why: "the boss's fight at the level's end, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_TrollExp_Lobber_S2(2)",
+        why: "the boss's fight at the level's end, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_Shield_Swarmer(1)",
+        why: "the boss's fight at the level's end, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_Shield_Swarmer(2)",
+        why: "the boss's fight at the level's end, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_Shield_Swarmer(3)",
+        why: "the boss's fight at the level's end, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_Shield_Swarmer(4)",
+        why: "the boss's fight at the level's end, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_Shield_Swarmer(5)",
+        why: "the boss's fight at the level's end, reached only by a put or a stand past the built way",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Template_second",
+        why: "the second lock past the dynamite wall, held by its gate",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "15_Push_Block_Art_Crystal",
+        why: "the crystal art the push blocks past the dynamite wall clone",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
         what: "Enemy_TrollExp_Lobber_S2(13)",
         why: "a lobber by the first chest and hat box, held by its gate, reached only by a put there",
         owner: "AS.3197",
