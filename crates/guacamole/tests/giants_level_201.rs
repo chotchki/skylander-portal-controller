@@ -45,6 +45,9 @@ const LEVEL_201: &str = "level_201";
 /// where he and his foes stand, his lobs land and that fight ends further
 /// south, where the straight line west is blocked at (120.5, -143.3) (a
 /// stick on eight headings there moves him on four, so the spot is left).
+/// The push yard's last fight keeps to 15 m (openspec AS.3039: with the
+/// Titan boulders' script running, a foe the 40 m one chased drew him 38 m
+/// west through the yard, shoving its first block out of turn).
 const WAY: [(&str, &str); 18] = [
     (
         "the landing to Setup_001",
@@ -60,7 +63,7 @@ const WAY: [(&str, &str); 18] = [
     ),
     (
         "down to the push blocks",
-        "w 90 -132; w 85.8 -131.8; w 81.8 -131.8; w 77.8 -131.8; w 76.2 -134.2; w 76.2 -138.2; w 76.2 -142.2; w 76.2 -146.2; w 76.2 -150.2; w 76.2 -150.8; s 60; f 40 3000; w 76.1 -150.9; w 76.2 -155.2; w 76.2 -159.2; w 76.2 -163.2; w 76.8 -164.8; s 60; f 40 3000; w 69.3 -153.7; w 76.8 -169.2; w 74.2 -170.8; w 72.8 -173.2; w 68.8 -173.2; w 64.8 -173.2; w 60.8 -173.2; w 59.8 -170.2; w 59.8 -166.2; w 59.8 -162.2; w 59.8 -158.2; w 59.8 -154.2; w 59.8 -150.2; w 59.8 -148.8; s 60; f 40 2000; w 53.9 -147.9",
+        "w 90 -132; w 85.8 -131.8; w 81.8 -131.8; w 77.8 -131.8; w 76.2 -134.2; w 76.2 -138.2; w 76.2 -142.2; w 76.2 -146.2; w 76.2 -150.2; w 76.2 -150.8; s 60; f 40 3000; w 76.1 -150.9; w 76.2 -155.2; w 76.2 -159.2; w 76.2 -163.2; w 76.8 -164.8; s 60; f 40 3000; w 69.3 -153.7; w 76.8 -169.2; w 74.2 -170.8; w 72.8 -173.2; w 68.8 -173.2; w 64.8 -173.2; w 60.8 -173.2; w 59.8 -170.2; w 59.8 -166.2; w 59.8 -162.2; w 59.8 -158.2; w 59.8 -154.2; w 59.8 -150.2; w 59.8 -148.8; s 60; f 15 2000; w 53.9 -147.9",
     ),
     (
         "the push blocks, the practice pit and its waves",
@@ -606,6 +609,10 @@ impl Walker {
 
     fn fight_for(&mut self, reach: f32, n: u32, trail: &mut Vec<[f32; 2]>) {
         let (mut pressed, mut idle) = (0u32, 0u32);
+        // Where a chase last got anywhere, and the side it steps to next
+        // when it doesn't: a straight line at a foe across a wall holds him
+        // still (the plateau's at (120.5, -143.3)).
+        let (mut moved, mut side) = ((self.run.hero().pivot, 0u32), 1.0f32);
         for k in 0..n {
             let me = self.run.hero().pivot;
             if k % 15 == 0 {
@@ -650,6 +657,21 @@ impl Walker {
                     self.step(stick, [false; 4]);
                 }
                 pressed = 0;
+                continue;
+            }
+            if far <= 2.5 || me.distance(moved.0) > 0.5 {
+                moved = (me, k);
+            } else if k - moved.1 > 90 {
+                // Chased 1.5 s without getting anywhere: stepped aside,
+                // square to the line at him, a side at a time.
+                let (dx, dz) = ((near.x - me.x) / far, (near.z - me.z) / far);
+                let aside = [me.x - dz * side * 6.0, me.z + dx * side * 6.0];
+                for _ in 0..45 {
+                    let stick = self.toward(aside, 1.0);
+                    self.step(stick, [false; 4]);
+                }
+                side = -side;
+                moved = (self.run.hero().pivot, k);
                 continue;
             }
             let stick = self.toward([near.x, near.z], if far > 2.5 { 1.0 } else { 0.35 });

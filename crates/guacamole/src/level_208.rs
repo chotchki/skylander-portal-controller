@@ -93,15 +93,17 @@ pub fn exit(level: &str) -> impl Iterator<Item = &'static str> {
 
 /// The way from Setup_002's yard down to its trigger on the frozen river
 /// (openspec AS.406), by name, each run by its own script:
-/// - **The AI's hint** (`IGC_AI_Intro`, `208_IGC_AI.ai`; the follower it
-///   drives, `NPC_AI`, needs no script of its own for the way down, so it
-///   stays unlisted). Once the reveal's five Chompies are gone and a
+/// - **The AI's hint** (`IGC_AI_Intro`, `208_IGC_AI.ai`), with the
+///   follower it drives (`NPC_AI`, `202_NPC_AI_Follower.ai`, AS.3040: the
+///   scene fades and grows it in and talks through it, then sets its `go`
+///   and it follows the first player; unlisted it was never drawn while it
+///   talked). Once the reveal's five Chompies are gone and a
 ///   player comes within 30 ft of it, the AI talks to him, plays its pan
 ///   and its two lines, draws its hint into him and takes the hint's
 ///   blocker (`Pandoran_Hint_Template(1)`, a 90 by 6 by 16 ft box solid to
 ///   actors across the yard's east side) off the level, opening the way
 ///   east and down to the lower terrace.
-pub const DOWN: [&str; 1] = ["IGC_AI_Intro"];
+pub const DOWN: [&str; 2] = ["IGC_AI_Intro", "NPC_AI"];
 
 /// [`DOWN`] on 208 alone.
 pub fn down(level: &str) -> impl Iterator<Item = &'static str> {
@@ -818,11 +820,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         what: "Island_Chain_Blocker",
         why: "the Titan chain's blocker",
         owner: "AS.349",
-    },
-    crate::off_list::Excused {
-        what: "NPC_AI",
-        why: "a follower the AI scene tells, unread",
-        owner: "AV.31",
     },
     crate::off_list::Excused {
         what: "Setup_005_killPlane",

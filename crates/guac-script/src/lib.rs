@@ -770,7 +770,26 @@
 //! it as it would its own; a reset puts the cell back and resets the
 //! host's copy too. A path through nothing (a null
 //! receiver, a member the host answers with nothing) fails quietly as the
-//! original's does: a write drops, a check skips. [`members`] lists the
+//! original's does: a write drops, a check skips. The one exception is an
+//! object value cell reading nothing that a path reached on an owner (a
+//! receiver: the viewport the host hands a level's scripts), which stands
+//! for that owner's own object the host doesn't hand over (a viewport's
+//! effect): a member beneath it registered as a value cell is kept on that
+//! cell, per owner, written and read back ([`Vm::value_cell_beneath`];
+//! openspec AS.2847, the black and white effect's level); an unregistered
+//! one still fails quietly. An object value cell that heads its path has no
+//! owner: it is one cell for the whole VM, every script's and placement's,
+//! so a write beneath it drops (openspec AS.3070). Whether the original
+//! keeps one object there or one for each user isn't read; what supports
+//! dropping is AH.10's record, whose draws are the ones the drop gives. The
+//! owned cells kept today all hang off the one viewport the host hands
+//! every script, which the original has one of too: scripts writing beneath
+//! it do share. Kept on a head cell, the string converters' text one
+//! script wrote was read back by another (`Init_Setup.ai`'s by `System.ai`),
+//! a UI actor's text was set where it wasn't, and `LootSystem.ai` drew dice
+//! the original's draws don't hold, parting level 213's Chompies from
+//! AH.10's record; the lights' and `viewportinfo.default`'s writes went the
+//! same way. [`members`] lists the
 //! members as the original registers them and who keeps each here.
 //!
 //! # Slides

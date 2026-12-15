@@ -336,16 +336,13 @@ impl LevelProps {
     }
 
     /// Every key the props' models draw in `scene`, each once, and those
-    /// the spawned clones' models draw while a tint fades them
-    /// ([`faded_keys`]): what the warm compiles beside the level's.
+    /// they draw while a tint fades them ([`faded_keys`]), placed or spawned
+    /// alike (openspec AS.2995: a script fades a placement as it does a
+    /// clone, 210's skies at a post): what the warm compiles beside the
+    /// level's.
     pub fn keys(&self, scene: &Scene) -> Result<Vec<WarmKey>, LevelError> {
         let mut keys = models_keys(&self.models, scene)?;
-        let spawned: Vec<PropModel> = self
-            .spawn_models
-            .iter()
-            .map(|&i| self.models[i].clone())
-            .collect();
-        for k in faded_keys(&spawned, scene)? {
+        for k in faded_keys(&self.models, scene)? {
             if !keys.contains(&k) {
                 keys.push(k);
             }
@@ -369,7 +366,7 @@ pub fn actor_transform(a: &Actor) -> Transform {
 
 /// Whether a prop's actor draws: its tint isn't see-through (the walkway
 /// fence's spawner sets its own alpha to 0 and draws as its planks). A tint
-/// in between draws whole: no start script fades a prop.
+/// in between draws faded, as a clone's does (`tints`, openspec AS.2995).
 pub fn actor_shows(a: &Actor) -> bool {
     a.tint & 0xFF != 0
 }
@@ -1863,13 +1860,57 @@ mod tests {
         assert_eq!(p.keys(&scene).unwrap(), [key, glow, faded]);
     }
 
-    /// What only a Giant moves stays put (openspec AH.27; breakables' Tree
-    /// Rex at a boulder, until the Titan feats run;
-    /// stand-in ledger: `titan`): a Titan boulder built as the props build
-    /// it off `Titan_CarriableObject_Boulder_v3_(4)`'s placement (AG.7: an
-    /// 18 x 16 x 3 ft sphere 2.74 m down, its feat script
-    /// `Titan_Carriable_Object.ai` on the TV's listing for its first tick
-    /// alone, AG.60: its STARTUP's cylinder, the feat held), walked into head-on
+    /// openspec AS.2995: a standing placement no clone draws still has its
+    /// faded key warmed, since a script fades a placement's tint as it does
+    /// a clone's (210's skies cross-fade at each post).
+    #[test]
+    fn a_placement_no_clone_draws_warms_its_faded_key() {
+        let a = actor(
+            1,
+            UNDRAWN_SPAWNS[0],
+            4,
+            160.0,
+            [1.0, 2.0, 3.0],
+            0.0,
+            Some("gourd.mdl"),
+            None,
+            None,
+        );
+        let props = Props {
+            identity: identity(),
+            level: LEVEL.into(),
+            props: vec![model("gourd.mdl", false)],
+            refused: Vec::new(),
+        };
+        let placements = Placements {
+            identity: identity(),
+            level: LEVEL.into(),
+            actors: vec![a],
+            waypoints: Vec::new(),
+        };
+        let p = LevelProps::new(&props, &placements).unwrap();
+        assert_eq!(p.spawn_models, [] as [usize; 0], "no clone draws it");
+        assert_eq!(p.props.len(), 1, "it stands");
+        let scene = Scene {
+            fog: true,
+            ..Scene::new()
+        };
+        let key = census::LEVEL[0].key(false).unwrap();
+        let mut faded = key;
+        faded.material.states = key.material.states.faded();
+        assert!(
+            p.keys(&scene).unwrap().contains(&faded),
+            "{:?}",
+            p.keys(&scene).unwrap()
+        );
+    }
+
+    /// What only a Giant lifts stays put when walked into (openspec AH.27;
+    /// breakables' Tree Rex at a boulder): a Titan boulder built as the
+    /// props build it off `Titan_CarriableObject_Boulder_v3_(4)`'s placement
+    /// (AG.7: an 18 x 16 x 3 ft sphere 2.74 m down, its feat script
+    /// `Titan_Carriable_Object.ai` on the TV's listing every tick since
+    /// AS.3039: its STARTUP's cylinder, then the lift it waits for), walked into head-on
     /// for 3 s by a Giant-sized capsule (8 x 14 x 3 ft at 100 %, ours: Tree
     /// Rex's own read is AG.27's) on Tree Rex's live 20 ft/s and 360°/s
     /// (AG.12): he stops against it, the boulder stands where it stood with
@@ -1911,8 +1952,8 @@ mod tests {
             crate::scripts::smash_config(guac_script::Mode::Play)
                 .whitelist
                 .listing("Titan_CarriableObject_Boulder_v3_(4)", feat),
-            guac_script::Listed::FirstTick,
-            "its STARTUP alone (openspec AG.60), the feat held"
+            guac_script::Listed::Every,
+            "its STARTUP, then the Giants' lift (openspec AS.3039)"
         );
         let mut bodies = vec![scenarios::level(Soup::default().floor(
             0.0,

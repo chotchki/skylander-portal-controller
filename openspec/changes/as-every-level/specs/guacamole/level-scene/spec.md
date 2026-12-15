@@ -462,6 +462,17 @@ A chain pull's chain SHALL be drawn and posed by the clips its peg plays on it, 
 - **WHEN** a hero who isn't a Giant presses △ and mashes there
 - **THEN** the need-a-Giant hint stays up and the galleon doesn't move
 
+### Requirement: A Giant's push topples a statue and lifts a boulder
+A pushable statue SHALL prompt a Giant within 40 ft, fall for his tap and mash, take its box away and open the way to the chest behind it (208, 203, 214, headless 2026-12-14). A Titan boulder SHALL be lifted and thrown by a Giant's tap and mash, clearing what it stood in. A hero who isn't a Giant SHALL get no prompt from either, and both SHALL stand.
+
+#### Scenario: Ninjini down to 208's yard chest
+- **WHEN** a Giant throws the boulder at the terrace's gap, drops to the yard and pushes the statue
+- **THEN** it falls clear, the chest pays, and pad (1) throws him back to the terrace
+
+#### Scenario: Eruptor at 208's boulder
+- **WHEN** a hero who isn't a Giant presses △ at the boulder in the terrace's gap
+- **THEN** it stays where it stands, he stays on the terrace and walks away
+
 ### Requirement: Level 205's galleon cannon blows the gate
 On the galleon pulled in, any hero SHALL board by the deck, set Cali's pan to the gate off at her trigger there and fire the cannon with △; its ball SHALL fly over the bluff into the gate's blocker, and the gate's controller SHALL blow the gate into its pieces and break its padlock and chains. Setup_003's last three SHALL then walk through to their markers, and beaten, its controller SHALL go, nothing stopped (headless, 2026-11-15).
 
@@ -798,11 +809,22 @@ A level material's tint track SHALL move its material tint through its keys from
 - **THEN** its tint comes back through the keys it passed, with no snap to the first
 
 ### Requirement: A placement's replace colour is drawn
-A drawn placement SHALL take its own replace colour by its percent on its parts, as a creature does, its tint left neutral: a breakable's flash as it's hit.
+A drawn placement SHALL take its own replace colour by its percent on its parts, as a creature does, and its tint as a clone's is laid: its colour on its parts, an alpha under 255 fading them, at 0 not drawn. A breakable's flash as it's hit; a sky dome cross-fading at a post.
 
 #### Scenario: A placement washed then clear
 - **WHEN** a placement's scripts write red at 75 percent, then 0
 - **THEN** its parts draw washed red at 75, then as their model's own
+
+#### Scenario: A placement tinted and faded
+- **WHEN** a placement's scripts leave its tint dark grey, then set its alpha to 200
+- **THEN** its parts draw darkened, then darkened and see-through
+
+### Requirement: The drained world is drawn
+The level's view SHALL be drawn drained toward grey by the viewport's black and white effect's level, 0 in full colour to 100 grey, each frame as the scripts leave it (210's set-down at 60 measured at 0.40 of full colour's spread on the Mac); a level that never sets it SHALL draw as without the effect. Ours, unread against the original: a linear blend toward luma, and the HUD and join code left in colour.
+
+#### Scenario: Level 210's flat world and its first post
+- **WHEN** level 210's opening sets the drain to 60 and the first post's scene lowers it
+- **THEN** the view draws 60 percent grey, then 30, then in full colour, with the HUD in colour throughout
 
 ### Requirement: A level's lightning draws to its target
 A level's own emitter whose generator is a lightning SHALL be drawn as a strip from its generator to the target its clone's scripts set (`lightningfields.target`), at the width and tint they set or else its file's, its texture repeating along it; with none set it SHALL end where the level's file places its emitter, unless that is the origin or the clone's own place. Level 208's reflect beams are these.

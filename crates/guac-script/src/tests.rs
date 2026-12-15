@@ -1469,6 +1469,203 @@ fn a_value_cell_reads_its_default_keeps_what_is_written_and_clamps() {
     );
 }
 
+/// `test.effect` an object value cell reading nothing, `testeffect.level` a
+/// float value cell beneath it.
+fn effect_config() -> Config {
+    let mut c = Config::new(Mode::Strict);
+    c.members
+        .value_cell("test", "effect", MemberSpec::new(Kind::Reference, 0.0, 0.0))
+        .value_cell(
+            "testeffect",
+            "level",
+            MemberSpec::new(Kind::Float, 0.0, 100.0),
+        );
+    c
+}
+
+/// A script writing 60 to `level` beneath `effect` on `head`, reading it back
+/// into `back`, writing an unregistered member beneath it and then 7 to
+/// `other` (it ran on past the drop).
+fn effect_program(head: &'static [El<'static>]) -> Arc<Program> {
+    program(|w| {
+        let (back, other) = (var(w, "back"), var(w, "other"));
+        idle(
+            w,
+            |_| {},
+            |w| {
+                let path = |m: El<'static>| {
+                    let mut p = head.to_vec();
+                    p.push(El::Member("test", "effect"));
+                    p.push(m);
+                    p
+                };
+                let level = path(El::Member("testeffect", "level"));
+                let sixty = w.int(60);
+                w.set(&level, sixty);
+                let v = w.rhs(INT, &level);
+                w.set(&[El::Local(back)], v);
+                let unknown = path(El::Member("testeffect", "unknown"));
+                let one = w.int(1);
+                w.set(&unknown, one);
+                let seven = w.int(7);
+                w.set(&[El::Local(other)], seven);
+            },
+        );
+    })
+}
+
+/// openspec AS.2847: an object value cell reading nothing on an owner (a
+/// viewport's effect the host never hands over) keeps a value-cell member
+/// written through it, per owner, read back by the script and by
+/// `value_cell_beneath`; an unregistered member beneath it still drops.
+#[test]
+fn a_value_cell_beneath_an_owners_empty_object_cell_is_kept() {
+    let p = effect_program(&[El::Member("optoplevelbehavior", "my")]);
+    let (vm, id) = run(&p, effect_config(), 1);
+    assert_eq!(vm.local(id, "back"), Some(Value::Float(60.0)), "read back");
+    assert_eq!(
+        vm.local(id, "other"),
+        Some(Value::Int(7)),
+        "ran on past the drop"
+    );
+    let (effect, level) = (
+        MemberId::named("test", "effect"),
+        MemberId::named("testeffect", "level"),
+    );
+    assert_eq!(
+        vm.value_cell_beneath(effect, level),
+        Some(Value::Float(60.0))
+    );
+    assert_eq!(
+        vm.value_cell(Some(Value::Entity(HANDLE)), effect),
+        Some(Value::Null),
+        "the effect still names nothing"
+    );
+}
+
+/// openspec AS.3070: an object value cell heading its path has no owner (one
+/// cell for the whole VM, every script's), so a write beneath it drops as
+/// through any other nothing and a read of it skips: the string converters'
+/// text kept there crossed from one script to another and parted level 213's
+/// Chompies from AH.10's record.
+#[test]
+fn a_value_cell_beneath_an_ownerless_empty_object_cell_drops() {
+    let p = effect_program(&[]);
+    let (vm, id) = run(&p, effect_config(), 1);
+    assert_eq!(
+        vm.local(id, "back"),
+        Some(Value::Int(0)),
+        "its default: the read skipped, nothing kept"
+    );
+    assert_eq!(
+        vm.local(id, "other"),
+        Some(Value::Int(7)),
+        "ran on past the drops"
+    );
+    assert_eq!(
+        vm.value_cell_beneath(
+            MemberId::named("test", "effect"),
+            MemberId::named("testeffect", "level")
+        ),
+        None
+    );
+}
+
+/// A script reading `level` beneath `my.effect` into `back`, then writing 60
+/// to it.
+fn read_then_write_program() -> Arc<Program> {
+    program(|w| {
+        let back = var(w, "back");
+        idle(
+            w,
+            |_| {},
+            |w| {
+                let level = [
+                    El::Member("optoplevelbehavior", "my"),
+                    El::Member("test", "effect"),
+                    El::Member("testeffect", "level"),
+                ];
+                let v = w.rhs(INT, &level);
+                w.set(&[El::Local(back)], v);
+                let sixty = w.int(60);
+                w.set(&level, sixty);
+            },
+        );
+    })
+}
+
+/// openspec AS.3070 (the as-210-look2 review): what is kept beneath an
+/// owner's empty object cell is that owner's. A second placement reads its
+/// own default through its own `my`, not the first's write, and each reads
+/// back its own.
+#[test]
+fn a_value_cell_kept_beneath_one_owner_is_not_read_by_another() {
+    let p = read_then_write_program();
+    let mut vm = Vm::new(p, effect_config());
+    let a = vm.add(HANDLE, "Thing", 0);
+    let b = vm.add(HANDLE + 1, "Other", 0);
+    vm.tick(a, &mut Bare).unwrap_or_else(|h| panic!("{h}"));
+    assert_eq!(vm.local(a, "back"), Some(Value::Float(0.0)), "a's default");
+    vm.tick(b, &mut Bare).unwrap_or_else(|h| panic!("{h}"));
+    assert_eq!(
+        vm.local(b, "back"),
+        Some(Value::Float(0.0)),
+        "b reads its own default, not a's 60"
+    );
+    vm.tick(a, &mut Bare).unwrap_or_else(|h| panic!("{h}"));
+    assert_eq!(vm.local(a, "back"), Some(Value::Float(60.0)), "a's own");
+}
+
+/// [`Bare`], answering every member with nothing.
+struct Nothing;
+
+impl Host for Nothing {
+    fn get(&mut self, _: &Access) -> Result<Value, HostFault> {
+        Ok(Value::Null)
+    }
+    fn set(&mut self, _: &Access, _: Value) -> Result<(), HostFault> {
+        Err(HostFault::Unmodelled)
+    }
+    fn reset(&mut self, _: &Access) -> Result<(), HostFault> {
+        Err(HostFault::Unmodelled)
+    }
+    fn draw(&mut self) -> u32 {
+        0
+    }
+}
+
+/// openspec AS.3070 (the as-210-look2 review): only an object VALUE cell
+/// reading nothing keeps a member beneath it. A host member the host answers
+/// with nothing, on an owner, is a path through nothing as any other: the
+/// write beneath it drops and the read skips.
+#[test]
+fn a_value_cell_beneath_a_host_member_reading_nothing_drops() {
+    let p = read_then_write_program();
+    let mut c = Config::new(Mode::Strict);
+    c.members
+        .host("test", "effect", MemberSpec::new(Kind::Reference, 0.0, 0.0))
+        .value_cell(
+            "testeffect",
+            "level",
+            MemberSpec::new(Kind::Float, 0.0, 100.0),
+        );
+    let mut vm = Vm::new(p, c);
+    let a = vm.add(HANDLE, "Thing", 0);
+    let b = vm.add(HANDLE + 1, "Other", 0);
+    for id in [a, b, a] {
+        vm.tick(id, &mut Nothing).unwrap_or_else(|h| panic!("{h}"));
+    }
+    assert_eq!(vm.local(a, "back"), Some(Value::Int(0)), "skipped");
+    assert_eq!(vm.local(b, "back"), Some(Value::Int(0)), "skipped");
+    assert_eq!(
+        vm.value_cell_beneath(
+            MemberId::named("test", "effect"),
+            MemberId::named("testeffect", "level")
+        ),
+        None
+    );
+}
+
 #[test]
 fn the_budget_stops_a_long_loop_and_a_loop_that_never_ends() {
     let long = program(|w| {
