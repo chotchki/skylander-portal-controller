@@ -498,6 +498,7 @@ fn east_gate_piece(
         }
         "the bomb to the walls" => bomb_to_the_walls(run, stops),
         "the bomb on him" => bomb_on_him(run, stops),
+        "swapped twice where it lay" => swapped_twice_where_it_lay(run, stops),
         "fences" | "Setup_002's fence" => {
             // A kid steering at what's behind them, swinging once one holds
             // him: the router plans no way through a fence. The terrace's
@@ -1797,6 +1798,63 @@ fn walk_to(run: &mut Run, stops: &mut Vec<String>, to: Vec3, within: f32, cap: u
     }
 }
 
+/// The bomb in pushed west off the pen's edge (the original's read (a))
+/// and the next made on him where he stands still under the spawn, settled
+/// 60 steps (read (e)); the steps it waited, or why it couldn't.
+fn the_next_bomb_on_him(run: &mut Run, stops: &mut Vec<String>) -> Result<u32, String> {
+    // The bomb in, off the edge: pushed west from its east side till
+    // it's gone (a push or two; the edge is 8 m west).
+    let mut gone = false;
+    for _ in 0..6 {
+        let Some((bomb, _)) = the_bomb(run) else {
+            gone = true;
+            break;
+        };
+        walk_to(run, stops, bomb + Vec3::new(4.5, 0.0, 3.0), 0.6, 400);
+        walk_to(run, stops, bomb + Vec3::new(3.2, 0.0, 0.0), 0.6, 400);
+        run.bench.view = -90.0;
+        run.bench.hold_view = true;
+        for _ in 0..40 {
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+        }
+        // Back under the spawn while it rolls off, standing still there
+        // before the next is made.
+        walk_to(run, stops, UNDER_THE_SPAWN, 0.3, 600);
+        for _ in 0..600 {
+            if the_bomb(run).is_none() {
+                break;
+            }
+            still(run, stops, [false; 4]);
+        }
+        if the_bomb(run).is_none() {
+            gone = true;
+            break;
+        }
+    }
+    if !gone {
+        return Err(format!(
+            "the bomb never went off the edge: {:?}",
+            the_bomb(run)
+        ));
+    }
+    // Still under the spawn till the next is made and has stood 60 steps.
+    let mut settled = 0u32;
+    let mut last: Option<Vec3> = None;
+    for _ in 0..1200 {
+        still(run, stops, [false; 4]);
+        match the_bomb(run) {
+            Some((b, _)) if last.is_some_and(|l: Vec3| l.distance(b) < 0.005) => settled += 1,
+            Some(_) => settled = 0,
+            None => {}
+        }
+        last = the_bomb(run).map(|b| b.0);
+        if settled >= 60 {
+            break;
+        }
+    }
+    Ok(settled)
+}
+
 /// openspec AS.3326: the bomb made on him, as the original's read (e) made
 /// it. For each heading: the bomb in is pushed west off the pen's edge
 /// (read (a)), he stands at its spawn till the swapper makes the next on
@@ -1804,55 +1862,10 @@ fn walk_to(run: &mut Run, stops: &mut Vec<String>, to: Vec3, within: f32, cap: u
 fn bomb_on_him(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
     WALKED_OUT.with(|w| w.borrow_mut().clear());
     for heading in [90.0f32, 0.0, 180.0, -90.0] {
-        // The bomb in, off the edge: pushed west from its east side till
-        // it's gone (a push or two; the edge is 8 m west).
-        let mut gone = false;
-        for _ in 0..6 {
-            let Some((bomb, _)) = the_bomb(run) else {
-                gone = true;
-                break;
-            };
-            walk_to(run, stops, bomb + Vec3::new(4.5, 0.0, 3.0), 0.6, 400);
-            walk_to(run, stops, bomb + Vec3::new(3.2, 0.0, 0.0), 0.6, 400);
-            run.bench.view = -90.0;
-            run.bench.hold_view = true;
-            for _ in 0..40 {
-                step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
-            }
-            // Back under the spawn while it rolls off, standing still there
-            // before the next is made.
-            walk_to(run, stops, UNDER_THE_SPAWN, 0.3, 600);
-            for _ in 0..600 {
-                if the_bomb(run).is_none() {
-                    break;
-                }
-                still(run, stops, [false; 4]);
-            }
-            if the_bomb(run).is_none() {
-                gone = true;
-                break;
-            }
-        }
-        if !gone {
-            return Outcome::Unmet {
-                cond: format!("the bomb never went off the edge: {:?}", the_bomb(run)),
-            };
-        }
-        // Still under the spawn till the next is made and has stood 60 steps.
-        let mut settled = 0u32;
-        let mut last: Option<Vec3> = None;
-        for _ in 0..1200 {
-            still(run, stops, [false; 4]);
-            match the_bomb(run) {
-                Some((b, _)) if last.is_some_and(|l: Vec3| l.distance(b) < 0.005) => settled += 1,
-                Some(_) => settled = 0,
-                None => {}
-            }
-            last = the_bomb(run).map(|b| b.0);
-            if settled >= 60 {
-                break;
-            }
-        }
+        let settled = match the_next_bomb_on_him(run, stops) {
+            Ok(s) => s,
+            Err(cond) => return Outcome::Unmet { cond },
+        };
         let Some((bomb, v)) = the_bomb(run) else {
             return Outcome::Unmet {
                 cond: "no bomb made at the spawn".into(),
@@ -1928,6 +1941,138 @@ fn level_210s_bomb_made_on_him_lets_him_walk_out() {
             r.walked > 3.0,
             "pinned under the bomb on heading {}: {r:?}",
             r.heading
+        );
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// The real world's thing the bomb post's swapper makes in the bomb's
+/// place (`SpawnSwapper.ai`, its real-world spawn).
+const CAGE: &str = "RollingCage_Template(1)";
+
+/// Where the cage stands, if it's in.
+fn the_cage(run: &Run) -> Option<Vec3> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| !run.world.removed(*h) && run.world.name(*h) == CAGE)
+        .find_map(|h| run.world.actor(h).map(|a| a.position))
+}
+
+/// What [`swapped_twice_where_it_lay`] read on each go: where the bomb lay
+/// and its speed, where it was made again, the farthest the bomb or cage
+/// stood from where the bomb lay before the swaps and in the 120 steps
+/// after them, and the bombs in.
+#[derive(Debug, Clone, Copy)]
+struct Remade {
+    lay: Vec3,
+    speed: f32,
+    again: Option<Vec3>,
+    farthest: f32,
+    bombs: usize,
+}
+
+thread_local! {
+    static REMADE: RefCell<Vec<Remade>> = const { RefCell::new(Vec::new()) };
+}
+
+/// openspec AS.3232: three times, the next bomb made on him (as
+/// [`bomb_on_him`]), walked out of east and left where it lies, then the
+/// bomb post swapped twice from its front ([`swap_twice_at_the_post`]),
+/// the bomb and the cage read for 120 steps after.
+fn swapped_twice_where_it_lay(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+    REMADE.with(|r| r.borrow_mut().clear());
+    for _ in 0..3 {
+        if let Err(cond) = the_next_bomb_on_him(run, stops) {
+            return Outcome::Unmet { cond };
+        }
+        run.bench.view = 90.0;
+        run.bench.hold_view = true;
+        for _ in 0..WALK_OUT_STEPS {
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+        }
+        for _ in 0..120 {
+            still(run, stops, [false; 4]);
+        }
+        let Some((lay, v)) = the_bomb(run) else {
+            return Outcome::Unmet {
+                cond: "no bomb to swap".into(),
+            };
+        };
+        // The swaps: the post's own walk and presses, step by step as a kid
+        // makes them.
+        let watch = std::cell::Cell::new(0.0f32);
+        let far = |run: &Run| {
+            let d = |p: Option<Vec3>| p.map_or(0.0, |p| p.distance(lay));
+            watch.set(
+                watch
+                    .get()
+                    .max(d(the_bomb(run).map(|b| b.0)))
+                    .max(d(the_cage(run))),
+            );
+        };
+        far(run);
+        swap_twice_at_the_post(run, stops);
+        for _ in 0..120 {
+            still(run, stops, [false; 4]);
+            far(run);
+        }
+        let bombs = run
+            .world
+            .clones()
+            .into_iter()
+            .filter(|h| !run.world.removed(*h) && run.world.name(*h) == BOMB)
+            .count();
+        let read = Remade {
+            lay,
+            speed: v.length(),
+            again: the_bomb(run).map(|b| b.0),
+            farthest: watch.get(),
+            bombs,
+        };
+        println!("swapped twice: {read:?} cage {:?}", the_cage(run));
+        REMADE.with(|r| r.borrow_mut().push(read));
+    }
+    Outcome::Reached {
+        how: Reach::Planned,
+        ratio: 1.0,
+    }
+}
+
+/// openspec AS.3232: a bomb left at rest by him, the bomb post swapped
+/// twice: the cage is made in the bomb's place and the bomb again in the
+/// cage's, where it lay, as the original's three runs of three did to 0.01 m
+/// (the as-oracle-210 lane's read (d)), three times running. On the Mac
+/// TV a bomb wedged on him kept a speed it couldn't use, and the swap's
+/// fade let go of it: it was made again 238 m off, off the island
+/// (the as-210-way5 lane's run t5).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_bomb_post_swapped_twice_remakes_the_bomb_where_it_lay() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210's bomb swapped twice",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_bomb_post_swapped_twice_remakes_the_bomb_where_it_lay",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let mut legs = to_the_bomb();
+    legs.push(Leg::custom(
+        "swapped twice where it lay",
+        "swapped twice where it lay",
+        30000,
+    ));
+    let (run, _session, report) = driven(&mut stops, &named, &legs);
+    let reads = REMADE.with(|r| r.borrow().clone());
+    println!("remade: {reads:#?}");
+    assert_passed(&report, &named, &run);
+    assert_eq!(reads.len(), 3, "{reads:?}");
+    for r in &reads {
+        let again = r.again.expect("no bomb after the swaps");
+        assert!(
+            again.distance(r.lay) < 0.5 && r.farthest < 2.0 && r.bombs == 1,
+            "the bomb wasn't made again where it lay: {r:?}"
         );
     }
     assert!(stops.is_empty(), "{stops:#?}");
