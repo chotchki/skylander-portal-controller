@@ -68,7 +68,7 @@ pub fn fnv1a(bytes: &[u8]) -> u32 {
 
 /// The words of a save file whose trailer reads, or why it doesn't.
 pub fn words(file: &[u8]) -> Result<Vec<u32>> {
-    if file.len() < 4 || file.len() % 4 != 0 {
+    if file.len() < 4 || !file.len().is_multiple_of(4) {
         bail!(
             "a save file is whole words and a trailer: {} bytes",
             file.len()
@@ -81,8 +81,10 @@ pub fn words(file: &[u8]) -> Result<Vec<u32>> {
         bail!("the trailer reads {stored:08x}, the body sums to {sum:08x}");
     }
     Ok(body
-        .chunks_exact(4)
-        .map(|c| u32::from_be_bytes(c.try_into().expect("4 bytes")))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_be_bytes(*c))
         .collect())
 }
 
