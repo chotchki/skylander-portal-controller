@@ -115,7 +115,9 @@ struct Trip {
 /// life area's first vine bridge, which its switch grows on his way in;
 /// 203's introduction teleporter is the story's way on, to a walkway whose
 /// gate its fight opens; 214's `SUPER(4)` drops him into the helper's
-/// yard, whose fight wakes `SUPER(2)` out of it (AS.3110).
+/// yard, whose fight wakes `SUPER(2)` out of it (AS.3110); 205's undead
+/// area's teleporter ends on the town's floor beside the elemental wall the
+/// area is entered by, a walk from the town's east block (AS.3111).
 const WALKED: &[(&str, &str, &str)] = &[
     (
         "level_201",
@@ -132,16 +134,17 @@ const WALKED: &[(&str, &str, &str)] = &[
         "PvP_JumpPad_SUPER(4)",
         "giants_island2::level_214s_second_island_is_walked_to_its_second_ship_part",
     ),
+    (
+        "level_205_piratecards",
+        "TeleporterStart(1)",
+        "giants_level_205::level_205s_undead_area_runs_its_puzzle_pad_and_teleporter",
+    ),
 ];
 
 /// Trips with no way out the suite can show and no test walking a kid on
 /// from the landing, each with its box. Excused from failing, and asserted
 /// still to fail, so the excuse can't outlive its cause.
-const UNPROVEN: &[(&str, &str, &str)] = &[(
-    "level_205_piratecards",
-    "TeleporterStart(1)",
-    "AS.3111: the undead area's teleporter down from its puzzle pad's ledge; the landing's flood closes at 4,316 cells",
-)];
+const UNPROVEN: &[(&str, &str, &str)] = &[];
 
 fn walked(level: &str, trip: &str) -> Option<&'static str> {
     WALKED
