@@ -1328,17 +1328,36 @@ fn level_210s_bomb_breaks_both_walls_driven() {
 /// -148.1), which the driver doesn't reach yet (AS.3140).
 fn through_setup_003() -> Vec<Leg> {
     let mut legs = bomb_through_the_walls();
-    legs.extend([Leg::new(
-        "Setup_003's first Chompies",
-        Goal::EndGroup {
-            set: Some("Setup_003_1st_Chompies".into()),
-            members: Vec::new(),
-            except: Vec::new(),
-            until: None,
-            home: Some(Place::thing("Setup_003_Trigger(2)")),
-        },
-        6000,
-    )]);
+    legs.extend([
+        // The bomb leaves him wherever its last push did (stream 5489 at
+        // b0bc3e09: by the bomb's spawn, 49 m from the wall, where the group's
+        // leg lost its way): a kid walks back down the magnets' line and
+        // through the broken wall to the Chompies.
+        Leg::reach(
+            "back down the magnets' line",
+            Place::At(AMONG_THE_MAGNETS),
+            2500,
+        ),
+        Leg::new(
+            "through Setup_003's wall",
+            Goal::Reach {
+                to: Place::At(Vec3::new(SETUP_003_WALL.0, -15.5, SETUP_003_WALL.1)),
+                within: Some(2.0),
+            },
+            2500,
+        ),
+        Leg::new(
+            "Setup_003's first Chompies",
+            Goal::EndGroup {
+                set: Some("Setup_003_1st_Chompies".into()),
+                members: Vec::new(),
+                except: Vec::new(),
+                until: None,
+                home: Some(Place::thing("Setup_003_Trigger(2)")),
+            },
+            6000,
+        ),
+    ]);
     legs
 }
 const SETUP_003_CONTROLLER: &str = "Setup_003_Controller";
