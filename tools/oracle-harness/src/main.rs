@@ -191,6 +191,17 @@ usage:
       game left them (portal/) and RPCS3's log; the dev's RPCS3 dirs are checked
       unchanged at the end, and whether the home's saves and trophies changed is
       printed (a cold boot's new save is the point; restore the home after)
+  oracle save slot --layout <layout.json> --template <slot> --done <n> --value <v>
+              --out <file> [--param <name>]
+      a story save slot past chapter 1: the template slot (a slot file the game
+      wrote) with the first <n> adventures' fields of <name> (level flags unless
+      --param) set to <v>, the trailer summed again, written to <file> (outside
+      every work tree). The layout is guacamole's story-save layout as JSON, read
+      from a file outside the tree. Put it in an oracle home's savedata as slot 1
+      and the title's load goes on past those adventures (the hub, its stage and
+      the chapter on offer by the count)
+  oracle save check <file>...
+      whether each save file's trailer sums, and its word count
   oracle divergence run --out <dir> [--scripts idle,walk|<file.ron>,...] [--sets A,B]
               [--replays <n>] [--first <n>] [--end <flips>] [--every <flips>]
               [--warmup <script>] [--state <file>] [--figure <file>] [--attempts <n>]
@@ -274,6 +285,8 @@ fn main() -> Result<()> {
         ["divergence", "calibrate", dir] => divergence_calibrate(dir.as_ref()),
         ["divergence", "check", rest @ ..] => divergence_check(rest),
         ["fight", "report", rest @ ..] => fight_report(rest),
+        ["save", "slot", rest @ ..] => save_slot(rest),
+        ["save", "check", files @ ..] if !files.is_empty() => save_check(files),
         [verb, "--socket", socket, rest @ ..] => run_verb(verb, &PathBuf::from(socket), rest),
         _ => bail!("{USAGE}"),
     }
@@ -313,6 +326,49 @@ fn fight_report(mut rest: &[&str]) -> Result<()> {
         oracle_harness::fightlog::report(&rules, &dirs, &candidates, named.as_ref(), &out)?;
     print!("{}", report.text());
     println!("written to {}", out.display());
+    Ok(())
+}
+
+/// `oracle save slot` (the as-oracle-saves lane).
+fn save_slot(mut rest: &[&str]) -> Result<()> {
+    let (mut layout, mut template, mut done, mut value, mut out) = (None, None, None, None, None);
+    let mut param = "level flags".to_owned();
+    while let [arg, at, tail @ ..] = rest {
+        rest = tail;
+        match *arg {
+            "--layout" => layout = Some(PathBuf::from(at)),
+            "--template" => template = Some(PathBuf::from(at)),
+            "--done" => done = Some(at.parse::<u32>().context("--done")?),
+            "--value" => value = Some(at.parse::<u64>().context("--value")?),
+            "--out" => out = Some(PathBuf::from(at)),
+            "--param" => param = (*at).to_owned(),
+            _ => bail!("{USAGE}"),
+        }
+    }
+    let (Some(layout), Some(template), Some(done), Some(value), Some(out), []) =
+        (layout, template, done, value, out, rest)
+    else {
+        bail!("{USAGE}");
+    };
+    oracle_harness::save_slot::write_slot(&layout, &template, &param, done, value, &out)
+}
+
+/// `oracle save check`: each file's trailer read.
+fn save_check(files: &[&str]) -> Result<()> {
+    let mut bad = 0;
+    for f in files {
+        let bytes = std::fs::read(f).with_context(|| format!("reading {f}"))?;
+        match oracle_harness::save_slot::words(&bytes) {
+            Ok(w) => println!("{f}: {} words, the trailer sums", w.len()),
+            Err(e) => {
+                bad += 1;
+                println!("{f}: {e}");
+            }
+        }
+    }
+    if bad > 0 {
+        bail!("{bad} of {} files don't sum", files.len());
+    }
     Ok(())
 }
 
