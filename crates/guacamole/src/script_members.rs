@@ -11894,13 +11894,8 @@ mod fight_tests {
         );
     }
 
-    /// openspec AS.3326: a roller stopped where it stands keeps no speed it
-    /// couldn't use. Set going into the floor at over 24 ft/s (as 210's bomb
-    /// wedged on a hero or at a ledge was), it stays and reads 0, so a
-    /// level push (a fifth of a hero's speed, which `Rolling_Bomb.ai` gives
-    /// only while its speed is at most 24) then rolls it.
-    #[test]
-    fn a_roller_stopped_where_it_stands_reads_no_speed_and_rolls_on_a_push() {
+    /// A 40 x 20 m floor at y 0 as a triangle mesh, the level's kind of body.
+    fn grid_floor() -> Body {
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
         for i in 0..=20 {
@@ -11920,14 +11915,24 @@ mod fight_tests {
             }
         }
         let materials = vec![0; triangles.len()];
-        let floor = Body {
+        Body {
             id: BodyId(1),
             kind: BodyKind::Static,
             pose: Pose::at(Vec3::ZERO),
             collider: Collider::Mesh(std::sync::Arc::new(
                 Mesh::new(vertices, triangles, materials).unwrap(),
             )),
-        };
+        }
+    }
+
+    /// openspec AS.3326: a roller stopped where it stands keeps no speed it
+    /// couldn't use. Set going into the floor at over 24 ft/s (as 210's bomb
+    /// wedged on a hero or at a ledge was), it stays and reads 0, so a
+    /// level push (a fifth of a hero's speed, which `Rolling_Bomb.ai` gives
+    /// only while its speed is at most 24) then rolls it.
+    #[test]
+    fn a_roller_stopped_where_it_stands_reads_no_speed_and_rolls_on_a_push() {
+        let floor = grid_floor();
         let mut e = Pit {
             world: ParryWorld::new(&[floor]).unwrap(),
             hero: Some(Hero::actor(
@@ -11982,6 +11987,74 @@ mod fight_tests {
         }
         let to = w.actor(C1).unwrap().position;
         assert!(to.x - held.x > 0.3, "pushed, it rolls on: {held} to {to}");
+    }
+
+    /// openspec AS.3144, AS.3326: a roller come to rest on a hero's body (210's
+    /// bomb made over him) rests there reading no speed, as the original's
+    /// bomb on him reads 0.00, and drops beside him to the floor when he
+    /// walks out from under it.
+    #[test]
+    fn a_roller_resting_on_a_hero_reads_no_speed_and_drops_when_he_walks_out() {
+        let him = BodyId(9000);
+        let body_at = |x: f32| Body {
+            id: him,
+            kind: BodyKind::Kinematic,
+            pose: Pose::at(Vec3::new(x, 0.9, 0.0)),
+            collider: Collider::Convex(Shape::Box {
+                half_extents: Vec3::new(0.4, 0.9, 0.4),
+                margin: 0.0,
+            }),
+        };
+        let mut e = Pit {
+            world: ParryWorld::new(&[grid_floor(), body_at(0.0)]).unwrap(),
+            hero: None,
+            bodies: HashMap::new(),
+        };
+        let mut w = world();
+        let mut ball = Actor::blank();
+        ball.launched = true;
+        ball.position = Vec3::new(0.0, 4.0, 0.0);
+        ball.physics.gravity_acceleration = 60.0;
+        ball.physics.gravity_max_speed = 24.0;
+        ball.physics.move_type = 2;
+        ball.physics.ground_deceleration = 12.0;
+        ball.solid = Solid {
+            width: 3.0,
+            length: 3.0,
+            height: 3.0,
+            interacts_with_level_mesh: 1,
+            interacts_with_actors: 1,
+            shape: 3,
+            ..Solid::default()
+        };
+        w.actors.insert(C1, ball);
+        for _ in 0..60 {
+            w.advance(STEP, &mut e);
+        }
+        let on_him = w.actor(C1).unwrap();
+        assert!(
+            on_him.position.y > 1.5,
+            "made over him, it rests on him: {}",
+            on_him.position
+        );
+        assert!(
+            on_him.velocity.length() < 1.0,
+            "resting on him, it keeps a speed it can't use: {}",
+            on_him.velocity
+        );
+        let rest = on_him.position;
+        // He walks east out from under it at 3 m/s.
+        for i in 1..=60 {
+            e.world
+                .set_pose(him, Pose::at(Vec3::new(0.05 * i as f32, 0.9, 0.0)))
+                .unwrap();
+            w.advance(STEP, &mut e);
+        }
+        let dropped = w.actor(C1).unwrap().position;
+        assert!(
+            dropped.y < rest.y - 1.0,
+            "walked out from under, it drops beside him: {rest} to {dropped}"
+        );
     }
 
     /// The as-hero-carry review (openspec AS.540): what carries a hero
