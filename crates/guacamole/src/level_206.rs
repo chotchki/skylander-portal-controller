@@ -28,6 +28,12 @@
 //!   the pit brings every foe down after him (`Setup_002_Trigger(2)` starts it
 //!   from there too). Their end wakes the pit's jump pad, the pit's only way
 //!   up (`Special_Jumpad_Activator_Cleanup Flynn`).
+//! - **The dynamite wall** ([`DYNAMITE_WALL`], [`own_scripts`]). The pad
+//!   throws him onto the ledge over the pit, its own pad onto the chimney's
+//!   roof, and from there he walks down to Cali, who as he comes within 50 ft
+//!   clears the first stretch's sets (the castle wall, Setup_001, 002 and 004,
+//!   the pod, the balloonist), resets Setup_003's and plays her scene; the
+//!   plunger by her, talked to, blows the wall east open.
 
 use crate::scripts::Encounter;
 
@@ -90,10 +96,36 @@ pub const WAY_2: Encounter = Encounter {
     steered: &[],
 };
 
+/// The dynamite wall (openspec AS.3196): Cali by it, the plunger that blows
+/// it, the scene she plays, the balloonist the scene brings up late and the
+/// box that brings the second player along.
+pub const DYNAMITE_WALL: [&str; 5] = [
+    "1_Kaili_first_wall",
+    "Dyna_Plunger",
+    "206_IGC_Exploding_Wall",
+    "1.5_Flynn_Shows_up_late_to_Shell",
+    "Detect_Box_Front",
+];
+
+/// What the dynamite wall's scene clones: the balloonist's stand-in.
+pub const DYNAMITE_SCRIPTS: [&str; 1] = ["Level_206/Scripts/Dummy_Flynn.ai"];
+
+/// [`DYNAMITE_SCRIPTS`] on 206 alone.
+pub fn own_scripts(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    DYNAMITE_SCRIPTS.iter().copied().filter(move |_| on)
+}
+
 /// [`SETUP_2`] on 206 alone.
 pub fn pit_fight(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
     SETUP_2.iter().copied().filter(move |_| on)
+}
+
+/// [`DYNAMITE_WALL`] on 206 alone.
+pub fn dynamite_wall(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    DYNAMITE_WALL.iter().copied().filter(move |_| on)
 }
 
 /// What Level 206 leaves off the list on purpose, each with its box
@@ -647,10 +679,14 @@ mod tests {
         assert_eq!(opening(LEVEL).collect::<Vec<_>>(), OPENING);
         assert_eq!(first_stretch(LEVEL).collect::<Vec<_>>(), SETUP_1);
         assert_eq!(pit_fight(LEVEL).collect::<Vec<_>>(), SETUP_2);
+        assert_eq!(dynamite_wall(LEVEL).collect::<Vec<_>>(), DYNAMITE_WALL);
+        assert_eq!(own_scripts(LEVEL).collect::<Vec<_>>(), DYNAMITE_SCRIPTS);
         for other in [crate::level_210::LEVEL, "level_214_tutotial_2", "level_201"] {
             assert_eq!(opening(other).count(), 0, "{other}");
             assert_eq!(first_stretch(other).count(), 0, "{other}");
             assert_eq!(pit_fight(other).count(), 0, "{other}");
+            assert_eq!(dynamite_wall(other).count(), 0, "{other}");
+            assert_eq!(own_scripts(other).count(), 0, "{other}");
         }
     }
 }

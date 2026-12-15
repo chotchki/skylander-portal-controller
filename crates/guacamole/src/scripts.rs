@@ -5527,6 +5527,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_206::first_stretch(name).map(str::to_owned));
         // Its castle wall's fight and the pit's pad (openspec AS.3195).
         placements.extend(crate::level_206::pit_fight(name).map(str::to_owned));
+        // Its dynamite wall (openspec AS.3196).
+        placements.extend(crate::level_206::dynamite_wall(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).
@@ -5546,6 +5548,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // Level 210's people, flats and switch posts (openspec AS.2846,
         // AS.2848, AS.2849).
         scripts.extend(crate::level_210::own_scripts(name).map(str::to_owned));
+        // Level 206's dynamite wall scene's stand-in (openspec AS.3196).
+        scripts.extend(crate::level_206::own_scripts(name).map(str::to_owned));
         // Level 205's music (openspec AS.289).
         scripts.extend(
             crate::level_205::music(name)
