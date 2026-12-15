@@ -1206,7 +1206,17 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
             continue;
         }
         BOMBS.with(|b| b.borrow_mut().pushes.push(k));
+        let pushed = bomb_id(run);
         for _ in 0..40 {
+            // The bomb pushed gone (burst on a wall) ends the push: walked
+            // on with his view on the next one, made at the spawn beside
+            // him, he shoved it east under the first two magnets into the
+            // cave's doorway (streams 5489, 1, 3 and 4 at db36a761). Each
+            // push is aimed from where its bomb lies, as the oracle's push
+            // loop aimed (openspec AS.3143).
+            if bomb_id(run) != pushed {
+                break;
+            }
             let to = the_bomb(run).map(|(b, _)| b);
             let at = run.hero().pivot;
             if let Some(b) = to {
