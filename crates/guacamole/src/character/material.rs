@@ -46,9 +46,6 @@ pub const LIGHTS_IN_WORLD: f32 = 1.0;
 /// frame (openspec AH.65) and whose zone a transition slides (AS.148), so
 /// either rewrites one buffer, no material.
 pub const LIGHTS_FROM_SCENE: f32 = 2.0;
-/// `misc.w` for [`LIGHTS_FROM_SCENE`] with the sky's fog in place of the
-/// level's (openspec AS.164): a sky segment's copy of its material.
-pub const SKY_FROM_SCENE: f32 = 3.0;
 
 /// The scene buffer of a material that reads none ([`LIGHTS_FROM_SCENE`]
 /// off): every light dark, no fog. Inserted by
@@ -56,13 +53,12 @@ pub const SKY_FROM_SCENE: f32 = 3.0;
 pub const NO_SCENE_LIGHTS: Handle<ShaderBuffer> =
     uuid_handle!("6c0d6f3e-3a4b-4f0e-9a7c-6a1f2d5b7e01");
 /// The level's scene buffer: its directional lights and fog from the zone
-/// it's in, the sky's fog, and the three point lights a frame draws of its
+/// it's in and the three point lights a frame draws of its
 /// placed ones and those the scripts light, in the world's frame.
 pub const LEVEL_LIGHTS: Handle<ShaderBuffer> = uuid_handle!("6c0d6f3e-3a4b-4f0e-9a7c-6a1f2d5b7e02");
 
 /// A scene's lights and fogs as the shader's `SceneLights` reads them off
-/// the buffer: the uniform's arrays, packed as it packs them, then the
-/// sky's fog.
+/// the buffer: the uniform's arrays, packed as it packs them.
 #[derive(Debug, Clone, Copy, PartialEq, ShaderType)]
 pub struct SceneLights {
     pub position: [Vec4; 3],
@@ -78,8 +74,6 @@ pub struct SceneLights {
     pub fog_colour: Vec4,
     /// x near, y far.
     pub fog_range: Vec4,
-    pub sky_fog_colour: Vec4,
-    pub sky_fog_range: Vec4,
 }
 
 impl SceneLights {
@@ -99,8 +93,6 @@ impl SceneLights {
             diffuse_stored: none,
             fog_colour: Vec4::ZERO,
             fog_range: unfogged,
-            sky_fog_colour: Vec4::ZERO,
-            sky_fog_range: unfogged,
         }
     }
 
@@ -131,13 +123,6 @@ impl SceneLights {
         self.fog_range = Vec4::new(scene.fog_near, scene.fog_far, 0.0, 0.0);
     }
 
-    /// The sky's fog: its colour in linear light and where it starts and
-    /// ends along the view, metres.
-    pub fn set_sky_fog(&mut self, colour: [f32; 3], near: f32, far: f32) {
-        self.sky_fog_colour = Vec3::from_array(colour).extend(0.0);
-        self.sky_fog_range = Vec4::new(near, far, 0.0, 0.0);
-    }
-
     /// The buffer's words, in the order the fields stand.
     pub fn words(&self) -> Vec<[f32; 4]> {
         [
@@ -156,8 +141,6 @@ impl SceneLights {
         .chain(&[
             self.fog_colour,
             self.fog_range,
-            self.sky_fog_colour,
-            self.sky_fog_range,
         ])
         .map(|v| v.to_array())
         .collect()
@@ -224,8 +207,7 @@ pub struct CharacterUniform {
     /// x the shadow mode, y the alpha test's reference, z the glow: its
     /// amount, -1 for layer 1's alpha, 0 for none (as the original's glow
     /// shader takes it), w the lights' frame and where they come from
-    /// ([`LIGHTS_IN_VIEW`], [`LIGHTS_IN_WORLD`], [`LIGHTS_FROM_SCENE`] or
-    /// [`SKY_FROM_SCENE`]).
+    /// ([`LIGHTS_IN_VIEW`], [`LIGHTS_IN_WORLD`] or [`LIGHTS_FROM_SCENE`]).
     pub misc: Vec4,
     /// x layer 1's fixed alpha, y layer 2's, z layer 3's strength (or the
     /// gloss map's, which takes its place), w the rim's.
@@ -339,13 +321,6 @@ impl CharacterUniform {
     /// own light and fog numbers stand unread from then on.
     pub fn lit_by_scene(mut self) -> Self {
         self.misc.w = LIGHTS_FROM_SCENE;
-        self
-    }
-
-    /// [`Self::lit_by_scene`] with the sky's fog off the buffer in place of
-    /// the level's ([`SKY_FROM_SCENE`], openspec AS.164).
-    pub fn lit_by_scene_as_sky(mut self) -> Self {
-        self.misc.w = SKY_FROM_SCENE;
         self
     }
 
@@ -1472,8 +1447,8 @@ mod tests {
     }
 
     /// AH.65 and AS.148: the scene's buffer packs three point lights, the
-    /// directional lights and the fog as the uniform packs them, then the
-    /// sky's fog (AS.164), the point slots past the lights given dark; a
+    /// directional lights and the fog as the uniform packs them, the point
+    /// slots past the lights given dark; a
     /// material reads it once its uniform says so, and binds the dark one
     /// until then.
     #[test]
@@ -1491,7 +1466,6 @@ mod tests {
         let mut packed = SceneLights::dark();
         packed.set_points(&[p]);
         packed.set_scene(&scene);
-        packed.set_sky_fog([0.25, 0.0, 0.125], -5.0, 6.0);
         let u = CharacterUniform::new(&reference_material(&eruptor_body()).unwrap(), &scene, 0.5);
         assert_eq!(packed.position, u.point_position);
         assert_eq!(packed.colour, u.point_colour);
@@ -1520,7 +1494,7 @@ mod tests {
             (u.fog_colour, u.fog_range)
         );
         let words = packed.words();
-        assert_eq!(words.len(), 31);
+        assert_eq!(words.len(), 29);
         assert_eq!(
             (words[0], words[3], words[6]),
             (
@@ -1535,10 +1509,6 @@ mod tests {
             (words[27], words[28]),
             (u.fog_colour.to_array(), u.fog_range.to_array())
         );
-        assert_eq!(
-            (words[29], words[30]),
-            ([0.25, 0.0, 0.125, 0.0], [-5.0, 6.0, 0.0, 0.0])
-        );
         // The buffer's size is its layout's, whatever it holds.
         assert_eq!(
             packed.buffer().buffer_size(),
@@ -1551,7 +1521,6 @@ mod tests {
         );
         assert_eq!(u.misc.w, LIGHTS_IN_VIEW);
         assert_eq!(u.lit_by_scene().misc.w, LIGHTS_FROM_SCENE);
-        assert_eq!(u.lit_by_scene_as_sky().misc.w, SKY_FROM_SCENE);
     }
 
     #[test]

@@ -655,7 +655,6 @@ fn model_drawn(model: &guac_ir::level::Prop) -> Result<Drawn, LevelError> {
             segments: model.segments.clone(),
             sky: Vec::new(),
         },
-        false,
     )
 }
 
