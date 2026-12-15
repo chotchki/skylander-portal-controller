@@ -798,7 +798,7 @@ fn steer_at(run: &mut Run, stops: &mut Vec<String>, to: Option<Vec3>) {
                 h.set((at, n));
                 n
             });
-            let swing = held > 10 && held % 20 == 0;
+            let swing = held > 10 && held.is_multiple_of(20);
             let push = if swing { 0.0 } else { 1.0 };
             step(
                 run,
@@ -1128,7 +1128,7 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
                 b.in_the_doorway += 1;
                 b.in_the_doorway
             });
-            if waited % 5 == 0 {
+            if waited.is_multiple_of(5) {
                 // Resting there (it has no fuse): the bomb post swapped
                 // real and back takes it and its swapper makes the next.
                 k += swap_twice_at_the_post(run, stops);
