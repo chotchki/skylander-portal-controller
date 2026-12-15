@@ -4237,6 +4237,7 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_210::WAY))
         .chain(std::iter::once(&crate::level_210::WAY_2))
         .chain(std::iter::once(&crate::level_206::WAY))
+        .chain(std::iter::once(&crate::level_206::WAY_2))
         .filter(move |e| e.level == level)
 }
 
@@ -4368,8 +4369,14 @@ pub const FOOD_SCRIPTS: [&str; 2] = ["/Healing_Food.ai", "/FoodInit.ai"];
 /// ground (its wall of fire and inferno), hurts each foe within 6 ft of it
 /// with fire and fades out, gone 1.5 s after it landed. Off the listing
 /// each lay on the ground where it was aimed for the rest of the level,
-/// hurting no one.
-pub const LOBBER_SCRIPTS: [&str; 1] = ["/Elf_Lobber_arrow_onground.ai"];
+/// hurting no one. And the troll lobbers' grenades (openspec AS.3195,
+/// `TrollExp_GrenadeProjectile.ai`), each lobbed in an arc at its target and
+/// bursting where it lands; off the listing a lobber's throw cloned one that
+/// never flew. No landed level's lobber ran before 206's Setup_002.
+pub const LOBBER_SCRIPTS: [&str; 2] = [
+    "/Elf_Lobber_arrow_onground.ai",
+    "/TrollExp_GrenadeProjectile.ai",
+];
 
 /// The brick walls (openspec AS.3035), every tick, by script, on every level:
 /// a `Brick_Wall_Spawner.ai` placement's own box stands solid to actors
@@ -5518,6 +5525,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // AS.3193, AS.3202).
         placements.extend(crate::level_206::opening(name).map(str::to_owned));
         placements.extend(crate::level_206::first_stretch(name).map(str::to_owned));
+        // Its castle wall's fight and the pit's pad (openspec AS.3195).
+        placements.extend(crate::level_206::pit_fight(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).

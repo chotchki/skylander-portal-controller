@@ -19,6 +19,15 @@
 //!   a kid into its rooms by the interior rule; `Setup_001_Controller`
 //!   there, a player in its range, brings its two trolls on and, both
 //!   beaten, takes its set off, the house's spike gate to the bombs with it.
+//! - **The castle wall and the pit** ([`SETUP_2`], [`WAY_2`]). A bomb from
+//!   behind that gate, carried out of the house and thrown at the castle wall
+//!   north of the start (`Breakable_Stone_Wall_Castle_206(1)`), or a Giant's
+//!   blow, opens it; its fall is Setup_002's first trigger. The controller
+//!   sends two trolls and the Chompies out of the fire at the gap while the
+//!   lobbers shell it from the ledge above the pit; a player who drops into
+//!   the pit brings every foe down after him (`Setup_002_Trigger(2)` starts it
+//!   from there too). Their end wakes the pit's jump pad, the pit's only way
+//!   up (`Special_Jumpad_Activator_Cleanup Flynn`).
 
 use crate::scripts::Encounter;
 
@@ -52,6 +61,41 @@ pub fn first_stretch(level: &str) -> impl Iterator<Item = &'static str> {
     SETUP_1.iter().copied().filter(move |_| on)
 }
 
+/// The fight the castle wall's fall or the pit wakes (openspec AS.3195): its
+/// controller and the activator that wakes the pit's jump pad once every foe
+/// of `Setup_002_Enemies` is gone. Left off, a kid in the pit had no way up.
+pub const SETUP_2: [&str; 2] = [
+    "Setup_002_Controller",
+    "Special_Jumpad_Activator_Cleanup Flynn",
+];
+
+/// Setup_002's foes, walked: three lobbers on the ledge over the pit, four
+/// trolls and four fire Chompies.
+pub const WAY_2: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_TrollExp_Lobber_S2(1)",
+        "Enemy_TrollExp_Lobber_S2(2)",
+        "Enemy_TrollExp_Lobber_S2(9)",
+        "Enemy_Troll_Near(4)",
+        "Enemy_Troll_Near(23)",
+        "Enemy_Troll_Near(24)",
+        "Enemy_Troll_Near(30)",
+        "ChompyBot_Chompy_SpawnedBullet(37)",
+        "ChompyBot_Chompy_SpawnedBullet(38)",
+        "ChompyBot_Chompy_SpawnedBullet(39)",
+        "ChompyBot_Chompy_SpawnedBullet(40)",
+    ],
+    clones: &[],
+    steered: &[],
+};
+
+/// [`SETUP_2`] on 206 alone.
+pub fn pit_fight(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    SETUP_2.iter().copied().filter(move |_| on)
+}
+
 /// What Level 206 leaves off the list on purpose, each with its box
 /// ([`crate::off_list`], openspec AV.1). The opening wakes its zone's whole
 /// set level-wide as it starts: the birds and drifting islands, the shells,
@@ -60,6 +104,11 @@ pub fn first_stretch(level: &str) -> impl Iterator<Item = &'static str> {
 /// Giant's chain peg; a beaten troll's death reaches the trolls and the
 /// boss of the stretches past the wall.
 pub const OFF_LIST: &[crate::off_list::Excused] = &[
+    crate::off_list::Excused {
+        what: "combat_watcher_2 (furnace area)",
+        why: "a sound watcher the castle wall's fall wakes",
+        owner: "AS.2409",
+    },
     crate::off_list::Excused {
         what: "Activate_Final_area_Flags",
         why: "the last stretch, unread",
@@ -597,9 +646,11 @@ mod tests {
     fn each_list_is_206s_alone() {
         assert_eq!(opening(LEVEL).collect::<Vec<_>>(), OPENING);
         assert_eq!(first_stretch(LEVEL).collect::<Vec<_>>(), SETUP_1);
+        assert_eq!(pit_fight(LEVEL).collect::<Vec<_>>(), SETUP_2);
         for other in [crate::level_210::LEVEL, "level_214_tutotial_2", "level_201"] {
             assert_eq!(opening(other).count(), 0, "{other}");
             assert_eq!(first_stretch(other).count(), 0, "{other}");
+            assert_eq!(pit_fight(other).count(), 0, "{other}");
         }
     }
 }
