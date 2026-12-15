@@ -24,7 +24,8 @@
 //! AH.9), and a session of figures placed and taken off through menus and a
 //! level, every file the game opens stamped with the flip ([`session`], AG.6),
 //! and level placements with their script numbers on the watch list
-//! ([`places`], AG.176).
+//! ([`places`], AG.176), and a story save slot written past chapter 1, so
+//! a cold boot reaches any chapter ([`save_slot`]).
 //!
 //! It never writes inside a work tree of this repo: every path it creates goes
 //! through `rrc_dump::output::refuse_repo_output` first, because what an oracle
@@ -37,6 +38,7 @@
 //! `#[ignore]`d live tests against the real oracle on the Mac.
 
 pub mod actors;
+pub mod chain;
 pub mod chains;
 pub mod control;
 pub mod divergence;
@@ -56,6 +58,7 @@ pub mod places;
 pub mod rng;
 pub mod route;
 pub mod rpcs3_log;
+pub mod save_slot;
 pub mod scan;
 pub mod sched;
 pub mod script;
