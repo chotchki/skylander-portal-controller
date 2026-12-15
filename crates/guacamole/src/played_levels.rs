@@ -45,9 +45,6 @@ pub fn plays(level: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// openspec AS.1874: the landed story levels and the hub's stages play;
-    /// the level Flynn sends a kid to after 203, and a level by a name the
-    /// disc doesn't hold, don't.
     /// openspec AS.3200: level 206 is built and runs as a landed level's
     /// listing does, but no script takes a kid there yet; no level is on
     /// both lists.
@@ -63,6 +60,9 @@ mod tests {
         }
     }
 
+    /// openspec AS.1874: the landed story levels and the hub's stages play;
+    /// the level Flynn sends a kid to after 203, and a level by a name the
+    /// disc doesn't hold, don't.
     #[test]
     fn a_script_takes_a_kid_only_to_a_level_the_tv_plays() {
         for level in [

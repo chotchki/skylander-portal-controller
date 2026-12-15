@@ -440,3 +440,42 @@ fn level_206s_quit_during_the_opening_resumes_at_the_hub() {
     );
     assert!(stops.is_empty(), "{stops:#?}");
 }
+
+/// Whether the placement `name` stands taken off, by the VM's record when it
+/// runs a script, else by the world's.
+fn taken_off(run: &Run, name: &str) -> bool {
+    let (h, _) = run.placed(name);
+    match run.vm.placement_of(h) {
+        Some(id) => run.vm.removed(id),
+        None => run.world.actor(h).is_some_and(|a| a.removed),
+    }
+}
+
+/// openspec AS.3205: what 206's start takes off is its own scripts'. The
+/// opening, as it starts, removes the groups `Titan_Chain` and
+/// `Pushblock_Setups` (the Giant's chain pull and the push-block set-ups
+/// past the dynamite wall), which `Kali_At_Wall_to_Blow_open.ai` resets
+/// there; the balloonist's first-time set-up removes `Final Area_Flags`,
+/// which `Activate_Final_Area_Flags.ai` resets. By step 30 the chain's peg
+/// and wall, a push block, the opener under the block and a flag are off,
+/// and the castle wall the way meets first stands.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_far_puzzles_are_parked_by_its_own_scripts() {
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    for _ in 0..30 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    for name in [
+        "Chain_Peg",
+        "Chain_Complete_wall",
+        "Push_Block_Template(12)",
+        "Open_Interior_When_Block_here",
+        "Flag(2)",
+    ] {
+        assert!(taken_off(&run, name), "{name} parked");
+    }
+    assert!(!taken_off(&run, "Breakable_Stone_Wall_Castle_206(1)"));
+    assert!(stops.is_empty(), "{stops:#?}");
+}
