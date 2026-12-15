@@ -527,6 +527,11 @@ pub struct ScriptWorld {
     /// one-shot: its sequence's index and the steps it has been held
     /// ([`crate::hands::note_scene_holds`], openspec AS.1820).
     pub scene_held: HashMap<Handle, (usize, u32)>,
+    /// The linked scripts with no clip start in them (openspec AS.3039), by
+    /// source path, read off the program at the first step: an actor such a
+    /// script runs is posed by others' scripts alone
+    /// ([`ScriptWorld::posed_by_others`]).
+    pub clipless_scripts: Option<std::collections::HashSet<String>>,
     /// The placements that reset themselves this step: what a player was
     /// carrying among them he's carrying no more ([`add_scripted`]).
     pub(crate) went_round: Vec<Handle>,
@@ -1159,6 +1164,7 @@ impl ScriptWorld {
             in_scene: false,
             scene_objects: Vec::new(),
             scene_held: HashMap::new(),
+            clipless_scripts: None,
             went_round: Vec::new(),
             rigs: Default::default(),
             rig_held: Vec::new(),
@@ -1758,6 +1764,52 @@ impl ScriptWorld {
                 .and_then(|o| self.templates.get(&o))
                 .is_some_and(|p| p.script.is_none())
         })
+    }
+
+    /// Whether `h` is posed by other scripts alone (openspec AS.3039): an
+    /// actor on, neither walked nor one of the [`ScriptWorld::people`] nor in
+    /// the running cutscene, whose placement's or template's script starts no
+    /// clip anywhere ([`ScriptWorld::clipless_scripts`]: 208's pushable
+    /// statue's base, `Titan_Pushable_Statue_Animation.ai`, whose fall the
+    /// statue's own script plays on it). What a one-shot left it in, nothing
+    /// of its own puts back.
+    pub fn posed_by_others(&self, h: Handle) -> bool {
+        let Some(clipless) = &self.clipless_scripts else {
+            return false;
+        };
+        self.scene_objects.binary_search(&h).is_err()
+            && self.actors.get(&h).is_some_and(|a| {
+                a.walker.is_none()
+                    && !a.removed
+                    && a.obj
+                        .or(a.template)
+                        .and_then(|o| self.templates.get(&o))
+                        .is_some_and(|p| {
+                            p.script.as_deref().is_some_and(|s| {
+                                clipless.contains(s)
+                                    && !is_hub_person(s)
+                                    && !crate::treasure::is_treasure(s)
+                            }) && !is_level_person(
+                                self.level.as_deref().unwrap_or_default(),
+                                &p.name,
+                            )
+                        })
+            })
+    }
+
+    /// The source paths of `program`'s scripts with no clip start
+    /// (`start sequence`) in them ([`ScriptWorld::clipless_scripts`]).
+    pub fn clipless(program: &guac_script::Program) -> std::collections::HashSet<String> {
+        program
+            .scripts
+            .iter()
+            .filter(|s| {
+                !s.ops.iter().any(|&op| {
+                    program.op_info[op as usize].class == guac_formats::script::Class::StartSequence
+                })
+            })
+            .map(|s| s.name.clone())
+            .collect()
     }
 
     /// Whether `h` is a clone of a file's template (file state 5) that has
@@ -4323,8 +4375,8 @@ pub fn breakable_setups(level: &str) -> &'static [&'static str] {
 /// rise, openspec AS.74), the walkway's fence (its cross beam and planks; it
 /// makes itself a combat target), the cannon's rubble wall, the sliding
 /// rocks and the global reference the chests share; then the scripts of
-/// what those spawn. The Titan boulders run their first tick alone
-/// ([`START_PROPS_FIRST_TICK`]). The chest's and the hat box's are
+/// what those spawn. The Titan boulders' feat is
+/// [`TITAN_FEAT_SCRIPTS`]. The chest's and the hat box's are
 /// [`crate::treasure`]'s (AU.39).
 pub const START_PROPS: [&str; 23] = [
     "Scale.ai",
@@ -4381,6 +4433,23 @@ pub const LOBBER_SCRIPTS: [&str; 1] = ["/Elf_Lobber_arrow_onground.ai"];
 /// laid brick takes no hit.
 pub const WALL_SCRIPTS: [&str; 2] = ["/Brick_Wall_Spawner.ai", "/brick.ai"];
 
+/// The Giants' pushable statues (openspec AS.3039), every tick, by script,
+/// on every level: a `Titan_Pushable_Statue_Template.ai` placement stands
+/// solid with the Giant icon over it, prompts a Giant (`is titan`) within
+/// 40 ft, and on his accept plays its feat in a cutscene: the gesture
+/// worked, the statue rattles and falls out of the way it stood across
+/// (208's to `Chest(1)`, 203's to `Chest_giant_push`, 214's to `Chest(3)`);
+/// then its own box goes off and the level's `Statue_Pushed` is set. Its art
+/// is `Titan_Pushable_Statue_Animation.ai`'s, a skinned base whose clip lays
+/// the statue's two solid pieces down; 214's head piece sets its own height
+/// (`Statue_Art_Head.ai`). Off the listing the statue was inert: its box
+/// stood across the way for every hero.
+pub const STATUE_SCRIPTS: [&str; 3] = [
+    "/Titan_Pushable_Statue_Template.ai",
+    "/Titan_Pushable_Statue_Animation.ai",
+    "/Statue_Art_Head.ai",
+];
+
 /// Broken things' pieces (openspec AS.2407, found by AV.1's record), every
 /// tick, by script, on every level, beside [`START_PROPS`]' own pieces:
 /// chapter 1's Titan floor's (`Pieces.ai`), a chain post's loop and a
@@ -4398,11 +4467,13 @@ pub const PIECE_SCRIPTS: [&str; 7] = [
     "/NoBounce_Lock_Parts.ai",
 ];
 
-/// The Titan boulders' script, its first tick alone (openspec AG.60): its
-/// STARTUP makes each boulder's solid the original's cylinder and lays its
-/// pebbles, then it's held, so the feat it waits for (a Giant lifting it)
-/// stays off for every hero (stand-in ledger: `titan`).
-pub const START_PROPS_FIRST_TICK: [&str; 1] = ["Titan_Carriable_Object.ai"];
+/// The Titan boulders' script, every tick, by script, on every level
+/// (openspec AS.3039; its first tick alone since AG.60): its STARTUP makes
+/// each boulder's solid the original's cylinder and lays its pebbles, then
+/// it waits for a Giant's lift, the carry and the throw. Level 208's
+/// `Titan_CarriableObject_Boulder_v1_(3)` fills the terrace's one gap down
+/// to the pushable statue's yard: held, nothing got there.
+pub const TITAN_FEAT_SCRIPTS: [&str; 1] = ["Titan_Carriable_Object.ai"];
 
 /// The gameplay camera's level scripts (openspec AG.28, design decision 2's
 /// whitelist, AH.42's way), every tick, by script: the camera volumes, each
@@ -4982,7 +5053,7 @@ pub fn smash_config(mode: Mode) -> Config {
     if let Whitelist::Only {
         placements,
         scripts,
-        first_tick,
+        ..
     } = &mut c.whitelist
     {
         placements.extend(PICKUPS.iter().map(|s| (*s).to_owned()));
@@ -4994,6 +5065,10 @@ pub fn smash_config(mode: Mode) -> Config {
         scripts.extend(LOBBER_SCRIPTS.iter().map(|s| (*s).to_owned()));
         // The brick walls (openspec AS.3035).
         scripts.extend(WALL_SCRIPTS.iter().map(|s| (*s).to_owned()));
+        // The Giants' pushable statues (openspec AS.3039).
+        scripts.extend(STATUE_SCRIPTS.iter().map(|s| (*s).to_owned()));
+        // The Titan boulders' lift, carry and throw (openspec AS.3039).
+        scripts.extend(TITAN_FEAT_SCRIPTS.iter().map(|s| (*s).to_owned()));
         // The chests and hat boxes off the way (openspec AU.39).
         scripts.extend(
             crate::treasure::CHEST_SCRIPTS
@@ -5033,7 +5108,6 @@ pub fn smash_config(mode: Mode) -> Config {
         scripts.extend(LINE_SCRIPTS.iter().map(|s| (*s).to_owned()));
         // The cutscene actors' sizes (openspec AS.114).
         scripts.extend(NPC_SIZES.iter().map(|s| (*s).to_owned()));
-        first_tick.extend(START_PROPS_FIRST_TICK.iter().map(|s| (*s).to_owned()));
     }
     c
 }
@@ -6703,6 +6777,9 @@ pub fn settle_wakes(vm: &mut Vm, world: &mut ScriptWorld) {
 /// of those waits for this.
 pub fn add_scripted(vm: &mut Vm, world: &mut ScriptWorld) -> Vec<PlacementId> {
     let program = vm.program_arc();
+    if world.clipless_scripts.is_none() {
+        world.clipless_scripts = Some(ScriptWorld::clipless(&program));
+    }
     world.in_scene = crate::anchors::scene_holds(vm);
     world.scene_objects = crate::anchors::scene_objects(vm);
     crate::hands::note_scene_holds(world);
@@ -8370,7 +8447,7 @@ mod tests {
         assert_eq!(lists(&with, "C:/l/Pop_to_Camera_X.ai"), Listed::Every);
         assert_eq!(
             lists(&with, "C:/l/titan_carriable_object.ai"),
-            Listed::FirstTick
+            Listed::Every
         );
         assert_eq!(lists(&with, "C:/l/Persephone.ai"), Listed::Off);
         let Whitelist::Only {
@@ -8389,8 +8466,8 @@ mod tests {
         else {
             panic!("a listing");
         };
-        assert_eq!(scripts.len(), base_scripts.len() + 2, "{scripts:?}");
-        assert_eq!(first_tick.len(), base_first.len() + 1);
+        assert_eq!(scripts.len(), base_scripts.len() + 3, "{scripts:?}");
+        assert_eq!(first_tick.len(), base_first.len());
         // Chapter 1's fight is chapter 1's.
         let fight = level_config(Mode::Play, &files, level, guac_extract::levels::LEVELS[0]);
         let other = level_config(Mode::Play, &files, level, "level_212");
@@ -8750,6 +8827,75 @@ mod tests {
             assert!(l214.whitelist.lists(name, "C:/x/Any.ai"), "{name}");
             assert!(!other.whitelist.lists(name, "C:/x/Any.ai"), "{name}");
             assert!(!e.placements.contains(&name), "{name} never walked");
+        }
+    }
+
+    /// openspec AS.3039: the Titan boulders' feat every tick on every
+    /// level's listing, by file: held after its first tick, level 208's
+    /// `Titan_CarriableObject_Boulder_v1_(3)` filled the terrace's gap down to
+    /// the statue's yard for good.
+    #[test]
+    fn the_titan_boulders_run_every_tick_on_every_level() {
+        let files = Files::default();
+        let path = "C:/tfb/Content/Levels/Includes/Titan_Includes/Titan_CarribleObject/Scripts/Titan_Carriable_Object.ai";
+        for level in [
+            guac_extract::levels::FIRST_RUN[0],
+            "level_203_the_machine",
+            "level_208_ice",
+            "level_hub_2_stage_1",
+        ] {
+            let c = level_config(Mode::Play, &files, 4, level);
+            assert_eq!(
+                c.whitelist
+                    .listing("Titan_CarriableObject_Boulder_v1_(3)", path),
+                guac_script::Listed::Every,
+                "{level}"
+            );
+        }
+    }
+
+    /// openspec AS.3039: the Giants' pushable statue and its art on every
+    /// level's listing, by file, so no statue's box stands unseen across the
+    /// way it opens (208's to `Chest(1)`).
+    #[test]
+    fn the_pushable_statues_are_listed_by_script_on_every_level() {
+        let files = Files::default();
+        let dir = "C:/tfb/Content/Levels/Includes/Titan_Includes/Titan_Pushable_Statue/Scripts/";
+        for level in [
+            guac_extract::levels::FIRST_RUN[0],
+            "level_214_tutotial_2",
+            "level_203_the_machine",
+            "level_208_ice",
+            "level_hub_2_stage_1",
+        ] {
+            let c = level_config(Mode::Play, &files, 4, level);
+            for (name, script) in [
+                (
+                    "A_Titan_Pushable_Statue_Template(1)",
+                    "Titan_Pushable_Statue_Template.ai",
+                ),
+                (
+                    "Titan_Pushable_Statue_animated_Base",
+                    "Titan_Pushable_Statue_Animation.ai",
+                ),
+            ] {
+                assert!(
+                    c.whitelist.lists(name, &format!("{dir}{script}")),
+                    "{level}: {script}"
+                );
+            }
+            assert!(
+                c.whitelist.lists(
+                    "Statue_Art_head",
+                    "C:/tfb/Content/Levels/Level_214/Scripts/Statue_Art_Head.ai"
+                ),
+                "{level}: the head's script"
+            );
+            assert!(
+                !c.whitelist
+                    .lists("Statue_Art", "C:/x/Titan_Pushable_Statue_Template_Other.ai"),
+                "{level}"
+            );
         }
     }
 
@@ -10914,8 +11060,8 @@ mod tests {
     /// by name, with the creatures' and the loop's members; AG.60's start
     /// scripts on the props every tick; the first fight's Chompies,
     /// Setup_001, the chest and the castle wall's script off it, inert, and
-    /// the Titan boulders' its first tick alone (their cylinders and pebbles,
-    /// the feat held), so nothing takes them off; the fight's own listing
+    /// the Titan boulders' every tick (their cylinders and pebbles, then the
+    /// Giants' lift, AS.3039); the fight's own listing
     /// AH.27's with the four; AH.8's route's scripts and members (AH.28).
     /// AS.57: level 214's bombs, the castle walls they open, the gesture
     /// manager that reads the throw and the pan to the first bomb run every
@@ -10996,7 +11142,7 @@ mod tests {
                 "Titan_CarriableObject_Boulder_v3_(4)",
                 "C:/tfb/Content/Levels/Includes/Titan_Includes/Titan_CarribleObject/Scripts/Titan_Carriable_Object.ai",
             ),
-            guac_script::Listed::FirstTick
+            guac_script::Listed::Every
         );
         for script in START_PROPS {
             let path = format!("C:/tfb/Content/Levels/Includes/{script}");

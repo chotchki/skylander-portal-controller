@@ -5119,9 +5119,30 @@ fn on_to_setup_004(setup: Setup, giant: bool) -> AtCali {
     // Cyclopes take their places: fought there.
     let upper = "Push_Block_Template(12)";
     let s12 = run.at(upper) + Vec3::new(0.0, 0.0, -2.6);
-    walk_near(&mut run, &mut stops, &mut scenes, &mut trail, s12, 2.0);
-    println!("on the upper town at step {}", run.steps);
     let cyclopes = &SETUP_004_FOES[3..6];
+    // Or as far as the three let him: on some streams of the session's
+    // draws (the Titan boulders', AS.3039) they're down before him and
+    // stand round the spot, a Cyclops in his way.
+    walk_until(
+        &mut run,
+        &mut stops,
+        &mut scenes,
+        &mut trail,
+        s12,
+        2.0,
+        &|r: &Run| {
+            let p = r.hero().pivot;
+            (p.x - s12.x).hypot(p.z - s12.z) < 1.6 + wider_than_eruptor(r)
+                || cyclopes
+                    .iter()
+                    .any(|n| (p.y - r.at(n).y).abs() < 2.0 && r.at(n).distance(p) < 3.0)
+        },
+    );
+    println!(
+        "on the upper town at step {} at {}",
+        run.steps,
+        run.hero().pivot
+    );
     let three = fight_to(
         &mut run,
         &mut stops,
@@ -7188,6 +7209,23 @@ fn level_205s_undead_area_runs_its_puzzle_pad_and_teleporter() {
     }
     println!("sent to its end at {sent:?}: {}", run.hero().pivot);
     assert!(sent.is_some(), "sent down to {end}");
+    // Its end stands by the undead area's own elemental wall, on the
+    // town's floor: he walks from it to where the story's walk stands to
+    // shove the town's east block (openspec AS.3111, `giants_one_way`'s
+    // `WALKED`).
+    let by = run.at(EAST_BLOCK) + Vec3::new(0.0, 0.0, 3.15);
+    let (mut scenes, mut trail) = (Vec::new(), Trail::default());
+    walk_near(&mut run, &mut stops, &mut scenes, &mut trail, by, 4.0);
+    let at = run.hero().pivot;
+    let off = (at.x - by.x).hypot(at.z - by.z);
+    println!(
+        "from its end to the east block at step {}: {at}, {off:.1} m off",
+        run.steps
+    );
+    assert!(
+        off < 3.0,
+        "walked from the teleporter's end into the town: {at}"
+    );
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }

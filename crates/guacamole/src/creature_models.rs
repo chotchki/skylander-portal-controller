@@ -136,18 +136,20 @@ pub fn skinned_models(
                         .is_some_and(crate::scripts::is_hub_person))
         })
         .filter_map(|a| a.model.clone());
-    // A placement the level's listing names by name whose script runs
-    // (openspec AS.1845: level 209's enemy war machines, which nothing walks):
-    // the TV draws a scripted placement's skinned model ([`crate::creatures`]'
+    // A placement whose script runs, the level's listing naming it or its
+    // script (openspec AS.1845: level 209's enemy war machines, which nothing
+    // walks; AS.2710: 213's goats and the hubs' radios, listed by path): the
+    // TV draws a scripted placement's skinned model ([`crate::creatures`]'
     // `wanted`) only once its model is in this set.
-    let listed = listed_by_name(&placements.level);
+    let listing = listing(&placements.level);
     let scripted = placements
         .actors
         .iter()
         .filter(|a| {
-            a.script.is_some()
-                && a.activity_state != guac_formats::level::ActivityState::Template.raw()
-                && listed.contains(&a.name)
+            a.activity_state != guac_formats::level::ActivityState::Template.raw()
+                && a.script
+                    .as_deref()
+                    .is_some_and(|s| listing.lists(&a.name, s))
         })
         .filter_map(|a| a.model.clone());
     for path in named
@@ -170,15 +172,101 @@ pub fn skinned_models(
     out
 }
 
-/// The placements the TV's listing for the level whose archive is `level`
-/// names by name (its encounters, scenes, rides and the rest; a script
-/// listed by its path names none).
-fn listed_by_name(level: &str) -> Vec<String> {
+/// The TV's listing for the level whose archive is `level`, by name and
+/// by script path; one that would list everything lists nothing here.
+fn listing(level: &str) -> guac_script::Whitelist {
     let files = crate::scripts::Files::default();
     match crate::scripts::level_config(guac_script::Mode::Play, &files, 5, level).whitelist {
-        guac_script::Whitelist::Only { placements, .. } => placements,
-        guac_script::Whitelist::All => Vec::new(),
+        guac_script::Whitelist::All => guac_script::Whitelist::only(&[], &[]),
+        only => only,
     }
+}
+
+/// The clones whose template's model the level draws skinned (openspec
+/// AG.150, AS.63: `holds` says whether the level holds a creature model at
+/// a path), but a template `props::UNDRAWN_SPAWNS` names, a hero's own
+/// (the clone a join makes of his placement is him, drawn as him: openspec
+/// AS.710, [`crate::scripts::ScriptWorld::unwalked_clones`]), the creatures the
+/// engine walks left to [`crate::scripts::ScriptWorld::creatures`], and one hanging on an
+/// actor taken off (AS.186, [`crate::scripts::ScriptWorld::hangs_on_nothing`]): drawn as a
+/// creature is.
+pub fn skinned_clones(
+    world: &crate::scripts::ScriptWorld,
+    holds: impl Fn(&str) -> bool,
+) -> Vec<guac_script::Handle> {
+    world
+        .unwalked_clones()
+        .into_iter()
+        .filter(|&h| !world.hangs_on_nothing(h))
+        .filter(|&h| {
+            world.actor(h).is_some_and(|a| {
+                a.template.and_then(|t| world.template(t)).is_some_and(|p| {
+                    !crate::props::UNDRAWN_SPAWNS.contains(&p.name.as_str())
+                        && p.model.as_deref().is_some_and(&holds)
+                })
+            })
+        })
+        .collect()
+}
+
+/// What the TV's creature draw draws (openspec AS.3040: here so a
+/// headless run asks the same rule), each with its model's path: the walked
+/// creatures, the people and the other placements of a skinned model the
+/// level `holds` whose script `runs` (AS.512), the skinned clones the
+/// level `holds` models for, and a scriptless placement something hangs on
+/// (openspec AS.371: the chain pull's chain, so its clips pose the node the
+/// galleon rides), each while it's on.
+pub fn wanted(
+    world: &crate::scripts::ScriptWorld,
+    runs: impl Fn(guac_script::Handle) -> bool,
+    holds: impl Fn(&str) -> bool,
+) -> Vec<(guac_script::Handle, String)> {
+    let clones = skinned_clones(world, &holds);
+    // A placement of a skinned model whose script runs, neither walked nor
+    // one of the people (openspec AS.512: a hub stage's docked
+    // `LandingPod`, the base its script builds onto it drawn with it).
+    let placed = world.scripted_placements().into_iter().filter(|h| {
+        world
+            .actor(*h)
+            .and_then(|a| a.obj)
+            .and_then(|o| world.template(o))
+            .and_then(|p| p.model.as_deref())
+            .is_some_and(&holds)
+    });
+    // A person with no script draws without one running (openspec AS.1211:
+    // level 208's closing robot stands in its first shots before anything
+    // hangs it on the war suit).
+    let people = world.people();
+    let scriptless_people: Vec<guac_script::Handle> = people
+        .iter()
+        .copied()
+        .filter(|h| world.scriptless(*h))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    world
+        .walked_creatures()
+        .into_iter()
+        .chain(people)
+        .chain(placed)
+        .filter(|h| runs(*h))
+        .chain(scriptless_people)
+        .chain(clones)
+        .chain(world.scriptless_hung_on())
+        .filter(|h| seen.insert(*h))
+        .filter_map(|h| {
+            let a = world.actor(h)?;
+            if a.removed || !a.active {
+                return None;
+            }
+            let path = a
+                .obj
+                .or(a.template)
+                .and_then(|o| world.template(o))?
+                .model
+                .clone()?;
+            Some((h, path))
+        })
+        .collect()
 }
 
 /// Each skinned model of a character's spawn part, by its path, as

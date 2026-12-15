@@ -249,9 +249,14 @@ fn played_out_end<'p>(
 /// showed the player's colour again), and a clone of a level's scriptless
 /// template (openspec AS.1150: 205's chain, cloned from `Titan_Chain` at
 /// the peg, the galleon hung on its node; back at its idle the galleon went
-/// out again). Stand-in ledger: `held-clip`.
+/// out again), and an actor posed by others' scripts alone (openspec AS.3039,
+/// [`ScriptWorld::posed_by_others`]: 208's pushable statue fell and stood up
+/// again at its idle; the statue's script, on a reload with it pushed, plays
+/// the fall alone and counts on its end holding). Stand-in ledger:
+/// `held-clip`.
 pub fn holds_last_clip(world: &ScriptWorld, actor: Handle) -> bool {
     world.scriptless(actor)
+        || world.posed_by_others(actor)
         || world.scriptless_template_clone(actor)
         || crate::card_game::card_clone(world, actor)
 }
@@ -586,6 +591,98 @@ mod tests {
         assert_eq!(world.scriptless_hung_on(), [c]);
         world.actors.get_mut(&c).unwrap().removed = true;
         assert!(world.scriptless_hung_on().is_empty(), "taken off");
+    }
+
+    /// openspec AS.3039: an actor whose script starts no clip anywhere (208's
+    /// statue's base, `Titan_Pushable_Statue_Animation.ai`) holds the end of
+    /// the one-shot another script played on it (the statue's fall), where
+    /// one whose script can start clips goes back to its idle, and so does
+    /// it while it's in a running cutscene or before the program is read.
+    #[test]
+    fn an_actor_posed_by_others_alone_holds_its_fall() {
+        use crate::script_engine::{Actor, Object, Sequence};
+        use crate::scripts::{Files, Placed, headless_handles, headless_objects};
+        const BASE: &str = "C:/x/Statue_Animation.ai";
+        let base = guac_script::Obj { unit: 5, index: 1 };
+        let grunt = guac_script::Obj { unit: 5, index: 2 };
+        let files = Files {
+            placed: vec![
+                Placed::named(base, "Statue_Base", Some(BASE), 5),
+                Placed::named(grunt, "Grunt", Some("C:/x/Grunt.ai"), 5),
+            ],
+            ..Files::default()
+        };
+        let handles = headless_handles(&files);
+        let mut world = ScriptWorld::new(&files, &handles, headless_objects(&handles));
+        let (clone, other) = (990, 991);
+        for (h, t) in [(clone, base), (other, grunt)] {
+            world.actors.insert(
+                h,
+                Actor {
+                    template: Some(t),
+                    ..Actor::blank()
+                },
+            );
+        }
+        let palette = Palette {
+            identity: identity(),
+            owner: "C:/x/Statue.mdl".into(),
+            slots: 2,
+            entries: (0..2u16)
+                .map(|slot| guac_ir::palette::PaletteSlot {
+                    slot,
+                    name: None,
+                    label: None,
+                    entry: guac_ir::palette::SlotEntry::Clip {
+                        additive: false,
+                        partial: false,
+                        layered: false,
+                        motion_extraction: 0,
+                        clip: Clip {
+                            name: format!("fall{slot}.ma"),
+                            ..swing()
+                        },
+                    },
+                })
+                .collect(),
+            refused: Vec::new(),
+        };
+        for actor in [clone, other] {
+            let template = world.objs.value(Object::Clip {
+                template: base,
+                slot: 1,
+            });
+            world.sequences.push(Sequence {
+                actor,
+                template,
+                length: 1.0,
+                time: 1.0,
+                rate: 100.0,
+                looping: false,
+                stopped: false,
+                done: true,
+                blend: 100.0,
+                kind: 0,
+                layered: false,
+                allow_restart: false,
+                ping_pong: false,
+                back: false,
+            });
+        }
+        assert!(posing(&world, clone, &palette).is_empty(), "not yet read");
+        world.clipless_scripts = Some([BASE.to_owned()].into_iter().collect());
+        let held = posing(&world, clone, &palette);
+        assert_eq!(held.len(), 1, "the base holds its fall");
+        assert_eq!(held[0].0.name, "fall1.ma");
+        assert!((held[0].1 - 0.999).abs() < 1e-6, "{}", held[0].1);
+        assert_eq!(posed_slot(&world, clone), Some(1));
+        assert!(posing(&world, other, &palette).is_empty(), "his own clips");
+        world.scene_objects = vec![clone];
+        assert!(world.scene_objects.contains(&clone));
+        assert!(!world.posed_by_others(clone), "a scene's object");
+        world.scene_objects.clear();
+        world.actors.get_mut(&clone).unwrap().removed = true;
+        assert!(!world.posed_by_others(clone), "taken off");
     }
 
     /// openspec AS.1742: a running cutscene's object holds the last frame
