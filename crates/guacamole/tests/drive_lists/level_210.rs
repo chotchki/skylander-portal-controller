@@ -1034,6 +1034,14 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
     let mut stale = 0u32;
     let mut k = 0u32;
     let mut next_trail = 0u32;
+    // Where the bomb last lay, and whether one has burst at the line's
+    // wall: a kid aims the next one on down the line from the burst, and
+    // ours takes the wall off the level 200-odd steps after it (stream
+    // 5489 at db36a761: the burst at 242, the wall removed at 458, the next
+    // bomb pushed at 418 at the wall still standing, into the cave's
+    // doorway).
+    let mut last_lay: Option<Vec3> = None;
+    let mut burst_at_the_line = false;
     while k < 9000 {
         if run.vm.removed(line) {
             BOMBS.with(|b| {
@@ -1080,6 +1088,13 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
                 );
             }
         }
+        let line_open = burst_at_the_line || run.vm.removed(line);
+        let id = bomb_id(run);
+        if (had && last_id.is_some() && id != last_id) || (had && id.is_none()) {
+            let at_the_line =
+                |p: Vec3| Vec3::new(p.x - LINE_WALL.0, 0.0, p.z - LINE_WALL.1).length() < 9.0;
+            burst_at_the_line |= last_lay.is_some_and(at_the_line);
+        }
         let Some((bomb, v)) = the_bomb(run) else {
             if had {
                 BOMBS.with(|b| b.borrow_mut().gone += 1);
@@ -1089,7 +1104,7 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
             k += 1;
             continue;
         };
-        let id = bomb_id(run);
+        last_lay = Some(bomb);
         if had && last_id.is_some() && id != last_id {
             // Gone and made again within the step.
             BOMBS.with(|b| {
@@ -1140,7 +1155,7 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
         }
         // At rest: pushed at the next mark along the magnets' line, from
         // behind, by way of whichever side keeps him off the cave's door.
-        let mark = next_mark(bomb, run.vm.removed(line));
+        let mark = next_mark(bomb, line_open);
         let dir = Vec3::new(mark.x - bomb.x, 0.0, mark.z - bomb.z).normalize_or_zero();
         let perp = Vec3::new(-dir.z, 0.0, dir.x);
         let at = run.hero().pivot;
@@ -1199,7 +1214,7 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
             stale = 0;
         }
         pushed_from = Some(bomb);
-        if stale >= 3 && run.vm.removed(line) {
+        if stale >= 3 && line_open {
             stale = 0;
             pushed_from = None;
             k += swap_twice_at_the_post(run, stops);
