@@ -700,6 +700,76 @@ fn level_210s_quit_during_the_opening_resumes_at_the_hub() {
     assert!(stops.is_empty(), "{stops:#?}");
 }
 
+/// openspec AS.2847: the drain the TV draws by
+/// ([`guacamole::viewport::drain`]) as the scripts leave it each step: 60 %
+/// from the opening's first steps (the flat world), held there through it
+/// and until the first post, then down to none in the post's two steps 3 s
+/// apart (`first_Time_Swapper.ai`), never back up. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_drain_is_set_by_the_opening_and_slid_away_by_the_first_post() {
+    let mut stops = Vec::new();
+    let mut run = joined_210(&mut stops);
+    let start = guacamole::viewport::drain(&run.vm);
+    assert!(
+        (start - 0.6).abs() < 1e-4,
+        "set as the opening begins: {start}"
+    );
+    let o = opening(&mut run, &mut stops, true, &mut |_, _| {});
+    assert!(o.ended.is_some(), "the opening ends");
+    let flat = guacamole::viewport::drain(&run.vm);
+    assert!((flat - 0.6).abs() < 1e-4, "the flat world: {flat}");
+    run.put(Vec3::new(80.8, -15.5, -149.0), 180.0);
+    let mut asked = 0;
+    let mut trace: Vec<(u32, f32)> = Vec::new();
+    for k in 0..2400u32 {
+        asked = answer_after(&mut run, asked, 90);
+        let up = cutscene_name(&run).is_some();
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, !up && trace.is_empty() && k % 20 == 10],
+        );
+        let d = guacamole::viewport::drain(&run.vm);
+        if !trace.is_empty() || d < 0.6 - 1e-4 {
+            trace.push((run.steps, d));
+        }
+        if d == 0.0 {
+            break;
+        }
+    }
+    let (first, _) = *trace.first().expect("the post drains the view");
+    let (last, end) = *trace.last().unwrap();
+    println!(
+        "slid from step {first} to {last} ({} steps): {:?}",
+        last - first,
+        trace.iter().step_by(60).collect::<Vec<_>>()
+    );
+    assert_eq!(end, 0.0, "slid to none");
+    assert!(
+        trace.windows(2).all(|w| w[1].1 <= w[0].1 + 1e-6),
+        "never back up"
+    );
+    // The post slides its own number from 60 to 0 over 6 s but writes it
+    // to the effect only as each of its two swap groups turns, 3 s apart
+    // (`first_Time_Swapper.ai`): half drained, then none.
+    let mut levels: Vec<f32> = Vec::new();
+    for &(_, d) in &trace {
+        if levels.last().is_none_or(|&l| (l - d).abs() > 1e-4) {
+            levels.push(d);
+        }
+    }
+    assert_eq!(levels.len(), 2, "two writes: {levels:?}");
+    assert!((levels[0] - 0.3).abs() < 0.02, "half way down: {levels:?}");
+    let span = last - first;
+    assert!((150..=210).contains(&span), "3 s apart: {span} steps");
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_eq!(guacamole::viewport::drain(&run.vm), 0.0, "stays real");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
 /// openspec AS.2856: house Left_3's card player, listed, offers his game to
 /// a talk beside him; in a build without `played-card-games` the yes is told
 /// the game quit, he waits for a player again, nothing won, the watcher and
