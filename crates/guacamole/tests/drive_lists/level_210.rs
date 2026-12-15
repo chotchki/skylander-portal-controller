@@ -497,6 +497,7 @@ fn east_gate_piece(
             }
         }
         "the bomb to the walls" => bomb_to_the_walls(run, stops),
+        "the bomb on him" => bomb_on_him(run, stops),
         "fences" | "Setup_002's fence" => {
             // A kid steering at what's behind them, swinging once one holds
             // him: the router plans no way through a fence. The terrace's
@@ -1753,5 +1754,176 @@ fn level_210s_fire_chompy_reveal_skipped_driven() {
         run.vm.removed(chompy) || run.vm.behaviour(chompy) != Some("disabled"),
         "the reveal's Chompy still disabled past the post"
     );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// Where the original's hero stood for the bomb post's swapper
+/// (`Swapping_Bomb`, (191.7, -13.4, -177.7)) to make the next bomb on him
+/// (the as-oracle-210 lane's read (e): it rests 1.4 m over its ground rest).
+const UNDER_THE_SPAWN: Vec3 = Vec3::new(192.35, -15.5, -178.0);
+
+/// What [`bomb_on_him`] read on each heading: the heading (degrees), the
+/// bomb's speed (ft/s) and height over him as it rested on him, how far he
+/// walked in [`WALK_OUT_STEPS`] and where the bomb ended.
+#[derive(Debug, Clone, Copy)]
+struct WalkedOut {
+    heading: f32,
+    resting_speed: f32,
+    over_him: f32,
+    walked: f32,
+    bomb_moved: f32,
+}
+
+thread_local! {
+    static WALKED_OUT: RefCell<Vec<WalkedOut>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Steps he holds the stick to walk out from under the bomb: 60, a second
+/// (the original's hero walked 4.2-5 m in 40 flips).
+const WALK_OUT_STEPS: u32 = 60;
+
+/// Steers him at `to` till he's within `within` m of it (or `cap` steps).
+fn walk_to(run: &mut Run, stops: &mut Vec<String>, to: Vec3, within: f32, cap: u32) {
+    for _ in 0..cap {
+        let at = run.hero().pivot;
+        if Vec3::new(to.x - at.x, 0.0, to.z - at.z).length() < within {
+            return;
+        }
+        run.bench.view = (to.x - at.x).atan2(to.z - at.z).to_degrees();
+        run.bench.hold_view = true;
+        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+}
+
+/// openspec AS.3326: the bomb made on him, as the original's read (e) made
+/// it. For each heading: the bomb in is pushed west off the pen's edge
+/// (read (a)), he stands at its spawn till the swapper makes the next on
+/// him and it settles, then the stick is held full on the heading.
+fn bomb_on_him(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+    WALKED_OUT.with(|w| w.borrow_mut().clear());
+    for heading in [90.0f32, 0.0, 180.0, -90.0] {
+        // The bomb in, off the edge: pushed west from its east side till
+        // it's gone (a push or two; the edge is 8 m west).
+        let mut gone = false;
+        for _ in 0..6 {
+            let Some((bomb, _)) = the_bomb(run) else {
+                gone = true;
+                break;
+            };
+            walk_to(run, stops, bomb + Vec3::new(4.5, 0.0, 3.0), 0.6, 400);
+            walk_to(run, stops, bomb + Vec3::new(3.2, 0.0, 0.0), 0.6, 400);
+            run.bench.view = -90.0;
+            run.bench.hold_view = true;
+            for _ in 0..40 {
+                step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+            }
+            for _ in 0..400 {
+                if the_bomb(run).is_none() {
+                    break;
+                }
+                still(run, stops, [false; 4]);
+            }
+            if the_bomb(run).is_none() {
+                gone = true;
+                break;
+            }
+        }
+        if !gone {
+            return Outcome::Unmet {
+                cond: format!("the bomb never went off the edge: {:?}", the_bomb(run)),
+            };
+        }
+        // Under the spawn till the next is made and has stood 60 steps.
+        walk_to(run, stops, UNDER_THE_SPAWN, 0.3, 600);
+        let mut settled = 0u32;
+        let mut last: Option<Vec3> = None;
+        for _ in 0..1200 {
+            still(run, stops, [false; 4]);
+            match the_bomb(run) {
+                Some((b, _)) if last.is_some_and(|l: Vec3| l.distance(b) < 0.005) => settled += 1,
+                Some(_) => settled = 0,
+                None => {}
+            }
+            last = the_bomb(run).map(|b| b.0);
+            if settled >= 60 {
+                break;
+            }
+        }
+        let Some((bomb, v)) = the_bomb(run) else {
+            return Outcome::Unmet {
+                cond: "no bomb made at the spawn".into(),
+            };
+        };
+        let at = run.hero().pivot;
+        let read = WalkedOut {
+            heading,
+            resting_speed: v.length(),
+            over_him: bomb.y - at.y,
+            walked: 0.0,
+            bomb_moved: 0.0,
+        };
+        println!(
+            "bomb on him? heading {heading}: bomb {bomb:?} v {v:?} hero {at:?} settled {settled}"
+        );
+        run.bench.view = heading;
+        run.bench.hold_view = true;
+        for _ in 0..WALK_OUT_STEPS {
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+        }
+        let to = run.hero().pivot;
+        let after = the_bomb(run).map(|b| b.0).unwrap_or(bomb);
+        let read = WalkedOut {
+            walked: Vec3::new(to.x - at.x, 0.0, to.z - at.z).length(),
+            bomb_moved: Vec3::new(after.x - bomb.x, 0.0, after.z - bomb.z).length(),
+            ..read
+        };
+        println!("walked out: {read:?} bomb now {after:?}");
+        WALKED_OUT.with(|w| w.borrow_mut().push(read));
+    }
+    Outcome::Reached {
+        how: Reach::Planned,
+        ratio: 1.0,
+    }
+}
+
+/// openspec AS.3326: the bomb the post's swapper makes on him rests on
+/// him with no speed, and he walks out from under it on four headings, as
+/// the original's hero did (east 3 times, north, south, west: 4.2-5 m in
+/// 40 flips, the bomb pushed off or dropped beside him).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_bomb_made_on_him_lets_him_walk_out() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210's bomb made on him",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_bomb_made_on_him_lets_him_walk_out",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let mut legs = to_the_bomb();
+    legs.push(Leg::custom("the bomb on him", "the bomb on him", 20000));
+    let (run, _session, report) = driven(&mut stops, &named, &legs);
+    let reads = WALKED_OUT.with(|w| w.borrow().clone());
+    println!("walked out: {reads:#?}");
+    assert_passed(&report, &named, &run);
+    assert_eq!(reads.len(), 4, "{reads:?}");
+    for r in &reads {
+        assert!(
+            r.over_him > 0.5,
+            "the bomb wasn't made on him on heading {}: {r:?}",
+            r.heading
+        );
+        assert!(
+            r.resting_speed < 1.0,
+            "the bomb resting on him keeps a speed on heading {}: {r:?}",
+            r.heading
+        );
+        assert!(
+            r.walked > 3.0,
+            "pinned under the bomb on heading {}: {r:?}",
+            r.heading
+        );
+    }
     assert!(stops.is_empty(), "{stops:#?}");
 }
