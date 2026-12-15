@@ -361,6 +361,21 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.3197",
     },
     crate::off_list::Excused {
+        what: "Enemy_TrollExp_Lobber_S2(13)",
+        why: "a lobber by the first chest and hat box, held by its gate, reached only by a put there",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TrollExp_Lobber_S2(14)",
+        why: "a lobber by the first chest and hat box, held by its gate, reached only by a put there",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "206 Phase Director Initializer",
+        why: "the boss's director, reached only by a put at the first chest and hat box",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
         what: "Enemy_TrollExp_Lobber_S2(21)",
         why: "a lobber past the dynamite wall, held by its gate",
         owner: "AS.3197",
