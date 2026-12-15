@@ -229,6 +229,13 @@ pub const INTRO_PATH: &str = "p1 WP's";
 /// the level's start.
 pub const INTRO_P1_PATH: &str = "_Intro_P1_WP";
 
+/// The place a story level's intro adds the first player to its scene at,
+/// whatever his size (openspec AS.3191: level 206's `IGC_206_Intro` adds him
+/// at this placement's first waypoint and leaves him there, played or
+/// skipped by △): [`INTRO_PATH`]'s rule, on a level whose intro the TV runs
+/// ([`crate::scripts::INTROS`]). Of the disc's 108 levels only 206 holds it.
+pub const INTRO_P1_ADDED: &str = "p1_Giant WP";
+
 /// The places a story level's intro sets its cast down at as it ends or is
 /// skipped (level 205's `205_Intro_Player_Pos_WP`, openspec AS.282), by the
 /// placement's name's ending: one waypoint each, Cali's, Flynn's, then the
@@ -248,7 +255,8 @@ pub const INTRO_P1_PLACE: usize = 2;
 /// A story level whose intro sets its cast down starts at the first
 /// player's place there ([`INTRO_CAST_PLACES`], AS.282), one whose intro
 /// walks him in at that path's end ([`INTRO_PATH`], AS.113, or
-/// [`INTRO_P1_PATH`], AS.343), a PvP arena
+/// [`INTRO_P1_PATH`], AS.343), one whose intro adds him where it leaves him
+/// at that place ([`INTRO_P1_ADDED`], AS.3191), a PvP arena
 /// at [`ARENA_START_PLACEMENT`]
 /// (AS.126). Any other level starts at its first placement running
 /// [`INIT_SCRIPT`]: its first waypoint, or its own place when it has no
@@ -307,6 +315,14 @@ pub fn start_point(placements: &Placements) -> Result<Vec3, LevelError> {
         .iter()
         .find(walked_in)
         .and_then(last_waypoint)
+        && p.is_finite()
+    {
+        return Ok(p);
+    }
+    // A story level whose intro adds him where it leaves him hands him over
+    // there (openspec AS.3191).
+    if crate::scripts::intro(&placements.level).is_some()
+        && let Some(p) = named(INTRO_P1_ADDED).and_then(first_waypoint)
         && p.is_finite()
     {
         return Ok(p);
@@ -2806,6 +2822,43 @@ mod tests {
             ],
         };
         assert_eq!(start_point(&p), Ok(Vec3::new(-165.2, 17.1, -225.2)));
+    }
+
+    /// openspec AS.3191: level 206's start is where its intro adds the
+    /// first player, `p1_Giant WP`'s first waypoint, not its stray
+    /// `InitializeLevel.ai` template (a lock board's corner with no ground)
+    /// nor the end of `p1 WP`, the place the scene turns him to; on a level
+    /// whose intro the TV doesn't run the old rule stands.
+    #[test]
+    fn level_206s_start_is_where_its_intro_adds_him() {
+        let mut stray = placement("Temp_Initalize", None);
+        stray.script = Some("C:/tfb/InitializeLevel.ai".into());
+        stray.position = [-1.9, 4.7, 109.5];
+        let mut p = Placements {
+            identity: identity(),
+            level: "level_206".into(),
+            actors: vec![
+                stray,
+                placement("p1 WP", Some(0)),
+                placement(INTRO_P1_ADDED, Some(1)),
+            ],
+            waypoints: vec![
+                vec![
+                    waypoint([-367.3, 25.4, -320.4]),
+                    waypoint([-380.7, 22.3, -301.6]),
+                ],
+                vec![
+                    waypoint([-386.5, 22.3, -303.3]),
+                    waypoint([-387.2, 22.3, -305.2]),
+                ],
+            ],
+        };
+        assert_eq!(start_point(&p), Ok(Vec3::new(-386.5, 22.3, -303.3)));
+        p.level = "level_200".into();
+        assert_eq!(start_point(&p), Ok(Vec3::new(-1.9, 4.7, 109.5)));
+        p.level = "level_206".into();
+        p.waypoints[1].clear();
+        assert_eq!(start_point(&p), Ok(Vec3::new(-1.9, 4.7, 109.5)));
     }
 
     /// AS.13: a level without chapter 1's start placement starts at its
