@@ -264,10 +264,13 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 13] = [
             "Lock_Template_7#1",
         ],
     ),
-    ("level_210_thevillage", 626, 8, 270, &[]),
+    // 210's 627: the troll lobbers' grenades by script since AS.3195.
+    ("level_210_thevillage", 627, 8, 270, &[]),
+    // 206's 266: AS.3195-3196's castle wall fight, furnace and dynamite
+    // wall, the scene's stand-in clone and the grenades.
     (
         "level_206",
-        239,
+        266,
         8,
         270,
         &[
