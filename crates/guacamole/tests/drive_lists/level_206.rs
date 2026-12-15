@@ -1099,6 +1099,13 @@ fn setup_002_bout(character: Option<Character>, mash: bool, seed: u32, test: &'s
                 }
             };
         mash_until(&mut run, &mut stops, &|run| gap_foes_up(run) == 0);
+        println!(
+            "{test} {seed}: at the gap to step {}, health {:?}, gap foes up {}, all up {}",
+            run.steps,
+            run.health(),
+            gap_foes_up(&run),
+            foes_up(&run)
+        );
         if !dead(&run) && gap_foes_up(&run) == 0 {
             let down = into_the_pit(&mut run, &mut stops);
             assert!(matches!(down, Outcome::Reached { .. }), "{down:?}");
