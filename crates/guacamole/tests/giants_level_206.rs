@@ -169,7 +169,10 @@ fn level_206s_start_is_on_the_landing_platform() {
 
 /// openspec AS.3192: the opening (`206_IGC_Intro`, on `scripts::INTROS`)
 /// played to its end lands the pod and hands him over on the platform on
-/// his feet with the HUD back, `IGC_State` 1. Nothing stops.
+/// his feet with the HUD back. `IGC_State` reads 2 there: the opening's end
+/// writes 1, and Cali by the dynamite wall, awake again by then, writes 2 on
+/// every frame no scene holds as she waits for him (AS.3196; a skipped
+/// opening hands over while she still sleeps and keeps 1). Nothing stops.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_206s_opening_plays_to_its_end_and_hands_him_over() {
@@ -180,7 +183,7 @@ fn level_206s_opening_plays_to_its_end_and_hands_him_over() {
     let ended = o.ended.expect("it ends");
     assert!(ended > 600, "played, not skipped: {ended}");
     assert!(o.hung > 300, "held in its scenes: {}", o.hung);
-    assert_eq!(global(&run, "IGC_State"), Some(Value::Int(1)));
+    assert_eq!(global(&run, "IGC_State"), Some(Value::Int(2)));
     let at = run.hero().pivot;
     assert!(at.distance(START) < 3.0, "on the platform: {at}");
     walks_on(&mut run, &mut stops);
