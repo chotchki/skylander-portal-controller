@@ -243,6 +243,15 @@ mod tests {
         assert!(words(&f).unwrap_err().to_string().contains("trailer"));
         assert!(words(&[0, 0, 0]).is_err());
         assert!(words(&[0; 9]).is_err());
+        // Ragged but summing: five body bytes under a good trailer.
+        let mut ragged = vec![1, 2, 3, 4, 5];
+        ragged.extend_from_slice(&fnv1a(&ragged).to_be_bytes());
+        assert!(
+            words(&ragged)
+                .unwrap_err()
+                .to_string()
+                .contains("whole words")
+        );
     }
 
     #[test]
