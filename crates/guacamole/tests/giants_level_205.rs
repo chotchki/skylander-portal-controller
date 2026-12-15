@@ -7218,8 +7218,14 @@ fn level_205s_undead_area_runs_its_puzzle_pad_and_teleporter() {
     walk_near(&mut run, &mut stops, &mut scenes, &mut trail, by, 4.0);
     let at = run.hero().pivot;
     let off = (at.x - by.x).hypot(at.z - by.z);
-    println!("from its end to the east block at step {}: {at}, {off:.1} m off", run.steps);
-    assert!(off < 3.0, "walked from the teleporter's end into the town: {at}");
+    println!(
+        "from its end to the east block at step {}: {at}, {off:.1} m off",
+        run.steps
+    );
+    assert!(
+        off < 3.0,
+        "walked from the teleporter's end into the town: {at}"
+    );
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
 }
