@@ -820,6 +820,12 @@ const CORRIDOR: [(f32, f32); 4] = [
     (210.5, -216.0),
 ];
 
+/// How near a corridor mark counts as reached, metres: three of the four
+/// are a magnet's own place (`Bomb_Magnet` 3, 4 and 5), and something there
+/// holds a hero about 2.04 m off it (stream 2 stood 2.04 m from
+/// (208.9, -190.9) for 6,000 steps under a 2.0 m mark, the as-210-way5 lane).
+const CORRIDOR_REACHED: f32 = 2.6;
+
 /// Where a hero at `at` steers to get to `to`: straight when they're near
 /// the same stretch of the corridor, otherwise along it (walls cut the
 /// straight line between its ends).
@@ -836,11 +842,38 @@ fn by_the_corridor(at: Vec3, to: Vec3) -> Vec3 {
         return to;
     }
     let toward = if goal > from { from + 1 } else { from - 1 };
-    if flat(at, p(CORRIDOR[from])) < 2.0 {
+    // Already between his nearest mark and the next one toward the goal
+    // (nearer that next mark than his own mark is): on to it, not back
+    // (stream 2 walked back to the third magnet from (204, -186) and stood
+    // by it for 6,000 steps, the as-210-way5 lane).
+    if flat(at, p(CORRIDOR[toward])) < flat(p(CORRIDOR[from]), p(CORRIDOR[toward]))
+        || flat(at, p(CORRIDOR[from])) < CORRIDOR_REACHED
+    {
         p(CORRIDOR[toward])
     } else {
         p(CORRIDOR[from])
     }
+}
+
+/// openspec AS.3143: a hero held just past [`CORRIDOR_REACHED`]'s old 2 m
+/// from a mark on the way south (stream 2's spot, 2.04 m north-west of the
+/// third magnet) steers on to the next mark, not on into the one he stands
+/// by; one between the first mark and the next, nearer the first, goes on
+/// to the next rather than back; one beyond the first, away from the next,
+/// goes to the first.
+#[test]
+fn the_corridor_counts_a_magnets_mark_reached_where_it_holds_him() {
+    let y = -15.5;
+    let held = Vec3::new(207.4, y, -189.5);
+    let south = Vec3::new(SETUP_003_WALL.0, y, SETUP_003_WALL.1);
+    let next = Vec3::new(CORRIDOR[2].0, y, CORRIDOR[2].1);
+    assert_eq!(by_the_corridor(held, south), next);
+    let between = Vec3::new(205.0, y, -183.0);
+    let second = Vec3::new(CORRIDOR[1].0, y, CORRIDOR[1].1);
+    assert_eq!(by_the_corridor(between, south), second);
+    let beyond = Vec3::new(200.0, y, -172.0);
+    let first = Vec3::new(CORRIDOR[0].0, y, CORRIDOR[0].1);
+    assert_eq!(by_the_corridor(beyond, south), first);
 }
 
 /// The magnets from the bomb post to Setup_003's wall, as the level lays
