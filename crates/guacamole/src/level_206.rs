@@ -53,8 +53,454 @@ pub fn first_stretch(level: &str) -> impl Iterator<Item = &'static str> {
 }
 
 /// What Level 206 leaves off the list on purpose, each with its box
-/// ([`crate::off_list`], openspec AV.1).
-pub const OFF_LIST: &[crate::off_list::Excused] = &[];
+/// ([`crate::off_list`], openspec AV.1). The opening wakes its zone's whole
+/// set level-wide as it starts: the birds and drifting islands, the shells,
+/// lobbers, locks and scenes of the stretches past the dynamite wall; the
+/// level's definition finds the side ways' card players, shop and the
+/// Giant's chain peg; a beaten troll's death reaches the trolls and the
+/// boss of the stretches past the wall.
+pub const OFF_LIST: &[crate::off_list::Excused] = &[
+    crate::off_list::Excused {
+        what: "Activate_Final_area_Flags",
+        why: "the last stretch, unread",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "Auric(Template)(1)",
+        why: "the shop's keeper, a side way",
+        owner: "AS.3199",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(1)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(10)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(11)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(12)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(13)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(14)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(15)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(16)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(17)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(18)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(2)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(3)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(4)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(5)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(6)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(7)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(8)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Black(9)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(1)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(2)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(3)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(4)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(5)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(6)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(7)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(8)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Blue(9)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Brown(1)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Brown(2)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Brown(3)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Brown(4)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Brown(5)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Grey(2)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Grey(3)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Red(1)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Red(2)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Red(3)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bird_template_Red(4)",
+        why: "an ambient bird the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Bridge",
+        why: "the last stretch, unread",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "CardGame_Template(1)",
+        why: "a card player, a side way",
+        owner: "AS.3199",
+    },
+    crate::off_list::Excused {
+        what: "CardGame_Template(2)",
+        why: "a card player, a side way",
+        owner: "AS.3199",
+    },
+    crate::off_list::Excused {
+        what: "Chain_Peg",
+        why: "the last stretch, unread",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(1)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(11)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(12)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(13)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(14)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(15)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(16)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(2)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(3)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(4)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(5)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(6)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(7)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(8)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Cratered_Shell(9)",
+        why: "a shell past the dynamite wall, unread",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TrollExp_Lobber_S2(21)",
+        why: "a lobber past the dynamite wall, held by its gate",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TrollExp_Lobber_S2(22)",
+        why: "a lobber past the dynamite wall, held by its gate",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TrollExp_Lobber_S2(23)",
+        why: "a lobber past the dynamite wall, held by its gate",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TrollExp_Lobber_S2(24)",
+        why: "a lobber past the dynamite wall, held by its gate",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TrollExp_Lobber_S2(3)",
+        why: "a lobber past the dynamite wall, held by its gate",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TrollExp_Lobber_S2(5)",
+        why: "a lobber past the dynamite wall, held by its gate",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TrollExp_Lobber_S2(6)",
+        why: "a lobber past the dynamite wall, held by its gate",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TrollExp_Lobber_S2(7)",
+        why: "a lobber past the dynamite wall, held by its gate",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_TrollExp_Lobber_S2(80)",
+        why: "a lobber past the dynamite wall, held by its gate",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Floating_Island",
+        why: "a drifting island the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Floating_Island(1)",
+        why: "a drifting island the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Floating_Island(2)",
+        why: "a drifting island the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Floating_Island(3)",
+        why: "a drifting island the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Floating_Island(4)",
+        why: "a drifting island the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "IGC_Cannon_Controller",
+        why: "the cannon's scene, which the opening's end takes off",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Template_first",
+        why: "a lock, a side way",
+        owner: "AS.3199",
+    },
+    crate::off_list::Excused {
+        what: "Lock_Template_third",
+        why: "a lock, a side way",
+        owner: "AS.3199",
+    },
+    crate::off_list::Excused {
+        what: "Rotating_floor(2)",
+        why: "the last stretch, unread",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "Smoke_Interior_Activator",
+        why: "the smoke stack's smoke, which the opening wakes",
+        owner: "AS.2410",
+    },
+    crate::off_list::Excused {
+        what: "Spyro_LevelInitializer",
+        why: "the level initializer, unread",
+        owner: "AS.2411",
+    },
+    crate::off_list::Excused {
+        what: "TrollNPC_Controller",
+        why: "a scene past the dynamite wall",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "B_Enemy_ChompyBot9000(2)",
+        why: "the boss, which a beaten troll's death reaches",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_ChompyBot9000(1)",
+        why: "the boss, which a beaten troll's death reaches",
+        owner: "AS.3198",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Troll_BFG(1)",
+        why: "a troll past the dynamite wall, which a beaten troll's death reaches",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Troll_BFG(2)",
+        why: "a troll past the dynamite wall, which a beaten troll's death reaches",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Troll_BFG(3)",
+        why: "a troll past the dynamite wall, which a beaten troll's death reaches",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Troll_BFG(5)",
+        why: "a troll past the dynamite wall, which a beaten troll's death reaches",
+        owner: "AS.3197",
+    },
+    crate::off_list::Excused {
+        what: "Enemy_Troll_BFG(6)",
+        why: "a troll past the dynamite wall, which a beaten troll's death reaches",
+        owner: "AS.3197",
+    },
+];
 
 #[cfg(test)]
 mod tests {
