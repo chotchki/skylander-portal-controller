@@ -1591,6 +1591,29 @@ impl ScriptWorld {
             self.walk_written.insert(h);
             return Ok(());
         }
+        // Set going level along the ground where it rests on it, it rolls
+        // there (AS.2959: 210's bomb, pushed and pulled level); set going in
+        // the air, or up or down off the ground as 203's debris and coins
+        // are, it lands and stops (with those rolling, 203's Setup_007
+        // never ended). Only what its scripts made a roller rolls, its
+        // `move type` 2 (AS.3092: `Rolling_Bomb.ai` sets it with its ground
+        // physics; loot and a foe's homing actor keep 0, and a gear of 209's
+        // loot, rolling on its own settle, crept 17 m down a slope off a
+        // ledge on gravity's slide).
+        let resting = v.y.abs() < 0.05
+            && self.actors.get(&h).is_some_and(|a| {
+                a.walker.is_none()
+                    && MoveType::from_value(a.physics.move_type) == MoveType::Unconstrained
+            })
+            && match (self.bottom(h, engine), self.ground(h, engine)) {
+                (Some(low), Some((g, ..))) => low - g.y <= DROP_GAP,
+                _ => false,
+            };
+        if v == Vec3::ZERO {
+            self.rolling.remove(&h);
+        } else if resting {
+            self.rolling.insert(h);
+        }
         match self.actors.get_mut(&h) {
             Some(a) => {
                 a.velocity = v;
@@ -4811,6 +4834,18 @@ impl ScriptWorld {
             };
             let dt = dt * a.physics.time_scale / 100.0;
             let mut v = a.velocity;
+            // Rolling along the ground, it slows by its ground deceleration
+            // till it stands (AS.2959: a magnet's one pull rolls 210's bomb
+            // on to the next, not on for ever).
+            if self.rolling.contains(&h) && a.physics.ground_deceleration > 0.0 {
+                let along = Vec3::new(v.x, 0.0, v.z);
+                let speed = along.length();
+                if speed > 0.0 {
+                    let left = (speed - a.physics.ground_deceleration * dt).max(0.0);
+                    let kept = along * (left / speed);
+                    v = Vec3::new(kept.x, v.y, kept.z);
+                }
+            }
             if a.physics.gravity_acceleration > 0.0 {
                 v.y -= a.physics.gravity_acceleration * dt;
                 if a.physics.gravity_max_speed > 0.0 {
@@ -4844,10 +4879,13 @@ impl ScriptWorld {
                 if self.dropped.contains(&h) || a.solid.interacts_with_actors == 0 {
                     own.extend(&bodies);
                 }
-                // Only what carries a hero slides on (AS.540): a block or a
-                // landed pickup left a sideways velocity would slide forever,
-                // where nothing in the flying move brakes it.
-                let slide = self.carries_hero(h, engine);
+                // What carries a hero slides on (AS.540), and so does what
+                // its script set rolling on the ground (AS.2959: 210's bomb,
+                // pushed and pulled by the magnets, stood under its speed
+                // once gravity pressed it into the floor at the step's
+                // start). A block or a pickup that lands with a sideways
+                // velocity stops: nothing in the flying move brakes it.
+                let slide = self.rolling.contains(&h) || self.carries_hero(h, engine);
                 let (end, slid) = sweep_sliding(
                     engine.seam(),
                     &shape,
@@ -4892,6 +4930,8 @@ impl ScriptWorld {
         }
         self.flown_to
             .retain(|h, _| self.actors.get(h).is_some_and(|a| !a.removed && a.launched));
+        self.rolling
+            .retain(|h| self.actors.get(h).is_some_and(|a| !a.removed && a.launched));
         self.place_hung_actors(engine);
     }
 
@@ -11657,6 +11697,188 @@ mod fight_tests {
         assert!(
             at.x < 20.0 && at.x > 18.0,
             "against the wall, not past it: {at}"
+        );
+    }
+
+    /// openspec AS.2959: a launched actor its script sets going while it
+    /// rests on the ground (210's rolling bomb, pushed once, then pulled by
+    /// the magnets, its script's `move type` 2) rolls along a floor of many
+    /// triangles at that speed and stays on it, carrying no one, and one
+    /// with a ground deceleration slows by it till it stands; one with the
+    /// default `move type`, as loot is, set level stays; one set going along
+    /// it a little up (0.25 ft/s, as 209's lobber's dummy) lands and stops; one thrown up off the floor, as debris
+    /// is, lands and stops, one set going down into it, as a dropped coin
+    /// is, stays, and so does one set going in the air, as a thrown
+    /// pickup is, lands and stops there. Before, gravity pressed the bomb
+    /// into the floor each step, the sweep stopped there at its start and
+    /// the bomb stood under its speed.
+    #[test]
+    fn a_launched_actor_set_rolling_on_the_ground_rolls_and_brakes_one_set_going_aloft_lands_and_stops()
+     {
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for i in 0..=20 {
+            for k in 0..=10 {
+                vertices.push(Vec3::new(
+                    -10.0 + 2.0 * i as f32,
+                    0.0,
+                    -10.0 + 2.0 * k as f32,
+                ));
+            }
+        }
+        for i in 0..20u32 {
+            for k in 0..10u32 {
+                let a = i * 11 + k;
+                triangles.push([a, a + 1, a + 12]);
+                triangles.push([a, a + 12, a + 11]);
+            }
+        }
+        let materials = vec![0; triangles.len()];
+        let floor = Body {
+            id: BodyId(1),
+            kind: BodyKind::Static,
+            pose: Pose::at(Vec3::ZERO),
+            collider: Collider::Mesh(std::sync::Arc::new(
+                Mesh::new(vertices, triangles, materials).unwrap(),
+            )),
+        };
+        // The hero stands well aside: neither ball carries him.
+        let mut e = Pit {
+            world: ParryWorld::new(&[floor]).unwrap(),
+            hero: Some(Hero::actor(
+                eruptor_solid(),
+                Vec3::new(-8.0, 0.0, -8.0),
+                0.0,
+            )),
+            bodies: HashMap::new(),
+        };
+        let mut w = world();
+        let mut ball = Actor::blank();
+        ball.launched = true;
+        ball.physics.gravity_acceleration = 60.0;
+        ball.physics.gravity_max_speed = 24.0;
+        // A roller by its script's `move type`, as 210's bomb (AS.3092).
+        ball.physics.move_type = 2;
+        ball.solid = Solid {
+            width: 3.0,
+            length: 3.0,
+            height: 3.0,
+            interacts_with_level_mesh: 1,
+            interacts_with_actors: 1,
+            shape: 3,
+            ..Solid::default()
+        };
+        let mut thrown = ball.clone();
+        thrown.position = Vec3::new(0.0, 0.0, 6.0);
+        // A third, braked by its ground deceleration as the bomb is.
+        let mut braked = ball.clone();
+        braked.position = Vec3::new(0.0, 0.0, -6.0);
+        braked.physics.ground_deceleration = 30.0;
+        w.actors.insert(C1, ball);
+        w.actors.insert(C3, thrown);
+        w.actors.insert(C2, braked);
+        // A fourth thrown up off the floor, as debris is.
+        const C4: Handle = 0x6100_0004;
+        let mut tossed = w.actor(C1).unwrap().clone();
+        tossed.position = Vec3::new(0.0, 0.0, 2.0);
+        w.actors.insert(C4, tossed);
+        // A fifth set going down into the floor, as a dropped coin is.
+        const C5: Handle = 0x6100_0005;
+        let mut dropped = w.actor(C1).unwrap().clone();
+        dropped.position = Vec3::new(0.0, 0.0, 4.0);
+        w.actors.insert(C5, dropped);
+        // A sixth with the default `move type`, as loot is (AS.3092).
+        const C6: Handle = 0x6100_0006;
+        let mut loot = w.actor(C1).unwrap().clone();
+        loot.position = Vec3::new(0.0, 0.0, 8.0);
+        loot.physics.move_type = 0;
+        loot.physics.ground_deceleration = 10.0;
+        w.actors.insert(C6, loot);
+        // A seventh, a roller set going along the floor a little up, as
+        // 209's lobber's bomb dummy is (0.25 ft/s up, AS.3092).
+        const C7: Handle = 0x6100_0007;
+        let mut lobbed = w.actor(C1).unwrap().clone();
+        lobbed.position = Vec3::new(0.0, 0.0, -2.0);
+        w.actors.insert(C7, lobbed);
+        let speed = 25.0;
+        // Both settle on the floor first, as the bomb lay before its push.
+        for _ in 0..20 {
+            w.advance(STEP, &mut e);
+        }
+        let start = w.actor(C1).unwrap().position;
+        w.set_velocity(C1, Vec3::new(speed, 0.0, 0.0), &mut e)
+            .unwrap();
+        w.set_velocity(C4, Vec3::new(speed, 30.0, 0.0), &mut e)
+            .unwrap();
+        let dropped_from = w.actor(C5).unwrap().position;
+        w.set_velocity(C5, Vec3::new(speed, -15.0, 0.0), &mut e)
+            .unwrap();
+        w.set_velocity(C7, Vec3::new(speed, 0.25, 0.0), &mut e)
+            .unwrap();
+        let loot_from = w.actor(C6).unwrap().position;
+        w.set_velocity(C6, Vec3::new(speed, 0.0, 0.0), &mut e)
+            .unwrap();
+        let braked_from = w.actor(C2).unwrap().position;
+        w.set_velocity(C2, Vec3::new(speed, 0.0, 0.0), &mut e)
+            .unwrap();
+        // The other lifted 3 m and thrown along x from there.
+        let aloft = w.actor(C3).unwrap().position + Vec3::new(0.0, 3.0, 0.0);
+        w.actors.get_mut(&C3).unwrap().position = aloft;
+        w.set_velocity(C3, Vec3::new(speed, 0.0, 0.0), &mut e)
+            .unwrap();
+        let mut landed = None;
+        let mut tossed_landed = None;
+        for k in 0..90 {
+            w.advance(STEP, &mut e);
+            if k == 59 {
+                landed = Some(w.actor(C3).unwrap().position);
+                tossed_landed = Some(w.actor(C4).unwrap().position);
+            }
+        }
+        let rolled = w.actor(C1).unwrap().position;
+        let want = speed * FOOT * STEP * 90.0;
+        assert!(
+            rolled.x - start.x >= 0.9 * want,
+            "{start} to {rolled}, want {want} along"
+        );
+        assert!(rolled.y.abs() < 0.1, "on the floor: {rolled}");
+        // 25 ft/s braked at 30 ft/s² stands after 625/60 ft.
+        let braked_to = w.actor(C2).unwrap().position;
+        let stands = speed * speed / (2.0 * 30.0) * FOOT;
+        assert!(
+            ((braked_to.x - braked_from.x) - stands).abs() < 0.15 * stands,
+            "{braked_from} to {braked_to}, want {stands} along"
+        );
+        let lobbed_to = w.actor(C7).unwrap().position;
+        assert!(
+            lobbed_to.x < 1.0,
+            "set going a little up, it lands and stops: at {lobbed_to}"
+        );
+        let loot_to = w.actor(C6).unwrap().position;
+        assert!(
+            (loot_to - loot_from).length() < 0.1,
+            "no roller by its `move type`, set level it stays: {loot_from} to {loot_to}"
+        );
+        let dropped_to = w.actor(C5).unwrap().position;
+        assert!(
+            (dropped_to - dropped_from).length() < 0.1,
+            "set going down into the floor, it stays: {dropped_from} to {dropped_to}"
+        );
+        let (tossed_landed, tossed_still) = (tossed_landed.unwrap(), w.actor(C4).unwrap().position);
+        assert!(tossed_landed.y.abs() < 0.1, "tossed, down: {tossed_landed}");
+        assert!(
+            (tossed_still - tossed_landed).length() < 0.05,
+            "tossed up off the floor, it stops where it lands: {tossed_landed} to {tossed_still}"
+        );
+        let (landed, still) = (landed.unwrap(), w.actor(C3).unwrap().position);
+        assert!(landed.y.abs() < 0.1, "down on the floor: {landed}");
+        assert!(
+            landed.x > aloft.x + 1.0,
+            "it flew before it landed: {aloft} to {landed}"
+        );
+        assert!(
+            (still - landed).length() < 0.05,
+            "landed, it stops there: {landed} to {still}"
         );
     }
 

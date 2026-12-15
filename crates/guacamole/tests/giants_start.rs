@@ -202,3 +202,126 @@ fn level_214s_start_clones_draw_by_the_rule() {
     assert_eq!(clones["Enemy_ChompySpawner_Pod"], 3);
     assert!(stops.is_empty(), "{stops:?}");
 }
+
+/// What the TV's listing lists of each landed level's install (openspec
+/// AS.3090), counted by the file a placement is in: the level's, the hero's
+/// own (his walker scripts) and the card streams'; and the level's
+/// placements the TV lists and the bench doesn't (AS.3091: their scripts
+/// are on the TV's listing through every modelled character's walker
+/// scripts or the locks a build that plays them lists, which the bench's
+/// default Eruptor doesn't run; none of them has run in a disc test).
+const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 12] = [
+    ("level_213_tutotial", 373, 8, 96, &[]),
+    ("level_214_tutotial_2", 466, 8, 270, &[]),
+    (
+        "level_201",
+        597,
+        8,
+        270,
+        &[
+            "Accolades_Macros_Life#1",
+            "FX_Combo_UI#1",
+            "PortalEntry_Life_Macros#1",
+        ],
+    ),
+    (
+        "level_203_the_machine",
+        591,
+        8,
+        270,
+        &[
+            "FX_Shockwave#1",
+            "Homing_Projectiles#1",
+            "Lock_Template_control_room#1",
+        ],
+    ),
+    ("level_205_piratecards", 429, 8, 270, &["FX_Shockwave#1"]),
+    (
+        "level_208_ice",
+        424,
+        8,
+        270,
+        &[
+            "008_FireDragon_Evil#1",
+            "008_FireDragon_Tuning Actor#1",
+            "FX_Shockwave#1",
+        ],
+    ),
+    (
+        "level_209_giantrobot",
+        396,
+        8,
+        270,
+        &[
+            "Homing_Projectiles#1",
+            "Lock_Casing01#1",
+            "Lock_Casing02#1",
+            "Lock_Casing03#1",
+            "Lock_Casing04#1",
+            "Lock_Template_2#1",
+            "Lock_Template_4#1",
+            "Lock_Template_6#1",
+            "Lock_Template_7#1",
+        ],
+    ),
+    ("level_210_thevillage", 626, 8, 270, &[]),
+    ("level_hub_2_stage_1", 88, 8, 269, &["PuzzleLock#1"]),
+    ("level_hub_2_stage_2", 70, 8, 269, &[]),
+    ("level_hub_2_stage_3", 63, 8, 269, &[]),
+    ("level_hub_2_stage_4", 85, 8, 269, &[]),
+];
+
+/// openspec AS.3090: on every landed level and hub stage the TV's listing
+/// (`scripts::tv_config`, as a build that plays the locks makes it) lists
+/// what [`TV_LISTS`] counts, and the bench's (`run_on_level`, built without
+/// `tv_config`) lists the same but for that table's TV-only placements: a
+/// piece the TV's listing drops (the walkers, the cards, the locks) moves a
+/// count or shows as listed on the bench alone, on every level that has it.
+/// The rows each install holds ([`guacamole::placement_states::rows`]) agree.
+#[test]
+#[ignore = "reads the Giants dump and GUAC_EXTRACT_DIR"]
+fn every_levels_tv_listing_is_counted_and_the_benchs() {
+    let mut wrong = Vec::new();
+    for (level, at_level, hero, cards, tv_alone) in TV_LISTS {
+        let setup = Setup {
+            interface: true,
+            props: true,
+            sounds: true,
+            posed_rigs: true,
+            static_nodes: true,
+            ..Setup::default()
+        };
+        let got = tv_install_against_the_bench(level, setup);
+        let class = |c: &str| {
+            got.tv_listed
+                .iter()
+                .filter(|l| match c {
+                    "level" | "hero" => l.starts_with(&format!("{c}/")),
+                    _ => !l.starts_with("level/") && !l.starts_with("hero/"),
+                })
+                .count()
+        };
+        let counted = (class("level"), class("hero"), class("cards"));
+        println!(
+            "{level}: listed {counted:?}, rows differing {}",
+            got.rows_differ.len()
+        );
+        if counted != (at_level, hero, cards) {
+            wrong.push(format!(
+                "{level}: counted {counted:?}, want {:?}",
+                (at_level, hero, cards)
+            ));
+        }
+        let want: Vec<String> = tv_alone.iter().map(|n| format!("TV: level/{n}")).collect();
+        if got.listed_differ != want {
+            wrong.push(format!(
+                "{level}: on one side alone {:?}, want {want:?}",
+                got.listed_differ
+            ));
+        }
+        if !got.rows_differ.is_empty() {
+            wrong.push(format!("{level}: rows differ {:?}", got.rows_differ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
