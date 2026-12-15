@@ -4898,6 +4898,14 @@ impl ScriptWorld {
                 );
                 at = end;
                 v = slid;
+                // Stopped where it stood (its cast met something at its
+                // start), it keeps no speed it couldn't use (openspec
+                // AS.3326): the original's bomb resting on a hero reads a
+                // velocity of 0.00, and ours, wedged on him or at a ledge,
+                // kept (-19, -24, -8) ft/s, over the 24 its push needs.
+                if motion.length() > STUCK && (end - a.position).length() <= STUCK {
+                    v = Vec3::ZERO;
+                }
                 // What it touches where it ends up, at rest against it too,
                 // bar ground it isn't coming down onto (openspec AS.836).
                 let end = solid.pose(Pose::new(at, rotation));
@@ -5629,6 +5637,10 @@ fn lands_on(v: Vec3, normal: Vec3) -> bool {
 
 /// Under this step's motion, metres, a flying actor rests on what it touches.
 const RESTING: f32 = 1e-5;
+
+/// A flying actor whose sweep moved it no further than this, metres, with a
+/// motion longer than it, stood stopped where it was ([`ScriptWorld::move_actors`]).
+const STUCK: f32 = 1e-5;
 
 fn steer_physics(p: &crate::script_engine::Physics) -> SteerPhysics {
     SteerPhysics {
@@ -11880,6 +11892,96 @@ mod fight_tests {
             (still - landed).length() < 0.05,
             "landed, it stops there: {landed} to {still}"
         );
+    }
+
+    /// openspec AS.3326: a roller stopped where it stands keeps no speed it
+    /// couldn't use. Set going into the floor at over 24 ft/s (as 210's bomb
+    /// wedged on a hero or at a ledge was), it stays and reads 0, so a
+    /// level push (a fifth of a hero's speed, which `Rolling_Bomb.ai` gives
+    /// only while its speed is at most 24) then rolls it.
+    #[test]
+    fn a_roller_stopped_where_it_stands_reads_no_speed_and_rolls_on_a_push() {
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for i in 0..=20 {
+            for k in 0..=10 {
+                vertices.push(Vec3::new(
+                    -10.0 + 2.0 * i as f32,
+                    0.0,
+                    -10.0 + 2.0 * k as f32,
+                ));
+            }
+        }
+        for i in 0..20u32 {
+            for k in 0..10u32 {
+                let a = i * 11 + k;
+                triangles.push([a, a + 1, a + 12]);
+                triangles.push([a, a + 12, a + 11]);
+            }
+        }
+        let materials = vec![0; triangles.len()];
+        let floor = Body {
+            id: BodyId(1),
+            kind: BodyKind::Static,
+            pose: Pose::at(Vec3::ZERO),
+            collider: Collider::Mesh(std::sync::Arc::new(
+                Mesh::new(vertices, triangles, materials).unwrap(),
+            )),
+        };
+        let mut e = Pit {
+            world: ParryWorld::new(&[floor]).unwrap(),
+            hero: Some(Hero::actor(
+                eruptor_solid(),
+                Vec3::new(-8.0, 0.0, -8.0),
+                0.0,
+            )),
+            bodies: HashMap::new(),
+        };
+        let mut w = world();
+        let mut ball = Actor::blank();
+        ball.launched = true;
+        ball.physics.gravity_acceleration = 60.0;
+        ball.physics.gravity_max_speed = 24.0;
+        ball.physics.move_type = 2;
+        ball.physics.ground_deceleration = 12.0;
+        ball.solid = Solid {
+            width: 3.0,
+            length: 3.0,
+            height: 3.0,
+            interacts_with_level_mesh: 1,
+            interacts_with_actors: 1,
+            shape: 3,
+            ..Solid::default()
+        };
+        w.actors.insert(C1, ball);
+        for _ in 0..20 {
+            w.advance(STEP, &mut e);
+        }
+        w.set_velocity(C1, Vec3::new(25.0, -15.0, 0.0), &mut e)
+            .unwrap();
+        let held = w.actor(C1).unwrap().position;
+        for _ in 0..30 {
+            w.advance(STEP, &mut e);
+        }
+        let a = w.actor(C1).unwrap();
+        assert!(
+            (a.position - held).length() < 0.05,
+            "set going down into the floor, it stays: {held} to {}",
+            a.position
+        );
+        assert!(
+            a.velocity.length() < 1.0,
+            "stopped, it keeps a speed it can't use: {}",
+            a.velocity
+        );
+        // The push a still bomb takes, level along the floor.
+        w.set_velocity(C1, a.velocity + Vec3::new(5.0, 0.0, 0.0), &mut e)
+            .unwrap();
+        for _ in 0..60 {
+            w.advance(STEP, &mut e);
+        }
+        let to = w.actor(C1).unwrap().position;
+        assert!(to.x - held.x > 0.3, "pushed, it rolls on: {held} to {to}");
     }
 
     /// The as-hero-carry review (openspec AS.540): what carries a hero

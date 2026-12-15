@@ -1770,6 +1770,8 @@ struct WalkedOut {
     heading: f32,
     resting_speed: f32,
     over_him: f32,
+    /// Across the ground from him to the bomb as it rested, metres.
+    apart: f32,
     walked: f32,
     bomb_moved: f32,
 }
@@ -1817,7 +1819,10 @@ fn bomb_on_him(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
             for _ in 0..40 {
                 step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
             }
-            for _ in 0..400 {
+            // Back under the spawn while it rolls off, standing still there
+            // before the next is made.
+            walk_to(run, stops, UNDER_THE_SPAWN, 0.3, 600);
+            for _ in 0..600 {
                 if the_bomb(run).is_none() {
                     break;
                 }
@@ -1833,8 +1838,7 @@ fn bomb_on_him(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
                 cond: format!("the bomb never went off the edge: {:?}", the_bomb(run)),
             };
         }
-        // Under the spawn till the next is made and has stood 60 steps.
-        walk_to(run, stops, UNDER_THE_SPAWN, 0.3, 600);
+        // Still under the spawn till the next is made and has stood 60 steps.
         let mut settled = 0u32;
         let mut last: Option<Vec3> = None;
         for _ in 0..1200 {
@@ -1859,6 +1863,7 @@ fn bomb_on_him(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
             heading,
             resting_speed: v.length(),
             over_him: bomb.y - at.y,
+            apart: Vec3::new(bomb.x - at.x, 0.0, bomb.z - at.z).length(),
             walked: 0.0,
             bomb_moved: 0.0,
         };
@@ -1910,7 +1915,7 @@ fn level_210s_bomb_made_on_him_lets_him_walk_out() {
     assert_eq!(reads.len(), 4, "{reads:?}");
     for r in &reads {
         assert!(
-            r.over_him > 0.5,
+            r.over_him > 0.5 && r.apart < BOMB_RADIUS,
             "the bomb wasn't made on him on heading {}: {r:?}",
             r.heading
         );
