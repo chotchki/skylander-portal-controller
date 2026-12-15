@@ -38,6 +38,7 @@
 //! `#[ignore]`d live tests against the real oracle on the Mac.
 
 pub mod actors;
+pub mod chain;
 pub mod chains;
 pub mod control;
 pub mod divergence;

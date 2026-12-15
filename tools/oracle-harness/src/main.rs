@@ -1,6 +1,6 @@
 //! `oracle`: the RPCS3 oracle from the command line (openspec AF).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -191,6 +191,16 @@ usage:
       game left them (portal/) and RPCS3's log; the dev's RPCS3 dirs are checked
       unchanged at the end, and whether the home's saves and trophies changed is
       printed (a cold boot's new save is the point; restore the home after)
+  oracle chain --plan <chain.ron> --state <savestate> --out <dir> [--figure <sky>]
+              [--gap-secs <s>]
+      a chapter milestone by milestone (AS.3325): each leg of the plan, (legs: [(name:
+      <label>, route: <route.ron>, attempts: <n>)]) with attempts 3 by default, is
+      one `oracle goto` whose route saves where it ends, booted from the state the leg
+      before saved (the first from --state); a boot that doesn't end Done and saved is
+      renamed <dir>/<NN>-<name>.failed-<k> and booted again from the same state. Each
+      saved state is copied to <dir>/states/<NN>-<name>/, and <dir>/chain.json lists
+      the legs walked, their boots, failures and states. A step over what won't play
+      is a route's Poke. <gap-secs> (30) after every RPCS3 exit
   oracle save slot --layout <layout.json> --template <slot> --done <n> --value <v>
               --out <file> [--param <name>]
       a story save slot past chapter 1: the template slot (a slot file the game
@@ -285,6 +295,7 @@ fn main() -> Result<()> {
         ["divergence", "calibrate", dir] => divergence_calibrate(dir.as_ref()),
         ["divergence", "check", rest @ ..] => divergence_check(rest),
         ["fight", "report", rest @ ..] => fight_report(rest),
+        ["chain", rest @ ..] => chain(rest),
         ["save", "slot", rest @ ..] => save_slot(rest),
         ["save", "check", files @ ..] if !files.is_empty() => save_check(files),
         [verb, "--socket", socket, rest @ ..] => run_verb(verb, &PathBuf::from(socket), rest),
@@ -326,6 +337,98 @@ fn fight_report(mut rest: &[&str]) -> Result<()> {
         oracle_harness::fightlog::report(&rules, &dirs, &candidates, named.as_ref(), &out)?;
     print!("{}", report.text());
     println!("written to {}", out.display());
+    Ok(())
+}
+
+/// `oracle chain` (AS.3325): one `oracle goto` child per boot, so each leg
+/// gets goto's own checks and record.
+struct GotoLegs {
+    exe: PathBuf,
+    figure: Option<PathBuf>,
+    gap: Duration,
+}
+
+impl oracle_harness::chain::LegRunner for GotoLegs {
+    fn run(
+        &mut self,
+        leg: &oracle_harness::chain::Leg,
+        state: &Path,
+        out: &Path,
+    ) -> Result<oracle_harness::chain::LegEnd> {
+        let mut cmd = std::process::Command::new(&self.exe);
+        cmd.arg("goto")
+            .arg("--out")
+            .arg(out)
+            .arg("--route")
+            .arg(&leg.route)
+            .arg("--state")
+            .arg(state);
+        if let Some(f) = &self.figure {
+            cmd.arg("--figure").arg(f);
+        }
+        let status = cmd.status().context("starting oracle goto")?;
+        println!(
+            "chain: leg {} from {}: goto {status}",
+            leg.name,
+            state.display()
+        );
+        oracle_harness::chain::goto_end(out)
+    }
+
+    fn gap(&mut self) {
+        std::thread::sleep(self.gap);
+    }
+}
+
+fn chain(mut rest: &[&str]) -> Result<()> {
+    let (mut plan, mut state, mut out, mut figure) = (None, None, None, None);
+    let mut gap = Duration::from_secs(30);
+    while let [flag, value, tail @ ..] = rest {
+        rest = tail;
+        match *flag {
+            "--plan" => plan = Some(PathBuf::from(value)),
+            "--state" => state = Some(PathBuf::from(value)),
+            "--out" => out = Some(PathBuf::from(value)),
+            "--figure" => figure = Some(PathBuf::from(value)),
+            "--gap-secs" => {
+                gap = Duration::from_secs(value.parse().context("--gap-secs takes seconds")?)
+            }
+            _ => bail!("{USAGE}"),
+        }
+    }
+    if !rest.is_empty() {
+        bail!("{USAGE}");
+    }
+    let out = rrc_dump::output::refuse_repo_output(&out.context("--out <dir> is required")?)?;
+    let plan_file = plan.context("--plan <chain.ron> is required")?;
+    let plan = oracle_harness::chain::ChainPlan::from_ron(
+        &std::fs::read_to_string(&plan_file)
+            .with_context(|| format!("reading {}", plan_file.display()))?,
+    )?;
+    for leg in &plan.legs {
+        let route = route::RoutePlan::from_ron(
+            &std::fs::read_to_string(&leg.route)
+                .with_context(|| format!("reading {}", leg.route.display()))?,
+        )?;
+        if !route.save {
+            bail!("leg {}: its route doesn't save (save: true)", leg.name);
+        }
+    }
+    let state = state.context("--state <savestate> is required")?;
+    let mut runner = GotoLegs {
+        exe: std::env::current_exe()?,
+        figure,
+        gap,
+    };
+    let walked = oracle_harness::chain::run(&plan, &state, &out, &mut runner)?;
+    for w in &walked {
+        println!(
+            "{}: {} boot(s), state {}",
+            w.name,
+            w.boots,
+            w.state.display()
+        );
+    }
     Ok(())
 }
 
