@@ -6,7 +6,7 @@ use guac_drive::{Cond, Goal, Leg, Outcome, Place, Policy, Reach};
 use guac_motion::seam::Vec3;
 use guac_motion::stick::Stick;
 
-use super::common::drive::{Named, assert_passed, play_with};
+use super::common::drive::{Named, assert_passed, play, play_with};
 use super::*;
 
 /// 4 m east of the first-wall scene's trigger, on the way from the start.
@@ -155,4 +155,361 @@ fn level_206s_way_through_the_troll_house_driven() {
         story_save::resume(Some(&quit)),
         story_save::Resume::Hub("level_hub_2_stage_2".into())
     );
+}
+
+/// The castle wall north of the start, which a bomb or a Giant's blow opens.
+const CASTLE_WALL: &str = "Breakable_Stone_Wall_Castle_206(1)";
+/// Before the castle wall, between its two hint marks.
+const BEFORE_CASTLE_WALL: Vec3 = Vec3::new(-337.2, 22.45, -287.5);
+/// The troll house's back-room wall, which a bomb opens to a hat box.
+const BACK_ROOM_WALL: &str = "Breakable_Stone_Wall_Castle_206(3)";
+/// The way from the bombs out of the house: past the lowered spike gate,
+/// then the exit's box by the door.
+const PAST_GATE: Vec3 = Vec3::new(387.2, -297.7, 674.0);
+const HOUSE_EXIT: Vec3 = Vec3::new(367.37, -297.79, 687.29);
+/// Through the castle wall's gap, then down into the pit.
+const IN_THE_GAP: Vec3 = Vec3::new(-339.0, 22.5, -277.0);
+const PIT: Vec3 = Vec3::new(-352.0, 15.7, -268.0);
+/// The pit's pad and the ledge's pad, and where each is steered to.
+const PIT_PAD: &str = "PvP_JumpPad_Activate_on_enemy_death";
+const LEDGE_PAD: &str = "PvP_JumpPad_NORMAL(3)";
+const LEDGE: Vec3 = Vec3::new(-336.3, 25.4, -259.9);
+const ROOF: Vec3 = Vec3::new(-319.9, 22.5, -247.4);
+/// Before Cali by the dynamite wall, and the plunger she stands by.
+const BY_CALI: Vec3 = Vec3::new(-312.0, 22.5, -284.0);
+const PLUNGER: &str = "Dyna_Plunger";
+const DYNAMITE_WALL: &str = "Breakable_Stone_Wall_First_Wall_Kali";
+/// Setup_003's trigger, past the dynamite wall.
+const SETUP_003_TRIGGER: Vec3 = Vec3::new(-292.5, 22.3, -287.6);
+/// Setup_002's controller and the pit pad's activator.
+pub const SETUP_002: &str = "Setup_002_Controller";
+pub const PAD_ACTIVATOR: &str = "Special_Jumpad_Activator_Cleanup Flynn";
+
+/// The bombs standing, with their behaviours.
+pub fn bombs(run: &Run) -> Vec<(guac_script::Handle, String)> {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == "Bomb_Template")
+        .filter(|h| run.world.actor(*h).is_some_and(|a| !a.removed))
+        .map(|h| {
+            let b = run
+                .vm
+                .placement_of(h)
+                .and_then(|id| run.vm.behaviour(id))
+                .unwrap_or("-")
+                .to_owned();
+            (h, b)
+        })
+        .collect()
+}
+
+/// Whether he carries a bomb.
+pub fn carrying(run: &Run) -> bool {
+    bombs(run).iter().any(|(_, b)| b == "following player")
+}
+
+fn reached() -> Outcome {
+    Outcome::Reached {
+        how: Reach::Planned,
+        ratio: 1.0,
+    }
+}
+
+fn flat(a: Vec3, b: Vec3) -> f32 {
+    Vec3::new(a.x - b.x, 0.0, a.z - b.z).length()
+}
+
+/// A kid's stick held toward `to` for a step (the view held on it).
+pub fn toward(run: &mut Run, stops: &mut Vec<String>, to: Vec3, actions: [bool; 4]) {
+    let at = run.hero().pivot;
+    run.bench.view = (to.x - at.x).atan2(to.z - at.z).to_degrees();
+    run.bench.hold_view = true;
+    step(run, stops, Stick::new(0.0, 1.0), actions);
+    run.bench.hold_view = false;
+}
+
+/// A kid with a bomb walks back past the lowered gate and into the exit's
+/// box, which sets him outside the door; done once he stands there.
+pub fn out_of_the_house(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+    let mut past_gate = false;
+    for _ in 0..900u32 {
+        if run.hero().pivot.y > 0.0 {
+            for _ in 0..30 {
+                step(run, stops, Stick::new(0.0, 0.0), [false; 4]);
+            }
+            return reached();
+        }
+        past_gate |= flat(run.hero().pivot, PAST_GATE) < 1.0;
+        let to = if past_gate { HOUSE_EXIT } else { PAST_GATE };
+        toward(run, stops, to, [false; 4]);
+    }
+    Outcome::Unmet {
+        cond: format!("never out of the house: {}", run.hero().pivot),
+    }
+}
+
+/// He turns to `wall` and taps △ once: done when the wall is taken off, at
+/// most 700 steps on (a bomb flies in under 20).
+pub fn throw_at(run: &mut Run, stops: &mut Vec<String>, wall: &str) -> Outcome {
+    let at = run.at(wall);
+    for _ in 0..10 {
+        toward(run, stops, at, [false; 4]);
+    }
+    if !carrying(run) {
+        return Outcome::Unmet {
+            cond: format!("no bomb to throw at {wall}"),
+        };
+    }
+    for k in 0..700u32 {
+        step(
+            run,
+            stops,
+            Stick::new(0.0, 0.0),
+            [false, false, false, k == 0],
+        );
+        if run.vm.removed(run.placement(wall)) {
+            println!(
+                "{wall} opened {k} steps after the throw, step {}",
+                run.steps
+            );
+            return reached();
+        }
+    }
+    Outcome::Unmet {
+        cond: format!("{wall} stands"),
+    }
+}
+
+/// Through the castle wall's gap and over the pit's rim: done once he
+/// stands on the pit's floor.
+pub fn into_the_pit(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+    let mut in_gap = false;
+    for _ in 0..900u32 {
+        if run.hero().pivot.y < 18.5 && run.hero().footing.supported {
+            return reached();
+        }
+        in_gap |= flat(run.hero().pivot, IN_THE_GAP) < 1.0;
+        let to = if in_gap { PIT } else { IN_THE_GAP };
+        toward(run, stops, to, [false; 4]);
+    }
+    Outcome::Unmet {
+        cond: format!("never in the pit: {}", run.hero().pivot),
+    }
+}
+
+/// Onto `pad` and, once thrown, the stick held toward `aim`: done when he
+/// lands 3 m or more over where he stood, false if he comes down lower.
+pub fn ride(run: &mut Run, stops: &mut Vec<String>, pad: &str, aim: Vec3) -> Outcome {
+    let at = run.at(pad);
+    let from = run.hero().pivot.y;
+    let mut flew = false;
+    for k in 0..900u32 {
+        toward(run, stops, if flew { aim } else { at }, [false; 4]);
+        flew |= run.hero().pivot.y > from + 3.0;
+        if flew && k > 30 && run.hero().footing.supported {
+            let to = run.hero().pivot;
+            println!("{pad} threw him from y {from:.1} to {to}");
+            return if to.y > from + 3.0 {
+                reached()
+            } else {
+                Outcome::Unmet {
+                    cond: format!("{pad} put him back down at {to}"),
+                }
+            };
+        }
+    }
+    Outcome::Unmet {
+        cond: format!("{pad} never threw him: {}", run.hero().pivot),
+    }
+}
+
+/// Down off the chimney's roof to Cali: done within 3 m of her spot.
+pub fn down_to_cali(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+    for _ in 0..1500u32 {
+        if flat(run.hero().pivot, BY_CALI) < 3.0 {
+            return reached();
+        }
+        // Her scene, which her approach plays, watched.
+        if cutscene_name(run).is_some() {
+            step(run, stops, Stick::new(0.0, 0.0), [false; 4]);
+        } else {
+            toward(run, stops, BY_CALI, [false; 4]);
+        }
+    }
+    Outcome::Unmet {
+        cond: format!("never by Cali: {}", run.hero().pivot),
+    }
+}
+
+/// To the plunger, △ tapped by it (her talk), any scene skipped by △ when
+/// `skip`: done when the dynamite wall is off and no scene holds him.
+pub fn the_plunger(run: &mut Run, stops: &mut Vec<String>, skip: bool) -> Outcome {
+    let plunger = run.at(PLUNGER);
+    for k in 0..6000u32 {
+        if run.vm.removed(run.placement(DYNAMITE_WALL)) && cutscene_name(run).is_none() {
+            return reached();
+        }
+        let tap = k % 20 == 10;
+        if cutscene_name(run).is_some() {
+            step(
+                run,
+                stops,
+                Stick::new(0.0, 0.0),
+                [false, false, false, skip && tap],
+            );
+        } else if flat(run.hero().pivot, plunger) > 2.0 {
+            toward(run, stops, plunger, [false; 4]);
+        } else {
+            step(run, stops, Stick::new(0.0, 0.0), [false, false, false, tap]);
+        }
+    }
+    Outcome::Unmet {
+        cond: "the dynamite wall stands".into(),
+    }
+}
+
+/// East through the dynamite wall's gap to Setup_003's trigger.
+pub fn east_past_the_wall(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+    for _ in 0..1500u32 {
+        if flat(run.hero().pivot, SETUP_003_TRIGGER) < 2.0 {
+            return reached();
+        }
+        toward(run, stops, SETUP_003_TRIGGER, [false; 4]);
+    }
+    Outcome::Unmet {
+        cond: format!("never past the dynamite wall: {}", run.hero().pivot),
+    }
+}
+
+/// Setup_002's foes, by name.
+pub fn setup_002_foes() -> Vec<String> {
+    guacamole::level_206::WAY_2
+        .placements
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
+/// From the bombs: one carried out of the house and thrown at the castle
+/// wall; the two trolls and the Chompies the wall's fall sends at its gap
+/// beaten; into the pit, where the rest come down after him; Setup_002 won
+/// and the pit's pad woken; up its pad and the ledge's onto the chimney's
+/// roof, down to Cali, whose scene plays; the plunger talked to and the
+/// dynamite wall gone; east through its gap to Setup_003's trigger.
+pub fn to_the_dynamite_wall() -> Vec<Leg> {
+    vec![
+        Leg::custom("out of the house with a bomb", "out", 900),
+        Leg::reach(
+            "before the castle wall",
+            Place::At(BEFORE_CASTLE_WALL),
+            1500,
+        ),
+        Leg::custom("the bomb at the castle wall", "throw", 800),
+        Leg::new(
+            "the gap's foes",
+            Goal::EndGroup {
+                set: None,
+                members: [
+                    "Enemy_Troll_Near(4)",
+                    "Enemy_Troll_Near(30)",
+                    "ChompyBot_Chompy_SpawnedBullet(37)",
+                    "ChompyBot_Chompy_SpawnedBullet(38)",
+                    "ChompyBot_Chompy_SpawnedBullet(39)",
+                    "ChompyBot_Chompy_SpawnedBullet(40)",
+                ]
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+                except: Vec::new(),
+                until: None,
+                home: None,
+            },
+            6000,
+        ),
+        Leg::custom("into the pit", "pit", 900),
+        Leg::new(
+            "Setup_002",
+            Goal::EndGroup {
+                set: None,
+                members: setup_002_foes(),
+                except: Vec::new(),
+                until: Some(Cond::removed(SETUP_002)),
+                home: None,
+            },
+            12000,
+        ),
+        Leg::new(
+            "the pit's pad woken",
+            Goal::Until(Cond::removed(PAD_ACTIVATOR)),
+            3000,
+        ),
+        Leg::custom("up the pit's pad", "pit pad", 900),
+        Leg::custom("up the ledge's pad", "ledge pad", 900),
+        Leg::custom("down to Cali", "cali", 1500).must(Cond::removed("206_IGC_Exploding_Wall")),
+        Leg::custom("the plunger", "plunger", 6000),
+        Leg::custom("east past the dynamite wall", "east", 1500),
+    ]
+}
+
+/// The custom pieces of [`into_the_troll_house`] and
+/// [`to_the_dynamite_wall`], by name; `skip` skips the plunger's scene.
+pub fn pieces(piece: &str, run: &mut Run, stops: &mut Vec<String>, skip: bool) -> Outcome {
+    match piece {
+        "inside" => inside(run, stops),
+        "out" => out_of_the_house(run, stops),
+        "throw" => throw_at(run, stops, CASTLE_WALL),
+        "throw back" => throw_at(run, stops, BACK_ROOM_WALL),
+        "pit" => into_the_pit(run, stops),
+        "pit pad" => ride(run, stops, PIT_PAD, LEDGE),
+        "ledge pad" => ride(run, stops, LEDGE_PAD, ROOF),
+        "cali" => down_to_cali(run, stops),
+        "plunger" => the_plunger(run, stops, skip),
+        "east" => east_past_the_wall(run, stops),
+        other => panic!("no piece {other}"),
+    }
+}
+
+/// openspec AS.3203, AS.3195, AS.3196: level 206 from its start to past
+/// the dynamite wall on the test driver, a bomb the way through the castle
+/// wall. The seed is the run's stream (`GUAC_TEST_STREAM`, else 5489). At
+/// the end the castle wall, Setup_002 with its foes and the pad's activator
+/// and the dynamite wall are off, he stands past it unfed, nothing reached
+/// off the list and nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_way_to_the_dynamite_wall_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "206 to the dynamite wall",
+        suite: "giants_level_206",
+        test: "drive_lists::level_206s_way_to_the_dynamite_wall_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    let report = play(
+        &mut run,
+        &mut stops,
+        &named,
+        &legs,
+        policy_206(),
+        &mut |piece, run, stops| pieces(piece, run, stops, false),
+    );
+    assert_passed(&report, &named, &run);
+    for gone in [CASTLE_WALL, SETUP_002, PAD_ACTIVATOR, DYNAMITE_WALL] {
+        assert!(run.vm.removed(run.placement(gone)), "{gone} off");
+    }
+    for foe in guacamole::level_206::WAY_2.placements {
+        assert!(run.vm.removed(run.placement(foe)), "{foe} beaten");
+    }
+    assert!(run.hero().pivot.x > -300.0, "past the dynamite wall");
+    assert!(
+        off_list_clean(&run),
+        "{:#?}",
+        guacamole::off_list::lines(&run.vm, LEVEL)
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
 }
