@@ -164,7 +164,12 @@ pub fn write_slot(
     let layout = Layout::read(layout_path)?;
     let bytes = fs::read(template).with_context(|| format!("reading {}", template.display()))?;
     let slot = with_done(&layout, &bytes, param, done, value)?;
-    let out = rrc_dump::output::refuse_repo_output(out)?;
+    // The refusal runs on the folder: on an existing file it hands back the
+    // path with a trailing separator, which no write takes (a slot is written
+    // over the home's own).
+    let name = out.file_name().context("--out names no file")?;
+    let dir = out.parent().filter(|d| !d.as_os_str().is_empty());
+    let out = rrc_dump::output::refuse_repo_output(dir.unwrap_or(Path::new(".")))?.join(name);
     fs::write(&out, &slot).with_context(|| format!("writing {}", out.display()))?;
     let marked: Vec<&str> = layout
         .adventures
@@ -283,6 +288,25 @@ mod tests {
         assert!(with_done(&l, &t, "flags", 1, 0x1000).is_err(), "too wide");
         assert!(with_done(&l, &t, "head", 1, 1).is_err(), "the header's");
         assert!(with_done(&l, &t, "nope", 1, 1).is_err(), "not in it");
+    }
+
+    #[test]
+    fn a_slot_is_written_over_an_existing_file_outside_the_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = dir.path().join("layout.json");
+        fs::write(
+            &layout,
+            r#"{"params":[{"name":"flags","header":false,"bit":26,"bits":12,
+            "fields":4,"signed":false}],"adventures":["a","b","c","d"],"slot_words":3}"#,
+        )
+        .unwrap();
+        let template = dir.path().join("template");
+        fs::write(&template, file(&[0, 0, 0])).unwrap();
+        let out = dir.path().join("E_SLOT_1");
+        fs::write(&out, b"the home's old slot").unwrap();
+        write_slot(&layout, &template, "flags", 1, 1, &out).unwrap();
+        let w = words(&fs::read(&out).unwrap()).unwrap();
+        assert_eq!(field(&w, 26, 12), 1);
     }
 
     #[test]
