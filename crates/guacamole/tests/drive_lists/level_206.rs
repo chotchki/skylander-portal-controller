@@ -325,14 +325,16 @@ pub fn ride(run: &mut Run, stops: &mut Vec<String>, pad: &str, aim: Vec3) -> Out
 }
 
 /// Down off the chimney's roof to Cali: done within 3 m of her spot.
-pub fn down_to_cali(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+pub fn down_to_cali(run: &mut Run, stops: &mut Vec<String>, skip: bool) -> Outcome {
     for _ in 0..1500u32 {
         if flat(run.hero().pivot, BY_CALI) < 3.0 {
             return reached();
         }
-        // Her scene, which her approach plays, watched.
+        // Her scene, which her approach plays, watched (or skipped by △
+        // tapped every 20 steps when `skip`).
         if cutscene_name(run).is_some() {
-            step(run, stops, Stick::new(0.0, 0.0), [false; 4]);
+            let tap = skip && run.steps % 20 == 10;
+            step(run, stops, Stick::new(0.0, 0.0), [false, false, false, tap]);
         } else {
             toward(run, stops, BY_CALI, [false; 4]);
         }
@@ -359,13 +361,18 @@ pub fn the_plunger(run: &mut Run, stops: &mut Vec<String>, skip: bool) -> Outcom
                 [false, false, false, skip && tap],
             );
         } else if flat(run.hero().pivot, plunger) > 2.0 {
-            toward(run, stops, plunger, [false; 4]);
+            // A Giant's body stops him short of 2 m: △ tapped from 4 m on.
+            let near = flat(run.hero().pivot, plunger) < 4.0;
+            toward(run, stops, plunger, [false, false, false, tap && near]);
         } else {
             step(run, stops, Stick::new(0.0, 0.0), [false, false, false, tap]);
         }
     }
     Outcome::Unmet {
-        cond: "the dynamite wall stands".into(),
+        cond: format!(
+            "the dynamite wall stands, him {:.2} m off the plunger",
+            flat(run.hero().pivot, plunger)
+        ),
     }
 }
 
@@ -453,7 +460,8 @@ pub fn to_the_dynamite_wall() -> Vec<Leg> {
 }
 
 /// The custom pieces of [`into_the_troll_house`] and
-/// [`to_the_dynamite_wall`], by name; `skip` skips the plunger's scene.
+/// [`to_the_dynamite_wall`], by name; `skip` skips Cali's scene and the
+/// plunger's.
 pub fn pieces(piece: &str, run: &mut Run, stops: &mut Vec<String>, skip: bool) -> Outcome {
     match piece {
         "inside" => inside(run, stops),
@@ -463,7 +471,7 @@ pub fn pieces(piece: &str, run: &mut Run, stops: &mut Vec<String>, skip: bool) -
         "pit" => into_the_pit(run, stops),
         "pit pad" => ride(run, stops, PIT_PAD, LEDGE),
         "ledge pad" => ride(run, stops, LEDGE_PAD, ROOF),
-        "cali" => down_to_cali(run, stops),
+        "cali" => down_to_cali(run, stops, skip),
         "plunger" => the_plunger(run, stops, skip),
         "east" => east_past_the_wall(run, stops),
         other => panic!("no piece {other}"),
@@ -512,4 +520,719 @@ fn level_206s_way_to_the_dynamite_wall_driven() {
         guacamole::off_list::lines(&run.vm, LEVEL)
     );
     assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// The driven way from the start up to, not including, the leg `upto`.
+fn way_until(upto: &str) -> Vec<Leg> {
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    let at = legs
+        .iter()
+        .position(|l| l.name == upto)
+        .unwrap_or_else(|| panic!("no leg {upto}"));
+    legs.truncate(at);
+    legs
+}
+
+/// [`to_the_dynamite_wall`] from the leg `from` on.
+fn way_from(from: &str) -> Vec<Leg> {
+    let legs = to_the_dynamite_wall();
+    let at = legs
+        .iter()
+        .position(|l| l.name == from)
+        .unwrap_or_else(|| panic!("no leg {from}"));
+    legs.into_iter().skip(at).collect()
+}
+
+/// 206 joined with `with` in place of the suite's setup.
+fn joined_206_with(stops: &mut Vec<String>, with: Setup) -> Run {
+    let (mut run, _) = run_on_level(Mode::Play, LEVEL, with);
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    run
+}
+
+/// `legs` played from the start on the run's stream, passed.
+fn driven(run: &mut Run, stops: &mut Vec<String>, test: &'static str, legs: &[Leg]) {
+    driven_with(run, stops, test, legs, policy_206());
+}
+
+/// [`driven`] under `policy`.
+fn driven_with(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    test: &'static str,
+    legs: &[Leg],
+    policy: Policy,
+) {
+    let named = Named {
+        list: "206 by the castle wall",
+        suite: "giants_level_206",
+        test,
+        seed: stream_seed(None),
+    };
+    let report = play(
+        run,
+        stops,
+        &named,
+        legs,
+        policy,
+        &mut |piece, run, stops| pieces(piece, run, stops, false),
+    );
+    assert_passed(&report, &named, run);
+}
+
+/// Whether a bomb waits on the spawner to be taken.
+fn bomb_waits(run: &Run) -> bool {
+    let spawner = run.at(BOMBS);
+    bombs(run).iter().any(|(h, b)| {
+        b.starts_with("wait")
+            && run
+                .world
+                .actor(*h)
+                .is_some_and(|a| flat(a.position, spawner) < 3.0)
+    })
+}
+
+/// openspec AS.3203: a bomb he carries out of the troll house and never
+/// throws bursts over him: no harm to him, and a new one waits on the
+/// spawner after.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_bomb_bursts_in_his_hands() {
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    driven(
+        &mut run,
+        &mut stops,
+        "drive_lists::level_206s_bomb_bursts_in_his_hands",
+        &way_until("before the castle wall"),
+    );
+    assert!(carrying(&run), "a bomb over him outside");
+    let health = run.health();
+    let mut burst = None;
+    for k in 0..1200u32 {
+        step(&mut run, &mut stops, Stick::new(0.0, 0.0), [false; 4]);
+        if !carrying(&run) {
+            burst = Some(k);
+            break;
+        }
+    }
+    let burst = burst.expect("the bomb bursts");
+    println!("the bomb burst {burst} steps outside, step {}", run.steps);
+    let mut waits = None;
+    for k in 0..600u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if bomb_waits(&run) {
+            waits = Some(k);
+            break;
+        }
+    }
+    println!("a bomb waits on the spawner {waits:?} steps after");
+    assert_eq!(run.health(), health, "no harm to him");
+    assert!(waits.is_some(), "a new bomb on the spawner");
+    assert!(
+        !run.vm.removed(run.placement(CASTLE_WALL)),
+        "the castle wall stands"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// openspec AS.3203: a bomb thrown away from the castle wall (south, along
+/// the way he came) leaves it standing, and a new one waits on the spawner.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_bomb_thrown_the_wrong_way() {
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    driven(
+        &mut run,
+        &mut stops,
+        "drive_lists::level_206s_bomb_thrown_the_wrong_way",
+        &way_until("the bomb at the castle wall"),
+    );
+    assert!(carrying(&run), "a bomb over him at the wall");
+    let away = run.hero().pivot + Vec3::new(0.0, 0.0, -20.0);
+    for _ in 0..10 {
+        toward(&mut run, &mut stops, away, [false; 4]);
+    }
+    let mut waits = None;
+    for k in 0..1200u32 {
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, 0.0),
+            [false, false, false, k == 0],
+        );
+        if k > 30 && !carrying(&run) && bomb_waits(&run) {
+            waits = Some(k);
+            break;
+        }
+    }
+    println!("thrown south; a bomb waits {waits:?} steps on");
+    assert!(
+        !run.vm.removed(run.placement(CASTLE_WALL)),
+        "the castle wall stands"
+    );
+    assert!(waits.is_some(), "a new bomb on the spawner");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// Before the troll house's back-room wall, and the hat box behind it.
+const BEFORE_BACK_ROOM_WALL: Vec3 = Vec3::new(387.18, -302.13, 719.0);
+const HAT_BOX: &str = "HatBox_Pickup(2)";
+
+/// openspec AS.3203: a bomb thrown at the back-room wall opens it, and the
+/// hat box behind it is reached; the way back out of the house is the door's.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_back_room_wall_to_the_hat_box() {
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    let mut legs = into_the_troll_house();
+    legs.extend([
+        Leg::reach(
+            "before the back-room wall",
+            Place::At(BEFORE_BACK_ROOM_WALL),
+            1500,
+        ),
+        Leg::custom("the bomb at the back-room wall", "throw back", 800),
+        Leg::new(
+            "to the hat box",
+            Goal::Reach {
+                to: Place::thing(HAT_BOX),
+                within: Some(2.0),
+            },
+            900,
+        ),
+    ]);
+    driven(
+        &mut run,
+        &mut stops,
+        "drive_lists::level_206s_back_room_wall_to_the_hat_box",
+        &legs,
+    );
+    assert!(
+        run.vm.removed(run.placement(BACK_ROOM_WALL)),
+        "wall (3) off"
+    );
+    assert!(
+        !run.vm.removed(run.placement(CASTLE_WALL)),
+        "the castle wall stands"
+    );
+    // The way out: back past the bombs to the door's exit box.
+    driven(
+        &mut run,
+        &mut stops,
+        "drive_lists::level_206s_back_room_wall_to_the_hat_box",
+        &[
+            Leg::new(
+                "back to the bombs",
+                Goal::Reach {
+                    to: Place::thing(BOMBS),
+                    within: Some(3.0),
+                },
+                1500,
+            ),
+            Leg::custom("out of the house", "out", 900),
+        ],
+    );
+    assert!(
+        run.hero().pivot.y > 0.0,
+        "out of the house: {}",
+        run.hero().pivot
+    );
+    assert!(off_list_clean(&run));
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// He faces the castle wall and taps `action` every 10 steps: done when
+/// the wall is off, unmet after `most` steps.
+fn blows_at_the_wall(run: &mut Run, stops: &mut Vec<String>, action: usize, most: u32) -> Outcome {
+    let wall = run.at(CASTLE_WALL);
+    for _ in 0..10 {
+        toward(run, stops, wall, [false; 4]);
+    }
+    for k in 0..most {
+        let mut actions = [false; 4];
+        actions[action] = k % 10 == 0;
+        step(run, stops, Stick::new(0.0, 0.0), actions);
+        if run.vm.removed(run.placement(CASTLE_WALL)) {
+            println!("the castle wall opened {k} steps into his blows");
+            return reached();
+        }
+    }
+    Outcome::Unmet {
+        cond: "the castle wall stands his blows".into(),
+    }
+}
+
+/// The opening, the first-wall scene, then straight to the castle wall.
+fn to_the_castle_wall() -> Vec<Leg> {
+    let mut legs: Vec<Leg> = into_the_troll_house().into_iter().take(3).collect();
+    legs.push(Leg::reach(
+        "before the castle wall",
+        Place::At(BEFORE_CASTLE_WALL),
+        1500,
+    ));
+    legs
+}
+
+/// openspec AS.3194: Eruptor's attacks, tapped 60 times at the castle
+/// wall, leave it standing; a small figure's way through is a bomb.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_castle_wall_stands_a_small_figures_blows() {
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    driven(
+        &mut run,
+        &mut stops,
+        "drive_lists::level_206s_castle_wall_stands_a_small_figures_blows",
+        &to_the_castle_wall(),
+    );
+    for action in [0, 1, 2] {
+        let out = blows_at_the_wall(&mut run, &mut stops, action, 600);
+        assert!(
+            matches!(out, Outcome::Unmet { .. }),
+            "action {action}: {out:?}"
+        );
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// openspec AS.3194, AS.3195: a Giant (Crusher) from the start opens the
+/// castle wall with his attack, no bomb, then takes the rest of the way:
+/// the gap's foes, the pit and Setup_002, both pads (a Giant rides them),
+/// Cali, the plunger and past the dynamite wall. Nothing off the list.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_giant_way_to_the_dynamite_wall_driven() {
+    let mut stops = Vec::new();
+    let with = Setup {
+        character: Some(CRUSHER),
+        ..setup()
+    };
+    let mut run = joined_206_with(&mut stops, with);
+    let mut legs = to_the_castle_wall();
+    legs.push(Leg::custom(
+        "a Giant's blows at the castle wall",
+        "blows",
+        800,
+    ));
+    legs.extend(way_from("the gap's foes"));
+    let named = Named {
+        list: "206 a Giant's way",
+        suite: "giants_level_206",
+        test: "drive_lists::level_206s_giant_way_to_the_dynamite_wall_driven",
+        seed: stream_seed(None),
+    };
+    let report = play(
+        &mut run,
+        &mut stops,
+        &named,
+        &legs,
+        policy_206(),
+        &mut |piece, run, stops| match piece {
+            "blows" => blows_at_the_wall(run, stops, 0, 800),
+            other => pieces(other, run, stops, false),
+        },
+    );
+    assert_passed(&report, &named, &run);
+    assert!(bombs(&run).is_empty() || !carrying(&run), "no bomb carried");
+    for gone in [CASTLE_WALL, SETUP_002, PAD_ACTIVATOR, DYNAMITE_WALL] {
+        assert!(run.vm.removed(run.placement(gone)), "{gone} off");
+    }
+    assert!(run.hero().pivot.x > -300.0, "past the dynamite wall");
+    assert!(
+        off_list_clean(&run),
+        "{:#?}",
+        guacamole::off_list::lines(&run.vm, LEVEL)
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// In the pit, on its floor under the plateau.
+fn in_the_pit(run: &Run) -> bool {
+    run.hero().pivot.y < 18.5 && flat(run.hero().pivot, PIT) < 20.0
+}
+
+/// openspec AS.3195: in the pit while Setup_002 goes on, its pad throws
+/// nobody (the fight's end is the way out); won, the same pad throws him up.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_pit_pad_waits_on_the_fight() {
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    driven(
+        &mut run,
+        &mut stops,
+        "drive_lists::level_206s_pit_pad_waits_on_the_fight",
+        &way_until("Setup_002"),
+    );
+    assert!(in_the_pit(&run), "in the pit: {}", run.hero().pivot);
+    let early = ride(&mut run, &mut stops, PIT_PAD, LEDGE);
+    println!("the pad with the fight on: {early:?}");
+    assert!(matches!(early, Outcome::Unmet { .. }), "{early:?}");
+    // The bout after the 900 steps on the pad, fed: the pad's waking is
+    // what's under test, not his health.
+    assert!(in_the_pit(&run), "still in the pit: {}", run.hero().pivot);
+    assert!(
+        !run.vm.removed(run.placement(SETUP_002)),
+        "the fight still on"
+    );
+    driven_with(
+        &mut run,
+        &mut stops,
+        "drive_lists::level_206s_pit_pad_waits_on_the_fight",
+        &way_from("Setup_002")[..4],
+        Policy {
+            health: guac_drive::Health::Fed {
+                under: 0.3,
+                to: 1.0,
+                most: 30,
+            },
+            ..policy_206()
+        },
+    );
+    assert!(!in_the_pit(&run), "up out of the pit: {}", run.hero().pivot);
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// The chimney's smoke stack on the roof, and the furnace room's exit box.
+const SMOKE_STACK: Vec3 = Vec3::new(-334.1, 31.0, -267.2);
+const FURNACE_EXIT: Vec3 = Vec3::new(363.6, -297.7, 573.1);
+
+/// openspec AS.3195: after the fight, from the chimney's roof: down the
+/// smoke stack into the furnace, its five fire Chompies beaten, out of it
+/// into the pit, a walk on each of eight headings there (he stays in the
+/// pit, on its floor), then up both pads again and on past the dynamite
+/// wall.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_pit_after_the_fight_by_the_smoke_stack() {
+    let test = "drive_lists::level_206s_pit_after_the_fight_by_the_smoke_stack";
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    driven(&mut run, &mut stops, test, &way_until("down to Cali"));
+    let mut furnace = false;
+    for _ in 0..900u32 {
+        if run.hero().pivot.y < -250.0 {
+            furnace = true;
+            break;
+        }
+        toward(&mut run, &mut stops, SMOKE_STACK, [false; 4]);
+    }
+    assert!(furnace, "down the smoke stack: {}", run.hero().pivot);
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!("in the furnace at {}", run.hero().pivot);
+    driven(
+        &mut run,
+        &mut stops,
+        test,
+        &[Leg::new(
+            "the furnace's Chompies",
+            Goal::EndGroup {
+                set: None,
+                members: guacamole::level_206::FURNACE_FOES
+                    .placements
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+                except: Vec::new(),
+                until: None,
+                home: None,
+            },
+            6000,
+        )],
+    );
+    for _ in 0..900u32 {
+        if run.hero().pivot.y > 0.0 {
+            break;
+        }
+        toward(&mut run, &mut stops, FURNACE_EXIT, [false; 4]);
+    }
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(in_the_pit(&run), "out into the pit: {}", run.hero().pivot);
+    let mut lowest = f32::MAX;
+    for heading in 0..8 {
+        let h = (heading as f32 * 45.0).to_radians();
+        let far = run.hero().pivot + Vec3::new(h.sin() * 30.0, 0.0, h.cos() * 30.0);
+        let pad = run.at(PIT_PAD);
+        for _ in 0..150 {
+            // The pad, awake since the fight's end, throws him out: turned
+            // back short of it.
+            if flat(run.hero().pivot, pad) < 5.0 {
+                break;
+            }
+            toward(&mut run, &mut stops, far, [false; 4]);
+            lowest = lowest.min(run.hero().pivot.y);
+        }
+        assert!(in_the_pit(&run), "heading {heading}: {}", run.hero().pivot);
+        for _ in 0..150 {
+            toward(&mut run, &mut stops, PIT, [false; 4]);
+            lowest = lowest.min(run.hero().pivot.y);
+        }
+    }
+    println!("eight headings in the pit, lowest y {lowest:.2}");
+    assert!(lowest > 14.0, "{lowest}");
+    driven(&mut run, &mut stops, test, &way_from("up the pit's pad"));
+    assert!(run.hero().pivot.x > -300.0, "past the dynamite wall");
+    assert!(
+        off_list_clean(&run),
+        "{:#?}",
+        guacamole::off_list::lines(&run.vm, LEVEL)
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// A level-1 small figure in Eruptor's place: Cynder (as 210's bouts).
+const CYNDER: Character = Character {
+    archive: "character/032_cynder.bld",
+    load_file: "032_Cynder",
+    toy: 32,
+};
+
+/// The three streams each kid fights Setup_002 on.
+const BOUT_STREAMS: [u32; 3] = [5489, 7, 1031];
+
+/// The mash kid's steps in each half of his bout before it's called held.
+const MASH_CAP: u32 = 8000;
+
+/// How one kid's Setup_002 came out.
+#[derive(Debug)]
+struct Bout {
+    seed: u32,
+    won: bool,
+    died: bool,
+    /// His health as the castle wall falls, and when the bout ended.
+    start: Option<f32>,
+    left: Option<f32>,
+    steps: u32,
+}
+
+/// Setup_002's foes standing.
+fn foes_up(run: &Run) -> usize {
+    guacamole::level_206::WAY_2
+        .placements
+        .iter()
+        .filter(|n| !run.vm.removed(run.placement(n)))
+        .count()
+}
+
+/// The gap's foes standing (the two trolls and the Chompies the wall's fall
+/// sends at its gap).
+fn gap_foes_up(run: &Run) -> usize {
+    foes_up(run)
+        - [
+            "Enemy_TrollExp_Lobber_S2(1)",
+            "Enemy_TrollExp_Lobber_S2(2)",
+            "Enemy_TrollExp_Lobber_S2(9)",
+            "Enemy_Troll_Near(23)",
+            "Enemy_Troll_Near(24)",
+        ]
+        .iter()
+        .filter(|n| !run.vm.removed(run.placement(n)))
+        .count()
+}
+
+/// openspec AS.3195: a kid's Setup_002, unfed, from the castle wall's fall
+/// (the bomb's way there driven, on Eruptor; `character` put on just after).
+/// A driven kid is the driver's legs (the gap's foes, into the pit, the
+/// fight); a mash-only kid stands at the gap mashing South two steps in four
+/// until the gap's foes are gone, is walked down into the pit (the one step
+/// the fight needs of him) and mashes there. Ends on the last foe gone (won)
+/// or his health out (died).
+fn setup_002_bout(character: Option<Character>, mash: bool, seed: u32, test: &'static str) -> Bout {
+    let mut stops = Vec::new();
+    let with = Setup {
+        spare: character,
+        stream: Some(seed),
+        ..setup()
+    };
+    let mut run = joined_206_with(&mut stops, with);
+    let named = Named {
+        list: "206 to Setup_002",
+        suite: "giants_level_206",
+        test,
+        seed,
+    };
+    let to_wall = way_until("the gap's foes");
+    let report = play(
+        &mut run,
+        &mut stops,
+        &named,
+        &to_wall,
+        policy_206(),
+        &mut |piece, run, stops| pieces(piece, run, stops, false),
+    );
+    assert_passed(&report, &named, &run);
+    if character.is_some() {
+        run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..60 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    let start = run.health();
+    let dead = |run: &Run| run.health().is_none_or(|h| h <= 0.0);
+    let mut steps = 0u32;
+    if mash {
+        let mut mash_until =
+            |run: &mut Run, stops: &mut Vec<String>, done: &dyn Fn(&Run) -> bool| {
+                for k in 0..MASH_CAP {
+                    if dead(run) || done(run) {
+                        return;
+                    }
+                    step(
+                        run,
+                        stops,
+                        Stick::new(0.0, 0.0),
+                        [k % 4 < 2, false, false, false],
+                    );
+                    steps += 1;
+                }
+            };
+        mash_until(&mut run, &mut stops, &|run| gap_foes_up(run) == 0);
+        if !dead(&run) && gap_foes_up(&run) == 0 {
+            let down = into_the_pit(&mut run, &mut stops);
+            assert!(matches!(down, Outcome::Reached { .. }), "{down:?}");
+            mash_until(&mut run, &mut stops, &|run| foes_up(run) == 0);
+        }
+    } else {
+        let report = play(
+            &mut run,
+            &mut stops,
+            &named,
+            &way_from("the gap's foes")[..3],
+            policy_206(),
+            &mut |piece, run, stops| pieces(piece, run, stops, false),
+        );
+        for leg in ["the gap's foes", "into the pit", "Setup_002"] {
+            if let Some(l) = report.leg(leg) {
+                println!(
+                    "{test} {seed} {leg}: {:?}, fought {}",
+                    l.outcome,
+                    l.fought.len()
+                );
+                steps += l.steps;
+            }
+        }
+    }
+    let died = dead(&run);
+    let won = !died && foes_up(&run) == 0;
+    assert!(stops.is_empty(), "{stops:#?}");
+    Bout {
+        seed,
+        won,
+        died,
+        start,
+        left: run.health(),
+        steps,
+    }
+}
+
+/// One kind of kid's bouts on every stream, printed, each ending won, dead
+/// or (a mash kid only) held at the mash's cap with foes up.
+fn setup_002_kids(character: Option<Character>, mash: bool, test: &'static str) {
+    let bouts: Vec<Bout> = BOUT_STREAMS
+        .iter()
+        .map(|&seed| setup_002_bout(character, mash, seed, test))
+        .collect();
+    for b in &bouts {
+        let ended = if b.won {
+            "won"
+        } else if b.died {
+            "died"
+        } else {
+            "held, foes up"
+        };
+        println!(
+            "{test}: stream {} {ended} after {} steps, health {:?} -> {:?}",
+            b.seed, b.steps, b.start, b.left
+        );
+        assert!(
+            b.won || b.died || mash,
+            "a driven bout neither won nor died: {b:?}"
+        );
+    }
+    println!(
+        "{test}: {} won, {} died, {} held of {}",
+        bouts.iter().filter(|b| b.won).count(),
+        bouts.iter().filter(|b| b.died).count(),
+        bouts.iter().filter(|b| !b.won && !b.died).count(),
+        bouts.len()
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_setup_002_eruptor_driven() {
+    setup_002_kids(
+        None,
+        false,
+        "drive_lists::level_206s_setup_002_eruptor_driven",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_setup_002_eruptor_mashing() {
+    setup_002_kids(
+        None,
+        true,
+        "drive_lists::level_206s_setup_002_eruptor_mashing",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_setup_002_small_figure_driven() {
+    setup_002_kids(
+        Some(CYNDER),
+        false,
+        "drive_lists::level_206s_setup_002_small_figure_driven",
+    );
+}
+
+/// openspec AS.3196: Cali's scene and the plunger's skipped by △: the way
+/// past the dynamite wall is the same, the walk down to her shorter than
+/// with her scene watched.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_dynamite_wall_scenes_skipped() {
+    let test = "drive_lists::level_206s_dynamite_wall_scenes_skipped";
+    let named = |seed| Named {
+        list: "206 to the dynamite wall",
+        suite: "giants_level_206",
+        test,
+        seed,
+    };
+    let mut lengths = Vec::new();
+    for skip in [false, true] {
+        let mut stops = Vec::new();
+        let mut run = joined_206(&mut stops);
+        let n = named(stream_seed(None));
+        let report = play(
+            &mut run,
+            &mut stops,
+            &n,
+            &way_until("east past the dynamite wall"),
+            policy_206(),
+            &mut |piece, run, stops| pieces(piece, run, stops, skip),
+        );
+        assert_passed(&report, &n, &run);
+        assert!(run.vm.removed(run.placement(DYNAMITE_WALL)), "the wall off");
+        assert!(stops.is_empty(), "{stops:#?}");
+        let cali = report.leg("down to Cali").expect("its leg").steps;
+        let plunger = report.leg("the plunger").expect("its leg").steps;
+        println!("skip {skip}: down to Cali {cali} steps, the plunger {plunger}");
+        lengths.push(cali + plunger);
+    }
+    assert!(lengths[1] < lengths[0], "{lengths:?}");
 }

@@ -116,10 +116,34 @@ pub fn own_scripts(level: &str) -> impl Iterator<Item = &'static str> {
     DYNAMITE_SCRIPTS.iter().copied().filter(move |_| on)
 }
 
-/// [`SETUP_2`] on 206 alone.
+/// The furnace under the chimney's smoke stack, whose exit sets a kid in the
+/// pit (openspec AS.3195): its Chompy emitter, which wakes its fire Chompies
+/// as he lands there.
+pub const FURNACE: [&str; 1] = ["Chompy Emitter(1)"];
+
+/// The furnace's five fire Chompies and the ones its emitter clones after,
+/// walked.
+pub const FURNACE_FOES: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_Chompy_Fire(1)",
+        "Enemy_Chompy_Fire(2)",
+        "Enemy_Chompy_Fire(3)",
+        "Enemy_Chompy_Fire(4)",
+        "Enemy_Chompy_Fire(5)",
+    ],
+    clones: &["Enemy_Chompy_Fire"],
+    steered: &[],
+};
+
+/// [`SETUP_2`] and [`FURNACE`] on 206 alone.
 pub fn pit_fight(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
-    SETUP_2.iter().copied().filter(move |_| on)
+    SETUP_2
+        .iter()
+        .chain(FURNACE.iter())
+        .copied()
+        .filter(move |_| on)
 }
 
 /// [`DYNAMITE_WALL`] on 206 alone.
@@ -136,6 +160,11 @@ pub fn dynamite_wall(level: &str) -> impl Iterator<Item = &'static str> {
 /// Giant's chain peg; a beaten troll's death reaches the trolls and the
 /// boss of the stretches past the wall.
 pub const OFF_LIST: &[crate::off_list::Excused] = &[
+    crate::off_list::Excused {
+        what: "UpgradeWheelPickup_Damage(2)",
+        why: "an upgrade wheel in the furnace, unbuilt collectible",
+        owner: "AS.2405",
+    },
     crate::off_list::Excused {
         what: "combat_watcher_2 (furnace area)",
         why: "a sound watcher the castle wall's fall wakes",
@@ -678,7 +707,10 @@ mod tests {
     fn each_list_is_206s_alone() {
         assert_eq!(opening(LEVEL).collect::<Vec<_>>(), OPENING);
         assert_eq!(first_stretch(LEVEL).collect::<Vec<_>>(), SETUP_1);
-        assert_eq!(pit_fight(LEVEL).collect::<Vec<_>>(), SETUP_2);
+        assert_eq!(
+            pit_fight(LEVEL).collect::<Vec<_>>(),
+            [SETUP_2.as_slice(), &FURNACE].concat()
+        );
         assert_eq!(dynamite_wall(LEVEL).collect::<Vec<_>>(), DYNAMITE_WALL);
         assert_eq!(own_scripts(LEVEL).collect::<Vec<_>>(), DYNAMITE_SCRIPTS);
         for other in [crate::level_210::LEVEL, "level_214_tutotial_2", "level_201"] {

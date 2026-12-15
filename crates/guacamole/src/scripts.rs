@@ -4238,6 +4238,7 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_210::WAY_2))
         .chain(std::iter::once(&crate::level_206::WAY))
         .chain(std::iter::once(&crate::level_206::WAY_2))
+        .chain(std::iter::once(&crate::level_206::FURNACE_FOES))
         .filter(move |e| e.level == level)
 }
 
@@ -5525,7 +5526,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // AS.3193, AS.3202).
         placements.extend(crate::level_206::opening(name).map(str::to_owned));
         placements.extend(crate::level_206::first_stretch(name).map(str::to_owned));
-        // Its castle wall's fight and the pit's pad (openspec AS.3195).
+        // Its castle wall's fight, the pit's pad and the furnace under the
+        // smoke stack (openspec AS.3195).
         placements.extend(crate::level_206::pit_fight(name).map(str::to_owned));
         // Its dynamite wall (openspec AS.3196).
         placements.extend(crate::level_206::dynamite_wall(name).map(str::to_owned));
