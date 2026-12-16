@@ -546,3 +546,61 @@ fn level_206s_far_puzzles_are_parked_by_its_own_scripts() {
     assert!(!taken_off(&run, "Breakable_Stone_Wall_Castle_206(1)"));
     assert!(stops.is_empty(), "{stops:#?}");
 }
+
+/// openspec AS.3301: the dynamite wall's plunger stands solid against the
+/// hero: its solid is its scripts' collision, 3 ft across (the bench and
+/// the TV build it a kinematic capsule), so Eruptor put 5 m south of it and
+/// walked straight at it for 150 steps stops at its side, never nearer its
+/// centre than his radius and its own, less a hair.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_plunger_stops_him_at_its_side() {
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    opening(&mut run, &mut stops, true, &mut |_, _| {});
+    let at = run.at("Dyna_Plunger");
+    // Put by her, Cali's approach plays her scene: skipped by △, then put
+    // again once nothing holds him.
+    run.put(at + Vec3::new(0.0, 0.3, -5.0), 0.0);
+    let mut free = 0;
+    for k in 0..3000u32 {
+        let held = cutscene_name(&run).is_some() || guacamole::anchors::scene_holds(&run.vm);
+        free = if held { 0 } else { free + 1 };
+        if free > 60 {
+            break;
+        }
+        still(
+            &mut run,
+            &mut stops,
+            [false, false, false, held && k % 20 == 10],
+        );
+    }
+    run.put(at + Vec3::new(0.0, 0.3, -5.0), 0.0);
+    for _ in 0..20 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!("put at {}", run.hero().pivot);
+    let mut nearest = f32::MAX;
+    for _ in 0..150 {
+        let me = run.hero().pivot;
+        run.bench.view = (at.x - me.x).atan2(at.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        step(&mut run, &mut stops, Stick::new(0.0, 1.0), [false; 4]);
+        let p = run.hero().pivot;
+        nearest = nearest.min(Vec3::new(p.x - at.x, 0.0, p.z - at.z).length());
+    }
+    run.bench.hold_view = false;
+    let hero_radius = match run.hero().solid().shape {
+        guac_motion::seam::Shape::Sphere { radius } => radius,
+        other => panic!("Eruptor's solid {other:?}"),
+    };
+    // Its collision is 3 ft across: 0.457 m, less the convex hair.
+    let side = hero_radius + 0.457 - 0.1;
+    println!(
+        "nearest {nearest:.2} m (his side {side:.2}), ends at {}",
+        run.hero().pivot
+    );
+    assert!(nearest >= side, "into the plunger: {nearest:.2} m");
+    assert!(nearest < side + 0.5, "walked up to it: {nearest:.2} m");
+    assert!(stops.is_empty(), "{stops:#?}");
+}

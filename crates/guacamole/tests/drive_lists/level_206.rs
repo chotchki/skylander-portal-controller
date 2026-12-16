@@ -2111,3 +2111,45 @@ fn level_206s_first_lock_played_past_the_third_fight() {
     assert!(burst.is_some(), "the lock burst");
     assert!(stops.is_empty(), "{stops:#?}");
 }
+
+/// The bomb's countdown numbers standing: its timer clones (`BombTImer.ai`),
+/// each a count's numeral.
+fn bomb_timers(run: &Run) -> usize {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == "Bomb_Timer")
+        .filter(|h| run.world.actor(*h).is_some_and(|a| !a.removed))
+        .count()
+}
+
+/// openspec AS.3300: the bomb's countdown numeral left where the bomb
+/// burst is its timer's own fade. Each count past the first clones a timer
+/// at the bomb that follows it and fades its numeral out over 2 s, then
+/// takes itself off; thrown at the castle wall, the bomb bursts on it before
+/// its count runs out, and the timers it left stop where it burst, fading.
+/// So one stands as the wall falls, and the last is gone within 2 s (120
+/// steps) and a hair.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_bomb_numerals_fade_out_after_the_burst() {
+    let test = "drive_lists::level_206s_bomb_numerals_fade_out_after_the_burst";
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    driven(&mut run, &mut stops, test, &way_until("the gap's foes"));
+    assert!(run.vm.removed(run.placement(CASTLE_WALL)), "the wall down");
+    let fell = run.steps;
+    let at_fall = bomb_timers(&run);
+    let mut gone = None;
+    for _ in 0..300u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if bomb_timers(&run) == 0 {
+            gone = Some(run.steps - fell);
+            break;
+        }
+    }
+    println!("{at_fall} numerals as the wall fell at step {fell}, the last gone {gone:?} steps on");
+    assert!(at_fall > 0, "a numeral stands as the wall falls");
+    assert!(gone.is_some_and(|g| g <= 125), "faded out: {gone:?}");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
