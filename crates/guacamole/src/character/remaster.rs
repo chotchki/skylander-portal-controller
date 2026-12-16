@@ -71,11 +71,13 @@ use guac_ir::shading::{DirectionalLight, Scene};
 use super::key::bit;
 use super::shoulder::Shoulder;
 
-/// Bevy's tonemapper on a remaster camera: none, the shoulder
+/// Bevy's tonemapper on a remaster camera: linear, no curve, the shoulder
 /// ([`super::shoulder`]) being the curve (AS.3384). Open question 1's (d),
 /// TonyMcMapface, darkened and greyed every bright colour against the
 /// original's frames: 208's sunlit snow 172 where the original's reads 218.
-pub const TONEMAPPING: Tonemapping = Tonemapping::None;
+/// Not `None`: that skips Bevy's pass and the colour grading in it, which
+/// is how the drain greys a level (`drain.rs`, AS.2847).
+pub const TONEMAPPING: Tonemapping = Tonemapping::Linear;
 /// What the camera draws into: 8-bit sRGB, which a card shows as it is.
 pub const TARGET_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 pub const MSAA: Msaa = Msaa::Sample4;
@@ -870,8 +872,9 @@ mod tests {
         let e = world.spawn(camera()).id();
         let e = world.entity(e);
         assert!(e.contains::<Hdr>(), "an Rgba16Float main texture");
-        // The shoulder is the curve, Bevy's tonemapper none (AS.3384).
-        assert_eq!(e.get::<Tonemapping>(), Some(&Tonemapping::None));
+        // The shoulder is the curve, Bevy's tonemapper linear so the drain's
+        // grading still runs (AS.3384).
+        assert_eq!(e.get::<Tonemapping>(), Some(&Tonemapping::Linear));
         assert!(e.contains::<Shoulder>());
         assert_eq!(e.get::<Msaa>(), Some(&Msaa::Sample4));
         assert_eq!(e.get::<DebandDither>(), Some(&DebandDither::Disabled));

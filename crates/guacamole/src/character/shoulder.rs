@@ -1,6 +1,6 @@
 //! The remaster's output curve (openspec AS.3384): the original's own output
 //! below a knee, and above it a shoulder that keeps the hue, in place of
-//! Bevy's tonemapper (the camera's is `Tonemapping::None`,
+//! Bevy's tonemapper (the camera's is `Tonemapping::Linear`,
 //! [`super::remaster::TONEMAPPING`]).
 //!
 //! The original writes its stored arithmetic straight to the screen, so

@@ -2551,7 +2551,7 @@ What multiplies stays as stored, since decoding a multiplier moves its neutral: 
 map (AG.22). Twice the vertex colour goes into linear light after the doubling, (2·vc)^2.2, half grey
 staying 1 (AS.3384, AG.291's rule): a level's baked shading and colour, as stored, came out flat and
 grey against the original's frames (208's sky (142, 156, 221) where its frame reads (112, 117, 231);
-(109, 115, 227) so). Bevy's tonemapper is off and a pass of ours is the curve (AS.3384, stand-in ledger
+(109, 115, 227) so). Bevy's tonemapper is linear (no curve; its pass stays for the drain's grading) and a pass of ours is the curve (AS.3384, stand-in ledger
 `shoulder`): under 0.8 linear a pixel draws as it is, the original's own output, and past it scales as
 a whole toward 1, so the lava keeps its hue. TonyMcMapface, the curve from AE.12 to then, darkened and
 greyed every bright colour: 208's sunlit snow drew 172 where the original's frame reads 218, 211 since. Two multiplies now keep the original's depth instead: a level's rim that
