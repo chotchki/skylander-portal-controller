@@ -4835,7 +4835,9 @@ impl ScriptWorld {
             .collect();
         for h in flying {
             // Nothing under its middle within a drop's gap (AS.3353): over
-            // a ledge's edge or in the air.
+            // a ledge's edge or in the air. Only one rolling along the
+            // ground slides off on it: a thrown roller sliding on (203's
+            // mines) never let Setup_007 end.
             let overhanging = match (self.bottom(h, engine), self.ground(h, engine)) {
                 (Some(low), Some((g, ..))) => low - g.y > DROP_GAP,
                 _ => true,
@@ -4907,7 +4909,7 @@ impl ScriptWorld {
                     v,
                     &own,
                     slide,
-                    roller && overhanging,
+                    roller && overhanging && self.rolling.contains(&h),
                     &heroes,
                 );
                 at = end;
@@ -5690,7 +5692,7 @@ const SLIDE_PASSES: usize = 3;
 /// stops at anything steeper: Warnado's spin dummy, given a speed along the
 /// plank and a gravity each step, hit the plank at the step's start and
 /// stood still with him hung on it. An `overhanging` roller (openspec
-/// AS.3353: move type 2 with nothing under its middle) slides along
+/// AS.3353: move type 2, rolling, with nothing under its middle) slides along
 /// whatever it meets, steep or not, bar a hero's body (`heroes`): a ball
 /// doesn't hang on a ledge's edge (210's bomb, past the pen's lip, stood
 /// there for good where the original's fell off), and rests on a hero as
@@ -11998,13 +12000,13 @@ mod fight_tests {
         ball
     }
 
-    /// openspec AS.3353: a roller tipped past a ledge's edge rolls off it
-    /// and falls, as the original's 210 bomb fell off the pen's west edge;
-    /// ours, met at the edge by a cast it didn't slide along, stood there
-    /// for good, sunk into the lip.
+    /// openspec AS.3353: a roller rolled slowly to a ledge's edge rolls off
+    /// it and falls, as the original's 210 bomb fell off the pen's west
+    /// edge; ours, met at the edge by a cast it didn't slide along, stood
+    /// there for good, sunk into the lip.
     #[test]
-    fn a_roller_tipped_past_a_ledges_edge_falls_off() {
-        for past in [0.1f32, 0.3] {
+    fn a_roller_rolled_to_a_ledges_edge_falls_off() {
+        for speed in [3.0f32, 4.0, 6.0] {
             let mut e = Pit {
                 world: ParryWorld::new(&[ledge_floor()]).unwrap(),
                 hero: Some(Hero::actor(eruptor_solid(), Vec3::new(20.0, 0.0, 8.0), 0.0)),
@@ -12012,15 +12014,21 @@ mod fight_tests {
             };
             let mut w = world();
             let mut ball = roller();
-            ball.position = Vec3::new(-past, 0.6, 0.0);
+            ball.position = Vec3::new(0.05, 0.0, 0.0);
             w.actors.insert(C1, ball);
+            for _ in 0..20 {
+                w.advance(STEP, &mut e);
+            }
+            // Set going level along the ground, west to the edge.
+            w.set_velocity(C1, Vec3::new(-speed, 0.0, 0.0), &mut e)
+                .unwrap();
             for _ in 0..110 {
                 w.advance(STEP, &mut e);
             }
             let at = w.actor(C1).unwrap().position;
             assert!(
                 at.y < -2.0 && at.x < 0.0,
-                "{past} m past the edge, it falls off: {at}"
+                "rolled at {speed} ft/s to the edge, it falls off: {at}"
             );
         }
     }
