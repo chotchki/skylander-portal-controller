@@ -2224,7 +2224,12 @@ fn level_210s_bomb_made_on_him_lets_him_walk_out() {
     legs.push(Leg::custom("the bomb on him", "the bomb on him", 20000));
     let (run, _session, report) = driven(&mut stops, &named, &legs);
     let reads = WALKED_OUT.with(|w| w.borrow().clone());
-    println!("walked out: {reads:#?}");
+    for r in &reads {
+        println!(
+            "heading {}: walked {:.2} m, the bomb moved {:.2} m",
+            r.heading, r.walked, r.bomb_moved
+        );
+    }
     assert_passed(&report, &named, &run);
     assert_eq!(reads.len(), 4, "{reads:?}");
     for r in &reads {
@@ -2366,7 +2371,12 @@ fn level_210s_bomb_post_swapped_twice_remakes_the_bomb_where_it_lay() {
     ));
     let (run, _session, report) = driven(&mut stops, &named, &legs);
     let reads = REMADE.with(|r| r.borrow().clone());
-    println!("remade: {reads:#?}");
+    for r in &reads {
+        println!(
+            "lay {} at speed {:.2}, made again at {:?}, {:.2} m off at most, {} bombs",
+            r.lay, r.speed, r.again, r.farthest, r.bombs
+        );
+    }
     assert_passed(&report, &named, &run);
     assert_eq!(reads.len(), 3, "{reads:?}");
     for r in &reads {
