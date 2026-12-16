@@ -4828,11 +4828,6 @@ impl ScriptWorld {
         } else {
             Vec::new()
         };
-        let heroes: Vec<BodyId> = engine
-            .heroes()
-            .into_iter()
-            .filter_map(|h| engine.body(h))
-            .collect();
         for h in flying {
             // Nothing under its middle within a drop's gap (AS.3353): over
             // a ledge's edge or in the air. Only one rolling along the
@@ -4910,7 +4905,6 @@ impl ScriptWorld {
                     &own,
                     slide,
                     roller && overhanging && self.rolling.contains(&h),
-                    &heroes,
                 );
                 at = end;
                 v = slid;
@@ -5693,10 +5687,9 @@ const SLIDE_PASSES: usize = 3;
 /// plank and a gravity each step, hit the plank at the step's start and
 /// stood still with him hung on it. An `overhanging` roller (openspec
 /// AS.3353: move type 2, rolling, with nothing under its middle) slides along
-/// whatever it meets, steep or not, bar a hero's body (`heroes`): a ball
-/// doesn't hang on a ledge's edge (210's bomb, past the pen's lip, stood
-/// there for good where the original's fell off), and rests on a hero as
-/// the original's does on him. Returns where it ends and its velocity.
+/// whatever it meets, steep or not: a ball doesn't hang on a ledge's edge
+/// (210's bomb, rolled past the pen's lip, stood there for good where the
+/// original's fell off). Returns where it ends and its velocity.
 /// The engine's mover sliding a launched actor along the ground is unread;
 /// stand-in ledger: `fly-slide`.
 #[allow(clippy::too_many_arguments)]
@@ -5710,7 +5703,6 @@ fn sweep_sliding(
     own: &[BodyId],
     slide: bool,
     overhanging: bool,
-    heroes: &[BodyId],
 ) -> (Vec3, Vec3) {
     let mut at = start;
     let mut left = motion;
@@ -5730,7 +5722,7 @@ fn sweep_sliding(
             let into = rest.dot(p.normal);
             if into < 0.0 {
                 let walkable = p.normal.y >= guac_motion::steer::LEAVE_NORMAL;
-                if slide && walkable || overhanging && !heroes.contains(&p.body) {
+                if slide && walkable || overhanging {
                     rest -= p.normal * into;
                     if walkable {
                         ground = Some(p.normal);
