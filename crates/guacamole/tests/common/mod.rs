@@ -2365,22 +2365,16 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
         ids: HashMap::new(),
         props,
     };
-    // The activity rule as the first step's will (the VM's sleep is that
-    // step's to set): from where he stands; on a level whose opening adds
-    // him, from nowhere before he's in (openspec AS.3420), a prop standing
-    // by its actor, or by its range from the start while its actor sleeps
-    // for want of him.
+    // The activity rule from where he stands, as the first step's will
+    // (the VM's sleep is that step's to set, from nowhere on a level whose
+    // opening adds him, openspec AS.3420): a prop stands by its actor.
+    world.activity_at(&[bench.heroes[&HERO].pivot]);
     let opening_adds_him = {
         let placements = levels::placements(&igzs[LEVEL as usize], level, identity())
             .expect("the placements")
             .ir;
         level_scene::opening_adds_him(&placements)
     };
-    if opening_adds_him {
-        world.activity_at(&[]);
-    } else {
-        world.activity_at(&[bench.heroes[&HERO].pivot]);
-    }
     bench.stand_props(&world);
     let next = objects[6].max(HERO) + 1;
     (
