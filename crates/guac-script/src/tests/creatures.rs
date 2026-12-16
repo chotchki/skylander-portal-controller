@@ -97,10 +97,15 @@ fn a_woken_sleepers_startup_finds_no_declared_local_its_first_didnt() {
         w.tags(a, &[("notice player radius", "ValueInfo", INT, thirty)]);
         let declared = w.variable("communicate range", "ValueInfo", Some(INT));
         let (notice, comm, marked) = (var(w, "notice"), var(w, "comm"), var(w, "marked"));
+        let (own, own_found, ticks) = (var(w, "own"), var(w, "own found"), var(w, "ticks"));
         let info = script(
             w,
             "C:/tfb/Synthetic/Chompy.ai",
             |w| {
+                w.inc(&[El::Local(own)]);
+                let (f, _) = find(w, "own", "ValueInfo", INT, 1, &[my()]);
+                w.inc(&[El::Local(own_found)]);
+                w.end_block(f);
                 let (f, fop) = find(w, "notice player radius", "ValueInfo", INT, 1, &[my()]);
                 let found = w.rhs(INT, &[El::Local(fop)]);
                 w.set(&[El::Local(notice)], found);
@@ -117,9 +122,17 @@ fn a_woken_sleepers_startup_finds_no_declared_local_its_first_didnt() {
                 w.end_block(f);
             },
             |_| {},
-            |w| behaviour(w, |_| {}),
+            |w| {
+                behaviour(w, |w| {
+                    w.inc(&[El::Local(ticks)]);
+                    let three = w.literal(INT, 3, false);
+                    let c = w.check(&[El::Local(ticks)], 2, three);
+                    super::reset(w, &[my()]);
+                    w.end_block(c);
+                })
+            },
         );
-        w.declare(info, &[declared]);
+        w.declare(info, &[declared, ticks]);
         script(
             w,
             "C:/tfb/Synthetic/Maker.ai",
@@ -140,6 +153,11 @@ fn a_woken_sleepers_startup_finds_no_declared_local_its_first_didnt() {
     vm.step(&mut host).unwrap();
     assert_eq!(vm.local(c, "comm"), Some(Value::Int(10)), "not yet listed");
     assert_eq!(vm.local(c, "marked"), None, "not made yet");
+    assert_eq!(
+        vm.local(c, "own found"),
+        None,
+        "its own write isn't on a list before its first is made"
+    );
     vm.set_asleep(0x20, true);
     vm.step(&mut host).unwrap();
     assert_eq!(vm.behaviour(c), None, "its shutdown ran");
@@ -157,6 +175,22 @@ fn a_woken_sleepers_startup_finds_no_declared_local_its_first_didnt() {
         Some(Value::Int(1)),
         "the maker's variable stays on it"
     );
+    assert_eq!(vm.local(c, "own"), Some(Value::Int(2)));
+    assert_eq!(vm.local(c, "own found"), Some(Value::Int(1)), "on it since");
+    // Its reset of itself takes everything off it, so its STARTUP there
+    // finds as its first did.
+    let mut steps = 0;
+    while vm.local(c, "own") != Some(Value::Int(1)) {
+        vm.step(&mut host).unwrap();
+        steps += 1;
+        assert!(steps < 5, "no reset: {:?}", vm.local(c, "ticks"));
+    }
+    assert_eq!(
+        vm.local(c, "own found"),
+        None,
+        "nothing on it after a reset"
+    );
+    assert_eq!(vm.local(c, "comm"), Some(Value::Int(10)));
 }
 
 /// A placement asleep isn't ticked. One asleep from its start never ticks;
