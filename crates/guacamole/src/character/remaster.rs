@@ -271,11 +271,29 @@ pub fn camera() -> (
     (
         Camera3d::default(),
         Hdr,
-        TONEMAPPING,
+        tonemapping(),
         MSAA,
         DebandDither::Disabled,
         ScreenSpaceTransmission::default(),
     )
+}
+
+/// The camera's tonemapper: [`TONEMAPPING`], or in a `test-hooks` build
+/// the one `GUAC_TEST_TONEMAP` names (`none`, `agx`, `reinhard`,
+/// `aces`, `blender`), so a look can be traced to the output's curve
+/// (AS.3384's wash, term by term).
+pub fn tonemapping() -> Tonemapping {
+    if !cfg!(feature = "test-hooks") {
+        return TONEMAPPING;
+    }
+    match std::env::var("GUAC_TEST_TONEMAP").ok().as_deref() {
+        Some("none") => Tonemapping::None,
+        Some("agx") => Tonemapping::AgX,
+        Some("reinhard") => Tonemapping::ReinhardLuminance,
+        Some("aces") => Tonemapping::AcesFitted,
+        Some("blender") => Tonemapping::BlenderFilmic,
+        _ => TONEMAPPING,
+    }
 }
 
 /// An image for [`camera`] to draw into, `size` texels, readable by the UI

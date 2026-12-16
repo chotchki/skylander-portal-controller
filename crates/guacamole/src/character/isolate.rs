@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 pub const KEY: &str = "GUAC_TEST_SHADE_OFF";
 
 /// Each switch's name and the shader def it sets.
-pub const SWITCHES: [(&str, &str); 8] = [
+pub const SWITCHES: [(&str, &str); 14] = [
     // The received shadow's term left out.
     ("shadows", "CHAR_OFF_SHADOWS"),
     // The first layer's colour map read as a flat light grey, its alpha kept.
@@ -28,6 +28,17 @@ pub const SWITCHES: [(&str, &str); 8] = [
     ("normals", "CHAR_OFF_NORMALS"),
     // A normal map's z as sqrt(max(0, 1 - x^2 - y^2)), not of its abs.
     ("abs", "CHAR_OFF_ABS"),
+    // The fog's term left out (AS.3384's wash, term by term).
+    ("fog", "CHAR_OFF_FOG"),
+    // Every vertex colour read as half grey, the neutral.
+    ("vertex_colour", "CHAR_OFF_VERTEX_COLOUR"),
+    // The directional sum read as neutral: the colour map unlit.
+    ("lights", "CHAR_OFF_LIGHTS"),
+    // Research trials, not switches off: the vertex colour's doubling, the
+    // tints' and the fog's mix taken on stored values into linear light.
+    ("try_vc_power", "CHAR_TRY_VC_POWER"),
+    ("try_tint_power", "CHAR_TRY_TINT_POWER"),
+    ("try_fog_stored", "CHAR_TRY_FOG_STORED"),
 ];
 
 /// The defs `value` asks for, in [`SWITCHES`]' order; an unknown name is
