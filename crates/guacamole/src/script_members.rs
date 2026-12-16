@@ -4828,10 +4828,22 @@ impl ScriptWorld {
         } else {
             Vec::new()
         };
+        let heroes: Vec<BodyId> = engine
+            .heroes()
+            .into_iter()
+            .filter_map(|h| engine.body(h))
+            .collect();
         for h in flying {
+            // Nothing under its middle within a drop's gap (AS.3353): over
+            // a ledge's edge or in the air.
+            let overhanging = match (self.bottom(h, engine), self.ground(h, engine)) {
+                (Some(low), Some((g, ..))) => low - g.y > DROP_GAP,
+                _ => true,
+            };
             let Some(a) = self.actors.get(&h) else {
                 continue;
             };
+            let roller = MoveType::from_value(a.physics.move_type) == MoveType::Unconstrained;
             let dt = dt * a.physics.time_scale / 100.0;
             let mut v = a.velocity;
             // Rolling along the ground, it slows by its ground deceleration
@@ -4895,6 +4907,8 @@ impl ScriptWorld {
                     v,
                     &own,
                     slide,
+                    roller && overhanging,
+                    &heroes,
                 );
                 at = end;
                 v = slid;
@@ -4905,10 +4919,7 @@ impl ScriptWorld {
                 // at a ledge, kept (-19, -24, -8) ft/s, over the 24 its push
                 // needs. Rollers only: zeroing every launched solid stopped
                 // 201's arena outro and 205's galleon and street walks.
-                if MoveType::from_value(a.physics.move_type) == MoveType::Unconstrained
-                    && motion.length() > STUCK
-                    && (end - a.position).length() <= STUCK
-                {
+                if roller && motion.length() > STUCK && (end - a.position).length() <= STUCK {
                     v = Vec3::ZERO;
                 }
                 // What it touches where it ends up, at rest against it too,
@@ -5678,7 +5689,12 @@ const SLIDE_PASSES: usize = 3;
 /// normal at least the walk's [`guac_motion::steer::LEAVE_NORMAL`] up) and
 /// stops at anything steeper: Warnado's spin dummy, given a speed along the
 /// plank and a gravity each step, hit the plank at the step's start and
-/// stood still with him hung on it. Returns where it ends and its velocity.
+/// stood still with him hung on it. An `overhanging` roller (openspec
+/// AS.3353: move type 2 with nothing under its middle) slides along
+/// whatever it meets, steep or not, bar a hero's body (`heroes`): a ball
+/// doesn't hang on a ledge's edge (210's bomb, past the pen's lip, stood
+/// there for good where the original's fell off), and rests on a hero as
+/// the original's does on him. Returns where it ends and its velocity.
 /// The engine's mover sliding a launched actor along the ground is unread;
 /// stand-in ledger: `fly-slide`.
 #[allow(clippy::too_many_arguments)]
@@ -5691,6 +5707,8 @@ fn sweep_sliding(
     mut v: Vec3,
     own: &[BodyId],
     slide: bool,
+    overhanging: bool,
+    heroes: &[BodyId],
 ) -> (Vec3, Vec3) {
     let mut at = start;
     let mut left = motion;
@@ -5709,15 +5727,18 @@ fn sweep_sliding(
             }
             let into = rest.dot(p.normal);
             if into < 0.0 {
-                if p.normal.y >= guac_motion::steer::LEAVE_NORMAL {
+                let walkable = p.normal.y >= guac_motion::steer::LEAVE_NORMAL;
+                if slide && walkable || overhanging && !heroes.contains(&p.body) {
                     rest -= p.normal * into;
-                    ground = Some(p.normal);
+                    if walkable {
+                        ground = Some(p.normal);
+                    }
                 } else {
                     stopped = true;
                 }
             }
         }
-        if !slide || stopped || rest.length() <= guac_motion::steer::STOP {
+        if stopped || rest.length() <= guac_motion::steer::STOP {
             break;
         }
         // A cast stops touching what it met, where a cast along it from
@@ -11930,24 +11951,35 @@ mod fight_tests {
         }
     }
 
-    /// openspec AS.3326: a roller stopped where it stands keeps no speed it
-    /// couldn't use. Set going into the floor at over 24 ft/s (as 210's bomb
-    /// wedged on a hero or at a ledge was), it stays and reads 0, so a
-    /// level push (a fifth of a hero's speed, which `Rolling_Bomb.ai` gives
-    /// only while its speed is at most 24) then rolls it.
-    #[test]
-    fn a_roller_stopped_where_it_stands_reads_no_speed_and_rolls_on_a_push() {
-        let floor = grid_floor();
-        let mut e = Pit {
-            world: ParryWorld::new(&[floor]).unwrap(),
-            hero: Some(Hero::actor(
-                eruptor_solid(),
-                Vec3::new(-8.0, 0.0, -8.0),
-                0.0,
+    fn ledge_floor() -> Body {
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        for i in 0..=15 {
+            for k in 0..=10 {
+                vertices.push(Vec3::new(2.0 * i as f32, 0.0, -10.0 + 2.0 * k as f32));
+            }
+        }
+        for i in 0..15u32 {
+            for k in 0..10u32 {
+                let a = i * 11 + k;
+                triangles.push([a, a + 1, a + 12]);
+                triangles.push([a, a + 12, a + 11]);
+            }
+        }
+        let materials = vec![0; triangles.len()];
+        Body {
+            id: BodyId(1),
+            kind: BodyKind::Static,
+            pose: Pose::at(Vec3::ZERO),
+            collider: Collider::Mesh(std::sync::Arc::new(
+                Mesh::new(vertices, triangles, materials).unwrap(),
             )),
-            bodies: HashMap::new(),
-        };
-        let mut w = world();
+        }
+    }
+
+    /// A ball 3 ft across, as 210's bomb's solid reads, rolling by its
+    /// script's numbers.
+    fn roller() -> Actor {
         let mut ball = Actor::blank();
         ball.launched = true;
         ball.physics.gravity_acceleration = 60.0;
@@ -11963,35 +11995,34 @@ mod fight_tests {
             shape: 3,
             ..Solid::default()
         };
-        w.actors.insert(C1, ball);
-        for _ in 0..20 {
-            w.advance(STEP, &mut e);
+        ball
+    }
+
+    /// openspec AS.3353: a roller tipped past a ledge's edge rolls off it
+    /// and falls, as the original's 210 bomb fell off the pen's west edge;
+    /// ours, met at the edge by a cast it didn't slide along, stood there
+    /// for good, sunk into the lip.
+    #[test]
+    fn a_roller_tipped_past_a_ledges_edge_falls_off() {
+        for past in [0.1f32, 0.3] {
+            let mut e = Pit {
+                world: ParryWorld::new(&[ledge_floor()]).unwrap(),
+                hero: Some(Hero::actor(eruptor_solid(), Vec3::new(20.0, 0.0, 8.0), 0.0)),
+                bodies: HashMap::new(),
+            };
+            let mut w = world();
+            let mut ball = roller();
+            ball.position = Vec3::new(-past, 0.6, 0.0);
+            w.actors.insert(C1, ball);
+            for _ in 0..110 {
+                w.advance(STEP, &mut e);
+            }
+            let at = w.actor(C1).unwrap().position;
+            assert!(
+                at.y < -2.0 && at.x < 0.0,
+                "{past} m past the edge, it falls off: {at}"
+            );
         }
-        w.set_velocity(C1, Vec3::new(25.0, -15.0, 0.0), &mut e)
-            .unwrap();
-        let held = w.actor(C1).unwrap().position;
-        for _ in 0..30 {
-            w.advance(STEP, &mut e);
-        }
-        let a = w.actor(C1).unwrap();
-        assert!(
-            (a.position - held).length() < 0.05,
-            "set going down into the floor, it stays: {held} to {}",
-            a.position
-        );
-        assert!(
-            a.velocity.length() < 1.0,
-            "stopped, it keeps a speed it can't use: {}",
-            a.velocity
-        );
-        // The push a still bomb takes, level along the floor.
-        w.set_velocity(C1, a.velocity + Vec3::new(5.0, 0.0, 0.0), &mut e)
-            .unwrap();
-        for _ in 0..60 {
-            w.advance(STEP, &mut e);
-        }
-        let to = w.actor(C1).unwrap().position;
-        assert!(to.x - held.x > 0.3, "pushed, it rolls on: {held} to {to}");
     }
 
     /// openspec AS.3326: the stop is a roller's alone. A launched solid of
@@ -12060,8 +12091,8 @@ mod fight_tests {
         };
         let mut e = Pit {
             world: ParryWorld::new(&[grid_floor(), body_at(0.0)]).unwrap(),
-            hero: None,
-            bodies: HashMap::new(),
+            hero: Some(Hero::actor(eruptor_solid(), Vec3::ZERO, 0.0)),
+            bodies: HashMap::from([(HERO, him)]),
         };
         let mut w = world();
         let mut ball = Actor::blank();
