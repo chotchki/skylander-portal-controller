@@ -54,7 +54,7 @@ fn fnv1a(bytes: &[u8]) -> u32 {
 /// two whole words, the last FNV-1a over the rest, big-endian. A file of any
 /// other kind lands there once in 2^32.
 fn save_shaped(file: &[u8]) -> bool {
-    if file.len() < 8 || file.len() % 4 != 0 || file.len() as u64 >= HEAD {
+    if file.len() < 8 || !file.len().is_multiple_of(4) || file.len() as u64 >= HEAD {
         return false;
     }
     let (body, tail) = file.split_at(file.len() - 4);
