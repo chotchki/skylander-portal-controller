@@ -3356,9 +3356,9 @@ fn spawn_level(up: Uploading, s: &mut LevelSpawner) -> Loaded {
         .as_ref()
         .and_then(|z| guacamole::level_scene::sky_share(z).ok())
         .unwrap_or(0.0);
-    let sky_tint = start_zone.as_ref().map_or(NEUTRAL_SKY, |z| {
-        guacamole::atmospherics::sky(sky_share, z)
-    });
+    let sky_tint = start_zone
+        .as_ref()
+        .map_or(NEUTRAL_SKY, |z| guacamole::atmospherics::sky(sky_share, z));
     let sky_materials = built
         .drawn
         .sky_materials()

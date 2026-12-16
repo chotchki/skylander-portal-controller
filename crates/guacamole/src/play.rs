@@ -3494,10 +3494,7 @@ mod tests {
             "the level's four segments and his: {frames:?}"
         );
         use guacamole::character::LIGHTS_FROM_SCENE;
-        assert!(
-            frames.iter().all(|w| *w == LIGHTS_FROM_SCENE),
-            "{frames:?}"
-        );
+        assert!(frames.iter().all(|w| *w == LIGHTS_FROM_SCENE), "{frames:?}");
         // AH.65: the walk's camera runs the glow chain off its frame's alpha,
         // so it carries the clear the level's glow masks write over; without
         // it every part's own alpha would read as a mask and the whole frame

@@ -138,10 +138,7 @@ impl SceneLights {
         ]
         .iter()
         .flatten()
-        .chain(&[
-            self.fog_colour,
-            self.fog_range,
-        ])
+        .chain(&[self.fog_colour, self.fog_range])
         .map(|v| v.to_array())
         .collect()
     }

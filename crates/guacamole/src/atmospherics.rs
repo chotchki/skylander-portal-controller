@@ -484,7 +484,11 @@ mod tests {
         // The start's 0 % set up: no tint anywhere on the way.
         let share = crate::level_scene::sky_share(&start).unwrap();
         for at in [100.0, 50.0, 0.0] {
-            assert_eq!(sky(share, &blended(&start, &storm, at)), 0x8080_80FF, "{at}");
+            assert_eq!(
+                sky(share, &blended(&start, &storm, at)),
+                0x8080_80FF,
+                "{at}"
+            );
         }
         // A 100 % start: the dome tinted by the colour of the way, 128 grey
         // leaving it as it is (AS.3380).

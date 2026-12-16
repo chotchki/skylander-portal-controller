@@ -2103,14 +2103,12 @@ mod tests {
         // A second scene numbers its materials on from the first's.
         let mut both = d.clone();
         both.append(
-            drawn(
-                SceneGraph {
-                    world: "Levels/Test/Test_GRASS.ma".into(),
-                    materials: vec![LevelMaterial::Multi2(ground), effect()],
-                    segments: vec![segment(1, false), segment(0, true)],
-                    sky: Vec::new(),
-                },
-            )
+            drawn(SceneGraph {
+                world: "Levels/Test/Test_GRASS.ma".into(),
+                materials: vec![LevelMaterial::Multi2(ground), effect()],
+                segments: vec![segment(1, false), segment(0, true)],
+                sky: Vec::new(),
+            })
             .unwrap(),
         );
         assert_eq!(both.materials.len(), 3);
@@ -2278,17 +2276,15 @@ mod tests {
         assert_eq!(keys(&d, &scene).map(|k| k.len()), Ok(3));
         // Kept to DXT5's sRGB twin too, and a format that doesn't read
         // refuses nothing here (the load says why it can't read it).
-        let mut again = drawn(
-            SceneGraph {
-                world: "w".into(),
-                materials: vec![LevelMaterial::Multi2(multi2(
-                    mask(0x1A, 0x3FF),
-                    mask(0x101A, 0x1BFF),
-                ))],
-                segments: vec![segment(0, false)],
-                sky: Vec::new(),
-            },
-        )
+        let mut again = drawn(SceneGraph {
+            world: "w".into(),
+            materials: vec![LevelMaterial::Multi2(multi2(
+                mask(0x1A, 0x3FF),
+                mask(0x101A, 0x1BFF),
+            ))],
+            segments: vec![segment(0, false)],
+            sky: Vec::new(),
+        })
         .unwrap();
         assert_eq!(refuse(&mut again, &scene, &|_| Some(138)), []);
         assert_eq!(refuse(&mut again, &scene, &|_| None), []);
