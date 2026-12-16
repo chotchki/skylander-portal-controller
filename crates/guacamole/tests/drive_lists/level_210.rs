@@ -1427,6 +1427,229 @@ fn level_210s_setup_003_driven() {
     assert!(stops.is_empty(), "{stops:#?}");
 }
 
+/// Among the second group's swappers, on their ground.
+const SECOND_GROUP_GROUND: Vec3 = Vec3::new(233.0, -8.7, -156.0);
+/// East of Setup_003's wall, at the foot of the ramp up north at x 242
+/// (the oracle's way on, as-oracle-210 `rj2`).
+const RAMP_FOOT: Vec3 = Vec3::new(242.0, -15.5, -225.6);
+/// The ramp's top, by the fire Chompies.
+const RAMP_TOP: Vec3 = Vec3::new(242.0, -12.7, -212.5);
+
+/// openspec AS.3140, AS.3231: past Setup_003's first group, the way on as
+/// the oracle's hero went: east under the broken wall's ledge, north up the
+/// ramp at x 242 onto the second group's ground, Setup_003's second trigger
+/// and the second group fought in the flat world, where he arrives, to the
+/// controller's end. `WorldSwapper(8)` on that ground needn't be pressed:
+/// its real world holds the group's stump and a spawner that spawns none.
+fn past_setup_003() -> Vec<Leg> {
+    let mut legs = through_setup_003();
+    legs.extend([
+        Leg::reach("east to the ramp's foot", Place::At(RAMP_FOOT), 2500),
+        Leg::reach("up the ramp", Place::At(RAMP_TOP), 2500),
+        Leg::new(
+            "Setup_003's second trigger",
+            Goal::Reach {
+                to: Place::thing("Setup_003_Trigger(2)"),
+                within: Some(2.0),
+            },
+            2500,
+        ),
+        Leg::new(
+            "Setup_003's second group",
+            Goal::EndGroup {
+                set: Some("Setup_003_2nd_Enemies".into()),
+                members: Vec::new(),
+                except: Vec::new(),
+                until: Some(Cond::Removed(SETUP_003_CONTROLLER.into())),
+                home: Some(Place::At(SECOND_GROUP_GROUND)),
+            },
+            9000,
+        ),
+    ]);
+    legs
+}
+
+/// openspec AS.3140, AS.3231: Setup_003 to its end on the test driver
+/// ([`past_setup_003`]). The seed is the run's stream (`GUAC_TEST_STREAM`,
+/// else 5489). Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_setup_003_second_group_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210 past Setup_003",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_setup_003_second_group_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    UP_TO_THE_LINE.set(false);
+    let (run, _session, report) =
+        driven_on(setup(), policy_210(), &mut stops, &named, &past_setup_003());
+    for leg in &report.legs {
+        println!(
+            "leg {} steps {} lost {} fed {} fought {:?} {:?}",
+            leg.name, leg.steps, leg.lost, leg.fed, leg.fought, leg.outcome
+        );
+    }
+    println!("hero at {} health {:?}", run.hero().pivot, run.health());
+    assert_passed(&report, &named, &run);
+    assert!(
+        run.vm.removed(run.placement(SETUP_003_CONTROLLER)),
+        "Setup_003's controller still waits"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// One kid's Setup_003 second group: walked there on Eruptor by
+/// [`past_setup_003`], `character` put on at the second trigger, then the
+/// fight driven or (`mash`) Square held four steps on and four off with
+/// the stick let go, till the controller ends, he dies or the mash's cap.
+fn second_group_bout(character: Option<Character>, mash: bool, seed: u32, test: &str) -> Bout {
+    let named = Named {
+        list: "210 to Setup_003's second group",
+        suite: "giants_level_210",
+        test,
+        seed,
+    };
+    let mut stops = Vec::new();
+    UP_TO_THE_LINE.set(false);
+    let mut legs = past_setup_003();
+    let fight = legs.pop().expect("the second group's leg");
+    assert_eq!(fight.name, "Setup_003's second group");
+    let with = Setup {
+        spare: character,
+        stream: Some(seed),
+        ..setup()
+    };
+    let (mut run, session, report) = driven_on(with, policy_210(), &mut stops, &named, &legs);
+    assert_passed(&report, &named, &run);
+    if character.is_some() {
+        run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..60 {
+            serve(&mut run, &mut session.borrow_mut());
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    let controller = run.placement(SETUP_003_CONTROLLER);
+    let start = run.health();
+    let dead = |run: &Run| run.health().is_none_or(|h| h <= 0.0);
+    let mut steps = 0u32;
+    if mash {
+        let mut up = 0u32;
+        for k in 0..MASH_CAP {
+            serve(&mut run, &mut session.borrow_mut());
+            up = answer_after(&mut run, up, 90);
+            if dead(&run) || run.vm.removed(controller) {
+                break;
+            }
+            step(
+                &mut run,
+                &mut stops,
+                Stick::new(0.0, 0.0),
+                [k % 4 < 2, false, false, false],
+            );
+            steps = k + 1;
+        }
+    } else {
+        let unfed = Policy {
+            health: Health::AsIs,
+            ..policy_210()
+        };
+        let report = play_with(
+            &mut run,
+            &mut stops,
+            &named,
+            &[fight],
+            unfed,
+            &mut |piece, run, stops| east_gate_piece(piece, run, stops, &session, seed),
+            &mut |run, _| serve(run, &mut session.borrow_mut()),
+        );
+        let leg = report.leg("Setup_003's second group").expect("its leg");
+        println!("{test} {seed}: {:?}, fought {:?}", leg.outcome, leg.fought);
+        steps = leg.steps;
+    }
+    let died = dead(&run);
+    let won = !died && run.vm.removed(controller);
+    assert!(stops.is_empty(), "{stops:#?}");
+    Bout {
+        seed,
+        won,
+        died,
+        start,
+        left: run.health(),
+        steps,
+    }
+}
+
+/// [`second_group_bout`] on [`BOUT_STREAMS`], each bout's end printed; every
+/// bout won, died or (the mash) held at the cap.
+fn second_group_kids(character: Option<Character>, mash: bool, test: &str) {
+    let bouts: Vec<Bout> = BOUT_STREAMS
+        .iter()
+        .map(|&seed| second_group_bout(character, mash, seed, test))
+        .collect();
+    for b in &bouts {
+        let ended = if b.won {
+            "won"
+        } else if b.died {
+            "died"
+        } else {
+            "held, foes up"
+        };
+        println!(
+            "{test}: stream {} {ended} after {} steps, health {:?} -> {:?}",
+            b.seed, b.steps, b.start, b.left
+        );
+        assert!(
+            b.won || b.died || (mash && b.steps == MASH_CAP),
+            "a bout neither won, died nor held at the mash's cap: {b:?}"
+        );
+    }
+    println!(
+        "{test}: {} won, {} died, {} held of {}",
+        bouts.iter().filter(|b| b.won).count(),
+        bouts.iter().filter(|b| b.died).count(),
+        bouts.iter().filter(|b| !b.won && !b.died).count(),
+        bouts.len()
+    );
+}
+
+/// openspec AS.3140: Setup_003's second group for three kinds of kid on
+/// [`BOUT_STREAMS`]: Eruptor driven.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_second_group_eruptor_driven() {
+    second_group_kids(
+        None,
+        false,
+        "drive_lists::level_210s_second_group_eruptor_driven",
+    );
+}
+
+/// openspec AS.3140: Setup_003's second group, Cynder driven.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_second_group_small_figure_driven() {
+    second_group_kids(
+        Some(CYNDER),
+        false,
+        "drive_lists::level_210s_second_group_small_figure_driven",
+    );
+}
+
+/// openspec AS.3140: Setup_003's second group, Cynder mashing Square with
+/// the stick let go.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_second_group_small_figure_mashing() {
+    second_group_kids(
+        Some(CYNDER),
+        true,
+        "drive_lists::level_210s_second_group_small_figure_mashing",
+    );
+}
+
 /// openspec AS.2948: past Setup_002 on the test driver, to the bomb by the
 /// way the zone switches leave: Setup_002's fence broken, real by its post,
 /// Setup_003's first trigger woken, flat by the bomb post and the bomb

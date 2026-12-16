@@ -164,6 +164,19 @@ pub const WAY_2: Encounter = Encounter {
     steered: &["TreeRex_special_homing_actor"],
 };
 
+/// Setup_003's second group, walked (openspec AS.3140): in the flat world
+/// its spawner swapper (`Chompy_Spawner_Swapper(1)`) spawns the Chompy
+/// spawner on wheels, its template's name, beside the Tree Rex and fire
+/// Chompies [`WAY_2`] walks. Unlisted, it stood with no behaviour and its
+/// swapper, one of `Setup_003_Swappers`, never left, so Setup_003 never
+/// ended.
+pub const WAY_3: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[],
+    clones: &["Enemy_ChompySpawner_Mobile(4)"],
+    steered: &[],
+};
+
 /// Setup_003 past Setup_002 (openspec AS.2948): its controller, which has
 /// no scene: its first trigger wakes its first Chompies, its second wakes
 /// its second group and sends a Tree Rex's swapper to its place, and it
