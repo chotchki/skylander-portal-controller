@@ -2056,6 +2056,21 @@ fn level_206s_first_lock_played_past_the_third_fight() {
             still(&mut run, &mut stops, [false; 4]);
         }
     }
+    let gone = |run: &Run| -> Vec<String> {
+        run.files
+            .placed
+            .iter()
+            .filter(|p| p.obj.unit == super::common::LEVEL)
+            .filter(|p| {
+                run.handles
+                    .get(&p.obj)
+                    .and_then(|h| run.vm.placement_of(*h))
+                    .is_some_and(|id| run.vm.removed(id))
+            })
+            .map(|p| p.name.clone())
+            .collect()
+    };
+    let before = gone(&run);
     let mut burst = None;
     for _ in 0..900u32 {
         still(&mut run, &mut stops, [false; 4]);
@@ -2064,6 +2079,14 @@ fn level_206s_first_lock_played_past_the_third_fight() {
             break;
         }
     }
+    for _ in 0..240u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let after: Vec<String> = gone(&run)
+        .into_iter()
+        .filter(|n| !before.contains(n))
+        .collect();
+    println!("taken off with the lock: {after:?}");
     println!(
         "ends {:?}, the lock burst at {burst:?}",
         run.world.lock_puzzles.ends
