@@ -1156,7 +1156,22 @@ fn bomb_to_the_walls(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
         // At rest: pushed at the next mark along the magnets' line, from
         // behind, by way of whichever side keeps him off the cave's door.
         let mark = next_mark(bomb, line_open);
-        let dir = Vec3::new(mark.x - bomb.x, 0.0, mark.z - bomb.z).normalize_or_zero();
+        let ahead = Vec3::new(mark.x - bomb.x, 0.0, mark.z - bomb.z).normalize_or_zero();
+        // Straight behind it the cave's door (stream 1 at 34ff6d67: a bomb
+        // resting just north of the post with Setup_003's wall the mark),
+        // a kid pushes it at a slant from clear of the door.
+        let dir = [0.0f32, 35.0, -35.0, 60.0, -60.0]
+            .into_iter()
+            .map(|deg: f32| {
+                let (sin, cos) = deg.to_radians().sin_cos();
+                Vec3::new(
+                    ahead.x * cos + ahead.z * sin,
+                    0.0,
+                    ahead.z * cos - ahead.x * sin,
+                )
+            })
+            .find(|d| !by_the_cave_door(bomb - *d * 3.2))
+            .unwrap_or(ahead);
         let perp = Vec3::new(-dir.z, 0.0, dir.x);
         let at = run.hero().pivot;
         let side = if (at - bomb).dot(perp) >= 0.0 {
