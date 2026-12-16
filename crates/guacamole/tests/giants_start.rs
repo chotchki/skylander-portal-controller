@@ -204,13 +204,13 @@ fn level_214s_start_clones_draw_by_the_rule() {
 }
 
 /// What the TV's listing lists of each landed level's install (openspec
-/// AS.3090), counted by the file a placement is in: the level's, the hero's
+/// AS.3090) and of 206, built ahead of the story (AS.3200), counted by the file a placement is in: the level's, the hero's
 /// own (his walker scripts) and the card streams'; and the level's
 /// placements the TV lists and the bench doesn't (AS.3091: their scripts
 /// are on the TV's listing through every modelled character's walker
 /// scripts or the locks a build that plays them lists, which the bench's
 /// default Eruptor doesn't run; none of them has run in a disc test).
-const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 12] = [
+const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 13] = [
     ("level_213_tutotial", 373, 8, 96, &[]),
     ("level_214_tutotial_2", 470, 8, 270, &[]),
     (
@@ -265,6 +265,20 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 12] = [
         ],
     ),
     ("level_210_thevillage", 626, 8, 270, &[]),
+    (
+        "level_206",
+        239,
+        8,
+        270,
+        &[
+            "014_GillGrunt_Evil#1",
+            "014_GillGrunt_Tuning#1",
+            "Accolades_Macros_Water#1",
+            "FX_Shockwave#1",
+            "Macros_ChargeMeter#1",
+            "PortalEntry_Water_Macros#1",
+        ],
+    ),
     ("level_hub_2_stage_1", 88, 8, 269, &["PuzzleLock#1"]),
     ("level_hub_2_stage_2", 70, 8, 269, &[]),
     ("level_hub_2_stage_3", 63, 8, 269, &[]),

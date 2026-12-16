@@ -23,6 +23,19 @@ pub const PLAYED: &[&str] = &[
     "level_hub_2_stage_4",
 ];
 
+/// The levels built past their opening that no script takes a kid to yet:
+/// each runs by `GUAC_LEVEL` and the disc tests with its listing held to
+/// its allowance ([`crate::off_list::checks`]) and its jump pads listed,
+/// while a script asking for it still gets the refusal. Level 206 moves to
+/// [`PLAYED`] once 210 can be finished on the TV (openspec AS.3200).
+pub const BUILT: &[&str] = &[crate::level_206::LEVEL];
+
+/// Whether `level` is on [`PLAYED`] or [`BUILT`]: its listing runs as a
+/// landed level's does.
+pub fn built(level: &str) -> bool {
+    plays(level) || BUILT.iter().any(|p| p.eq_ignore_ascii_case(level))
+}
+
 /// Whether a script may take a kid to `level` (the disc's name, any case).
 pub fn plays(level: &str) -> bool {
     PLAYED.iter().any(|p| p.eq_ignore_ascii_case(level))
@@ -31,6 +44,21 @@ pub fn plays(level: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// openspec AS.3200: level 206 is built and runs as a landed level's
+    /// listing does, but no script takes a kid there yet; no level is on
+    /// both lists.
+    #[test]
+    fn level_206_is_built_and_still_refused() {
+        assert!(built("level_206"));
+        assert!(built("Level_206"));
+        assert!(!plays("level_206"));
+        assert!(built("level_201"));
+        assert!(!built("level_212"));
+        for level in BUILT {
+            assert!(!plays(level), "{level}");
+        }
+    }
 
     /// openspec AS.1874: the landed story levels and the hub's stages play;
     /// the level Flynn sends a kid to after 203, and a level by a name the

@@ -4001,7 +4001,10 @@ pub const THIRD_ISLAND: Encounter = Encounter {
 /// Cali on the drained hill and takes its plank off as it ends or is
 /// skipped; his start stays the level's own (`InitializeLevel.ai`), since
 /// none of the intro rules above names 210's places ([`crate::level_210`]).
-pub const INTROS: [(&str, &str); 11] = [
+/// Level 206's (openspec AS.3192), awake from the load on every visit,
+/// lands him by pod and sets him down where its scene added him
+/// ([`crate::level_scene::INTRO_P1_ADDED`], [`crate::level_206`]).
+pub const INTROS: [(&str, &str); 12] = [
     ("level_214_tutotial_2", "214_Intro_IGC"),
     ("level_201", "_Level_201_Intro_CS"),
     ("level_205_piratecards", "205_Intro_IGC"),
@@ -4009,6 +4012,7 @@ pub const INTROS: [(&str, &str); 11] = [
     ("level_203_the_machine", "203_Intro_IGC"),
     ("level_209_giantrobot", "OpeningIGC_Controller"),
     ("level_210_thevillage", "210_Intro_IGC"),
+    ("level_206", "206_IGC_Intro"),
     ("level_hub_2_stage_1", "CS_Intro_Controller"),
     ("level_hub_2_stage_2", "CS_Hub_Intro_Stage2"),
     ("level_hub_2_stage_3", "CS_Hub_Intro_Stage3"),
@@ -4284,6 +4288,7 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_209::WAY_9))
         .chain(std::iter::once(&crate::level_210::WAY))
         .chain(std::iter::once(&crate::level_210::WAY_2))
+        .chain(std::iter::once(&crate::level_206::WAY))
         .filter(move |e| e.level == level)
 }
 
@@ -5582,6 +5587,11 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         // AS.2850).
         placements.extend(crate::level_210::opening(name).map(str::to_owned));
         placements.extend(crate::level_210::first_stretch(name).map(str::to_owned));
+        // Level 206's opening and its first stretch: the balloonist at the
+        // start, the first-wall scene, the troll house's fight (openspec
+        // AS.3193, AS.3202).
+        placements.extend(crate::level_206::opening(name).map(str::to_owned));
+        placements.extend(crate::level_206::first_stretch(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).
@@ -5673,9 +5683,10 @@ pub fn tv_config(
 /// 209's (1), (2), (3), (5) and eleven of 203's threw nobody.
 pub const JUMP_PAD: &str = "/PR_PvP_jumpPad.ai";
 
-/// [`JUMP_PAD`] on a level the TV plays.
+/// [`JUMP_PAD`] on a level the TV plays or one built ahead of the story
+/// ([`crate::played_levels::BUILT`]).
 pub fn jump_pads(level: &str) -> impl Iterator<Item = &'static str> {
-    crate::played_levels::plays(level)
+    crate::played_levels::built(level)
         .then_some(JUMP_PAD)
         .into_iter()
 }
@@ -12389,7 +12400,10 @@ mod tests {
     fn every_played_levels_jump_pads_run_by_their_script() {
         let files = Files::default();
         let pad = "C:/tfb/Content/Levels/Includes/PvP/PvP_JumpPad/Scripts/PR_PvP_jumpPad.ai";
-        for level in crate::played_levels::PLAYED {
+        for level in crate::played_levels::PLAYED
+            .iter()
+            .chain(crate::played_levels::BUILT)
+        {
             assert_eq!(jump_pads(level).collect::<Vec<_>>(), [JUMP_PAD], "{level}");
         }
         for (level, name) in [
