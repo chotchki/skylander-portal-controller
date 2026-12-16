@@ -6,7 +6,7 @@ use guac_drive::{Cond, Goal, Leg, Outcome, Place, Policy, Reach};
 use guac_motion::seam::Vec3;
 use guac_motion::stick::Stick;
 
-use super::common::drive::{Named, assert_passed, play, play_with};
+use super::common::drive::{Named, assert_passed, play, play_with, set_health};
 use super::*;
 
 /// 4 m east of the first-wall scene's trigger, on the way from the start.
@@ -1242,4 +1242,225 @@ fn level_206s_dynamite_wall_scenes_skipped() {
         lengths.push(cali + plunger);
     }
     assert!(lengths[1] < lengths[0], "{lengths:?}");
+}
+
+/// openspec AS.3421: with the castle wall standing the pit is out of reach.
+/// Its own trigger doesn't start the fight (`Setup_002_Controller` waits on
+/// the wall's removal first, its foes idle on the ledges), so a kid in the
+/// pit before the wall falls would meet a pad that never wakes: from the
+/// start he walks at the pit from 16 points 25 m round it, jumping, and
+/// never gets under the plateau or nearer than the wall, which stands.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_pit_out_of_reach_while_the_castle_wall_stands() {
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    driven(
+        &mut run,
+        &mut stops,
+        "drive_lists::level_206s_pit_out_of_reach_while_the_castle_wall_stands",
+        &to_the_castle_wall()[..3],
+    );
+    let home = run.hero().pivot;
+    let (mut lowest, mut nearest) = (f32::MAX, f32::MAX);
+    for i in 0..16 {
+        run.put(home, 0.0);
+        for _ in 0..20 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+        let a = (i as f32 * 22.5).to_radians();
+        let via = PIT + Vec3::new(a.sin() * 25.0, 7.0, a.cos() * 25.0);
+        for _ in 0..500 {
+            toward(&mut run, &mut stops, via, [false; 4]);
+        }
+        for _ in 0..500 {
+            let jump = run.steps.is_multiple_of(30);
+            toward(&mut run, &mut stops, PIT, [false, false, jump, false]);
+            lowest = lowest.min(run.hero().pivot.y);
+            nearest = nearest.min(flat(run.hero().pivot, PIT));
+        }
+    }
+    println!("16 ways at the pit: lowest y {lowest:.2}, nearest {nearest:.1} m");
+    assert!(lowest > 21.0, "under the plateau: {lowest}");
+    assert!(nearest > 15.0, "at the pit: {nearest}");
+    assert!(
+        !run.vm.removed(run.placement(CASTLE_WALL)),
+        "the wall stands"
+    );
+    assert_eq!(
+        run.vm.behaviour(run.placement(SETUP_002)),
+        Some("check for trigger"),
+        "Setup_002 still waits on the wall"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// openspec AS.3421: beaten in the pit with the fight on (his health set to
+/// 0), the foes stay in reach of the pit, the next figure put down comes in
+/// where he fell and wins it, and the pad wakes and throws him out.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_pit_beaten_then_a_second_figure_wins_it() {
+    let test = "drive_lists::level_206s_pit_beaten_then_a_second_figure_wins_it";
+    let mut stops = Vec::new();
+    let with = Setup {
+        spare: Some(CYNDER),
+        ..setup()
+    };
+    let mut run = joined_206_with(&mut stops, with);
+    driven(&mut run, &mut stops, test, &way_until("Setup_002"));
+    for _ in 0..120 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(in_the_pit(&run), "in the pit: {}", run.hero().pivot);
+    assert!(!run.vm.removed(run.placement(SETUP_002)), "the fight on");
+    set_health(&mut run, 0.0);
+    for _ in 0..400 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(!run.vm.removed(run.placement(SETUP_002)), "still on");
+    let fell = run.hero().pivot;
+    run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!(
+        "in at {} from {fell}, health {:?}",
+        run.hero().pivot,
+        run.health()
+    );
+    assert!(in_the_pit(&run), "in where he fell: {}", run.hero().pivot);
+    driven_with(
+        &mut run,
+        &mut stops,
+        test,
+        &way_from("Setup_002")[..3],
+        Policy {
+            health: guac_drive::Health::Fed {
+                under: 0.3,
+                to: 1.0,
+                most: 30,
+            },
+            ..policy_206()
+        },
+    );
+    assert!(!in_the_pit(&run), "up out of the pit: {}", run.hero().pivot);
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// The Giant's statue by the troll house's door, and where he stands to lift it.
+const STATUE: &str = "Titan_CarriableObject_Statue_v1_(1)";
+
+/// openspec AS.3297: Crusher lifts the statue (△ tapped at its prompt, then
+/// mashed), carries it to the castle wall and throws it: the wall opens and
+/// Setup_002 wakes; then a small figure swapped in where he stands takes
+/// the rest of the way, the gap's foes to past the dynamite wall.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_giant_throws_the_statue_at_the_castle_wall() {
+    let test = "drive_lists::level_206s_giant_throws_the_statue_at_the_castle_wall";
+    let mut stops = Vec::new();
+    let with = Setup {
+        character: Some(CRUSHER),
+        spare: Some(CYNDER),
+        ..setup()
+    };
+    let mut run = joined_206_with(&mut stops, with);
+    driven(&mut run, &mut stops, test, &to_the_castle_wall());
+    let behaviour = |run: &Run| {
+        run.vm
+            .behaviour(run.placement(STATUE))
+            .unwrap_or("-")
+            .to_owned()
+    };
+    let mut seen: Vec<String> = Vec::new();
+    for k in 0..1800u32 {
+        let b = behaviour(&run);
+        if seen.last() != Some(&b) {
+            seen.push(b.clone());
+        }
+        if b == "carrying" {
+            break;
+        }
+        let me = run.hero().pivot;
+        let at = run.at(STATUE);
+        run.bench.view = (at.x - me.x).atan2(at.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        let push = if flat(me, at) > 3.0 { 1.0 } else { 0.0 };
+        let press = if b == "wait for button press" {
+            k % 30 == 0
+        } else {
+            k % 8 < 4
+        };
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, push),
+            [false, false, false, press],
+        );
+    }
+    let wall = run.at(CASTLE_WALL);
+    let mut opened = None;
+    for k in 0..1500u32 {
+        let b = behaviour(&run);
+        if seen.last() != Some(&b) {
+            seen.push(b.clone());
+        }
+        if run.vm.removed(run.placement(CASTLE_WALL)) {
+            opened = Some(run.steps);
+            break;
+        }
+        let me = run.hero().pivot;
+        run.bench.view = (wall.x - me.x).atan2(wall.z - me.z).to_degrees();
+        run.bench.hold_view = true;
+        let near = flat(me, wall) <= 6.0;
+        let push = if near { 0.0 } else { 1.0 };
+        step(
+            &mut run,
+            &mut stops,
+            Stick::new(0.0, push),
+            [false, false, false, near && k % 8 < 4],
+        );
+    }
+    run.bench.hold_view = false;
+    println!("the statue: {seen:?}; the wall opened at {opened:?}");
+    assert!(seen.iter().any(|b| b == "carrying"), "lifted: {seen:?}");
+    assert!(
+        seen.iter().any(|b| b == "object thrown"),
+        "thrown: {seen:?}"
+    );
+    assert!(opened.is_some(), "the castle wall opened: {seen:?}");
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert_ne!(
+        run.vm.behaviour(run.placement(SETUP_002)),
+        Some("check for trigger"),
+        "Setup_002 woken"
+    );
+    run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    driven_with(
+        &mut run,
+        &mut stops,
+        test,
+        &way_from("the gap's foes"),
+        Policy {
+            health: guac_drive::Health::Fed {
+                under: 0.3,
+                to: 1.0,
+                most: 30,
+            },
+            ..policy_206()
+        },
+    );
+    assert!(run.hero().pivot.x > -300.0, "past the dynamite wall");
+    assert!(
+        off_list_clean(&run),
+        "{:#?}",
+        guacamole::off_list::lines(&run.vm, LEVEL)
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
 }

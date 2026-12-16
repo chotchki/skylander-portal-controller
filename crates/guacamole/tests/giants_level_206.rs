@@ -169,10 +169,11 @@ fn level_206s_start_is_on_the_landing_platform() {
 
 /// openspec AS.3192: the opening (`206_IGC_Intro`, on `scripts::INTROS`)
 /// played to its end lands the pod and hands him over on the platform on
-/// his feet with the HUD back. `IGC_State` reads 2 there: the opening's end
-/// writes 1, and Cali by the dynamite wall, awake again by then, writes 2 on
-/// every frame no scene holds as she waits for him (AS.3196; a skipped
-/// opening hands over while she still sleeps and keeps 1). Nothing stops.
+/// his feet with the HUD back, nothing stopped. `IGC_State` reads 2: Cali's
+/// `wait for approach` (range 300 ft, the platform 257 ft off) writes 2 on
+/// every step no scene holds, ahead of its 50 ft check, so she overwrites
+/// the opening's 1 as he's set down (a skip hands over before her turn).
+/// No script tells 1 from 2; her write on the load is AS.3420's.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_206s_opening_plays_to_its_end_and_hands_him_over() {
