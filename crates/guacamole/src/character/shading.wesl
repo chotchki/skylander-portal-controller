@@ -345,9 +345,10 @@ fn lit_layer(
     }
     base = c.rgb + detail * layer.y;
 }
-    var lit = 2.0 * (base * vertex_colour.rgb);
-@if(CHAR_TRY_VC_POWER)
-    lit = base * pow(max(2.0 * vertex_colour.rgb, vec3<f32>(0.0)), vec3<f32>(character.shadow.y));
+    // Twice the vertex colour multiplies as the original's stored values
+    // do, so it goes into linear light at the working space's power after
+    // the doubling (AS.3384, AG.291's rule): half grey stays neutral.
+    var lit = base * pow(max(2.0 * vertex_colour.rgb, vec3<f32>(0.0)), vec3<f32>(character.shadow.y));
 
     // Specular after the vertex colour, so it doesn't scale it.
 @if(CHAR_SPEC_MAP) {
@@ -461,9 +462,7 @@ fn shade(in: Interpolants) -> vec4<f32> {
 }
 
     // Tints: four times the placement's and the material's, neutral at 128.
-    var tint = 4.0 * character.placement_tint.rgb * character.material_tint.rgb;
-@if(CHAR_TRY_TINT_POWER)
-    tint = pow(max(tint, vec3<f32>(0.0)), vec3<f32>(character.shadow.y));
+    let tint = 4.0 * character.placement_tint.rgb * character.material_tint.rgb;
     var colour = lit * tint;
     var alpha = layer_alpha(c1.a, character.fixed_alpha.x) * vertex_colour.a * character.placement_tint.a * character.material_tint.a;
 
@@ -540,16 +539,10 @@ fn shade(in: Interpolants) -> vec4<f32> {
         colour = pow(max(mixed, vec3<f32>(0.0)), vec3<f32>(p));
     }
 @if(CHAR_FOG && !CHAR_OFF_FOG) {
-    let shaded_before_fog = colour;
     let depth = -in.position.z;
     let range = fog_range();
     let fog = clamp((depth - range.x) / (range.y - range.x), 0.0, 1.0);
     colour = lerp3(colour, fog_colour(), fog);
-@if(CHAR_TRY_FOG_STORED) {
-    let p = character.shadow.y;
-    let mixed = lerp3(pow(max(shaded_before_fog, vec3<f32>(0.0)), vec3<f32>(1.0 / p)), pow(max(fog_colour(), vec3<f32>(0.0)), vec3<f32>(1.0 / p)), fog);
-    colour = pow(max(mixed, vec3<f32>(0.0)), vec3<f32>(p));
-}
 }
 
     return vec4<f32>(colour, alpha);

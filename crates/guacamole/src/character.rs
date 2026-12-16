@@ -24,6 +24,7 @@ pub mod material;
 pub mod mesh;
 pub mod remaster;
 pub mod shadow;
+pub mod shoulder;
 pub mod turntable;
 pub mod warm;
 
@@ -61,6 +62,7 @@ impl Plugin for CharacterShadingPlugin {
         app.add_plugins((
             MaterialPlugin::<CharacterMaterial>::default(),
             shadow::CastersPlugin,
+            shoulder::ShoulderPlugin,
         ));
     }
 

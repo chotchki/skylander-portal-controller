@@ -1,7 +1,9 @@
 //! The remaster (openspec AE.12, design decision 12; chotchki, 2026-10-18:
 //! "let's do the modern bevy look, I'll decide later if there are lighting
 //! issues with it"): the character-shading spec worked in linear light,
-//! drawn at high dynamic range and tonemapped with TonyMcMapface. The one
+//! drawn at high dynamic range, through the original's own output below a
+//! knee and a hue-keeping shoulder above it ([`super::shoulder`], AS.3384;
+//! TonyMcMapface until then). The one
 //! place that says what the remaster decodes and how its camera draws, so
 //! `hero_view`, the GPU lanes and the turntable (AE.13) can't drift apart.
 //!
@@ -20,6 +22,11 @@
 //!   are multipliers centred on half grey (×4·tint·material tint,
 //!   ×2·vertex colour), not colours ([`tint`]): decoded, a neutral tint's
 //!   0.216 would scale every part by 4 · 0.216² = 0.186 instead of 1.0079.
+//!   Twice the vertex colour goes into linear light after the doubling, at
+//!   [`LIGHT_POWER`] (AS.3384, AG.291's rule): half grey stays 1, and a
+//!   level's baked shading and colour keep the original's depth (208's sky
+//!   at (112, 117, 231) in the original's frame reads (109, 115, 227) so,
+//!   (142, 156, 221) as stored).
 //!   Weights, exponents, alpha references and fog distances are numbers.
 //! - a level's rim that multiplies (AG.79): its map decoded as the other
 //!   colour maps are, and its strength raised to 2.2 ([`in_light`]), so
@@ -38,13 +45,12 @@
 //!   AE.12 checked it.
 //!
 //! The camera ([`camera`]) is HDR (an `Rgba16Float` main texture) with 4x
-//! MSAA and TonyMcMapface into an 8-bit sRGB image ([`target`]). No
-//! exposure lift: the material reads neither Bevy's `Exposure` nor a scale
-//! of its own, so its linear result reaches the tonemapper at scale 1,
-//! which AE.12's GPU lane checks with tonemapping off. Whether that reads
-//! too dark is chotchki's call at AE.18; a lift would be one constant. The
-//! game's glow ([`super::glow`]) runs on the linear frame before the
-//! tonemapper. Debanding dither is off, so a frame repeats byte for byte and
+//! MSAA, the shoulder ([`super::shoulder::Shoulder`]) and no Bevy
+//! tonemapper into an 8-bit sRGB image ([`target`]). No exposure lift: the
+//! material reads neither Bevy's `Exposure` nor a scale of its own, so its
+//! linear result reaches the curve at scale 1, which AE.12's GPU lane
+//! checks with the curve off. The game's glow ([`super::glow`]) runs on the
+//! linear frame before the curve. Debanding dither is off, so a frame repeats byte for byte and
 //! the measured look is the one drawn.
 
 use bevy::asset::RenderAssetUsages;
@@ -63,10 +69,13 @@ use guac_ir::model::{Filter, Material, Sampler, TextureRole, Wrap};
 use guac_ir::shading::{DirectionalLight, Scene};
 
 use super::key::bit;
+use super::shoulder::Shoulder;
 
-/// Open question 1's (d): the look ae-color measured at chroma 0.0963 and
-/// lightness 0.522 on Eruptor, which AE.12 re-measures.
-pub const TONEMAPPING: Tonemapping = Tonemapping::TonyMcMapface;
+/// Bevy's tonemapper on a remaster camera: none, the shoulder
+/// ([`super::shoulder`]) being the curve (AS.3384). Open question 1's (d),
+/// TonyMcMapface, darkened and greyed every bright colour against the
+/// original's frames: 208's sunlit snow 172 where the original's reads 218.
+pub const TONEMAPPING: Tonemapping = Tonemapping::None;
 /// What the camera draws into: 8-bit sRGB, which a card shows as it is.
 pub const TARGET_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
 pub const MSAA: Msaa = Msaa::Sample4;
@@ -255,7 +264,7 @@ pub fn texture_view(
 }
 
 /// The remaster's camera, before its place, projection and target: HDR,
-/// 4x MSAA, TonyMcMapface, no dither, and Bevy's screen-space transmission,
+/// 4x MSAA, the shoulder and no Bevy tonemapper, no dither, and Bevy's screen-space transmission,
 /// whose copy of the frame a level's warp reads (openspec AG.24): every
 /// remaster camera has it, so a pipeline the warm compiles on its stage is
 /// the one a card or the level draws with, and it copies nothing in a frame
@@ -264,6 +273,7 @@ pub fn camera() -> (
     Camera3d,
     Hdr,
     Tonemapping,
+    Shoulder,
     Msaa,
     DebandDither,
     ScreenSpaceTransmission,
@@ -271,29 +281,12 @@ pub fn camera() -> (
     (
         Camera3d::default(),
         Hdr,
-        tonemapping(),
+        TONEMAPPING,
+        Shoulder,
         MSAA,
         DebandDither::Disabled,
         ScreenSpaceTransmission::default(),
     )
-}
-
-/// The camera's tonemapper: [`TONEMAPPING`], or in a `test-hooks` build
-/// the one `GUAC_TEST_TONEMAP` names (`none`, `agx`, `reinhard`,
-/// `aces`, `blender`), so a look can be traced to the output's curve
-/// (AS.3384's wash, term by term).
-pub fn tonemapping() -> Tonemapping {
-    if !cfg!(feature = "test-hooks") {
-        return TONEMAPPING;
-    }
-    match std::env::var("GUAC_TEST_TONEMAP").ok().as_deref() {
-        Some("none") => Tonemapping::None,
-        Some("agx") => Tonemapping::AgX,
-        Some("reinhard") => Tonemapping::ReinhardLuminance,
-        Some("aces") => Tonemapping::AcesFitted,
-        Some("blender") => Tonemapping::BlenderFilmic,
-        _ => TONEMAPPING,
-    }
 }
 
 /// An image for [`camera`] to draw into, `size` texels, readable by the UI
@@ -872,12 +865,14 @@ mod tests {
     }
 
     #[test]
-    fn the_camera_is_hdr_into_tonymcmapface_on_8_bit_srgb() {
+    fn the_camera_is_hdr_through_the_shoulder_on_8_bit_srgb() {
         let mut world = World::new();
         let e = world.spawn(camera()).id();
         let e = world.entity(e);
         assert!(e.contains::<Hdr>(), "an Rgba16Float main texture");
-        assert_eq!(e.get::<Tonemapping>(), Some(&Tonemapping::TonyMcMapface));
+        // The shoulder is the curve, Bevy's tonemapper none (AS.3384).
+        assert_eq!(e.get::<Tonemapping>(), Some(&Tonemapping::None));
+        assert!(e.contains::<Shoulder>());
         assert_eq!(e.get::<Msaa>(), Some(&Msaa::Sample4));
         assert_eq!(e.get::<DebandDither>(), Some(&DebandDither::Disabled));
         assert!(

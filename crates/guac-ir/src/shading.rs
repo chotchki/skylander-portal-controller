@@ -11,7 +11,8 @@
 //! lanes hand it the remaster's: colours decoded into linear light, tints
 //! and vertex colours as stored, textures as the GPU samples them, and the
 //! directional sum on the lights' stored values raised to 2.2 once it's
-//! added up ([`Scene::light_power`], AG.286). Nothing is clamped on the way
+//! added up ([`Scene::light_power`], AG.286), and twice the vertex colour
+//! raised to the same power (AS.3384). Nothing is clamped on the way
 //! out, so a colour past full reaches the tonemapper as it is (the
 //! remaster-look spec). Vectors are view space, and a directional light is
 //! given by the way it travels.
@@ -298,8 +299,9 @@ pub struct Scene {
     pub replace: Rgba,
     /// The power that takes the directional sum, twice the stored lights
     /// added up, into the working space before it multiplies the colour
-    /// (openspec AG.286): 1 for the spec's arithmetic on stored values, 2.2
-    /// for the remaster's linear light.
+    /// (openspec AG.286), and twice the vertex colour after its doubling
+    /// (AS.3384): 1 for the spec's arithmetic on stored values, 2.2 for the
+    /// remaster's linear light.
     pub light_power: f32,
 }
 
@@ -796,7 +798,11 @@ impl Context<'_> {
         } else {
             rgb(c)
         };
-        let mut lit = scale(mul(base, rgb(self.vertex)), 2.0);
+        // Twice the vertex colour, into the working space after the doubling
+        // (AS.3384, AG.291's rule): (2·vc)^power, half grey staying 1.
+        let power = self.scene.light_power;
+        let vertex = rgb(self.vertex).map(|v| (2.0 * v).max(0.0).powf(power));
+        let mut lit = mul(base, vertex);
         if let Some(spec) = maps.spec_map {
             let sum = lights.iter().fold([0.0; 3], |sum, l| {
                 let r = reflection(l.travel, normal);
@@ -1334,6 +1340,30 @@ mod tests {
         assert_eq!(shaded(&m, &s, &f, &t).colour, [0.4, 0.3, 0.2]);
         m.vertex_colour = true;
         near(&shaded(&m, &s, &f, &t).colour, &[0.2, 0.3, 0.4], 1e-7);
+    }
+
+    /// In linear light twice the vertex colour multiplies at the working
+    /// space's power (AS.3384), as the original's stored product comes out
+    /// in light: half grey stays 1, a quarter darkens to 0.5^2.2 of the
+    /// colour, full brightens to 2^2.2.
+    #[test]
+    fn vertex_colours_go_into_linear_light_after_the_doubling() {
+        let mut m = Material::new();
+        let mut s = Scene::new();
+        unit_tints(&mut m, &mut s);
+        s.light_power = 2.2;
+        m.vertex_colour = true;
+        let c = Flat([0.4, 0.3, 0.2, 1.0]);
+        let t = Textures {
+            colour: Some(&c),
+            ..Default::default()
+        };
+        let f = Fragment {
+            vertex_colour: [0.25, 0.5, 1.0, 1.0],
+            ..frag()
+        };
+        let want = [0.4 * 0.5f32.powf(2.2), 0.3, 0.2 * 2.0f32.powf(2.2)];
+        near(&shaded(&m, &s, &f, &t).colour, &want, 1e-6);
     }
 
     // Directionally lit parts.

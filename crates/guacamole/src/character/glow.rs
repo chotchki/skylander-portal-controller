@@ -237,6 +237,11 @@ impl ExtractComponent<RenderApp> for Glow {
     }
 }
 
+/// The chain's step in the render schedule, which the shoulder runs after
+/// ([`super::shoulder`]).
+#[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GlowChain;
+
 /// Registers [`Glow`] and runs the chain on every camera that has it.
 pub struct GlowPlugin;
 
@@ -260,7 +265,9 @@ impl Plugin for GlowPlugin {
             )
             .add_systems(
                 Core3d,
-                glow.before(tonemapping).in_set(Core3dSystems::PostProcess),
+                glow.before(tonemapping)
+                    .in_set(Core3dSystems::PostProcess)
+                    .in_set(GlowChain),
             );
     }
 
