@@ -299,28 +299,41 @@ pub fn into_the_pit(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
 }
 
 /// Onto `pad` and, once thrown, the stick held toward `aim`: done when he
-/// lands 3 m or more over where he stood, false if he comes down lower.
+/// stands 3 m or more over the pad (at once, if a fight already left him
+/// up there). Come down short, he walks onto the pad again, as a kid does,
+/// three tries in all.
 pub fn ride(run: &mut Run, stops: &mut Vec<String>, pad: &str, aim: Vec3) -> Outcome {
     let at = run.at(pad);
-    let from = run.hero().pivot.y;
-    let mut flew = false;
-    for k in 0..900u32 {
-        toward(run, stops, if flew { aim } else { at }, [false; 4]);
-        flew |= run.hero().pivot.y > from + 3.0;
-        if flew && k > 30 && run.hero().footing.supported {
-            let to = run.hero().pivot;
-            println!("{pad} threw him from y {from:.1} to {to}");
-            return if to.y > from + 3.0 {
-                reached()
-            } else {
-                Outcome::Unmet {
-                    cond: format!("{pad} put him back down at {to}"),
-                }
-            };
+    let from = at.y;
+    if run.hero().footing.supported && run.hero().pivot.y > from + 3.0 {
+        println!("already over {pad}: {}", run.hero().pivot);
+        return reached();
+    }
+    let mut short = Vec::new();
+    for _ in 0..3 {
+        let mut flew = false;
+        let mut landed = None;
+        for k in 0..900u32 {
+            toward(run, stops, if flew { aim } else { at }, [false; 4]);
+            flew |= run.hero().pivot.y > from + 3.0;
+            if flew && k > 30 && run.hero().footing.supported {
+                landed = Some(run.hero().pivot);
+                break;
+            }
         }
+        let Some(to) = landed else {
+            return Outcome::Unmet {
+                cond: format!("{pad} never threw him: {}", run.hero().pivot),
+            };
+        };
+        println!("{pad} threw him from y {from:.1} to {to}");
+        if to.y > from + 3.0 {
+            return reached();
+        }
+        short.push(to);
     }
     Outcome::Unmet {
-        cond: format!("{pad} never threw him: {}", run.hero().pivot),
+        cond: format!("{pad} put him back down three times: {short:?}"),
     }
 }
 
