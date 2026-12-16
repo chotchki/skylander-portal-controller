@@ -4898,12 +4898,17 @@ impl ScriptWorld {
                 );
                 at = end;
                 v = slid;
-                // Stopped where it stood (its cast met something at its
-                // start), it keeps no speed it couldn't use (openspec
-                // AS.3326): the original's bomb resting on a hero reads a
-                // velocity of 0.00, and ours, wedged on him or at a ledge,
-                // kept (-19, -24, -8) ft/s, over the 24 its push needs.
-                if motion.length() > STUCK && (end - a.position).length() <= STUCK {
+                // A roller (move type 2) stopped where it stood (its cast
+                // met something at its start) keeps no speed it couldn't
+                // use (openspec AS.3326): the original's bomb resting on a
+                // hero reads a velocity of 0.00, and ours, wedged on him or
+                // at a ledge, kept (-19, -24, -8) ft/s, over the 24 its push
+                // needs. Rollers only: zeroing every launched solid stopped
+                // 201's arena outro and 205's galleon and street walks.
+                if MoveType::from_value(a.physics.move_type) == MoveType::Unconstrained
+                    && motion.length() > STUCK
+                    && (end - a.position).length() <= STUCK
+                {
                     v = Vec3::ZERO;
                 }
                 // What it touches where it ends up, at rest against it too,
@@ -11987,6 +11992,53 @@ mod fight_tests {
         }
         let to = w.actor(C1).unwrap().position;
         assert!(to.x - held.x > 0.3, "pushed, it rolls on: {held} to {to}");
+    }
+
+    /// openspec AS.3326: the stop is a roller's alone. A launched solid of
+    /// another move type set going into the floor keeps the velocity its
+    /// script gave it, as before the rule (zeroing every one stopped 201's
+    /// arena outro and 205's galleon and street walks).
+    #[test]
+    fn a_launched_solid_not_a_roller_stopped_where_it_stands_keeps_its_speed() {
+        let floor = grid_floor();
+        let mut e = Pit {
+            world: ParryWorld::new(&[floor]).unwrap(),
+            hero: Some(Hero::actor(
+                eruptor_solid(),
+                Vec3::new(-8.0, 0.0, -8.0),
+                0.0,
+            )),
+            bodies: HashMap::new(),
+        };
+        let mut w = world();
+        let mut block = Actor::blank();
+        block.launched = true;
+        block.physics.gravity_acceleration = 60.0;
+        block.physics.gravity_max_speed = 24.0;
+        block.solid = Solid {
+            width: 3.0,
+            length: 3.0,
+            height: 3.0,
+            interacts_with_level_mesh: 1,
+            interacts_with_actors: 1,
+            shape: 3,
+            ..Solid::default()
+        };
+        w.actors.insert(C1, block);
+        for _ in 0..20 {
+            w.advance(STEP, &mut e);
+        }
+        w.set_velocity(C1, Vec3::new(25.0, -15.0, 0.0), &mut e)
+            .unwrap();
+        for _ in 0..30 {
+            w.advance(STEP, &mut e);
+        }
+        let a = w.actor(C1).unwrap();
+        assert!(
+            a.velocity.length() > 20.0,
+            "not a roller, it keeps its script's speed: {}",
+            a.velocity
+        );
     }
 
     /// openspec AS.3144, AS.3326: a roller made into a hero's body (210's bomb
