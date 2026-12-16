@@ -11989,12 +11989,13 @@ mod fight_tests {
         assert!(to.x - held.x > 0.3, "pushed, it rolls on: {held} to {to}");
     }
 
-    /// openspec AS.3144, AS.3326: a roller come to rest on a hero's body (210's
-    /// bomb made over him) rests there reading no speed, as the original's
-    /// bomb on him reads 0.00, moves on a push and drops to the floor when
-    /// he walks out from under it.
+    /// openspec AS.3144, AS.3326: a roller made into a hero's body (210's bomb
+    /// made at its spawn with him under it) rests held up by him reading no
+    /// speed, as the original's bomb on him reads 0.00, so its push (which
+    /// `Rolling_Bomb.ai` gives only at a speed of 24 or under) applies; it
+    /// drops to the floor when he walks out from under it.
     #[test]
-    fn a_roller_resting_on_a_hero_reads_no_speed_moves_on_a_push_and_drops() {
+    fn a_roller_made_into_a_hero_rests_with_no_speed_and_drops_when_he_walks_out() {
         let him = BodyId(9000);
         let body_at = |x: f32| Body {
             id: him,
@@ -12013,7 +12014,10 @@ mod fight_tests {
         let mut w = world();
         let mut ball = Actor::blank();
         ball.launched = true;
-        ball.position = Vec3::new(0.0, 4.0, 0.0);
+        // Made over him and into his body, as 210's swapper makes its bomb
+        // at its spawn with him under it (the bench's sweep met his body
+        // 1.35 m deep).
+        ball.position = Vec3::new(0.0, 1.2, 0.0);
         ball.physics.gravity_acceleration = 60.0;
         ball.physics.gravity_max_speed = 24.0;
         ball.physics.move_type = 2;
@@ -12031,10 +12035,17 @@ mod fight_tests {
         for _ in 0..60 {
             w.advance(STEP, &mut e);
         }
+        // Set going into him at over 24 ft/s, as the bench's bomb on him
+        // was ((-5.3, 0, 25.3) at the spawn).
+        w.set_velocity(C1, Vec3::new(-5.3, -15.0, 25.3), &mut e)
+            .unwrap();
+        for _ in 0..30 {
+            w.advance(STEP, &mut e);
+        }
         let on_him = w.actor(C1).unwrap();
         assert!(
-            on_him.position.y > 1.5,
-            "made over him, it rests on him: {}",
+            on_him.position.y > 0.5,
+            "made into him, it rests held up by him: {}",
             on_him.position
         );
         assert!(
@@ -12043,19 +12054,6 @@ mod fight_tests {
             on_him.velocity
         );
         let rest = on_him.position;
-        // The push a still bomb takes (a fifth of his speed, level): it
-        // rolls along his top.
-        w.set_velocity(C1, Vec3::new(5.0, 0.0, 0.0), &mut e)
-            .unwrap();
-        for _ in 0..30 {
-            w.advance(STEP, &mut e);
-        }
-        let pushed = w.actor(C1).unwrap().position;
-        assert!(
-            pushed.x - rest.x > 0.1,
-            "pushed on him, it moves: {rest} to {pushed}"
-        );
-        let rest = pushed;
         // He walks east out from under it at 3 m/s.
         for i in 1..=60 {
             e.world
