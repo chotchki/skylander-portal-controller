@@ -5509,9 +5509,30 @@ mod tests {
         app.world_mut().write_message(PortalChanged(change));
         until(&mut app, "the level", |a| mode(a) != Mode::Portal);
         test_pad::press(&mut app, pad, GamepadButton::East);
-        until(&mut app, "his scripts", |a| {
-            join(a).as_deref() == Some("joined")
-        });
+        // His body on the start while his join is pending measures nothing
+        // (openspec AS.3420: a hero is in once his minion is).
+        let mut pending = 0;
+        for _ in 0..600 {
+            if join(&app).as_deref() == Some("joined") {
+                break;
+            }
+            let has_body = app
+                .world_mut()
+                .query::<&HeroBody>()
+                .iter(app.world())
+                .next()
+                .is_some();
+            if has_body {
+                pending += 1;
+                assert!(
+                    !active(&app, SMASH_BARREL),
+                    "asleep while his join is pending"
+                );
+            }
+            app.update();
+        }
+        assert_eq!(join(&app).as_deref(), Some("joined"));
+        assert!(pending > 0, "a pending join seen");
         until(&mut app, "the barrel woken by him", |a| {
             active(a, SMASH_BARREL)
         });
