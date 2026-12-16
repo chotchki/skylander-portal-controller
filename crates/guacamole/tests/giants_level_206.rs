@@ -173,7 +173,8 @@ fn level_206s_start_is_on_the_landing_platform() {
 /// `wait for approach` (range 300 ft, the platform 257 ft off) writes 2 on
 /// every step no scene holds, ahead of its 50 ft check, so she overwrites
 /// the opening's 1 as he's set down (a skip hands over before her turn).
-/// No script tells 1 from 2; her write on the load is AS.3420's.
+/// No script tells 1 from 2. Before the opening holds she writes nothing:
+/// she wakes only once he's in (AS.3420).
 #[test]
 #[ignore = "reads the Giants dump"]
 fn level_206s_opening_plays_to_its_end_and_hands_him_over() {
@@ -190,6 +191,68 @@ fn level_206s_opening_plays_to_its_end_and_hands_him_over() {
     walks_on(&mut run, &mut stops);
     assert!(stops.is_empty(), "{stops:#?}");
     println!("load at end: {}", load());
+}
+
+/// The balloonist's greeting as he reaches his path's end.
+const GREETING: &str = "vo_flynn_lvl206_001";
+
+/// openspec AS.3420, AS.3302: from the load, Cali listed (AS.3196) and her
+/// range of 300 ft taking in the platform 257 ft off, the balloonist stands
+/// on his spot through the whole played opening and greets once, after it:
+/// nothing wakes by its range before a hero is in (the bench joins him at
+/// step 2, a step after the opening holds), so she can't write `IGC_State`
+/// in the steps before the opening puts him to sleep. Measured from the
+/// level's start before he was in, she wrote 2 on step 1, he walked 8.7 m
+/// off his spot and greeted under the opening's first shots and again at
+/// its end.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_balloonist_greets_once_after_the_opening() {
+    let mut stops = Vec::new();
+    let (mut run, _) = run_on_level(Mode::Play, LEVEL, setup());
+    let spot = run.at(BALLOONIST);
+    let mut lines = Lines::default();
+    let mut off_spot = 0.0f32;
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+        lines.record(&run);
+        off_spot = off_spot.max(run.at(BALLOONIST).distance(spot));
+    }
+    assert_eq!(
+        global(&run, "IGC_State"),
+        Some(Value::Int(0)),
+        "nothing written before he's in"
+    );
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let o = opening(&mut run, &mut stops, false, &mut |run, _| {
+        lines.record(run);
+        off_spot = off_spot.max(run.at(BALLOONIST).distance(spot));
+    });
+    let ended = o.ended.expect("it ends");
+    println!("off his spot through the opening at most {off_spot:.2} m; over at {ended}");
+    assert!(
+        off_spot < 0.5,
+        "on his spot through the opening: {off_spot}"
+    );
+    for _ in 0..900 {
+        still(&mut run, &mut stops, [false; 4]);
+        lines.record(&run);
+    }
+    let greetings: Vec<u64> = lines
+        .voices
+        .iter()
+        .filter(|v| v.sound == GREETING)
+        .map(|v| v.started)
+        .collect();
+    println!("greetings started at {greetings:?}");
+    assert_eq!(greetings.len(), 1, "once: {greetings:?}");
+    // As the opening ends (its last step sets `IGC_State` 1, a step before
+    // the scene lets go), not under its first shots.
+    assert!(
+        greetings[0] + 5 >= u64::from(ended),
+        "at the opening's end: {greetings:?} against {ended}"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
 }
 
 /// openspec AS.3192: the opening skipped by △ hands him over as its end

@@ -149,7 +149,7 @@ impl StandingProps {
         for p in &self.level.props {
             let actor = self.handles.get(&p.object).and_then(|h| world.actor(*h));
             let stands = match actor {
-                Some(a) => a.active && !a.removed,
+                Some(a) => scripts::prop_stands(a, world.unmeasured(), p.stands(hero)),
                 None => p.stands(hero),
             };
             let body = match (stands, actor) {
@@ -635,7 +635,8 @@ impl Run {
         let pads = self.bench.pads;
         self.world.read_pads(pads);
         self.world.read_pad_rest(self.bench.rest);
-        self.vm.set_activity(&self.world.activity(&mut self.bench));
+        let activity = self.activity();
+        self.vm.set_activity(&activity);
         // The frame's slides and the walk in the original's order, the
         // player loop's slices in their places (openspec AH.59).
         let joined = self.minion.is_some();
@@ -732,7 +733,8 @@ impl Run {
             self.world.read_pads(pads);
             self.world.read_pad_rest(self.bench.rest);
         }
-        self.vm.set_activity(&self.world.activity(&mut self.bench));
+        let activity = self.activity();
+        self.vm.set_activity(&activity);
         let joined = self.minion.is_some();
         let player_loop = self.player_loop.clone();
         let mut stopped = Vec::new();
@@ -1291,6 +1293,17 @@ impl Run {
         self.toy = toy;
         self.load_file = load_file;
         self.join_with(values)
+    }
+
+    /// The activity rule as the TV's step applies it (openspec AS.3420): from
+    /// the heroes once the first is in (joined, or come off since), before
+    /// that from nowhere, every ranged placement asleep for want of him.
+    pub fn activity(&mut self) -> Vec<(Handle, bool)> {
+        if self.minion.is_none() && self.hero == HERO {
+            self.world.activity_at(&[])
+        } else {
+            self.world.activity(&mut self.bench)
+        }
     }
 
     /// The hero set down at `at` (dropped onto what's under it) facing
@@ -2347,9 +2360,11 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
         ids: HashMap::new(),
         props,
     };
-    // The activity rule from where he stands, as the first step's will
-    // (the VM's sleep is that step's to set): a prop stands by its actor.
-    world.activity_at(&[bench.heroes[&HERO].pivot]);
+    // The activity rule as the first step's will (the VM's sleep is that
+    // step's to set): from nowhere before a hero is in (openspec AS.3420),
+    // a prop standing by its actor, or by its range from the start while
+    // its actor sleeps for want of him.
+    world.activity_at(&[]);
     bench.stand_props(&world);
     let next = objects[6].max(HERO) + 1;
     (

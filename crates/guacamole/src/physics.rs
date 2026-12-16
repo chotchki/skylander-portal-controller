@@ -1442,7 +1442,8 @@ mod tests {
             manifest_hash: Sha256([0; 32]),
         };
         let usrdir = dump.join("PS3_GAME/USRDIR");
-        let archive = std::fs::read(levels::archive_path(&usrdir, "level_206")).expect("the archive");
+        let archive =
+            std::fs::read(levels::archive_path(&usrdir, "level_206")).expect("the archive");
         let bld = levels::level_bld(&archive).expect("its level.bld");
         let igz = Igz::parse(&bld).expect("the level parses");
         let collision = levels::collision(&igz, "level_206", identity)
@@ -1520,10 +1521,17 @@ mod tests {
                 apart = apart.max((ours.pivot - twin.pivot).length());
             }
             let moved = Vec3::new(ours.pivot.x - held.x, 0.0, ours.pivot.z - held.z).length();
-            eprintln!("heading {heading}: moved {moved:.2} m to {}, {apart:.1e} m apart", ours.pivot);
+            eprintln!(
+                "heading {heading}: moved {moved:.2} m to {}, {apart:.1e} m apart",
+                ours.pivot
+            );
             assert!(apart < 1e-3, "heading {heading}: {apart} m apart");
             if crosses {
-                assert!(ours.pivot.x > -369.0 && ours.pivot.y > 22.6, "onto the bridge: {}", ours.pivot);
+                assert!(
+                    ours.pivot.x > -369.0 && ours.pivot.y > 22.6,
+                    "onto the bridge: {}",
+                    ours.pivot
+                );
             } else {
                 assert!(moved < 0.5, "held at the post: {moved}");
             }

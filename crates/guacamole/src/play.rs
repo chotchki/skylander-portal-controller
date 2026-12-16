@@ -5445,8 +5445,10 @@ mod tests {
         until(&mut app, "the level and its scripts", |a| {
             level_state(a) == "ready" && a.world().contains_resource::<ScriptRuntime>()
         });
-        // The activity rule from the level's start before he's in: the
-        // barrel 3 m off it awake, the far one 63 m off asleep.
+        // openspec AS.3420: before he's in the activity rule measures from
+        // nowhere, so no ranged placement wakes; the barrel 3 m off the
+        // start still stands (drawn, solid) by its range from there, as a
+        // prop with no actor does, the far one 63 m off doesn't.
         for _ in 0..3 {
             app.update();
         }
@@ -5470,7 +5472,12 @@ mod tests {
                 .unwrap()
                 .active
         };
-        assert!(active(&app, SMASH_BARREL), "from the start, before he's in");
+        assert!(!active(&app, SMASH_BARREL), "asleep before he's in");
+        assert!(
+            props_report(&app).names.contains(&SMASH_BARREL.to_owned()),
+            "its prop stands"
+        );
+        assert!(!props_report(&app).names.contains(&SMASH_FAR.to_owned()));
         assert!(!active(&app, SMASH_FAR), "out of its range");
         // A scripted one out of range sleeps in the VM too: never ticked.
         let asleep = |app: &App, name: &str| {
@@ -5504,6 +5511,9 @@ mod tests {
         test_pad::press(&mut app, pad, GamepadButton::East);
         until(&mut app, "his scripts", |a| {
             join(a).as_deref() == Some("joined")
+        });
+        until(&mut app, "the barrel woken by him", |a| {
+            active(a, SMASH_BARREL)
         });
         let (barrel_obj, barrel) = placed_named(&app, SMASH_BARREL);
         let (setup_obj, _) = placed_named(&app, SMASH_SETUP);

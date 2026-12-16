@@ -1400,6 +1400,9 @@ pub(crate) struct StandingProps {
 /// body's pose are set (whether that body was there to move).
 pub(crate) struct ByActors<'a> {
     pub(crate) actor_of: &'a dyn Fn(u32) -> Option<&'a Actor>,
+    /// No hero in yet: the activity rule measured from nowhere
+    /// ([`ScriptWorld::unmeasured`], openspec AS.3420).
+    pub(crate) unmeasured: bool,
     pub(crate) place: &'a mut dyn FnMut(Entity, Transform),
     pub(crate) pose: &'a mut dyn FnMut(Entity, guac_motion::seam::Pose) -> bool,
 }
@@ -1505,8 +1508,9 @@ impl StandingProps {
                 // entered again, AH.26's Restart chapter).
                 self.report.taken_off.retain(|n| *n != p.name);
             }
+            let unmeasured = by.as_ref().is_some_and(|b| b.unmeasured);
             let stands = match actor {
-                Some(a) => a.active && !a.removed,
+                Some(a) => guacamole::scripts::prop_stands(a, unmeasured, p.stands(at)),
                 None => p.stands(at),
             };
             let shows = stands && actor.is_none_or(props::actor_shows);
@@ -3453,6 +3457,7 @@ pub(crate) fn stand_props(
     };
     let actors = by.is_some().then_some(ByActors {
         actor_of: &actor_of,
+        unmeasured: by.is_some_and(|(w, _)| w.unmeasured()),
         place: &mut place,
         pose: &mut pose,
     });
