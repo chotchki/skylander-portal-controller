@@ -1359,7 +1359,11 @@ fn through_setup_003() -> Vec<Leg> {
         // The bomb leaves him wherever its last push did (stream 5489 at
         // b0bc3e09: by the bomb's spawn, 49 m from the wall, where the group's
         // leg lost its way): a kid walks back down the magnets' line and
-        // through the broken wall to the Chompies.
+        // through the broken wall to the Chompies, by the line he came up
+        // (stream 1 at 47285c53: from the bomb's spawn the planner's line
+        // ran him into something at (205.7, -15.7, -200.0) that held him
+        // 600 steps, AV.410).
+        Leg::reach("back by the bomb post", Place::At(BEFORE_BOMB_POST), 2500),
         Leg::reach(
             "back down the magnets' line",
             Place::At(AMONG_THE_MAGNETS),
