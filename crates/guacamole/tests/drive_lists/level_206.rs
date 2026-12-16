@@ -1922,3 +1922,156 @@ fn level_206s_third_fight_beaten_then_a_second_figure_wins_it() {
     assert!(run.vm.removed(run.placement(SETUP_003)), "its set off");
     assert!(stops.is_empty(), "{stops:#?}");
 }
+
+/// The first lock, by the island past Setup_003.
+const FIRST_LOCK: &str = "Lock_Template_first";
+
+/// openspec AS.3296: past Setup_003 on a run that plays lock puzzles (as a
+/// `played-lock-puzzles` build does, with the locks that build lists): the
+/// Chompy machine beaten, Cali marks the locks live and plays her scene;
+/// the first lock, walked up to and talked to by △, puts up its own board
+/// (`LockPuzzle_00_1st`), which its fewest turns posted as a pad posts them
+/// win; the lock reads the win and bursts. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_first_lock_played_past_the_third_fight() {
+    let test = "drive_lists::level_206s_first_lock_played_past_the_third_fight";
+    let locks: &'static [&'static str] = Box::leak(
+        guacamole::lock_puzzle::listed(LEVEL)
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    );
+    assert_eq!(locks, [FIRST_LOCK]);
+    let mut stops = Vec::new();
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL,
+        Setup {
+            placements: locks,
+            ..setup()
+        },
+    );
+    run.world.lock_puzzles.play();
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    legs.extend(the_third_fight());
+    driven(&mut run, &mut stops, test, &legs);
+    // Cali's turn: the locks live, her scene, the hand back.
+    let inactive = |run: &Run| {
+        let g = run.vm.program().global_named("Puzzle_Locks_Inactive")?;
+        run.vm.global_peek(g).map(|v| run.vm.value(v))
+    };
+    assert_eq!(inactive(&run), Some(Value::Int(1)), "inactive till now");
+    let mut scenes: Vec<(u32, String)> = Vec::new();
+    let from = run.steps;
+    while run.steps < from + 3000 {
+        still(&mut run, &mut stops, [false; 4]);
+        if let Some(n) = cutscene_name(&run)
+            && scenes.last().map(|(_, s)| s) != Some(&n)
+        {
+            scenes.push((run.steps, n));
+        }
+        if inactive(&run) == Some(Value::Int(0))
+            && cutscene_name(&run).is_none()
+            && !guacamole::anchors::scene_holds(&run.vm)
+            && run.steps > from + 60
+        {
+            break;
+        }
+    }
+    println!(
+        "after the machine: scenes {scenes:?}, live at step {}",
+        run.steps
+    );
+    assert_eq!(inactive(&run), Some(Value::Int(0)), "the locks live");
+    assert_eq!(scenes.len(), 1, "Cali's scene over the fields: {scenes:?}");
+    // Up to the lock: its pedestal stands solid, about 2.7 m off is as
+    // near as he gets.
+    let lock_at = run.at(FIRST_LOCK);
+    for _ in 0..1500u32 {
+        if flat(run.hero().pivot, lock_at) < 3.0 {
+            break;
+        }
+        toward(&mut run, &mut stops, lock_at, [false; 4]);
+    }
+    let near = flat(run.hero().pivot, lock_at);
+    println!("by the lock {near:.2} m off at {}", run.hero().pivot);
+    // Talked to: △ and the bottom face in turn every 20 steps till the
+    // board is up.
+    let lock = run.placed(FIRST_LOCK).0;
+    let mut up = None;
+    for k in 0..900u32 {
+        run.bench.view = (lock_at.x - run.hero().pivot.x)
+            .atan2(lock_at.z - run.hero().pivot.z)
+            .to_degrees();
+        run.bench.hold_view = true;
+        let press = match k % 40 {
+            0 => [false, false, false, true],
+            20 => [true, false, false, false],
+            _ => [false; 4],
+        };
+        step(&mut run, &mut stops, Stick::new(0.0, 0.0), press);
+        if run
+            .world
+            .lock_puzzles
+            .live
+            .as_ref()
+            .is_some_and(|l| l.puzzle.is_some() && l.lock == Some(lock))
+        {
+            up = Some(run.steps);
+            break;
+        }
+    }
+    run.bench.hold_view = false;
+    assert!(up.is_some(), "its board up, {near:.2} m off");
+    let (name, way) = {
+        let live = run.world.lock_puzzles.live.as_ref().unwrap();
+        let way = live
+            .puzzle
+            .as_ref()
+            .unwrap()
+            .solve()
+            .expect("the board wins");
+        (live.name.clone(), way)
+    };
+    println!(
+        "its board {name:?} up at {up:?}, won in {} turns: {way:?}",
+        way.len()
+    );
+    assert_eq!(name.as_deref(), Some("LockPuzzle_00_1st"), "its own board");
+    for t in &way {
+        let x = if *t == guacamole::lock_rules::Turn::Right {
+            1.0
+        } else {
+            -1.0
+        };
+        for _ in 0..8 {
+            step(&mut run, &mut stops, Stick::new(x, 0.0), [false; 4]);
+        }
+        for _ in 0..8 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    let mut burst = None;
+    for _ in 0..900u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if run.vm.removed(run.placement(FIRST_LOCK)) {
+            burst = Some(run.steps);
+            break;
+        }
+    }
+    println!(
+        "ends {:?}, the lock burst at {burst:?}",
+        run.world.lock_puzzles.ends
+    );
+    assert_eq!(
+        run.world.lock_puzzles.ends.last(),
+        Some(&guacamole::lock_puzzle::WON)
+    );
+    assert!(burst.is_some(), "the lock burst");
+    assert!(stops.is_empty(), "{stops:#?}");
+}

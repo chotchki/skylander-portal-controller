@@ -59,8 +59,10 @@ pub const NOTICE_STEPS: u32 = 240;
 /// with its casing: the fence lock by Setup_008, `Lock_Template_6`, whose
 /// win sets the walkway's fence hopping and turns the vault ring, and the
 /// vault's own, `Lock_Template_7`, whose win ends the level; the run reads
-/// their boards as `LP_209_Medium_2` and `LP_209_Medium_Hard_2`).
-pub const LISTED: [(&str, &str); 10] = [
+/// their boards as `LP_209_Medium_2` and `LP_209_Medium_Hard_2`); level
+/// 206's first, `LockPuzzle_00_1st`, by the island past Setup_003, live
+/// once the Chompy machine is beaten, AS.3296).
+pub const LISTED: [(&str, &str); 11] = [
     ("level_hub_2_stage_1", "PuzzleLock"),
     ("level_203_the_machine", "Lock_Template_control_room"),
     ("level_209_giantrobot", "Lock_Template_2"),
@@ -71,6 +73,7 @@ pub const LISTED: [(&str, &str); 10] = [
     ("level_209_giantrobot", "Lock_Casing03"),
     ("level_209_giantrobot", "Lock_Template_7"),
     ("level_209_giantrobot", "Lock_Casing04"),
+    ("level_206", "Lock_Template_first"),
 ];
 
 /// The placements [`LISTED`] for `level`.

@@ -42,6 +42,11 @@
 //!   yard's six fire Chompies. All of `Setup_003_Enemies` gone, the Chompy
 //!   machine jumps up onto the island (`206_IGC_Chompy_Bot`, its reveal),
 //!   and once it's beaten the controller takes itself off.
+//! - **The first lock** (`Lock_Template_first`, on
+//!   [`crate::lock_puzzle::LISTED`]). The balloonist's first-time set-up
+//!   marks the locks inactive; once the Chompy machine is beaten Cali by the
+//!   dynamite wall marks them live, resets Setup_004 and, while the lock
+//!   stands, pans to it.
 
 use crate::scripts::Encounter;
 
@@ -191,10 +196,20 @@ pub const WAY_3: Encounter = Encounter {
     steered: &[],
 };
 
-/// [`SETUP_3`] on 206 alone.
+/// What Cali by the dynamite wall wakes once the Chompy machine is beaten
+/// (openspec AS.3295): her scene over the fields past the wall, and the
+/// camera that frames the first lock while a player is within 30 ft of it
+/// (it takes itself off once the lock is gone).
+pub const FIELDS: [&str; 2] = ["206_IGC_Artillery_Fields", "HotSpot_13-46"];
+
+/// [`SETUP_3`] and [`FIELDS`] on 206 alone.
 pub fn third_fight(level: &str) -> impl Iterator<Item = &'static str> {
     let on = level == LEVEL;
-    SETUP_3.iter().copied().filter(move |_| on)
+    SETUP_3
+        .iter()
+        .chain(FIELDS.iter())
+        .copied()
+        .filter(move |_| on)
 }
 
 /// [`SETUP_2`] and [`FURNACE`] on 206 alone.
@@ -693,8 +708,8 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
     },
     crate::off_list::Excused {
         what: "Lock_Template_first",
-        why: "a lock, a side way",
-        owner: "AS.3199",
+        why: "played with the lock feature",
+        owner: "AS.1690",
     },
     crate::off_list::Excused {
         what: "Lock_Template_third",
@@ -764,7 +779,10 @@ mod tests {
         );
         assert_eq!(dynamite_wall(LEVEL).collect::<Vec<_>>(), DYNAMITE_WALL);
         assert_eq!(own_scripts(LEVEL).collect::<Vec<_>>(), DYNAMITE_SCRIPTS);
-        assert_eq!(third_fight(LEVEL).collect::<Vec<_>>(), SETUP_3);
+        assert_eq!(
+            third_fight(LEVEL).collect::<Vec<_>>(),
+            [SETUP_3.as_slice(), &FIELDS].concat()
+        );
         // 203's riveter Trolls make the same shots and mines under the same
         // names: 206's list never reaches 203's.
         assert!(crate::scripts::encounters(LEVEL).any(|e| *e == WAY_3));
