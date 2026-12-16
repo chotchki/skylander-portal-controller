@@ -299,6 +299,51 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         why: "a sound override",
         owner: "AS.2849",
     },
+    crate::off_list::Excused {
+        what: "Double_Cave_ONEOFF",
+        why: "the cave behind the line's wall: its own controller, unread",
+        owner: "AS.3352",
+    },
+    crate::off_list::Excused {
+        what: "Wilikin_Willow_Cave",
+        why: "the cave's villager, unread",
+        owner: "AS.3352",
+    },
+    crate::off_list::Excused {
+        what: "UpgradeWheelPickup_Loot(2)",
+        why: "the cave's upgrade pickup, unread",
+        owner: "AS.3352",
+    },
+    crate::off_list::Excused {
+        what: "Bullet Emitter(1)",
+        why: "one of the cave's six bullet emitters, unread",
+        owner: "AS.3352",
+    },
+    crate::off_list::Excused {
+        what: "Bullet Emitter(2)",
+        why: "one of the cave's six bullet emitters, unread",
+        owner: "AS.3352",
+    },
+    crate::off_list::Excused {
+        what: "Bullet Emitter(3)",
+        why: "one of the cave's six bullet emitters, unread",
+        owner: "AS.3352",
+    },
+    crate::off_list::Excused {
+        what: "Bullet Emitter(4)",
+        why: "one of the cave's six bullet emitters, unread",
+        owner: "AS.3352",
+    },
+    crate::off_list::Excused {
+        what: "Bullet Emitter(5)",
+        why: "one of the cave's six bullet emitters, unread",
+        owner: "AS.3352",
+    },
+    crate::off_list::Excused {
+        what: "Bullet Emitter(6)",
+        why: "one of the cave's six bullet emitters, unread",
+        owner: "AS.3352",
+    },
 ];
 
 #[cfg(test)]

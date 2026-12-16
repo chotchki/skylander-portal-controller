@@ -11991,10 +11991,10 @@ mod fight_tests {
 
     /// openspec AS.3144, AS.3326: a roller come to rest on a hero's body (210's
     /// bomb made over him) rests there reading no speed, as the original's
-    /// bomb on him reads 0.00, and drops beside him to the floor when he
-    /// walks out from under it.
+    /// bomb on him reads 0.00, moves on a push and drops to the floor when
+    /// he walks out from under it.
     #[test]
-    fn a_roller_resting_on_a_hero_reads_no_speed_and_drops_when_he_walks_out() {
+    fn a_roller_resting_on_a_hero_reads_no_speed_moves_on_a_push_and_drops() {
         let him = BodyId(9000);
         let body_at = |x: f32| Body {
             id: him,
@@ -12043,6 +12043,19 @@ mod fight_tests {
             on_him.velocity
         );
         let rest = on_him.position;
+        // The push a still bomb takes (a fifth of his speed, level): it
+        // rolls along his top.
+        w.set_velocity(C1, Vec3::new(5.0, 0.0, 0.0), &mut e)
+            .unwrap();
+        for _ in 0..30 {
+            w.advance(STEP, &mut e);
+        }
+        let pushed = w.actor(C1).unwrap().position;
+        assert!(
+            pushed.x - rest.x > 0.1,
+            "pushed on him, it moves: {rest} to {pushed}"
+        );
+        let rest = pushed;
         // He walks east out from under it at 3 m/s.
         for i in 1..=60 {
             e.world

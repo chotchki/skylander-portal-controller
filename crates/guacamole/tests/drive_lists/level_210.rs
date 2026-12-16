@@ -1648,6 +1648,61 @@ fn level_210s_second_group_small_figure_mashing() {
     );
 }
 
+/// Outside the line wall's doorway, where both of the cave's controllers
+/// (`Interior_controller_DoubleCave` and `(1)`) set a hero coming out: their
+/// first waypoints, (212.8, -15.5, -173.7) and (212.9, -15.5, -172.7).
+const OUT_OF_THE_CAVE: Vec3 = Vec3::new(212.8, -15.5, -173.7);
+/// Inside the cave: where the doorway's controller sets him (its second
+/// waypoint) and its exit box (its third, the same for both controllers).
+const IN_THE_CAVE: Vec3 = Vec3::new(-160.5, -8.4, 212.9);
+const CAVE_EXIT: Vec3 = Vec3::new(-172.3, -8.4, 213.0);
+
+/// openspec AS.3327: the cave behind the line's wall, in and out. Once the
+/// first bomb has burst the wall, he walks east into the doorway, is set
+/// inside, walks west to the exit box and is set back outside the doorway,
+/// on the bomb's side of it. The seed is the run's stream
+/// (`GUAC_TEST_STREAM`, else 5489). Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_cave_takes_him_in_and_out_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210's cave in and out",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_cave_takes_him_in_and_out_driven",
+        seed,
+    };
+    let mut legs = bomb_through_the_walls();
+    legs.extend([
+        Leg::reach("before the doorway", Place::At(OUT_OF_THE_CAVE), 1500),
+        Leg::new(
+            "into the cave",
+            Goal::Lean {
+                toward: Place::At(Vec3::new(224.0, -15.5, -173.7)),
+                until: Cond::HeroNear(Place::At(IN_THE_CAVE), 6.0),
+            },
+            900,
+        ),
+        Leg::new(
+            "out by its exit",
+            Goal::Lean {
+                toward: Place::At(CAVE_EXIT),
+                until: Cond::HeroNear(Place::At(OUT_OF_THE_CAVE), 4.0),
+            },
+            900,
+        ),
+    ]);
+    let mut stops = Vec::new();
+    UP_TO_THE_LINE.set(true);
+    let (run, _session, report) = driven_on(setup(), policy_210(), &mut stops, &named, &legs);
+    for leg in &report.legs {
+        println!("leg {} steps {} {:?}", leg.name, leg.steps, leg.outcome);
+    }
+    println!("hero at {}", run.hero().pivot);
+    assert_passed(&report, &named, &run);
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
 /// openspec AS.2948: past Setup_002 on the test driver, to the bomb by the
 /// way the zone switches leave: Setup_002's fence broken, real by its post,
 /// Setup_003's first trigger woken, flat by the bomb post and the bomb
