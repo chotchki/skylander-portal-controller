@@ -530,7 +530,12 @@
 //!   own STARTUP finds `communicate range` with filter 1 and gets its
 //!   script's default, 10, as the live game holds it, where its script
 //!   declares the local; the original's other branch for filter 1 is for a
-//!   name holding a pattern, which no filter-1 name on the disc does). 2
+//!   name holding a pattern, which no filter-1 name on the disc does). A
+//!   sleeper's list goes with its declared locals, as a reset's does
+//!   (openspec AS.3476): woken, it has none until that STARTUP's tick is
+//!   done again, while a tag or a variable another script made on it is
+//!   still found there (level 206's troll read its declared 0 off a kept
+//!   list for its notice range, where its first start took 50). 2
 //!   finds or makes, 3
 //!   finds and takes it off; the variable is the op's result as a path
 //!   element. A placement's variables are kept by name and container
