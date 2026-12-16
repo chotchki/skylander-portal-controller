@@ -34,6 +34,14 @@
 //!   clears the first stretch's sets (the castle wall, Setup_001, 002 and 004,
 //!   the pod, the balloonist), resets Setup_003's and plays her scene; the
 //!   plunger by her, talked to, blows the wall east open.
+//! - **The third fight** ([`SETUP_3`], [`WAY_3`]). A player in
+//!   `Setup_003_Trigger(1)` past the dynamite wall brings the riveter Troll
+//!   on the tower round to him and plays his reveal (`206_IGC_Troll_BFG`);
+//!   three trolls run at him while three more take their places, then with
+//!   the first three gone the riveter jumps down and the rest come with the
+//!   yard's six fire Chompies. All of `Setup_003_Enemies` gone, the Chompy
+//!   machine jumps up onto the island (`206_IGC_Chompy_Bot`, its reveal),
+//!   and once it's beaten the controller takes itself off.
 
 use crate::scripts::Encounter;
 
@@ -135,6 +143,59 @@ pub const FURNACE_FOES: Encounter = Encounter {
     clones: &["Enemy_Chompy_Fire"],
     steered: &[],
 };
+
+/// The fight past the dynamite wall (openspec AS.3295): its controller, and
+/// what its foes make that runs a script, clones under their templates'
+/// names. The riveter Troll's shot and mine, as 203's. The Chompy machine's
+/// two shots (a plain one and one carrying a live Chompy), the effect each
+/// leaves where it lands, the Chompy a live one lets out and the ones its
+/// barrel drops, and at its end its streamers and the three parts it
+/// throws (barrel, foot, head).
+pub const SETUP_3: [&str; 12] = [
+    "Setup_003_Controller",
+    "Troll_BFG_Bullet",
+    "Troll_BFG_Mine",
+    "ChompyBot_Bullet",
+    "ChompyBot_Bullet_LiveChompy",
+    "ChompyBot_ProjectileSpawnedActor",
+    "ChompyBot_Chompy_SpawnedBullet",
+    "Enemy_Chompy",
+    "ChompyBot_Streamer",
+    "ChompyBot_Part_Barrel",
+    "ChompyBot_Part_Foot",
+    "ChompyBot_Part_Head",
+];
+
+/// Setup_003's foes, walked: the three trolls its trigger sends first, the
+/// three it brings up behind them, the riveter on the tower, the six fire
+/// Chompies in the yard and the Chompy machine its last scene reveals.
+pub const WAY_3: Encounter = Encounter {
+    level: LEVEL,
+    placements: &[
+        "Enemy_Troll_Near(20)",
+        "Enemy_Troll_Near(35)",
+        "Enemy_Troll_Near(40)",
+        "Enemy_Troll_Near(50)",
+        "Enemy_Troll_Near(60)",
+        "Enemy_Troll_Near(70)",
+        "Enemy_Troll_BFG(1)",
+        "ChompyBot_Chompy_SpawnedBullet(43)",
+        "ChompyBot_Chompy_SpawnedBullet(44)",
+        "ChompyBot_Chompy_SpawnedBullet(45)",
+        "ChompyBot_Chompy_SpawnedBullet(46)",
+        "ChompyBot_Chompy_SpawnedBullet(47)",
+        "ChompyBot_Chompy_SpawnedBullet(48)",
+        "Enemy_ChompyBot9000(1)",
+    ],
+    clones: &["ChompyBot_Chompy_SpawnedBullet", "Enemy_Chompy"],
+    steered: &[],
+};
+
+/// [`SETUP_3`] on 206 alone.
+pub fn third_fight(level: &str) -> impl Iterator<Item = &'static str> {
+    let on = level == LEVEL;
+    SETUP_3.iter().copied().filter(move |_| on)
+}
 
 /// [`SETUP_2`] and [`FURNACE`] on 206 alone.
 pub fn pit_fight(level: &str) -> impl Iterator<Item = &'static str> {
@@ -666,16 +727,6 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
         owner: "AS.3198",
     },
     crate::off_list::Excused {
-        what: "Enemy_ChompyBot9000(1)",
-        why: "the boss, which a beaten troll's death reaches",
-        owner: "AS.3198",
-    },
-    crate::off_list::Excused {
-        what: "Enemy_Troll_BFG(1)",
-        why: "a troll past the dynamite wall, which a beaten troll's death reaches",
-        owner: "AS.3197",
-    },
-    crate::off_list::Excused {
         what: "Enemy_Troll_BFG(2)",
         why: "a troll past the dynamite wall, which a beaten troll's death reaches",
         owner: "AS.3197",
@@ -713,12 +764,19 @@ mod tests {
         );
         assert_eq!(dynamite_wall(LEVEL).collect::<Vec<_>>(), DYNAMITE_WALL);
         assert_eq!(own_scripts(LEVEL).collect::<Vec<_>>(), DYNAMITE_SCRIPTS);
+        assert_eq!(third_fight(LEVEL).collect::<Vec<_>>(), SETUP_3);
+        // 203's riveter Trolls make the same shots and mines under the same
+        // names: 206's list never reaches 203's.
+        assert!(crate::scripts::encounters(LEVEL).any(|e| *e == WAY_3));
         for other in [crate::level_210::LEVEL, "level_214_tutotial_2", "level_201"] {
             assert_eq!(opening(other).count(), 0, "{other}");
             assert_eq!(first_stretch(other).count(), 0, "{other}");
             assert_eq!(pit_fight(other).count(), 0, "{other}");
             assert_eq!(dynamite_wall(other).count(), 0, "{other}");
             assert_eq!(own_scripts(other).count(), 0, "{other}");
+            assert_eq!(third_fight(other).count(), 0, "{other}");
         }
+        assert_eq!(third_fight(crate::level_203::LEVEL).count(), 0);
+        assert!(!crate::scripts::encounters(crate::level_203::LEVEL).any(|e| *e == WAY_3));
     }
 }

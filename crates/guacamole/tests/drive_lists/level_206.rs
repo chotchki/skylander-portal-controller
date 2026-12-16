@@ -1464,3 +1464,461 @@ fn level_206s_giant_throws_the_statue_at_the_castle_wall() {
     );
     assert!(stops.is_empty(), "{stops:#?}");
 }
+
+/// Setup_003's controller past the dynamite wall.
+const SETUP_003: &str = "Setup_003_Controller";
+
+/// Setup_003's foes, by name.
+pub fn setup_003_foes() -> Vec<String> {
+    guacamole::level_206::WAY_3
+        .placements
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
+/// Past the dynamite wall: Setup_003's trigger, its scenes and its foes
+/// beaten, the controller off.
+pub fn the_third_fight() -> Vec<Leg> {
+    vec![Leg::new(
+        "Setup_003",
+        Goal::EndGroup {
+            set: None,
+            members: setup_003_foes(),
+            except: Vec::new(),
+            until: Some(Cond::removed(SETUP_003)),
+            home: None,
+        },
+        20000,
+    )]
+}
+
+/// openspec AS.3295: level 206 from its start through Setup_003 on the test
+/// driver. The seed is the run's stream (`GUAC_TEST_STREAM`, else 5489). At
+/// the end every foe of it is beaten and its controller off, nothing reached
+/// off the list and nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_third_fight_driven() {
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    legs.extend(the_third_fight());
+    driven(
+        &mut run,
+        &mut stops,
+        "drive_lists::level_206s_third_fight_driven",
+        &legs,
+    );
+    for foe in guacamole::level_206::WAY_3.placements {
+        assert!(run.vm.removed(run.placement(foe)), "{foe} beaten");
+    }
+    assert!(run.vm.removed(run.placement(SETUP_003)), "its set off");
+    assert!(
+        off_list_clean(&run),
+        "{:#?}",
+        guacamole::off_list::lines(&run.vm, LEVEL)
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// One scene seen on a run: its name, the steps it started and ended, and
+/// where the riveter Troll and the Chompy machine stood as it ended.
+#[derive(Debug)]
+struct Seen {
+    name: String,
+    from: u32,
+    to: u32,
+    /// Whether the foe's card came up while it held.
+    card: bool,
+    after: Vec<(String, Option<Vec3>)>,
+    /// The same 100 steps on.
+    later: Vec<(String, Option<Vec3>)>,
+}
+
+/// The two foes the scenes past the dynamite wall move.
+const REVEALED: [&str; 2] = ["Enemy_Troll_BFG(1)", "Enemy_ChompyBot9000(1)"];
+
+/// Where `name` stands, while it isn't taken off.
+fn standing_at(run: &Run, name: &str) -> Option<Vec3> {
+    let (h, _) = run.placed(name);
+    if run.vm.removed(run.placement(name)) {
+        return None;
+    }
+    run.world.actor(h).map(|a| a.position)
+}
+
+/// The whole way through Setup_003 on the run's stream, each scene from
+/// the dynamite wall on watched, or skipped by △ tapped every 20 steps
+/// while it holds when `skip`. Returns the run and each scene seen past
+/// the dynamite wall.
+fn third_fight_scenes(stops: &mut Vec<String>, skip: bool, test: &'static str) -> (Run, Vec<Seen>) {
+    let mut run = joined_206(stops);
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    let past = legs.len();
+    legs.extend(the_third_fight());
+    let named = Named {
+        list: "206 through Setup_003",
+        suite: "giants_level_206",
+        test,
+        seed: stream_seed(None),
+    };
+    let mut seen: Vec<Seen> = Vec::new();
+    let mut open: Option<(String, u32, bool)> = None;
+    let mut wall_off = false;
+    let report = play_with(
+        &mut run,
+        stops,
+        &named,
+        &legs,
+        policy_206(),
+        &mut |piece, run, stops| pieces(piece, run, stops, false),
+        &mut |run, _| {
+            wall_off |= run.vm.removed(run.placement(DYNAMITE_WALL))
+                && flat(run.hero().pivot, SETUP_003_TRIGGER) < 40.0;
+            let now = cutscene_name(run);
+            if let Some((name, from, card)) = open.take() {
+                let card =
+                    card || guacamole::announcements::enemy_card(&run.vm, &run.world).is_some();
+                if now.as_deref() == Some(name.as_str()) {
+                    open = Some((name, from, card));
+                } else {
+                    let after = REVEALED
+                        .iter()
+                        .map(|f| ((*f).to_owned(), standing_at(run, f)))
+                        .collect();
+                    seen.push(Seen {
+                        name,
+                        from,
+                        to: run.steps,
+                        card,
+                        after,
+                        later: Vec::new(),
+                    });
+                }
+            }
+            for s in seen.iter_mut() {
+                if run.steps == s.to + 100 {
+                    s.later = REVEALED
+                        .iter()
+                        .map(|f| ((*f).to_owned(), standing_at(run, f)))
+                        .collect();
+                }
+            }
+            if open.is_none()
+                && wall_off
+                && let Some(n) = now
+            {
+                open = Some((n, run.steps, false));
+            }
+            if skip && open.is_some() && run.steps % 20 == 10 {
+                run.bench.pads[0].actions[3] = true;
+            }
+        },
+    );
+    assert!(past > 0);
+    assert_passed(&report, &named, &run);
+    (run, seen)
+}
+
+/// openspec AS.3295: Setup_003's two reveals past the dynamite wall,
+/// watched: the riveter Troll's as the trigger is reached, then the Chompy
+/// machine's once the trolls and Chompies are gone; both foes beaten after
+/// and the controller off. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_third_fight_scenes_watched() {
+    let mut stops = Vec::new();
+    let (run, seen) = third_fight_scenes(
+        &mut stops,
+        false,
+        "drive_lists::level_206s_third_fight_scenes_watched",
+    );
+    for s in &seen {
+        println!(
+            "{} {}..{} ({} steps, card {}) {:?} then {:?}",
+            s.name,
+            s.from,
+            s.to,
+            s.to - s.from,
+            s.card,
+            s.after,
+            s.later
+        );
+        assert!(s.to - s.from > 150, "{} watched whole", s.name);
+    }
+    let names: Vec<&str> = seen.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["206_IGC_Troll_BFG", "206_IGC_Chompy_Bot"]);
+    assert!(run.vm.removed(run.placement(SETUP_003)), "its set off");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// openspec AS.3295: the same two reveals skipped by △: each ends sooner
+/// than watched, the fight goes on to its end the same.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_third_fight_scenes_skipped() {
+    let mut stops = Vec::new();
+    let (run, seen) = third_fight_scenes(
+        &mut stops,
+        true,
+        "drive_lists::level_206s_third_fight_scenes_skipped",
+    );
+    for s in &seen {
+        println!(
+            "{} {}..{} ({} steps, card {}) {:?} then {:?}",
+            s.name,
+            s.from,
+            s.to,
+            s.to - s.from,
+            s.card,
+            s.after,
+            s.later
+        );
+        assert!(s.to - s.from < 120, "{} skipped", s.name);
+    }
+    let names: Vec<&str> = seen.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["206_IGC_Troll_BFG", "206_IGC_Chompy_Bot"]);
+    assert!(run.vm.removed(run.placement(SETUP_003)), "its set off");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// Setup_003's foes standing.
+fn third_foes_up(run: &Run) -> usize {
+    guacamole::level_206::WAY_3
+        .placements
+        .iter()
+        .filter(|n| !run.vm.removed(run.placement(n)))
+        .count()
+}
+
+/// openspec AS.3295: a kid's Setup_003, unfed, from its trigger past the
+/// dynamite wall (the way there driven on Eruptor, `character` put on just
+/// after). A driven kid is the driver's leg; a mash-only kid stands at the
+/// trigger mashing South two steps in four. Ends won (the controller off),
+/// died (his health out) or, a mash kid only, held at the cap.
+fn setup_003_bout(character: Option<Character>, mash: bool, seed: u32, test: &'static str) -> Bout {
+    let mut stops = Vec::new();
+    let with = Setup {
+        spare: character,
+        stream: Some(seed),
+        ..setup()
+    };
+    let mut run = joined_206_with(&mut stops, with);
+    let named = Named {
+        list: "206 to Setup_003",
+        suite: "giants_level_206",
+        test,
+        seed,
+    };
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    let report = play(
+        &mut run,
+        &mut stops,
+        &named,
+        &legs,
+        policy_206(),
+        &mut |piece, run, stops| pieces(piece, run, stops, false),
+    );
+    assert_passed(&report, &named, &run);
+    if character.is_some() {
+        run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..60 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    let start = run.health();
+    let dead = |run: &Run| run.health().is_none_or(|h| h <= 0.0);
+    let over = |run: &Run| run.vm.removed(run.placement(SETUP_003));
+    let mut steps = 0u32;
+    if mash {
+        for k in 0..2 * MASH_CAP {
+            if dead(&run) || over(&run) {
+                break;
+            }
+            step(
+                &mut run,
+                &mut stops,
+                Stick::new(0.0, 0.0),
+                [k % 4 < 2, false, false, false],
+            );
+            steps += 1;
+        }
+    } else {
+        let report = play(
+            &mut run,
+            &mut stops,
+            &named,
+            &the_third_fight(),
+            policy_206(),
+            &mut |piece, run, stops| pieces(piece, run, stops, false),
+        );
+        if let Some(l) = report.leg("Setup_003") {
+            println!("{test} {seed}: {:?}, fought {}", l.outcome, l.fought.len());
+            steps += l.steps;
+        }
+    }
+    let died = dead(&run);
+    let won = !died && over(&run);
+    for f in guacamole::level_206::WAY_3.placements {
+        if !run.vm.removed(run.placement(f)) {
+            println!(
+                "{test} {seed}: up {f} at {:?} in {:?}",
+                standing_at(&run, f),
+                run.vm.behaviour(run.placement(f))
+            );
+        }
+    }
+    println!(
+        "{test} {seed}: foes up {}, the controller in {:?}, him at {}",
+        third_foes_up(&run),
+        run.vm.behaviour(run.placement(SETUP_003)),
+        run.hero().pivot
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    Bout {
+        seed,
+        won,
+        died,
+        start,
+        left: run.health(),
+        steps,
+    }
+}
+
+/// One kind of kid's Setup_003 on every stream, printed, each ending won,
+/// dead or (a mash kid only) held at the mash's cap with foes up.
+fn setup_003_kids(character: Option<Character>, mash: bool, test: &'static str) {
+    let bouts: Vec<Bout> = BOUT_STREAMS
+        .iter()
+        .map(|&seed| setup_003_bout(character, mash, seed, test))
+        .collect();
+    for b in &bouts {
+        let ended = if b.won {
+            "won"
+        } else if b.died {
+            "died"
+        } else {
+            "held, foes up"
+        };
+        println!(
+            "{test}: stream {} {ended} after {} steps, health {:?} -> {:?}",
+            b.seed, b.steps, b.start, b.left
+        );
+        assert!(
+            b.won || b.died || mash,
+            "a driven bout neither won nor died: {b:?}"
+        );
+    }
+    println!(
+        "{test}: {} won, {} died, {} held of {}",
+        bouts.iter().filter(|b| b.won).count(),
+        bouts.iter().filter(|b| b.died).count(),
+        bouts.iter().filter(|b| !b.won && !b.died).count(),
+        bouts.len()
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_setup_003_eruptor_driven() {
+    setup_003_kids(
+        None,
+        false,
+        "drive_lists::level_206s_setup_003_eruptor_driven",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_setup_003_eruptor_mashing() {
+    setup_003_kids(
+        None,
+        true,
+        "drive_lists::level_206s_setup_003_eruptor_mashing",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_setup_003_small_figure_driven() {
+    setup_003_kids(
+        Some(CYNDER),
+        false,
+        "drive_lists::level_206s_setup_003_small_figure_driven",
+    );
+}
+
+/// openspec AS.3295: beaten in Setup_003 with its first trolls on him (his
+/// health set to 0 once they're in battle), the fight stays on; the next
+/// figure put down comes in where he fell, meets the foes still up and
+/// wins it fed, the controller off.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_third_fight_beaten_then_a_second_figure_wins_it() {
+    let test = "drive_lists::level_206s_third_fight_beaten_then_a_second_figure_wins_it";
+    let mut stops = Vec::new();
+    let with = Setup {
+        spare: Some(CYNDER),
+        ..setup()
+    };
+    let mut run = joined_206_with(&mut stops, with);
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    driven(&mut run, &mut stops, test, &legs);
+    let mut battle = None;
+    for _ in 0..2000 {
+        still(&mut run, &mut stops, [false; 4]);
+        if run.vm.behaviour(run.placement("Enemy_Troll_Near(20)")) == Some("battle") {
+            battle = Some(run.steps);
+            break;
+        }
+    }
+    assert!(battle.is_some(), "the first trolls in battle");
+    let up = third_foes_up(&run);
+    set_health(&mut run, 0.0);
+    for _ in 0..400 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let fell = run.hero().pivot;
+    let held = run
+        .vm
+        .behaviour(run.placement(SETUP_003))
+        .map(str::to_owned);
+    assert!(!run.vm.removed(run.placement(SETUP_003)), "the fight on");
+    run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!(
+        "beaten at step {battle:?} with {up} up; the controller in {held:?}; in at {} from {fell}, health {:?}, {} up",
+        run.hero().pivot,
+        run.health(),
+        third_foes_up(&run)
+    );
+    assert!(
+        flat(run.hero().pivot, fell) < 5.0,
+        "in where he fell: {}",
+        run.hero().pivot
+    );
+    assert_eq!(third_foes_up(&run), up, "the same foes up");
+    driven_with(
+        &mut run,
+        &mut stops,
+        test,
+        &the_third_fight(),
+        Policy {
+            health: guac_drive::Health::Fed {
+                under: 0.3,
+                to: 1.0,
+                most: 30,
+            },
+            ..policy_206()
+        },
+    );
+    assert!(run.vm.removed(run.placement(SETUP_003)), "its set off");
+    assert!(stops.is_empty(), "{stops:#?}");
+}

@@ -4310,6 +4310,7 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_206::WAY))
         .chain(std::iter::once(&crate::level_206::WAY_2))
         .chain(std::iter::once(&crate::level_206::FURNACE_FOES))
+        .chain(std::iter::once(&crate::level_206::WAY_3))
         .filter(move |e| e.level == level)
 }
 
@@ -5624,6 +5625,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_206::pit_fight(name).map(str::to_owned));
         // Its dynamite wall (openspec AS.3196).
         placements.extend(crate::level_206::dynamite_wall(name).map(str::to_owned));
+        // Its fight past the dynamite wall (openspec AS.3295).
+        placements.extend(crate::level_206::third_fight(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).
