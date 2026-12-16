@@ -4828,6 +4828,11 @@ impl ScriptWorld {
         } else {
             Vec::new()
         };
+        let heroes: Vec<BodyId> = engine
+            .heroes()
+            .into_iter()
+            .filter_map(|h| engine.body(h))
+            .collect();
         for h in flying {
             // Nothing under its middle within a drop's gap (AS.3353): over
             // a ledge's edge or in the air. Only one rolling along the
@@ -4908,14 +4913,24 @@ impl ScriptWorld {
                 );
                 at = end;
                 v = slid;
-                // A roller (move type 2) stopped where it stood (its cast
-                // met something at its start) keeps no speed it couldn't
-                // use (openspec AS.3326): the original's bomb resting on a
-                // hero reads a velocity of 0.00, and ours, wedged on him or
-                // at a ledge, kept (-19, -24, -8) ft/s, over the 24 its push
-                // needs. Rollers only: zeroing every launched solid stopped
-                // 201's arena outro and 205's galleon and street walks.
-                if roller && motion.length() > STUCK && (end - a.position).length() <= STUCK {
+                // A roller (move type 2) stopped where it stood against a
+                // hero (its cast met him at its start) keeps no speed it
+                // couldn't use (openspec AS.3326): the original's bomb
+                // resting on a hero reads a velocity of 0.00, and ours, made
+                // into his body, kept (-5.3, 0, 25.3) ft/s, over the 24 its
+                // push needs. On him alone: zeroing every launched solid
+                // stopped 201's arena outro and 205's galleon and street
+                // walks, and every roller 203's mines, so Setup_007 never
+                // ended.
+                if roller
+                    && motion.length() > STUCK
+                    && (end - a.position).length() <= STUCK
+                    && engine
+                        .seam()
+                        .contacts(&shape, solid.pose(Pose::new(end, rotation)), TOUCH, &own)
+                        .iter()
+                        .any(|p| heroes.contains(&p.body))
+                {
                     v = Vec3::ZERO;
                 }
                 // What it touches where it ends up, at rest against it too,
@@ -12148,6 +12163,51 @@ mod fight_tests {
         assert!(
             dropped.y < rest.y - 1.0,
             "walked out from under, it drops beside him: {rest} to {dropped}"
+        );
+    }
+
+    /// openspec AS.3326: the stop is a hero's alone. A roller made into a
+    /// body that isn't a hero's (as 203's mines meet the level and props)
+    /// keeps the speed its script gave it: zeroing every stuck roller
+    /// stopped 203's Setup_007.
+    #[test]
+    fn a_roller_made_into_a_body_not_a_heros_keeps_its_speed() {
+        let block = Body {
+            id: BodyId(9000),
+            kind: BodyKind::Kinematic,
+            pose: Pose::at(Vec3::new(0.0, 0.9, 0.0)),
+            collider: Collider::Convex(Shape::Box {
+                half_extents: Vec3::new(0.4, 0.9, 0.4),
+                margin: 0.0,
+            }),
+        };
+        let mut e = Pit {
+            world: ParryWorld::new(&[grid_floor(), block]).unwrap(),
+            hero: Some(Hero::actor(
+                eruptor_solid(),
+                Vec3::new(-8.0, 0.0, -8.0),
+                0.0,
+            )),
+            bodies: HashMap::new(),
+        };
+        let mut w = world();
+        let mut ball = roller();
+        ball.position = Vec3::new(0.0, 1.2, 0.0);
+        w.actors.insert(C1, ball);
+        for _ in 0..60 {
+            w.advance(STEP, &mut e);
+        }
+        w.set_velocity(C1, Vec3::new(-5.3, -15.0, 25.3), &mut e)
+            .unwrap();
+        for _ in 0..30 {
+            w.advance(STEP, &mut e);
+        }
+        let a = w.actor(C1).unwrap();
+        assert!(
+            a.velocity.length() > 20.0,
+            "in a body not a hero's, it keeps its script's speed: {} at {}",
+            a.velocity,
+            a.position
         );
     }
 
