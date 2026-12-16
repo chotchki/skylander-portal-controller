@@ -144,7 +144,7 @@ fn the_whitelists_on_screen_readers() {
     let route_asks = on("AH.34's route scripts", &route);
     let listed: Vec<&str> = scripts::START_PROPS
         .iter()
-        .chain(&scripts::START_PROPS_FIRST_TICK)
+        .chain(&scripts::TITAN_FEAT_SCRIPTS)
         .copied()
         .collect();
     let start: Vec<ScriptId> = listed

@@ -60,6 +60,7 @@ use guac_motion::seam::{Body, BodyId, BodyKind, Collider as SeamCollider, Pose};
 use guac_motion::solid::HavokSolid;
 use guac_script::{Handle, Value};
 use guacamole::character::{CharacterMaterial, reference_material, remaster, spawn_character};
+use guacamole::creature_models::wanted;
 use guacamole::frame::Frame;
 use guacamole::level_scene::hero_scene;
 use guacamole::scripts::{ScriptRuntime, ScriptWorld};
@@ -446,89 +447,6 @@ pub(crate) struct CreatureSpawner<'w, 's> {
     bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
     materials: ResMut<'w, Assets<CharacterMaterial>>,
     time: Res<'w, Time>,
-}
-
-/// The clones whose template's model the level draws skinned (openspec
-/// AG.150, AS.63: `holds` says whether the level holds a creature model at
-/// a path), but a template `props::UNDRAWN_SPAWNS` names, a hero's own
-/// (the clone a join makes of his placement is him, drawn as him: openspec
-/// AS.710, [`ScriptWorld::unwalked_clones`]), the creatures the
-/// engine walks left to [`ScriptWorld::creatures`], and one hanging on an
-/// actor taken off (AS.186, [`ScriptWorld::hangs_on_nothing`]): drawn as a
-/// creature is.
-pub(crate) fn skinned_clones(world: &ScriptWorld, holds: impl Fn(&str) -> bool) -> Vec<Handle> {
-    world
-        .unwalked_clones()
-        .into_iter()
-        .filter(|&h| !world.hangs_on_nothing(h))
-        .filter(|&h| {
-            world.actor(h).is_some_and(|a| {
-                a.template.and_then(|t| world.template(t)).is_some_and(|p| {
-                    !guacamole::props::UNDRAWN_SPAWNS.contains(&p.name.as_str())
-                        && p.model.as_deref().is_some_and(&holds)
-                })
-            })
-        })
-        .collect()
-}
-
-/// What [`draw_creatures`] draws, each with its model's path: the walked
-/// creatures, the people and the other placements of a skinned model the
-/// level `holds` whose script `runs` (AS.512), the skinned clones the
-/// level `holds` models for, and a scriptless placement something hangs on
-/// (openspec AS.371: the chain pull's chain, so its clips pose the node the
-/// galleon rides), each while it's on.
-pub(crate) fn wanted(
-    world: &ScriptWorld,
-    runs: impl Fn(Handle) -> bool,
-    holds: impl Fn(&str) -> bool,
-) -> Vec<(Handle, String)> {
-    let clones = skinned_clones(world, &holds);
-    // A placement of a skinned model whose script runs, neither walked nor
-    // one of the people (openspec AS.512: a hub stage's docked
-    // `LandingPod`, the base its script builds onto it drawn with it).
-    let placed = world.scripted_placements().into_iter().filter(|h| {
-        world
-            .actor(*h)
-            .and_then(|a| a.obj)
-            .and_then(|o| world.template(o))
-            .and_then(|p| p.model.as_deref())
-            .is_some_and(&holds)
-    });
-    // A person with no script draws without one running (openspec AS.1211:
-    // level 208's closing robot stands in its first shots before anything
-    // hangs it on the war suit).
-    let people = world.people();
-    let scriptless_people: Vec<Handle> = people
-        .iter()
-        .copied()
-        .filter(|h| world.scriptless(*h))
-        .collect();
-    let mut seen = std::collections::HashSet::new();
-    world
-        .walked_creatures()
-        .into_iter()
-        .chain(people)
-        .chain(placed)
-        .filter(|h| runs(*h))
-        .chain(scriptless_people)
-        .chain(clones)
-        .chain(world.scriptless_hung_on())
-        .filter(|h| seen.insert(*h))
-        .filter_map(|h| {
-            let a = world.actor(h)?;
-            if a.removed || !a.active {
-                return None;
-            }
-            let path = a
-                .obj
-                .or(a.template)
-                .and_then(|o| world.template(o))?
-                .model
-                .clone()?;
-            Some((h, path))
-        })
-        .collect()
 }
 
 /// Each awake creature whose script runs and each skinned clone that's on
@@ -1295,6 +1213,7 @@ mod tests {
     use guac_formats::script::builder::{
         ATTACK_BALL, FIGHT_BATTLE, FIGHT_CREATURE, FIGHT_HEALTH, FIGHT_XP,
     };
+    use guacamole::creature_models::skinned_clones;
     use guacamole::scripts::ScriptWorld;
 
     use super::*;

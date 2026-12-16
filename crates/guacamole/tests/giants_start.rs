@@ -212,7 +212,7 @@ fn level_214s_start_clones_draw_by_the_rule() {
 /// default Eruptor doesn't run; none of them has run in a disc test).
 const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 13] = [
     ("level_213_tutotial", 373, 8, 96, &[]),
-    ("level_214_tutotial_2", 466, 8, 270, &[]),
+    ("level_214_tutotial_2", 470, 8, 270, &[]),
     (
         "level_201",
         597,
@@ -226,7 +226,7 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 13] = [
     ),
     (
         "level_203_the_machine",
-        591,
+        594,
         8,
         270,
         &[
@@ -238,7 +238,7 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 13] = [
     ("level_205_piratecards", 429, 8, 270, &["FX_Shockwave#1"]),
     (
         "level_208_ice",
-        424,
+        428,
         8,
         270,
         &[

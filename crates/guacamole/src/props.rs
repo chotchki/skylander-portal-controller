@@ -1905,13 +1905,12 @@ mod tests {
         );
     }
 
-    /// What only a Giant moves stays put (openspec AH.27; breakables' Tree
-    /// Rex at a boulder, until the Titan feats run;
-    /// stand-in ledger: `titan`): a Titan boulder built as the props build
-    /// it off `Titan_CarriableObject_Boulder_v3_(4)`'s placement (AG.7: an
-    /// 18 x 16 x 3 ft sphere 2.74 m down, its feat script
-    /// `Titan_Carriable_Object.ai` on the TV's listing for its first tick
-    /// alone, AG.60: its STARTUP's cylinder, the feat held), walked into head-on
+    /// What only a Giant lifts stays put when walked into (openspec AH.27;
+    /// breakables' Tree Rex at a boulder): a Titan boulder built as the
+    /// props build it off `Titan_CarriableObject_Boulder_v3_(4)`'s placement
+    /// (AG.7: an 18 x 16 x 3 ft sphere 2.74 m down, its feat script
+    /// `Titan_Carriable_Object.ai` on the TV's listing every tick since
+    /// AS.3039: its STARTUP's cylinder, then the lift it waits for), walked into head-on
     /// for 3 s by a Giant-sized capsule (8 x 14 x 3 ft at 100 %, ours: Tree
     /// Rex's own read is AG.27's) on Tree Rex's live 20 ft/s and 360°/s
     /// (AG.12): he stops against it, the boulder stands where it stood with
@@ -1953,8 +1952,8 @@ mod tests {
             crate::scripts::smash_config(guac_script::Mode::Play)
                 .whitelist
                 .listing("Titan_CarriableObject_Boulder_v3_(4)", feat),
-            guac_script::Listed::FirstTick,
-            "its STARTUP alone (openspec AG.60), the feat held"
+            guac_script::Listed::Every,
+            "its STARTUP, then the Giants' lift (openspec AS.3039)"
         );
         let mut bodies = vec![scenarios::level(Soup::default().floor(
             0.0,
