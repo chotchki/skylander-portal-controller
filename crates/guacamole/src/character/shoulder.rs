@@ -13,7 +13,7 @@
 //! is under [`KNEE`] passes as it is, and one over it is scaled down as a
 //! whole, its largest channel eased toward 1 without reaching it
 //! ([`shoulder`]), so no colour changes hue running past full. The knee is
-//! ours (stand-in ledger `shoulder`).
+//! ours (stand-in ledger: `shoulder`).
 //!
 //! The pass ([`shoulder.wesl`](shoulder.wesl)) runs on every camera
 //! carrying [`Shoulder`] (each remaster camera, [`super::remaster::camera`])
@@ -48,7 +48,7 @@ pub const SHADER: &str = "embedded://guacamole/character/shoulder.wesl";
 /// The largest channel, linear, up to which a pixel passes as it is: 0.8,
 /// an sRGB code of 231, over every level's lit ground and sky the original's
 /// frames show (208's sunlit snow peaks at 238, 0.855, which the shoulder
-/// takes one code down). A look choice: stand-in ledger `shoulder`.
+/// takes one code down). A look choice (stand-in ledger: `shoulder`).
 pub const KNEE: f32 = 0.8;
 
 /// The frame the pass reads and writes: the remaster's HDR main texture.
