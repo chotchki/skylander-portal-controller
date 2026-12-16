@@ -317,6 +317,10 @@ pub struct Run {
     /// The hero's handle: [`HERO`], then after each take-off one of his own.
     pub hero: Handle,
     pub minion: Option<PlacementId>,
+    /// The level's opening adds him ([`level_scene::opening_adds_him`]):
+    /// before he's in, the activity rule measures from nowhere (openspec
+    /// AS.3420).
+    pub opening_adds_him: bool,
     pub steps: u32,
     /// The portal manager's tick as the player loop runs it (AH.20).
     pub player_loop: PlayerLoop,
@@ -1296,10 +1300,11 @@ impl Run {
     }
 
     /// The activity rule as the TV's step applies it (openspec AS.3420): from
-    /// the heroes once the first is in (joined, or come off since), before
-    /// that from nowhere, every ranged placement asleep for want of him.
+    /// the heroes, where he stands from the level's first frame; on a level
+    /// whose opening adds him, from nowhere until he's in (joined, or come
+    /// off since), every ranged placement asleep for want of him.
     pub fn activity(&mut self) -> Vec<(Handle, bool)> {
-        if self.minion.is_none() && self.hero == HERO {
+        if self.opening_adds_him && self.minion.is_none() && self.hero == HERO {
             self.world.activity_at(&[])
         } else {
             self.world.activity(&mut self.bench)
@@ -2361,10 +2366,21 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
         props,
     };
     // The activity rule as the first step's will (the VM's sleep is that
-    // step's to set): from nowhere before a hero is in (openspec AS.3420),
-    // a prop standing by its actor, or by its range from the start while
-    // its actor sleeps for want of him.
-    world.activity_at(&[]);
+    // step's to set): from where he stands; on a level whose opening adds
+    // him, from nowhere before he's in (openspec AS.3420), a prop standing
+    // by its actor, or by its range from the start while its actor sleeps
+    // for want of him.
+    let opening_adds_him = {
+        let placements = levels::placements(&igzs[LEVEL as usize], level, identity())
+            .expect("the placements")
+            .ir;
+        level_scene::opening_adds_him(&placements)
+    };
+    if opening_adds_him {
+        world.activity_at(&[]);
+    } else {
+        world.activity_at(&[bench.heroes[&HERO].pivot]);
+    }
     bench.stand_props(&world);
     let next = objects[6].max(HERO) + 1;
     (
@@ -2378,6 +2394,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             next,
             hero: HERO,
             minion: None,
+            opening_adds_him,
             steps: 0,
             player_loop,
             layout,

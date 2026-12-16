@@ -263,6 +263,20 @@ pub const INTRO_P1_PLACE: usize = 2;
 /// path (on chapter 1 the two are one point), a reading until that level's
 /// scripts set the start (AS.47; stand-in ledger: `spawn`).
 pub fn start_point(placements: &Placements) -> Result<Vec3, LevelError> {
+    start_of(placements).map(|(p, _)| p)
+}
+
+/// Whether the level's opening adds the first player itself, at the start
+/// [`start_point`] reads off its path ([`INTRO_P1_ADDED`], level 206 alone
+/// on the disc): until it does no player stands in the level, so nothing
+/// wakes by its range before a hero is in (openspec AS.3420); on any other
+/// level he stands at the start from its first frame.
+pub fn opening_adds_him(placements: &Placements) -> bool {
+    start_of(placements).is_ok_and(|(_, added)| added)
+}
+
+/// [`start_point`], and whether the level's opening adds him there.
+fn start_of(placements: &Placements) -> Result<(Vec3, bool), LevelError> {
     let first_waypoint = |a: &guac_ir::level::Placement| {
         placements
             .waypoints
@@ -294,7 +308,7 @@ pub fn start_point(placements: &Placements) -> Result<Vec3, LevelError> {
         .map(|w| Vec3::from_array(w.position))
         && p.is_finite()
     {
-        return Ok(p);
+        return Ok((p, false));
     }
     // A story level whose intro walks him in hands him over at its path's
     // end (openspec AS.113, AS.126): `p1 WP's`, or `<NNN>_Intro_P1_WP` walked
@@ -317,7 +331,7 @@ pub fn start_point(placements: &Placements) -> Result<Vec3, LevelError> {
         .and_then(last_waypoint)
         && p.is_finite()
     {
-        return Ok(p);
+        return Ok((p, false));
     }
     // A story level whose intro adds him where it leaves him hands him over
     // there (openspec AS.3191).
@@ -325,12 +339,12 @@ pub fn start_point(placements: &Placements) -> Result<Vec3, LevelError> {
         && let Some(p) = named(INTRO_P1_ADDED).and_then(first_waypoint)
         && p.is_finite()
     {
-        return Ok(p);
+        return Ok((p, true));
     }
     // A PvP arena's first player starts at the place its initializer names
     // (openspec AS.126).
     if let Some(a) = named(ARENA_START_PLACEMENT) {
-        return Ok(Vec3::from_array(a.position));
+        return Ok((Vec3::from_array(a.position), false));
     }
     let start = match named(START_PLACEMENT).or_else(|| named(HUB_START_PLACEMENT)) {
         Some(a) => first_waypoint(a),
@@ -345,7 +359,10 @@ pub fn start_point(placements: &Placements) -> Result<Vec3, LevelError> {
             })
             .map(|a| first_waypoint(a).unwrap_or(Vec3::from_array(a.position))),
     };
-    start.filter(|p| p.is_finite()).ok_or(LevelError::NoStart)
+    start
+        .filter(|p| p.is_finite())
+        .map(|p| (p, false))
+        .ok_or(LevelError::NoStart)
 }
 
 /// The first body id the level's collision meshes take, one each in the
@@ -2854,11 +2871,17 @@ mod tests {
             ],
         };
         assert_eq!(start_point(&p), Ok(Vec3::new(-386.5, 22.3, -303.3)));
+        assert!(opening_adds_him(&p), "AS.3420: its opening adds him");
         p.level = "level_200".into();
         assert_eq!(start_point(&p), Ok(Vec3::new(-1.9, 4.7, 109.5)));
+        assert!(
+            !opening_adds_him(&p),
+            "standing at the start from the first frame"
+        );
         p.level = "level_206".into();
         p.waypoints[1].clear();
         assert_eq!(start_point(&p), Ok(Vec3::new(-1.9, 4.7, 109.5)));
+        assert!(!opening_adds_him(&p));
     }
 
     /// AS.13: a level without chapter 1's start placement starts at its

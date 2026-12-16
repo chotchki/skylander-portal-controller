@@ -333,6 +333,9 @@ struct Walk {
     bodies: Vec<PreparedBody>,
     triangles: usize,
     start: Vec3,
+    /// Its opening adds him at the start (openspec AS.3420,
+    /// [`arithmetic::opening_adds_him`]).
+    added: bool,
     props: LevelProps,
     prop_bodies: Vec<Option<PreparedBody>>,
     /// The first fight's creatures' models (AH.25) and the skinned
@@ -357,6 +360,7 @@ fn read_walk(source: &LevelSource, part: impl Fn(&str) -> PathBuf) -> Result<Wal
         }
     }
     let start = arithmetic::start_point(&placements).map_err(|e| e.to_string())?;
+    let added = arithmetic::opening_adds_him(&placements);
     let solids = arithmetic::solids(&collision).map_err(|e| e.to_string())?;
     let triangles = collision.meshes.iter().map(|m| m.triangles.len()).sum();
     let bodies = solids
@@ -380,6 +384,7 @@ fn read_walk(source: &LevelSource, part: impl Fn(&str) -> PathBuf) -> Result<Wal
         bodies,
         triangles,
         start,
+        added,
         props,
         prop_bodies,
         creatures,
@@ -1751,6 +1756,8 @@ pub(crate) struct Loaded {
     hero_bodies: Vec<CreatureModel>,
     /// Where the hero starts, before he's settled.
     pub(crate) start: Vec3,
+    /// Its opening adds him at [`Self::start`] (openspec AS.3420).
+    pub(crate) added: bool,
     /// Materials lit with the level's but in the hero's scene
     /// ([`Level::light_also`]).
     also: Vec<LitAlso>,
@@ -2068,11 +2075,19 @@ impl Level {
         }
     }
 
-    /// Where the hero starts, once the level's spawned: where the scripts'
-    /// activity rule measures from before a hero is in (openspec AH.27), as
-    /// the props stand.
+    /// Where the hero starts, once the level's spawned, as the props stand.
     pub(crate) fn start(&self) -> Option<Vec3> {
         self.stage.loaded().map(|l| l.start)
+    }
+
+    /// Where the scripts' activity rule measures from before a hero is in
+    /// (openspec AH.27): the start, where he stands from the level's first
+    /// frame; none on a level whose opening adds him (AS.3420), so nothing
+    /// wakes by its range ahead of him.
+    pub(crate) fn wakes_from(&self) -> Option<Vec3> {
+        self.stage
+            .loaded()
+            .and_then(|l| (!l.added).then_some(l.start))
     }
 
     /// Each prop whose solid is in Avian's world now, by its object, and
@@ -3404,6 +3419,7 @@ fn spawn_level(up: Uploading, s: &mut LevelSpawner) -> Loaded {
         images: image_handles,
         hero_bodies: Vec::new(),
         start: built.walk.start,
+        added: built.walk.added,
         also: Vec::new(),
         frame_lights: None,
     }

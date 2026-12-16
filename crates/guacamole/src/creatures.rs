@@ -2528,13 +2528,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (mut app, pad) = fight_app(tmp.path(), Some(start()));
         let c = creature(&app);
-        // Woken by him once he's in (openspec AS.3420), its body with it.
-        for _ in 0..3 {
-            if body(&mut app, c).is_some() {
-                break;
-            }
-            app.update();
-        }
         assert!(body(&mut app, c).is_some());
         let xp = |app: &App| {
             app.world().resource::<crate::progress::Earning>().slots[0]

@@ -1487,12 +1487,13 @@ pub(crate) fn view_heading(cameras: &Query<&FollowCamera>) -> f32 {
 /// runs apply it) measures from as a step begins: the pivots of the heroes
 /// in (a join asked, requested or beaming in isn't: [`Join::pending`]);
 /// with none in, where the last one came off once the level has had one
-/// (AH.280); before the first is in, nowhere, so nothing wakes by its range
-/// (openspec AS.3420: the original's 206 puts its balloonist to sleep only
-/// once its opening holds, a step after the load, and its talker 257 ft
-/// from the platform writes the state he reads as the opening over on any
-/// step no scene holds; for him to greet once she can't be awake before a
-/// player is). A take-off lets a step run before the portal's hold stops
+/// (AH.280), else `start`, where the first stands from the level's first
+/// frame ([`crate::level::Level::wakes_from`]). A level whose opening adds
+/// him gives none: before he's in nothing wakes by its range (openspec
+/// AS.3420: 206's opening adds him a step after the load, and its talker
+/// 257 ft from the platform, woken by the start, wrote the state its
+/// balloonist reads as the opening over before the opening held, so he
+/// greeted twice). A take-off lets a step run before the portal's hold stops
 /// the clock (the one his deactivation's clean-up ticks in: AH.224's beam,
 /// AH.105's helper); measured from the start, it put everything past its
 /// range from there to sleep, and a coin asleep for a step left the loot
@@ -1504,6 +1505,7 @@ pub(crate) fn activity_from(
     world: &mut ScriptWorld,
     heroes: &[(Handle, Vec3, bool)],
     last_place: Option<Vec3>,
+    start: Option<Vec3>,
 ) -> Vec<Vec3> {
     if !heroes.is_empty() {
         return heroes
@@ -1511,7 +1513,7 @@ pub(crate) fn activity_from(
             .map(|&(h, pivot, hung)| world.measured_from(h, pivot, hung))
             .collect();
     }
-    last_place.into_iter().collect()
+    last_place.or(start).into_iter().collect()
 }
 
 /// Whether a join asked or requested goes on this step: not while the
@@ -1617,6 +1619,7 @@ pub(crate) fn step_scripts(
         &mut world,
         &standing,
         play.as_deref().and_then(crate::play::Play::last_place),
+        level.wakes_from(),
     );
     runtime.vm.set_activity(&world.activity_at(&from));
     let props = standing_props(&level, &world, source.as_deref());
@@ -3221,14 +3224,19 @@ mod tests {
 
     #[test]
     fn with_no_hero_in_activity_measures_from_where_the_last_one_left() {
-        let (him, left) = (Vec3::new(1.0, 2.0, 3.0), Vec3::new(30.0, 0.0, -6.0));
+        let (him, left, start) = (
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(30.0, 0.0, -6.0),
+            Vec3::new(10.0, 43.0, -93.0),
+        );
         let mut w = ScriptWorld::new(&Files::default(), &HashMap::new(), [0; 7]);
         let hero = [(7, him, false)];
-        assert_eq!(activity_from(&mut w, &hero, Some(left)), [him]);
-        assert_eq!(activity_from(&mut w, &[], Some(left)), [left]);
-        // openspec AS.3420: before the first hero is in, nowhere, never
-        // the level's start.
-        assert!(activity_from(&mut w, &[], None).is_empty());
+        assert_eq!(activity_from(&mut w, &hero, Some(left), Some(start)), [him]);
+        assert_eq!(activity_from(&mut w, &[], Some(left), Some(start)), [left]);
+        assert_eq!(activity_from(&mut w, &[], None, Some(start)), [start]);
+        // openspec AS.3420: before the first hero is in on a level whose
+        // opening adds him, nowhere.
+        assert!(activity_from(&mut w, &[], None, None).is_empty());
     }
 
     /// openspec AS.284: the TV's step measures each hero through
@@ -3241,13 +3249,16 @@ mod tests {
     fn the_tvs_activity_measures_a_carried_hero_where_hes_carried() {
         let mut w = ScriptWorld::new(&Files::default(), &HashMap::new(), [0; 7]);
         let (stood, carried) = (Vec3::new(146.8, 14.6, 252.0), Vec3::new(-14.7, 59.3, 35.7));
-        assert_eq!(activity_from(&mut w, &[(7, stood, false)], None), [stood]);
         assert_eq!(
-            activity_from(&mut w, &[(7, carried, true)], None),
+            activity_from(&mut w, &[(7, stood, false)], None, None),
+            [stood]
+        );
+        assert_eq!(
+            activity_from(&mut w, &[(7, carried, true)], None, None),
             [carried]
         );
         assert_eq!(
-            activity_from(&mut w, &[(7, carried, false)], None),
+            activity_from(&mut w, &[(7, carried, false)], None, None),
             [carried]
         );
     }
