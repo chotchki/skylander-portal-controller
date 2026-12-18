@@ -306,6 +306,7 @@ fn driven_on(
     let (mut run, session) = saved_run_with(with, stops);
     let session = RefCell::new(session);
     let mut up = 0u32;
+    let mut was = run.hero().pivot;
     let report = play_with(
         &mut run,
         stops,
@@ -316,6 +317,11 @@ fn driven_on(
         &mut |run, _| {
             serve(run, &mut session.borrow_mut());
             up = answer_after(run, up, 90);
+            let at = run.hero().pivot;
+            if at.y < -25.0 && at.distance(was) > 4.0 {
+                SET_BACKS.set(SET_BACKS.get() + 1);
+            }
+            was = at;
         },
     );
     (run, session, report)
@@ -572,6 +578,9 @@ fn east_gate_piece(
                 cond: format!("still on the terrace: {}", run.hero().pivot),
             }
         }
+        "swap at the lift post" => swap_at_the_lift_post(run, stops),
+        "down the lift" => down_the_lift(run, stops),
+        "the crushers as a kid" => crushers_as_a_kid(run, stops, seed),
         other => panic!("no piece {other}"),
     }
 }
@@ -2406,4 +2415,343 @@ fn level_210s_bomb_post_swapped_twice_remakes_the_bomb_where_it_lay() {
         );
     }
     assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// Before the lift's post (`WorldSwapper(8)`): 3 m along its facing (207),
+/// the same rule that puts [`BEFORE_BOMB_POST`] before the bomb post.
+const BEFORE_LIFT_POST: Vec3 = Vec3::new(238.5, -8.66, -150.8);
+const LIFT_POST: Vec3 = Vec3::new(239.9, -8.66, -148.1);
+/// On the lift at the top of its shaft (`Elevator`, world 0).
+const ON_THE_LIFT: Vec3 = Vec3::new(254.2, -8.6, -160.8);
+/// The lift's floor at the shaft's bottom is at y -30.9.
+const LIFT_BOTTOM: f32 = -30.0;
+/// The crushers' pit, north to south under their tops (AS.2949).
+const PIT: [Vec3; 4] = [
+    Vec3::new(256.6, -31.6, -167.0),
+    Vec3::new(256.6, -31.6, -192.0),
+    Vec3::new(256.0, -31.6, -215.0),
+    Vec3::new(256.6, -31.6, -242.0),
+];
+/// The corridor's end drops onto Setup_004's ground: leaned off, since the
+/// router plans no way down a drop.
+const OFF_THE_PIT: Vec3 = Vec3::new(259.2, -36.0, -246.0);
+
+thread_local! {
+    /// [`level_210s_crushers_driven`]'s set-backs: steps the hero moved
+    /// over 4 m at once below the lift's top.
+    static SET_BACKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// openspec AS.2949: in the world the lift runs in. A kid at
+/// `WorldSwapper(8)`'s front, turned to it with a full stick held 8 steps,
+/// Triangle every 20 steps till `Global_World_State` changes (in world 1
+/// the lift is `Elevator_Dead_Template` and the shaft stops him).
+fn swap_at_the_lift_post(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+    for _ in 0..900 {
+        let at = run.hero().pivot;
+        if Vec3::new(BEFORE_LIFT_POST.x - at.x, 0.0, BEFORE_LIFT_POST.z - at.z).length() < 0.6 {
+            break;
+        }
+        steer_at(run, stops, Some(BEFORE_LIFT_POST));
+    }
+    let at = run.hero().pivot;
+    run.bench.view = (LIFT_POST.x - at.x).atan2(LIFT_POST.z - at.z).to_degrees();
+    run.bench.hold_view = true;
+    for _ in 0..8 {
+        step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+    }
+    let before = global(run, "Global_World_State");
+    for j in 0..1500u32 {
+        let tri = j % 20 == 10
+            && cutscene_name(run).is_none()
+            && !guacamole::anchors::scene_holds(&run.vm);
+        still(run, stops, [false, false, false, tri]);
+        if global(run, "Global_World_State") != before && !guacamole::anchors::scene_holds(&run.vm)
+        {
+            return Outcome::Reached {
+                how: Reach::Planned,
+                ratio: 1.0,
+            };
+        }
+    }
+    Outcome::Unmet {
+        cond: format!("the world still {before:?} at the lift's post"),
+    }
+}
+
+/// openspec AS.2949: onto the lift and still on it till it has carried him
+/// to the shaft's bottom.
+fn down_the_lift(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
+    for _ in 0..1500u32 {
+        let at = run.hero().pivot;
+        if at.y < LIFT_BOTTOM && run.hero().footing.supported {
+            return Outcome::Reached {
+                how: Reach::Planned,
+                ratio: 1.0,
+            };
+        }
+        let d = Vec3::new(ON_THE_LIFT.x - at.x, 0.0, ON_THE_LIFT.z - at.z);
+        if d.length() < 0.5 {
+            still(run, stops, [false; 4]);
+        } else {
+            run.bench.view = d.x.atan2(d.z).to_degrees();
+            run.bench.hold_view = true;
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+        }
+    }
+    Outcome::Unmet {
+        cond: format!("not down the lift: {}", run.hero().pivot),
+    }
+}
+
+/// openspec AS.2949: past Setup_003 ([`past_setup_003`]), the spike gate,
+/// the world swapped at the lift's post, down the lift, through the
+/// crushers' pit to Setup_004's trigger.
+fn through_the_crushers() -> Vec<Leg> {
+    let mut legs = past_setup_003();
+    legs.push(Leg::reach(
+        "through the spike gate",
+        Place::At(Vec3::new(247.0, -8.6, -160.8)),
+        2500,
+    ));
+    legs.push(Leg::custom(
+        "swap at the lift post",
+        "swap at the lift post",
+        2500,
+    ));
+    legs.push(Leg::custom("down the lift", "down the lift", 1600));
+    for (n, p) in ["pit 1", "pit 2", "pit 3", "pit 4"].into_iter().zip(PIT) {
+        legs.push(Leg::reach(n, Place::At(p), 4000));
+    }
+    legs.push(Leg::new(
+        "off the corridor's end",
+        Goal::Lean {
+            toward: Place::At(OFF_THE_PIT + Vec3::new(0.0, 0.0, -1.0)),
+            until: Cond::HeroNear(Place::At(OFF_THE_PIT), 3.0),
+        },
+        900,
+    ));
+    legs.push(Leg::new(
+        "Setup_004's trigger",
+        Goal::Reach {
+            to: Place::thing("Setup_004_Trigger(1)"),
+            within: Some(2.0),
+        },
+        3000,
+    ));
+    legs
+}
+
+/// openspec AS.2949: the crushers driven, [`through_the_crushers`], with the
+/// crushers' scripts listed. Prints each leg's hits and the set-backs; the
+/// lift stays dead at the bottom. The seed is the run's stream
+/// (`GUAC_TEST_STREAM`, else 5489). Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_crushers_driven() {
+    let seed = stream_seed(None);
+    let named = Named {
+        list: "210 through the crushers",
+        suite: "giants_level_210",
+        test: "drive_lists::level_210s_crushers_driven",
+        seed,
+    };
+    let mut stops = Vec::new();
+    UP_TO_THE_LINE.set(false);
+    SET_BACKS.set(0);
+    let (run, _session, report) = driven_on(
+        setup(),
+        policy_210(),
+        &mut stops,
+        &named,
+        &through_the_crushers(),
+    );
+    for leg in &report.legs {
+        println!(
+            "leg {} steps {} lost {} fed {} fought {:?} {:?}",
+            leg.name, leg.steps, leg.lost, leg.fed, leg.fought, leg.outcome
+        );
+    }
+    println!(
+        "hero at {} health {:?} set-backs {} reset {:?} world {:?}",
+        run.hero().pivot,
+        run.health(),
+        SET_BACKS.get(),
+        global(&run, "210_Current_Reset"),
+        global(&run, "Global_World_State"),
+    );
+    assert_passed(&report, &named, &run);
+    assert!(
+        !run.vm.removed(run.placement("CrusherController")),
+        "the crushers' controller gone"
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// How a kid goes through the crushers ([`crushers_as_a_kid`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CrusherKid {
+    /// The stick held at the next mark all the way.
+    Straight,
+    /// Stands while a top over the next 3 m is down or dropping.
+    Waits,
+    /// Goes and stops at random, 20 to 80 steps at a time.
+    StopGo,
+}
+
+/// What one kid met in the crushers.
+#[derive(Debug, Default)]
+struct CrusherRun {
+    steps: u32,
+    hits: u32,
+    lost: f32,
+    set_backs: u32,
+    through: bool,
+}
+
+thread_local! {
+    static KID: std::cell::Cell<CrusherKid> = const { std::cell::Cell::new(CrusherKid::Straight) };
+    static CRUSHED: RefCell<CrusherRun> = RefCell::new(CrusherRun::default());
+}
+
+/// The crusher tops' places.
+fn crusher_tops(run: &Run) -> Vec<Vec3> {
+    run.files
+        .placed
+        .iter()
+        .filter(|p| p.name.starts_with("Crusher_Top_Template"))
+        .filter_map(|p| run.handles.get(&p.obj))
+        .filter_map(|h| run.world.actor(*h))
+        .filter(|a| !a.removed)
+        .map(|a| a.position)
+        .collect()
+}
+
+/// openspec AS.2949: from the lift's bottom to the pit's south end
+/// ([`PIT`]'s last mark) as [`KID`] goes, at most 20,000 steps; a hero set
+/// back makes for the first mark south of him. Hits, health lost and
+/// set-backs go to [`CRUSHED`].
+fn crushers_as_a_kid(run: &mut Run, stops: &mut Vec<String>, seed: u32) -> Outcome {
+    let kid = KID.get();
+    let mut rng = seed.wrapping_mul(2_654_435_761) | 1;
+    let mut next = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        rng
+    };
+    let (mut going, mut left) = (true, 20 + next() % 61);
+    let mut health = run.health().unwrap_or(0.0);
+    let mut was = run.hero().pivot;
+    let mut c = CrusherRun::default();
+    for k in 0..20_000u32 {
+        let at = run.hero().pivot;
+        if at.distance(was) > 4.0 {
+            c.set_backs += 1;
+        }
+        was = at;
+        let h = run.health().unwrap_or(0.0);
+        if h < health {
+            c.hits += 1;
+            c.lost += health - h;
+        }
+        health = h;
+        let Some(mark) = PIT.iter().copied().find(|m| m.z < at.z - 1.0) else {
+            c.steps = k;
+            c.through = true;
+            break;
+        };
+        let d = Vec3::new(mark.x - at.x, 0.0, mark.z - at.z);
+        let go = match kid {
+            CrusherKid::Straight => true,
+            CrusherKid::Waits => {
+                let ahead = at + d.normalize_or_zero() * 2.5;
+                !crusher_tops(run).iter().any(|t| {
+                    Vec3::new(t.x - ahead.x, 0.0, t.z - ahead.z).length() < 3.0 && t.y < -27.0
+                })
+            }
+            CrusherKid::StopGo => {
+                left -= 1;
+                if left == 0 {
+                    going = !going;
+                    left = 20 + next() % 61;
+                }
+                going
+            }
+        };
+        if go {
+            run.bench.view = d.x.atan2(d.z).to_degrees();
+            run.bench.hold_view = true;
+            step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
+        } else {
+            still(run, stops, [false; 4]);
+        }
+        c.steps = k + 1;
+    }
+    let through = c.through;
+    let line = format!("{kid:?} {c:?} hero {}", run.hero().pivot);
+    CRUSHED.with(|r| *r.borrow_mut() = c);
+    if through {
+        Outcome::Reached {
+            how: Reach::Planned,
+            ratio: 1.0,
+        }
+    } else {
+        Outcome::Unmet {
+            cond: format!("not through the crushers: {line}"),
+        }
+    }
+}
+
+/// openspec AS.2949: three kinds of kid through the crushers on three
+/// streams ([`BOUT_STREAMS`]), walked there by [`through_the_crushers`]
+/// with the crushers' legs as [`crushers_as_a_kid`]. Measures; asserts
+/// only that each run got to the lift's bottom and nothing stopped.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_210s_crushers_three_kids() {
+    for kid in [CrusherKid::Straight, CrusherKid::Waits, CrusherKid::StopGo] {
+        for seed in BOUT_STREAMS {
+            let named = Named {
+                list: "210 the crushers as a kid",
+                suite: "giants_level_210",
+                test: "drive_lists::level_210s_crushers_three_kids",
+                seed,
+            };
+            let mut stops = Vec::new();
+            UP_TO_THE_LINE.set(false);
+            KID.set(kid);
+            CRUSHED.with(|r| *r.borrow_mut() = CrusherRun::default());
+            let mut legs: Vec<Leg> = through_the_crushers()
+                .into_iter()
+                .filter(|l| !l.name.starts_with("pit ") && l.name != "off the corridor's end")
+                .filter(|l| l.name != "Setup_004's trigger")
+                .collect();
+            legs.push(Leg::custom(
+                "the crushers as a kid",
+                "the crushers as a kid",
+                20_000,
+            ));
+            let with = Setup {
+                stream: Some(seed),
+                ..setup()
+            };
+            let (run, _session, report) = driven_on(with, policy_210(), &mut stops, &named, &legs);
+            let down = report
+                .legs
+                .iter()
+                .any(|l| l.name == "down the lift" && matches!(l.outcome, Outcome::Reached { .. }));
+            CRUSHED.with(|r| {
+                println!(
+                    "KID {kid:?} stream {seed} down {down} {:?} hero {} health {:?} reset {:?}",
+                    r.borrow(),
+                    run.hero().pivot,
+                    run.health(),
+                    global(&run, "210_Current_Reset")
+                )
+            });
+            assert!(down, "{kid:?} on {seed} never down the lift");
+            assert!(stops.is_empty(), "{stops:#?}");
+        }
+    }
 }

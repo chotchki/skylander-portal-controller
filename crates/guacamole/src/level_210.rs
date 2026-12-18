@@ -241,6 +241,23 @@ pub const TOWER_SCRIPTS: [&str; 3] = [
     "Level_210/Scripts/Elevator_Wall.ai",
 ];
 
+/// The crushers' pit below the lift (openspec AS.2949), by its scripts'
+/// paths: the switch in the lift's shaft that puts their zone back
+/// (`Tuirn_on_Zone_3_Actvate_Crushers`), the controller that starts the
+/// crusher tops in the real world, the tops (each drops, hurts a hero under
+/// it and sets him back at the current reset point), the inactive tops'
+/// trackers, the pit under the lift and the reset points along the way that
+/// move the current one.
+pub const CRUSHER_SCRIPTS: [&str; 7] = [
+    "Level_210/Scripts/Pop_to_Camera_4_Activate_Crusthers.ai",
+    "Level_210/Scripts/CrusherController.ai",
+    "Level_210/Scripts/210_CrusherTop.ai",
+    "Level_210/Scripts/Inactive_Crusher_tracker.ai",
+    "Level_210/Scripts/ElevatorPit.ai",
+    "Level_210/Scripts/210_Reset_Point_On.ai",
+    "Level_210/Scripts/210_Reset_Point_Off.ai",
+];
+
 /// [`OPENING_SCRIPTS`], [`ROOM_SCRIPTS`], [`POST_SCRIPTS`],
 /// [`BOMB_SCRIPTS`], [`ZONE_SCRIPTS`] and [`TOWER_SCRIPTS`] on 210 alone.
 pub fn own_scripts(level: &str) -> impl Iterator<Item = &'static str> {
@@ -252,6 +269,7 @@ pub fn own_scripts(level: &str) -> impl Iterator<Item = &'static str> {
         .chain(&BOMB_SCRIPTS)
         .chain(&ZONE_SCRIPTS)
         .chain(&TOWER_SCRIPTS)
+        .chain(&CRUSHER_SCRIPTS)
         .copied()
         .filter(move |_| on)
 }

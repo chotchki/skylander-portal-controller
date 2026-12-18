@@ -265,8 +265,9 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 12] = [
         ],
     ),
     // 627 since AS.3140 listed `level_210::WAY_3`'s clone
-    // `Enemy_ChompySpawner_Mobile(4)`, the one entry it adds.
-    ("level_210_thevillage", 627, 8, 270, &[]),
+    // `Enemy_ChompySpawner_Mobile(4)`, the one entry it adds; 677 since
+    // AS.2949 listed `level_210::CRUSHER_SCRIPTS`, 50 placements.
+    ("level_210_thevillage", 677, 8, 270, &[]),
     ("level_hub_2_stage_1", 88, 8, 269, &["PuzzleLock#1"]),
     ("level_hub_2_stage_2", 70, 8, 269, &[]),
     ("level_hub_2_stage_3", 63, 8, 269, &[]),
