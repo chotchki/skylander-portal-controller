@@ -264,7 +264,9 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 12] = [
             "Lock_Template_7#1",
         ],
     ),
-    ("level_210_thevillage", 626, 8, 270, &[]),
+    // 627 since AS.3140 listed `level_210::WAY_3`'s clone
+    // `Enemy_ChompySpawner_Mobile(4)`, the one entry it adds.
+    ("level_210_thevillage", 627, 8, 270, &[]),
     ("level_hub_2_stage_1", 88, 8, 269, &["PuzzleLock#1"]),
     ("level_hub_2_stage_2", 70, 8, 269, &[]),
     ("level_hub_2_stage_3", 63, 8, 269, &[]),
