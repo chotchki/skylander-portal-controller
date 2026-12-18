@@ -9393,7 +9393,13 @@ fn pirates_games(
 /// `controller`: on the stick to its arrival point (its second waypoint),
 /// then into its exit's box (its third) until he stands out of the rooms
 /// (over -100 m), then still `settle` steps. The step he came out at.
-fn out_of_the_room(run: &mut Run, stops: &mut Vec<String>, controller: &str, settle: u32) -> u32 {
+fn out_of_the_room(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    controller: &str,
+    settle: u32,
+    watch: &[&str],
+) -> Outside {
     let [arrival, exit] = run
         .files
         .placed
@@ -9420,11 +9426,42 @@ fn out_of_the_room(run: &mut Run, stops: &mut Vec<String>, controller: &str, set
         step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
     }
     let out = out.unwrap_or_else(|| panic!("never out of {controller}: {}", run.hero().pivot));
+    let (at, health) = (run.hero().pivot, run.health());
+    let mut outside = Outside {
+        out,
+        stood: 0,
+        noticed: None,
+    };
     for _ in 0..settle {
         still(run, stops, [false; 4]);
+        if outside.noticed.is_none()
+            && watch
+                .iter()
+                .any(|n| !["idle", "disabled"].contains(&behaviour(run, n).as_str()))
+        {
+            outside.noticed = Some(run.steps);
+        }
+        if run.hero().pivot.distance(at) > 0.5 || run.health() != health {
+            break;
+        }
+        outside.stood += 1;
     }
-    out
+    outside
 }
+
+/// A hero walked out of a room ([`out_of_the_room`]): the step he came
+/// out, the steps he then stood unmoved and unhurt, and the step the first
+/// of the foes watched left its idle there.
+struct Outside {
+    out: u32,
+    stood: u32,
+    noticed: Option<u32>,
+}
+
+/// The dock's Cyclopes by the boathouse's door: woken as he comes out, they
+/// take their first start's ranges (openspec AS.3476) and come for a hero
+/// standing there.
+const DOCK_CYCLOPES: [&str; 2] = ["Enemy_Cyclops_Near(1)", "Enemy_Cyclops_Near(2)"];
 
 /// Where a card pirate's games are played for their music (openspec
 /// AS.2243): the card house's Fangs, or the boathouse pirate
@@ -9452,6 +9489,11 @@ struct RoundAGame {
     outside: Vec<(String, f32)>,
     flags: [Option<i32>; 4],
     beds_out: Vec<(u32, String)>,
+    /// Steps he stood out of the room unmoved and unhurt, the music read
+    /// at their end ([`out_of_the_room`]).
+    stood: u32,
+    /// The step a dock Cyclops left its idle while he stood there.
+    noticed: Option<u32>,
     stops: Vec<String>,
     kind: GameKind,
     leave: bool,
@@ -9559,15 +9601,21 @@ fn round_a_game(
         "interior switcher",
     ]
     .map(|f| sound_flag(&run, f));
+    let mut stood_out = (0, None);
+    let watch: &[&str] = match room {
+        CardRoom::Boathouse => &DOCK_CYCLOPES,
+        CardRoom::House => &[],
+    };
     let (out, outside, beds_out) = match leave {
         true => {
-            let out = out_of_the_room(&mut run, &mut stops, controller, 600);
-            (out, music_now(&run), beds_from(out.saturating_sub(60)))
+            let o = out_of_the_room(&mut run, &mut stops, controller, 600, watch);
+            stood_out = (o.stood, o.noticed);
+            (o.out, music_now(&run), beds_from(o.out.saturating_sub(60)))
         }
         false => (0, Vec::new(), Vec::new()),
     };
     println!(
-        "{room:?} {plans:?}: inside after {inside:?}; out at {out} with flags {flags:?}, beds {beds_out:?}, then {outside:?}; load {}",
+        "{room:?} {plans:?}: inside after {inside:?}; out at {out} with flags {flags:?}, beds {beds_out:?}, then {outside:?} after {stood_out:?} (steps stood, step noticed); load {}",
         load()
     );
     RoundAGame {
@@ -9577,6 +9625,8 @@ fn round_a_game(
         outside,
         flags,
         beds_out,
+        stood: stood_out.0,
+        noticed: stood_out.1,
         stops,
         kind,
         leave,
@@ -9678,6 +9728,17 @@ fn assert_board_and_after(room: CardRoom, r: &RoundAGame) {
         return;
     }
     let deck = bed_going_out(room, r.flags);
+    // Read while he stood out unmoved: the boathouse's door has the dock's
+    // Cyclopes by it, who come for him and can knock him back in.
+    assert!(r.stood >= 120, "stood out {} steps", r.stood);
+    if room == CardRoom::Boathouse {
+        assert!(
+            r.noticed.is_some_and(|n| n < r.out + 120),
+            "the dock's Cyclopes notice him at their door: {:?}, out at {}",
+            r.noticed,
+            r.out
+        );
+    }
     assert_eq!(playing(&r.outside, INSIDE), None, "{:?}", r.outside);
     assert!(
         playing(&r.outside, deck).is_some(),
