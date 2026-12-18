@@ -71,6 +71,23 @@ impl RunSight<'_> {
     }
 }
 
+/// What a swapper placement stands in for: the live actor its script keeps
+/// as `current spawn` (210's `Chompy_Swapper`s and `Tree_Rex_Swapper`s,
+/// `SpawnSwapper.ai`'s houses). The swapper is a placeholder with no body
+/// and no health; the creature it made wanders off its spot, so a fight
+/// aimed at the swapper swung at nothing (openspec AV.442: 210's first
+/// Chompies, the driver stood on `Chompy_Swapper(27)`'s spot while its
+/// Chompy idled 4.6 m away). `None` once that actor is gone.
+fn held_spawn(run: &Run, h: u64) -> Option<u64> {
+    let id = run.vm.placement_of(h)?;
+    let Value::Entity(e) = run.vm.value(run.vm.local(id, "current spawn")?) else {
+        return None;
+    };
+    let gone = run.world.actor(e).is_none_or(|a| a.removed)
+        || run.vm.placement_of(e).is_some_and(|i| run.vm.removed(i));
+    (e != h && !gone).then_some(e)
+}
+
 /// A creature's or the hero's health as its scripts hold it.
 fn hp_of(run: &Run, id: guac_script::PlacementId) -> Option<f32> {
     let vm = &run.vm;
@@ -123,6 +140,7 @@ impl Sight for RunSight<'_> {
     fn thing(&self, name: &str) -> Option<Thing> {
         let run = self.run;
         let h = self.handle(name)?;
+        let h = held_spawn(run, h).unwrap_or(h);
         let actor = run.world.actor(h);
         let id = run.vm.placement_of(h);
         // A level placement whose script the run's listing leaves off is
