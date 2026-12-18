@@ -2593,7 +2593,8 @@ fn level_210s_crushers_driven() {
 enum CrusherKid {
     /// The stick held at the next mark all the way.
     Straight,
-    /// Stands while a top over the next 3 m is down or dropping.
+    /// Out from under any top; short of one, stands while the top ahead
+    /// isn't fully up.
     Waits,
     /// Goes and stops at random, 20 to 80 steps at a time.
     StopGo,
@@ -2665,10 +2666,13 @@ fn crushers_as_a_kid(run: &mut Run, stops: &mut Vec<String>, seed: u32) -> Outco
         let go = match kid {
             CrusherKid::Straight => true,
             CrusherKid::Waits => {
+                // Never stands under a top; short of one, waits while the
+                // top ahead is anywhere but fully up.
                 let ahead = at + d.normalize_or_zero() * 2.5;
-                !crusher_tops(run).iter().any(|t| {
-                    Vec3::new(t.x - ahead.x, 0.0, t.z - ahead.z).length() < 3.0 && t.y < -27.0
-                })
+                let tops = crusher_tops(run);
+                let flat = |t: &Vec3, p: Vec3| Vec3::new(t.x - p.x, 0.0, t.z - p.z).length();
+                tops.iter().any(|t| flat(t, at) < 2.0)
+                    || !tops.iter().any(|t| flat(t, ahead) < 3.0 && t.y < -26.5)
             }
             CrusherKid::StopGo => {
                 left -= 1;
