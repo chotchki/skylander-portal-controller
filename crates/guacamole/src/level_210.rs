@@ -390,6 +390,7 @@ mod tests {
                 + BOMB_SCRIPTS.len()
                 + ZONE_SCRIPTS.len()
                 + TOWER_SCRIPTS.len()
+                + CRUSHER_SCRIPTS.len()
         );
         for other in ["level_209_giantrobot", "level_214_tutotial_2", "level_201"] {
             assert_eq!(opening(other).count(), 0, "{other}");
