@@ -9426,10 +9426,11 @@ fn out_of_the_room(
         step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
     }
     let out = out.unwrap_or_else(|| panic!("never out of {controller}: {}", run.hero().pivot));
-    let (at, health) = (run.hero().pivot, run.health());
     let mut outside = Outside {
         out,
-        stood: 0,
+        music: Vec::new(),
+        read_at: None,
+        back_in: None,
         noticed: None,
     };
     for _ in 0..settle {
@@ -9441,22 +9442,37 @@ fn out_of_the_room(
         {
             outside.noticed = Some(run.steps);
         }
-        if run.hero().pivot.distance(at) > 0.5 || run.health() != health {
+        if run.hero().pivot.y < -100.0 {
+            outside.back_in = Some(run.steps);
             break;
         }
-        outside.stood += 1;
+        let now = music_now(run);
+        if outside.read_at.is_none() && playing(&now, ROOM_BED).is_none() {
+            outside.read_at = Some(run.steps);
+            outside.music = now;
+        }
+    }
+    if outside.read_at.is_none() {
+        outside.music = music_now(run);
     }
     outside
 }
 
 /// A hero walked out of a room ([`out_of_the_room`]): the step he came
-/// out, the steps he then stood unmoved and unhurt, and the step the first
-/// of the foes watched left its idle there.
+/// out; the music the first step the room's bed was gone while he was out
+/// (or at the settle's end) and that step; the step he was back in, if a
+/// foe's knock put him there; and the step the first of the foes watched
+/// left its idle.
 struct Outside {
     out: u32,
-    stood: u32,
+    music: Vec<(String, f32)>,
+    read_at: Option<u32>,
+    back_in: Option<u32>,
     noticed: Option<u32>,
 }
+
+/// The rooms' own bed (the card house's and the boathouse's).
+const ROOM_BED: &str = "mu_205_v2_inside";
 
 /// The dock's Cyclopes by the boathouse's door: woken as he comes out, they
 /// take their first start's ranges (openspec AS.3476) and come for a hero
@@ -9489,9 +9505,11 @@ struct RoundAGame {
     outside: Vec<(String, f32)>,
     flags: [Option<i32>; 4],
     beds_out: Vec<(u32, String)>,
-    /// Steps he stood out of the room unmoved and unhurt, the music read
-    /// at their end ([`out_of_the_room`]).
-    stood: u32,
+    /// The step the room's bed was gone with him out, `outside` read there
+    /// ([`out_of_the_room`]).
+    read_at: Option<u32>,
+    /// The step a foe's knock put him back in the room, if one did.
+    back_in: Option<u32>,
     /// The step a dock Cyclops left its idle while he stood there.
     noticed: Option<u32>,
     stops: Vec<String>,
@@ -9601,7 +9619,7 @@ fn round_a_game(
         "interior switcher",
     ]
     .map(|f| sound_flag(&run, f));
-    let mut stood_out = (0, None);
+    let mut read = (None, None, None);
     let watch: &[&str] = match room {
         CardRoom::Boathouse => &DOCK_CYCLOPES,
         CardRoom::House => &[],
@@ -9609,13 +9627,13 @@ fn round_a_game(
     let (out, outside, beds_out) = match leave {
         true => {
             let o = out_of_the_room(&mut run, &mut stops, controller, 600, watch);
-            stood_out = (o.stood, o.noticed);
-            (o.out, music_now(&run), beds_from(o.out.saturating_sub(60)))
+            read = (o.read_at, o.back_in, o.noticed);
+            (o.out, o.music, beds_from(o.out.saturating_sub(60)))
         }
         false => (0, Vec::new(), Vec::new()),
     };
     println!(
-        "{room:?} {plans:?}: inside after {inside:?}; out at {out} with flags {flags:?}, beds {beds_out:?}, then {outside:?} after {stood_out:?} (steps stood, step noticed); load {}",
+        "{room:?} {plans:?}: inside after {inside:?}; out at {out} with flags {flags:?}, beds {beds_out:?}, then {outside:?} (read at, back in, noticed {read:?}); load {}",
         load()
     );
     RoundAGame {
@@ -9625,8 +9643,9 @@ fn round_a_game(
         outside,
         flags,
         beds_out,
-        stood: stood_out.0,
-        noticed: stood_out.1,
+        read_at: read.0,
+        back_in: read.1,
+        noticed: read.2,
         stops,
         kind,
         leave,
@@ -9728,9 +9747,14 @@ fn assert_board_and_after(room: CardRoom, r: &RoundAGame) {
         return;
     }
     let deck = bed_going_out(room, r.flags);
-    // Read while he stood out unmoved: the boathouse's door has the dock's
-    // Cyclopes by it, who come for him and can knock him back in.
-    assert!(r.stood >= 120, "stood out {} steps", r.stood);
+    // Read while he's out: the boathouse's door has the dock's Cyclopes by
+    // it, who come for him and can knock him back in.
+    let gone = r.read_at.expect("the room's bed gone with him out");
+    assert!(
+        r.back_in.is_none_or(|b| gone < b),
+        "the bed gone at {gone}, back in at {:?}",
+        r.back_in
+    );
     if room == CardRoom::Boathouse {
         assert!(
             r.noticed.is_some_and(|n| n < r.out + 120),
