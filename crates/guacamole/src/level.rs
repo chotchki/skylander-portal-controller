@@ -1713,12 +1713,16 @@ pub(crate) struct Loaded {
     lights_part: guac_ir::level::Lights,
     lit_zone: Option<guac_ir::level::AtmosphericZone>,
     relight: bool,
-    /// The sky dome's share of the fog, the start's zone's for the run, and
-    /// its fog now (openspec AS.164, [`guacamole::atmospherics::sky`]).
+    /// The sky dome's share of its zone's sky colour, the start's zone's for
+    /// the run (openspec AS.164), the tint it gives the dome now and the one
+    /// last laid on the sky's copies, by their index among `materials`
+    /// (AS.3380, [`guacamole::atmospherics::sky`], [`tint_sky`]).
     sky_share: f32,
-    sky_fog: LevelFog,
-    /// What the level's buffer holds ([`LEVEL_LIGHTS`]: its lights, fog,
-    /// the sky's fog and the frame's point lights), and what was last
+    sky_tint: u32,
+    sky_tint_laid: Option<u32>,
+    sky_materials: Vec<usize>,
+    /// What the level's buffer holds ([`LEVEL_LIGHTS`]: its lights, fog
+    /// and the frame's point lights), and what was last
     /// written to it.
     scene_lights: SceneLights,
     scene_written: Option<SceneLights>,
@@ -2321,6 +2325,7 @@ impl Plugin for LevelPlugin {
                     sounds_again,
                     read_zone,
                     follow_zone,
+                    tint_sky,
                 )
                     .chain()
                     .in_set(LevelSystems)
@@ -3173,7 +3178,6 @@ fn upload(up: &mut Uploading, level: &Level, s: &mut LevelSpawner) -> bool {
     let scene = world_scene(&up.built.lights, &up.fog);
     let start = up.materials.len();
     let end = (start + MATERIALS_PER_FRAME).min(up.built.drawn.materials.len());
-    let sky = up.built.drawn.sky_materials();
     for (k, m) in up.built.drawn.materials[start..end].iter().enumerate() {
         let texture = |t: &model::TextureSlot| -> Handle<Image> {
             let key = (
@@ -3193,10 +3197,6 @@ fn upload(up: &mut Uploading, level: &Level, s: &mut LevelSpawner) -> bool {
         let material = match CharacterMaterial::from_ir(m, &scene, texture) {
             Ok(mut material) => {
                 material.uniform = level_uniform(material.uniform);
-                // The sky's copies fog by the sky's share (openspec AS.164).
-                if sky[start + k] {
-                    material.uniform = material.uniform.lit_by_scene_as_sky();
-                }
                 // A grass shell's or a warp's pass and numbers (AG.24).
                 if let Some(effect) = up.built.drawn.effect(start + k) {
                     effect.apply(&mut material);
@@ -3375,12 +3375,18 @@ fn spawn_level(up: Uploading, s: &mut LevelSpawner) -> Loaded {
         .as_ref()
         .and_then(|z| guacamole::level_scene::sky_share(z).ok())
         .unwrap_or(0.0);
-    let sky_fog = start_zone.as_ref().map_or(LevelFog::NONE, |z| {
-        guacamole::atmospherics::sky(sky_share, z)
-    });
+    let sky_tint = start_zone
+        .as_ref()
+        .map_or(NEUTRAL_SKY, |z| guacamole::atmospherics::sky(sky_share, z));
+    let sky_materials = built
+        .drawn
+        .sky_materials()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &sky)| sky.then_some(i))
+        .collect();
     let mut scene_lights = SceneLights::dark();
     scene_lights.set_scene(&world_scene(&built.lights, &fog));
-    set_sky_fog(&mut scene_lights, &sky_fog);
     let tinting = built
         .drawn
         .materials
@@ -3399,7 +3405,9 @@ fn spawn_level(up: Uploading, s: &mut LevelSpawner) -> Loaded {
         lit_zone: start_zone,
         relight: false,
         sky_share,
-        sky_fog,
+        sky_tint,
+        sky_tint_laid: None,
+        sky_materials,
         scene_lights,
         scene_written: None,
         atmosphere: built.atmosphere,
@@ -3682,8 +3690,8 @@ fn keep_sky_about_the_eye(
     }
 }
 
-/// A zone's lights, fog or sky moving relights the level (openspec AS.148):
-/// its buffer's directional lights, fog and the sky's fog rewritten
+/// A zone's lights or fog moving relights the level (openspec AS.148):
+/// its buffer's directional lights and fog rewritten
 /// ([`LEVEL_LIGHTS`], [`write_scene_lights`]), which every level material,
 /// prop, clone and the hero read, each in the world's frame the shader
 /// turns by the view it draws for, so neither a camera that moves nor a
@@ -3705,8 +3713,6 @@ fn light_level(mut level: ResMut<Level>, fog: Res<LevelFog>) {
     loaded
         .scene_lights
         .set_scene(&world_scene(&loaded.lights, &fog));
-    let sky = loaded.sky_fog;
-    set_sky_fog(&mut loaded.scene_lights, &sky);
     level.report.relit_ms = Some(started.elapsed().as_secs_f64() * 1e3);
 }
 
@@ -3716,10 +3722,28 @@ fn sky_colour(zone: &guac_ir::level::AtmosphericZone) -> [u8; 3] {
     [r, g, b]
 }
 
-/// The sky's fog into the buffer's slot, its colour decoded as the scene's
-/// fog's is.
-fn set_sky_fog(scene: &mut SceneLights, sky: &LevelFog) {
-    scene.set_sky_fog(remaster::linear(sky.colour), sky.near, sky.far);
+/// The tint a sky's copies are made with: none, as every material is.
+const NEUTRAL_SKY: u32 = 0x8080_80FF;
+
+/// The sky dome's tint on its copies (openspec AS.3380): laid when it moves
+/// from the one last laid, the copies made neutral, so a level whose sky
+/// takes no tint (every share 0, and 206's 100 % of 128 grey) rewrites none.
+fn tint_sky(mut level: ResMut<Level>, mut materials: ResMut<Assets<CharacterMaterial>>) {
+    let Some(loaded) = level.stage.loaded_mut() else {
+        return;
+    };
+    let tint = loaded.sky_tint;
+    if loaded.sky_tint_laid.unwrap_or(NEUTRAL_SKY) == tint {
+        loaded.sky_tint_laid = Some(tint);
+        return;
+    }
+    let laid = Vec4::from_array(remaster::tint_in_light(tint.to_be_bytes()));
+    for &i in &loaded.sky_materials {
+        if let Some(mut m) = loaded.materials.get(i).and_then(|h| materials.get_mut(h)) {
+            m.uniform.placement_tint = laid;
+        }
+    }
+    loaded.sky_tint_laid = Some(tint);
 }
 
 /// The level's buffer written when what it holds moved ([`light_level`],
@@ -3822,12 +3846,11 @@ fn follow_zone(mut level: ResMut<Level>, asked: Res<ZoneAsked>, mut fog: ResMut<
     loaded.lit_zone = Some(zone);
     // A point of the way the level already shows (a transition's start, the
     // zone it leaves) rewrites nothing.
-    if loaded.lights.directional == lights.directional && *fog == zone_fog && loaded.sky_fog == sky
-    {
+    loaded.sky_tint = sky;
+    if loaded.lights.directional == lights.directional && *fog == zone_fog {
         return;
     }
     loaded.lights.directional = lights.directional;
-    loaded.sky_fog = sky;
     loaded.relight = true;
     if *fog != zone_fog {
         *fog = zone_fog;
@@ -6440,19 +6463,22 @@ mod tests {
         assert_ne!(written(&app).ambient[0], start.ambient[0]);
     }
 
-    /// openspec AS.164: the sky's fog in the level's buffer: none while the
-    /// share set up at the start is 0, whatever the zones the scripts
-    /// switch to ask (chapter 1's death area's 100 %); a start's share
-    /// fogging it in each zone's sky colour, slid with the transition, the
-    /// sky's materials alone reading it.
+    /// openspec AS.164 and AS.3380: the sky dome's tint on its copies:
+    /// neutral while the share set up at the start is 0, whatever the zones
+    /// the scripts switch to ask (chapter 1's death area's 100 %); a start's
+    /// share tinting it by each zone's sky colour, slid with the transition,
+    /// 128 grey leaving it as it is; the sky's copies alone taking it, keyed
+    /// unfogged at any share.
     #[test]
     fn the_sky_takes_the_share_set_up_in_the_colour_of_the_zone() {
         use guacamole::atmospherics::ZoneNow;
+        let tint = |t: u32| Vec4::from_array(remaster::tint_in_light(t.to_be_bytes()));
         let run = |start_share: i32| {
             let tmp = tempfile::tempdir().unwrap();
             let source = write_level(tmp.path(), &lights());
             let mut part = atmosphere();
             part.zones[0].fog.sky_dome_percent = start_share;
+            part.zones[0].fog.sky_dome_colour = [128, 128, 128, 0];
             let mut storm = zone();
             storm.id = 1;
             storm.fog.sky_dome_percent = 100;
@@ -6463,7 +6489,21 @@ mod tests {
             let mut app = level_app(tmp.path(), source, false);
             until(&mut app, &["ready"], |_| {});
             app.update();
-            let mut seen = vec![(written(&app), report(&app).sky_colour)];
+            let materials = app
+                .world()
+                .resource::<Level>()
+                .loaded()
+                .unwrap()
+                .materials
+                .clone();
+            let tints = |app: &App| -> Vec<Vec4> {
+                let assets = app.world().resource::<Assets<CharacterMaterial>>();
+                materials
+                    .iter()
+                    .map(|h| assets.get(h).unwrap().uniform.placement_tint)
+                    .collect()
+            };
+            let mut seen = vec![(tints(&app), report(&app).sky_colour)];
             for (from, remaining) in [(Some(0), 50.0), (None, 0.0)] {
                 app.world_mut().resource_mut::<ZoneAsked>().0 = Some(ZoneNow {
                     to: 1,
@@ -6472,7 +6512,7 @@ mod tests {
                 });
                 app.update();
                 app.update();
-                seen.push((written(&app), report(&app).sky_colour));
+                seen.push((tints(&app), report(&app).sky_colour));
             }
             assert!(
                 report(&app).zones_refused.is_empty(),
@@ -6480,49 +6520,36 @@ mod tests {
                 report(&app).zones_refused
             );
             assert_eq!(report(&app).sky_share, Some(start_share));
-            let materials = app
-                .world()
-                .resource::<Level>()
-                .loaded()
-                .unwrap()
-                .materials
-                .clone();
             let assets = app.world().resource::<Assets<CharacterMaterial>>();
-            let sky: Vec<bool> = materials
-                .iter()
-                .map(|h| {
-                    assets.get(h).unwrap().uniform.misc.w == guacamole::character::SKY_FROM_SCENE
-                })
-                .collect();
-            assert_eq!(
-                sky,
-                [false, true],
-                "the sky's copy alone reads the sky's fog"
-            );
+            for h in &materials {
+                let m = assets.get(h).unwrap();
+                assert_eq!(m.uniform.misc.w, guacamole::character::LIGHTS_FROM_SCENE);
+            }
             let fogged = assets.get(&materials[1]).unwrap().key.shader.switches().fog;
             (seen, fogged)
         };
-        // The start's 0 %: the storm's 100 % fogs no sky.
+        // The start's 0 %: the storm's 100 % tints no sky.
         let (seen, fogged) = run(0);
         assert!(!fogged, "keyed unfogged");
-        for (lit, colour) in &seen {
-            let none = LevelFog::NONE;
-            assert_eq!(lit.sky_fog_range, Vec4::new(none.near, none.far, 0.0, 0.0));
+        for (tints, colour) in &seen {
+            assert_eq!(tints, &[tint(0x8080_80FF); 2]);
             assert!(colour.is_some());
         }
-        // A start's 100 %: the sky whole in the colour of the way.
+        // A start's 100 %: 128 grey leaves the dome as it is, then the
+        // storm's colour of the way tints the sky's copy alone.
         let (seen, fogged) = run(100);
-        assert!(fogged, "keyed fogged");
+        assert!(!fogged, "keyed unfogged at a share too");
         let colours: Vec<[u8; 3]> = seen.iter().map(|(_, c)| c.unwrap()).collect();
         assert_eq!(colours, [[128, 128, 128], [85, 64, 79], [41, 0, 29]]);
-        for ((lit, _), colour) in seen.iter().zip(colours) {
-            let f = LevelFog::sky([colour[0], colour[1], colour[2], 0], 1.0);
-            assert_eq!(lit.sky_fog_range, Vec4::new(f.near, f.far, 0.0, 0.0));
-            assert_eq!(
-                lit.sky_fog_colour.truncate(),
-                Vec3::from_array(remaster::linear(colour))
-            );
-        }
+        let got: Vec<Vec<Vec4>> = seen.into_iter().map(|(t, _)| t).collect();
+        assert_eq!(
+            got,
+            [
+                vec![tint(0x8080_80FF), tint(0x8080_80FF)],
+                vec![tint(0x8080_80FF), tint(0x5540_4FFF)],
+                vec![tint(0x8080_80FF), tint(0x2900_1DFF)],
+            ]
+        );
     }
 
     /// AG.41: the fog AG.13 read reaches every level material: the level's
@@ -6563,7 +6590,7 @@ mod tests {
             keyed(&app),
             [
                 (guacamole::character::LIGHTS_FROM_SCENE, true),
-                (guacamole::character::SKY_FROM_SCENE, false)
+                (guacamole::character::LIGHTS_FROM_SCENE, false)
             ],
             "the ground fogged, the sky not, both off the buffer"
         );

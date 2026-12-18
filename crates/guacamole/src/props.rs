@@ -648,15 +648,12 @@ pub fn faded_keys(models: &[PropModel], scene: &Scene) -> Result<Vec<WarmKey>, L
 /// their materials (a layer's unset values at the level's defaults), its
 /// grass and warps on their stand-ins, tfbshadow's left out (AG.24).
 fn model_drawn(model: &guac_ir::level::Prop) -> Result<Drawn, LevelError> {
-    level_scene::drawn(
-        SceneGraph {
-            world: model.path.clone(),
-            materials: model.materials.clone(),
-            segments: model.segments.clone(),
-            sky: Vec::new(),
-        },
-        false,
-    )
+    level_scene::drawn(SceneGraph {
+        world: model.path.clone(),
+        materials: model.materials.clone(),
+        segments: model.segments.clone(),
+        sky: Vec::new(),
+    })
 }
 
 /// Where a placement draws its model: at its position, turned by its Euler

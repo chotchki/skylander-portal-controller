@@ -3,8 +3,10 @@
 //! file git would commit or push starts with a game magic, is a gzip or zstd
 //! file whose inflated head does (RPCS3 writes RSX captures as `.rrc.gz` and
 //! savestates as `.SAVESTAT.zst`, openspec AF design decision 11), is a
-//! big-endian PPC64 ELF (a decrypted EBOOT) or is bare MPEG Layer III frames
-//! (the extract's sounds, AR.5).
+//! big-endian PPC64 ELF (a decrypted EBOOT), is bare MPEG Layer III frames
+//! (the extract's sounds, AR.5) or is a story save's shape: whole big-endian
+//! words under a trailer that is FNV-1a over them (a slot or header the
+//! oracle's `save slot` writes, openspec AS.3500; it has no magic).
 //!
 //! It reads git, not the working tree: the index, because that's what the next
 //! commit holds, plus every blob reachable from HEAD or a local branch that no
@@ -41,10 +43,31 @@ const ZSTD_HEAD: u64 = 256 * 1024;
 /// the guard looks.
 const MAX_INFLATE_DEPTH: usize = 3;
 
+/// FNV-1a, 32-bit: the story save's trailer (`oracle save slot`'s `fnv1a`).
+fn fnv1a(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5u32, |h, &b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// Whether `file` (whole, under [`HEAD`]) is a story save's shape: at least
+/// two whole words, the last FNV-1a over the rest, big-endian. A file of any
+/// other kind lands there once in 2^32.
+fn save_shaped(file: &[u8]) -> bool {
+    if file.len() < 8 || !file.len().is_multiple_of(4) || file.len() as u64 >= HEAD {
+        return false;
+    }
+    let (body, tail) = file.split_at(file.len() - 4);
+    u32::from_be_bytes(tail.try_into().unwrap()) == fnv1a(body)
+}
+
 /// What a blob's head would leak, or `None` when it's clean.
 fn offence(head: &[u8], depth: usize) -> Option<String> {
     if let Some(what) = classify(head) {
         return Some(what.to_string());
+    }
+    if save_shaped(head) {
+        return Some("story save (FNV-1a trailer)".to_string());
     }
     if depth >= MAX_INFLATE_DEPTH {
         return None;
@@ -504,6 +527,30 @@ fn leaves_history_a_remote_already_has() {
     git(repo.path(), &["rm", "-q", "x.arc"]);
     commit(repo.path(), "B");
     assert_eq!(scan(repo.path()), Vec::<(String, String)>::new());
+}
+
+/// openspec AS.3500: a story slot, raw and gzipped, as `oracle save slot`
+/// writes one (whole words, FNV-1a trailer), built here from zeros and a
+/// counter, no save's bytes; the same words under a trailer that doesn't sum
+/// pass.
+#[test]
+fn flags_a_story_save_slot() {
+    let mut slot: Vec<u8> = (0..178u32).flat_map(|w| (w * 3).to_be_bytes()).collect();
+    let sum = fnv1a(&slot);
+    let mut wrong = slot.clone();
+    slot.extend_from_slice(&sum.to_be_bytes());
+    wrong.extend_from_slice(&(sum ^ 1).to_be_bytes());
+    let repo = repo_with(&[
+        ("E_SLOT_1", slot.clone()),
+        ("slot.gz", gzip(&slot)),
+        ("near.bin", wrong),
+    ]);
+    let mut findings = paths(&scan(repo.path()))
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    findings.sort();
+    assert_eq!(findings, ["E_SLOT_1", "slot.gz"]);
 }
 
 #[test]

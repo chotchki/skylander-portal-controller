@@ -17,7 +17,8 @@
 //!   `_worldLight1`-`3`), each light travelling the way it faces, as AE.13
 //!   reads the sprite rig, and the placed point lights; fog from a
 //!   [`LevelFog`] the TV holds, set from the same zone ([`LevelFog::from_zone`]),
-//!   which the sky dome takes its zone's share of ([`sky_fogged`]); shadows
+//!   the sky dome drawn unfogged and tinted by its zone's share of its sky
+//!   colour ([`sky_tint`]); shadows
 //!   received from the shadow light's cascades (AG.23). The shader lights in
 //!   view space, so the scene is the lights
 //!   seen from a camera ([`view_scene`]); the TV hands it the world's
@@ -90,23 +91,6 @@ impl LevelFog {
         far: 2.0e4,
     };
 
-    /// The sky's fog at `share` (0 to 1) of `colour` (as a disc stores one),
-    /// whatever its depth along the view (openspec AS.164; a hypothesis: no
-    /// recording holds a sky at a share): a fade from [`SKY_FOG_REACH`]
-    /// before the eye to where it reaches the share at the eye and gains
-    /// under 0.1 % of it over the sky's depths, so the shader's own fade
-    /// draws it. None at 0.
-    pub fn sky(colour: [u8; 4], share: f32) -> Self {
-        if share <= 0.0 {
-            return Self::NONE;
-        }
-        Self {
-            colour: rgb(colour),
-            near: -SKY_FOG_REACH,
-            far: SKY_FOG_REACH * (1.0 - share) / share,
-        }
-    }
-
     /// A zone's fog as the original sets it up (AG.13, at AF's fresh
     /// state): on, the fog fades in linearly with depth along the view from
     /// its start to its start plus its range, wholly fogged past that (the
@@ -148,17 +132,21 @@ pub fn sky_share(zone: &AtmosphericZone) -> Result<f32, LevelError> {
     }
 }
 
-/// Whether the sky dome takes a share of the fog at all ([`sky_share`]):
-/// what its materials are keyed for.
-pub fn sky_fogged(zone: &AtmosphericZone) -> Result<bool, LevelError> {
-    sky_share(zone).map(|share| share > 0.0)
+/// The tint the sky dome draws under, packed `0xRRGGBBAA` as a placement's
+/// is (openspec AS.3380): its zone's `fog color of sky dome` read as a tint,
+/// 128 drawing the dome as it is, laid by `share` (0 to 1) over the neutral
+/// one, opaque. The original's level 206 asks 100 % of (128, 128, 128) in
+/// every zone and draws its dusk dome whole (the oracle's opening and
+/// set-down), which a blend toward the colour can't; the zones asking no
+/// share carry that grey as their default. Read as a tint only so far, no
+/// recording holding a zone at a share in another colour (stand-in ledger
+/// `zone-sky`).
+pub fn sky_tint(share: f32, colour: [u8; 4]) -> u32 {
+    let share = share.clamp(0.0, 1.0);
+    let [r, g, b] = [colour[0], colour[1], colour[2]]
+        .map(|c| (128.0 + share * (f32::from(c) - 128.0)).round() as u32);
+    r << 24 | g << 16 | b << 8 | 0xFF
 }
-
-/// How far from the eye a sky's fog stands either side ([`LevelFog::sky`]):
-/// past a thousand times anything a level's sky draws (it reaches about
-/// 750 m), so the fade it holds over the sky's depths is under 0.1 % of its
-/// share.
-const SKY_FOG_REACH: f32 = 1.0e6;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum LevelError {
@@ -871,8 +859,8 @@ impl Drawn {
     }
 
     /// Whether each material is one the sky draws with: a sky segment's
-    /// copy ([`drawn`]), which nothing else draws (openspec AS.164: what
-    /// reads the sky's fog).
+    /// copy ([`drawn`]), which nothing else draws (openspec AS.3380: what
+    /// a zone's share of the sky tints).
     pub fn sky_materials(&self) -> Vec<bool> {
         let mut out = vec![false; self.materials.len()];
         for &i in &self.sky {
@@ -910,27 +898,17 @@ pub fn unfogged(mut m: model::Material) -> model::Material {
     m
 }
 
-/// `m` owning its fog on: its masks hold the fog bit, set, so it draws
-/// fogged in any scene (the sky at a share, its own fog's, AS.164).
-pub fn fogged(mut m: model::Material) -> model::Material {
-    for mask in [&mut m.pixel, &mut m.vertex] {
-        mask.ignore |= 1 << bit::FOG;
-        mask.base |= 1 << bit::FOG;
-    }
-    m
-}
-
 /// `m` as the sky draws it: writing no depth, whatever its states say, and
-/// owning its fog off, or on where the sky takes a share of it (`fogged`,
-/// the sky's own fog: [`LevelFog::sky`]). AG.13's
+/// owning its fog off (a zone's share of the sky tints it, [`sky_tint`];
+/// openspec AS.3380). AG.13's
 /// capture of the fresh state has the original draw its 14 sky segments
 /// after the scenery that hides them and before the rest of what blends,
 /// each depth-tested and none written, its opaque dome first and then the
 /// others in the scene's order (AG.79: written, a cloud plane drawn before
 /// the sky's cap cut the cap away in its own outline, the hard-edged slab
 /// across the sky chotchki saw).
-pub fn sky_material(m: model::Material, share: bool) -> model::Material {
-    let mut m = if share { fogged(m) } else { unfogged(m) };
+pub fn sky_material(m: model::Material) -> model::Material {
+    let mut m = unfogged(m);
     m.states.depth_write = false;
     m
 }
@@ -974,12 +952,11 @@ pub fn depth_biases(drawn: &Drawn) -> Vec<f32> {
 }
 
 /// `graph`'s drawn part, taking its segments. The sky's segments draw on
-/// copies of their materials that write no depth and own their fog off,
-/// or on where the sky dome takes a share of it (`sky_fogged`,
-/// [`sky_fogged`]; [`sky_material`]): one a material the sky draws with,
+/// copies of their materials that write no depth and own their fog off
+/// ([`sky_material`]): one a material the sky draws with,
 /// beside the material itself where the rest of the scene draws with it
 /// too.
-pub fn drawn(graph: SceneGraph, sky_fogged: bool) -> Result<Drawn, LevelError> {
+pub fn drawn(graph: SceneGraph) -> Result<Drawn, LevelError> {
     // The sky's segments in the order the scene lists them, each once.
     let mut listed: Vec<usize> = Vec::new();
     for s in graph.sky.iter().flat_map(|g| &g.segments) {
@@ -1028,7 +1005,7 @@ pub fn drawn(graph: SceneGraph, sky_fogged: bool) -> Result<Drawn, LevelError> {
             rest[k] = Some((materials.len() - 1) as u16);
         }
         if by_sky[k] {
-            materials.push(sky_material(d, sky_fogged));
+            materials.push(sky_material(d));
             sky_copy[k] = Some((materials.len() - 1) as u16);
         }
     }
@@ -1232,10 +1209,10 @@ pub fn at_start(
     let zone = start_zone(atmosphere)?;
     let lights = level_lights(lights, zone)?;
     let fog = LevelFog::from_zone(&zone.fog)?;
-    let sky = sky_fogged(zone)?;
+    sky_share(zone)?;
     let mut all = Drawn::default();
     for graph in scene.scenes {
-        all.append(drawn(graph, sky)?);
+        all.append(drawn(graph)?);
     }
     let view = view_scene(&lights, &fog, fresh_state_view());
     let refused = refuse(&mut all, &view, format_of);
@@ -1471,17 +1448,17 @@ mod tests {
             LevelFog::from_zone(&off),
             Err(LevelError::Zone("fog on", 2))
         );
-        assert_eq!(sky_fogged(&z), Ok(false));
+        assert_eq!(sky_share(&z), Ok(0.0));
         // A share the sky takes (AS.164): level 206's start zone's 100 % draws.
         let mut full = z;
         full.fog.sky_dome_percent = 100;
-        assert_eq!((sky_share(&full), sky_fogged(&full)), (Ok(1.0), Ok(true)));
+        assert_eq!(sky_share(&full), Ok(1.0));
         full.fog.sky_dome_percent = 25;
         assert_eq!(sky_share(&full), Ok(0.25));
         for odd in [-1, 101] {
             full.fog.sky_dome_percent = odd;
             assert_eq!(
-                sky_fogged(&full),
+                sky_share(&full),
                 Err(LevelError::Zone("fog skydome percent", odd))
             );
         }
@@ -2017,7 +1994,7 @@ mod tests {
             segments: vec![bare, plain],
             sky: Vec::new(),
         };
-        let d = drawn(graph, true).unwrap();
+        let d = drawn(graph).unwrap();
         assert_eq!(d.segments[0].normals.len(), 3);
         assert!(d.segments[1].normals.is_empty());
     }
@@ -2069,7 +2046,7 @@ mod tests {
             ],
             sky: Vec::new(),
         };
-        let d = drawn(graph, true).unwrap();
+        let d = drawn(graph).unwrap();
         assert_eq!(d.materials.len(), 4);
         assert_eq!((d.left_out_materials, d.left_out_segments), (1, 1));
         assert_eq!(
@@ -2133,7 +2110,7 @@ mod tests {
                 segments: vec![2],
             }],
         };
-        let d = drawn(graph.clone(), true).unwrap();
+        let d = drawn(graph.clone()).unwrap();
         assert_eq!(d.materials.len(), 2);
         assert_eq!((d.left_out_materials, d.left_out_segments), (1, 1));
         assert_eq!(d.sources, [0, 2, 3, 4]);
@@ -2159,15 +2136,12 @@ mod tests {
         // A second scene numbers its materials on from the first's.
         let mut both = d.clone();
         both.append(
-            drawn(
-                SceneGraph {
-                    world: "Levels/Test/Test_GRASS.ma".into(),
-                    materials: vec![LevelMaterial::Multi2(ground), effect()],
-                    segments: vec![segment(1, false), segment(0, true)],
-                    sky: Vec::new(),
-                },
-                true,
-            )
+            drawn(SceneGraph {
+                world: "Levels/Test/Test_GRASS.ma".into(),
+                materials: vec![LevelMaterial::Multi2(ground), effect()],
+                segments: vec![segment(1, false), segment(0, true)],
+                sky: Vec::new(),
+            })
             .unwrap(),
         );
         assert_eq!(both.materials.len(), 3);
@@ -2182,7 +2156,7 @@ mod tests {
         let mut bad = graph;
         bad.segments.push(segment(3, false));
         assert_eq!(
-            drawn(bad, true),
+            drawn(bad),
             Err(LevelError::Segment {
                 segment: 5,
                 material: 3,
@@ -2293,7 +2267,7 @@ mod tests {
                 segments: vec![5],
             }],
         };
-        let mut d = drawn(graph, false).unwrap();
+        let mut d = drawn(graph).unwrap();
         assert_eq!(d.materials.len(), 5);
         let l = level_lights(&lights(), &zone()).unwrap();
         let scene = view_scene(&l, &LevelFog::NONE, Mat4::IDENTITY);
@@ -2335,51 +2309,42 @@ mod tests {
         assert_eq!(keys(&d, &scene).map(|k| k.len()), Ok(3));
         // Kept to DXT5's sRGB twin too, and a format that doesn't read
         // refuses nothing here (the load says why it can't read it).
-        let mut again = drawn(
-            SceneGraph {
-                world: "w".into(),
-                materials: vec![LevelMaterial::Multi2(multi2(
-                    mask(0x1A, 0x3FF),
-                    mask(0x101A, 0x1BFF),
-                ))],
-                segments: vec![segment(0, false)],
-                sky: Vec::new(),
-            },
-            false,
-        )
+        let mut again = drawn(SceneGraph {
+            world: "w".into(),
+            materials: vec![LevelMaterial::Multi2(multi2(
+                mask(0x1A, 0x3FF),
+                mask(0x101A, 0x1BFF),
+            ))],
+            segments: vec![segment(0, false)],
+            sky: Vec::new(),
+        })
         .unwrap();
         assert_eq!(refuse(&mut again, &scene, &|_| Some(138)), []);
         assert_eq!(refuse(&mut again, &scene, &|_| None), []);
         assert_eq!(again.segments.len(), 1);
     }
 
-    /// openspec AS.164: a sky at a share of its colour draws as that share
-    /// whatever its depth, through the shader's own fade: at the eye, at
-    /// 750 m (past the sky's reach) and between, within 0.1 % of the share;
-    /// whole at 100 %, nothing at 0.
+    /// openspec AS.3380: a zone's share of the sky tints the dome by its
+    /// sky colour, 128 drawing it as it is: level 206's 100 % of 128 grey is
+    /// the neutral tint (its dusk dome whole, as the original's frames show
+    /// it), a share of another colour tints that far toward it, opaque, and
+    /// none is neutral whatever the colour.
     #[test]
-    fn a_skys_fog_is_its_share_at_every_depth() {
-        let fade = |f: &LevelFog, depth: f32| ((depth - f.near) / (f.far - f.near)).clamp(0.0, 1.0);
-        for share in [0.01, 0.25, 0.5, 0.75, 1.0] {
-            let f = LevelFog::sky([41, 0, 29, 0], share);
-            assert_eq!(f.colour, [41, 0, 29]);
-            for depth in [0.1, 30.0, 300.0, 750.0] {
-                let got = fade(&f, depth);
-                assert!(
-                    (got - share).abs() <= share * 1e-3,
-                    "{share} at {depth} m: {got}"
-                );
-            }
-        }
-        assert_eq!(fade(&LevelFog::sky([41, 0, 29, 0], 1.0), 0.0), 1.0);
-        assert_eq!(LevelFog::sky([41, 0, 29, 0], 0.0), LevelFog::NONE);
+    fn a_zones_share_of_the_sky_tints_the_dome_by_its_colour() {
+        let neutral = 0x8080_80FF;
+        assert_eq!(sky_tint(1.0, [128, 128, 128, 0]), neutral, "206's zones");
+        assert_eq!(sky_tint(0.0, [41, 0, 29, 0]), neutral, "no share");
+        assert_eq!(sky_tint(1.0, [60, 57, 87, 0]), 0x3C39_57FF, "207's start");
+        assert_eq!(sky_tint(0.5, [41, 0, 29, 0]), 0x5540_4FFF, "half way");
+        assert_eq!(sky_tint(1.0, [41, 0, 29, 77]), 0x2900_1DFF, "opaque");
     }
 
-    /// openspec AS.164: where the sky dome takes a share of the fog its
-    /// segments draw on copies that own their fog on, keyed fogged in a
-    /// scene with none, and those copies are the sky's materials alone.
+    /// openspec AS.3380: the sky's segments draw on copies that own their
+    /// fog off, whatever share of the sky a zone asks, the copies the sky's
+    /// materials alone; in a scene with no fog the ground keys without and
+    /// the sky too.
     #[test]
-    fn a_sky_at_a_share_draws_on_copies_that_own_their_fog_on() {
+    fn the_skys_copies_own_their_fog_off_at_any_share() {
         let ground = multi2(mask(0x1A, 0x3FF), mask(0x101A, 0x1BFF));
         let sky = multi2(mask(0x0, 0x3BFF), mask(0x1000, 0x3BFF));
         let graph = SceneGraph {
@@ -2394,17 +2359,16 @@ mod tests {
                 segments: vec![1, 2],
             }],
         };
-        let d = drawn(graph, true).unwrap();
+        let d = drawn(graph).unwrap();
         // The ground, its copy for the sky and the sky's own copy.
         assert_eq!(d.materials.len(), 3);
         assert_eq!(d.sky_materials(), [false, true, true]);
         for m in &d.materials[1..] {
             assert_eq!(m.pixel.ignore >> bit::FOG & 1, 1, "owned");
-            assert_eq!(m.pixel.base >> bit::FOG & 1, 1, "on");
-            assert_eq!(m.vertex.base >> bit::FOG & 1, 1);
+            assert_eq!(m.pixel.base >> bit::FOG & 1, 0, "off");
+            assert_eq!(m.vertex.base >> bit::FOG & 1, 0);
             assert!(!m.states.depth_write);
         }
-        // In a scene with no fog the ground keys without, the sky with.
         let l = level_lights(&lights(), &zone()).unwrap();
         let mut scene = view_scene(&l, &LevelFog::NONE, Mat4::IDENTITY);
         scene.fog = false;
@@ -2414,7 +2378,7 @@ mod tests {
             .map(|(k, m)| (*m, k.material.shader.switches().fog))
             .collect();
         fogged.sort();
-        assert_eq!(fogged, [(0, false), (1, true), (2, true)]);
+        assert_eq!(fogged, [(0, false), (1, false), (2, false)]);
     }
 
     /// AG.41: with the sky dome taking none of the fog, the sky's segments
@@ -2445,7 +2409,7 @@ mod tests {
                 segments: vec![1, 2],
             }],
         };
-        let d = drawn(graph, false).unwrap();
+        let d = drawn(graph).unwrap();
         // The ground, the ground's copy for the sky and the sky's copy; the
         // sky's own material, which only the sky draws, isn't kept beside it.
         assert_eq!(d.materials.len(), 3);
@@ -2479,7 +2443,7 @@ mod tests {
     }
 
     /// AG.79: the sky writes no depth, whatever its materials' states say,
-    /// fogged or not, and its blended parts sort before anything else that
+    /// and its blended parts sort before anything else that
     /// blends, in the scene's order, wherever their middles are: AG.13's
     /// capture draws the clouds, the horizon rings and then the cap, none
     /// written, where a cloud plane drawn first and written cut the cap.
@@ -2518,8 +2482,8 @@ mod tests {
                 segments: vec![2, 3, 1],
             }],
         };
-        for fogged in [false, true] {
-            let d = drawn(graph.clone(), fogged).unwrap();
+        {
+            let d = drawn(graph.clone()).unwrap();
             let by_segment: Vec<&model::Material> = d
                 .segments
                 .iter()
@@ -2528,10 +2492,9 @@ mod tests {
             assert!(by_segment[0].states.depth_write, "the leaves keep theirs");
             for (i, m) in by_segment.iter().enumerate().skip(1) {
                 assert!(!m.states.depth_write, "sky segment {i}");
-                assert_eq!(
+                assert!(
                     m.pixel.base >> bit::FOG & 1 == 0 && m.pixel.ignore >> bit::FOG & 1 == 1,
-                    !fogged,
-                    "sky segment {i} owns its fog off unless the sky's fogged"
+                    "sky segment {i} owns its fog off"
                 );
             }
             let bias = depth_biases(&d);
