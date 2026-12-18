@@ -5825,6 +5825,83 @@ mod tests {
         }
     }
 
+    /// openspec AS.3475 (AS.3420's TV side): on a level whose opening adds
+    /// him (an intro's level, 206 by name, placing `p1_Giant WP`), the
+    /// activity rule measures from nowhere before he's in
+    /// ([`crate::level::Level::wakes_from`]), so the synthetic barrel 3 m
+    /// from the start, awake there on chapter 1 before his join
+    /// ([`eruptor_smashes_the_synthetic_barrel_and_its_coin_reaches_the_row`]),
+    /// sleeps until he's in.
+    #[test]
+    fn on_a_level_whose_opening_adds_him_nothing_wakes_before_he_is_in() {
+        use guac_extract::intros::IrFormat;
+        use guac_formats::script::builder::SMASH_BARREL;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut app, tx) = play_app(tmp.path());
+        write_level(tmp.path(), &lights());
+        write_smash_parts(tmp.path());
+        // The opening's own place for him: its path's first point, the start.
+        let path = tmp.path().join(IrFormat::Ron.level_path(
+            crate::test_support::level::LEVEL,
+            guac_extract::levels::PLACEMENTS,
+        ));
+        let mut placements: guac_ir::level::Placements =
+            guac_ir::from_ron(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        placements.waypoints.push(vec![guac_ir::level::Waypoint {
+            name: "wp0".into(),
+            position: START,
+            rotation: [0.0; 3],
+            height: 0.0,
+        }]);
+        placements.actors.push(guac_ir::level::Placement {
+            object: 900,
+            id: 0,
+            name: guacamole::level_scene::INTRO_P1_ADDED.into(),
+            script: None,
+            position: START,
+            rotation: [0.0; 3],
+            scale: [100.0; 3],
+            model: None,
+            solid: None,
+            movement: None,
+            waypoints: Some(u32::try_from(placements.waypoints.len() - 1).unwrap()),
+            activity_state: 4,
+            activation_range: 0.0,
+        });
+        std::fs::write(&path, guac_ir::to_ron(&placements).unwrap()).unwrap();
+        tx.send(crate::test_support::level::write_level_as(
+            tmp.path(),
+            guacamole::level_206::LEVEL,
+        ))
+        .unwrap();
+        until(&mut app, "the level and its scripts", |a| {
+            level_state(a) == "ready" && a.world().contains_resource::<ScriptRuntime>()
+        });
+        assert!(
+            app.world()
+                .resource::<Level>()
+                .loaded()
+                .is_some_and(|l| l.added),
+            "its opening adds him"
+        );
+        for _ in 0..3 {
+            app.update();
+        }
+        let source = app.world().resource::<ScriptSource>();
+        let unit = source.level_unit().unwrap();
+        let world = app.world().resource::<ScriptWorld>();
+        let (_, &barrel) = world
+            .handles()
+            .iter()
+            .find(|(o, h)| o.unit == unit && world.name(**h) == SMASH_BARREL)
+            .expect("the barrel");
+        assert!(
+            !world.actor(barrel).unwrap().active,
+            "nothing ranged awake before he's in"
+        );
+    }
+
     /// AG.29 over AH.24 on the deactivate path (openspec AH.105): the hero
     /// taken off takes his scripts off the run (his minion and his file's
     /// placements off it, the synthetic portal manager's deactivation run
