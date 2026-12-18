@@ -12166,6 +12166,87 @@ mod fight_tests {
         );
     }
 
+    /// openspec AS.3144: a kid's push on the bomb resting on him. Its
+    /// script (`Rolling_Bomb.ai`) pushes it at twice his speed while he
+    /// touches it, only while its own speed is at most 24 ft/s; resting on
+    /// him with a speed it couldn't use (ours before AS.3326 held
+    /// (-5.3, 0, 25.3)) the push never applied. Resting at speed 0, he walks
+    /// east out from under it and the push carries it east with him.
+    #[test]
+    fn a_roller_resting_on_a_hero_takes_the_push_its_script_guards() {
+        // Where it ends after he walks out, the push given or not, and how
+        // many pushes its guard let through.
+        let walk_out = |push: bool| {
+            let him = BodyId(9000);
+            let mut e = Pit {
+                world: ParryWorld::new(&[
+                    grid_floor(),
+                    Body {
+                        id: him,
+                        kind: BodyKind::Kinematic,
+                        pose: Pose::at(Vec3::new(0.0, 0.9, 0.0)),
+                        collider: Collider::Convex(Shape::Box {
+                            half_extents: Vec3::new(0.4, 0.9, 0.4),
+                            margin: 0.0,
+                        }),
+                    },
+                ])
+                .unwrap(),
+                hero: Some(Hero::actor(eruptor_solid(), Vec3::ZERO, 0.0)),
+                bodies: HashMap::from([(HERO, him)]),
+            };
+            let mut w = world();
+            let mut ball = Actor::blank();
+            ball.launched = true;
+            ball.position = Vec3::new(0.0, 1.2, 0.0);
+            ball.physics.gravity_acceleration = 60.0;
+            ball.physics.gravity_max_speed = 24.0;
+            ball.physics.move_type = 2;
+            ball.physics.ground_deceleration = 12.0;
+            ball.solid = Solid {
+                width: 3.0,
+                length: 3.0,
+                height: 3.0,
+                interacts_with_level_mesh: 1,
+                interacts_with_actors: 1,
+                shape: 3,
+                ..Solid::default()
+            };
+            w.actors.insert(C1, ball);
+            for _ in 0..60 {
+                w.advance(STEP, &mut e);
+            }
+            w.set_velocity(C1, Vec3::new(-5.3, -15.0, 25.3), &mut e)
+                .unwrap();
+            for _ in 0..30 {
+                w.advance(STEP, &mut e);
+            }
+            // He walks east at 3 m/s; for his first 20 steps, touching it,
+            // the script pushes it east at twice that, only at a speed of
+            // 24 ft/s or under.
+            let mut pushed = 0;
+            for i in 1..=60 {
+                e.world
+                    .set_pose(him, Pose::at(Vec3::new(0.05 * i as f32, 0.9, 0.0)))
+                    .unwrap();
+                let v = w.actor(C1).unwrap().velocity;
+                if push && i <= 20 && v.length() <= 24.0 {
+                    w.set_velocity(C1, Vec3::new(6.0, v.y, 0.0), &mut e)
+                        .unwrap();
+                    pushed += 1;
+                }
+                w.advance(STEP, &mut e);
+            }
+            (w.actor(C1).unwrap().position, pushed)
+        };
+        let (left, _) = walk_out(false);
+        let (to, pushed) = walk_out(true);
+        assert!(
+            pushed > 0 && to.x - left.x > 0.4,
+            "pushed {pushed} times it ended at {to}, left alone at {left}"
+        );
+    }
+
     /// openspec AS.3326: the stop is a hero's alone. A roller made into a
     /// body that isn't a hero's (as 203's mines meet the level and props)
     /// keeps the speed its script gave it: zeroing every stuck roller
