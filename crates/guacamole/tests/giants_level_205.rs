@@ -9915,3 +9915,107 @@ fn boathouse_music_round_a_won_game() {
     assert_eq!(r.music.games.last().unwrap().2.as_deref(), Some(cards::WON));
     assert_round(CardRoom::Boathouse, &r);
 }
+
+/// A kid leaving the boathouse by the dock's door again and again (the
+/// review of openspec AS.3476): from Setup_002's end set down in the
+/// boathouse, out of the door and `settle` steps there, standing or mashing
+/// South two steps in four; knocked back in, out again, up to `tries` times.
+/// Each try: whether he was back in, the least health he had out there.
+struct DoorTries {
+    tries: Vec<(bool, f32)>,
+    died: bool,
+    flips: u32,
+}
+
+fn out_of_the_dock_door_again(seed: u32, mash: bool, tries: u32, settle: u32) -> DoorTries {
+    let AtSetup002sEnd {
+        mut run, mut stops, ..
+    } = on_to_setup_002s_end_with(Setup {
+        stream: Some(seed),
+        ..setup()
+    });
+    let (_, door) = run.placed("Interior_Controller_7");
+    run.put(door, 0.0);
+    for _ in 0..600 {
+        if run.hero().pivot.y < -250.0 {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(run.hero().pivot.y < -250.0, "in the boathouse");
+    let mut out = DoorTries {
+        tries: Vec::new(),
+        died: false,
+        flips: 0,
+    };
+    let mut bed = playing(&music_now(&run), ROOM_BED).is_some();
+    for _ in 0..tries {
+        let o = out_of_the_room(&mut run, &mut stops, "Interior_Controller_7", 0, &[]);
+        let mut least = run.health().unwrap_or(0.0);
+        let mut back = false;
+        for _ in 0..settle {
+            let hit = mash && run.steps % 4 < 2;
+            still(&mut run, &mut stops, [hit, false, false, false]);
+            let h = run.health().unwrap_or(0.0);
+            least = least.min(h);
+            let now = playing(&music_now(&run), ROOM_BED).is_some();
+            if now != bed {
+                out.flips += 1;
+                bed = now;
+            }
+            if h <= 0.0 {
+                out.died = true;
+                break;
+            }
+            if run.hero().pivot.y < -100.0 {
+                back = true;
+                break;
+            }
+        }
+        println!(
+            "stream {seed} mash {mash}: out at {}, back in {back} at {}, least health {least}",
+            o.out, run.steps
+        );
+        out.tries.push((back, least));
+        if out.died || !back {
+            break;
+        }
+        // Back in: let the room's warp settle before he walks out again.
+        for _ in 0..120 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    out
+}
+
+/// The review of openspec AS.3476 (205's dock door, woken Cyclopes): a
+/// standing and a mashing kid out of the boathouse on five streams, each
+/// try's outcome printed; none dies at the door and none is knocked back
+/// in on every try.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn the_dock_door_left_again_on_five_streams() {
+    println!("load at start: {}", load());
+    let mut rows = Vec::new();
+    for mash in [false, true] {
+        for seed in [5489, 1, 2, 3, 4] {
+            let t = out_of_the_dock_door_again(seed, mash, 4, 1500);
+            println!(
+                "stream {seed} mash {mash}: tries {:?} died {} music flips {}; load {}",
+                t.tries,
+                t.died,
+                t.flips,
+                load()
+            );
+            rows.push((seed, mash, t));
+        }
+    }
+    for (seed, mash, t) in &rows {
+        assert!(!t.died, "stream {seed} mash {mash} died at the door");
+        assert!(
+            t.tries.iter().any(|(back, _)| !back),
+            "stream {seed} mash {mash} knocked back in every try: {:?}",
+            t.tries
+        );
+    }
+}
