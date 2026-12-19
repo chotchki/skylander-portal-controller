@@ -264,11 +264,18 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 13] = [
             "Lock_Template_7#1",
         ],
     ),
-    // 210's 678: the troll lobbers' grenades by script since AS.3195, one;
-    // `level_210::WAY_3`'s clone `Enemy_ChompySpawner_Mobile(4)` since
-    // AS.3140, one; `level_210::CRUSHER_SCRIPTS` since AS.2949, 50
-    // placements.
-    ("level_210_thevillage", 678, 8, 270, &[]),
+    // 210's 677: the troll lobbers' grenades by script since AS.3195, one;
+    // `level_210::CRUSHER_SCRIPTS` since AS.2949, 50 placements.
+    // `level_210::WAY_3`'s clone `Enemy_ChompySpawner_Mobile(4)` (AS.3140)
+    // is the bench's alone: the TV holds it off till Setup_004 is built
+    // (AS.3580, `level_210::HELD_OFF_TV`).
+    (
+        "level_210_thevillage",
+        677,
+        8,
+        270,
+        &["bench: level/Enemy_ChompySpawner_Mobile(4)#1"],
+    ),
     // 206's 266: AS.3195-3196's castle wall fight, furnace and dynamite
     // wall, the scene's stand-in clone and the grenades.
     (
@@ -332,7 +339,15 @@ fn every_levels_tv_listing_is_counted_and_the_benchs() {
                 (at_level, hero, cards)
             ));
         }
-        let want: Vec<String> = tv_alone.iter().map(|n| format!("TV: level/{n}")).collect();
+        // A row's entry is on the TV alone unless it names its side
+        // (`bench: `, what the TV holds off: AS.3580).
+        let want: Vec<String> = tv_alone
+            .iter()
+            .map(|n| match n.starts_with("bench: ") {
+                true => (*n).to_owned(),
+                false => format!("TV: level/{n}"),
+            })
+            .collect();
         if got.listed_differ != want {
             wrong.push(format!(
                 "{level}: on one side alone {:?}, want {want:?}",

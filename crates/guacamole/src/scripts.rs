@@ -5657,9 +5657,10 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
 /// ([`level_config`]) with its cutscene objects' definitions (AS.82), on a
 /// part whose level is linked as `level_unit` (none: the first fight's,
 /// [`fight_config`]); its streams' scripts (AS.157) and the card game's
-/// (AS.364); the locks a build that plays them lists (`locks`, AS.1690); and
-/// the walkers' (AG.27). One function so a disc test holds the TV's install
-/// against the bench's.
+/// (AS.364); the locks a build that plays them lists (`locks`, AS.1690); the
+/// walkers' (AG.27); less what 210 holds off the TV (AS.3580,
+/// [`crate::level_210::HELD_OFF_TV`]). One function so a disc test holds
+/// the TV's install against the bench's.
 #[allow(clippy::too_many_arguments)]
 pub fn tv_config(
     program: &Program,
@@ -5686,7 +5687,8 @@ pub fn tv_config(
         true => crate::lock_puzzle::with_locks(config, level),
         false => config,
     };
-    with_walkers(config, walkers)
+    // What waits for the way past it to be built (openspec AS.3580).
+    crate::level_210::hold_off_tv(with_walkers(config, walkers), level)
 }
 
 /// The jump pad's script (openspec AS.2480, 208's rule of AS.2466): a pad

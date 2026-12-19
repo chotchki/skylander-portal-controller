@@ -1083,17 +1083,20 @@ fn level_210s_card_gate_deals_a_kid_with_stones_from_his_collection() {
 /// before the level) and its own listing (`scripts::tv_config`, a build that
 /// plays the locks, with the interface); the bench's is `run_on_level`'s.
 /// Each installed fresh, the rows (`placement_states::rows`: held, asleep or
-/// awake from the load, a template) differ nowhere. The level's script part
+/// awake from the load, a template) differ nowhere, and the listings only by
+/// what the TV holds off (AS.3580). The level's script part
 /// is extracted into `GUAC_EXTRACT_DIR`'s dump folder first when it isn't
 /// there yet, as the TV's first pick of the level does.
 #[test]
 #[ignore = "reads the Giants dump and GUAC_EXTRACT_DIR"]
 fn level_210s_tv_install_and_the_benchs_agree() {
     let agreed = tv_install_against_the_bench(LEVEL, setup());
-    assert!(
-        agreed.listed_differ.is_empty(),
-        "{} listed on one side alone",
-        agreed.listed_differ.len()
+    // But for `WAY_3`'s clone, which the TV holds off till Setup_004 is
+    // built (openspec AS.3580, `level_210::HELD_OFF_TV`).
+    assert_eq!(
+        agreed.listed_differ,
+        ["bench: level/Enemy_ChompySpawner_Mobile(4)#1"],
+        "listed on one side alone"
     );
     assert!(agreed.tv_rows > 900, "the level's rows: {}", agreed.tv_rows);
     assert!(

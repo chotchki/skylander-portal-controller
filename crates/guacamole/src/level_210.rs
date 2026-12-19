@@ -177,6 +177,38 @@ pub const WAY_3: Encounter = Encounter {
     steered: &[],
 };
 
+/// What the TV leaves off 210 until the way past the crushers is built
+/// (openspec AS.3580): [`WAY_3`]. With it listed Setup_003 ends, its spike
+/// gate opens and the lift takes a kid down one way, through the crushers
+/// and off a drop onto Setup_004's floor, where nothing is listed (AS.3535)
+/// and nothing gets him out but a quit. Left off, Setup_003 waits on its
+/// second group and the gate stays shut, where 2.0 held him and he can walk
+/// back. The bench keeps it, so the lists past it stay driven. Goes when
+/// AS.3535 lands.
+pub const HELD_OFF_TV: [&Encounter; 1] = [&WAY_3];
+
+/// Whether the TV leaves `e` off `level` ([`HELD_OFF_TV`]).
+pub fn held_off_tv(level: &str, e: &Encounter) -> bool {
+    level == LEVEL && HELD_OFF_TV.iter().any(|h| *h == e)
+}
+
+/// `config` without [`HELD_OFF_TV`]'s names on 210; another level's as it
+/// was. The TV's listing only ([`crate::scripts::tv_config`]).
+pub fn hold_off_tv(mut config: guac_script::Config, level: &str) -> guac_script::Config {
+    if level != LEVEL {
+        return config;
+    }
+    if let guac_script::Whitelist::Only { placements, .. } = &mut config.whitelist {
+        let held: Vec<&str> = HELD_OFF_TV
+            .iter()
+            .flat_map(|e| e.placements.iter().chain(e.clones).chain(e.steered))
+            .copied()
+            .collect();
+        placements.retain(|p| !held.contains(&p.as_str()));
+    }
+    config
+}
+
 /// Setup_003 past Setup_002 (openspec AS.2948): its controller, which has
 /// no scene: its first trigger wakes its first Chompies, its second wakes
 /// its second group and sends a Tree Rex's swapper to its place, and it
@@ -367,6 +399,30 @@ pub const OFF_LIST: &[crate::off_list::Excused] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// AS.3580: the TV's listing leaves `WAY_3`'s clone off 210 alone, and
+    /// only that.
+    #[test]
+    fn the_tv_holds_way_3_off_210_alone() {
+        let listed = |level: &str| {
+            let mut config = crate::scripts::fight_config(guac_script::Mode::Play);
+            if let guac_script::Whitelist::Only { placements, .. } = &mut config.whitelist {
+                placements.clear();
+                placements.extend(
+                    ["Enemy_ChompySpawner_Mobile(4)", "Setup_003_Controller"].map(String::from),
+                );
+            }
+            match hold_off_tv(config, level).whitelist {
+                guac_script::Whitelist::Only { placements, .. } => placements,
+                guac_script::Whitelist::All => panic!("listing all"),
+            }
+        };
+        assert_eq!(listed(LEVEL), ["Setup_003_Controller"]);
+        assert_eq!(listed("level_206_castle").len(), 2);
+        assert!(held_off_tv(LEVEL, &WAY_3));
+        assert!(!held_off_tv(LEVEL, &WAY_2));
+        assert!(!held_off_tv("level_206_castle", &WAY_3));
+    }
 
     /// No list reaches another level: `Flynn_Start`, `Cali_Start` and
     /// `Brace.ai` name other levels' own.

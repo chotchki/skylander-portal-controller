@@ -589,7 +589,9 @@ fn install_from(world: &mut World, source: &ScriptSource) {
         script_world.walk_first_fight(level);
         script_world.walk_goats(level);
     }
-    for e in scripts::encounters(source.level()) {
+    for e in scripts::encounters(source.level())
+        .filter(|e| !guacamole::level_210::held_off_tv(source.level(), e))
+    {
         let (walked, templates) = script_world.walk_encounter(level, e);
         info!(level = %source.level(), walked, templates, "the level's encounter walks");
     }
