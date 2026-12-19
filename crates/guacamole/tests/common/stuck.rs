@@ -5,10 +5,18 @@
 //! played, his state then waiting on the time remaining of nothing. A foe
 //! standing idle plays its idle clip, so a looping idle never counts; a
 //! script that waits on its own timer with no clip does, and is read by
-//! hand. One a clip has never played on (a spawner, a monster closet) waits
-//! on its own trigger and isn't counted.
+//! hand. One a clip has never played on waits on its own trigger and isn't
+//! counted, nor are the scripts in [`WAITS_ON_ITS_TRIGGER`].
 
 use std::collections::BTreeMap;
+
+/// Scripts that hold one behaviour with no clip by design though a clip has
+/// played on them: a Chompy spawner holds `battle` while it spawns, a Titan
+/// closet `wait to open` until a Giant breaks it (214's stands, 2026-12-19).
+pub const WAITS_ON_ITS_TRIGGER: [&str; 2] = [
+    "S2_Enemy_ChompySpawner.ai",
+    "MonsterCloset_TitanDestructible.ai",
+];
 
 use guac_script::Handle;
 
@@ -99,6 +107,9 @@ impl StuckFoes {
                     .find(|p| run.handles.get(&p.obj) == Some(&h))
                     .and_then(|p| p.script.clone())
                     .unwrap_or_else(|| "a clone".to_owned());
+                if WAITS_ON_ITS_TRIGGER.iter().any(|w| script.ends_with(w)) {
+                    continue;
+                }
                 self.stuck.insert(
                     h,
                     Stuck {
