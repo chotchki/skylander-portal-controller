@@ -269,7 +269,7 @@ fn regions(cells: &[Vec3]) -> Vec<(usize, Vec3)> {
         }
         out.push((n, sum / n as f32));
     }
-    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out.sort_by_key(|r| std::cmp::Reverse(r.0));
     out
 }
 
