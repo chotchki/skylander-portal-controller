@@ -25,8 +25,26 @@ pub struct Wake {
     pub began: Option<String>,
     /// The behaviour it was in at the last awake step.
     pub left: Option<String>,
-    /// Every behaviour it took this wake, in order, without repeats.
-    pub took: Vec<String>,
+    /// Every behaviour it took this wake, in order, each with the steps it
+    /// held it.
+    pub took: Vec<(String, u32)>,
+}
+
+/// Steps a behaviour is held before the wake counts as settled in it: past
+/// a STARTUP's set-up and its delays (201's spike gates hold a 30-step one
+/// on every wake before they settle).
+pub const SETTLED: u32 = 60;
+
+impl Wake {
+    /// The first behaviour it held [`SETTLED`] steps: where its STARTUP left
+    /// it, a wake's start being the same each time (it runs again on every
+    /// wake).
+    pub fn settled(&self) -> Option<&str> {
+        self.took
+            .iter()
+            .find(|t| t.1 >= SETTLED)
+            .map(|t| t.0.as_str())
+    }
 }
 
 /// A placement and its wakes.
@@ -40,24 +58,28 @@ pub struct Watched {
 }
 
 impl Watched {
-    /// Changed on its first wake and woken again since.
-    pub fn returned(&self) -> bool {
-        let Some(first) = self.wakes.first() else {
-            return false;
-        };
-        self.wakes.len() > 1 && first.to.is_some() && first.began != first.left
+    /// The wakes a kid changed it on: settled in one behaviour and left in
+    /// another, with a wake after.
+    fn changed(&self) -> impl Iterator<Item = (usize, &Wake)> {
+        let n = self.wakes.len();
+        self.wakes.iter().enumerate().filter(move |(k, w)| {
+            k + 1 < n && w.to.is_some() && w.settled().is_some() && w.settled() != w.left.as_deref()
+        })
     }
 
-    /// A return whose later wake began as the first did, though the first
-    /// left it otherwise: the sleep took back what the kid did.
+    /// Changed on a wake and woken again since.
+    pub fn returned(&self) -> bool {
+        self.changed().next().is_some()
+    }
+
+    /// A return whose later wake settled where the changed one did: the
+    /// sleep took back what the kid did.
     pub fn began_again(&self) -> Option<&Wake> {
-        if !self.returned() {
-            return None;
-        }
-        let first = &self.wakes[0];
-        self.wakes[1..]
-            .iter()
-            .find(|w| w.began.is_some() && w.began == first.began)
+        self.changed().find_map(|(k, w)| {
+            self.wakes[k + 1..]
+                .iter()
+                .find(|l| l.settled().is_some() && l.settled() == w.settled())
+        })
     }
 
     pub fn line(&self) -> String {
@@ -69,7 +91,11 @@ impl Watched {
                     "{}-{} [{}]",
                     w.from,
                     w.to.map_or("on".to_owned(), |t| t.to_string()),
-                    w.took.join(" > ")
+                    w.took
+                        .iter()
+                        .map(|t| format!("{} x{}", t.0, t.1))
+                        .collect::<Vec<_>>()
+                        .join(" > ")
                 )
             })
             .collect();
@@ -155,17 +181,18 @@ impl Sleepers {
                     to: None,
                     began: behaviour.clone(),
                     left: behaviour.clone(),
-                    took: behaviour.iter().cloned().collect(),
+                    took: behaviour.iter().map(|b| (b.clone(), 1)).collect(),
                 }),
                 (true, true) => {
                     let last = w.wakes.last_mut().unwrap();
                     if last.began.is_none() {
                         last.began.clone_from(&behaviour);
                     }
-                    if let Some(b) = &behaviour
-                        && last.took.last() != Some(b)
-                    {
-                        last.took.push(b.clone());
+                    if let Some(b) = &behaviour {
+                        match last.took.last_mut() {
+                            Some(t) if &t.0 == b => t.1 += 1,
+                            _ => last.took.push((b.clone(), 1)),
+                        }
                     }
                     last.left = behaviour;
                 }
@@ -189,7 +216,26 @@ impl Sleepers {
             .collect()
     }
 
+    /// With `GUAC_SLEEPERS_OUT` set to a file outside the tree, every
+    /// placement that woke more than once, one line each, for a reading by
+    /// hand (appended, a title line first).
     pub fn print(&self, title: &str) {
+        if let Ok(out) = std::env::var("GUAC_SLEEPERS_OUT") {
+            let lines: Vec<String> = self
+                .watched
+                .values()
+                .filter(|w| w.wakes.len() > 1)
+                .map(Watched::line)
+                .collect();
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&out)
+                .unwrap_or_else(|e| panic!("{out}: {e}"));
+            writeln!(f, "== {title}\n{}", lines.join("\n"))
+                .unwrap_or_else(|e| panic!("{out}: {e}"));
+        }
         let returns = self.returns();
         println!(
             "{title}: {} watched, {} returned",

@@ -1,0 +1,149 @@
+//! Foes stuck on nothing, standing (openspec AS.3510's census on the landed
+//! levels): each landed level started on the TV's listing, his hero joined,
+//! stood still [`STAND`] steps at its start and set down by each of its
+//! fight triggers (a placement `Setup_<n>..._Trigger...`) and stood there
+//! as long, every creature watched by [`common::stuck::StuckFoes`]: awake,
+//! alive, one behaviour held past its bound with no clip on it. The
+//! driven fights print the same count with their reports
+//! (`common::drive::play_with`). Level 210 stands only short of its east
+//! gate (its start and Setup_001's trigger). Ignored by default; it reads
+//! `GUAC_GIANTS_DUMP` (process env, else `.env.dev`), the stream from
+//! `GUAC_TEST_STREAM` (else the TV's), `GUAC_STAND_STEPS` over [`STAND`]:
+//!
+//! `cargo test -p guacamole --profile disc --test giants_stuck_foes -- --ignored --nocapture --test-threads=4`
+
+use guac_motion::seam::Vec3;
+use guac_motion::stick::Stick;
+use guac_script::Mode;
+use guacamole::script_engine::Pad;
+
+mod common;
+
+use common::stuck::StuckFoes;
+use common::*;
+
+/// Steps stood at each place: 2 minutes of the game's clock.
+const STAND: u32 = 7200;
+
+fn stand_steps() -> u32 {
+    std::env::var("GUAC_STAND_STEPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(STAND)
+}
+
+fn setup() -> Setup {
+    Setup {
+        interface: true,
+        props: true,
+        sounds: true,
+        posed_rigs: true,
+        static_nodes: true,
+        ..Setup::default()
+    }
+}
+
+/// A fight's trigger by its name: a setup's, not a scene's or a door's.
+fn is_fight_trigger(name: &str) -> bool {
+    name.starts_with("Setup_") && name.contains("Trigger")
+}
+
+/// What stood at one place on `level`: the place's name and the stuck foes.
+fn stand_at(level: &str, place: Option<&str>) -> (String, Vec<String>, Vec<String>) {
+    let (mut run, _) = run_on_level(Mode::Play, level, setup());
+    let mut stops = Vec::new();
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    if level == "level_214_tutotial_2" {
+        stops.extend(skip_214s_intro(&mut run).iter().map(ToString::to_string));
+    }
+    if let Some(name) = place {
+        let at = run.at(name);
+        run.put(at + Vec3::new(0.0, 1.0, 0.0), 0.0);
+    }
+    let mut foes = StuckFoes::default();
+    for _ in 0..stand_steps() {
+        run.bench.pads[0] = Pad {
+            stick: Stick::new(0.0, 0.0),
+            actions: [false; 4],
+            connected: true,
+        };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.step_play())) {
+            Ok(Ok(h)) => stops.extend(h.iter().map(ToString::to_string)),
+            Ok(Err(h)) => {
+                stops.push(h.to_string());
+                break;
+            }
+            // A death census's or a script's assert: the stand ends there.
+            Err(_) => {
+                stops.push(format!("step {}: a panic", run.steps));
+                break;
+            }
+        }
+        foes.record(&run);
+    }
+    (place.unwrap_or("the start").to_owned(), foes.lines(), stops)
+}
+
+fn census(level: &str, only: Option<&[&str]>) -> Vec<String> {
+    let started = std::time::Instant::now();
+    println!("{level}: load at start {}", load());
+    let triggers: Vec<String> = {
+        let (run, _) = run_on_level(Mode::Play, level, setup());
+        let mut t: Vec<String> = run
+            .files
+            .placed
+            .iter()
+            .filter(|p| p.obj.unit == LEVEL && is_fight_trigger(&p.name))
+            .map(|p| p.name.clone())
+            .filter(|n| only.is_none_or(|o| o.contains(&n.as_str())))
+            .collect();
+        t.sort();
+        t.dedup();
+        t
+    };
+    let mut all = Vec::new();
+    for place in std::iter::once(None).chain(triggers.iter().map(|t| Some(t.as_str()))) {
+        let (name, stuck, stops) = stand_at(level, place);
+        println!(
+            "  {level} at {name}: {} stuck, {} stops",
+            stuck.len(),
+            stops.len()
+        );
+        for s in &stuck {
+            println!("    STUCK {s}");
+        }
+        all.extend(stuck.into_iter().map(|s| format!("{level} at {name}: {s}")));
+    }
+    println!(
+        "{level}: {} places, {} stuck, {:.1} s, load at end {}",
+        triggers.len() + 1,
+        all.len(),
+        started.elapsed().as_secs_f64(),
+        load()
+    );
+    all
+}
+
+macro_rules! stands {
+    ($($name:ident: $level:expr, $only:expr;)*) => {$(
+        #[test]
+        #[ignore = "reads the Giants dump"]
+        fn $name() {
+            let stuck = census($level, $only);
+            assert!(stuck.is_empty(), "{stuck:#?}");
+        }
+    )*};
+}
+
+stands! {
+    level_213_stands_with_no_foe_stuck: "level_213_tutotial", None;
+    level_214_stands_with_no_foe_stuck: "level_214_tutotial_2", None;
+    level_201_stands_with_no_foe_stuck: "level_201", None;
+    level_205_stands_with_no_foe_stuck: "level_205_piratecards", None;
+    level_208_stands_with_no_foe_stuck: "level_208_ice", None;
+    level_209_stands_with_no_foe_stuck: "level_209_giantrobot", None;
+    level_210_to_its_east_gate_stands_with_no_foe_stuck: "level_210_thevillage", Some(&["Setup_001_Trigger(1)"]);
+}

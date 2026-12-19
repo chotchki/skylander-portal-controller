@@ -12,6 +12,7 @@ pub mod drive;
 pub mod one_way;
 pub mod pads;
 pub mod sleepers;
+pub mod stuck;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -364,6 +365,11 @@ pub struct Run {
     /// on (208's bombers on stream 8, the av-drive-core review). None
     /// outside a piece.
     pub piece_cap: Option<(&'static str, u32)>,
+    /// With `GUAC_SLEEPERS_OUT` set, every scripted placement but a
+    /// creature watched wake by wake from the run's first step, written
+    /// there as the run ends (openspec AS.3566: a whole suite read for
+    /// what it left and came back past).
+    pub sleepers: Option<sleepers::Sleepers>,
     /// What the kid at the pad does at a hat box (openspec AS.2105): the TV
     /// no longer passes its report or answers its question, so a run that
     /// opens a box presses through them as he would.
@@ -422,6 +428,10 @@ impl Default for HatKid {
 /// rows printed beside it.
 impl Drop for Run {
     fn drop(&mut self) {
+        if let Some(s) = &self.sleepers {
+            let test = std::thread::current().name().unwrap_or("?").to_owned();
+            s.print(&format!("{} in {test}, {} steps", self.level, self.steps));
+        }
         if self.vm.config().reach_members {
             let census: Vec<&guac_script::Reach> = self
                 .vm
@@ -719,6 +729,13 @@ impl Run {
             && self.steps >= end
         {
             panic!("{piece} past its leg's cap at step {end}");
+        }
+        if self.sleepers.is_none() && std::env::var_os("GUAC_SLEEPERS_OUT").is_some() {
+            self.sleepers = Some(sleepers::Sleepers::of(self));
+        }
+        if let Some(mut s) = self.sleepers.take() {
+            s.record(self);
+            self.sleepers = Some(s);
         }
         let mut pads = self.bench.pads;
         // A hat's report waiting: the kid's press, one step down and one up.
@@ -2402,6 +2419,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             hangs: Default::default(),
             deaths: Default::default(),
             piece_cap: None,
+            sleepers: None,
             hat_kid: HatKid::default(),
             hat_kid_pressed: false,
             entering: None,

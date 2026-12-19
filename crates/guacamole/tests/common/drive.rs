@@ -307,6 +307,12 @@ pub fn play_with(
     // With GUAC_DRIVE_WATCH=<name>, that thing's place and state on each
     // trace line too.
     let watch = std::env::var("GUAC_DRIVE_WATCH").ok();
+    // Foes held on nothing past their bound (openspec AS.3510's census),
+    // printed with the report.
+    let mut stuck = super::stuck::StuckFoes::default();
+    // What the list left and came back past (openspec AS.3566), printed
+    // with the report.
+    let mut sleepers = super::sleepers::Sleepers::of(run);
     loop {
         let step = driver.step(&RunSight { run, stops });
         match step {
@@ -340,7 +346,11 @@ pub fn play_with(
                     before(run, stops);
                     run.step_play()
                 })) {
-                    Ok(Ok(halts)) => stops.extend(halts.iter().map(ToString::to_string)),
+                    Ok(Ok(halts)) => {
+                        stops.extend(halts.iter().map(ToString::to_string));
+                        stuck.record(run);
+                        sleepers.record(run);
+                    }
                     Ok(Err(h)) => stops.push(h.to_string()),
                     Err(p) => {
                         let note = panic_text(p.as_ref());
@@ -389,6 +399,12 @@ pub fn play_with(
         );
     }
     let report = driver.report().clone();
+    sleepers.print(&format!("{} came back past", named.line(run)));
+    let lines = stuck.lines();
+    println!("  stuck foes: {}", lines.len());
+    for l in lines {
+        println!("    STUCK {l}");
+    }
     println!(
         "{}\n{report}  {} steps in {:.1} s (load {})",
         named.line(run),

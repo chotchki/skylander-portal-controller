@@ -888,7 +888,11 @@ fn level_201_is_walked_from_its_landing_to_the_hub() {
 /// back to the second house and the fourth door): every scripted placement
 /// but a creature that a kid changed on its first wake and woke again since
 /// comes back changed, none shut, armed or ready to talk again, and the way
-/// on stays open (the walk reaches the hub).
+/// on stays open (the walk reaches the hub). The doors behind the key locks
+/// come back done, the opened spike gates down or gone. Two scripts settle
+/// again by their own design and are read so: a house's door opens as he
+/// nears and shuts behind him, and an eye-timer door shuts on its own
+/// timer, its eye there to be hit again.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn what_he_left_comes_back_as_he_left_it() {
@@ -899,10 +903,16 @@ fn what_he_left_comes_back_as_he_left_it() {
         !returns.is_empty(),
         "the walk woke nothing it changed again"
     );
+    const BY_DESIGN: [&str; 3] = [
+        "Generic_House_door_Script.ai",
+        "GameElement_DoorTimer.ai",
+        "GameElement_DoorTimer_EyeballTrigger.ai",
+    ];
     let again: Vec<String> = w
         .sleepers
         .came_back_as_they_began()
         .iter()
+        .filter(|p| !BY_DESIGN.iter().any(|d| p.script.ends_with(d)))
         .map(|p| p.line())
         .collect();
     assert!(again.is_empty(), "{again:#?}");
