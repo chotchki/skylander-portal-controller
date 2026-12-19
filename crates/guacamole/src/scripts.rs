@@ -380,6 +380,17 @@ pub fn awake(range: f32, buffer: f32, was: bool, hero: Option<f32>) -> bool {
     }
 }
 
+/// Whether the prop a placement's actor stands for stands (drawn, its solid
+/// in the seam): while the actor is awake and not taken off; and while the
+/// activity rule measures from nowhere ([`ScriptWorld::unmeasured`], no hero
+/// in yet on a level whose opening adds him: openspec AS.3420), a ranged
+/// one asleep for want of him stands when `in_range` (the level's start
+/// within its range, as a prop with no actor stands), so the level isn't
+/// emptied before a join. Its scripts still sleep.
+pub fn prop_stands(a: &Actor, unmeasured: bool, in_range: bool) -> bool {
+    !a.removed && (a.active || (unmeasured && a.managed && a.range > 0.0 && in_range))
+}
+
 /// An actor made from a file's placement: where and how its file has it.
 fn actor_of(p: &Placed) -> Actor {
     let mut a = Actor::blank();
@@ -746,7 +757,9 @@ pub struct ScriptWorld {
     /// once it has been active (AH.4's rule; openspec AH.25's equivalence).
     pub fired: Vec<Handle>,
     /// Where the activity rule measured from as this step began (the
-    /// heroes' pivots, or the TV's stand-in with none in): what the asleep
+    /// heroes' pivots, where the last came off, or the level's start; none
+    /// before the first is in on a level whose opening adds him, openspec
+    /// AS.3420): what the asleep
     /// placements' checks after the walk measure from again (openspec
     /// AS.83, [`ScriptWorld::wakes`]).
     pub(crate) activity_from: Vec<Vec3>,
@@ -1521,9 +1534,10 @@ impl ScriptWorld {
         pivot
     }
 
-    /// [`ScriptWorld::activity`] with the heroes' pivots given: the TV's,
-    /// which before a hero is in measures from the level's start, as its
-    /// props stand (openspec AH.27).
+    /// [`ScriptWorld::activity`] with the heroes' pivots given: the TV's
+    /// (openspec AH.27), which before the first hero is in measures from the
+    /// level's start, or from nowhere on a level whose opening adds him
+    /// (AS.3420: no placement wakes by its range).
     pub fn activity_at(&mut self, heroes: &[Vec3]) -> Vec<(Handle, bool)> {
         self.activity_from = heroes.to_vec();
         let mut out = Vec::new();
@@ -1547,6 +1561,13 @@ impl ScriptWorld {
             }
         }
         out
+    }
+
+    /// Whether the activity rule measured from nowhere as this step began:
+    /// no hero in yet on a level whose opening adds him (openspec AS.3420),
+    /// every ranged placement asleep for want of one.
+    pub fn unmeasured(&self) -> bool {
+        self.activity_from.is_empty()
     }
 
     /// A placement woken with its locals made anew starts with its file's
@@ -4292,6 +4313,7 @@ pub fn encounters(level: &str) -> impl Iterator<Item = &'static Encounter> {
         .chain(std::iter::once(&crate::level_206::WAY))
         .chain(std::iter::once(&crate::level_206::WAY_2))
         .chain(std::iter::once(&crate::level_206::FURNACE_FOES))
+        .chain(std::iter::once(&crate::level_206::WAY_3))
         .filter(move |e| e.level == level)
 }
 
@@ -5606,6 +5628,8 @@ pub fn level_config(mode: Mode, files: &Files, level: u16, name: &str) -> Config
         placements.extend(crate::level_206::pit_fight(name).map(str::to_owned));
         // Its dynamite wall (openspec AS.3196).
         placements.extend(crate::level_206::dynamite_wall(name).map(str::to_owned));
+        // Its fight past the dynamite wall (openspec AS.3295).
+        placements.extend(crate::level_206::third_fight(name).map(str::to_owned));
     }
     // Level 201's own scripts, by their path under its folder (openspec
     // AU.53).

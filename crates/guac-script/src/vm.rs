@@ -316,6 +316,9 @@ struct Placement {
     /// Whether its variable list exists for `find variable`: from the end of
     /// its STARTUP's tick on, or once another script made a variable on it.
     listed: bool,
+    /// Its list let go by a sleep ([`Vm::let_go_of_locals`]): what its
+    /// script doesn't declare stays findable on it, list or none.
+    slept_list: bool,
     /// Listed for its first tick alone ([`Listed::FirstTick`]).
     first_tick: bool,
     /// Its first tick done: never ticked again, not taken off.
@@ -1104,6 +1107,7 @@ impl Vm {
             inert,
             removed: false,
             listed: false,
+            slept_list: false,
             first_tick: listing == Listed::FirstTick,
             held: false,
             native_first: false,
@@ -1449,6 +1453,7 @@ impl Vm {
         p.locals.clear();
         p.others.clear();
         p.listed = false;
+        p.slept_list = false;
         p.active = 0.0;
         self.unlist(id);
         self.rejoin.push(id);
@@ -1632,6 +1637,11 @@ impl Vm {
     /// its surface's definition once at the level's start).
     fn let_go_of_locals(p: &mut Placement, declared: &HashMap<Sym, Decl>) {
         p.locals.retain(|name, _| !declared.contains_key(name));
+        // Its list goes with them, as a reset's does: woken, its STARTUP's
+        // filter-1 find of a declared local finds none until that tick is
+        // done (openspec AS.3476).
+        p.listed = false;
+        p.slept_list = true;
         p.anew = true;
     }
 
@@ -4122,7 +4132,17 @@ impl Vm {
             .get(p.script as usize)
             .and_then(|s| s.declared.get(&name))
             .is_some_and(|d| same(d, &decl));
-        let listed = p.listed;
+        // One its script doesn't declare (a tag, or made by another
+        // script's find) sits on the placement itself, list or none: a
+        // sleeper keeps those (AS.233) though its list went with its sleep.
+        let on_it = p.slept_list
+            && existing.is_some()
+            && !self
+                .program
+                .scripts
+                .get(p.script as usize)
+                .is_some_and(|s| s.declared.contains_key(&name));
+        let listed = p.listed || on_it;
         let make = |vm: &mut Self| -> Result<u32, Fault> {
             let c = vm.new_cell(decl, None, 0)?;
             vm.keep_local(pid, name, c);

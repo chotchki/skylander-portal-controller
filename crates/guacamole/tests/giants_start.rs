@@ -276,11 +276,13 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 13] = [
         270,
         &["bench: level/Enemy_ChompySpawner_Mobile(4)#1"],
     ),
-    // 206's 266: AS.3195-3196's castle wall fight, furnace and dynamite
-    // wall, the scene's stand-in clone and the grenades.
+    // 206's 295: AS.3195-3196's castle wall fight, furnace and dynamite
+    // wall, the scene's stand-in clone and the grenades; AS.3295's third
+    // fight (its 14 foes and its controller's 12) and AS.3296's fields
+    // scene, hotspot and first lock, the lock on the TV's side alone.
     (
         "level_206",
-        266,
+        295,
         8,
         270,
         &[
@@ -288,6 +290,7 @@ const TV_LISTS: [(&str, usize, usize, usize, &[&str]); 13] = [
             "014_GillGrunt_Tuning#1",
             "Accolades_Macros_Water#1",
             "FX_Shockwave#1",
+            "Lock_Template_first#1",
             "Macros_ChargeMeter#1",
             "PortalEntry_Water_Macros#1",
         ],

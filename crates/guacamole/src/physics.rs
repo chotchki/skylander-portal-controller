@@ -1431,4 +1431,110 @@ mod tests {
         }
         assert_eq!(walks, 36);
     }
+    /// Level 206's collision off the dump, each world's mesh a static body.
+    fn level_206(dump: &std::path::Path) -> Vec<Body> {
+        use guac_extract::levels;
+        use guac_formats::igz::Igz;
+        use guac_ir::{DumpIdentity, Sha256};
+        let identity = DumpIdentity {
+            title_id: "BLUS30968".into(),
+            app_ver: "01.00".into(),
+            manifest_hash: Sha256([0; 32]),
+        };
+        let usrdir = dump.join("PS3_GAME/USRDIR");
+        let archive =
+            std::fs::read(levels::archive_path(&usrdir, "level_206")).expect("the archive");
+        let bld = levels::level_bld(&archive).expect("its level.bld");
+        let igz = Igz::parse(&bld).expect("the level parses");
+        let collision = levels::collision(&igz, "level_206", identity)
+            .expect("the collision")
+            .ir;
+        collision
+            .meshes
+            .iter()
+            .enumerate()
+            .map(|(i, m)| Body {
+                id: BodyId(1 + i as u32),
+                kind: BodyKind::Static,
+                pose: Pose::IDENTITY,
+                collider: SeamCollider::Mesh(Arc::new(
+                    Mesh::new(
+                        m.vertices.iter().map(|v| Vec3::from_array(*v)).collect(),
+                        m.triangles.iter().map(|t| t.map(u32::from)).collect(),
+                        m.materials.clone(),
+                    )
+                    .unwrap(),
+                )),
+            })
+            .collect()
+    }
+
+    /// openspec AS.3422 (`#[ignore]`d: level 206 off `GUAC_GIANTS_DUMP`): a
+    /// Giant's capsule (Crusher's `CollisionInfo`, 14 by 20 ft at 0.95) where
+    /// the TV's walk left him against the north stone post of the bridge
+    /// off 206's landing platform, a full stick held 90 steps through
+    /// `AvianSeam` and `ParryWorld` alike: due east he slides off the post's
+    /// corner onto the bridge, at the camera's forward (77°, square into
+    /// the post's face, where the posted stick's dead zone put the TV's
+    /// walk) he stays, and the two within 1 mm at every step either way.
+    #[test]
+    #[ignore]
+    fn as3422_a_giant_at_206s_bridge_post_through_avian() {
+        use guac_motion::hero::{Hero, Input};
+        use guac_motion::parry::ParryWorld;
+        use guac_motion::solid::{SolidInfo, SolidKind};
+        use guac_motion::stick::Stick;
+        use guac_motion::tuning::Tuning;
+        let dump = env_or_dotenv("GUAC_GIANTS_DUMP").expect("set GUAC_GIANTS_DUMP");
+        let bodies = level_206(std::path::Path::new(&dump));
+        let parry = ParryWorld::new(&bodies).unwrap();
+        let mut app = headless();
+        let mut commands = app.world_mut().commands();
+        for body in &bodies {
+            spawn_body(&mut commands, body).unwrap();
+        }
+        app.world_mut().flush();
+        app.update();
+        let mut state = SystemState::<AvianSeam>::new(app.world_mut());
+        let avian = state.get(app.world()).unwrap();
+        let crusher = SolidInfo {
+            kind: SolidKind::Capsule,
+            offset: [0.0; 3],
+            rotation: [0.0; 3],
+            width: 14.0,
+            height: 20.0,
+            length: 3.0,
+        }
+        .havok([95.0; 3])
+        .unwrap();
+        let held = Vec3::new(-375.2063, 22.263_714, -299.2704);
+        for (heading, crosses) in [(90.0, true), (77.2, false)] {
+            let mut ours = Hero::new(crusher, Tuning::ERUPTOR, held + Vec3::Y, 90.0);
+            let mut twin = ours.clone();
+            ours.settle(&avian, &[]);
+            twin.settle(&parry, &[]);
+            let input = Input::stick(Stick::new(0.0, 1.0), heading);
+            let mut apart = 0.0f32;
+            for _ in 0..90 {
+                ours.step(&avian, &input, 1.0 / 60.0, &[]);
+                twin.step(&parry, &input, 1.0 / 60.0, &[]);
+                apart = apart.max((ours.pivot - twin.pivot).length());
+            }
+            let moved = Vec3::new(ours.pivot.x - held.x, 0.0, ours.pivot.z - held.z).length();
+            eprintln!(
+                "heading {heading}: moved {moved:.2} m to {}, {apart:.1e} m apart",
+                ours.pivot
+            );
+            assert!(apart < 1e-3, "heading {heading}: {apart} m apart");
+            if crosses {
+                assert!(
+                    ours.pivot.x > -369.0 && ours.pivot.y > 22.6,
+                    "onto the bridge: {}",
+                    ours.pivot
+                );
+            } else {
+                assert!(moved < 0.5, "held at the post: {moved}");
+            }
+        }
+    }
 }

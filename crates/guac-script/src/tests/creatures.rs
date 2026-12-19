@@ -81,6 +81,118 @@ fn tags_are_found_from_the_start_and_declared_locals_after_startup() {
     );
 }
 
+/// openspec AS.3476: a sleeper's list goes with its locals, so woken its
+/// STARTUP doesn't find a local its script declares any more than its first
+/// did (a troll's `notice player range` read off its own list made its
+/// declared 0 where its first start took its default, 50, and it never
+/// noticed a hero again); its tags and what another script made on it
+/// stay findable there.
+#[test]
+fn a_woken_sleepers_startup_finds_no_declared_local_its_first_didnt() {
+    let mut chompy = None;
+    let (p, obj) = program_and_objects(|w| {
+        let a = actor(w);
+        chompy = Some(a);
+        let thirty = w.int(30);
+        w.tags(a, &[("notice player radius", "ValueInfo", INT, thirty)]);
+        let declared = w.variable("communicate range", "ValueInfo", Some(INT));
+        let (notice, comm, marked) = (var(w, "notice"), var(w, "comm"), var(w, "marked"));
+        let (own, own_found, ticks) = (var(w, "own"), var(w, "own found"), var(w, "ticks"));
+        let info = script(
+            w,
+            "C:/tfb/Synthetic/Chompy.ai",
+            |w| {
+                w.inc(&[El::Local(own)]);
+                let (f, _) = find(w, "own", "ValueInfo", INT, 1, &[my()]);
+                w.inc(&[El::Local(own_found)]);
+                w.end_block(f);
+                let (f, fop) = find(w, "notice player radius", "ValueInfo", INT, 1, &[my()]);
+                let found = w.rhs(INT, &[El::Local(fop)]);
+                w.set(&[El::Local(notice)], found);
+                w.end_block(f);
+                let (f, fop) = find(w, "communicate range", "ValueInfo", INT, 1, &[my()]);
+                let found = w.rhs(INT, &[El::Local(fop)]);
+                w.set(&[El::Local(comm)], found);
+                let e = w.otherwise(f);
+                let ten = w.int(10);
+                w.set(&[El::Local(comm)], ten);
+                w.close(e);
+                let (f, _) = find(w, "mark", "ValueInfo", INT, 1, &[my()]);
+                w.inc(&[El::Local(marked)]);
+                w.end_block(f);
+            },
+            |_| {},
+            |w| {
+                behaviour(w, |w| {
+                    w.inc(&[El::Local(ticks)]);
+                    let three = w.literal(INT, 3, false);
+                    let c = w.check(&[El::Local(ticks)], 2, three);
+                    super::reset(w, &[my()]);
+                    w.end_block(c);
+                })
+            },
+        );
+        w.declare(info, &[declared, ticks]);
+        script(
+            w,
+            "C:/tfb/Synthetic/Maker.ai",
+            |_| {},
+            |_| {},
+            |w| {
+                behaviour(w, |w| {
+                    let (f, _) = find(w, "mark", "ValueInfo", INT, 2, &[El::Local(a)]);
+                    w.end_block(f);
+                });
+            },
+        );
+    });
+    let mut vm = Vm::new(p, Config::new(Mode::Strict));
+    let c = vm.add_at(0x20, "Enemy_Chompy(1)", 0, obj.at(chompy.unwrap()));
+    vm.add(0x30, "Maker", 1);
+    let mut host = Engine::default();
+    vm.step(&mut host).unwrap();
+    assert_eq!(vm.local(c, "comm"), Some(Value::Int(10)), "not yet listed");
+    assert_eq!(vm.local(c, "marked"), None, "not made yet");
+    assert_eq!(
+        vm.local(c, "own found"),
+        None,
+        "its own write isn't on a list before its first is made"
+    );
+    vm.set_asleep(0x20, true);
+    vm.step(&mut host).unwrap();
+    assert_eq!(vm.behaviour(c), None, "its shutdown ran");
+    vm.set_asleep(0x20, false);
+    vm.step(&mut host).unwrap();
+    assert_eq!(vm.behaviour(c), Some("idle"), "started anew");
+    assert_eq!(
+        vm.local(c, "comm"),
+        Some(Value::Int(10)),
+        "its list went with its sleep: its default again"
+    );
+    assert_eq!(vm.local(c, "notice"), Some(Value::Int(30)), "its tag");
+    assert_eq!(
+        vm.local(c, "marked"),
+        Some(Value::Int(1)),
+        "the maker's variable stays on it"
+    );
+    assert_eq!(vm.local(c, "own"), Some(Value::Int(2)));
+    assert_eq!(vm.local(c, "own found"), Some(Value::Int(1)), "on it since");
+    // Its reset of itself takes everything off it, so its STARTUP there
+    // finds as its first did.
+    let mut steps = 0;
+    while vm.local(c, "own") != Some(Value::Int(1)) {
+        vm.step(&mut host).unwrap();
+        steps += 1;
+        assert!(steps < 5, "no reset: {:?}", vm.local(c, "ticks"));
+    }
+    assert_eq!(
+        vm.local(c, "own found"),
+        None,
+        "nothing on it after a reset"
+    );
+    assert_eq!(vm.local(c, "comm"), Some(Value::Int(10)));
+}
+
 /// A placement asleep isn't ticked. One asleep from its start never ticks;
 /// one that started ticks once more the step it goes to sleep, then its
 /// shutdown runs (openspec AR.22) and its locals go with it (AS.233), so

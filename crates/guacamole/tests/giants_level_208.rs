@@ -296,6 +296,9 @@ struct WalkedOut {
     swings: u32,
     /// The step he reached Setup_002's place.
     reached: Option<u32>,
+    /// The reveal's Chompies ([`CHOMPIES`]) seen fighting him on the way
+    /// (in `battle` or `attack - freeze`), each with its first step.
+    fought: Vec<(u32, &'static str)>,
 }
 
 /// The stick held from where he stands toward Setup_002's place, as a kid
@@ -331,6 +334,13 @@ fn walk_out(run: &mut Run, stops: &mut Vec<String>, cap: u32) -> WalkedOut {
             out.flown = [out.flown[0].max(far[0]), out.flown[1].max(far[1])];
         } else {
             out.laid = out.laid.max(bricks(run, wall).0);
+        }
+        for n in CHOMPIES {
+            if !out.fought.iter().any(|f| f.1 == n)
+                && ["battle", "attack - freeze"].contains(&behaviour(run, n).as_str())
+            {
+                out.fought.push((run.steps, n));
+            }
         }
         if let Some(cs) = cutscene_name(run) {
             if out.scenes.last().is_none_or(|(_, n)| *n != cs) {
@@ -913,11 +923,18 @@ fn level_208s_first_fights_by_their_own_triggers() {
         run.steps - start
     );
     assert!(hurt > 0.0, "the Chompies hurt him");
+    // Woken at the hand-over, they hear and call one another as their first
+    // start does (openspec AS.3476), so some come for him while he beats
+    // the wall and fall to his swings there: counted with those he stands
+    // among.
     let fighting = CHOMPIES
         .iter()
-        .filter(|n| first_in(&stood, n, &["battle", "attack - freeze"]).is_some())
+        .filter(|n| {
+            first_in(&stood, n, &["battle", "attack - freeze"]).is_some()
+                || out.fought.iter().any(|f| f.1 == **n)
+        })
         .count();
-    assert!(fighting >= 3, "they fight him: {stood:?}");
+    assert!(fighting >= 3, "they fight him: {:?}, {stood:?}", out.fought);
     let chompies = fight_to(
         &mut run,
         &mut stops,

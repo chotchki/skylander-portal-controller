@@ -9393,7 +9393,13 @@ fn pirates_games(
 /// `controller`: on the stick to its arrival point (its second waypoint),
 /// then into its exit's box (its third) until he stands out of the rooms
 /// (over -100 m), then still `settle` steps. The step he came out at.
-fn out_of_the_room(run: &mut Run, stops: &mut Vec<String>, controller: &str, settle: u32) -> u32 {
+fn out_of_the_room(
+    run: &mut Run,
+    stops: &mut Vec<String>,
+    controller: &str,
+    settle: u32,
+    watch: &[&str],
+) -> Outside {
     let [arrival, exit] = run
         .files
         .placed
@@ -9420,11 +9426,58 @@ fn out_of_the_room(run: &mut Run, stops: &mut Vec<String>, controller: &str, set
         step(run, stops, Stick::new(0.0, 1.0), [false; 4]);
     }
     let out = out.unwrap_or_else(|| panic!("never out of {controller}: {}", run.hero().pivot));
+    let mut outside = Outside {
+        out,
+        music: Vec::new(),
+        read_at: None,
+        back_in: None,
+        noticed: None,
+    };
     for _ in 0..settle {
         still(run, stops, [false; 4]);
+        if outside.noticed.is_none()
+            && watch
+                .iter()
+                .any(|n| !["idle", "disabled"].contains(&behaviour(run, n).as_str()))
+        {
+            outside.noticed = Some(run.steps);
+        }
+        if run.hero().pivot.y < -100.0 {
+            outside.back_in = Some(run.steps);
+            break;
+        }
+        let now = music_now(run);
+        if outside.read_at.is_none() && playing(&now, ROOM_BED).is_none() {
+            outside.read_at = Some(run.steps);
+            outside.music = now;
+        }
     }
-    out
+    if outside.read_at.is_none() {
+        outside.music = music_now(run);
+    }
+    outside
 }
+
+/// A hero walked out of a room ([`out_of_the_room`]): the step he came
+/// out; the music the first step the room's bed was gone while he was out
+/// (or at the settle's end) and that step; the step he was back in, if a
+/// foe's knock put him there; and the step the first of the foes watched
+/// left its idle.
+struct Outside {
+    out: u32,
+    music: Vec<(String, f32)>,
+    read_at: Option<u32>,
+    back_in: Option<u32>,
+    noticed: Option<u32>,
+}
+
+/// The rooms' own bed (the card house's and the boathouse's).
+const ROOM_BED: &str = "mu_205_v2_inside";
+
+/// The dock's Cyclopes by the boathouse's door: woken as he comes out, they
+/// take their first start's ranges (openspec AS.3476) and come for a hero
+/// standing there.
+const DOCK_CYCLOPES: [&str; 2] = ["Enemy_Cyclops_Near(1)", "Enemy_Cyclops_Near(2)"];
 
 /// Where a card pirate's games are played for their music (openspec
 /// AS.2243): the card house's Fangs, or the boathouse pirate
@@ -9452,6 +9505,13 @@ struct RoundAGame {
     outside: Vec<(String, f32)>,
     flags: [Option<i32>; 4],
     beds_out: Vec<(u32, String)>,
+    /// The step the room's bed was gone with him out, `outside` read there
+    /// ([`out_of_the_room`]).
+    read_at: Option<u32>,
+    /// The step a foe's knock put him back in the room, if one did.
+    back_in: Option<u32>,
+    /// The step a dock Cyclops left its idle while he stood there.
+    noticed: Option<u32>,
     stops: Vec<String>,
     kind: GameKind,
     leave: bool,
@@ -9559,15 +9619,21 @@ fn round_a_game(
         "interior switcher",
     ]
     .map(|f| sound_flag(&run, f));
+    let mut read = (None, None, None);
+    let watch: &[&str] = match room {
+        CardRoom::Boathouse => &DOCK_CYCLOPES,
+        CardRoom::House => &[],
+    };
     let (out, outside, beds_out) = match leave {
         true => {
-            let out = out_of_the_room(&mut run, &mut stops, controller, 600);
-            (out, music_now(&run), beds_from(out.saturating_sub(60)))
+            let o = out_of_the_room(&mut run, &mut stops, controller, 600, watch);
+            read = (o.read_at, o.back_in, o.noticed);
+            (o.out, o.music, beds_from(o.out.saturating_sub(60)))
         }
         false => (0, Vec::new(), Vec::new()),
     };
     println!(
-        "{room:?} {plans:?}: inside after {inside:?}; out at {out} with flags {flags:?}, beds {beds_out:?}, then {outside:?}; load {}",
+        "{room:?} {plans:?}: inside after {inside:?}; out at {out} with flags {flags:?}, beds {beds_out:?}, then {outside:?} (read at, back in, noticed {read:?}); load {}",
         load()
     );
     RoundAGame {
@@ -9577,6 +9643,9 @@ fn round_a_game(
         outside,
         flags,
         beds_out,
+        read_at: read.0,
+        back_in: read.1,
+        noticed: read.2,
         stops,
         kind,
         leave,
@@ -9678,6 +9747,22 @@ fn assert_board_and_after(room: CardRoom, r: &RoundAGame) {
         return;
     }
     let deck = bed_going_out(room, r.flags);
+    // Read while he's out: the boathouse's door has the dock's Cyclopes by
+    // it, who come for him and can knock him back in.
+    let gone = r.read_at.expect("the room's bed gone with him out");
+    assert!(
+        r.back_in.is_none_or(|b| gone < b),
+        "the bed gone at {gone}, back in at {:?}",
+        r.back_in
+    );
+    if room == CardRoom::Boathouse {
+        assert!(
+            r.noticed.is_some_and(|n| n < r.out + 120),
+            "the dock's Cyclopes notice him at their door: {:?}, out at {}",
+            r.noticed,
+            r.out
+        );
+    }
     assert_eq!(playing(&r.outside, INSIDE), None, "{:?}", r.outside);
     assert!(
         playing(&r.outside, deck).is_some(),
@@ -9829,4 +9914,118 @@ fn boathouse_music_round_a_won_game() {
     let r = round_a_game(CardRoom::Boathouse, &STRONG_TILL_WON, GameKind::Dealt, true);
     assert_eq!(r.music.games.last().unwrap().2.as_deref(), Some(cards::WON));
     assert_round(CardRoom::Boathouse, &r);
+}
+
+/// A kid leaving the boathouse by the dock's door again and again (the
+/// review of openspec AS.3476): from Setup_002's end set down in the
+/// boathouse, out of the door and `settle` steps there, standing or mashing
+/// South two steps in four; knocked back in, out again, up to `tries` times.
+/// Each try: whether he was back in, the least health he had out there.
+struct DoorTries {
+    tries: Vec<(bool, f32)>,
+    died: bool,
+    /// Each step the room's bed started or stopped while he was out, and
+    /// whether it then played.
+    flips: Vec<(u32, bool)>,
+}
+
+fn out_of_the_dock_door_again(seed: u32, mash: bool, tries: u32, settle: u32) -> DoorTries {
+    let AtSetup002sEnd {
+        mut run, mut stops, ..
+    } = on_to_setup_002s_end_with(Setup {
+        stream: Some(seed),
+        ..setup()
+    });
+    let (_, door) = run.placed("Interior_Controller_7");
+    run.put(door, 0.0);
+    for _ in 0..600 {
+        if run.hero().pivot.y < -250.0 {
+            break;
+        }
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    assert!(run.hero().pivot.y < -250.0, "in the boathouse");
+    let mut out = DoorTries {
+        tries: Vec::new(),
+        died: false,
+        flips: Vec::new(),
+    };
+    let mut bed = playing(&music_now(&run), ROOM_BED).is_some();
+    for _ in 0..tries {
+        let o = out_of_the_room(&mut run, &mut stops, "Interior_Controller_7", 0, &[]);
+        let mut least = run.health().unwrap_or(0.0);
+        let mut back = false;
+        for _ in 0..settle {
+            let hit = mash && run.steps % 4 < 2;
+            still(&mut run, &mut stops, [hit, false, false, false]);
+            let h = run.health().unwrap_or(0.0);
+            least = least.min(h);
+            let now = playing(&music_now(&run), ROOM_BED).is_some();
+            if now != bed {
+                out.flips.push((run.steps, now));
+                bed = now;
+            }
+            if h <= 0.0 {
+                out.died = true;
+                break;
+            }
+            if run.hero().pivot.y < -100.0 {
+                back = true;
+                break;
+            }
+        }
+        println!(
+            "stream {seed} mash {mash}: out at {}, back in {back} at {}, least health {least}",
+            o.out, run.steps
+        );
+        out.tries.push((back, least));
+        if out.died || !back {
+            break;
+        }
+        // Back in: let the room's warp settle before he walks out again.
+        for _ in 0..120 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    out
+}
+
+/// The review of openspec AS.3476 (205's dock door, woken Cyclopes): a
+/// standing and a mashing kid out of the boathouse on five streams, each
+/// try's outcome printed; none dies at the door and none is knocked back
+/// in on every try.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn the_dock_door_left_again_on_five_streams() {
+    println!("load at start: {}", load());
+    let mut rows = Vec::new();
+    for mash in [false, true] {
+        for seed in [5489, 1, 2, 3, 4] {
+            let t = out_of_the_dock_door_again(seed, mash, 4, 1500);
+            println!(
+                "stream {seed} mash {mash}: tries {:?} died {} the bed out there (step, playing) {:?}; load {}",
+                t.tries,
+                t.died,
+                t.flips,
+                load()
+            );
+            rows.push((seed, mash, t));
+        }
+    }
+    for (seed, mash, t) in &rows {
+        assert!(!t.died, "stream {seed} mash {mash} died at the door");
+        // The bed may still be playing as he steps out; once it stops it
+        // never starts again while he stays out.
+        assert!(
+            t.flips.iter().skip_while(|f| f.1).filter(|f| f.1).count() == 0
+                || t.tries.iter().any(|(back, _)| *back),
+            "stream {seed} mash {mash}: the room's bed came back with him out: {:?}",
+            t.flips
+        );
+        assert!(
+            t.tries.iter().any(|(back, _)| !back),
+            "stream {seed} mash {mash} knocked back in every try: {:?}",
+            t.tries
+        );
+    }
 }

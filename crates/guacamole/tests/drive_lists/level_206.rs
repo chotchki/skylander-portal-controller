@@ -299,28 +299,41 @@ pub fn into_the_pit(run: &mut Run, stops: &mut Vec<String>) -> Outcome {
 }
 
 /// Onto `pad` and, once thrown, the stick held toward `aim`: done when he
-/// lands 3 m or more over where he stood, false if he comes down lower.
+/// stands 3 m or more over the pad (at once, if a fight already left him
+/// up there). Come down short, he walks onto the pad again, as a kid does,
+/// three tries in all.
 pub fn ride(run: &mut Run, stops: &mut Vec<String>, pad: &str, aim: Vec3) -> Outcome {
     let at = run.at(pad);
-    let from = run.hero().pivot.y;
-    let mut flew = false;
-    for k in 0..900u32 {
-        toward(run, stops, if flew { aim } else { at }, [false; 4]);
-        flew |= run.hero().pivot.y > from + 3.0;
-        if flew && k > 30 && run.hero().footing.supported {
-            let to = run.hero().pivot;
-            println!("{pad} threw him from y {from:.1} to {to}");
-            return if to.y > from + 3.0 {
-                reached()
-            } else {
-                Outcome::Unmet {
-                    cond: format!("{pad} put him back down at {to}"),
-                }
-            };
+    let from = at.y;
+    if run.hero().footing.supported && run.hero().pivot.y > from + 3.0 {
+        println!("already over {pad}: {}", run.hero().pivot);
+        return reached();
+    }
+    let mut short = Vec::new();
+    for _ in 0..3 {
+        let mut flew = false;
+        let mut landed = None;
+        for k in 0..900u32 {
+            toward(run, stops, if flew { aim } else { at }, [false; 4]);
+            flew |= run.hero().pivot.y > from + 3.0;
+            if flew && k > 30 && run.hero().footing.supported {
+                landed = Some(run.hero().pivot);
+                break;
+            }
         }
+        let Some(to) = landed else {
+            return Outcome::Unmet {
+                cond: format!("{pad} never threw him: {}", run.hero().pivot),
+            };
+        };
+        println!("{pad} threw him from y {from:.1} to {to}");
+        if to.y > from + 3.0 {
+            return reached();
+        }
+        short.push(to);
     }
     Outcome::Unmet {
-        cond: format!("{pad} never threw him: {}", run.hero().pivot),
+        cond: format!("{pad} put him back down three times: {short:?}"),
     }
 }
 
@@ -1462,5 +1475,681 @@ fn level_206s_giant_throws_the_statue_at_the_castle_wall() {
         "{:#?}",
         guacamole::off_list::lines(&run.vm, LEVEL)
     );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// Setup_003's controller past the dynamite wall.
+const SETUP_003: &str = "Setup_003_Controller";
+
+/// Setup_003's foes, by name.
+pub fn setup_003_foes() -> Vec<String> {
+    guacamole::level_206::WAY_3
+        .placements
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
+/// Past the dynamite wall: Setup_003's trigger, its scenes and its foes
+/// beaten, the controller off.
+pub fn the_third_fight() -> Vec<Leg> {
+    vec![Leg::new(
+        "Setup_003",
+        Goal::EndGroup {
+            set: None,
+            members: setup_003_foes(),
+            except: Vec::new(),
+            until: Some(Cond::removed(SETUP_003)),
+            home: None,
+        },
+        20000,
+    )]
+}
+
+/// openspec AS.3295: level 206 from its start through Setup_003 on the test
+/// driver. The seed is the run's stream (`GUAC_TEST_STREAM`, else 5489). At
+/// the end every foe of it is beaten and its controller off, nothing reached
+/// off the list and nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_third_fight_driven() {
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    legs.extend(the_third_fight());
+    driven(
+        &mut run,
+        &mut stops,
+        "drive_lists::level_206s_third_fight_driven",
+        &legs,
+    );
+    for foe in guacamole::level_206::WAY_3.placements {
+        assert!(run.vm.removed(run.placement(foe)), "{foe} beaten");
+    }
+    assert!(run.vm.removed(run.placement(SETUP_003)), "its set off");
+    assert!(
+        off_list_clean(&run),
+        "{:#?}",
+        guacamole::off_list::lines(&run.vm, LEVEL)
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// One scene seen on a run: its name, the steps it started and ended, and
+/// where the riveter Troll and the Chompy machine stood as it ended.
+#[derive(Debug)]
+struct Seen {
+    name: String,
+    from: u32,
+    to: u32,
+    /// Whether the foe's card came up while it held.
+    card: bool,
+    after: Vec<(String, Option<Vec3>)>,
+    /// The same 100 steps on.
+    later: Vec<(String, Option<Vec3>)>,
+}
+
+/// The two foes the scenes past the dynamite wall move.
+const REVEALED: [&str; 2] = ["Enemy_Troll_BFG(1)", "Enemy_ChompyBot9000(1)"];
+
+/// Where `name` stands, while it isn't taken off.
+fn standing_at(run: &Run, name: &str) -> Option<Vec3> {
+    let (h, _) = run.placed(name);
+    if run.vm.removed(run.placement(name)) {
+        return None;
+    }
+    run.world.actor(h).map(|a| a.position)
+}
+
+/// The whole way through Setup_003 on the run's stream, each scene from
+/// the dynamite wall on watched, or skipped by △ tapped every 20 steps
+/// while it holds when `skip`. Returns the run and each scene seen past
+/// the dynamite wall.
+fn third_fight_scenes(stops: &mut Vec<String>, skip: bool, test: &'static str) -> (Run, Vec<Seen>) {
+    let mut run = joined_206(stops);
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    let past = legs.len();
+    legs.extend(the_third_fight());
+    let named = Named {
+        list: "206 through Setup_003",
+        suite: "giants_level_206",
+        test,
+        seed: stream_seed(None),
+    };
+    let mut seen: Vec<Seen> = Vec::new();
+    let mut open: Option<(String, u32, bool)> = None;
+    let mut wall_off = false;
+    let report = play_with(
+        &mut run,
+        stops,
+        &named,
+        &legs,
+        policy_206(),
+        &mut |piece, run, stops| pieces(piece, run, stops, false),
+        &mut |run, _| {
+            wall_off |= run.vm.removed(run.placement(DYNAMITE_WALL))
+                && flat(run.hero().pivot, SETUP_003_TRIGGER) < 40.0;
+            let now = cutscene_name(run);
+            if let Some((name, from, card)) = open.take() {
+                let card =
+                    card || guacamole::announcements::enemy_card(&run.vm, &run.world).is_some();
+                if now.as_deref() == Some(name.as_str()) {
+                    open = Some((name, from, card));
+                } else {
+                    let after = REVEALED
+                        .iter()
+                        .map(|f| ((*f).to_owned(), standing_at(run, f)))
+                        .collect();
+                    seen.push(Seen {
+                        name,
+                        from,
+                        to: run.steps,
+                        card,
+                        after,
+                        later: Vec::new(),
+                    });
+                }
+            }
+            for s in seen.iter_mut() {
+                if run.steps == s.to + 100 {
+                    s.later = REVEALED
+                        .iter()
+                        .map(|f| ((*f).to_owned(), standing_at(run, f)))
+                        .collect();
+                }
+            }
+            if open.is_none()
+                && wall_off
+                && let Some(n) = now
+            {
+                open = Some((n, run.steps, false));
+            }
+            if skip && open.is_some() && run.steps % 20 == 10 {
+                run.bench.pads[0].actions[3] = true;
+            }
+        },
+    );
+    assert!(past > 0);
+    assert_passed(&report, &named, &run);
+    (run, seen)
+}
+
+/// openspec AS.3295: Setup_003's two reveals past the dynamite wall,
+/// watched: the riveter Troll's as the trigger is reached, then the Chompy
+/// machine's once the trolls and Chompies are gone; both foes beaten after
+/// and the controller off. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_third_fight_scenes_watched() {
+    let mut stops = Vec::new();
+    let (run, seen) = third_fight_scenes(
+        &mut stops,
+        false,
+        "drive_lists::level_206s_third_fight_scenes_watched",
+    );
+    for s in &seen {
+        println!(
+            "{} {}..{} ({} steps, card {}) {:?} then {:?}",
+            s.name,
+            s.from,
+            s.to,
+            s.to - s.from,
+            s.card,
+            s.after,
+            s.later
+        );
+        assert!(s.to - s.from > 150, "{} watched whole", s.name);
+    }
+    let names: Vec<&str> = seen.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["206_IGC_Troll_BFG", "206_IGC_Chompy_Bot"]);
+    assert!(run.vm.removed(run.placement(SETUP_003)), "its set off");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// openspec AS.3295: the same two reveals skipped by △: each ends sooner
+/// than watched, the fight goes on to its end the same.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_third_fight_scenes_skipped() {
+    let mut stops = Vec::new();
+    let (run, seen) = third_fight_scenes(
+        &mut stops,
+        true,
+        "drive_lists::level_206s_third_fight_scenes_skipped",
+    );
+    for s in &seen {
+        println!(
+            "{} {}..{} ({} steps, card {}) {:?} then {:?}",
+            s.name,
+            s.from,
+            s.to,
+            s.to - s.from,
+            s.card,
+            s.after,
+            s.later
+        );
+        assert!(s.to - s.from < 120, "{} skipped", s.name);
+    }
+    let names: Vec<&str> = seen.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["206_IGC_Troll_BFG", "206_IGC_Chompy_Bot"]);
+    assert!(run.vm.removed(run.placement(SETUP_003)), "its set off");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// Setup_003's foes standing.
+fn third_foes_up(run: &Run) -> usize {
+    guacamole::level_206::WAY_3
+        .placements
+        .iter()
+        .filter(|n| !run.vm.removed(run.placement(n)))
+        .count()
+}
+
+/// openspec AS.3295: a kid's Setup_003, unfed, from its trigger past the
+/// dynamite wall (the way there driven on Eruptor, `character` put on just
+/// after). A driven kid is the driver's leg; a mash-only kid stands at the
+/// trigger mashing South two steps in four. Ends won (the controller off),
+/// died (his health out) or, a mash kid only, held at the cap.
+fn setup_003_bout(character: Option<Character>, mash: bool, seed: u32, test: &'static str) -> Bout {
+    let mut stops = Vec::new();
+    let with = Setup {
+        spare: character,
+        stream: Some(seed),
+        ..setup()
+    };
+    let mut run = joined_206_with(&mut stops, with);
+    let named = Named {
+        list: "206 to Setup_003",
+        suite: "giants_level_206",
+        test,
+        seed,
+    };
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    let report = play(
+        &mut run,
+        &mut stops,
+        &named,
+        &legs,
+        policy_206(),
+        &mut |piece, run, stops| pieces(piece, run, stops, false),
+    );
+    assert_passed(&report, &named, &run);
+    if character.is_some() {
+        run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+        for _ in 0..60 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    let start = run.health();
+    let dead = |run: &Run| run.health().is_none_or(|h| h <= 0.0);
+    let over = |run: &Run| run.vm.removed(run.placement(SETUP_003));
+    let mut steps = 0u32;
+    if mash {
+        for k in 0..2 * MASH_CAP {
+            if dead(&run) || over(&run) {
+                break;
+            }
+            step(
+                &mut run,
+                &mut stops,
+                Stick::new(0.0, 0.0),
+                [k % 4 < 2, false, false, false],
+            );
+            steps += 1;
+        }
+    } else {
+        let report = play(
+            &mut run,
+            &mut stops,
+            &named,
+            &the_third_fight(),
+            policy_206(),
+            &mut |piece, run, stops| pieces(piece, run, stops, false),
+        );
+        if let Some(l) = report.leg("Setup_003") {
+            println!("{test} {seed}: {:?}, fought {}", l.outcome, l.fought.len());
+            steps += l.steps;
+        }
+    }
+    let died = dead(&run);
+    let won = !died && over(&run);
+    for f in guacamole::level_206::WAY_3.placements {
+        if !run.vm.removed(run.placement(f)) {
+            println!(
+                "{test} {seed}: up {f} at {:?} in {:?}",
+                standing_at(&run, f),
+                run.vm.behaviour(run.placement(f))
+            );
+        }
+    }
+    println!(
+        "{test} {seed}: foes up {}, the controller in {:?}, him at {}",
+        third_foes_up(&run),
+        run.vm.behaviour(run.placement(SETUP_003)),
+        run.hero().pivot
+    );
+    assert!(stops.is_empty(), "{stops:#?}");
+    Bout {
+        seed,
+        won,
+        died,
+        start,
+        left: run.health(),
+        steps,
+    }
+}
+
+/// One kind of kid's Setup_003 on every stream, printed, each ending won,
+/// dead or (a mash kid only) held at the mash's cap with foes up.
+fn setup_003_kids(character: Option<Character>, mash: bool, test: &'static str) {
+    let bouts: Vec<Bout> = BOUT_STREAMS
+        .iter()
+        .map(|&seed| setup_003_bout(character, mash, seed, test))
+        .collect();
+    for b in &bouts {
+        let ended = if b.won {
+            "won"
+        } else if b.died {
+            "died"
+        } else {
+            "held, foes up"
+        };
+        println!(
+            "{test}: stream {} {ended} after {} steps, health {:?} -> {:?}",
+            b.seed, b.steps, b.start, b.left
+        );
+        assert!(
+            b.won || b.died || mash,
+            "a driven bout neither won nor died: {b:?}"
+        );
+    }
+    println!(
+        "{test}: {} won, {} died, {} held of {}",
+        bouts.iter().filter(|b| b.won).count(),
+        bouts.iter().filter(|b| b.died).count(),
+        bouts.iter().filter(|b| !b.won && !b.died).count(),
+        bouts.len()
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_setup_003_eruptor_driven() {
+    setup_003_kids(
+        None,
+        false,
+        "drive_lists::level_206s_setup_003_eruptor_driven",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_setup_003_eruptor_mashing() {
+    setup_003_kids(
+        None,
+        true,
+        "drive_lists::level_206s_setup_003_eruptor_mashing",
+    );
+}
+
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_setup_003_small_figure_driven() {
+    setup_003_kids(
+        Some(CYNDER),
+        false,
+        "drive_lists::level_206s_setup_003_small_figure_driven",
+    );
+}
+
+/// openspec AS.3295: beaten in Setup_003 with its first trolls on him (his
+/// health set to 0 once they're in battle), the fight stays on; the next
+/// figure put down comes in where he fell, meets the foes still up and
+/// wins it fed, the controller off.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_third_fight_beaten_then_a_second_figure_wins_it() {
+    let test = "drive_lists::level_206s_third_fight_beaten_then_a_second_figure_wins_it";
+    let mut stops = Vec::new();
+    let with = Setup {
+        spare: Some(CYNDER),
+        ..setup()
+    };
+    let mut run = joined_206_with(&mut stops, with);
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    driven(&mut run, &mut stops, test, &legs);
+    let mut battle = None;
+    for _ in 0..2000 {
+        still(&mut run, &mut stops, [false; 4]);
+        if run.vm.behaviour(run.placement("Enemy_Troll_Near(20)")) == Some("battle") {
+            battle = Some(run.steps);
+            break;
+        }
+    }
+    assert!(battle.is_some(), "the first trolls in battle");
+    let up = third_foes_up(&run);
+    set_health(&mut run, 0.0);
+    for _ in 0..400 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let fell = run.hero().pivot;
+    let held = run
+        .vm
+        .behaviour(run.placement(SETUP_003))
+        .map(str::to_owned);
+    assert!(!run.vm.removed(run.placement(SETUP_003)), "the fight on");
+    run.swap_to().unwrap_or_else(|h| panic!("{h}"));
+    for _ in 0..60 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    println!(
+        "beaten at step {battle:?} with {up} up; the controller in {held:?}; in at {} from {fell}, health {:?}, {} up",
+        run.hero().pivot,
+        run.health(),
+        third_foes_up(&run)
+    );
+    assert!(
+        flat(run.hero().pivot, fell) < 5.0,
+        "in where he fell: {}",
+        run.hero().pivot
+    );
+    assert_eq!(third_foes_up(&run), up, "the same foes up");
+    driven_with(
+        &mut run,
+        &mut stops,
+        test,
+        &the_third_fight(),
+        Policy {
+            health: guac_drive::Health::Fed {
+                under: 0.3,
+                to: 1.0,
+                most: 30,
+            },
+            ..policy_206()
+        },
+    );
+    assert!(run.vm.removed(run.placement(SETUP_003)), "its set off");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// The first lock, by the island past Setup_003.
+const FIRST_LOCK: &str = "Lock_Template_first";
+
+/// openspec AS.3296: past Setup_003 on a run that plays lock puzzles (as a
+/// `played-lock-puzzles` build does, with the locks that build lists): the
+/// Chompy machine beaten, Cali marks the locks live and plays her scene;
+/// the first lock, walked up to and talked to by △, puts up its own board
+/// (`LockPuzzle_00_1st`), which its fewest turns posted as a pad posts them
+/// win; the lock reads the win and bursts. Nothing stops.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_first_lock_played_past_the_third_fight() {
+    let test = "drive_lists::level_206s_first_lock_played_past_the_third_fight";
+    let locks: &'static [&'static str] = Box::leak(
+        guacamole::lock_puzzle::listed(LEVEL)
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    );
+    assert_eq!(locks, [FIRST_LOCK]);
+    let mut stops = Vec::new();
+    let (mut run, _) = run_on_level(
+        Mode::Play,
+        LEVEL,
+        Setup {
+            placements: locks,
+            ..setup()
+        },
+    );
+    run.world.lock_puzzles.play();
+    for _ in 0..2 {
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    run.join().unwrap_or_else(|h| panic!("{h}"));
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    legs.extend(the_third_fight());
+    driven(&mut run, &mut stops, test, &legs);
+    // Cali's turn: the locks live, her scene, the hand back.
+    let inactive = |run: &Run| {
+        let g = run.vm.program().global_named("Puzzle_Locks_Inactive")?;
+        run.vm.global_peek(g).map(|v| run.vm.value(v))
+    };
+    assert_eq!(inactive(&run), Some(Value::Int(1)), "inactive till now");
+    let mut scenes: Vec<(u32, String)> = Vec::new();
+    let from = run.steps;
+    while run.steps < from + 3000 {
+        still(&mut run, &mut stops, [false; 4]);
+        if let Some(n) = cutscene_name(&run)
+            && scenes.last().map(|(_, s)| s) != Some(&n)
+        {
+            scenes.push((run.steps, n));
+        }
+        if inactive(&run) == Some(Value::Int(0))
+            && cutscene_name(&run).is_none()
+            && !guacamole::anchors::scene_holds(&run.vm)
+            && run.steps > from + 60
+        {
+            break;
+        }
+    }
+    println!(
+        "after the machine: scenes {scenes:?}, live at step {}",
+        run.steps
+    );
+    assert_eq!(inactive(&run), Some(Value::Int(0)), "the locks live");
+    assert_eq!(scenes.len(), 1, "Cali's scene over the fields: {scenes:?}");
+    // Up to the lock: its pedestal stands solid, about 2.7 m off is as
+    // near as he gets.
+    let lock_at = run.at(FIRST_LOCK);
+    for _ in 0..1500u32 {
+        if flat(run.hero().pivot, lock_at) < 3.0 {
+            break;
+        }
+        toward(&mut run, &mut stops, lock_at, [false; 4]);
+    }
+    let near = flat(run.hero().pivot, lock_at);
+    println!("by the lock {near:.2} m off at {}", run.hero().pivot);
+    // Talked to: △ and the bottom face in turn every 20 steps till the
+    // board is up.
+    let lock = run.placed(FIRST_LOCK).0;
+    let mut up = None;
+    for k in 0..900u32 {
+        run.bench.view = (lock_at.x - run.hero().pivot.x)
+            .atan2(lock_at.z - run.hero().pivot.z)
+            .to_degrees();
+        run.bench.hold_view = true;
+        let press = match k % 40 {
+            0 => [false, false, false, true],
+            20 => [true, false, false, false],
+            _ => [false; 4],
+        };
+        step(&mut run, &mut stops, Stick::new(0.0, 0.0), press);
+        if run
+            .world
+            .lock_puzzles
+            .live
+            .as_ref()
+            .is_some_and(|l| l.puzzle.is_some() && l.lock == Some(lock))
+        {
+            up = Some(run.steps);
+            break;
+        }
+    }
+    run.bench.hold_view = false;
+    assert!(up.is_some(), "its board up, {near:.2} m off");
+    let (name, way) = {
+        let live = run.world.lock_puzzles.live.as_ref().unwrap();
+        let way = live
+            .puzzle
+            .as_ref()
+            .unwrap()
+            .solve()
+            .expect("the board wins");
+        (live.name.clone(), way)
+    };
+    println!(
+        "its board {name:?} up at {up:?}, won in {} turns: {way:?}",
+        way.len()
+    );
+    assert_eq!(name.as_deref(), Some("LockPuzzle_00_1st"), "its own board");
+    for t in &way {
+        let x = if *t == guacamole::lock_rules::Turn::Right {
+            1.0
+        } else {
+            -1.0
+        };
+        for _ in 0..8 {
+            step(&mut run, &mut stops, Stick::new(x, 0.0), [false; 4]);
+        }
+        for _ in 0..8 {
+            still(&mut run, &mut stops, [false; 4]);
+        }
+    }
+    let gone = |run: &Run| -> Vec<String> {
+        run.files
+            .placed
+            .iter()
+            .filter(|p| p.obj.unit == super::common::LEVEL)
+            .filter(|p| {
+                run.handles
+                    .get(&p.obj)
+                    .and_then(|h| run.vm.placement_of(*h))
+                    .is_some_and(|id| run.vm.removed(id))
+            })
+            .map(|p| p.name.clone())
+            .collect()
+    };
+    let before = gone(&run);
+    let mut burst = None;
+    for _ in 0..900u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if run.vm.removed(run.placement(FIRST_LOCK)) {
+            burst = Some(run.steps);
+            break;
+        }
+    }
+    for _ in 0..240u32 {
+        still(&mut run, &mut stops, [false; 4]);
+    }
+    let after: Vec<String> = gone(&run)
+        .into_iter()
+        .filter(|n| !before.contains(n))
+        .collect();
+    println!("taken off with the lock: {after:?}");
+    println!(
+        "ends {:?}, the lock burst at {burst:?}",
+        run.world.lock_puzzles.ends
+    );
+    assert_eq!(
+        run.world.lock_puzzles.ends.last(),
+        Some(&guacamole::lock_puzzle::WON)
+    );
+    assert!(burst.is_some(), "the lock burst");
+    assert!(stops.is_empty(), "{stops:#?}");
+}
+
+/// The bomb's countdown numbers standing: its timer clones (`BombTImer.ai`),
+/// each a count's numeral.
+fn bomb_timers(run: &Run) -> usize {
+    run.world
+        .clones()
+        .into_iter()
+        .filter(|h| run.world.name(*h) == "Bomb_Timer")
+        .filter(|h| run.world.actor(*h).is_some_and(|a| !a.removed))
+        .count()
+}
+
+/// openspec AS.3300: the bomb's countdown numeral left where the bomb
+/// burst is its timer's own fade. Each count past the first clones a timer
+/// at the bomb that follows it and fades its numeral out over 2 s, then
+/// takes itself off; thrown at the castle wall, the bomb bursts on it before
+/// its count runs out, and the timers it left stop where it burst, fading.
+/// So one stands as the wall falls, and the last is gone within 2 s (120
+/// steps) and a hair.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_bomb_numerals_fade_out_after_the_burst() {
+    let test = "drive_lists::level_206s_bomb_numerals_fade_out_after_the_burst";
+    let mut stops = Vec::new();
+    let mut run = joined_206(&mut stops);
+    driven(&mut run, &mut stops, test, &way_until("the gap's foes"));
+    assert!(run.vm.removed(run.placement(CASTLE_WALL)), "the wall down");
+    let fell = run.steps;
+    let at_fall = bomb_timers(&run);
+    let mut gone = None;
+    for _ in 0..300u32 {
+        still(&mut run, &mut stops, [false; 4]);
+        if bomb_timers(&run) == 0 {
+            gone = Some(run.steps - fell);
+            break;
+        }
+    }
+    println!("{at_fall} numerals as the wall fell at step {fell}, the last gone {gone:?} steps on");
+    assert!(at_fall > 0, "a numeral stands as the wall falls");
+    assert!(gone.is_some_and(|g| g <= 125), "faded out: {gone:?}");
     assert!(stops.is_empty(), "{stops:#?}");
 }

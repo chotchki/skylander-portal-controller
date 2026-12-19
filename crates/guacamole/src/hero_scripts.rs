@@ -1486,17 +1486,23 @@ pub(crate) fn view_heading(cameras: &Query<&FollowCamera>) -> f32 {
 }
 
 /// Where the activity rule (openspec AH.27, AG.7's rule as the headless
-/// runs apply it) measures from as a step begins: the heroes' pivots; with
-/// none in, where the last one came off once the level has had one
-/// (AH.280), else the level's start, as the props stand. A take-off lets a
-/// step run before the portal's hold stops the clock (the one his
-/// deactivation's clean-up ticks in: AH.224's beam, AH.105's helper);
-/// measured from the start, it put everything past its range from there to
-/// sleep, and a coin asleep for a step left the loot for good.
-/// Each hero is measured from where [`ScriptWorld::measured_from`] has
-/// him (openspec AS.284: where he is, but held where he was last measured
-/// while an unposed camera's rig carries him), given as his handle, his
-/// pivot and whether he's hung.
+/// runs apply it) measures from as a step begins: the pivots of the heroes
+/// in (a join asked, requested or beaming in isn't: [`Join::pending`]);
+/// with none in, where the last one came off once the level has had one
+/// (AH.280), else `start`, where the first stands from the level's first
+/// frame ([`crate::level::Level::wakes_from`]). A level whose opening adds
+/// him gives none: before he's in nothing wakes by its range (openspec
+/// AS.3420: 206's opening adds him a step after the load, and its talker
+/// 257 ft from the platform, woken by the start, wrote the state its
+/// balloonist reads as the opening over before the opening held, so he
+/// greeted twice). A take-off lets a step run before the portal's hold stops
+/// the clock (the one his deactivation's clean-up ticks in: AH.224's beam,
+/// AH.105's helper); measured from the start, it put everything past its
+/// range from there to sleep, and a coin asleep for a step left the loot
+/// for good. Each hero is measured from where
+/// [`ScriptWorld::measured_from`] has him (openspec AS.284: where he is,
+/// but held where he was last measured while an unposed camera's rig
+/// carries him), given as his handle, his pivot and whether he's hung.
 pub(crate) fn activity_from(
     world: &mut ScriptWorld,
     heroes: &[(Handle, Vec3, bool)],
@@ -1608,13 +1614,14 @@ pub(crate) fn step_scripts(
     let began = std::time::Instant::now();
     let standing: Vec<(Handle, Vec3, bool)> = heroes
         .iter()
+        .filter(|(e, _)| runs.get(*e).ok().is_none_or(|(_, r)| !r.join.pending()))
         .map(|(e, b)| (e.to_bits(), b.hero.pivot, b.hero.hung))
         .collect();
     let from = activity_from(
         &mut world,
         &standing,
         play.as_deref().and_then(crate::play::Play::last_place),
-        level.start(),
+        level.wakes_from(),
     );
     runtime.vm.set_activity(&world.activity_at(&from));
     let props = standing_props(&level, &world, source.as_deref());
@@ -3229,6 +3236,8 @@ mod tests {
         assert_eq!(activity_from(&mut w, &hero, Some(left), Some(start)), [him]);
         assert_eq!(activity_from(&mut w, &[], Some(left), Some(start)), [left]);
         assert_eq!(activity_from(&mut w, &[], None, Some(start)), [start]);
+        // openspec AS.3420: before the first hero is in on a level whose
+        // opening adds him, nowhere.
         assert!(activity_from(&mut w, &[], None, None).is_empty());
     }
 

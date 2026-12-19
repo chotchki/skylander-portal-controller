@@ -149,7 +149,7 @@ impl StandingProps {
         for p in &self.level.props {
             let actor = self.handles.get(&p.object).and_then(|h| world.actor(*h));
             let stands = match actor {
-                Some(a) => a.active && !a.removed,
+                Some(a) => scripts::prop_stands(a, world.unmeasured(), p.stands(hero)),
                 None => p.stands(hero),
             };
             let body = match (stands, actor) {
@@ -317,6 +317,10 @@ pub struct Run {
     /// The hero's handle: [`HERO`], then after each take-off one of his own.
     pub hero: Handle,
     pub minion: Option<PlacementId>,
+    /// The level's opening adds him ([`level_scene::opening_adds_him`]):
+    /// before he's in, the activity rule measures from nowhere (openspec
+    /// AS.3420).
+    pub opening_adds_him: bool,
     pub steps: u32,
     /// The portal manager's tick as the player loop runs it (AH.20).
     pub player_loop: PlayerLoop,
@@ -635,7 +639,8 @@ impl Run {
         let pads = self.bench.pads;
         self.world.read_pads(pads);
         self.world.read_pad_rest(self.bench.rest);
-        self.vm.set_activity(&self.world.activity(&mut self.bench));
+        let activity = self.activity();
+        self.vm.set_activity(&activity);
         // The frame's slides and the walk in the original's order, the
         // player loop's slices in their places (openspec AH.59).
         let joined = self.minion.is_some();
@@ -732,7 +737,8 @@ impl Run {
             self.world.read_pads(pads);
             self.world.read_pad_rest(self.bench.rest);
         }
-        self.vm.set_activity(&self.world.activity(&mut self.bench));
+        let activity = self.activity();
+        self.vm.set_activity(&activity);
         let joined = self.minion.is_some();
         let player_loop = self.player_loop.clone();
         let mut stopped = Vec::new();
@@ -1291,6 +1297,18 @@ impl Run {
         self.toy = toy;
         self.load_file = load_file;
         self.join_with(values)
+    }
+
+    /// The activity rule as the TV's step applies it (openspec AS.3420): from
+    /// the heroes, where he stands from the level's first frame; on a level
+    /// whose opening adds him, from nowhere until he's in (joined, or come
+    /// off since), every ranged placement asleep for want of him.
+    pub fn activity(&mut self) -> Vec<(Handle, bool)> {
+        if self.opening_adds_him && self.minion.is_none() && self.hero == HERO {
+            self.world.activity_at(&[])
+        } else {
+            self.world.activity(&mut self.bench)
+        }
     }
 
     /// The hero set down at `at` (dropped onto what's under it) facing
@@ -2348,8 +2366,15 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
         props,
     };
     // The activity rule from where he stands, as the first step's will
-    // (the VM's sleep is that step's to set): a prop stands by its actor.
+    // (the VM's sleep is that step's to set, from nowhere on a level whose
+    // opening adds him, openspec AS.3420): a prop stands by its actor.
     world.activity_at(&[bench.heroes[&HERO].pivot]);
+    let opening_adds_him = {
+        let placements = levels::placements(&igzs[LEVEL as usize], level, identity())
+            .expect("the placements")
+            .ir;
+        level_scene::opening_adds_him(&placements)
+    };
     bench.stand_props(&world);
     let next = objects[6].max(HERO) + 1;
     (
@@ -2363,6 +2388,7 @@ pub fn run_on_level(mode: Mode, level: &str, setup: Setup) -> (Run, HashMap<Memb
             next,
             hero: HERO,
             minion: None,
+            opening_adds_him,
             steps: 0,
             player_loop,
             layout,
