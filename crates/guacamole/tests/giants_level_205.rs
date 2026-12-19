@@ -9924,7 +9924,9 @@ fn boathouse_music_round_a_won_game() {
 struct DoorTries {
     tries: Vec<(bool, f32)>,
     died: bool,
-    flips: u32,
+    /// Each step the room's bed started or stopped while he was out, and
+    /// whether it then played.
+    flips: Vec<(u32, bool)>,
 }
 
 fn out_of_the_dock_door_again(seed: u32, mash: bool, tries: u32, settle: u32) -> DoorTries {
@@ -9946,7 +9948,7 @@ fn out_of_the_dock_door_again(seed: u32, mash: bool, tries: u32, settle: u32) ->
     let mut out = DoorTries {
         tries: Vec::new(),
         died: false,
-        flips: 0,
+        flips: Vec::new(),
     };
     let mut bed = playing(&music_now(&run), ROOM_BED).is_some();
     for _ in 0..tries {
@@ -9960,7 +9962,7 @@ fn out_of_the_dock_door_again(seed: u32, mash: bool, tries: u32, settle: u32) ->
             least = least.min(h);
             let now = playing(&music_now(&run), ROOM_BED).is_some();
             if now != bed {
-                out.flips += 1;
+                out.flips.push((run.steps, now));
                 bed = now;
             }
             if h <= 0.0 {
@@ -10001,7 +10003,7 @@ fn the_dock_door_left_again_on_five_streams() {
         for seed in [5489, 1, 2, 3, 4] {
             let t = out_of_the_dock_door_again(seed, mash, 4, 1500);
             println!(
-                "stream {seed} mash {mash}: tries {:?} died {} music flips {}; load {}",
+                "stream {seed} mash {mash}: tries {:?} died {} the bed out there (step, playing) {:?}; load {}",
                 t.tries,
                 t.died,
                 t.flips,
@@ -10012,6 +10014,14 @@ fn the_dock_door_left_again_on_five_streams() {
     }
     for (seed, mash, t) in &rows {
         assert!(!t.died, "stream {seed} mash {mash} died at the door");
+        // The bed may still be playing as he steps out; once it stops it
+        // never starts again while he stays out.
+        assert!(
+            t.flips.iter().skip_while(|f| f.1).filter(|f| f.1).count() == 0
+                || t.tries.iter().any(|(back, _)| *back),
+            "stream {seed} mash {mash}: the room's bed came back with him out: {:?}",
+            t.flips
+        );
         assert!(
             t.tries.iter().any(|(back, _)| !back),
             "stream {seed} mash {mash} knocked back in every try: {:?}",
