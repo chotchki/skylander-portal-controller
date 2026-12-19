@@ -229,6 +229,10 @@ struct Walked {
     /// Each step of the heavy elf's reveal (openspec AS.171): the scripts'
     /// eye, the way it looks and where the heavy elf stands.
     reveal: Vec<RevealStep>,
+    /// Every scripted placement but a creature, wake by wake (openspec
+    /// AS.3566): the walk goes back past what it opened (the house rooms'
+    /// returns, the channel walked back to the second house).
+    sleepers: common::sleepers::Sleepers,
 }
 
 /// One step of the heavy elf's reveal: the step, the scripts' eye, the way
@@ -378,6 +382,7 @@ impl Walker {
             connected: true,
         };
         let stops = self.run.step_play().unwrap_or_else(|h| panic!("{h}"));
+        self.walked.sleepers.record(&self.run);
         let y = self.run.hero().pivot.y;
         self.walked.low = Some(self.walked.low.map_or(y, |l| l.min(y)));
         self.walked.stops.extend(
@@ -760,10 +765,14 @@ impl Walker {
         let (run, _) = run_on_level(Mode::Play, LEVEL_201, setup);
         let watched = WATCHED.iter().map(|n| (*n, run.placed(n).0)).collect();
         let gates = spike_gates(&run);
+        let sleepers = common::sleepers::Sleepers::of(&run);
         let mut w = Walker {
             run,
             gates,
-            walked: Walked::default(),
+            walked: Walked {
+                sleepers,
+                ..Walked::default()
+            },
             watched,
             last: HashMap::new(),
             card: None,
@@ -872,6 +881,32 @@ fn level_201_is_walked_from_its_landing_to_the_hub() {
     assert!(w.stops.is_empty(), "{:#?}", w.stops);
     assert_eq!(w.level_change.as_deref(), Some("level_hub_2_stage_1"));
     println!("{} top-ups: {:?}", w.topups.len(), w.topups);
+}
+
+/// Openspec AS.3566: walked away and back. The walk leaves what it opened
+/// and comes back past it (the house rooms and back out, the channel walked
+/// back to the second house and the fourth door): every scripted placement
+/// but a creature that a kid changed on its first wake and woke again since
+/// comes back changed, none shut, armed or ready to talk again, and the way
+/// on stays open (the walk reaches the hub).
+#[test]
+#[ignore = "reads the Giants dump"]
+fn what_he_left_comes_back_as_he_left_it() {
+    let w = walked();
+    w.sleepers.print("level 201's walk");
+    let returns = w.sleepers.returns();
+    assert!(
+        !returns.is_empty(),
+        "the walk woke nothing it changed again"
+    );
+    let again: Vec<String> = w
+        .sleepers
+        .came_back_as_they_began()
+        .iter()
+        .map(|p| p.line())
+        .collect();
+    assert!(again.is_empty(), "{again:#?}");
+    assert_eq!(w.level_change.as_deref(), Some("level_hub_2_stage_1"));
 }
 
 /// Openspec AS.447: each fight gate the way opens takes its blocked-by-combat
