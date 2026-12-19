@@ -4874,12 +4874,14 @@ impl ScriptWorld {
                     v = Vec3::new(kept.x, v.y, kept.z);
                 }
             }
+            let unfallen = v;
             if a.physics.gravity_acceleration > 0.0 {
                 v.y -= a.physics.gravity_acceleration * dt;
                 if a.physics.gravity_max_speed > 0.0 {
                     v.y = v.y.max(-a.physics.gravity_max_speed);
                 }
             }
+            let fall = v - unfallen;
             let motion = v * (dt * METRES_PER_FOOT);
             // Its step's real motion: what its scripts moved it by since
             // the engine's last move (a shot held over the ground is set
@@ -4921,6 +4923,7 @@ impl ScriptWorld {
                     a.position,
                     motion,
                     v,
+                    fall,
                     &own,
                     slide,
                     roller && overhanging && self.rolling.contains(&h),
@@ -5729,12 +5732,14 @@ fn sweep_sliding(
     start: Vec3,
     motion: Vec3,
     mut v: Vec3,
+    fall: Vec3,
     own: &[BodyId],
     slide: bool,
     overhanging: bool,
 ) -> (Vec3, Vec3) {
     let mut at = start;
     let mut left = motion;
+    let mut held = false;
     for _ in 0..SLIDE_PASSES {
         let Some(cast) = seam.cast(shape, pose_at(at), left, CAST_SLOP, own) else {
             return (at + left, v);
@@ -5758,6 +5763,16 @@ fn sweep_sliding(
                     }
                 } else {
                     stopped = true;
+                    // Held on ground it doesn't slide along, the step's
+                    // gravity adds no speed along that ground (openspec
+                    // AS.3232): kept, its share along a 5 degree tilt grew
+                    // 210's remade bomb, sunk at rest in the pen's south lip,
+                    // to 92 ft/s it never moved by, for the next thing that
+                    // let it slide to throw it. A speed it had is kept.
+                    if walkable && !held {
+                        held = true;
+                        v -= fall - p.normal * fall.dot(p.normal);
+                    }
                 }
             }
         }
@@ -6321,8 +6336,56 @@ mod tests {
         assert!(put < -1.0, "put over nothing, it falls: {put}");
         assert_eq!(w.actor(FLOATS).unwrap().position, void, "no gravity");
         let onto = w.actor(ONTO).unwrap();
-        assert_eq!((onto.position, onto.launched), (Vec3::new(5.0, 0.0, 5.0), false));
+        assert_eq!(
+            (onto.position, onto.launched),
+            (Vec3::new(5.0, 0.0, 5.0), false)
+        );
         assert!(!w.actor(HUNG).unwrap().launched, "hung, not dropped");
+    }
+
+    /// openspec AS.3232: a launched actor held at rest on a gently tilted
+    /// floor it doesn't slide along gains no speed from its gravity there:
+    /// it stands, and its velocity stays what it was, where gravity's share
+    /// along the tilt used to pile up every step into a speed it never moved
+    /// by (210's remade bomb, sunk in the pen's lip, held 92 ft/s at rest).
+    #[test]
+    fn a_launched_actor_held_on_a_tilted_floor_piles_up_no_speed() {
+        let tilt = Quat::from_rotation_z(5f32.to_radians());
+        let floor = Body {
+            id: BodyId(1),
+            kind: BodyKind::Static,
+            pose: Pose::new(Vec3::new(0.0, -0.5, 0.0), tilt),
+            collider: Collider::Convex(Shape::Box {
+                half_extents: Vec3::new(20.0, 0.5, 20.0),
+                margin: 0.0,
+            }),
+        };
+        let mut e = Bench {
+            world: ParryWorld::new(&[floor]).unwrap(),
+            hero: None,
+        };
+        let mut w = world();
+        let mut a = ball(Vec3::new(0.0, 3.0, 0.0), 60.0);
+        a.physics.gravity_max_speed = 24.0;
+        a.launched = true;
+        w.actors.insert(BALL, a);
+        // Down onto the tilt, then held there.
+        fly(&mut w, &mut e, 120);
+        // What it kept of its fall along the tilt as it landed (24 ft/s
+        // down, 2.09 along a 5 degree tilt) is its own, kept.
+        let (rest, landed) = {
+            let a = w.actor(BALL).unwrap();
+            (a.position, a.velocity)
+        };
+        fly(&mut w, &mut e, 600);
+        let b = w.actor(BALL).unwrap();
+        assert!(
+            b.velocity.distance(landed) < 0.1,
+            "held still, it piles up no speed: {landed} to {} at {}",
+            b.velocity,
+            b.position
+        );
+        assert!(b.position.distance(rest) < 0.05, "{rest} to {}", b.position);
     }
 
     /// A lobber's arrow under the game's pause (openspec AS.217 beside
