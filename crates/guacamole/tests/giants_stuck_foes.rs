@@ -50,8 +50,31 @@ fn is_fight_trigger(name: &str) -> bool {
     name.starts_with("Setup_") && name.contains("Trigger")
 }
 
-/// What stood at one place on `level`: the place's name and the stuck foes.
-fn stand_at(level: &str, place: Option<&str>) -> (String, Vec<String>, Vec<String>) {
+/// How far off the place he may stand and count as standing there, m.
+const NEAR: f32 = 20.0;
+
+/// The most set-downs a stand makes: the first, and one each time an
+/// opening, a fall or a respawn carries him off the place.
+const PUTS: u32 = 6;
+
+/// What one stand did.
+struct Stand {
+    place: String,
+    stuck: Vec<String>,
+    silent: Vec<String>,
+    stops: Vec<String>,
+    /// Steps he stood within [`NEAR`] of the place, of the steps run.
+    near: u32,
+    steps: u32,
+    puts: u32,
+}
+
+/// What stood at one place on `level`. A level's opening or a respawn can
+/// carry him off the place he was set down at (206's opening does, from
+/// any trigger, back to its landing): he is set down again, up to
+/// [`PUTS`] times, and the stand runs until he has stood [`stand_steps`]
+/// steps there or twice that in all.
+fn stand_at(level: &str, place: Option<&str>) -> Stand {
     let (mut run, _) = run_on_level(Mode::Play, level, setup());
     let mut stops = Vec::new();
     for _ in 0..2 {
@@ -61,13 +84,20 @@ fn stand_at(level: &str, place: Option<&str>) -> (String, Vec<String>, Vec<Strin
     if level == "level_214_tutotial_2" {
         stops.extend(skip_214s_intro(&mut run).iter().map(ToString::to_string));
     }
-    if let Some(name) = place {
-        let at = run.at(name);
-        run.put(at + Vec3::new(0.0, 1.0, 0.0), 0.0);
+    if level == "level_206" {
+        stops.extend(skip_an_opening(&mut run));
+    }
+    let target = place.map(|name| run.at(name) + Vec3::new(0.0, 1.0, 0.0));
+    let mut puts = 0u32;
+    if let Some(at) = target {
+        run.put(at, 0.0);
+        puts += 1;
     }
     let mut foes = StuckFoes::default();
     let trace = std::env::var("GUAC_STUCK_TRACE").ok();
-    for _ in 0..stand_steps() {
+    let (mut near, mut steps) = (0u32, 0u32);
+    while near < stand_steps() && steps < 2 * stand_steps() {
+        steps += 1;
         run.bench.pads[0] = Pad {
             stick: Stick::new(0.0, 0.0),
             actions: [false; 4],
@@ -86,13 +116,53 @@ fn stand_at(level: &str, place: Option<&str>) -> (String, Vec<String>, Vec<Strin
             }
         }
         foes.record(&run);
+        match target {
+            Some(at) if run.hero().pivot.distance(at) > NEAR => {
+                if puts < PUTS {
+                    run.put(at, 0.0);
+                    puts += 1;
+                }
+            }
+            _ => near += 1,
+        }
         if let Some(name) = &trace
             && run.steps.is_multiple_of(60)
         {
             trace_one(&run, name);
         }
     }
-    (place.unwrap_or("the start").to_owned(), foes.lines(), stops)
+    Stand {
+        place: place.unwrap_or("the start").to_owned(),
+        stuck: foes.lines(),
+        silent: foes.silent_lines(),
+        stops,
+        near,
+        steps,
+        puts,
+    }
+}
+
+/// A kid's skip through a level's opening (206's holds him at its landing
+/// until it ends, so a set-down under it is carried back there): the skip
+/// pressed every 10 steps while a cutscene plays, until none has for 60
+/// steps.
+fn skip_an_opening(run: &mut Run) -> Vec<String> {
+    let mut stops = Vec::new();
+    let mut quiet = 0u32;
+    for k in 0..3000u32 {
+        let up = cutscene_name(run).is_some();
+        quiet = if up { 0 } else { quiet + 1 };
+        if quiet >= 60 && k > 120 {
+            return stops;
+        }
+        run.bench.pads[0] = Pad {
+            stick: Stick::new(0.0, 0.0),
+            actions: [false, false, false, up && k % 10 == 0],
+            connected: true,
+        };
+        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
+    }
+    panic!("the opening still up at step {}", run.steps);
 }
 
 /// With `GUAC_STUCK_TRACE=<creature>`, its behaviour, combat state, clips
@@ -150,18 +220,32 @@ fn census(level: &str, only: Option<&[&str]>) -> Vec<String> {
         t
     };
     let mut all = Vec::new();
+    let mut off = Vec::new();
     for place in std::iter::once(None).chain(triggers.iter().map(|t| Some(t.as_str()))) {
-        let (name, stuck, stops) = stand_at(level, place);
+        let st = stand_at(level, place);
+        let name = &st.place;
         println!(
-            "  {level} at {name}: {} stuck, {} stops",
-            stuck.len(),
-            stops.len()
+            "  {level} at {name}: {} stuck, {} stops, stood there {} of {} steps, set down {} times",
+            st.stuck.len(),
+            st.stops.len(),
+            st.near,
+            st.steps,
+            st.puts
         );
-        for s in &stuck {
+        for s in &st.stuck {
             println!("    STUCK {s}");
         }
-        all.extend(stuck.into_iter().map(|s| format!("{level} at {name}: {s}")));
+        for s in &st.silent {
+            println!("    SILENT {s}");
+        }
+        // A stand that isn't where it says proves nothing about the foes
+        // there.
+        if st.near < stand_steps() {
+            off.push(format!("{level} at {name}: stood {} of {}", st.near, stand_steps()));
+        }
+        all.extend(st.stuck.iter().map(|s| format!("{level} at {name}: {s}")));
     }
+    assert!(off.is_empty(), "stands not held at their place: {off:#?}");
     println!(
         "{level}: {} places, {} stuck, {:.1} s, load at end {}",
         triggers.len() + 1,
@@ -205,5 +289,6 @@ stands! {
     level_205_stands_with_no_foe_stuck: "level_205_piratecards", None;
     level_208_stands_with_no_foe_stuck: "level_208_ice", None;
     level_209_stands_with_no_foe_stuck: "level_209_giantrobot", None;
+    level_206_to_its_third_fight_stands_with_no_foe_stuck: "level_206", Some(&["Setup_003_Trigger(1)"]);
     level_210_to_its_east_gate_stands_with_no_foe_stuck: "level_210_thevillage", Some(&["Setup_001_Trigger(1)"]);
 }

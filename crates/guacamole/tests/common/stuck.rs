@@ -53,6 +53,11 @@ pub struct StuckFoes {
     /// plays one waits on its own trigger, not on a clip.
     played: std::collections::BTreeSet<Handle>,
     pub stuck: BTreeMap<Handle, Stuck>,
+    /// The ones that held a behaviour past [`BOUND`] with no clip ever
+    /// played on them: a spawner or a closet waiting on its trigger, or a
+    /// foe frozen before his first clip. Printed for a reading, not
+    /// counted.
+    pub silent: BTreeMap<Handle, Stuck>,
 }
 
 impl StuckFoes {
@@ -97,8 +102,8 @@ impl StuckFoes {
             }
             let from = held.since.max(held.clip);
             if step.saturating_sub(from) >= BOUND
-                && self.played.contains(&h)
                 && !self.stuck.contains_key(&h)
+                && !self.silent.contains_key(&h)
             {
                 let script = run
                     .files
@@ -110,7 +115,12 @@ impl StuckFoes {
                 if WAITS_ON_ITS_TRIGGER.iter().any(|w| script.ends_with(w)) {
                     continue;
                 }
-                self.stuck.insert(
+                let into = if self.played.contains(&h) {
+                    &mut self.stuck
+                } else {
+                    &mut self.silent
+                };
+                into.insert(
                     h,
                     Stuck {
                         name: run.world.name(h),
@@ -125,8 +135,16 @@ impl StuckFoes {
     }
 
     pub fn lines(&self) -> Vec<String> {
-        self.stuck
-            .values()
+        Self::listed(&self.stuck)
+    }
+
+    /// [`Self::silent`]'s lines.
+    pub fn silent_lines(&self) -> Vec<String> {
+        Self::listed(&self.silent)
+    }
+
+    fn listed(of: &BTreeMap<Handle, Stuck>) -> Vec<String> {
+        of.values()
             .map(|s| {
                 format!(
                     "{} ({}) in `{}` from step {} at ({:.1}, {:.1}, {:.1})",
