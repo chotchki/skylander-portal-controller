@@ -228,6 +228,9 @@ fn level_205s_way_on_from_setup_003s_end_to_setup_004s_block_driven() {
     let undone = sleepers.undone(&[
         ("205_Switch_For_Track.ai", "AS.3600"),
         ("205_FakePlate.ai", "AS.3600"),
+        // A dealer whose game was played waits for a player again after its
+        // sleep: AS.3603 asks the original whether that's its rematch.
+        ("CardPirate_Template.ai", "AS.3603"),
     ]);
     assert!(undone.is_empty(), "{undone:#?}");
 }
