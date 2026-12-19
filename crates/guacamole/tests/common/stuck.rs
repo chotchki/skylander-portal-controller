@@ -5,7 +5,8 @@
 //! played, his state then waiting on the time remaining of nothing. A foe
 //! standing idle plays its idle clip, so a looping idle never counts; a
 //! script that waits on its own timer with no clip does, and is read by
-//! hand.
+//! hand. One a clip has never played on (a spawner, a monster closet) waits
+//! on its own trigger and isn't counted.
 
 use std::collections::BTreeMap;
 
@@ -40,6 +41,9 @@ pub struct Stuck {
 #[derive(Debug, Default)]
 pub struct StuckFoes {
     held: BTreeMap<Handle, Held>,
+    /// The creatures a clip has played on: a spawner or a closet that never
+    /// plays one waits on its own trigger, not on a clip.
+    played: std::collections::BTreeSet<Handle>,
     pub stuck: BTreeMap<Handle, Stuck>,
 }
 
@@ -81,9 +85,13 @@ impl StuckFoes {
             }
             if on.contains(&h) {
                 held.clip = step;
+                self.played.insert(h);
             }
             let from = held.since.max(held.clip);
-            if step.saturating_sub(from) >= BOUND && !self.stuck.contains_key(&h) {
+            if step.saturating_sub(from) >= BOUND
+                && self.played.contains(&h)
+                && !self.stuck.contains_key(&h)
+            {
                 let script = run
                     .files
                     .placed

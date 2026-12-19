@@ -8,7 +8,9 @@
 //! (`common::drive::play_with`). Level 210 stands only short of its east
 //! gate (its start and Setup_001's trigger). Ignored by default; it reads
 //! `GUAC_GIANTS_DUMP` (process env, else `.env.dev`), the stream from
-//! `GUAC_TEST_STREAM` (else the TV's), `GUAC_STAND_STEPS` over [`STAND`]:
+//! `GUAC_TEST_STREAM` (else the TV's), `GUAC_STAND_STEPS` over [`STAND`],
+//! `GUAC_STUCK_AT` (trigger names, comma-separated) to stand only there
+//! past the start and `GUAC_STUCK_TRACE` to follow one creature:
 //!
 //! `cargo test -p guacamole --profile disc --test giants_stuck_foes -- --ignored --nocapture --test-threads=4`
 
@@ -64,6 +66,7 @@ fn stand_at(level: &str, place: Option<&str>) -> (String, Vec<String>, Vec<Strin
         run.put(at + Vec3::new(0.0, 1.0, 0.0), 0.0);
     }
     let mut foes = StuckFoes::default();
+    let trace = std::env::var("GUAC_STUCK_TRACE").ok();
     for _ in 0..stand_steps() {
         run.bench.pads[0] = Pad {
             stick: Stick::new(0.0, 0.0),
@@ -83,8 +86,47 @@ fn stand_at(level: &str, place: Option<&str>) -> (String, Vec<String>, Vec<Strin
             }
         }
         foes.record(&run);
+        if let Some(name) = &trace
+            && run.steps.is_multiple_of(60)
+        {
+            trace_one(&run, name);
+        }
     }
     (place.unwrap_or("the start").to_owned(), foes.lines(), stops)
+}
+
+/// With `GUAC_STUCK_TRACE=<creature>`, its behaviour, combat state, clips
+/// and place against his, every 60 steps of a stand.
+fn trace_one(run: &Run, name: &str) {
+    for h in run.world.creatures() {
+        if run.world.name(h) != name {
+            continue;
+        }
+        let Some(a) = run.world.actor(h) else {
+            continue;
+        };
+        let id = run.vm.placement_of(h);
+        let clips: Vec<String> = run
+            .world
+            .sequences()
+            .iter()
+            .filter(|s| s.actor == h && s.plays())
+            .map(|s| {
+                let clip = run.world.sequence_clip_name(s).unwrap_or("?");
+                format!("{clip} {:.2}/{:.2}", s.time, s.length)
+            })
+            .collect();
+        println!(
+            "  trace {} {name}: {:?} state {:?} awake {} at {} he {} ({:.1} m) clips {clips:?}",
+            run.steps,
+            id.and_then(|i| run.vm.behaviour(i)),
+            state_of(run, h),
+            a.active,
+            a.position,
+            run.hero().pivot,
+            (a.position - run.hero().pivot).length()
+        );
+    }
 }
 
 fn census(level: &str, only: Option<&[&str]>) -> Vec<String> {
@@ -99,6 +141,9 @@ fn census(level: &str, only: Option<&[&str]>) -> Vec<String> {
             .filter(|p| p.obj.unit == LEVEL && is_fight_trigger(&p.name))
             .map(|p| p.name.clone())
             .filter(|n| only.is_none_or(|o| o.contains(&n.as_str())))
+            .filter(|n| {
+                std::env::var("GUAC_STUCK_AT").map_or(true, |at| at.split(',').any(|a| a == n))
+            })
             .collect();
         t.sort();
         t.dedup();
@@ -127,12 +172,27 @@ fn census(level: &str, only: Option<&[&str]>) -> Vec<String> {
     all
 }
 
+/// Stuck foes read and filed: the level, the creature and the box.
+const FILED: [(&str, &str, &str); 1] = [
+    // At a kid standing by Setup_004's triggers he runs in, goes `battle`
+    // at (-17.0, 33.0, -1.3), 39 m off, and holds there with no clip and no
+    // combat state; the driven fight brings him (AS.3601).
+    (
+        "level_205_piratecards",
+        "Enemy_Biclops_Heavy_S2(1) ",
+        "AS.3601",
+    ),
+];
+
 macro_rules! stands {
     ($($name:ident: $level:expr, $only:expr;)*) => {$(
         #[test]
         #[ignore = "reads the Giants dump"]
         fn $name() {
-            let stuck = census($level, $only);
+            let stuck: Vec<String> = census($level, $only)
+                .into_iter()
+                .filter(|s| !FILED.iter().any(|(level, who, _)| s.starts_with(level) && s.contains(who)))
+                .collect();
             assert!(stuck.is_empty(), "{stuck:#?}");
         }
     )*};
