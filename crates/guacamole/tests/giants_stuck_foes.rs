@@ -70,8 +70,8 @@ struct Stand {
 }
 
 /// What stood at one place on `level`. A level's opening or a respawn can
-/// carry him off the place he was set down at (206's opening does, from
-/// any trigger, back to its landing): he is set down again, up to
+/// carry him off the place he was set down at (206's opening carries him
+/// from any trigger back to its landing): he is set down again, up to
 /// [`PUTS`] times, and the stand runs until he has stood [`stand_steps`]
 /// steps there or twice that in all.
 fn stand_at(level: &str, place: Option<&str>) -> Stand {
@@ -83,9 +83,6 @@ fn stand_at(level: &str, place: Option<&str>) -> Stand {
     run.join().unwrap_or_else(|h| panic!("{h}"));
     if level == "level_214_tutotial_2" {
         stops.extend(skip_214s_intro(&mut run).iter().map(ToString::to_string));
-    }
-    if level == "level_206" {
-        stops.extend(skip_an_opening(&mut run));
     }
     let target = place.map(|name| run.at(name) + Vec3::new(0.0, 1.0, 0.0));
     let mut puts = 0u32;
@@ -140,29 +137,6 @@ fn stand_at(level: &str, place: Option<&str>) -> Stand {
         steps,
         puts,
     }
-}
-
-/// A kid's skip through a level's opening (206's holds him at its landing
-/// until it ends, so a set-down under it is carried back there): the skip
-/// pressed every 10 steps while a cutscene plays, until none has for 60
-/// steps.
-fn skip_an_opening(run: &mut Run) -> Vec<String> {
-    let mut stops = Vec::new();
-    let mut quiet = 0u32;
-    for k in 0..3000u32 {
-        let up = cutscene_name(run).is_some();
-        quiet = if up { 0 } else { quiet + 1 };
-        if quiet >= 60 && k > 120 {
-            return stops;
-        }
-        run.bench.pads[0] = Pad {
-            stick: Stick::new(0.0, 0.0),
-            actions: [false, false, false, up && k % 10 == 0],
-            connected: true,
-        };
-        stops.extend(run.step_play().unwrap().iter().map(ToString::to_string));
-    }
-    panic!("the opening still up at step {}", run.steps);
 }
 
 /// With `GUAC_STUCK_TRACE=<creature>`, its behaviour, combat state, clips
@@ -241,7 +215,11 @@ fn census(level: &str, only: Option<&[&str]>) -> Vec<String> {
         // A stand that isn't where it says proves nothing about the foes
         // there.
         if st.near < stand_steps() {
-            off.push(format!("{level} at {name}: stood {} of {}", st.near, stand_steps()));
+            off.push(format!(
+                "{level} at {name}: stood {} of {}",
+                st.near,
+                stand_steps()
+            ));
         }
         all.extend(st.stuck.iter().map(|s| format!("{level} at {name}: {s}")));
     }
@@ -289,6 +267,5 @@ stands! {
     level_205_stands_with_no_foe_stuck: "level_205_piratecards", None;
     level_208_stands_with_no_foe_stuck: "level_208_ice", None;
     level_209_stands_with_no_foe_stuck: "level_209_giantrobot", None;
-    level_206_to_its_third_fight_stands_with_no_foe_stuck: "level_206", Some(&["Setup_003_Trigger(1)"]);
     level_210_to_its_east_gate_stands_with_no_foe_stuck: "level_210_thevillage", Some(&["Setup_001_Trigger(1)"]);
 }

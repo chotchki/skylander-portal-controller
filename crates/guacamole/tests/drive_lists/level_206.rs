@@ -2153,3 +2153,67 @@ fn level_206s_bomb_numerals_fade_out_after_the_burst() {
     assert!(gone.is_some_and(|g| g <= 125), "faded out: {gone:?}");
     assert!(stops.is_empty(), "{stops:#?}");
 }
+
+/// Openspec AS.3510's census against its one known case: 206 driven to
+/// Setup_003's trigger (stream 5489 unless `GUAC_TEST_STREAM`), then a kid
+/// standing still 4,000 steps with every creature watched by
+/// `common::stuck::StuckFoes`. The riveter goes `shootgun` and holds it with
+/// no clip on him (his charge clip refused while its copy played); the
+/// census names him and no one else. A set-down stand at the trigger
+/// (`giants_stuck_foes`) never wakes this fight, so this is where the
+/// census is shown to see a stuck foe. AS.3510's fix empties the list.
+#[test]
+#[ignore = "reads the Giants dump"]
+fn level_206s_riveter_held_at_the_third_fight_is_named_by_the_census() {
+    let mut stops = Vec::new();
+    let seed = stream_seed(None);
+    let mut run = joined_206_with(
+        &mut stops,
+        Setup {
+            stream: Some(seed),
+            ..setup()
+        },
+    );
+    let named = Named {
+        list: "206 to Setup_003",
+        suite: "giants_level_206",
+        test: "drive_lists::level_206s_riveter_held_at_the_third_fight_is_named_by_the_census",
+        seed,
+    };
+    let mut legs = into_the_troll_house();
+    legs.extend(to_the_dynamite_wall());
+    let report = play(
+        &mut run,
+        &mut stops,
+        &named,
+        &legs,
+        policy_206(),
+        &mut |piece, run, stops| pieces(piece, run, stops, false),
+    );
+    assert_passed(&report, &named, &run);
+    let mut foes = super::common::stuck::StuckFoes::default();
+    let from = run.steps;
+    for _ in 0..4000 {
+        step(&mut run, &mut stops, Stick::new(0.0, 0.0), [false; 4]);
+        foes.record(&run);
+    }
+    let stuck = foes.lines();
+    println!(
+        "stood {from}..{} at {}: stuck {stuck:#?}, never a clip {:#?}",
+        run.steps,
+        run.hero().pivot,
+        foes.silent_lines()
+    );
+    assert!(
+        flat(run.hero().pivot, SETUP_003_TRIGGER) < 5.0,
+        "he stood at the trigger"
+    );
+    if seed == 5489 {
+        assert_eq!(stuck.len(), 1, "{stuck:#?}");
+        assert!(
+            stuck[0].starts_with("Enemy_Troll_BFG(1) ") && stuck[0].contains("`shootgun`"),
+            "{stuck:#?}"
+        );
+    }
+    assert!(stops.is_empty(), "{stops:#?}");
+}
