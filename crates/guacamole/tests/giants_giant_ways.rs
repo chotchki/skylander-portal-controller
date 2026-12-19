@@ -1,6 +1,6 @@
 //! A Giant's ways on the landed levels (openspec AS.3472): each level's
 //! walkable ground flooded from its start twice, once for a small hero and
-//! once for Crusher's own solid, by the rules `way_to` walks by (cells a
+//! once for the `CRUSHER` Giant's own solid, by the rules `way_to` walks by (cells a
 //! metre across, a step up to 0.7 m and down to 4 m, never through a wall
 //! at knee height, a body wider than Eruptor's only where his solid fits),
 //! and each flood walked back: the cells from which its core (its largest

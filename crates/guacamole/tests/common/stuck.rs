@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 /// Scripts that hold one behaviour with no clip by design though a clip has
-/// played on them: a Chompy spawner holds `battle` while it spawns, a Titan
-/// closet `wait to open` until a Giant breaks it (214's stands, 2026-12-19).
+/// played on them: a spawner holds `battle` while it spawns, a closet only a Giant
+/// breaks holds `wait to open` until he does (214's stands, 2026-12-19).
 pub const WAITS_ON_ITS_TRIGGER: [&str; 2] = [
     "S2_Enemy_ChompySpawner.ai",
     "MonsterCloset_TitanDestructible.ai",
