@@ -15,8 +15,10 @@
 //! so a transition relights at [`STEPS`] points of its way, never each frame;
 //! a zone the same as the one lit rewrites nothing.
 //!
-//! The sky dome takes its share of the fog as the manager leaves it (openspec
-//! AS.164, [`sky`]): its colour, `fog color of sky dome`, slides over every
+//! The sky dome takes its share of its sky colour as the manager leaves it
+//! (openspec AS.164, [`sky`]), as a tint on the dome, never as fog (AS.3380:
+//! level 206's 100 % of 128 grey draws its dome whole in the original): its
+//! colour, `fog color of sky dome`, slides over every
 //! transition as the fog's does, from the zone left to the one gone to (set
 //! at once when the one left has its fog off, kept when neither has any);
 //! its share, `fog of sky dome`, is set only where a zone is set up and
@@ -300,10 +302,11 @@ pub fn lit(
     Ok(lit)
 }
 
-/// The sky's fog (the module docs): `share` (0 to 1, the zone set up's) of
-/// the sky colour `lit` stands at.
-pub fn sky(share: f32, lit: &AtmosphericZone) -> LevelFog {
-    LevelFog::sky(lit.fog.sky_dome_colour, share)
+/// The sky dome's tint (the module docs): `share` (0 to 1, the zone set
+/// up's) of the sky colour `lit` stands at, read as a tint
+/// ([`crate::level_scene::sky_tint`]).
+pub fn sky(share: f32, lit: &AtmosphericZone) -> u32 {
+    crate::level_scene::sky_tint(share, lit.fog.sky_dome_colour)
 }
 
 #[cfg(test)]
@@ -460,8 +463,8 @@ mod tests {
     /// AS.164: the sky's colour slides over a switch as the fog's does,
     /// from the zone left to the one gone to; the share is the one set up,
     /// whatever the zones on the way ask: chapter 1's start's 0 % through
-    /// its death area's 100 % zones fogs no sky, a start's 100 % fogs it
-    /// whole in each zone's colour.
+    /// its death area's 100 % zones tints no sky, a start's 100 % tints it
+    /// by each zone's colour (AS.3380).
     #[test]
     fn the_skys_colour_slides_and_its_share_stays_the_one_set_up() {
         let (mut start, mut storm) = (zone(0, 100, 1), zone(1, 20, 1));
@@ -478,19 +481,19 @@ mod tests {
             blended(&start, &storm, 0.0).fog.sky_dome_colour,
             [41, 0, 29, 0]
         );
-        // The start's 0 % set up: no sky fog anywhere on the way.
+        // The start's 0 % set up: no tint anywhere on the way.
         let share = crate::level_scene::sky_share(&start).unwrap();
         for at in [100.0, 50.0, 0.0] {
             assert_eq!(
                 sky(share, &blended(&start, &storm, at)),
-                LevelFog::NONE,
+                0x8080_80FF,
                 "{at}"
             );
         }
-        // A 100 % start: the sky whole in the colour of the way.
-        let whole = sky(1.0, &half);
-        assert_eq!(whole.colour, [85, 64, 79]);
-        assert!(whole.far <= 0.0, "{whole:?}");
+        // A 100 % start: the dome tinted by the colour of the way, 128 grey
+        // leaving it as it is (AS.3380).
+        assert_eq!(sky(1.0, &half), 0x5540_4FFF);
+        assert_eq!(sky(1.0, &start), 0x8080_80FF);
     }
 
     /// AS.164: from a zone with its fog off the sky's colour is the next

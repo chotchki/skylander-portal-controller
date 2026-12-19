@@ -371,6 +371,7 @@ pub fn allowance(level: &str) -> &'static [Excused] {
         crate::level_208::LEVEL => crate::level_208::OFF_LIST,
         crate::level_209::LEVEL => crate::level_209::OFF_LIST,
         crate::level_210::LEVEL => crate::level_210::OFF_LIST,
+        crate::level_206::LEVEL => crate::level_206::OFF_LIST,
         _ if level.starts_with("level_hub_2_stage_") => HUB,
         _ => &[],
     }
@@ -383,10 +384,11 @@ pub fn excuse<'a>(allowance: &'a [Excused], r: &Reach) -> Option<&'a Excused> {
 }
 
 /// Whether a run on `level` is held to its allowance: a level the TV plays
-/// ([`crate::played_levels`]). A probe over a level that isn't built has no
-/// listing to be loud about; its record is kept, nothing fails on it.
+/// or one built ahead of the story ([`crate::played_levels::built`]). A
+/// probe over a level that isn't built has no listing to be loud about; its
+/// record is kept, nothing fails on it.
 pub fn checks(level: &str) -> bool {
-    crate::played_levels::plays(level)
+    crate::played_levels::built(level)
 }
 
 /// The rows of `vm`'s record on `level` that nothing excuses, in the order
@@ -429,6 +431,7 @@ pub fn every_table() -> Vec<(&'static str, &'static [Excused])> {
         (crate::level_208::LEVEL, crate::level_208::OFF_LIST),
         (crate::level_209::LEVEL, crate::level_209::OFF_LIST),
         (crate::level_210::LEVEL, crate::level_210::OFF_LIST),
+        (crate::level_206::LEVEL, crate::level_206::OFF_LIST),
         ("level_hub_2_stage_1", HUB),
     ]
 }

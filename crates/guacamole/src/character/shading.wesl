@@ -14,8 +14,7 @@
 // drawn for, so a camera that moves rewrites no material. With `misc.w` 2
 // every light and the fog come off the scene's buffer instead, in the
 // world's frame too, so a light the scripts move (AH.65) or a zone's
-// transition (AS.148) rewrites one buffer; with 3 the sky's fog stands for
-// the level's (AS.164).
+// transition (AS.148) rewrites one buffer.
 //
 // WESL flattens a block an `@if` holds into the block around it, so each
 // such block's names are its own. The `CHAR_OFF_*` defs are AS.300's
@@ -91,7 +90,7 @@ struct Character {
 @group(constants::MATERIAL_BIND_GROUP) @binding(15) var rim_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(16) var rim_sampler: sampler;
 
-// A scene's lights and fogs, as the uniform's arrays, then the sky's fog.
+// A scene's lights and fog, as the uniform's arrays.
 struct SceneLights {
     position: array<vec4<f32>, 3>,
     colour: array<vec4<f32>, 3>,
@@ -104,8 +103,6 @@ struct SceneLights {
     diffuse_stored: array<vec4<f32>, 3>,
     fog_colour: vec4<f32>,
     fog_range: vec4<f32>,
-    sky_fog_colour: vec4<f32>,
-    sky_fog_range: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(19) var<storage, read> scene_lights: SceneLights;
@@ -220,16 +217,11 @@ fn mapped_normal(texel: vec4<f32>, normal: vec3<f32>, tangent: vec3<f32>, bitang
     return normalize(y * bitangent - x * tangent + z * normal);
 }
 
-// Whether the lights and the fog come off the scene's buffer (`misc.w` 2
-// or 3).
+// Whether the lights and the fog come off the scene's buffer (`misc.w` 2).
 fn lights_from_scene() -> bool {
     return character.misc.w > 1.5;
 }
 
-// Whether the fog is the sky's (`misc.w` 3).
-fn sky_fog_from_scene() -> bool {
-    return character.misc.w > 2.5;
-}
 
 // Directional light `i`'s travel in view space ([`light_travel`] and
 // [`point_position`] read the uniform's frame off `misc.w`).
@@ -273,12 +265,9 @@ fn light_diffuse_stored(i: u32) -> vec3<f32> {
     return character.light_diffuse_stored[i].rgb;
 }
 
-// The fog's colour and its near and far along the view: the uniform's, the
-// level's off the scene's buffer, or the sky's.
+// The fog's colour and its near and far along the view: the uniform's or
+// the level's off the scene's buffer.
 fn fog_colour() -> vec3<f32> {
-    if sky_fog_from_scene() {
-        return scene_lights.sky_fog_colour.rgb;
-    }
     if lights_from_scene() {
         return scene_lights.fog_colour.rgb;
     }
@@ -286,9 +275,6 @@ fn fog_colour() -> vec3<f32> {
 }
 
 fn fog_range() -> vec4<f32> {
-    if sky_fog_from_scene() {
-        return scene_lights.sky_fog_range;
-    }
     if lights_from_scene() {
         return scene_lights.fog_range;
     }

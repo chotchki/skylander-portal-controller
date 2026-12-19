@@ -1323,8 +1323,7 @@ struct Plan {
     /// at the identity with the lights in view space.
     frame: Option<Transform>,
     /// Where the lights and fog come from with a frame: the uniform, or
-    /// each material's own scene buffer, read as the level's or as the
-    /// sky's (openspec AS.148, AS.164).
+    /// each material's own scene buffer (openspec AS.148).
     lit: Lit,
 }
 
@@ -1334,8 +1333,6 @@ enum Lit {
     Uniform,
     /// `misc.w` 2: the buffer's lights and level fog.
     Scene,
-    /// `misc.w` 3: the buffer's lights and sky fog.
-    Sky,
 }
 
 /// The uniform's own lights and fog, scrambled where the buffer stands in
@@ -1363,17 +1360,11 @@ fn scrambled(
 }
 
 /// `scene` (the world's frame) as a material's scene buffer holds it: its
-/// lights and its fog in the level's slot, or in the sky's with the level's
-/// a fog that would show.
-fn scene_buffer(scene: &Scene, lit: Lit) -> ShaderBuffer {
+/// lights and its fog.
+fn scene_buffer(scene: &Scene) -> ShaderBuffer {
     let mut b = SceneLights::dark();
     b.set_points(&scene.point_lights);
     b.set_scene(scene);
-    if lit == Lit::Sky {
-        b.set_sky_fog(scene.fog_colour, scene.fog_near, scene.fog_far);
-        b.fog_colour = bevy::math::Vec4::new(0.0, 1.0, 0.0, 0.0);
-        b.fog_range = bevy::math::Vec4::new(-3.0, -1.0, 0.0, 0.0);
-    }
     b.buffer()
 }
 
@@ -1448,10 +1439,7 @@ fn setup(
                 }
                 if plan.lit != Lit::Uniform {
                     m.uniform = scrambled(m.uniform).lit_by_scene();
-                    if plan.lit == Lit::Sky {
-                        m.uniform = m.uniform.lit_by_scene_as_sky();
-                    }
-                    m.scene_lights = buffers.add(scene_buffer(&scene, plan.lit));
+                    m.scene_lights = buffers.add(scene_buffer(&scene));
                 }
                 materials.add(m)
             })
@@ -2286,12 +2274,11 @@ fn lights_in_the_worlds_frame_match_the_reference_model() {
     lane_in("world frame", keys, 0xA621_0001, 1.0, Some(frame));
 }
 
-/// openspec AS.148 and AS.164: a level's lights and fog off the scene's
-/// buffer, the uniform's own scrambled, every term that reads a light or
-/// the fog against the same view-space model as the world-frame lane: the
-/// buffer's level fog for a level material (`misc.w` 2), its sky fog for a
-/// sky's copy (`misc.w` 3, the level's fog slot holding one that would
-/// show).
+/// openspec AS.148: a level's lights and fog off the scene's buffer, the
+/// uniform's own scrambled, every term that reads a light or the fog
+/// against the same view-space model as the world-frame lane (`misc.w` 2).
+/// The sky's own fog slot (AS.164) left with AS.3380: a zone's share of the
+/// sky tints its unfogged copies.
 #[test]
 #[ignore = "GPU lane: run on the Mac (AS.148)"]
 fn lights_and_fog_off_the_scene_buffer_match_the_reference_model() {
@@ -2308,13 +2295,12 @@ fn lights_and_fog_off_the_scene_buffer_match_the_reference_model() {
         ));
     lane_lit(
         "scene buffer",
-        keys.clone(),
+        keys,
         0xA148_0001,
         1.0,
         Some(frame),
         Lit::Scene,
     );
-    lane_lit("sky buffer", keys, 0xA164_0001, 1.0, Some(frame), Lit::Sky);
 }
 
 #[test]

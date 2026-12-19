@@ -39,7 +39,7 @@ pub use glow::{
 pub use key::{KeyError, MaterialKey, Pass, SceneBits, ShaderKey, StateKey};
 pub use material::{
     CharacterMaterial, CharacterTextures, CharacterUniform, LEVEL_LIGHTS, LIGHTS_FROM_SCENE,
-    LIGHTS_IN_VIEW, LIGHTS_IN_WORLD, MaterialError, NO_SCENE_LIGHTS, SKY_FROM_SCENE, SceneLights,
+    LIGHTS_IN_VIEW, LIGHTS_IN_WORLD, MaterialError, NO_SCENE_LIGHTS, SceneLights,
     reference_material,
 };
 pub use mesh::{
