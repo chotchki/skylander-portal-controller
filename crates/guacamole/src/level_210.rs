@@ -189,7 +189,7 @@ pub const HELD_OFF_TV: [&Encounter; 1] = [&WAY_3];
 
 /// Whether the TV leaves `e` off `level` ([`HELD_OFF_TV`]).
 pub fn held_off_tv(level: &str, e: &Encounter) -> bool {
-    level == LEVEL && HELD_OFF_TV.iter().any(|h| *h == e)
+    level == LEVEL && HELD_OFF_TV.contains(&e)
 }
 
 /// `config` without [`HELD_OFF_TV`]'s names on 210; another level's as it
