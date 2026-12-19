@@ -1287,7 +1287,18 @@ impl ScriptWorld {
         }
         let h = self.handle(v).ok_or(HostFault::Nothing)?;
         match self.objs.get(h) {
-            None => self.set_position(by, h, p, engine),
+            None => {
+                self.set_position(by, h, p, engine)?;
+                // Put over nothing at rest with a gravity, it falls from there
+                // as one given its gravity there does (openspec AS.3650, ledger
+                // `gravity-drop`): `SpawnSwapper.ai` makes the other world's
+                // thing at its swapper, then puts it on the old one's place,
+                // and 210's bomb remade so over the void hung for good. Here
+                // and not in `set_position`: a hang puts its actor at the node
+                // before it's hung, and a hung one never falls.
+                self.drop_by_gravity(h, 0.0, engine);
+                Ok(())
+            }
             Some(Object::RayStart) => {
                 self.ray.start = p;
                 Ok(())
@@ -6265,6 +6276,53 @@ mod tests {
         w.actors.insert(0x6000_0013, a);
         gravity(&mut w, &mut e, 0x6000_0013, 500.0);
         assert!(!w.actor(0x6000_0013).unwrap().launched);
+    }
+
+    /// openspec AS.3650: an actor at rest with a gravity that a script puts
+    /// over nothing falls from there (a swapper's remade thing put on the
+    /// old one's place over the void); one with no gravity stays where it's
+    /// put, in mid-air on purpose; one put onto the floor stays still; one
+    /// hung on a node over nothing is carried, not dropped.
+    #[test]
+    fn an_actor_a_script_puts_over_nothing_falls_by_its_gravity() {
+        const PUT: Handle = 0x6000_0020;
+        const FLOATS: Handle = 0x6000_0021;
+        const ONTO: Handle = 0x6000_0022;
+        const HUNG: Handle = 0x6000_0023;
+        let mut e = bench();
+        let mut w = world();
+        let thing = |at: Vec3, g: f32| Actor {
+            position: at,
+            physics: Physics {
+                gravity_acceleration: g,
+                gravity_max_speed: 100.0,
+                time_scale: 100.0,
+                ..Physics::default()
+            },
+            ..Actor::blank()
+        };
+        for (h, g) in [(PUT, 60.0), (FLOATS, 0.0), (ONTO, 60.0), (HUNG, 60.0)] {
+            w.actors.insert(h, thing(Vec3::new(-5.0, 0.0, -5.0), g));
+        }
+        fly(&mut w, &mut e, 5);
+        assert!(!w.actor(PUT).unwrap().launched, "at rest on the floor");
+        // Put 30 m off the bench's floor (the bench's floor ends at 20).
+        let void = Vec3::new(30.0, 0.0, 0.0);
+        for h in [PUT, FLOATS] {
+            w.set_point(1, Value::Entity(h), void, &mut e).unwrap();
+        }
+        w.set_point(1, Value::Entity(ONTO), Vec3::new(5.0, 0.0, 5.0), &mut e)
+            .unwrap();
+        // A hang puts its actor at the node, then hangs it there.
+        w.set_position(1, HUNG, void, &mut e).unwrap();
+        w.actors.get_mut(&HUNG).unwrap().attach = Value::Entity(FLOATS);
+        fly(&mut w, &mut e, 60);
+        let put = w.actor(PUT).unwrap().position.y;
+        assert!(put < -1.0, "put over nothing, it falls: {put}");
+        assert_eq!(w.actor(FLOATS).unwrap().position, void, "no gravity");
+        let onto = w.actor(ONTO).unwrap();
+        assert_eq!((onto.position, onto.launched), (Vec3::new(5.0, 0.0, 5.0), false));
+        assert!(!w.actor(HUNG).unwrap().launched, "hung, not dropped");
     }
 
     /// A lobber's arrow under the game's pause (openspec AS.217 beside
