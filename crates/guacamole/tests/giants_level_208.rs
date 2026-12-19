@@ -3476,6 +3476,9 @@ fn on_the_plateau_with_the_arenas_key(character: Option<Character>) -> (Run, Vec
 fn level_208s_keys_door_and_reveal_from_pad_15s_landing() {
     let (mut run, mut stops) = big_battle_won();
     let from = run.steps;
+    // The far keys' walk leaves the arena's ground and its walls and comes
+    // back past them to the door (openspec AS.3566).
+    run.sleepers = Some(common::sleepers::Sleepers::of(&run));
     let keys = keys_to_the_door(&mut run, &mut stops);
     let reveal = the_reveal(&mut run, &mut stops);
     println!(
@@ -3488,6 +3491,10 @@ fn level_208s_keys_door_and_reveal_from_pad_15s_landing() {
     assert!(removed(&run, "Pan_Show_Keys_2"), "the keys' pan done");
     assert!(keys.top_ups <= 4, "{} top-ups", keys.top_ups);
     assert!(stops.is_empty(), "{stops:#?}");
+    let sleepers = run.sleepers.take().unwrap();
+    sleepers.print("208's keys to the reveal");
+    let undone = sleepers.undone(&[]);
+    assert!(undone.is_empty(), "{undone:#?}");
     println!("load at end: {}", load());
 }
 

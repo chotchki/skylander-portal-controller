@@ -252,3 +252,32 @@ impl Sleepers {
         }
     }
 }
+
+/// Scripts that settle again on each wake by their own design: a door that
+/// opens as he nears and shuts behind him, a camera framing that takes the
+/// view as he walks into it, a timer door and its eye, a townsperson who
+/// turns to him and back to work, a crane that swings by itself.
+pub const BY_DESIGN: [&str; 8] = [
+    "Generic_House_door_Script.ai",
+    "205_CasinoDoor.ai",
+    "Pop_To_Camera_X.ai",
+    "GameElement_DoorTimer.ai",
+    "GameElement_DoorTimer_EyeballTrigger.ai",
+    "205_HammeringSlave.ai",
+    "CraneHead.ai",
+    "Crane.ai",
+];
+
+impl Sleepers {
+    /// Every placement that came back as it began, but the scripts in
+    /// [`BY_DESIGN`] and those `filed` names (a script and the box that
+    /// asks the oracle about it): each one's line, for the test's panic.
+    pub fn undone(&self, filed: &[(&str, &str)]) -> Vec<String> {
+        self.came_back_as_they_began()
+            .into_iter()
+            .filter(|p| !BY_DESIGN.iter().any(|d| p.script.ends_with(d)))
+            .filter(|p| !filed.iter().any(|(s, _)| p.script.ends_with(s)))
+            .map(Watched::line)
+            .collect()
+    }
+}

@@ -903,18 +903,7 @@ fn what_he_left_comes_back_as_he_left_it() {
         !returns.is_empty(),
         "the walk woke nothing it changed again"
     );
-    const BY_DESIGN: [&str; 3] = [
-        "Generic_House_door_Script.ai",
-        "GameElement_DoorTimer.ai",
-        "GameElement_DoorTimer_EyeballTrigger.ai",
-    ];
-    let again: Vec<String> = w
-        .sleepers
-        .came_back_as_they_began()
-        .iter()
-        .filter(|p| !BY_DESIGN.iter().any(|d| p.script.ends_with(d)))
-        .map(|p| p.line())
-        .collect();
+    let again = w.sleepers.undone(&[]);
     assert!(again.is_empty(), "{again:#?}");
     assert_eq!(w.level_change.as_deref(), Some("level_hub_2_stage_1"));
 }

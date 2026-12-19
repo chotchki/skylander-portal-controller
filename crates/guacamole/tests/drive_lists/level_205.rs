@@ -150,6 +150,10 @@ fn level_205s_way_on_from_setup_003s_end_to_setup_004s_block_driven() {
     let by = Vec3::new(pirate.x + 4.0, pirate.y, pirate.z + 10.0);
     let door = run.at("Door_Template(1)");
     let mut stood_in = 0u32;
+    // What the list leaves and comes back past (openspec AS.3566): the
+    // lever's turntable, behind him as he fights Setup_004's first, wakes
+    // again as the fights bring him back.
+    run.sleepers = Some(super::common::sleepers::Sleepers::of(&run));
     let report = play_with(
         &mut run,
         &mut stops,
@@ -213,4 +217,17 @@ fn level_205s_way_on_from_setup_003s_end_to_setup_004s_block_driven() {
     );
     assert_passed(&report, &named, &run);
     assert!(stops.is_empty(), "{stops:#?}");
+    let sleepers = run.sleepers.take().unwrap();
+    sleepers.print("205 from Setup_003's end to Setup_004's block");
+    assert!(
+        !sleepers.returns().is_empty(),
+        "nothing it changed woke again"
+    );
+    // The lever comes back armed and turns the turntable again, its scene
+    // not again: AS.3600 asks the original.
+    let undone = sleepers.undone(&[
+        ("205_Switch_For_Track.ai", "AS.3600"),
+        ("205_FakePlate.ai", "AS.3600"),
+    ]);
+    assert!(undone.is_empty(), "{undone:#?}");
 }
