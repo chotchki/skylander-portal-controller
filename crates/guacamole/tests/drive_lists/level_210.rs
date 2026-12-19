@@ -2585,6 +2585,25 @@ fn level_210s_crushers_driven() {
         !run.vm.removed(run.placement("CrusherController")),
         "the crushers' controller gone"
     );
+    // The pit runs, not only its floor walked (the as-210-way7 review: with
+    // the tops' or the reset points' scripts unlisted the walk passed):
+    // a top hit him and set him back, and the reset points moved on.
+    let hurt: f32 = report
+        .legs
+        .iter()
+        .filter(|l| l.name.starts_with("pit "))
+        .map(|l| l.lost)
+        .sum();
+    assert!(
+        hurt > 0.0 && SET_BACKS.get() > 0,
+        "no top hit him in the pit: lost {hurt}, set-backs {}",
+        SET_BACKS.get()
+    );
+    assert_ne!(
+        global(&run, "210_Current_Reset"),
+        Some(Value::Int(1)),
+        "the reset point never moved on"
+    );
     assert!(stops.is_empty(), "{stops:#?}");
 }
 
