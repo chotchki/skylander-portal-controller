@@ -6,9 +6,12 @@
 //!
 //! - **The pads.** The router hands the modal the frame: left or right
 //!   (the D-pad, the arrows, the left stick, a posted `left` or `right`)
-//!   turns the board, back (B, Esc, a posted `east`) quits. A held
-//!   direction turns again only after [`HOLD_TURN`], so the router's
-//!   repeats don't spin it.
+//!   turns the board, back (B, Esc, a posted `east`) quits. Every move the
+//!   router hands it is a turn, in order: each fresh press, and a held
+//!   direction at the router's own repeat (`input::REPEAT_DELAY`, then
+//!   `input::REPEAT_EVERY`). The board turns and settles at once, so
+//!   there is no turn in flight to wait for. A 450 ms gate on top of that
+//!   dropped a quick tapper's presses without a sign (AS.3565).
 //! - **The look.** The board is drawn turned so its down points down the
 //!   screen ([`screen_cell`]): a turn right brings what was on the right
 //!   down. Solid cells gold, orbs gold rings until taken, teleporters a
@@ -18,8 +21,6 @@
 //! - **A board that can't be played** (a piece the rules don't take yet)
 //!   quits at once; a line says so for
 //!   [`guacamole::lock_puzzle::NOTICE_STEPS`] (AS.1714).
-
-use std::time::Duration;
 
 use bevy::math::CompassOctant;
 use bevy::prelude::*;
@@ -36,9 +37,6 @@ pub(crate) const BOARD_Z: i32 = 956;
 
 /// The board's longest side on the TV's design pixels.
 const BOARD_PX: f32 = 760.0;
-
-/// A held direction's next turn waits this long after the last.
-pub(crate) const HOLD_TURN: Duration = Duration::from_millis(450);
 
 const SOLID: Color = Color::srgb(0.78, 0.6, 0.22);
 const EMPTY: Color = Color::srgba(0.03, 0.05, 0.16, 0.92);
@@ -140,17 +138,10 @@ pub(crate) fn press_of(input: TvInput) -> Option<Press> {
     }
 }
 
-/// Whether a turn at `now` is taken, the last at `last`: [`HOLD_TURN`] apart.
-pub(crate) fn turn_due(last: Option<Duration>, now: Duration) -> bool {
-    last.is_none_or(|l| now.saturating_sub(l) >= HOLD_TURN)
-}
-
 fn moves(
     mut inputs: MessageReader<TvInput>,
     open: Res<LockBoardOpen>,
     world: Option<ResMut<ScriptWorld>>,
-    time: Res<Time<Real>>,
-    mut last_turn: Local<Option<Duration>>,
 ) {
     let read: Vec<TvInput> = inputs.read().copied().collect();
     let (true, Some(mut world)) = (open.0, world) else {
@@ -158,8 +149,7 @@ fn moves(
     };
     for input in read {
         match press_of(input) {
-            Some(Press::Turn(t)) if turn_due(*last_turn, time.elapsed()) => {
-                *last_turn = Some(time.elapsed());
+            Some(Press::Turn(t)) => {
                 info!(?t, "the lock's board turned");
                 world.lock_puzzles.press(Press::Turn(t));
             }
@@ -564,11 +554,152 @@ mod tests {
         assert!(!notice_up(false, 0), "run out");
     }
 
+    /// The TV's router and the board's plugin over a board that can't be
+    /// won (its one orb walled off), the level shown and the clock
+    /// [`FRAME`] a frame: what a kid's taps and holds turn.
+    const FRAME: std::time::Duration = std::time::Duration::from_millis(25);
+
+    fn board_app() -> App {
+        use bevy::time::TimeUpdateStrategy;
+        use guac_server::config::WindowMode;
+        use std::collections::HashMap;
+
+        let mut app = crate::test_support::tv::portal_app(
+            1920,
+            1080,
+            WindowMode::Tv,
+            crate::cards::PortalCards::default(),
+        );
+        app.add_plugins(LockScreenPlugin)
+            .insert_resource(crate::input::PostedPresses::default())
+            .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        let mut world = ScriptWorld::new(
+            &guacamole::scripts::Files::default(),
+            &HashMap::new(),
+            [1, 2, 3, 4, 5, 6, 7],
+        );
+        world.lock_puzzles.play();
+        world.lock_puzzles.live = Some(Live {
+            puzzle: Some(Puzzle::new(
+                Board::parse("#####\n# #l#\n#####", (5, 3), (1, 1), None, [1, 1, 1]).unwrap(),
+            )),
+            phase: Phase::Playing,
+            lock: Some(7),
+            taken: true,
+            held: false,
+            name: None,
+        });
+        app.insert_resource(world);
+        // A pad connected, so the level starts with it walking, not paused.
+        crate::test_support::tv::pad(&mut app);
+        app.world_mut()
+            .resource_mut::<crate::pad::LevelPads>()
+            .show();
+        // Two frames in: the clock past its first zero step, the board up.
+        app.update();
+        app.update();
+        assert!(app.world().resource::<LockBoardOpen>().0, "the board is up");
+        app
+    }
+
+    fn board_turns(app: &App) -> u32 {
+        let live = app
+            .world()
+            .resource::<ScriptWorld>()
+            .lock_puzzles
+            .live
+            .clone();
+        live.and_then(|l| l.puzzle).map_or(0, |p| p.turns)
+    }
+
+    fn key(app: &mut App, down: bool) {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        if down {
+            keys.press(KeyCode::ArrowRight);
+        } else {
+            keys.release(KeyCode::ArrowRight);
+        }
+    }
+
     #[test]
-    fn a_held_direction_turns_again_only_after_the_hold() {
-        let t = Duration::from_millis(1000);
-        assert!(turn_due(None, t));
-        assert!(!turn_due(Some(t), t + Duration::from_millis(150)));
-        assert!(turn_due(Some(t), t + HOLD_TURN));
+    fn taps_125_ms_apart_each_turn_the_board() {
+        let mut app = board_app();
+        // Eight taps a second: down two frames, up three.
+        for _ in 0..8 {
+            key(&mut app, true);
+            app.update();
+            app.update();
+            key(&mut app, false);
+            app.update();
+            app.update();
+            app.update();
+        }
+        assert_eq!(board_turns(&app), 8, "every tap a turn");
+    }
+
+    #[test]
+    fn posted_taps_one_a_frame_each_turn_the_board() {
+        let mut app = board_app();
+        let presses = app
+            .world()
+            .resource::<crate::input::PostedPresses>()
+            .clone();
+        for _ in 0..6 {
+            presses.push(crate::input::TestPress::Right);
+        }
+        for _ in 0..8 {
+            app.update();
+        }
+        assert_eq!(board_turns(&app), 6);
+    }
+
+    #[test]
+    fn a_held_direction_turns_at_the_routers_pace() {
+        use crate::input::{REPEAT_DELAY, REPEAT_EVERY};
+        let mut app = board_app();
+        key(&mut app, true);
+        // Held 1 s: the press, then the repeat at its delay and on its
+        // interval (0, 400, 550, 700, 850, 1000 ms).
+        let frames = 1000 / FRAME.as_millis() as u32;
+        for _ in 0..=frames {
+            app.update();
+        }
+        let repeats = (1000 - REPEAT_DELAY.as_millis()) / REPEAT_EVERY.as_millis() + 1;
+        assert_eq!(board_turns(&app), 1 + repeats as u32);
+    }
+
+    #[test]
+    fn a_press_under_the_wins_hold_turns_nothing_and_is_not_kept() {
+        let mut app = board_app();
+        app.world_mut()
+            .resource_mut::<ScriptWorld>()
+            .lock_puzzles
+            .live
+            .as_mut()
+            .unwrap()
+            .phase = Phase::Rating(30);
+        let presses = app
+            .world()
+            .resource::<crate::input::PostedPresses>()
+            .clone();
+        for _ in 0..3 {
+            presses.push(crate::input::TestPress::Right);
+        }
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(
+            app.world().resource::<LockBoardOpen>().0,
+            "up under its hold"
+        );
+        assert_eq!(board_turns(&app), 0, "the won board takes no turn");
+        // The board ends: nothing pressed under it is left to come out.
+        app.world_mut()
+            .resource_mut::<ScriptWorld>()
+            .lock_puzzles
+            .live = None;
+        app.update();
+        assert!(!app.world().resource::<LockBoardOpen>().0);
+        assert_eq!(presses.pop(), None, "the presses went under the board");
     }
 }
