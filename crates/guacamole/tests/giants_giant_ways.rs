@@ -3,8 +3,9 @@
 //! once for Crusher's own solid, by the rules `way_to` walks by (cells a
 //! metre across, a step up to 0.7 m and down to 4 m, never through a wall
 //! at knee height, a body wider than Eruptor's only where his solid fits),
-//! and each flood walked back: the cells from which its start can be
-//! reached again. A Giant's trap is a cell his flood reaches and can't walk
+//! and each flood walked back: the cells from which its core (its largest
+//! region every cell of which reaches every other: the level's main
+//! ground, wherever the start was) can be reached again. A Giant's trap is a cell his flood reaches and can't walk
 //! back from where a small hero's can (a ledge he drops to and can't climb
 //! out of, a gap he fits one way); a place he can't follow is ground a
 //! small hero reaches and he doesn't. Each is printed as regions (cells
@@ -54,8 +55,14 @@ fn joined(level: &str, character: Option<Character>) -> Run {
         let stops = skip_214s_intro(&mut run);
         assert!(stops.is_empty(), "{stops:#?}");
     }
-    for _ in 0..3000 {
-        if !run.hero().hung && run.hero().pivot.length() > 1.0 {
+    // Past his opening: on his feet, no scene up or holding him (208's
+    // suite's wait).
+    for k in 0..6000u32 {
+        let free = !run.hero().hung
+            && run.hero().pivot.length() > 1.0
+            && scene_of(&run).is_none()
+            && !guacamole::anchors::scene_holds(&run.vm);
+        if k > 200 && free {
             break;
         }
         run.step_play().unwrap();
@@ -153,16 +160,74 @@ fn flood(run: &Run, from: Vec3, body: Option<&HavokSolid>) -> Flood {
 }
 
 impl Flood {
-    /// The cells from which the start is reached again.
-    fn back(&self) -> HashSet<usize> {
+    fn reversed(&self) -> Vec<Vec<usize>> {
         let mut from: Vec<Vec<usize>> = vec![Vec::new(); self.cells.len()];
         for (a, tos) in self.to.iter().enumerate() {
             for &b in tos {
                 from[b].push(a);
             }
         }
-        let mut seen = HashSet::from([0usize]);
-        let mut queue = VecDeque::from([0usize]);
+        from
+    }
+
+    /// The flood's largest strongly joined region (every cell of it reaches
+    /// every other): the level's main ground, wherever the start was (201's
+    /// landing is a drop no one climbs back up).
+    fn core(&self) -> HashSet<usize> {
+        let n = self.cells.len();
+        // Kosaraju, both passes without recursion.
+        let mut order = Vec::with_capacity(n);
+        let mut seen = vec![false; n];
+        for s in 0..n {
+            if seen[s] {
+                continue;
+            }
+            seen[s] = true;
+            let mut stack = vec![(s, 0usize)];
+            while let Some((v, i)) = stack.pop() {
+                if i < self.to[v].len() {
+                    stack.push((v, i + 1));
+                    let w = self.to[v][i];
+                    if !seen[w] {
+                        seen[w] = true;
+                        stack.push((w, 0));
+                    }
+                } else {
+                    order.push(v);
+                }
+            }
+        }
+        let from = self.reversed();
+        let mut comp = vec![usize::MAX; n];
+        let mut sizes = Vec::new();
+        for &s in order.iter().rev() {
+            if comp[s] != usize::MAX {
+                continue;
+            }
+            let c = sizes.len();
+            let mut size = 0;
+            let mut stack = vec![s];
+            comp[s] = c;
+            while let Some(v) = stack.pop() {
+                size += 1;
+                for &w in &from[v] {
+                    if comp[w] == usize::MAX {
+                        comp[w] = c;
+                        stack.push(w);
+                    }
+                }
+            }
+            sizes.push(size);
+        }
+        let big = (0..sizes.len()).max_by_key(|c| sizes[*c]).unwrap_or(0);
+        (0..n).filter(|v| comp[*v] == big).collect()
+    }
+
+    /// The cells from which its core is reached.
+    fn back(&self) -> HashSet<usize> {
+        let from = self.reversed();
+        let mut seen = self.core();
+        let mut queue: VecDeque<usize> = seen.iter().copied().collect();
         while let Some(at) = queue.pop_front() {
             for &a in &from[at] {
                 if seen.insert(a) {
@@ -220,6 +285,7 @@ fn ways(level: &str) -> Ways {
     println!("{level}: load at start {}", load());
     let small = joined(level, None);
     let from = small.hero().pivot;
+    println!("{level}: from {from}");
     let s = flood(&small, from, None);
     let s_back = s.back();
     let s_traps = s.keys((0..s.cells.len()).filter(|i| !s_back.contains(i)));
