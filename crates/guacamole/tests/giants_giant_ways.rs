@@ -286,7 +286,18 @@ fn ways(level: &str) -> Ways {
     let small = joined(level, None);
     let from = small.hero().pivot;
     println!("{level}: from {from}");
+    // A flood from a hero held off the ground (209's opening hands him to a
+    // machine he rides, hung on it) measures nothing: say so, don't pass.
+    assert!(
+        !small.hero().hung,
+        "{level}: he starts held off the ground at {from}"
+    );
     let s = flood(&small, from, None);
+    assert!(
+        s.cells.len() >= PLACE,
+        "{level}: the flood from {from} took {} cells",
+        s.cells.len()
+    );
     let s_back = s.back();
     let s_traps = s.keys((0..s.cells.len()).filter(|i| !s_back.contains(i)));
     let giant = joined(level, Some(CRUSHER));
@@ -348,13 +359,14 @@ macro_rules! giant_ways {
     )*};
 }
 
+// Level 209 is off the list: its opening hands him to the first machine,
+// hung on it, and its ground starts at the ride's end (openspec AS.3602).
 giant_ways! {
     level_213_holds_no_giant_trap: "level_213_tutotial";
     level_214_holds_no_giant_trap: "level_214_tutotial_2";
     level_201_holds_no_giant_trap: "level_201";
     level_205_holds_no_giant_trap: "level_205_piratecards";
     level_208_holds_no_giant_trap: "level_208_ice";
-    level_209_holds_no_giant_trap: "level_209_giantrobot";
     level_210_holds_no_giant_trap: "level_210_thevillage";
     the_hub_holds_no_giant_trap: "level_hub_2_stage_1";
 }

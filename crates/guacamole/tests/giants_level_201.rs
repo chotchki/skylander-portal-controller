@@ -889,10 +889,11 @@ fn level_201_is_walked_from_its_landing_to_the_hub() {
 /// but a creature that a kid changed on its first wake and woke again since
 /// comes back changed, none shut, armed or ready to talk again, and the way
 /// on stays open (the walk reaches the hub). The doors behind the key locks
-/// come back done, the opened spike gates down or gone. Two scripts settle
-/// again by their own design and are read so: a house's door opens as he
-/// nears and shuts behind him, and an eye-timer door shuts on its own
-/// timer, its eye there to be hit again.
+/// come back done, the opened spike gates down or gone. A house's door
+/// settles again by its own design (it opens as he nears and shuts behind
+/// him). The eye-timer door, left open in `timerrestore`, comes back shut
+/// with its eye to hit again: by the sleep, not its timer, and AS.3630 asks
+/// the original.
 #[test]
 #[ignore = "reads the Giants dump"]
 fn what_he_left_comes_back_as_he_left_it() {
@@ -903,7 +904,10 @@ fn what_he_left_comes_back_as_he_left_it() {
         !returns.is_empty(),
         "the walk woke nothing it changed again"
     );
-    let again = w.sleepers.undone(&[]);
+    let again = w.sleepers.undone(&[
+        ("GameElement_DoorTimer.ai", "AS.3630"),
+        ("GameElement_DoorTimer_EyeballTrigger.ai", "AS.3630"),
+    ]);
     assert!(again.is_empty(), "{again:#?}");
     assert_eq!(w.level_change.as_deref(), Some("level_hub_2_stage_1"));
 }

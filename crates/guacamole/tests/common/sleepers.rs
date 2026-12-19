@@ -253,16 +253,17 @@ impl Sleepers {
     }
 }
 
-/// Scripts that settle again on each wake by their own design: a door that
-/// opens as he nears and shuts behind him, a camera framing that takes the
-/// view as he walks into it, a timer door and its eye, a townsperson who
-/// turns to him and back to work, a crane that swings by itself.
-pub const BY_DESIGN: [&str; 8] = [
+/// Scripts that settle again on each wake by their own design, each seen
+/// going back by itself inside one wake or doing nothing a kid keeps: a
+/// door that opens as he nears and shuts behind him, a camera framing that
+/// takes the view as he walks into it, a townsperson who turns to him and
+/// back to work, a crane that swings by itself. The eye-timer door isn't
+/// one: left open in `timerrestore` it comes back shut by the sleep, not
+/// its timer (openspec AS.3630, filed where a test meets it).
+pub const BY_DESIGN: [&str; 6] = [
     "Generic_House_door_Script.ai",
     "205_CasinoDoor.ai",
     "Pop_To_Camera_X.ai",
-    "GameElement_DoorTimer.ai",
-    "GameElement_DoorTimer_EyeballTrigger.ai",
     "205_HammeringSlave.ai",
     "CraneHead.ai",
     "Crane.ai",
