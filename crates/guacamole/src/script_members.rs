@@ -4836,8 +4836,11 @@ impl ScriptWorld {
         for h in flying {
             // Nothing under its middle within a drop's gap (AS.3353): over
             // a ledge's edge or in the air. Only one rolling along the
-            // ground slides off on it: a thrown roller sliding on (203's
-            // mines) never let Setup_007 end.
+            // ground slides off on it: one resting on a hero is over nothing
+            // too and stays on him (the original's bomb rests there; slid
+            // off, the on-him tests fail). 203's mines, first blamed, broke
+            // on the AS.3326 stop alone: the slide for every roller passes
+            // 203's Setup_010 test (the as-210-way7 review).
             let overhanging = match (self.bottom(h, engine), self.ground(h, engine)) {
                 (Some(low), Some((g, ..))) => low - g.y > DROP_GAP,
                 _ => true,
