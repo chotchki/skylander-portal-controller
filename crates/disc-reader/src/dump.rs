@@ -1,5 +1,4 @@
-//! Reading a dump's identity (design decision 4). Every file is opened
-//! read-only and nothing here takes a path to write.
+//! Reading a dump's identity. Every file is opened read-only and nothing here takes a path to write.
 //!
 //! The manifest hash is SHA-256 over every file under `PS3_GAME/USRDIR` but
 //! the top-level `EBOOT.BIN`, sorted by relative path (`/`-separated, bytewise),

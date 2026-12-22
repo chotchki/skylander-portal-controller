@@ -330,8 +330,14 @@ impl IdentityDir {
         Ok(out)
     }
 
+    /// Writes `rel` and records it. A complete cache is saved as unfinished
+    /// first, so a run that dies partway through rewriting one resumes.
     pub fn write_output(&mut self, rel: &str, bytes: &[u8]) -> Result<OutputFile> {
         let partial = self.partial_path(rel)?;
+        if self.manifest.complete {
+            self.manifest.complete = false;
+            self.save()?;
+        }
         write_file(&partial, bytes, false)?;
         self.commit(rel)
     }

@@ -22,6 +22,11 @@ use common::{MARKER, make_dump};
 
 fn no_progress(_: dump::HashProgress) {}
 
+/// The synthetic dump's files a second start needn't read: all seven on unix,
+/// none elsewhere, where a file has no inode or ctime for the hash cache to
+/// trust.
+const CACHED: usize = if cfg!(unix) { 7 } else { 0 };
+
 fn scan(dump: &Path) -> dump::DumpScan {
     dump::scan(dump, &HashCache::default(), &no_progress).unwrap()
 }
@@ -103,8 +108,11 @@ fn a_cached_start_reads_only_what_changed() {
     assert_eq!((first.files_hashed, first.files_cached), (7, 0));
     assert_eq!(first.state, DirState::Fresh);
     let second = open(&dump, &root, &table, &no_progress).unwrap();
-    assert_eq!((second.files_hashed, second.files_cached), (0, 7));
-    assert_eq!(second.bytes_hashed, 0);
+    assert_eq!(
+        (second.files_hashed, second.files_cached),
+        (7 - CACHED, CACHED)
+    );
+    assert_eq!(second.bytes_hashed == 0, cfg!(unix));
     assert_eq!(
         second.dir.manifest().identity,
         first.dir.manifest().identity
@@ -339,6 +347,85 @@ fn a_second_run_rewrites_only_the_files_that_arent_as_recorded() {
     );
 }
 
+/// A complete cache being put right stops being complete until it is: a run
+/// that dies partway through resumes, it doesn't read as current.
+#[test]
+fn a_complete_cache_whose_rewrite_fails_is_unfinished() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dump = make_dump(tmp.path(), "01.00");
+    let table = table_for(&dump, "01.00");
+    let root = root_in(tmp.path());
+    let mut opened = open(&dump, &root, &table, &no_progress).unwrap();
+    write_roster(&mut opened.dir, IrFormat::Ron).unwrap();
+    // A folder with a file in it where a portrait goes: no rename replaces it.
+    let blocked = opened
+        .dir
+        .path()
+        .join(&opened.dir.manifest().parts[roster::PORTRAITS][1]);
+    fs::remove_file(&blocked).unwrap();
+    fs::create_dir(&blocked).unwrap();
+    fs::write(blocked.join("x"), b"x").unwrap();
+
+    let mut again = open(&dump, &root, &table, &no_progress).unwrap();
+    assert_eq!(again.state, DirState::Current);
+    let err = write_roster(&mut again.dir, IrFormat::Ron).unwrap_err();
+    assert_eq!(err.code(), "DISC-E-CACHE-IO");
+    let mut resumed = open(&dump, &root, &table, &no_progress).unwrap();
+    assert_eq!(resumed.state, DirState::Resume);
+
+    fs::remove_dir_all(&blocked).unwrap();
+    write_roster(&mut resumed.dir, IrFormat::Ron).unwrap();
+    read_png(&blocked);
+    let done = open(&dump, &root, &table, &no_progress).unwrap();
+    assert_eq!(done.state, DirState::Current);
+}
+
+/// The same dump in another folder keeps its cache, and the roster is read
+/// from where the dump is now, with none of its files' hashes taken on trust.
+#[test]
+fn a_moved_dump_is_hashed_again_and_read_from_its_new_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dump = make_dump(tmp.path(), "01.00");
+    let table = table_for(&dump, "01.00");
+    let root = root_in(tmp.path());
+    let first = open(&dump, &root, &table, &no_progress).unwrap();
+    let moved = tmp.path().join("moved");
+    fs::rename(&dump, &moved).unwrap();
+    let mut again = open(&moved, &root, &table, &no_progress).unwrap();
+    assert_eq!((again.files_hashed, again.files_cached), (7, 0));
+    assert_eq!(again.dir.path(), first.dir.path());
+    let done = write_roster(&mut again.dir, IrFormat::Ron).unwrap();
+    assert_eq!(done.portraits, FIGURES);
+}
+
+/// The folder's name holds eight digits of the hash, so the manifest's whole
+/// identity is what says the cache is this dump's; the roster file's too.
+#[test]
+fn a_cache_or_roster_naming_another_dump_is_not_used() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dump = make_dump(tmp.path(), "01.00");
+    let table = table_for(&dump, "01.00");
+    let root = root_in(tmp.path());
+    let other = Sha256([0xab; 32]).to_string();
+    let mut opened = open(&dump, &root, &table, &no_progress).unwrap();
+    let id = opened.dir.manifest().identity.manifest_hash.to_string();
+    write_roster(&mut opened.dir, IrFormat::Ron).unwrap();
+    roster::load(&opened.dir, IrFormat::Ron).unwrap();
+
+    let ron = opened.dir.path().join(IrFormat::Ron.roster_path());
+    let text = fs::read_to_string(&ron).unwrap();
+    assert!(text.contains(&id));
+    fs::write(&ron, text.replace(&id, &other)).unwrap();
+    let err = roster::load(&opened.dir, IrFormat::Ron).unwrap_err();
+    assert!(err.to_string().contains("another dump"), "{err}");
+
+    rewrite_manifest(opened.dir.path(), |j| {
+        j["identity"]["manifest_hash"] = other.into();
+    });
+    let again = open(&dump, &root, &table, &no_progress).unwrap();
+    assert_eq!(again.state, DirState::Rebuilt(Stale::Unusable));
+}
+
 #[test]
 fn a_roster_that_wont_read_leaves_the_cache_unfinished() {
     let tmp = tempfile::tempdir().unwrap();
@@ -439,10 +526,16 @@ fn outputs_go_through_partial_and_an_interrupted_run_resumes() {
     }
 }
 
+/// `git init` in `dir`. A push from a linked worktree runs its hook, and so
+/// these tests, with `GIT_DIR` naming the real repo: left in, this would init
+/// that one instead and set `core.bare` in its config.
 fn git_init(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     let ok = Command::new("git")
         .args(["init", "-q"])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
         .current_dir(dir)
         .status()
         .unwrap()
@@ -455,7 +548,8 @@ fn a_cache_root_inside_a_git_repo_is_refused_with_its_code() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");
     git_init(&repo);
-    let inside = repo.join("dev-data/app/disc-cache");
+    // Joined a folder at a time: the message shows the platform's separators.
+    let inside = repo.join("dev-data").join("app").join("disc-cache");
     let err = CacheRoot::checked(&inside).unwrap_err();
     assert_eq!(err.code(), "DISC-E-CACHE-IN-CHECKOUT");
     let msg = err.to_string();
@@ -622,7 +716,7 @@ fn a_same_size_change_with_its_mtime_restored_is_read_again() {
         open(&dump, &root, &table, &no_progress)
             .unwrap()
             .files_cached,
-        7
+        CACHED
     );
 
     fs::write(&f, vec![0u8; 3000]).unwrap();
@@ -645,6 +739,38 @@ fn a_dump_missing_its_pieces_is_unreadable_and_named() {
     let err = open(&dump, &root, &[], &no_progress).unwrap_err();
     assert!(err.to_string().contains("PARAM.SFO"), "{err}");
     assert!(reports(&root).is_empty());
+}
+
+#[test]
+fn an_oversized_param_sfo_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dump = make_dump(tmp.path(), "01.00");
+    let sfo = dump.join("PS3_GAME/PARAM.SFO");
+    let mut bytes = fs::read(&sfo).unwrap();
+    bytes.resize(64 * 1024 + 1, 0);
+    fs::write(&sfo, bytes).unwrap();
+    let err = open(&dump, &root_in(tmp.path()), &[], &no_progress).unwrap_err();
+    assert_eq!(err.code(), "DISC-E-DUMP-UNREADABLE");
+    assert!(err.to_string().contains("larger than"), "{err}");
+}
+
+/// A link in the dump, to a file or a folder, is refused and never read.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_dump_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("f"), b"not the dump's").unwrap();
+    let dump = make_dump(tmp.path(), "01.00");
+    let link = dump.join("PS3_GAME/USRDIR/movies/link");
+    for to in [outside.join("f"), outside] {
+        std::os::unix::fs::symlink(&to, &link).unwrap();
+        let err = dump::scan(&dump, &HashCache::default(), &no_progress).unwrap_err();
+        assert_eq!(err.code(), "DISC-E-DUMP-UNREADABLE");
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+        fs::remove_file(&link).unwrap();
+    }
 }
 
 type Snapshot = BTreeMap<PathBuf, Option<(u64, Sha256, SystemTime)>>;

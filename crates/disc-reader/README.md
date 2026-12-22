@@ -2,7 +2,7 @@
 
 Reads your own Skylanders disc dump, read-only: which disc it is, and its figure roster and portraits, written into a cache outside the tree. Nothing in the product calls it yet; the module table is in [`lib.rs`](src/lib.rs).
 
-The cache root is `DISC_CACHE_DIR` (the environment, else [`.env.dev`](../../.env.dev.example) in the folder you run from), required, and refused inside any git working tree.
+The cache root is `DISC_CACHE_DIR` (the environment, else [`.env.dev`](../../.env.dev.example) in the folder you run from), required, and refused inside any git working tree. Give it a folder of its own: a dump's cache written at another version is deleted and rebuilt, and 2.0's extract names its folders the same way.
 
 ```sh
 skylander-disc-reader identify <dump-dir>   # <dump-dir> holds PS3_GAME

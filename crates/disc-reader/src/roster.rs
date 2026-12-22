@@ -308,6 +308,67 @@ mod tests {
         );
     }
 
+    /// Each figure's kind, category, deco and sky1 flag, one row of the
+    /// sample for every value the IR has.
+    #[test]
+    fn a_figures_fields_come_across_as_the_disc_has_them() {
+        use Category::*;
+        use FigureKind::*;
+        let r = sources().roster(identity()).unwrap();
+        for (id, kind, category, deco, element, sky1) in [
+            ("000000-0000", Base, Figure, None, Some(Element::Air), true),
+            (
+                "000000-0800",
+                Series2,
+                Figure,
+                None,
+                Some(Element::Air),
+                true,
+            ),
+            (
+                "000064-0200",
+                LightCore,
+                Figure,
+                None,
+                Some(Element::Air),
+                false,
+            ),
+            (
+                "00006a-0603",
+                Alt,
+                Figure,
+                Some(3),
+                Some(Element::Water),
+                false,
+            ),
+            ("000070-0000", Base, Giant, None, Some(Element::Life), false),
+            ("0000d0-0402", Alt, Item, Some(2), None, false),
+            (
+                "000130-0000",
+                Base,
+                AdventurePack,
+                None,
+                Some(Element::Fire),
+                true,
+            ),
+            (
+                "00021e-0000",
+                Base,
+                Sidekick,
+                None,
+                Some(Element::Magic),
+                false,
+            ),
+        ] {
+            let f = r.figure(id).unwrap();
+            assert_eq!(
+                (f.kind, f.category, f.deco, f.element, f.sky1),
+                (kind, category, deco, element, sky1),
+                "{id}"
+            );
+        }
+    }
+
     #[test]
     fn a_broken_table_names_its_archive() {
         let mut s = sources();

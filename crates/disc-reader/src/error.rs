@@ -8,8 +8,8 @@ use crate::ir::identity::DumpIdentity;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DiscError {
-    /// The dump isn't in the known table (design decision 5). Nothing was
-    /// read into the cache; `report` lists every file's name, size and hash.
+    /// The dump isn't in the known table. Nothing was read into
+    /// the cache; `report` lists every file's name, size and hash.
     #[error(
         "DISC-E-UNKNOWN-DUMP: {} {} (manifest hash {}) isn't a dump this reader knows, so nothing \
          was read into the cache; the file list is in {}",

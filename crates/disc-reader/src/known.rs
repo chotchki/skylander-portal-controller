@@ -1,5 +1,4 @@
-//! The dumps the reader reads (design decision 5): identities and
-//! hashes only, never content. Anything else is an unknown dump.
+//! The dumps the reader reads: identities and hashes only, never content. Anything else is an unknown dump.
 
 use crate::ir::identity::{DumpIdentity, Sha256};
 use serde::Serialize;
@@ -71,6 +70,11 @@ mod tests {
             ..id.clone()
         };
         assert_eq!(lookup(KNOWN_DUMPS, &other_ver), None);
+        let other_title = DumpIdentity {
+            title_id: "BLES00000".into(),
+            ..id.clone()
+        };
+        assert_eq!(lookup(KNOWN_DUMPS, &other_title), None);
         let other_hash = DumpIdentity {
             manifest_hash: Sha256([0xab; 32]),
             ..id
