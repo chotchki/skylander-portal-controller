@@ -59,4 +59,6 @@ else RD=""; fi
 } > $R/orchestrate-prompt.txt
 $HERE/agent.sh ${SLUG} - fable medium $R/orchestrate-prompt.txt > $R/.orch.out 2>&1; rc=$?
 OD=$(last plain); log "orchestrator end rc=$rc: $(head -1 $OD/cost.txt)"
-log "$(grep -E '^(LANDED|HELD|FAILED)' $OD/REPORT.md | tail -1 || echo 'HELD: the orchestrator gave no verdict line')"
+# (2026-12-22: this was `grep | tail -1 || echo`, and tail's exit status hid the fallback.)
+v=$(grep -E '^(LANDED|HELD|FAILED)' $OD/REPORT.md 2>/dev/null | tail -1)
+log "${v:-HELD: the orchestrator gave no verdict line ($OD/REPORT.md)}"

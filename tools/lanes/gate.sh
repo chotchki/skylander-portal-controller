@@ -10,6 +10,9 @@
 #         live_ suites a real RPCS3 on the HTPC, so neither runs here, and three tests that
 #         fail on main already are left out by name with a line in the summary)
 # Results: <outdir>/summary.txt, one line a step, then PASS or FAIL; a log a step beside it.
+# Before each step it holds while the Mac is loaded or short of disk, while someone is playing
+# (lanes.env's LANES_PLAY_PATTERN) and while a YIELD file sits in the lane's folder (the one
+# <outdir> is in). A step already running ends by itself; no next one starts.
 set -u
 HERE=${0:A:h}; source $HERE/lanes.env
 W=$1; O=$2; shift 2
@@ -25,10 +28,17 @@ echo "head $(git rev-parse --short HEAD) branch $(git branch --show-current) dir
 fail=0
 hold() { while :; do
     l=$(sysctl -n vm.loadavg | awk '{print $2}'); f=$(df -g / | awk 'NR==2{print $4}')
-    (( $(echo "$l < 32" | bc) )) && (( f >= 40 )) && break
-    echo "hold $1: load $l free ${f}G $(date +%T)" >> $S; /bin/sleep 30; done; }
+    why=""
+    (( $(echo "$l < 32" | bc) )) && (( f >= 40 )) || why="load $l free ${f}G"
+    pgrep -f "$LANES_PLAY_PATTERN" > /dev/null 2>&1 && why="someone is playing"
+    [ -e ${O:h}/YIELD ] && why="${O:h}/YIELD"
+    [ -z "$why" ] && break
+    echo "hold $1: $why $(date +%T)" >> $S; /bin/sleep 30; done; }
 run() { n=$1; shift; hold $n; s=$(date +%s); "$@" > $O/$n.log 2>&1; rc=$?; [ $rc = 0 ] || fail=1
   echo "$n rc=$rc $(( $(date +%s)-s ))s load[$(sysctl -n vm.loadavg | tr -d '{}')] $(grep -E '^test result' $O/$n.log | awk '{p+=$4; f+=$6} END{if(NR) print "passed="p" failed="f}')" >> $S; }
+# The server embeds the phone's bundle, so nothing compiles without one. A worktree that has
+# never built the phone gets a plain build here; the e2e step builds its own, with its token.
+[ -d phone/dist ] || run phone-dist zsh -c 'cd phone && nice -n 10 trunk build'
 for st in $steps; do case $st in
   lint) run fmt cargo fmt --all --check
         run fmt-phone zsh -c 'cd phone && cargo fmt --all --check'
