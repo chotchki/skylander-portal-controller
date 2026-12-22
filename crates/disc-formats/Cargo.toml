@@ -1,0 +1,35 @@
+[package]
+name = "skylander-disc-formats"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Pure parsers over the byte formats on a disc dump: every parser takes `&[u8]`,
+# does no I/O and bounds every length it reads before allocating. A reader
+# crate owns the filesystem.
+[lib]
+name = "skylander_disc_formats"
+path = "src/lib.rs"
+# No doctests here, so `cargo test` skips the empty doc-test run.
+doctest = false
+
+[dependencies]
+thiserror = { workspace = true }
+# Raw LZMA1 for IGA chunks. Default features off: `optimization` is the one
+# that turns on `unsafe`.
+lzma-rust2 = { version = "0.23", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+proptest = "1"
+# The IGA builder's LZMA encoder, for this crate's own unit tests.
+lzma-rust2 = { version = "0.23", default-features = false, features = ["std", "encoder"] }
+# The property harness (tests/properties.rs) needs the registry and the
+# builders, which only exist under `test-fixtures`.
+skylander-disc-formats = { path = ".", features = ["test-fixtures"] }
+
+[features]
+# Builders that write each format in code, plus the parser registry the
+# property test walks. Test-only: another crate's tests enable it from their
+# [dev-dependencies]; nothing that ships does.
+test-fixtures = ["lzma-rust2/encoder"]
