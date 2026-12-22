@@ -84,9 +84,9 @@ pub enum Command<'a> {
     /// save-state-resumed guest re-enumerates it and refreshes the stale USB
     /// pipe handles that otherwise fail every portal transfer with `CELL_EINVAL`.
     Reconnect,
-    /// Load the `.sky` at this path. The **emulator** assigns the slot (it
-    /// places into its first free slot and reports which); the controller does
-    /// not dictate a position.
+    /// Load the `.sky` at this path. The **emulator** assigns the slot (the free
+    /// one that last held this figure, else the lowest free) and reports which;
+    /// the controller does not dictate a position.
     Load(&'a Path),
     /// Clear the figure currently in this slot (`0..SLOT_COUNT`).
     Clear(u8),
@@ -98,8 +98,8 @@ pub enum Command<'a> {
         ms: u32,
     },
     /// Move + resize the game window (P7) — the controller tiling the game instead of
-    /// letting it go fullscreen. `x`/`y`/`w`/`h` are screen pixels; the emulator clamps to
-    /// a minimum and marshals the resize onto its GUI thread.
+    /// letting it go fullscreen. `x`/`y`/`w`/`h` are screen pixels; the emulator
+    /// refuses anything under 160x90 and marshals the resize onto its GUI thread.
     WindowSet {
         x: i32,
         y: i32,

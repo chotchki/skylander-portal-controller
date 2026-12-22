@@ -1,12 +1,12 @@
 //! Loopback integration test for `IpcPortalDriver` (PLAN 16.5).
 //!
 //! Spins up an **in-process fake AF_UNIX server** that speaks the patched-RPCS3
-//! P1 protocol (first-free `LOAD`, `STATUS`, `CLEAR`, plus interleaved `HB`
-//! heartbeats), points the driver at it, and asserts the connect → send → parse
-//! round-trips. The fake is the executable spec of `sky_ipc_handle` in
-//! `rpcs3-patches/`: for every verb the driver sends it answers with the
-//! emulator's reply and refusal strings. No real RPCS3 needed, so unlike the `live*` suites this is **not
-//! `#[ignore]`d** — it runs in CI on Windows + macOS (both ship AF_UNIX).
+//! protocol (P1-P8, plus interleaved `HB` / `PE` pushes), points the driver at
+//! it, and asserts the connect → send → parse round-trips. The fake is the
+//! executable spec of `sky_ipc_handle` in `rpcs3-patches/`: for every verb the
+//! driver sends it answers with the emulator's reply and refusal strings. No real
+//! RPCS3 needed, so unlike the `live*` suites this is **not `#[ignore]`d** — it
+//! runs in CI on Windows + macOS (both ship AF_UNIX).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -47,12 +47,18 @@ enum LoadRefusal {
     ReadFailed,
 }
 
+/// A figure on the fake portal.
+struct Placed {
+    serial: u32,
+    /// The emulator keeps this file open and locked until the slot is cleared.
+    path: String,
+}
+
 /// Emulator-side state. Persists across the (one-per-op) connections the driver
 /// opens; a test flips the fields to get the refusals.
 #[derive(Default)]
 struct Emu {
-    /// Serial per occupied slot.
-    slots: [Option<u32>; 8],
+    slots: [Option<Placed>; 8],
     /// The serial each slot last held, kept across `CLEAR`.
     last_id: [u32; 8],
     /// No game window yet: no handle, nothing to tile, no surface.
@@ -108,10 +114,7 @@ fn spawn_fake(prepend_hb: bool, prepend_pe: bool) -> Fake {
                         Ok(0) | Err(_) => break, // client closed after its one op
                         Ok(_) => {}
                     }
-                    let cmd = line.trim_end_matches(['\r', '\n']);
-                    if cmd.is_empty() {
-                        continue;
-                    }
+                    let cmd = line.trim_end_matches(['\r', '\n', ' ']);
                     if let Some(arg) = cmd.strip_prefix("LOAD ") {
                         loads_conn.lock().unwrap().push(arg.to_string());
                     }
@@ -224,7 +227,7 @@ fn handle(cmd: &str, emu: &mut Emu) -> String {
             let mut s = String::from("OK");
             for (i, slot) in emu.slots.iter().enumerate() {
                 match slot {
-                    Some(serial) => s.push_str(&format!(" {i}:{serial:08X}")),
+                    Some(p) => s.push_str(&format!(" {i}:{:08X}", p.serial)),
                     None => s.push_str(&format!(" {i}:empty")),
                 }
             }
@@ -234,6 +237,11 @@ fn handle(cmd: &str, emu: &mut Emu) -> String {
         "LOAD" => {
             if emu.slots.iter().all(Option::is_some) {
                 return "ERR portal_full\n".to_string();
+            }
+            // A placed figure's file is open and locked, so the same path can't
+            // be placed twice.
+            if arg.is_empty() || emu.slots.iter().flatten().any(|p| p.path == arg) {
+                return "ERR open_failed\n".to_string();
             }
             match emu.refuse_next_load.take() {
                 Some(LoadRefusal::OpenFailed) => return "ERR open_failed\n".to_string(),
@@ -252,20 +260,26 @@ fn handle(cmd: &str, emu: &mut Emu) -> String {
                 .find(|i| emu.last_id[*i] == serial)
                 .or_else(|| (0..8).find(free))
                 .expect("a free slot, checked above");
-            emu.slots[i] = Some(serial);
+            emu.slots[i] = Some(Placed {
+                serial,
+                path: arg.to_string(),
+            });
             emu.last_id[i] = serial;
             format!("OK slot={i}\n")
         }
-        "CLEAR" => match arg.trim().parse::<usize>() {
-            Ok(n) if n < 8 => {
-                if emu.slots[n].take().is_some() {
-                    "OK\n".to_string()
-                } else {
-                    "ERR not_loaded\n".to_string()
+        "CLEAR" => {
+            let slot = if arg.is_empty() { -1 } else { atoi(arg) };
+            match usize::try_from(slot) {
+                Ok(n) if n < 8 => {
+                    if emu.slots[n].take().is_some() {
+                        "OK\n".to_string()
+                    } else {
+                        "ERR not_loaded\n".to_string()
+                    }
                 }
+                _ => "ERR bad_slot\n".to_string(),
             }
-            _ => "ERR bad_slot\n".to_string(),
-        },
+        }
         "RECONNECT" => "OK\n".to_string(),
         // P6: "BUTTON_PRESS <NAME> <MS>"; a missing duration is 120. The real
         // emulator holds the button that long before it answers.
@@ -319,6 +333,8 @@ fn press_button_round_trips() {
     let d = IpcPortalDriver::with_path(&sock);
     d.press_button(PadButton::Cross, 120)
         .expect("BUTTON_PRESS CROSS 120 should ack OK");
+
+    let _ = std::fs::remove_file(&sock);
 }
 
 #[test]
@@ -327,6 +343,8 @@ fn window_set_round_trips() {
     let d = IpcPortalDriver::with_path(&sock);
     d.window_set(0, 24, 1280, 720)
         .expect("WINDOW_SET 0 24 1280 720 should ack OK");
+
+    let _ = std::fs::remove_file(&sock);
 }
 
 #[test]
@@ -342,6 +360,8 @@ fn surface_round_trips() {
     let gs = d.game_surface().unwrap().expect("non-zero id → Some");
     assert_eq!(gs.context_id, 456_586_159);
     assert_eq!((gs.width, gs.height), (1280, 720));
+
+    let _ = std::fs::remove_file(&sock);
 }
 
 #[test]
@@ -553,6 +573,8 @@ fn state_reads_the_reply_not_the_heartbeat() {
     // The trait method is what the server's boot wait and freeze detector poll.
     let second = d.emu_state().unwrap().expect("IPC reports state");
     assert_eq!(second.frames, 502);
+
+    let _ = std::fs::remove_file(&fake.path);
 }
 
 #[test]
@@ -561,6 +583,8 @@ fn window_handle_round_trips() {
     let d = IpcPortalDriver::with_path(&fake.path);
     assert_eq!(d.window_handle().unwrap(), WINDOW_HANDLE);
     assert_eq!(d.game_window_handle().unwrap(), Some(WINDOW_HANDLE));
+
+    let _ = std::fs::remove_file(&fake.path);
 }
 
 #[test]
@@ -573,6 +597,8 @@ fn before_the_window_exists() {
     assert_eq!(d.game_surface().unwrap(), None);
     let err = d.window_set(0, 24, 1280, 720).unwrap_err().to_string();
     assert!(err.contains("no_window"), "got: {err}");
+
+    let _ = std::fs::remove_file(&fake.path);
 }
 
 #[test]
@@ -584,6 +610,8 @@ fn window_set_below_the_minimum_is_refused() {
         let err = d.window_set(0, 0, w, h).unwrap_err().to_string();
         assert!(err.contains("invalid_geometry"), "{w}x{h} got: {err}");
     }
+
+    let _ = std::fs::remove_file(&fake.path);
 }
 
 #[test]
@@ -597,6 +625,8 @@ fn every_pad_button_is_one_the_emulator_knows() {
         d.press_button(button, 120)
             .unwrap_or_else(|e| panic!("{button:?}: {e}"));
     }
+
+    let _ = std::fs::remove_file(&sock);
 }
 
 #[test]
@@ -627,6 +657,8 @@ fn button_press_refusals() {
     assert_eq!(reply, "ERR unknown_button");
     let err = proto::parse_ok(&reply).unwrap_err().to_string();
     assert!(err.contains("unknown_button"), "got: {err}");
+
+    let _ = std::fs::remove_file(&fake.path);
 }
 
 #[test]
@@ -652,6 +684,32 @@ fn refused_load_leaves_the_portal_as_it_was() {
         );
     }
     d.load(slot(0), &path).expect("the refusal was one-off");
+
+    let _ = std::fs::remove_file(&fake.path);
+}
+
+#[test]
+fn a_figure_already_on_the_portal_is_refused() {
+    let fake = spawn_fake(false, false);
+    let d = IpcPortalDriver::with_path(&fake.path);
+    let path = PathBuf::from("/pack/Fire/Spyro.sky");
+    d.load(slot(0), &path).unwrap();
+
+    let err = d.load(slot(1), &path).unwrap_err().to_string();
+    assert!(err.contains("open_failed"), "got: {err}");
+    let slots = d.read_slots().unwrap();
+    assert!(
+        matches!(&slots[0], SlotState::Loaded { display_name, .. } if display_name == "Spyro"),
+        "got {:?}",
+        slots[0]
+    );
+    assert!(slots[1..].iter().all(|s| matches!(s, SlotState::Empty)));
+
+    // Clearing the slot releases the file.
+    d.clear(slot(0)).unwrap();
+    d.load(slot(1), &path).expect("free to load again");
+
+    let _ = std::fs::remove_file(&fake.path);
 }
 
 #[test]
@@ -675,4 +733,6 @@ fn a_returning_figure_gets_its_old_slot_back() {
         "got {:?}",
         slots[1]
     );
+
+    let _ = std::fs::remove_file(&fake.path);
 }
