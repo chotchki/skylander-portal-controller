@@ -15,7 +15,7 @@
     | | 472 (the handlers) | offset 42 | merged | |
     | | 639 (dispatch) | offset 48 | merged | |
     | O3 `Emu/RSX/RSXThread.cpp` | 42 (`PAUSE_AT` target) | offset 1 | merged | |
-    | | 833 (target reset) | rejected | merged, right place | `9b8741003`, `aed366771` |
+    | | 833 (target reset) | rejected | merged, right place | `c82606ae2`, `9b8741003` |
     | | 2716 (the pause check) | rejected | **conflict**, git offers it inside `flush_guest_data` | the flip path left the file: `aed366771`, `295e9a0c4`, `0a9ee4014`, `ccf2615c6` |
     | O4 `Emu/Cell/Modules/cellPad.cpp` | 8 | clean | merged | |
     | | 352, 370, 418, 512, 566 | all five at offset -20 | merged | `e61d5eaf0` moved `clear_pad_buffer` out of the file |
@@ -62,7 +62,7 @@
   - **Review, 2026-12-22** (scripts and logs in `~/workspace/guacamole-research/az-1-what-carries-review/`). The applies, hunk offsets, baseline and commit counts came out the same on a second clone, and so did the merged tree (`fa83be5fd6`). Then a syntax-only pass with AY.2's configured flags (no link, no run; load 15 to 17):
     - As merged: exactly the 6 `int_flip_index` errors, 3 in each file. With the reads swapped: exactly the 3 `const` errors.
     - With the `const`s gone and the pause check in `display_engine::flip`: `Skylander.cpp`, `cellPad.cpp`, `RSXThread.cpp` and `RSXDisplayEngine.cpp` pass with 0 errors and 0 warnings, so carried with rework holds for all three. The probe is `logs/rework-probe.diff`; whether the pause still lands on its frame is AZ.8's to show.
-    - Corrected above: where the native-UI setting lives now, and the CRLF file H1 will touch.
+    - Corrected above: where the native-UI setting lives now, the CRLF file H1 will touch, and the commits under O3's target-reset hunk (`c82606ae2`, not `aed366771`).
 - [ ] AZ.2 H1, capture and control: `PAUSE_AT`, `RESUME`, `SCREENSHOT`, `SAVESTATE`, `RSXCAP` behind `SKYLANDER_HARNESS=1`, as `rpcs3-patches/harness/0001`. The series' apply script refuses `vendor/rpcs3` and requires P1 to P8 at HEAD, and its build script builds in a clone outside the repo and refuses any git work tree as an install target. With it: the verb codec, the client and the fake server for these five verbs. Verify: the codec's unit tests and the fake's suite run in `cargo test`; without the variable every verb answers `ERR unknown_cmd` (a case in the fake and a live case in AZ.8); the emulator builds on the Mac with H1 applied.
 - [ ] AZ.3 H2, frame-locked pads: `PAD`, `PAD_CLEAR`, `PAD_STATE` on pads 0 and 1, as `harness/0002`, with the pad-script format (buttons by position, sticks, a frame number a line) and its loader. Verify: the pad codec's unit tests and the pad fake's suite in `cargo test` (a script loaded, read back and cleared; a malformed line refused with its line number); the emulator builds with H1 and H2.
 - [ ] AZ.4 H3, the recorder, or its strike. If AZ.1 kept it: `WATCH`, `WATCH_READ`, `WATCH_CLEAR` as `harness/0003` with its codec, a ring reader and a fake, and no decoder of any game structure. If AZ.1 dropped it, this box is struck through with AZ.1's reason. Verify (if kept): the fake's suite in `cargo test`; `git grep` finds no game structure name under `tools/emu-harness/src/watch*`.
