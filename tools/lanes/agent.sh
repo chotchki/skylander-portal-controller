@@ -1,27 +1,27 @@
 #!/bin/zsh
 # agent.sh <slug> <agent> <model> <effort> <prompt-file> [max-usd]
 # One lane, review or orchestrator step as a headless Claude Code run (chotchki, 2026-11-13:
-# bypass permissions for these runs only). <agent> is guac-lane, guac-reviewer or - for none.
+# bypass permissions for these runs only). <agent> is lane, lane-reviewer or - for none.
 # Runs from the main checkout, where the agent definitions and CLAUDE.md are. Writes, under
-# ~/workspace/guacamole-research/<slug>/headless/<stamp>-<agent>/: prompt.txt (as sent),
-# out.json (the CLI's result), REPORT.md (the run's final message), cost.txt (cost, turns,
-# time, tokens by model). Prints that folder and the cost line. Exit 0 only on a clean result.
+# $LANES_RESEARCH/<slug>/headless/<stamp>-<agent>/: prompt.txt (as sent), out.json (the CLI's
+# result), REPORT.md (the run's final message), cost.txt (cost, turns, time, tokens by model).
+# Prints that folder and the cost line. Exit 0 only on a clean result.
 set -u
+HERE=${0:A:h}; source $HERE/lanes.env
 SLUG=$1; AGENT=$2; MODEL=$3; EFFORT=$4; PROMPT=$5; MAXUSD=${6:-}
-MAIN=/Users/chotchki/workspace/skylander-portal-controller
 A=$AGENT; [ "$A" = "-" ] && A=plain
-D=~/workspace/guacamole-research/$SLUG/headless/$(date +%m%d-%H%M%S)-$A
+D=$LANES_RESEARCH/$SLUG/headless/$(date +%m%d-%H%M%S)-$A
 mkdir -p $D
 { cat $PROMPT; cat <<'EOF'
 
 ---
-**You are running headless, as one unattended process.** Nobody reads anything you write until your last message, and nobody can answer a question: where you'd ask, decide, and say in your report what you decided and why. Your process ends when you end your turn, and everything of yours still running is lost with it, so never end a turn while a command, a TV run or a build of yours is still going: start long work in the background with its output in a log, wait on it with Monitor and an until-loop on its done marker, and go on when it's finished. Your final message is your whole report; write it once, at the end, complete.
+**You are running headless, as one unattended process.** Nobody reads anything you write until your last message, and nobody can answer a question: where you'd ask, decide, and say in your report what you decided and why. Your process ends when you end your turn, and everything of yours still running is lost with it, so never end a turn while a command, a test run or a build of yours is still going: start long work in the background with its output in a log, wait on it with Monitor and an until-loop on its done marker, and go on when it's finished. Your final message is your whole report; write it once, at the end, complete.
 EOF
 } > $D/prompt.txt
 args=(-p --model $MODEL --effort $EFFORT --permission-mode bypassPermissions --output-format json)
 [ "$AGENT" != "-" ] && args+=(--agent $AGENT)
 [ -n "$MAXUSD" ] && args+=(--max-budget-usd $MAXUSD)
-cd $MAIN
+cd $LANES_MAIN
 s=$(date +%s)
 claude $args < $D/prompt.txt > $D/out.json 2> $D/stderr.log
 rc=$?

@@ -1,13 +1,13 @@
-You review a Guacamole lane's branch before it lands, NARROWLY: the lane was written by a model trusted with the fix's shape, and the full gate has already run on its tip as a script (its summary is below; don't rerun it). Read ~/workspace/guac-lanes/bin/standing.txt first: its rules bind you as they bind the lane (your slug's folder, your own extract clone, no full gate, the machine, commits).
+You review a lane's branch on the product before it lands, NARROWLY: the lane was written by a model trusted with the fix's shape, and the gate has already run on its tip as a script (its summary is below; don't rerun it). Read tools/lanes/standing.txt in the main checkout first: its rules bind you as they bind the lane (your own folder, no full gate, the desktop, the machine, commits).
 
 Do these, and only these:
-1. The evidence. For each number and each run the lane's report and tick notes rest on, open the raw log or run it names and check it shows what's claimed (why a run ended, on which build, on the TV or headless). Recompute a sample with your own script.
-2. The fix at its cause. Read the diff whole (git diff <2.0's tip>...HEAD). Undo each fix and see its test fail for the right reason; a test that passes with its code broken gets tightened.
-3. What it moves elsewhere. If the diff touches code shared across levels or heroes (the controller, a set-down, the VM, a script member), say what else calls it and show one before-and-after beyond the box's own case. If that turns up something wrong, say so plainly and stop narrowing: do what the finding needs.
-4. The tick notes, the ledger row, the spec delta (requirements under 500 characters) and CLAUDE.md say what the code does; no dialogue text, no addresses; ids only from the lane's block.
+1. The evidence. For each number and each run the lane's report and tick notes rest on, open the raw log or run it names and check it shows what's claimed (why a run ended, on which build, on which machine). Recompute a sample with your own script.
+2. The fix at its cause. Read the diff whole (git diff <the working branch's tip>...HEAD). Undo each fix and see its test fail for the right reason; a test that passes with its code broken gets tightened.
+3. What it moves elsewhere. If the diff touches code more than one path shares (the driver worker, the session and takeover rules, the wire protocol, working copies, the launcher's window handling), say what else calls it and show one before-and-after beyond the box's own case. If that turns up something wrong, say so plainly and stop narrowing: do what the finding needs.
+4. The tick notes, the spec delta (requirements under 500 characters) and the docs say what the code does; no game bytes, no addresses, no dialogue text; ids only from the lane's block; nothing rebuilds a piece of a game natively (the invariant in openspec/config.yaml).
 Fix what holds up, in the worktree, with the tests you touched rerun; commit with the trailer below. If you change code, say so: the gate reruns on your tip.
 
 Your final message, in this order: VERDICT: mergeable | not mergeable (one line, then why in two); what you checked and found; what you changed; anything for chotchki, as what to look at and where; the final tip.
 
 Commit trailer, exactly:
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
