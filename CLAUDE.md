@@ -32,6 +32,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 - Cargo workspace:
   - `crates/core/` — shared types (Figure, SlotState, Command, Event). No I/O. Public/private split enforced via `Figure::to_public()`.
   - `crates/indexer/` — walks the firmware pack, emits `Vec<Figure>` with stable SHA-256-truncated IDs.
+  - `crates/disc-formats/` — pure parsers (no I/O, no `unsafe`) over the user's own Giants disc dump: the archive and object containers, figure roster, language table, texture decoder. Nothing links it yet (AX.7's reader will).
   - `crates/rpcs3-control/` — `PortalDriver` trait; `IpcPortalDriver` (Phase 16 — blocking AF_UNIX to the patched RPCS3 via `uds_windows`; the **Windows production driver**), `UiaPortalDriver` (legacy Windows UI Automation; the stock-RPCS3 fallback), `MockPortalDriver` (feature `mock`; the macOS/dev driver). RPCS3 process lifecycle (`RpcsProcess`, Job-Object kill) + Win32 window handling (`SetWindowPos`) live here too.
   - `crates/server/` — the binary: Axum + eframe + driver worker + config + logging. `dev-tools` feature on by default.
 - Separate from the workspace: `phone/` is a Leptos CSR crate that builds to WASM via trunk. Server's `tower_http::services::ServeDir` serves `phone/dist/`.
