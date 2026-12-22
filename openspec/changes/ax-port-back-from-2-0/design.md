@@ -60,11 +60,18 @@ See [proposal.md](proposal.md) for why.
 
 - [The subset doesn't compile until the cuts are complete] → AX.6 lands the parsers with their trimmed fixtures before AX.7 lands the reader, and each box's verify is the crate's own `cargo test`.
 - [The code uses recent std calls (`as_chunks`, `is_multiple_of`)] → AX.6 checks the toolchain main's CI resolves `stable` to before anything else and records it.
-- [The guard walks every local branch's unpushed history] → three lane branches went to origin as a record on 2026-12-22 (`as-210-way7`, `as-kids-faults`, `as-bomb-faults`); ten more 2.0-era branches in this clone still hold unpushed commits. AX.8 measures the guard's run time on this clone, and if it dominates the pre-push hook those ten get pushed too or the walk gets a branch filter, chotchki's call.
+- [The guard walks every local branch's unpushed history] → three lane branches went to origin as a record on 2026-12-22 (`as-210-way7`, `as-kids-faults`, `as-bomb-faults`); ten more 2.0-era branches in this clone still hold unpushed commits. AX.8 measures the guard's run time on this clone, and if it dominates the pre-push hook those ten get pushed too or the walk gets a branch filter, chotchki's call. (Settled 2026-12-22: "you can push the rest of the local branches". All thirteen are on origin, no local branch holds a commit origin lacks, so the walk is whatever the working branch has unpushed.)
 - [Renamed crates make 2.0's docs harder to follow from main] → the module-to-path tables of decision 2.
 - [A generalised framework that has never run on main] → AX.5 drives one docs-only box end to end before the phase exits.
 - [The research folder and the lane scripts exist only on this Mac] → the scripts are in git after AX.3; the research folder is a backlog line, not this change's.
 
 ## Open Questions
 
-- None that changes a box. The one deferred call (push the ten remaining 2.0-era branches or filter the guard's walk) sits with the guard's run-time risk above.
+- None that changes a box. The one deferred call (push the ten remaining 2.0-era branches or filter the guard's walk) is chotchki's of 2026-12-22, under the guard's risk above: pushed.
+
+## Found while applying
+
+- **The product's e2e opened a fullscreen, focused launcher for every test** (AX.13, split from AX.2). Nothing on main had the hidden mode 2.0's engine tests grew, so the suite could not run while the Mac was in use. The fix is a mode the server takes only in `test-hooks` builds (`SKYLANDER_TEST_HIDDEN=1`), set by the harness; decision 11's `e2e` step stands on it.
+- **Decision 11's RAM-disk wrapper is slower on main today** (AX.4, held): warm, the plain workspace test took 7.7 to 7.9 s and the wrapped one 10.9 to 11.9 s, because nothing on main yet writes enough temp files to pay for the attach and detach. AX.7's lane measures it again once the reader's tests land, and it comes in only if it wins.
+- **The gate leaves three e2e tests out by name.** They fail on main before and after the ACR122 removal (the backlog names them); with them in, no lane's gate could pass and every landing would be held.
+- **A lane's landing notes get their own file** (`FOR_CHOTCHKI-main.md`, `LANES_NOTES` in the env file), apart from 2.0's playtest notes that decision 10's research root also holds.
