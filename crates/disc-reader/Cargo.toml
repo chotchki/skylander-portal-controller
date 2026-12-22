@@ -38,5 +38,12 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 
 [dev-dependencies]
 tempfile = "3"
+# The game-magic guard (tests/no_game_bytes.rs) inflates gzip and zstd heads
+# (RPCS3's `.rrc.gz` captures and `.SAVESTAT.zst` savestates). zstd (libzstd,
+# built by zstd-sys) rather than the pure-Rust ruzstd: ruzstd releases nothing
+# of a frame until it has decoded a whole window past it, more than the head
+# the guard reads.
+flate2 = "1"
+zstd = "0.13"
 # The builders for the synthetic dumps the tests and the example make.
 skylander-disc-formats = { path = "../disc-formats", features = ["test-fixtures"] }
