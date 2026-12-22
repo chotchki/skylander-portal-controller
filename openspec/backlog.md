@@ -29,7 +29,7 @@ Unphased work on the 1.x line. Promoting a line means proposing a change and del
 
 ## Carried from the old plan
 
-[`PLAN.md`](../PLAN.md) at `bcc1bce0` had 34 open boxes. 2.0's review (`bca81d27`, chotchki's call) archived T, A, 14 and U as shipped and cancelled V and R. What survives:
+The old plan file at `bcc1bce0` (its last state is the closing section of [`PLAN_ARCHIVE.md`](../PLAN_ARCHIVE.md)) had 34 open boxes. 2.0's review (`bca81d27`, chotchki's call) archived T, A, 14 and U as shipped and cancelled V and R. What survives:
 
 - **The launcher's exit button is cut off on the 86" 4K TV** (was R.1): the action row at 4K with 6% overscan.
 - **The `.app` staple that never shipped** (was U.4.3) and the macOS release docs (was U.8).
@@ -40,6 +40,8 @@ Unphased work on the 1.x line. Promoting a line means proposing a change and del
 
 ## Tooling
 
+- **Three mock e2e tests fail on the Mac, and nobody has read why.** 2.0 found them on 2026-10-17 and they still fail on main on 2026-12-22, before and after the ACR122 removal (AX.13): `figure_edit`'s `edit_level_and_gold_round_trips_through_stats_strip` (the stats strip never shows the edited level, 5 s) and `gold_chevrons_jump_to_bounds_and_max_round_trips` (the jump to 65000 never lands, 2 s), and `working_copies`' `resume_prompt_offers_prior_layout` (no resume panel on re-unlock, 10 s). Each is either a bug in the figure editor and the resume prompt on the Mac's mock path or a test that assumes the HTPC. The figure editor matters to the first priority, so read these two before that work starts. Until then [the lane gate](../tools/lanes/gate.sh) leaves the three out by name and says so in its summary; fixing one means taking its name out there.
+- **`multi_phone` loses its Welcome event under load.** `forced_eviction_cooldown` failed once on 2026-12-22 with the 1-minute load at 18 and passed at 5 to 8; 2.0's lanes listed the same flake. One test at a time (`--test-threads=1`) is what keeps the suite steady, and the six `regressions` tests miss their ten-second page wait when run together on a warm tree (2.0's AD.4).
 - **The emulator harness on Windows.** AZ's harness is Mac-only (the isolated home and the launch are Unix code, PINE is TCP on Windows). The HTPC is where the product runs.
 - **The research folder exists on one disk.** `~/workspace/guacamole-research/` (101 GiB after the 2026-12-22 cleanups, the written notes 90 MB of it) and `~/workspace/guac-lanes/` are on the Mac and nowhere else. The notes, run notes and playtest records in them are the written-down knowledge of how Giants works. Next step: chotchki names where a second copy lives (an external disk or a private bucket) and the notes and playtest folders get copied there; the caches and logs can stay behind.
 - **What still fills the research folder** (2026-12-22, after the build outputs, the per-lane extract clones, the emulator captures and the screenshots went: "I'd delete: Emulator captures, Screenshots. The rest we'll keep for now"): the main extract cache 13 GiB, the emulator's sources and firmware copies about 13 GiB, video and reference frames 12 GiB, logs and run data about 30 GiB, the playtest frames 2 GiB. A run can make any of it again but the playtest frames; which of it goes next is chotchki's word.
