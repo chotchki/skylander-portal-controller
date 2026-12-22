@@ -136,8 +136,9 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   contract is pinned:
   - **Controller side / wire contract (runs in CI):** `crates/rpcs3-control/src/ipc/proto.rs`
     unit-tests the codec, and `tests/ipc_loopback.rs` runs the real
-    `IpcPortalDriver` against an in-process fake AF_UNIX server speaking the P1
-    protocol — no RPCS3 needed (Win+mac CI).
+    `IpcPortalDriver` against an in-process fake AF_UNIX server that answers every
+    verb the driver sends (P1-P8), refusals included, as the patches do — no RPCS3
+    needed (Win+mac CI).
   - **Emulator side (HTPC, `#[ignore]`d):** `tests/live_ipc.rs` (attach to a
     running instance) and `tests/live_launch.rs` (the 16.6.1 `launch_no_gui` +
     IPC-readiness + window-handle path) drive the **real patched binary** — proving
