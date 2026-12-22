@@ -73,7 +73,7 @@ const fn def(name: &'static str, parent: &'static str, size: u32) -> TypeDef {
     }
 }
 
-/// The gate's types, the roster's (AE.1) and every type on their parent
+/// 2.0's decode-gate types, the roster's (AE.1) and every type on their parent
 /// chains.
 pub const TYPES: &[TypeDef] = &[
     TypeDef {
@@ -484,7 +484,7 @@ pub struct Handle<'a> {
     pub block: MemoryHandle<'a>,
 }
 
-/// An object ref this crate doesn't follow: its target type is outside the gate.
+/// An object ref this crate doesn't follow: its target type has no layout here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectRef<'a> {
     Null,

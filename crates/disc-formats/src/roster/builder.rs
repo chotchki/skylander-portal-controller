@@ -491,14 +491,8 @@ fn init_setup(spec: &DiscSpec, ids: &BTreeMap<String, u32>) -> Vec<u8> {
     let blocks = b.section(0x10);
     // EXNM 0: the class every literal's `_type` names, unflagged.
     let int_measurement = b.meta_object(at(scripts[0], 0x18), "metaobject", "IntMeasurement");
-    b.string(
-        at(scripts[0], 0x08),
-        "C:/tfb/Content/Levels/Includes/Global/scripts/Init_Setup.ai",
-    );
-    b.string(
-        at(scripts[1], 0x08),
-        "C:/tfb/Content/Levels/Includes/Global/scripts/Init_Setup_Minions.ai",
-    );
+    b.string(at(scripts[0], 0x08), "scripts/Init_Setup.ai");
+    b.string(at(scripts[1], 0x08), "scripts/Init_Setup_Minions.ai");
     for (s, l) in scripts.iter().zip(&lists) {
         b.put_bytes(at(*s, 0x10), &[1]);
         b.pointer(at(*s, 0x14), *l);

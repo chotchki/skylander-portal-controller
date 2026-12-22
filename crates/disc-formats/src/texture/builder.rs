@@ -69,13 +69,6 @@ pub fn image(b: &mut IgzBuilder, blocks: u8, s: &Spec, data: &[u8]) -> Location 
     image
 }
 
-/// [`image`] named `name`, as a character's textures are (`eruptor_n`).
-pub fn named_image(b: &mut IgzBuilder, blocks: u8, s: &Spec, data: &[u8], name: &str) -> Location {
-    let image = image_named(b, s, name);
-    b.handle(at(image, 0x48), blocks, data, 5);
-    image
-}
-
 /// [`image`] with `_data` left zero and unmarked.
 fn image_without_data(b: &mut IgzBuilder, s: &Spec) -> Location {
     image_named(b, s, s.format)

@@ -541,17 +541,9 @@ impl<'a> Igz<'a> {
         Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    pub fn i32_at(&self, at: Location, field: &'static str) -> Result<i32, FormatError> {
-        self.u32_at(at, field).map(|v| v as i32)
-    }
-
     pub fn u16_at(&self, at: Location, field: &'static str) -> Result<u16, FormatError> {
         let b = self.bytes(at, 2, field)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
-    }
-
-    pub fn f32_at(&self, at: Location, field: &'static str) -> Result<f32, FormatError> {
-        self.u32_at(at, field).map(f32::from_bits)
     }
 
     /// The word at `at` through the fixup marking it. An unmarked word must

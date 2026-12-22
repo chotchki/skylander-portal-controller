@@ -129,8 +129,8 @@ impl VisualType {
 }
 
 /// `tfbSpriteInfo._properties`' nine bitfields (AT.1), read off the class's
-/// field registration function: each field's shift and width,
-/// from the word's low end, and the registered defaults (blend mode 1,
+/// field registration function: each field's shift and width, from the
+/// word's low end, and the registered defaults (blend mode 1,
 /// visible and dirty on, the rest 0). The engine's `spriteinfo` members read
 /// and write the same bits (`type` bits 0-2, `blend mode` 3-5, `justify`
 /// 6-7, `alignment` 8-11, `align to parent` 12-15, `visible` 16, `point

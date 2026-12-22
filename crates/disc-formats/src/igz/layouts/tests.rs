@@ -476,6 +476,36 @@ fn tag_list(elements: &[Option<&str>]) -> Vec<u8> {
     b.build()
 }
 
+/// A vector's count over a null data ref is refused at the count, with the
+/// object's other memory ref (at `data`) null: a tag list's `_initialTags`
+/// and a random network's `_params`.
+#[test]
+fn a_vector_count_without_data_is_refused() {
+    let refusal = |ty, data, vector, read: fn(&Igz<'_>) -> Option<FormatError>| {
+        let file = |count| {
+            let (mut b, o) = one(ty, type_def(ty).unwrap().size);
+            b.null_memory_ref(at(o, data), 0);
+            b.put_u32(at(o, vector), count);
+            b.null_memory_ref(at(o, vector + 4), 0);
+            b.build()
+        };
+        assert_eq!(read(&Igz::parse(&file(0)).unwrap()), None, "{ty}");
+        let e = read(&Igz::parse(&file(3)).unwrap()).unwrap();
+        (e.field, e.kind)
+    };
+    let three = || ErrorKind::Unsupported { value: 3 };
+    assert_eq!(
+        refusal("TagList", 0x10, 0x1C, |i| TagList::read(i, 0).err()),
+        ("_initialTags", three())
+    );
+    assert_eq!(
+        refusal("randomAnimationNetwork", 0x14, 0x2C, |i| {
+            RandomNetwork::read(i, 0).err()
+        }),
+        ("_params", three())
+    );
+}
+
 #[test]
 fn typed_lists_refuse_nulls_strangers_and_bad_counts() {
     let bytes = tag_list(&[None]);

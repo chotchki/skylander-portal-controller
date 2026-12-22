@@ -313,8 +313,7 @@ pub const TEXTURE_WALK_BUDGET: usize = 4 << 20;
 
 /// Parses an IGZ, then untiles every `igImage2` and decodes its level 0,
 /// dropping each and skipping errors, until [`TEXTURE_WALK_BUDGET`] untiled
-/// bytes have come out. The property test
-/// runs it.
+/// bytes have come out. The property test runs it.
 pub fn walk_textures(bytes: &[u8]) -> Result<(), FormatError> {
     converted_textures(bytes).map(drop)
 }
