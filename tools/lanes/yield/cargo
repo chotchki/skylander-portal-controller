@@ -1,0 +1,13 @@
+#!/bin/zsh
+# A lane's cargo (sourced in by bin/env-yield.sh): waits while chotchki plays a build, or
+# while a file named YIELD is in the lane's folder, then runs the real cargo. Two lanes skipped
+# standing.txt's check before most of their builds (2026-11-23), so the check is here now.
+# It only reads the process list; it signals nothing.
+n=0
+while pgrep -f 'guacamole-research/build-[0-9a-f]*/guacamole$' >/dev/null 2>&1 ||
+      { [ -n "${GUAC_LANE_FOLDER:-}" ] && [ -e "$GUAC_LANE_FOLDER/YIELD" ]; }; do
+  [ $n -eq 0 ] && echo "cargo (lane): chotchki is playing a build, or YIELD is set: waiting, a look a minute" >&2
+  n=$((n+1)); /bin/sleep 60
+done
+[ $n -gt 0 ] && echo "cargo (lane): waited $n min, going on" >&2
+exec /Users/chotchki/.cargo/bin/cargo "$@"

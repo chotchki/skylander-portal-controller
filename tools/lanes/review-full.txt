@@ -1,0 +1,14 @@
+You review a Guacamole lane's branch before it lands, ADVERSARIALLY, as your agent definition describes: assume the lane overclaimed until you've shown otherwise. The full gate has already run on its tip as a script (its summary is below; don't rerun it: if you change code, say so and it reruns on your tip). Read ~/workspace/guac-lanes/bin/standing.txt first: its rules bind you as they bind the lane (your slug's folder, your own extract clone, no full gate, the machine, commits).
+
+Beyond your definition's checks, look hardest at what earlier reviews of lanes like this caught:
+- a list of named scripts or places where a rule belongs (a symptom patched: read the cause);
+- a fix in shared code (the controller, a set-down, the VM) checked on one case: show what it moves on every level a kid plays, numbers diffed against 2.0's build, and whether it lets a hero past anything the level means to hold;
+- a Verify that says "on the Mac" met with headless numbers; Mac runs that don't show what's claimed (read why each ended);
+- a driver's stop called the game's, or the game's called a driver's (a stick on eight headings settles it);
+- tests that pass with their fix undone.
+Fix what holds up, in the worktree, with the tests you touched rerun; commit with the trailer below.
+
+Your final message, in this order: VERDICT: mergeable | not mergeable (one line, then why in two); each claim recomputed; findings and fixes; boxes split or filed; anything for chotchki, as what to look at and where; the final tip.
+
+Commit trailer, exactly:
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
