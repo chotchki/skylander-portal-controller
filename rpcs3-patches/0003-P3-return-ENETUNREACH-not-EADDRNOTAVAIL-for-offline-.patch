@@ -1,4 +1,4 @@
-From a0041a69b5b208ae212d6b944f1f62a25413adab Mon Sep 17 00:00:00 2001
+From 460b9e6d900484e0e0274133a9f4a8990baaa18e Mon Sep 17 00:00:00 2001
 From: Christopher Hotchkiss <chris@hotchkiss.io>
 Date: Sat, 30 May 2026 18:22:37 -0700
 Subject: [PATCH 3/8] P3: return ENETUNREACH (not EADDRNOTAVAIL) for offline
@@ -36,10 +36,10 @@ Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
  1 file changed, 10 insertions(+), 1 deletion(-)
 
 diff --git a/rpcs3/Emu/Cell/lv2/sys_net/lv2_socket_native.cpp b/rpcs3/Emu/Cell/lv2/sys_net/lv2_socket_native.cpp
-index 8bfcda66a..ce80b1b14 100644
+index 1f0217edd..5ecb3bef6 100644
 --- a/rpcs3/Emu/Cell/lv2/sys_net/lv2_socket_native.cpp
 +++ b/rpcs3/Emu/Cell/lv2/sys_net/lv2_socket_native.cpp
-@@ -224,7 +224,16 @@ std::optional<s32> lv2_socket_native::connect(const sys_net_sockaddr& addr)
+@@ -225,7 +225,16 @@ std::optional<s32> lv2_socket_native::connect(const sys_net_sockaddr& addr)
  	auto& nph = g_fxo->get<named_thread<np::np_handler>>();
  	if (!nph.get_net_status() && is_ip_public_address(native_addr))
  	{
