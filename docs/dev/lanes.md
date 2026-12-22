@@ -12,7 +12,7 @@ The framework ran five weeks of work on the 2.0 branch before it was ever in git
 | [`agent.sh`](../../tools/lanes/agent.sh) | One headless run: `claude -p` with a model, an effort and (usually) an agent definition, its prompt on stdin. Writes the prompt, the result, the report and a cost line into the lane's folder. |
 | [`drive.sh`](../../tools/lanes/drive.sh) | One lane end to end: the lane's run, the gate, a review, the gate again if the review moved the tip, the orchestrator's run. Ends in `LANDED`, `HELD` or `FAILED`. |
 | [`gate.sh`](../../tools/lanes/gate.sh) | The checks, as steps: `lint`, `ws`, `e2e`. One summary line a step, then `PASS` or `FAIL`. |
-| [`land.sh`](../../tools/lanes/land.sh) | Fast-forwards the working branch in the main checkout, pushes it through the pre-push hook with SSH keepalives, checks the remote. Builds nothing. |
+| [`land.sh`](../../tools/lanes/land.sh) | Fast-forwards the working branch in the main checkout, pushes it through the pre-push hook with SSH keepalives, checks the remote. A push that doesn't arrive puts the branch back and prints the hook's failing step. Builds nothing. |
 | [`standing.txt`](../../tools/lanes/standing.txt) | The rules every lane and review reads first. Each dated line is something that went wrong once. |
 | [`orchestrate.txt`](../../tools/lanes/orchestrate.txt), [`review-narrow.txt`](../../tools/lanes/review-narrow.txt), [`review-full.txt`](../../tools/lanes/review-full.txt) | The prompts the driver puts in front of the reports. |
 | [`env-yield.sh`](../../tools/lanes/env-yield.sh), [`yield/cargo`](../../tools/lanes/yield/cargo), [`gate-yield.sh`](../../tools/lanes/gate-yield.sh) | Make builds and gates wait while someone is playing on the Mac. |
@@ -98,6 +98,7 @@ git branch lanes-dryrun main
 git init --bare ~/workspace/guac-lanes/dryrun-remote.git
 git push --no-verify ~/workspace/guac-lanes/dryrun-remote.git lanes-dryrun
 git worktree add ~/workspace/guac-lanes/dryrun-main lanes-dryrun
+(cd ~/workspace/guac-lanes/dryrun-main/phone && trunk build)   # the hook's cargo check embeds the phone bundle
 git -C ~/workspace/guac-lanes/lane-a checkout -b <slug> lanes-dryrun
 
 LANES_BRANCH=lanes-dryrun LANES_REMOTE=~/workspace/guac-lanes/dryrun-remote.git \
@@ -106,4 +107,16 @@ LANES_NOTES=~/workspace/guacamole-research/<slug>/NOTES-dryrun.md \
   sonnet medium narrow ~/workspace/guacamole-research/<slug>/prompt.txt "lint"
 ```
 
-Run from the stand-in's copy of the scripts, `LANES_MAIN` resolves to the stand-in, so the fast-forward and the hook's build happen there and the real checkout is never touched. The run ends with `LANDED lanes-dryrun at <tip>` in `DRIVE.txt` and the tip on the scratch remote.
+Run from the stand-in's copy of the scripts, `LANES_MAIN` resolves to the stand-in, so the fast-forward and the hook's build happen there and the real checkout is never touched. The run ends with `LANDED lanes-dryrun at <tip>` in `DRIVE.txt` and the tip on the scratch remote. Afterwards merge `lanes-dryrun` into `main` if the box was real work, then remove the worktree, the bare repo and the branch.
+
+The first one ran on 2026-12-22 with AX.10 (the [research index](../research/giants-from-2.0.md)) as its box and landed in 12 minutes of wall time:
+
+```
+lane (sonnet medium)   cost $1.48 turns 43 wall 206 s api 181 s
+gate-1 (lint)          PASS, 48 s
+review (opus, narrow)  cost $2.31 turns 37 wall 224 s api 113 s
+gate-2 (lint)          PASS
+orchestrator (fable)   cost $1.33 turns 13 wall 242 s api  66 s
+```
+
+It found two faults, both fixed since. The stand-in had no phone bundle, hence the `trunk build` line above. And a push the hook refused left the branch fast-forwarded with no way to retry: [`land.sh`](../../tools/lanes/land.sh) now puts the branch back itself, and the orchestrator's prompt tells it to change nothing in the main checkout beyond running that script.
