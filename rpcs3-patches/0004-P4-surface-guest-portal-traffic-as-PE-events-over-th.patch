@@ -1,4 +1,4 @@
-From 435f3340ee5ba6b85b41145c733afdcaf366f379 Mon Sep 17 00:00:00 2001
+From 0b51665fad0f43151f3411b9161fb3155fd9cc4b Mon Sep 17 00:00:00 2001
 From: Christopher Hotchkiss <chris@hotchkiss.io>
 Date: Wed, 10 Jun 2026 19:58:43 -0700
 Subject: [PATCH 4/8] P4: surface guest portal traffic as PE events over the
@@ -34,7 +34,7 @@ roundtrip PE-skip, and a watch_events tail. PLAN 15.12 P4.
  1 file changed, 94 insertions(+)
 
 diff --git a/rpcs3/Emu/Io/Skylander.cpp b/rpcs3/Emu/Io/Skylander.cpp
-index 3c3852074..5942a140c 100644
+index 91859c735..9bbe81742 100644
 --- a/rpcs3/Emu/Io/Skylander.cpp
 +++ b/rpcs3/Emu/Io/Skylander.cpp
 @@ -31,6 +31,9 @@
@@ -47,7 +47,7 @@ index 3c3852074..5942a140c 100644
  
  LOG_CHANNEL(skylander_log, "skylander");
  
-@@ -270,6 +273,86 @@ namespace
+@@ -323,6 +326,86 @@ namespace
  	void sky_close(int s) { ::close(s); }
  #endif
  
@@ -134,7 +134,7 @@ index 3c3852074..5942a140c 100644
  	std::string sky_state_name(system_state s)
  	{
  		switch (s)
-@@ -407,6 +490,8 @@ namespace
+@@ -466,6 +549,8 @@ namespace
  				const std::string hb = sky_state_line("HB");
  				if (send(c, hb.data(), static_cast<int>(hb.size()), 0) < 0)
  					break;
@@ -143,7 +143,7 @@ index 3c3852074..5942a140c 100644
  				continue;
  			}
  
-@@ -431,6 +516,8 @@ namespace
+@@ -490,6 +575,8 @@ namespace
  					return;
  				}
  			}
@@ -152,7 +152,7 @@ index 3c3852074..5942a140c 100644
  		}
  		sky_close(c);
  	}
-@@ -640,6 +727,12 @@ void usb_device_skylander::control_transfer(u8 bmRequestType, u8 bRequest, u16 w
+@@ -699,6 +786,12 @@ void usb_device_skylander::control_transfer(u8 bmRequestType, u8 bRequest, u16 w
  				skylander_log.error("Unhandled Query: buf_size=0x%02X, Type=0x%02X, bRequest=0x%02X, bmRequestType=0x%02X", buf_size, (buf_size > 0) ? buf[0] : -1, bRequest, bmRequestType);
  				break;
  			}
@@ -165,7 +165,7 @@ index 3c3852074..5942a140c 100644
  			break;
  		}
  		break;
-@@ -676,6 +769,7 @@ void usb_device_skylander::interrupt_transfer(u32 buf_size, u8* buf, u32 endpoin
+@@ -735,6 +828,7 @@ void usb_device_skylander::interrupt_transfer(u32 buf_size, u8* buf, u32 endpoin
  		else
  		{
  			g_skyportal.get_status(buf);
