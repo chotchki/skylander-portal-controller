@@ -411,7 +411,13 @@ printf 'kmp=%s\n' "${KMP_DUPLICATE_LIB_OK-unset}"
         );
 
         let after: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
-        assert_eq!(after, before, "the parent's environment changed");
+        // Keys only: a failure must not print the environment's values.
+        let changed: std::collections::BTreeSet<_> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|k| before.get(*k) != after.get(*k))
+            .collect();
+        assert!(changed.is_empty(), "the parent's env changed: {changed:?}");
         assert!(!sock.exists(), "the socket file outlived the child");
 
         // These three the launch must not add; the child has them only if this
