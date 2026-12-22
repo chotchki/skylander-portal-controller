@@ -15,7 +15,7 @@ The framework ran five weeks of work on the 2.0 branch before it was ever in git
 | [`land.sh`](../../tools/lanes/land.sh) | Fast-forwards the working branch in the main checkout, pushes it through the pre-push hook with SSH keepalives, checks the remote. A push that doesn't arrive puts the branch back and prints the hook's failing step. Builds nothing. |
 | [`standing.txt`](../../tools/lanes/standing.txt) | The rules every lane and review reads first. Each dated line is something that went wrong once. |
 | [`orchestrate.txt`](../../tools/lanes/orchestrate.txt), [`review-narrow.txt`](../../tools/lanes/review-narrow.txt), [`review-full.txt`](../../tools/lanes/review-full.txt) | The prompts the driver puts in front of the reports. |
-| [`env-yield.sh`](../../tools/lanes/env-yield.sh), [`yield/cargo`](../../tools/lanes/yield/cargo), [`gate-yield.sh`](../../tools/lanes/gate-yield.sh) | Make builds and gates wait while someone is playing on the Mac. |
+| [`env-yield.sh`](../../tools/lanes/env-yield.sh), [`yield/cargo`](../../tools/lanes/yield/cargo) | Make a lane's builds wait while someone is playing on the Mac. The gate holds itself between its steps for the same reason. |
 | [`mk_review.py`](../../tools/lanes/mk_review.py) | Assembles a review prompt for a review the session starts by hand. |
 | [`sweep-objects.sh`](../../tools/lanes/sweep-objects.sh) | Deletes day-old debug objects from a build tree (they pile up by the hundred GiB). The landing script calls it. |
 | [`lane.md`](../../.claude/agents/lane.md), [`lane-reviewer.md`](../../.claude/agents/lane-reviewer.md) | The two agent definitions, tracked under `.claude/agents/` because a headless run is started with `claude --agent` from the main checkout. |
@@ -31,20 +31,50 @@ The env file sets seven things, each overridable from the environment before a s
 - `LANES_BRANCH` and `LANES_REMOTE`: what a lane starts from and lands on (`main`, `origin`).
 - `LANES_PLAY_PATTERN`: a process matching it means someone is playing (an installed copy of the controller or the emulator inside it).
 
+## What has to be there
+
+- The `claude` CLI, logged in, with the `sonnet`, `opus` and `fable` models (the lane, the review and the orchestrator).
+- The toolchain the hook needs: `cargo` with rustfmt and clippy, the `wasm32-unknown-unknown` target and `trunk` for the phone, `openspec`, `python3`, `zsh`. The e2e step adds Chrome, a matching chromedriver and a figure pack (the [e2e README](../../crates/e2e-tests/README.md) has all three).
+- The hook switched on in the main checkout: `git config core.hooksPath .githooks`. Landing means pushing through it.
+- A lane worktree. The Mac has three (`lane-a`, `lane-b`, `lane-c` under `~/workspace/guac-lanes/`); a new one is `git worktree add ~/workspace/guac-lanes/lane-d main`. A worktree is free when `git -C <it> status --short` is empty and no driver listed by `pgrep -fl lanes/drive` names it. The gate builds the phone bundle in a worktree that has none, since the server embeds it and nothing compiles without one.
+
 ## Launching one
 
-1. Pick a worktree nobody is in and branch it from the working branch: `git -C ~/workspace/guac-lanes/lane-a checkout -b <slug> main`.
-2. Write the lane's prompt to `~/workspace/guacamole-research/<slug>/prompt.txt`. It names the worktree, the branch and its base, the lane's own folder, the box (by id, in its task list), the lane's id block for boxes it has to split, anything lane-specific and the commit trailer. It starts by telling the lane to read the standing rules.
-3. Run it in the background, from the main checkout:
+1. Pick a free worktree and branch it from the working branch: `git -C ~/workspace/guac-lanes/lane-a checkout -b <slug> main`.
+2. Write the lane's prompt to `~/workspace/guacamole-research/<slug>/prompt.txt`, on this skeleton:
 
 ```
-tools/lanes/drive.sh <slug> ~/workspace/guac-lanes/lane-a sonnet medium narrow \
-  ~/workspace/guacamole-research/<slug>/prompt.txt
+You are a lane on the Skylander Portal Controller. Read tools/lanes/standing.txt in the main
+checkout (<its path>) first: its rules bind you.
+
+WORKTREE: <path>, branch <slug>, from main at <short hash>. Work only there.
+YOUR FOLDER: <research root>/<slug> (scripts, logs and notes go here, by absolute path).
+YOUR BOX: <id> in openspec/changes/<change>/tasks.md, exactly as it reads. Read that change's
+proposal.md and design.md first, and openspec/config.yaml.
+YOUR ID BLOCK: <ten ids no other lane has, e.g. AX.30 to AX.39>, for a box you have to split or file.
+NO ENV FILE to start from: make the env.sh the standing rules describe before the first cargo.
+
+WHAT THE BOX IS FOR. <why, in a paragraph a newcomer follows>
+
+HOW TO DO IT. <what comes from where, what stays out, what to measure, the Verify restated,
+the mutations to aim, the docs to touch>
+
+COMMITS end with exactly:
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ```
 
-The arguments after the worktree are the lane's model and effort, the review (`none`, `narrow` or `full`), the prompt and (optionally, quoted) the gate steps. A lane that commits only docs and boxes takes `"lint"`.
+The trailer names the model that did the work (the review's prompt carries its own). The lane writes its own env file from the standing rules' recipe; a prompt names one to copy only when an earlier lane left a good one.
 
-4. Read `~/workspace/guacamole-research/<slug>/DRIVE.txt`. Its last line is the verdict. The reports are under `<slug>/headless/` and `<slug>-review/headless/`, one folder a run.
+3. Start it detached, from anywhere (the script's own path decides which checkout is main), and leave it:
+
+```
+nohup <main checkout>/tools/lanes/drive.sh <slug> ~/workspace/guac-lanes/lane-a sonnet medium narrow \
+  ~/workspace/guacamole-research/<slug>/prompt.txt "lint ws" > ~/workspace/guacamole-research/<slug>/drive.out 2>&1 &
+```
+
+The arguments after the worktree are the lane's model and effort (any the CLI takes; `sonnet medium` is the default choice), the review (`none`, `narrow` or `full`), the prompt and, quoted, the gate steps (all three when left out). A lane that commits only docs and boxes takes `"lint"`; one that touches no server, phone or e2e code takes `"lint ws"`. The review always runs on `opus`, at medium effort for `narrow` and high for `full`, and the orchestrator on `fable` at medium.
+
+4. Read `~/workspace/guacamole-research/<slug>/DRIVE.txt`. Its last line is the verdict: `LANDED`, `HELD` (the lane left its worktree dirty, a switch file asked for a stop, or the orchestrator found a reason not to land) or `FAILED` (a run didn't end clean). The reports are under `<slug>/headless/` and `<slug>-review/headless/`, one folder a run.
 
 At most two compile lanes run at once on the Mac, at `CARGO_BUILD_JOBS=4` under `nice`. The gate holds itself while the 1-minute load is over 32 or under 40 GiB is free.
 
@@ -54,15 +84,17 @@ All three are files in the lane's folder, checked at the moment they matter:
 
 - `HOLD`: the driver stops after the first gate. The session reviews and lands by hand. For a lane that changes behaviour other parts of the product share.
 - `NOGATE`: the driver stops before the first gate. The session reviews first and gates the review's tip itself.
-- `YIELD`: every `cargo` the lane starts waits while the file is there (the lane's env file ends by sourcing the yield script, which puts a waiting `cargo` first on its PATH).
+- `YIELD`: every `cargo` the lane starts waits while the file is there (the lane's env file ends by sourcing the yield script, which puts a waiting `cargo` first on its PATH), and the gate starts no next step.
 
-The yield shim also waits by itself while `LANES_PLAY_PATTERN` matches a running process, and the gate's own yield script (given the gate's pid and folder) does the same for a gate that is already running: it stops the gate's shell between steps and lets it go on a minute after play ends.
+Both waits also happen by themselves while `LANES_PLAY_PATTERN` matches a running process. A step or a build already running ends first: nothing is stopped mid-compile.
+
+By hand, after a `HOLD` or a `NOGATE`, the same three scripts the driver calls: the gate as `gate.sh <worktree> <lane's folder>/gate-<n> [steps]`, a review prompt from the review script (its usage line lists the seven arguments) fed to `agent.sh <slug>-review lane-reviewer opus <effort> <prompt file>`, and the landing as `land.sh <tip> <worktree>` from the main checkout once `main` here and on the remote agree.
 
 ## The gate
 
 - `lint`: `cargo fmt` for the workspace and the phone, clippy for the workspace, clippy again for the server and the e2e crate with `test-hooks` on, `openspec validate --all --strict`.
 - `ws`: `cargo test --workspace`.
-- `e2e`: the phone built at `BUILD_TOKEN=e2e-test`, then the product's mock suites one test at a time. The `ios_` suites (a Simulator) and the `live_` suites (a real RPCS3 on the HTPC) are left out by name.
+- `e2e`: the phone built at `BUILD_TOKEN=e2e-test`, then the product's mock suites one test at a time. The `ios_` suites (a Simulator) and the `live_` suites (a real RPCS3 on the HTPC) are left out by name, and so are three tests that fail on `main` already (the [backlog](../../openspec/backlog.md) names them; the gate's summary says so on every run).
 
 Every launcher the e2e starts is hidden (`SKYLANDER_TEST_HIDDEN=1`, see the [e2e README](../../crates/e2e-tests/README.md)), so a gate can run while the Mac is in use. The tour suite rewrites the tracked screenshots under `docs/assets/screens/`; the gate puts them back.
 
@@ -107,7 +139,7 @@ LANES_NOTES=~/workspace/guacamole-research/<slug>/NOTES-dryrun.md \
   sonnet medium narrow ~/workspace/guacamole-research/<slug>/prompt.txt "lint"
 ```
 
-Run from the stand-in's copy of the scripts, `LANES_MAIN` resolves to the stand-in, so the fast-forward and the hook's build happen there and the real checkout is never touched. The run ends with `LANDED lanes-dryrun at <tip>` in `DRIVE.txt` and the tip on the scratch remote. Afterwards merge `lanes-dryrun` into `main` if the box was real work, then remove the worktree, the bare repo and the branch.
+The lane's prompt names `lanes-dryrun` (not `main`) as the branch it starts from, and the stand-in as the main checkout whose standing rules it reads. Run from the stand-in's copy of the scripts, `LANES_MAIN` resolves to the stand-in, so the fast-forward and the hook's build happen there and the real checkout is never touched. The run ends with `LANDED lanes-dryrun at <tip>` in `DRIVE.txt` and the tip on the scratch remote. Afterwards merge `lanes-dryrun` into `main` if the box was real work, then remove the worktree, the bare repo and the branch.
 
 The first one ran on 2026-12-22 with AX.10 (the [research index](../research/giants-from-2.0.md)) as its box and landed in 12 minutes of wall time:
 
