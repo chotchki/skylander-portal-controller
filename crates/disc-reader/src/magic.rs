@@ -115,7 +115,7 @@ pub fn classify(head: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skylander_disc_formats::mpeg::builder::stream;
+    use skylander_disc_formats::mpeg::{Header, builder::stream};
 
     #[test]
     fn two_layer3_frames_in_step_are_game_and_a_lone_header_isnt() {
@@ -130,6 +130,17 @@ mod tests {
         assert_eq!(classify(&lone), None);
         lone.extend(b"text");
         assert_eq!(classify(&lone), None);
+        // A second header of another sample rate (48 kHz) isn't in step.
+        let mut other = stream(2, 0);
+        let second = stream(1, 0).len();
+        other[second + 2] ^= 0b0100;
+        assert!(
+            Header::decode(u32::from_be_bytes(
+                other[second..second + 4].try_into().unwrap()
+            ))
+            .is_ok()
+        );
+        assert_eq!(classify(&other), None);
         // A Layer I header isn't Layer III (a UTF-16 BOM decodes as one).
         assert_eq!(classify(b"\xff\xfe\x90\x00 and more bytes"), None);
     }

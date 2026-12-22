@@ -36,9 +36,9 @@ context: |
   HARD RULE: no game bytes in the repo, ever. No extracted assets or scripts, decrypted EBOOTs,
   decompiler or disassembler output, RPCS3 memory dumps, RSX captures, savestates or keys; they
   live outside the tree. Tests that need disc data are #[ignore]d and read the dump from a path in
-  .env.dev; fixtures are built in code at test time, never committed. The game-magic guard (it
-  comes across in AX) fails `cargo test --workspace` when a file in git's index or in unpushed
-  history starts with a game magic.
+  .env.dev; fixtures are built in code at test time, never committed. The game-magic guard
+  (crates/disc-reader/tests/no_game_bytes.rs) fails `cargo test --workspace` when a file in git's
+  index or in unpushed history starts with a game magic.
 
   chotchki's own data comes through every run unchanged. The disc dumps and the .sky pack under
   ~/Library/Application Support/rpcs3/ are read-only. A test or capture run starts RPCS3 in a HOME

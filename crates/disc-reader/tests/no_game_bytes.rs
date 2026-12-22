@@ -7,8 +7,8 @@
 //! them (it has no magic).
 //!
 //! It reads git, not the working tree: the index, because that's what the next
-//! commit holds, plus every blob reachable from HEAD or a local branch that no
-//! remote-tracking ref reaches yet, because that's what a push can send (a file
+//! commit holds, plus every blob reachable from HEAD, a local branch or a tag that
+//! no remote-tracking ref reaches yet, because that's what a push can send (a file
 //! committed and then deleted still ships with its commit). Every git call only
 //! reads; nothing fetches. A checkout with no remote-tracking refs (a detached
 //! CI one) has all of HEAD's history read, which for a shallow one is the one
@@ -121,8 +121,8 @@ fn git(repo: &Path, args: &[&str]) -> Vec<u8> {
 }
 
 /// `(object id, path)` for every regular file in the index, then for every blob
-/// HEAD or a local branch reaches and no remote-tracking ref does, each object
-/// once. Submodule gitlinks (mode 160000) and symlinks (120000) in the index
+/// HEAD, a local branch or a tag reaches and no remote-tracking ref does, each
+/// object once. Submodule gitlinks (mode 160000) and symlinks (120000) in the index
 /// hold no file bytes.
 fn blobs_to_check(repo: &Path) -> Vec<(String, String)> {
     let listing = git(repo, &["ls-files", "--stage", "-z"]);
@@ -149,9 +149,10 @@ fn blobs_to_check(repo: &Path) -> Vec<(String, String)> {
     if has_head {
         rev_list.push("HEAD");
     }
-    rev_list.extend(["--branches", "--not", "--remotes"]);
+    rev_list.extend(["--branches", "--tags", "--not", "--remotes"]);
     let history = git(repo, &rev_list);
-    // "<oid> <path>" per blob; a commit's line is its bare oid.
+    // "<oid> <path>" per blob; a commit's line is its bare oid, and an annotated
+    // tag's is "<oid> <name>", which `scan` passes over by its type.
     blobs.extend(
         String::from_utf8_lossy(&history)
             .lines()
@@ -183,11 +184,11 @@ fn scan(repo: &Path) -> Vec<(String, String)> {
         stdin.flush().unwrap();
         let mut header = String::new();
         stdout.read_line(&mut header).unwrap();
-        // "<oid> <type> <size>", or "<oid> missing" (an intent-to-add entry)
-        // with no body after it.
+        // "<oid> <type> <size>", or "<oid> missing": what can't be read can't be
+        // passed.
         let mut fields = header.split_whitespace().skip(1);
         let (Some(kind), Some(size)) = (fields.next(), fields.next()) else {
-            continue;
+            panic!("git can't read {path}: {}", header.trim());
         };
         let size: u64 = size.parse().unwrap();
         // Only the head decides; the rest is drained unread.
@@ -215,7 +216,8 @@ fn scan(repo: &Path) -> Vec<(String, String)> {
             findings.push((path, what));
         }
     }
-    drop(stdin);
+    // Both pipes: git blocked on a full stdout would never exit.
+    drop((stdin, stdout));
     assert!(child.wait().unwrap().success(), "git cat-file failed");
     findings
 }
@@ -441,6 +443,8 @@ fn flags_the_extracts_bare_mpeg_audio() {
 #[test]
 fn flags_a_big_endian_ppc64_elf() {
     let repo = repo_with(&[("EBOOT.elf", elf(2, 2, EM_PPC64))]);
+    // Marked executable, as a real one may be: mode 100755 is read too.
+    git(repo.path(), &["update-index", "--chmod=+x", "EBOOT.elf"]);
     let findings = scan(repo.path());
     assert_eq!(paths(&findings), ["EBOOT.elf"]);
     assert!(findings[0].1.contains("PPC64"), "{findings:?}");
@@ -593,28 +597,64 @@ fn reads_a_shallow_detached_checkout_with_no_remote_refs() {
     }
 }
 
-/// The pre-push hook of a linked worktree hands its tests `GIT_DIR`. Runs the
-/// index test again in a child that has it, naming a decoy repo.
+/// Every file under `dir` with its bytes, sorted.
+fn tree(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push((path.clone(), fs::read(&path).unwrap()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// The pre-push hook of a linked worktree hands its tests `GIT_DIR`, and
+/// `git --work-tree` adds `GIT_WORK_TREE`. Runs two tests again in a child that
+/// has one of the variables `git_in` drops, naming a decoy repo: they pass and
+/// the decoy isn't written to.
 #[test]
 fn a_hooks_git_dir_doesnt_turn_the_guard_elsewhere() {
     let decoy = repo_with(&[("README.md", b"hi\n".to_vec())]);
-    let index = fs::read(decoy.path().join(".git/index")).unwrap();
-    let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "flags_every_sample_in_the_index"])
-        .env("GIT_DIR", decoy.path().join(".git"))
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{said}");
-    assert!(said.contains("1 passed"), "{said}");
-    assert_eq!(fs::read(decoy.path().join(".git/index")).unwrap(), index);
+    let before = tree(decoy.path());
+    let git_dir = decoy.path().join(".git");
+    for (var, value) in [
+        ("GIT_DIR", git_dir.clone()),
+        ("GIT_WORK_TREE", decoy.path().to_path_buf()),
+        ("GIT_COMMON_DIR", git_dir.clone()),
+        ("GIT_INDEX_FILE", git_dir.join("index")),
+        ("GIT_OBJECT_DIRECTORY", git_dir.join("objects")),
+        ("GIT_NAMESPACE", "elsewhere".into()),
+    ] {
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "flags_every_sample_in_the_index",
+                "reads_a_shallow_detached_checkout_with_no_remote_refs",
+            ])
+            .env(var, value)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{var}: {said}");
+        assert!(said.contains("2 passed"), "{var}: {said}");
+        assert!(tree(decoy.path()) == before, "{var}: the decoy changed");
+    }
 }
 
 #[test]
 fn flags_nested_gzip() {
-    let repo = repo_with(&[("x.gz.gz", gzip(&gzip(&starting_with(b"FSB5"))))]);
+    let twice = gzip(&gzip(&starting_with(b"FSB5")));
+    // Three deep is as far as it looks.
+    let repo = repo_with(&[("x.gz.gz", twice.clone()), ("x.gz.gz.gz", gzip(&twice))]);
     let findings = scan(repo.path());
-    assert_eq!(paths(&findings), ["x.gz.gz"]);
+    assert_eq!(paths(&findings), ["x.gz.gz", "x.gz.gz.gz"]);
     assert_eq!(findings[0].1, "gzip of a gzip of a FMOD sound bank");
 }
 
@@ -692,6 +732,49 @@ fn flags_a_blob_only_a_detached_head_reaches() {
     git(repo.path(), &["rm", "-q", "x.bik"]);
     commit(repo.path(), "B");
     assert_eq!(paths(&scan(repo.path())), ["x.bik"]);
+}
+
+#[test]
+fn flags_a_blob_only_a_tag_reaches() {
+    // No branch has it any more, but `git push origin v1` would send it. One
+    // tag of each kind: an annotated one is an object of its own in the walk.
+    for tag in [
+        &["tag", "v1"][..],
+        &[
+            "-c",
+            "user.name=guard",
+            "-c",
+            "user.email=guard@example.invalid",
+            "-c",
+            "tag.gpgsign=false",
+            "tag",
+            "-a",
+            "-m",
+            "v1",
+            "v1",
+        ],
+    ] {
+        let repo = repo_with(&[("README.md", b"hi\n".to_vec())]);
+        commit(repo.path(), "base");
+        fs::write(repo.path().join("x.bik"), starting_with(b"BIKi")).unwrap();
+        git(repo.path(), &["add", "x.bik"]);
+        commit(repo.path(), "A");
+        git(repo.path(), tag);
+        git(repo.path(), &["reset", "-q", "--hard", "HEAD~1"]);
+        assert_eq!(paths(&scan(repo.path())), ["x.bik"], "{tag:?}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "git can't read lost.arc")]
+fn an_object_git_cant_read_isnt_passed() {
+    let repo = repo_with(&[("README.md", b"hi\n".to_vec())]);
+    let nowhere = format!("100644,{},lost.arc", "1".repeat(40));
+    git(
+        repo.path(),
+        &["update-index", "--add", "--cacheinfo", &nowhere],
+    );
+    scan(repo.path());
 }
 
 #[test]
