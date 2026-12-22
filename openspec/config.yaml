@@ -78,29 +78,55 @@ context: |
 
 rules:
   proposal:
-    - Open with how the change keeps the invariant (what goes into or comes out of the emulator, or what is packaged), in one or two sentences
-    - Under Impact, name the doc that owns the subsystem (a CLAUDE.md section, SPEC.md or a docs/*.md), or say that none does
-    - Say its release reach. A v* tag publishes one GitHub release (the Windows zip + MSI, the signed, notarized macOS dmg and an unsigned macOS tarball that carries no emulator); tags are numeric only and a pushed tag is never deleted, so a bad release is fixed forward with a patch release
-    - A change that reads the disc names the serial(s) it reads and what it keeps of them, where (always outside the tree)
+    - Open with how the change keeps the invariant (what goes into or comes out
+      of the emulator, or what is packaged), in one or two sentences
+    - Under Impact, name the doc that owns the subsystem (a CLAUDE.md section,
+      SPEC.md or a docs/*.md), or say that none does
+    - Say its release reach. A v* tag publishes one GitHub release (the Windows
+      zip + MSI, the signed, notarized macOS dmg and an unsigned macOS tarball
+      that carries no emulator); tags are numeric only and a pushed tag is never
+      deleted, so a bad release is fixed forward with a patch release
+    - A change that reads the disc names the serial(s) it reads and what it
+      keeps of them, where (always outside the tree)
   specs:
-    - Requirements describe observable behavior (what the phone shows and sends, what the TV shows, what a figure's data becomes, what the game does as seen in the emulator), never internal type or function names
+    - Requirements describe observable behavior (what the phone shows and sends,
+      what the TV shows, what a figure's data becomes, what the game does as
+      seen in the emulator), never internal type or function names
   tasks:
-    - Number tasks <ID>.<N> under one "## <ID>. <title>" group, where <ID> is the change name's id prefix in uppercase
-    - <ID>.0 is the phase exit and says so - every box ticked, .githooks/pre-push green (fmt, check, clippy -D warnings, test --workspace), any e2e or #[ignore]d live lane the change touches run by hand on named hardware, the owning doc updated
-    - Unit tests ship in the same task as the code they cover, never in a trailing "add tests" task
-    - A change to rpcs3-patches/ updates the loopback fake that pins its wire behavior in the same task
-    - End with a docs task (the owning doc, plus CLAUDE.md when a convention moved) and, for anything that ships, a release task (a v* tag, only on chotchki's word)
+    - Number tasks <ID>.<N> under one "## <ID>. <title>" group, where <ID> is
+      the change name's id prefix in uppercase
+    - <ID>.0 is the phase exit and says so - every box ticked,
+      .githooks/pre-push green (fmt, check, clippy -D warnings, test
+      --workspace), any e2e or #[ignore]d live lane the change touches run by hand on named hardware, the owning doc updated
+    - Unit tests ship in the same task as the code they cover, never in a
+      trailing "add tests" task
+    - A change to rpcs3-patches/ updates the loopback fake that pins its wire
+      behavior in the same task
+    - End with a docs task (the owning doc, plus CLAUDE.md when a convention
+      moved) and, for anything that ships, a release task (a v* tag, only on
+      chotchki's word)
 
 operations:
   apply:
     guidance:
-      - Tick each box the moment its work is done, not in batches - chotchki watches tasks.md live
-      - When a box can't be finished, split it - tick what shipped and add a new unchecked box for what's left; partial or expanded work never goes undocumented
-      - Run full suites unpiped into a file and read the file (piping cargo into tail masks its exit code and truncates the log)
-      - Keep cargo fmt and cargo clippy --workspace --all-targets -D warnings at zero (.githooks/pre-push runs both, plus check and test)
+      - Tick each box the moment its work is done, not in batches - chotchki
+        watches tasks.md live
+      - When a box can't be finished, split it - tick what shipped and add a new
+        unchecked box for what's left; partial or expanded work never goes
+        undocumented
+      - Run full suites unpiped into a file and read the file (piping cargo into
+        tail masks its exit code and truncates the log)
+      - Keep cargo fmt and cargo clippy --workspace --all-targets -D warnings at
+        zero (.githooks/pre-push runs both, plus check and test)
       - A test that drives the real patched RPCS3 or reads a disc dump is #[ignore]d and runs on hardware; the box says which machine ran it (the HTPC or the Mac)
   archive:
     guidance:
-      - Archive only once the change has reached its users - in a v* release if it touches what ships, on main if it is CI-, test-, research- or tooling-only - because archived always reads as released; a landed-but-unreleased change stays in openspec/changes/ with every box ticked
-      - Archive only when the exit criterion holds (<ID>.0); open boxes get split or descoped to openspec/backlog.md first
+      - Archive only once the change has reached its users - in a v* release if
+        it touches what ships, on main if it is CI-, test-, research- or
+        tooling-only - because archived always reads as released; a
+        landed-but-unreleased change stays in openspec/changes/ with every box
+        ticked
+      - Archive only when the exit criterion holds (<ID>.0); open boxes get
+        split or descoped to openspec/backlog.md first
       - Sync any delta specs into openspec/specs/ before moving the folder
+skillsScope: project

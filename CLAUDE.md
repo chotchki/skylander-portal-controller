@@ -1,10 +1,20 @@
 # Skylander Portal Controller — Working Notes
 
-Compact reference for this project. SPEC.md is the authoritative long-form requirements + Q&A log. PLAN.md tracks execution, new tasks should always be numbered and have a checkbox so it is traceable.
+Compact reference for this project. [SPEC.md](SPEC.md) is the authoritative long-form requirements + Q&A log. Execution is tracked in **OpenSpec** (since 2026-12-22): each phase is a change at `openspec/changes/<id>-<slug>/` and its task list is the plan — tasks are numbered `<ID>.<N>` with a checkbox so they're traceable, and get ticked live as the work lands. Unphased work lives in [`openspec/backlog.md`](openspec/backlog.md); id allocation, task numbering, the specs policy and the 1.x track's invariant live in [`openspec/config.yaml`](openspec/config.yaml) (read it before proposing). [`PLAN_ARCHIVE.md`](PLAN_ARCHIVE.md) is the frozen pre-OpenSpec record.
 
 ## What it does
 
 A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Skylanders portal from a phone/iPad over Wi-Fi. Launched from Steam Big Picture. Shows a QR code on the TV → phone connects → pick a game → portal-control view with the family's figure collection.
+
+## Non-goals
+
+- **No native reimplementation of the games, whole or a subsystem at a time.** The game's own code, running in RPCS3, makes every gameplay and rendering decision; a change here alters what goes into the emulator, what is read out of it, or how it is packaged ([`openspec/config.yaml`](openspec/config.yaml), the invariant).
+- No bundling of `.sky` files or game backups (piracy). The patched RPCS3 *itself* IS bundled — GPL, source public — per the v1 distribution model (16.9.0b): Windows today, macOS via Phase U.
+- No Linux support — production targets are Windows + macOS.
+- No user-entered figure names.
+- No audio (text-only Kaos to dodge copyright).
+- No live wiki scraping at runtime — data is committed to the repo.
+- **No AXUIElement macOS driver** (ex-Phase 12) — IPC to the patched RPCS3 supersedes it.
 
 ## Tech stack (committed)
 
@@ -246,5 +256,6 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 ## See also
 
 - `SPEC.md` — authoritative long-form spec + full Q&A history with decision rationale.
-- `PLAN.md` — current execution plan (research-first, phased).
+- `openspec/` — execution: `changes/<id>-<slug>/` per phase, [`backlog.md`](openspec/backlog.md) for unphased work, [`config.yaml`](openspec/config.yaml) for the conventions.
+- [`PLAN_ARCHIVE.md`](PLAN_ARCHIVE.md) — the frozen pre-OpenSpec plan (phases closed before the 2026-12-22 move).
 - `docs/aesthetic/` — UI reference images.

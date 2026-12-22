@@ -79,8 +79,13 @@ Thumbs.db
 # Re-generate locally with `cargo run -p skylander-wiki-scrape` if you need
 # the higher-resolution assets.
 /data/images/**/hero.png
-.claude/plan-bridge-state.json
-.claude/plan-bridge-state.json.lock
+# Claude Code's machine-local state: settings, worktrees, locks, and the skills
+# that `openspec init` regenerates (it writes them under .agents/ too). The lane
+# agent definitions under .claude/agents/ are the exception: they are tracked,
+# because tools/lanes/agent.sh runs `claude --agent` from this checkout (openspec AX).
+.claude/*
+!.claude/agents/
+.agents/
 
 # Recorder scratch capture frames — refs/ is the committed reference set, raw/ is throwaway
 tools/playthrough/assets/screens/raw/
