@@ -3,7 +3,62 @@
 ## AZ. The emulator test harness (dev-only, on AY's pin)
 
 - [ ] AZ.0 Phase exit: every box below ticked; [`.githooks/pre-push`](../../../.githooks/pre-push) green with the harness's fakes in `cargo test --workspace`; the live tests of AZ.8 and the product test of AZ.9 passed on the Mac, each run recorded with its build; `git grep -n -E '0x[0-9A-Fa-f]{6,}' -- tools/emu-harness rpcs3-patches/harness` shows no address into the game; the release workflow's patch glob still matches the eight product patches and nothing under `harness/`; the harness doc and [CLAUDE.md](../../../CLAUDE.md) updated (AZ.10).
-- [ ] AZ.1 Measure what carries. In a scratch clone outside the repo, on AY's pin with P1 to P8 applied: apply 2.0's O3, O4 and O5 (`git show 2.0:rpcs3-patches/oracle/<patch>`) one at a time. Verify: the box records, per patch, the hunks that applied, the hunks that failed and in which emulator file, and the call for each (carried with rework, or rewritten against the same verbs); and whether H3 is in, judged against the figure research's first question (can the screen and the portal traffic alone say what the game did with a figure).
+- [x] AZ.1 Measure what carries. In a scratch clone outside the repo, on AY's pin with P1 to P8 applied: apply 2.0's O3, O4 and O5 (`git show 2.0:rpcs3-patches/oracle/<patch>`) one at a time. Verify: the box records, per patch, the hunks that applied, the hunks that failed and in which emulator file, and the call for each (carried with rework, or rewritten against the same verbs); and whether H3 is in, judged against the figure research's first question (can the screen and the portal traffic alone say what the game did with a figure).
+  - 2026-12-22, measured with `git apply` and `git am --3way` in a scratch clone of AY.2's (`ay2` at `b7b049d55`, tree `37670cc58e`, confirmed first). Nothing compiled, no emulator run, `vendor/rpcs3` untouched. Folder: `~/workspace/guacamole-research/az-1-what-carries/`: `scripts/measure.sh` reruns every apply and count below into `logs/measure.log`, `patches/` holds 2.0's files.
+  - **Baseline:** O3, O4 and O5 go on clean with `git am --3way` over the old pin's twin with the old P1-P8 (AY.2's `old-series` branch), so every failure below comes from the bump or the rebase.
+  - **Bases:** O3 on `ay2`. O4 on `ay2` plus O3 as far as it went (its third `RSXThread.cpp` hunk left out, the rest merged). O5 on that plus O4 (3-way). Per hunk is strict `git apply` (no fuzz), and `apply --check` refuses all three.
+
+    | Patch, file | Hunk (its `@@` old start) | Strict apply | 3-way | Under it |
+    |---|---|---|---|---|
+    | O3 `Emu/Io/Skylander.cpp` | 19 (include) | rejected | merged | AY.2's P1 compile fix rewrote the include comment in its context |
+    | | 35 (`string_view`, externs) | rejected | merged | upstream `733c3dd75` put `skylander_crc16` beside `g_skyportal`, and AY.2's P1 kept both |
+    | | 472 (the handlers) | offset 42 | merged | |
+    | | 639 (dispatch) | offset 48 | merged | |
+    | O3 `Emu/RSX/RSXThread.cpp` | 42 (`PAUSE_AT` target) | offset 1 | merged | |
+    | | 833 (target reset) | rejected | merged, right place | `9b8741003`, `aed366771` |
+    | | 2716 (the pause check) | rejected | **conflict**, git offers it inside `flush_guest_data` | the flip path left the file: `aed366771`, `295e9a0c4`, `0a9ee4014`, `ccf2615c6` |
+    | O4 `Emu/Cell/Modules/cellPad.cpp` | 8 | clean | merged | |
+    | | 352, 370, 418, 512, 566 | all five at offset -20 | merged | `e61d5eaf0` moved `clear_pad_buffer` out of the file |
+    | O4 `Emu/Io/Skylander.cpp` | 37 (`<vector>`) | clean | merged | |
+    | | 49 (externs) | rejected | merged | `733c3dd75` and AY.2's P1, as O3's hunk 35 |
+    | | 645 (the handlers), 812 (dispatch) | offsets 47, 53 | merged | |
+    | O5 `Emu/Cell/Modules/cellPad.cpp` | 11 | clean | merged | |
+    | | 580 (the recorder) | offset -20 | merged | |
+    | O5 `Emu/Io/Skylander.cpp` | 37 (`<utility>`) | clean | merged | |
+    | | 56 (externs) | rejected | merged | as O4's hunk 49 |
+    | | 774 (the handlers), 941 (dispatch) | offsets 47, 53 | merged | |
+
+  - **Merged isn't compiled** (read from the headers): upstream made `int_flip_index` private and moved it to `display_engine`, so the merged tree has 6 reads of `r->int_flip_index` that can't compile (O3: 3 in `Skylander.cpp`; O4: 2 and O5: 1 in `cellPad.cpp`). Each becomes `r->display_ctrl().get_flip_index()`, as AY.2 did for P1, and `display_ctrl()` isn't `const`, so three `const rsx::thread*` locals lose their `const` (O4: 2, O5: 1). A compile may find more.
+  - **The calls:**
+    - **O3 → H1: carried with rework.** The verbs' logic stands. The pause check moves into `display_engine::flip` (`Emu/RSX/Core/RSXDisplayEngine.cpp`, beside the `m_pause_after_x_flips` count it sat beside before) with the global's `extern`, plus the 3 counter reads. The conflict is one hunk that has a named new home.
+    - **O4 → H2: carried with rework.** Every hunk merges; 2 counter reads and 2 `const`s.
+    - **O5 → H3: not carried (H3 is out, below).** If it comes back: carried with rework (every hunk merges; 1 counter read, 1 `const`). It uses helpers O4 defines, so it sits on H2.
+    - H1's commit cites O3 and H2's cites O4 as its history.
+  - **Beyond the portal device**, commits in `e382867515..717274790b` (`logs/touched-files.log`, `logs/window-commits.log`):
+    - O3, RSX thread: `RSXThread.cpp` 63 commits, +768 -2357 (the table's flip-path move).
+    - O3 `SCREENSHOT`: the flag is consumed in `VKPresent.cpp` (17 commits), same exchange and `take_screenshot` call. The paused re-present goes through `rsx::set_native_ui_flip`, which now calls `display_ctrl().request_native_ui_flip()`; it flips only when the overlay manager exists (setting `Render native user interface`, default on; the old pin spelled it `Use native user interface`, so a config template needs the new name).
+    - O3 `SAVESTATE`: copies the `gw_savestate` block of `gs_frame.cpp` (2 commits), which is the same at both pins. `System.cpp` 15 commits and `savestate_utils.cpp` 13 sit under it, so only a run says it still works (AZ.8).
+    - O3 `RSXCAP`: sets the flag `thread::on_frame_end` still reads. `Capture/rsx_capture.cpp` 3 commits.
+    - O4, O5: `cellPad.cpp` 1 commit (`e61d5eaf0`). `pad_thread.cpp` (5) is used through `get_pad_thread` and not patched.
+  - **Stays out:** O6 (the pointer-chain follower, 468 added lines, not applied). O1 and O2 are in the pin: their upstream twins `1bfc2c4af6` and `4c2afb24c6` are ancestors of `717274790b` with `patch-id`s equal to the patches'. No hunk of O3, O4 or O5 names a game's address, structure or value: `WATCH`'s addresses come from the client, the pad words are the PS3's own, and the one mention of Giants is a comment in O3 about an observed run, which H1 drops. 2.0's `rpcs3-patches/oracle/apply.sh` wants P1-P8 at HEAD by subject, refuses `vendor/rpcs3` and normalises CRLF in touched files (none of the three patched files has any on `ay2`).
+  - **The gate today:** `GUAC_ORACLE`, exactly `1`, read with `getenv` once and cached, in two places (`sky_oracle_gate` in `Skylander.cpp`, `oracle_pad_gate` in `cellPad.cpp`). All 11 verbs are behind it: one dispatch branch, `else if (sky_oracle_gate() && ...)`, after every product verb, falling through to `ERR unknown_cmd`. With it off the `cellPad` hooks return early. **To change:** the name to `SKYLANDER_HARNESS` in both places (one shared definition is better than two copies), and the `Oracle:` log line and comments.
+  - **Verb grammar**, from the patch text. A request is one line, fields split on single spaces; a reply is one line, `OK…` or `ERR <reason>`. "Flip" is the counter `STATE` reports. O3's verbs other than `PAUSE_AT` ignore an argument.
+
+    | Request | `OK` reply | `ERR` reasons |
+    |---|---|---|
+    | `PAUSE_AT <flip>` (decimal, 1-19 digits, not 0) | `OK` | `bad_flip`, `no_renderer`, `past` (not ahead of the counter) |
+    | `RESUME` | `OK`, once it ran | `not_paused` |
+    | `RSXCAP` | `OK` (writes `captures/<title>_<time>_capture.rrc.gz`, then pauses) | `no_renderer`, `busy` |
+    | `SCREENSHOT` | `OK flip=<n>` (writes `screenshots/<title>/…png`) | `no_renderer`, `busy`, `timeout` (no present in 5 s) |
+    | `SAVESTATE` | `OK`, meaning asked for; the client sends `RECONNECT` after | `not_running` (neither running nor paused) |
+    | `PAD <port> <flip> <d1> <d2> <lx> <ly> <rx> <ry>` (port 0-1; `d1`, `d2` hex to `ff`; axes 0-255, 128 centred) | `OK` (held from that flip to the port's next entry) | `bad_args` (not 8 fields), `bad_port`, `bad_flip`, `bad_button`, `bad_axis`, `no_renderer`, `past`, `full` (65,536 entries a port) |
+    | `PAD_CLEAR` | `OK` | `bad_args` (any argument) |
+    | `PAD_STATE <port> [<flip>]` | `OK flip=<n> reads=<k> differ=<m> d1=<2 hex> d2=<2 hex> lx=<n> ly=<n> rx=<n> ry=<n>` | `bad_args`, `bad_port`, `bad_flip`, `no_read` (4,096 flips kept) |
+    | `WATCH <frames> <port> <addr> <len> [<addr> <len> …]` (frames 1-1,048,576; port 0-6; address hex; 64 ranges, 16,384 bytes a record, 16 MiB a ring) | `OK bytes=<b> frames=<n> port=<p>` | `bad_args`, `bad_frames`, `bad_port`, `bad_range`, `too_big`, `no_renderer`, `unmapped` |
+    | `WATCH_READ [<first> <count>]` (paused only) | `OK held=<h> total=<t> bytes=<b> frames=<n> armed=<flip> port=<p>`, or `OK first=<i> count=<k> data=<hex>` (each record four big-endian u64s, flip, host µs, unreadable mask, read index, then the ranges; 32 KiB a reply) | `bad_args`, `not_paused`, `no_watch`, `bad_index`, `bad_count` |
+    | `WATCH_CLEAR` | `OK` | `bad_args` |
+
+  - **H3: out for now.** A judgment from the patches and the notes, nothing was run. P4's `PE` lines carry a command name and nothing else (no slot, block or bytes) `STATE` is emulator liveness and `STATUS` is what the emulator's portal holds, so the traffic says the game read or wrote the portal, not which character it took the figure for. The paused screenshot is what answers accepted, refused, wrong character or wrong variant, and the figure research's question is about where the screen settles. The recorder wouldn't add an answer by itself: it returns raw bytes at addresses someone has to find for each game (kept outside the tree), and for a settled state AZ.7's paused PINE read fetches the same bytes with no patch. What it alone does is keep every frame without pausing. **What brings it back:** AZ.8 or AZ.9 (or the creator measurement) meets a verdict the paused screen can't give (AZ.9's swapped-figure run passing when it should fail is the first place it would show, or two variants drawing inside the FLIP bound) AND the fact that would decide it changes between pauses, so a paused PINE read misses it. Cost isn't the reason: it's the cheapest of the three to carry.
 - [ ] AZ.2 H1, capture and control: `PAUSE_AT`, `RESUME`, `SCREENSHOT`, `SAVESTATE`, `RSXCAP` behind `SKYLANDER_HARNESS=1`, as `rpcs3-patches/harness/0001`. The series' apply script refuses `vendor/rpcs3` and requires P1 to P8 at HEAD, and its build script builds in a clone outside the repo and refuses any git work tree as an install target. With it: the verb codec, the client and the fake server for these five verbs. Verify: the codec's unit tests and the fake's suite run in `cargo test`; without the variable every verb answers `ERR unknown_cmd` (a case in the fake and a live case in AZ.8); the emulator builds on the Mac with H1 applied.
 - [ ] AZ.3 H2, frame-locked pads: `PAD`, `PAD_CLEAR`, `PAD_STATE` on pads 0 and 1, as `harness/0002`, with the pad-script format (buttons by position, sticks, a frame number a line) and its loader. Verify: the pad codec's unit tests and the pad fake's suite in `cargo test` (a script loaded, read back and cleared; a malformed line refused with its line number); the emulator builds with H1 and H2.
 - [ ] AZ.4 H3, the recorder, or its strike. If AZ.1 kept it: `WATCH`, `WATCH_READ`, `WATCH_CLEAR` as `harness/0003` with its codec, a ring reader and a fake, and no decoder of any game structure. If AZ.1 dropped it, this box is struck through with AZ.1's reason. Verify (if kept): the fake's suite in `cargo test`; `git grep` finds no game structure name under `tools/emu-harness/src/watch*`.
