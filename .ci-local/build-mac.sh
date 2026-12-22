@@ -14,6 +14,15 @@
 # Prereqs: Homebrew + Xcode command line tools. Everything else is installed
 # here. Targets the same arm64 macOS the CI's build-macos job uses.
 #
+# Env keys (all optional):
+#   RPCS3_NO_SYSTEM_CHANGES=1  no brew install/link/unlink, no ln into Homebrew:
+#                              check read-only what those steps would arrange,
+#                              print it, build with the machine as it is.
+#   RPCS3_BUILD_JOBS=N         compile jobs (default: the build tool's own count).
+#   RPCS3_SMOKE_HOME=DIR       HOME for the final --version run (default: a fresh
+#                              temp dir, never the real HOME).
+#   CCACHE_DIR=DIR             default /tmp/ccache_dir.
+#
 # Usage: .ci-local/build-mac.sh   (usually invoked via ../build-rpcs3.sh)
 set -euo pipefail
 
@@ -33,6 +42,25 @@ BREW="$(brew --prefix)"
 
 # Pin matches CI (.github/workflows/rpcs3-patched.yml build-macos).
 LLVM_VER=21
+
+# Anything but unset/0/1 stops here: a typo must not fall through to the
+# steps that change the machine.
+NO_SYSTEM_CHANGES="${RPCS3_NO_SYSTEM_CHANGES:-0}"
+case "$NO_SYSTEM_CHANGES" in
+  0|1) ;;
+  *) echo "RPCS3_NO_SYSTEM_CHANGES must be 0 or 1 (got '$NO_SYSTEM_CHANGES')" >&2; exit 1 ;;
+esac
+
+BUILD_JOBS="${RPCS3_BUILD_JOBS:-}"
+case "$BUILD_JOBS" in
+  '') ;;
+  *[!0-9]*|0*) echo "RPCS3_BUILD_JOBS must be a positive integer (got '$BUILD_JOBS')" >&2; exit 1 ;;
+  *) export CMAKE_BUILD_PARALLEL_LEVEL="$BUILD_JOBS" ;;   # nested cmake builds too
+esac
+
+FORMULAE="cmake ninja nasm ccache llvm@${LLVM_VER} googletest opencv@4 sdl3
+  vulkan-headers vulkan-loader molten-vk
+  qtbase qtsvg qtmultimedia qtdeclarative qtimageformats qttools"
 
 # ---- submodules -------------------------------------------------------------
 # Pull every 3rdparty submodule EXCEPT the ones we satisfy from Homebrew
@@ -57,37 +85,85 @@ fi
 
 # ---- Homebrew deps ----------------------------------------------------------
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1
-echo "==> installing build deps via Homebrew"
-brew install -f --overwrite --quiet \
-  cmake ninja nasm ccache "llvm@${LLVM_VER}" googletest \
-  opencv@4 sdl3 vulkan-headers vulkan-loader molten-vk \
-  qtbase qtsvg qtmultimedia qtdeclarative qtimageformats qttools
 
-# Homebrew ships Qt as split kegs (qtbase/qtsvg/qtmultimedia/...). The
-# monolithic `qt` formula, if present, owns conflicting symlinks; and the split
-# kegs may be only partially linked. RPCS3's find_package(Qt6 COMPONENTS ...)
-# resolves sub-components as *siblings of Qt6_DIR* with NO_DEFAULT_PATH, so
-# every component's cmake config must co-locate in $BREW/lib/cmake. Unlink the
-# umbrella and force-link the split formulae to guarantee that.
-echo "==> reconciling Homebrew Qt (split-keg layout)"
-brew unlink qt 2>/dev/null || true
-for f in qtbase qtsvg qtmultimedia qtdeclarative qtimageformats qttools; do
-  brew link --overwrite --force "$f" >/dev/null 2>&1 || true
-done
+# Reads only. One "differs:" line per thing the install/link steps would change.
+check_system() {
+  local differs=0 f v m link want got
+  note() { echo "    differs: $*"; differs=$((differs + 1)); }
+  echo "==> RPCS3_NO_SYSTEM_CHANGES=1: checking Homebrew, changing nothing"
+  for f in $FORMULAE; do
+    v="$(brew list --versions "$f" 2>/dev/null || true)"
+    if [ -n "$v" ]; then echo "    present: $v"; else note "$f is not installed (would brew install)"; fi
+  done
+  v="$(brew list --versions qt 2>/dev/null || true)"
+  if [ -n "$v" ] && [ -e "$BREW/var/homebrew/linked/qt" ]; then
+    note "umbrella $v is linked (would unlink)"
+  fi
+  for f in qtbase qtsvg qtmultimedia qtdeclarative qtimageformats qttools; do
+    [ -e "$BREW/var/homebrew/linked/$f" ] || note "$f is not linked (would link)"
+  done
+  for m in Core Gui Widgets Concurrent Multimedia MultimediaWidgets Svg SvgWidgets; do
+    if [ -f "$BREW/lib/cmake/Qt6$m/Qt6${m}Config.cmake" ]; then
+      echo "    Qt6$m resolves in $BREW/lib/cmake"
+    else
+      note "Qt6${m}Config.cmake is not in $BREW/lib/cmake"
+    fi
+  done
+  for f in protobuf ffmpeg fmt; do
+    if [ -e "$BREW/var/homebrew/linked/$f" ]; then
+      note "$f is linked (would unlink; its headers can shadow the vendored copy)"
+    else
+      echo "    not linked: $f"
+    fi
+  done
+  link="$BREW/opt/molten-vk/lib/libvulkan.dylib"
+  want="$BREW/opt/vulkan-loader/lib/libvulkan.dylib"
+  got="$(readlink "$link" 2>/dev/null || true)"
+  if [ "$got" = "$want" ] && [ -e "$link" ]; then
+    echo "    libvulkan link present: $link -> $got"
+  else
+    note "$link is not a link to $want (found: ${got:-nothing}; would ln -sf)"
+  fi
+  echo "==> system check: $differs difference(s)"
+}
 
-# RPCS3 vendors protobuf/ffmpeg/fmt and compiles its pre-generated *.pb.h
-# gencode against the vendored protobuf. Homebrew's newer protobuf headers leak
-# in via $BREW/include (ahead of the vendored copy) and break the build with
-# "incompatible Protobuf C++ gencode". Unlink them so the vendored copies win
-# (mirrors upstream build-mac.sh, which uses USE_SYSTEM_FFMPEG=OFF too).
-echo "==> unlinking brew protobuf/ffmpeg/fmt (RPCS3 uses its vendored copies)"
-brew unlink protobuf ffmpeg fmt >/dev/null 2>&1 || true
+install_system_deps() {
+  echo "==> installing build deps via Homebrew"
+  # shellcheck disable=SC2086  # word splitting is the point
+  brew install -f --overwrite --quiet $FORMULAE
 
-# RPCS3's Vulkan detection points at MoltenVK (VULKAN_SDK) but loads the real
-# loader's libvulkan.dylib; upstream symlinks it into the MoltenVK keg.
-echo "==> linking libvulkan into the MoltenVK keg"
-ln -sf "$BREW/opt/vulkan-loader/lib/libvulkan.dylib" \
-       "$BREW/opt/molten-vk/lib/libvulkan.dylib"
+  # Homebrew ships Qt as split kegs (qtbase/qtsvg/qtmultimedia/...). The
+  # monolithic `qt` formula, if present, owns conflicting symlinks; and the split
+  # kegs may be only partially linked. RPCS3's find_package(Qt6 COMPONENTS ...)
+  # resolves sub-components as *siblings of Qt6_DIR* with NO_DEFAULT_PATH, so
+  # every component's cmake config must co-locate in $BREW/lib/cmake. Unlink the
+  # umbrella and force-link the split formulae to guarantee that.
+  echo "==> reconciling Homebrew Qt (split-keg layout)"
+  brew unlink qt 2>/dev/null || true
+  for f in qtbase qtsvg qtmultimedia qtdeclarative qtimageformats qttools; do
+    brew link --overwrite --force "$f" >/dev/null 2>&1 || true
+  done
+
+  # RPCS3 vendors protobuf/ffmpeg/fmt and compiles its pre-generated *.pb.h
+  # gencode against the vendored protobuf. Homebrew's newer protobuf headers leak
+  # in via $BREW/include (ahead of the vendored copy) and break the build with
+  # "incompatible Protobuf C++ gencode". Unlink them so the vendored copies win
+  # (mirrors upstream build-mac.sh, which uses USE_SYSTEM_FFMPEG=OFF too).
+  echo "==> unlinking brew protobuf/ffmpeg/fmt (RPCS3 uses its vendored copies)"
+  brew unlink protobuf ffmpeg fmt >/dev/null 2>&1 || true
+
+  # RPCS3's Vulkan detection points at MoltenVK (VULKAN_SDK) but loads the real
+  # loader's libvulkan.dylib; upstream symlinks it into the MoltenVK keg.
+  echo "==> linking libvulkan into the MoltenVK keg"
+  ln -sf "$BREW/opt/vulkan-loader/lib/libvulkan.dylib" \
+         "$BREW/opt/molten-vk/lib/libvulkan.dylib"
+}
+
+if [ "$NO_SYSTEM_CHANGES" = 1 ]; then
+  check_system
+else
+  install_system_deps
+fi
 
 # ---- configure --------------------------------------------------------------
 export CC=clang CXX=clang++
@@ -100,11 +176,18 @@ export Qt6_DIR="$BREW/lib/cmake/Qt6"          # aggregate dir — all components
 export CMAKE_PREFIX_PATH="$BREW"
 export CCACHE_DIR="${CCACHE_DIR:-/tmp/ccache_dir}"
 
+# llvm@21's libc++ against a new SDK (seen on 27.3) loses float.h's macros in C++20:
+# the SDK's math.h pulls float.h in for INFINITY/NAN only and libc++'s whole-file
+# guard makes the real include a no-op. Probe: `clang++ -std=gnu++20 -fsyntax-only`
+# on "#include <math.h> / #include <float.h> / int a = DBL_DIG;". Including it first fixes it.
+CXX_FLAGS="${CXXFLAGS:-} -include float.h"
+
 echo "==> cmake configure (Ninja, brew Qt6, system MoltenVK/SDL/OpenCV, static LLVM)"
 cmake -S "$VENDOR" -B "$BUILD_DIR" -G Ninja \
   -DBUILD_RPCS3_TESTS=OFF -DRUN_RPCS3_TESTS=OFF \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=14.4 \
   -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)" \
+  -DCMAKE_CXX_FLAGS="$CXX_FLAGS" \
   -DSTATIC_LINK_LLVM=ON \
   -DUSE_SDL=ON -DUSE_SYSTEM_SDL=ON \
   -DUSE_SYSTEM_MVK=ON \
@@ -123,7 +206,7 @@ echo "==> building (ninja)"
 # step and resolves Qt from Homebrew at runtime, so a codesign failure is
 # non-fatal for a local build. Tolerate it, then ad-hoc re-sign for local run.
 build_rc=0
-cmake --build "$BUILD_DIR" --parallel || build_rc=$?
+cmake --build "$BUILD_DIR" --parallel ${BUILD_JOBS:+"$BUILD_JOBS"} || build_rc=$?
 
 APP="$BUILD_DIR/bin/rpcs3.app"
 BIN="$APP/Contents/MacOS/rpcs3"
@@ -180,9 +263,17 @@ codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 # libomp trip "OMP: Error #15 … multiple copies of the OpenMP runtime" → abort.
 # KMP_DUPLICATE_LIB_OK=TRUE is OpenMP's own escape hatch (the launcher should set
 # it until libomp is de-duped in the bundle — see docs/dev/macos-rpcs3-build.md).
-if ! KMP_DUPLICATE_LIB_OK=TRUE "$BIN" --version >/dev/null 2>&1; then
+# Never the real HOME: RPCS3 creates its config and cache dirs (and a lockfile)
+# under HOME before it parses --version. --headless keeps Qt off the window server.
+SMOKE_HOME="${RPCS3_SMOKE_HOME:-$(mktemp -d "${TMPDIR:-/tmp}/rpcs3-smoke.XXXXXX")}"
+mkdir -p "$SMOKE_HOME"
+if version_out="$(HOME="$SMOKE_HOME" CFFIXED_USER_HOME="$SMOKE_HOME" \
+    KMP_DUPLICATE_LIB_OK=TRUE "$BIN" --headless --version 2>&1)"; then
+  echo "==> rpcs3 --version (HOME=$SMOKE_HOME): $version_out"
+else
   echo "==> WARNING: 'rpcs3 --version' did not exit cleanly even with" >&2
   echo "    KMP_DUPLICATE_LIB_OK=TRUE — check ~/Library/Logs/DiagnosticReports" >&2
+  echo "$version_out" >&2
 fi
 
 if [ "$build_rc" -ne 0 ]; then
