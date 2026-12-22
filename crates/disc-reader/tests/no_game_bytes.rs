@@ -681,6 +681,20 @@ fn flags_a_blob_on_another_local_branch() {
 }
 
 #[test]
+fn flags_a_blob_only_a_detached_head_reaches() {
+    // No branch has it, but `git push origin HEAD:x` would send it.
+    let repo = repo_with(&[("README.md", b"hi\n".to_vec())]);
+    commit(repo.path(), "base");
+    git(repo.path(), &["checkout", "-q", "--detach"]);
+    fs::write(repo.path().join("x.bik"), starting_with(b"BIKi")).unwrap();
+    git(repo.path(), &["add", "x.bik"]);
+    commit(repo.path(), "A");
+    git(repo.path(), &["rm", "-q", "x.bik"]);
+    commit(repo.path(), "B");
+    assert_eq!(paths(&scan(repo.path())), ["x.bik"]);
+}
+
+#[test]
 fn leaves_history_a_remote_already_has() {
     // Already pushed is past what a guard can stop, and walking it would make
     // every run cost the whole history.
