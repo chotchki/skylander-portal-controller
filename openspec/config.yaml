@@ -1,0 +1,106 @@
+schema: spec-driven
+
+context: |
+  skylander-portal-controller: a Windows + macOS launcher that wraps a patched RPCS3 (vendor/rpcs3
+  pinned upstream + the P-series in rpcs3-patches/) so kids run the emulated Skylanders portal from a
+  phone over Wi-Fi. crates/server is the binary (Axum + the eframe TV launcher), phone/ the Leptos
+  SPA, crates/rpcs3-control the PortalDriver trait + the IPC driver, crates/core|indexer|sky-parser
+  the figure layer. CLAUDE.md is the compact map, SPEC.md the long-form requirements + Q&A log.
+
+  THE 1.x TRACK (chotchki, 2026-12-22): the emulator stays and the original game code runs. His
+  priorities, in his words: "remove the figure dumping usage", "add support for the better on disc
+  textures", "make installation easier".
+
+  THE INVARIANT. The game's own code, running in RPCS3, makes every gameplay and rendering decision.
+  A change here alters what goes INTO the emulator (figure files, textures, config, input), what is
+  read OUT of it for the phone and the tests, or how the whole thing is packaged and installed.
+  Nothing in this repo replaces a piece of the game with a native reimplementation, whole or a
+  subsystem at a time (a native renderer, script interpreter, level loader or cutscene player fed by
+  the extractor is the same thing by another door). A proposal that would need one says so in its
+  first paragraph and stops there. Why: the native engine on the 2.0 branch stopped on 2026-12-19
+  on exactly that ground after two months of work (Claude sessions won't build a recreation of a
+  specific existing game, whoever's disc supplies the assets), and chotchki asked for the line in
+  writing before starting again: "I don't want to sink another couple months into this only to be
+  rug pulled most of the way in."
+
+  The 2.0 branch is a frozen record, on origin, never merged. What comes across comes as named
+  files in a change that says what the product needs them for (AX is the first). Its research
+  (docs/native/ on 2.0, ~/workspace/guacamole-research/) stays where it is and gets cited, not
+  copied: it is how Giants works, written down, and the 1.x work reads it when it has a question
+  about the game (a figure's data, a texture's layout).
+
+  A doc named for a subsystem owns it (CLAUDE.md sections, SPEC.md, docs/dev/*, docs/research/*).
+  Read the owning doc BEFORE proposing a change to that subsystem, and treat it as source material
+  for specs, not text to copy (duplicates drift).
+
+  HARD RULE: no game bytes in the repo, ever. No extracted assets or scripts, decrypted EBOOTs,
+  decompiler or disassembler output, RPCS3 memory dumps, RSX captures, savestates or keys; they
+  live outside the tree. Tests that need disc data are #[ignore]d and read the dump from a path in
+  .env.dev; fixtures are built in code at test time, never committed. The game-magic guard (it
+  comes across in AX) fails `cargo test --workspace` when a file in git's index or in unpushed
+  history starts with a game magic.
+
+  chotchki's own data comes through every run unchanged. The disc dumps and the .sky pack under
+  ~/Library/Application Support/rpcs3/ are read-only. A test or capture run starts RPCS3 in a HOME
+  of its own, never the real one (not even for --version), and the real RPCS3 folders are checked
+  before and after (every entry's path, size and mtime).
+
+  Specs grow one change at a time: openspec/specs/ starts EMPTY (2026-12-22) and never gets a bulk
+  backfill. A change that alters behavior ADDs or MODIFIEs the requirements it touches; a pure
+  refactor, perf, tooling, research or docs change sets skip_specs: true in its .openspec.yaml.
+  Requirements about the game itself (what a figure's data must hold for the game to accept it,
+  which texture the game asks for) are written in our own words from what the emulator shows.
+
+  Phase ids are shared with the PLAN.md era and with the 2.0 branch, because code comments, commit
+  subjects and the research folder cite them ("PLAN 16.11", "V.8", "AF.12"). PLAN-era ids were
+  numbers (0-21) and single letters; 2.0 used AA through AW. A new change here takes the next
+  two-letter id past the highest used on EITHER branch, spreadsheet-style (AX, AY, AZ, BA ...), so
+  an id never means two things. Gaps are never backfilled. A change is named <id>-<slug>. Tasks
+  are numbered <ID>.<N>, and <ID>.0 is the phase-exit criterion.
+
+  Lanes (each a persistent worktree of its own, merged into main when it lands) never pick task ids
+  for themselves. The session that launches a lane hands it a block of new task ids per change it
+  may add boxes to, written into the lane's prompt, each block starting past the highest id main or
+  any block still out holds. A lane numbers a new box (a split, a gap it finds) only from its own
+  block, in order, and never renumbers a box main or another lane holds. Why: nine renumber commits
+  on 2.0 in one day of 2026-10, each a merge finding its lane's new boxes already numbered.
+
+  Plans state no time or effort estimates (no hours, weeks, timeboxes or years): a change is
+  sequenced by conditions (it starts when what it stands on has landed) and reports measured
+  progress, and chotchki decides what comes next from that.
+
+  Every change lands on main, pushed directly (a solo project, no PRs). A v* tag ships main as it
+  stands, only on chotchki's word.
+
+  Pre-OpenSpec history lives in PLAN_ARCHIVE.md (frozen) and git log; PLAN.md's last state is in
+  git at bcc1bce0. Unphased ideas and tech debt live in openspec/backlog.md: promoting one means
+  proposing a change and deleting its backlog line.
+
+rules:
+  proposal:
+    - Open with how the change keeps the invariant (what goes into or comes out of the emulator, or what is packaged), in one or two sentences
+    - Under Impact, name the doc that owns the subsystem (a CLAUDE.md section, SPEC.md or a docs/*.md), or say that none does
+    - Say its release reach. A v* tag publishes one GitHub release (the Windows zip + MSI, the signed, notarized macOS dmg and an unsigned macOS tarball that carries no emulator); tags are numeric only and a pushed tag is never deleted, so a bad release is fixed forward with a patch release
+    - A change that reads the disc names the serial(s) it reads and what it keeps of them, where (always outside the tree)
+  specs:
+    - Requirements describe observable behavior (what the phone shows and sends, what the TV shows, what a figure's data becomes, what the game does as seen in the emulator), never internal type or function names
+  tasks:
+    - Number tasks <ID>.<N> under one "## <ID>. <title>" group, where <ID> is the change name's id prefix in uppercase
+    - <ID>.0 is the phase exit and says so - every box ticked, .githooks/pre-push green (fmt, check, clippy -D warnings, test --workspace), any e2e or #[ignore]d live lane the change touches run by hand on named hardware, the owning doc updated
+    - Unit tests ship in the same task as the code they cover, never in a trailing "add tests" task
+    - A change to rpcs3-patches/ updates the loopback fake that pins its wire behavior in the same task
+    - End with a docs task (the owning doc, plus CLAUDE.md when a convention moved) and, for anything that ships, a release task (a v* tag, only on chotchki's word)
+
+operations:
+  apply:
+    guidance:
+      - Tick each box the moment its work is done, not in batches - chotchki watches tasks.md live
+      - When a box can't be finished, split it - tick what shipped and add a new unchecked box for what's left; partial or expanded work never goes undocumented
+      - Run full suites unpiped into a file and read the file (piping cargo into tail masks its exit code and truncates the log)
+      - Keep cargo fmt and cargo clippy --workspace --all-targets -D warnings at zero (.githooks/pre-push runs both, plus check and test)
+      - A test that drives the real patched RPCS3 or reads a disc dump is #[ignore]d and runs on hardware; the box says which machine ran it (the HTPC or the Mac)
+  archive:
+    guidance:
+      - Archive only once the change has reached its users - in a v* release if it touches what ships, on main if it is CI-, test-, research- or tooling-only - because archived always reads as released; a landed-but-unreleased change stays in openspec/changes/ with every box ticked
+      - Archive only when the exit criterion holds (<ID>.0); open boxes get split or descoped to openspec/backlog.md first
+      - Sync any delta specs into openspec/specs/ before moving the folder
