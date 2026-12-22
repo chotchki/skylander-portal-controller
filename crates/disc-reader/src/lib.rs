@@ -25,6 +25,7 @@
 //! | [`driver`] | `crates/guac-extract/src/stages.rs` (`roster_stage`, `put`) |
 //! | [`format`](mod@format) | `crates/guac-extract/src/intros.rs` (`IrFormat`) |
 //! | `error` | `crates/guac-extract/src/error.rs` |
+//! | [`magic`] | `crates/guac-extract/src/magic.rs` (its guard: `tests/no_game_bytes.rs`) |
 //! | [`ir`] | `crates/guac-ir/src/lib.rs` (version header, RON and postcard) |
 //! | [`ir::identity`] | `crates/guac-ir/src/identity.rs` |
 //! | [`ir::roster`] | `crates/guac-ir/src/roster.rs` |
@@ -38,6 +39,7 @@ pub mod extract;
 pub mod format;
 pub mod ir;
 pub mod known;
+pub mod magic;
 mod report;
 pub mod root;
 pub mod roster;
