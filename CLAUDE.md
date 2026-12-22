@@ -123,6 +123,8 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 - (1) Unit tests for pure logic (figure indexer, protocol, state machine).
 - (2) Integration tests for DB + filesystem.
 - (3) E2E: pure-Rust WebDriver drives a headless browser against the phone SPA; test harness reads the QR URL from the log file by pattern. Run locally, not in CI.
+  - **The launcher under test is hidden.** `TestServer::spawn` sets `SKYLANDER_TEST_HIDDEN=1` (honoured only in `test-hooks` builds, `crates/server/src/test_hidden.rs`): a small, unfocused, see-through window that takes no mouse or keyboard, so the suite runs while someone is using the Mac. Without it every test opens the launcher fullscreen and focused. The demo recorder is the one caller that keeps it visible.
+  - **Run it one test at a time:** `-- --ignored --test-threads=1`. Six servers and six Chromes starting together miss the page's ten-second wait. Three tests fail on the Mac today and are named in [`openspec/backlog.md`](openspec/backlog.md).
 - CI deferred until the app works.
 - **Every change ships with a test — including the C++ emulator patches
   (`rpcs3-patches/`), tested from Rust.** Two layers, so each side of the IPC
@@ -231,6 +233,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 - **CI lanes** documented in `docs/dev/ci.md`. The iOS-Simulator e2e lane is label-gated to `run-ios-sim` on PRs (and runnable via manual `workflow_dispatch`) — running it on every PR would dominate the macOS-minutes budget.
 - Reserve PR ceremony for post-1.0 or for cases where a human reviewer genuinely adds value (e.g. first-time CI-bring-up or a dangerous rewrite where the diff view is the point).
 - Concurrent subagents modifying overlapping files → spawn with `isolation: "worktree"` so they don't entangle WIP; merge their branches into `main` locally when done.
+- **Lanes** ([`docs/dev/lanes.md`](docs/dev/lanes.md)): a box that can run unattended goes to a headless run in a persistent worktree under `~/workspace/guac-lanes/`, driven by [`tools/lanes/drive.sh`](tools/lanes/drive.sh): the lane, a scripted gate (fmt, clippy, the workspace tests, the hidden e2e), a review by risk, then a fast-forward of `main` pushed through the hook. Sonnet implements, Opus reviews and the session only writes the prompt and reads the reports. A lane never pushes; only the landing script does, and never a tag.
 
 ## RPCS3 window/menu gotchas (UIA fallback — see `docs/research/game-launch-window-mgmt.md`)
 
