@@ -28,15 +28,24 @@ pub struct TestServer {
 }
 
 impl TestServer {
+    /// A mock-driver server whose launcher stays off the desktop: unfocused,
+    /// see-through and input-deaf (`SKYLANDER_TEST_HIDDEN`, the server's
+    /// `test_hidden` module), so the suite can run on a Mac someone is using.
     pub fn spawn() -> Result<Self> {
-        Self::spawn_with_env_lines("")
+        Self::spawn_mock("", true)
     }
 
     /// Like [`spawn`] but appends `extra_env` to the generated `.env.dev`
     /// (newline-terminated lines, e.g. `"WINDOW_MODE=desktop\n"`). Used by
     /// the play-through recorder (PLAN 15.11), which needs the launcher in
     /// Phase-20 windowed Desktop mode.
+    ///
+    /// The launcher is visible here: the recorder films it.
     pub fn spawn_with_env_lines(extra_env: &str) -> Result<Self> {
+        Self::spawn_mock(extra_env, false)
+    }
+
+    fn spawn_mock(extra_env: &str, hidden: bool) -> Result<Self> {
         let repo = repo_root()?;
         let firmware = resolve_firmware_pack(&repo)?;
 
@@ -78,6 +87,7 @@ impl TestServer {
             // trunk build`. Documented in
             // `crates/e2e-tests/README.md`.
             .env("BUILD_TOKEN", "e2e-test")
+            .envs(hidden.then_some(("SKYLANDER_TEST_HIDDEN", "1")))
             .args([
                 "run",
                 "--manifest-path",
@@ -511,6 +521,10 @@ fn locate_chromedriver() -> Result<PathBuf> {
         }
         bail!("CHROMEDRIVER points at {} which doesn't exist", p.display());
     }
+    #[cfg(target_os = "macos")]
+    if let Some(p) = pinned_chromedriver_for_installed_chrome() {
+        return Ok(p);
+    }
     if let Ok(p) = which::which("chromedriver") {
         return Ok(p);
     }
@@ -556,6 +570,38 @@ fn locate_chromedriver() -> Result<PathBuf> {
          via `brew install --cask chromedriver` (macOS) / \
          `winget install --id=Chromium.ChromeDriver` (Windows)"
     ))
+}
+
+/// macOS: the chromedriver pinned beside the app's runtime data whose name
+/// carries the installed Chrome's major version (`chromedriver-155` for
+/// Chrome 155.x). `None` when Chrome isn't in /Applications or no pinned
+/// driver matches, so the caller falls back to PATH / Homebrew. Chrome
+/// updates itself and Homebrew's cask stopped following it (disabled
+/// 2026-09-01), so a driver per major version is kept there by hand.
+#[cfg(target_os = "macos")]
+fn pinned_chromedriver_for_installed_chrome() -> Option<PathBuf> {
+    let out = Command::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        .arg("--version")
+        .output()
+        .ok()?;
+    let major = chrome_major_version(&String::from_utf8_lossy(&out.stdout))?;
+    let home = std::env::var_os("HOME")?;
+    let p = PathBuf::from(home)
+        .join("Library/Application Support/skylander-portal-controller")
+        .join(format!("chromedriver-{major}"));
+    p.is_file().then_some(p)
+}
+
+/// Major version out of `Google Chrome 155.0.8059.85` (the `--version` line).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn chrome_major_version(version_line: &str) -> Option<u32> {
+    version_line
+        .split_whitespace()
+        .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()))?
+        .split('.')
+        .next()?
+        .parse()
+        .ok()
 }
 
 fn pick_free_port() -> Result<u16> {
@@ -1460,5 +1506,24 @@ impl Phone {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         Err(anyhow!("wait_until timed out after {timeout:?}"))
+    }
+}
+
+#[cfg(test)]
+mod chrome_version_tests {
+    use super::chrome_major_version;
+
+    #[test]
+    fn reads_the_major_from_chromes_version_line() {
+        assert_eq!(
+            chrome_major_version("Google Chrome 155.0.8059.85 \n"),
+            Some(155)
+        );
+        assert_eq!(
+            chrome_major_version("Google Chrome for Testing 147.0.7727.138"),
+            Some(147)
+        );
+        assert_eq!(chrome_major_version(""), None);
+        assert_eq!(chrome_major_version("Google Chrome"), None);
     }
 }

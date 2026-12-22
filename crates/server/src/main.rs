@@ -14,7 +14,7 @@
 //!  - Shared state lives inside `Arc<AppState>` and an `AtomicUsize` client
 //!    counter that both sides read.
 
-use skylander_server::{config, gl_fallback, http, logging, profiles, state, ui};
+use skylander_server::{config, gl_fallback, http, logging, profiles, state, test_hidden, ui};
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -538,9 +538,14 @@ fn main() -> Result<()> {
     // or `.env.dev` WINDOW_MODE=desktop in dev) makes the launcher a normal
     // resizable window; TV mode stays fullscreen + (release) always-on-top.
     let windowed = matches!(cfg.window_mode, config::WindowMode::Desktop);
+    // An unattended test run (the e2e harness, `test-hooks` builds only) keeps
+    // the launcher off the desktop: see `test_hidden`.
+    let hidden = test_hidden::active();
     let viewport = {
         let mut vb = egui::ViewportBuilder::default().with_title("Skylander Portal Controller");
-        if windowed {
+        if hidden {
+            vb = test_hidden::viewport(vb);
+        } else if windowed {
             vb = vb
                 .with_inner_size([1100.0, 760.0])
                 .with_min_inner_size([640.0, 680.0])
@@ -565,10 +570,13 @@ fn main() -> Result<()> {
         }
         vb
     };
-    let native_options = eframe::NativeOptions {
+    let mut native_options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    if hidden {
+        test_hidden::configure_event_loop(&mut native_options);
+    }
     let url_for_ui = phone_url.clone();
     let raw_ip_url_for_ui = raw_ip_url.clone();
     let ui_bind_port = bind.port();
@@ -587,6 +595,9 @@ fn main() -> Result<()> {
         "skylander-portal-controller",
         native_options,
         Box::new(move |cc| {
+            if hidden {
+                test_hidden::hide_window(cc);
+            }
             Ok(Box::new(LauncherApp::new(
                 cc,
                 ui_clients,

@@ -627,7 +627,10 @@ impl eframe::App for LauncherApp {
         if self.config_gui_minimized {
             // Settings just closed — bring the launcher back to the foreground.
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            // A hidden test launcher never takes the desk's focus (`test_hidden`).
+            if !crate::test_hidden::active() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
             self.config_gui_minimized = false;
         }
 
@@ -669,7 +672,8 @@ impl eframe::App for LauncherApp {
         // legacy UIA path keeps the topmost-fighting it still needs.
         if status_snapshot.driver_is_ipc {
             // Never desktop-topmost: keep the OS window level Normal.
-            if self.window_on_top_state != Some(false) {
+            // A hidden test launcher keeps the level it was created at (`test_hidden`).
+            if self.window_on_top_state != Some(false) && !crate::test_hidden::active() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
                     egui::WindowLevel::Normal,
                 ));
@@ -812,7 +816,7 @@ impl eframe::App for LauncherApp {
             } else {
                 true
             };
-            if self.window_on_top_state != Some(want_on_top) {
+            if self.window_on_top_state != Some(want_on_top) && !crate::test_hidden::active() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if want_on_top {
                     egui::WindowLevel::AlwaysOnTop
                 } else {

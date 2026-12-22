@@ -50,6 +50,13 @@ supports Chrome version N`, either:
 `brew upgrade chromedriver` may run ahead of stable Chrome; if you
 hit this often, prefer the chrome-for-testing matched pair.
 
+On macOS the harness looks for a pinned driver before PATH:
+`~/Library/Application Support/skylander-portal-controller/chromedriver-<major>`,
+where `<major>` is the installed Chrome's major version. Chrome updates
+itself and Homebrew's cask stopped following it (disabled 2026-09-01), so
+after a Chrome update drop the matching chrome-for-testing build there
+under that name and leave `$CHROMEDRIVER` unset.
+
 ## Running
 
 ```
@@ -59,7 +66,30 @@ cargo test -p skylander-e2e-tests -- --ignored --nocapture
 All tests are `#[ignore]`-gated so they don't run under the default
 `cargo test --workspace`. The harness spawns the server binary per
 test via `cargo run -p skylander-server --features test-hooks` with a
-temp working directory containing a generated `.env.dev`.
+temp working directory containing a generated env file.
+
+The whole mock suite, the way the lane gate runs it
+([`tools/lanes/gate.sh`](../../tools/lanes/gate.sh)): one test at a time,
+every suite but the `ios_` ones (they need a Simulator) and the `live_`
+ones (a real RPCS3 on the HTPC).
+
+```
+cargo test -p skylander-e2e-tests --test smoke --test regressions … \
+  --no-fail-fast -- --ignored --test-threads=1
+```
+
+`--test-threads=1` matters on a warm tree: six servers and six Chromes
+starting at once miss the portal page's ten-second wait.
+
+### The launcher stays off the desktop
+
+`TestServer::spawn` sets `SKYLANDER_TEST_HIDDEN=1`, and a `test-hooks`
+build of the server then opens its launcher unfocused, see-through and
+deaf to the mouse, off the Dock, never activated
+([`test_hidden.rs`](../server/src/test_hidden.rs)). The suite can run on a
+Mac someone is using. A build without `test-hooks` never reads the key,
+and the recorder's `spawn_with_env_lines` leaves the launcher visible,
+because it films it. Check with `lsappinfo front` before and after a run.
 
 ### Single-test runs
 
