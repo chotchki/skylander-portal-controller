@@ -182,8 +182,10 @@ export CCACHE_DIR="${CCACHE_DIR:-/tmp/ccache_dir}"
 # on "#include <math.h> / #include <float.h> / int a = DBL_DIG;". Including it first fixes it.
 CXX_FLAGS="${CXXFLAGS:-} -include float.h"
 # A linked brew ffmpeg's headers ($BREW/include, -isystem) otherwise come before the
-# vendored ones, against the vendored static libs. -I is searched before -isystem.
+# vendored ones, against the vendored static libs. -I is searched before -isystem;
+# --system-header-prefix keeps their C casts out of RPCS3's -Werror, as -isystem did.
 CXX_FLAGS="$CXX_FLAGS -I\"$VENDOR/3rdparty/ffmpeg/include\""
+CXX_FLAGS="$CXX_FLAGS --system-header-prefix=libav --system-header-prefix=libsw"
 
 echo "==> cmake configure (Ninja, brew Qt6, system MoltenVK/SDL/OpenCV, static LLVM)"
 cmake -S "$VENDOR" -B "$BUILD_DIR" -G Ninja \
