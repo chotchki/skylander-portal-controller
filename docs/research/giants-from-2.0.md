@@ -72,6 +72,7 @@ git grep -n <word> 2.0 -- <folder>
 | `2.0:openspec/specs/guacamole/character-intros/spec.md` | intro movies on figure placement (engine only) |
 | `2.0:openspec/changes/ac-giants-decode-gate/` | the format decode gate, dated notes with its measurements |
 | `2.0:openspec/changes/ae-animated-turntable/` | the disc roster's decisions (ids, Series 2 and LightCore) |
+| `2.0:openspec/changes/ae-animated-turntable/specs/guacamole/figure-roster/spec.md` | required behavior of a figure list read off the disc: the 123 by category, names, elements, portraits, no wiki data (never merged into 2.0's specs folder) |
 | `2.0:openspec/changes/archive/2026-10-18-ab-giants-extract-and-intros/` | the extractor and dump identity |
 | `2.0:openspec/changes/archive/2026-10-19-af-oracle-foundation/` | the emulator harness and every one of its numbers |
 | `2.0:docs/native/guacamole-dev-env.md` | env keys, the harness's commands and savestate recipes |
@@ -97,6 +98,7 @@ The module docs carry layouts the design doc only summarizes. AX.6 and AX.7 in [
 | `2.0:crates/guac-server/migrations/20261018000003_disc_roster_ids.sql` | the figure ids that differ between the disc and the product |
 | `2.0:rpcs3-patches/oracle/` | the harness's emulator patches, over main's [patch series](../../rpcs3-patches/) |
 | `2.0:tools/oracle-harness/` | the harness's driver |
+| `2.0:tools/rrc-dump/` | reads an emulator frame capture, the textures a draw had bound included (its `FORMAT.md` is the write-up; not on main) |
 
 ## The research folder
 
@@ -106,14 +108,16 @@ The module docs carry layouts the design doc only summarizes. AX.6 and AX.7 in [
 |---|---|
 | `~/workspace/guacamole-research/README.md` | the reverse engineering setup (Ghidra, the decrypt, what was patched) |
 | `FOR_CHOTCHKI.md` | what each build and playtest asked of chotchki, newest first |
-| `NIGHT_LOG.md`, `RESUME.md` | the session log and an older stopping point |
+| `NIGHT_LOG.md`, `RESUME.md` | the session log and a stopping point, both October 2026 only |
 | `<lane>/` (`ae-roster/`, `ah150/`, `as-208-stuck/`, ...) | one per unit of work, reviews in `<lane>-review/` |
 | `<lane>/notes/` | that lane's written findings (there is no top-level notes folder) |
 | `PLAYTEST-AU.md`, `PLAYTEST-1213.md` and the other `PLAYTEST-*.md` | each playtest's points and where they went |
 | `playtest-1213/` and the other `playtest-*/`, `playtest-flags/` | the captures a playtest took |
-| `captures/` | emulator sessions, run notes only now |
+| `captures/` | the harness's runs and the first attended session, a folder a run under `captures/BLUS30968/`: only their text is left (notes, summaries, input scripts) |
 | `extract/BLUS30968-01.00-5e933248/` | the main extract of the disc (`ir/roster.ron` and `portraits/` among it): game data |
-| `oracle/`, `oracle-home*/`, `rpcs3-oracle-accfecd2d*/`, `rpcs3-09d602fd5/` | the harness's runs, HOMEs and emulator builds |
+| `oracle-home*/`, `rpcs3-oracle-accfecd2d*/` | the harness's HOMEs and emulator builds |
+| `oracle/`, `rpcs3-09d602fd5/` | the attended session's config and backups, and the older emulator build it ran on (before the harness) |
+| `giants/` | the decrypted executable and the Ghidra project: game code |
 | `tools/` | Ghidra and its scripts' source |
 | `build-dcc55d4/` | the newest engine build |
 
