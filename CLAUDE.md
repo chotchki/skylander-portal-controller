@@ -32,7 +32,8 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 - Cargo workspace:
   - `crates/core/` — shared types (Figure, SlotState, Command, Event). No I/O. Public/private split enforced via `Figure::to_public()`.
   - `crates/indexer/` — walks the firmware pack, emits `Vec<Figure>` with stable SHA-256-truncated IDs.
-  - `crates/disc-formats/` — pure parsers (no I/O, no `unsafe`) over the user's own Giants disc dump: the archive and object containers, figure roster, language table, texture decoder. Nothing links it yet (AX.7's reader will).
+  - `crates/disc-formats/` — pure parsers (no I/O, no `unsafe`) over the user's own Giants disc dump: the archive and object containers, figure roster, language table, texture decoder. Only `disc-reader` links it.
+  - `crates/disc-reader/` — reads the user's dump, read-only: which disc it is (known-dump table), the figure roster and its portraits, into a cache outside the tree; a lib plus a dev CLI ([`README`](crates/disc-reader/README.md)). Nothing in the product calls it yet.
   - `crates/rpcs3-control/` — `PortalDriver` trait; `IpcPortalDriver` (Phase 16 — blocking AF_UNIX to the patched RPCS3 via `uds_windows`; the **Windows production driver**), `UiaPortalDriver` (legacy Windows UI Automation; the stock-RPCS3 fallback), `MockPortalDriver` (feature `mock`; the macOS/dev driver). RPCS3 process lifecycle (`RpcsProcess`, Job-Object kill) + Win32 window handling (`SetWindowPos`) live here too.
   - `crates/server/` — the binary: Axum + eframe + driver worker + config + logging. `dev-tools` feature on by default.
 - Separate from the workspace: `phone/` is a Leptos CSR crate that builds to WASM via trunk. Server's `tower_http::services::ServeDir` serves `phone/dist/`.
@@ -48,6 +49,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
   - Release: `%APPDATA%\skylander-portal-controller\` — `db.sqlite`, `working/<profile_id>/<figure_id>.sky`, `logs/` (daily rotation, 7-day retention).
   - Dev: `./dev-data/` — same layout, plus `./logs/` next to it. Both are gitignored. Never write runtime state outside these roots.
   - A `scanned/` dir an old `nfc-import` dev build left under the runtime root is ignored: nothing reads or deletes it since AD.
+- **`DISC_CACHE_DIR`** (dev, [`.env.dev`](.env.dev.example)) is where the disc reader keeps what it reads off a dump: outside every git checkout (it refuses one inside), never under the runtime roots by default, and it has no default.
 - **`DATA_ROOT`** is the tracked-asset root (`./data`: `images/`, `figures.json`, `games/`), never the runtime root. Setting it to `./dev-data` breaks image lookup, because the server then looks for `dev-data/images/...`.
 - **Known dev RPCS3 install:** `C:\emuluators\rpcs3` (note the typo; it's the real path).
 - **Known dev firmware pack:** `C:\Users\chris\workspace\Skylanders Characters Pack for RPCS3`.

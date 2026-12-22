@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/disc-formats",
+    "crates/disc-reader",
     "crates/indexer",
     "crates/rpcs3-control",
     "crates/server",

@@ -1,0 +1,42 @@
+[package]
+name = "skylander-disc-reader"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Reads the user's own disc dump (opened read-only): which disc it is, and its
+# figure roster and portraits into a cache outside the tree. The parsing is in
+# skylander-disc-formats; this crate owns the filesystem, the hashing and the
+# manifest. Nothing in the product links it yet.
+[lib]
+name = "skylander_disc_reader"
+path = "src/lib.rs"
+# No doctests here, so `cargo test` skips the empty doc-test run.
+doctest = false
+
+[[bin]]
+name = "skylander-disc-reader"
+path = "src/main.rs"
+
+[dependencies]
+skylander-disc-formats = { path = "../disc-formats" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# 0.11, not the workspace's 0.10: 0.11 picks the ARMv8 SHA instructions at run
+# time (0.10 only with its C `asm` feature), and the manifest hash reads every
+# file under a dump's USRDIR.
+sha2 = "0.11"
+thiserror = { workspace = true }
+# The unknown-dump report's file name stamp.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# The portraits.
+png = "0.18"
+# The roster's two file formats: RON in dev, postcard in an install.
+ron = "0.12"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+
+[dev-dependencies]
+tempfile = "3"
+# The builders for the synthetic dumps the tests and the example make.
+skylander-disc-formats = { path = "../disc-formats", features = ["test-fixtures"] }
