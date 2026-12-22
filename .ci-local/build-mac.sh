@@ -181,6 +181,9 @@ export CCACHE_DIR="${CCACHE_DIR:-/tmp/ccache_dir}"
 # guard makes the real include a no-op. Probe: `clang++ -std=gnu++20 -fsyntax-only`
 # on "#include <math.h> / #include <float.h> / int a = DBL_DIG;". Including it first fixes it.
 CXX_FLAGS="${CXXFLAGS:-} -include float.h"
+# A linked brew ffmpeg's headers ($BREW/include, -isystem) otherwise come before the
+# vendored ones, against the vendored static libs. -I is searched before -isystem.
+CXX_FLAGS="$CXX_FLAGS -I\"$VENDOR/3rdparty/ffmpeg/include\""
 
 echo "==> cmake configure (Ninja, brew Qt6, system MoltenVK/SDL/OpenCV, static LLVM)"
 cmake -S "$VENDOR" -B "$BUILD_DIR" -G Ninja \
@@ -212,6 +215,15 @@ APP="$BUILD_DIR/bin/rpcs3.app"
 BIN="$APP/Contents/MacOS/rpcs3"
 if [ ! -x "$BIN" ]; then
   echo "ERROR: rpcs3 binary not produced (build rc=$build_rc)" >&2
+  exit 1
+fi
+
+# That mismatch links cleanly and breaks at video/audio decode, so check what the
+# compiler really read.
+deps="$(ninja -C "$BUILD_DIR" -t deps)"
+if leaked="$(grep -E "^ +$BREW/[^ ]*/lib(av|sw)[a-z]+/" <<<"$deps")"; then
+  echo "ERROR: compiled against Homebrew's FFmpeg headers, linked against the vendored libs:" >&2
+  sort -u <<<"$leaked" | head -5 >&2
   exit 1
 fi
 
