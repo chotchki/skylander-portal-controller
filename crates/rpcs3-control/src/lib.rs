@@ -7,7 +7,7 @@
 //! fallback path; see `docs/research/rpcs3-control.md`). `MockPortalDriver`
 //! (feature `mock`) is an in-memory stand-in for tests.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -226,6 +226,15 @@ impl RpcsProcess {
         }
     }
 
+    /// Launch RPCS3 as `spec` spells it out: none of the product launch's
+    /// `SKYLANDER_BORDERLESS` or `RPCS3_CONFIG_DIR` is added (openspec AZ.5,
+    /// the dev harness's launch). The child inherits this process's
+    /// environment as changed by `spec.env`. Unix only, as the harness is.
+    #[cfg(unix)]
+    pub fn launch_spec(spec: &LaunchSpec) -> Result<Self> {
+        UnixRpcsProcess::launch_spec(spec).map(Self::Unix)
+    }
+
     /// Launch RPCS3's **full settings GUI** for on-demand per-game config (PLAN
     /// 16.9.3): plain GUI (no `--no-gui`, no borderless/IPC env), pointed at
     /// `config_dir` so it reads the user's games and persists per-game Custom
@@ -339,6 +348,20 @@ impl RpcsProcess {
             Self::Mock(p) => p.wait_for_exit_or_force(timeout),
         }
     }
+}
+
+/// One RPCS3 launch spelled out in full, for `RpcsProcess::launch_spec`.
+#[derive(Debug, Clone, Default)]
+pub struct LaunchSpec {
+    pub exe: PathBuf,
+    /// Everything after the executable on the command line.
+    pub args: Vec<std::ffi::OsString>,
+    /// `SKYLANDER_IPC_PATH` for the child; the readiness probe and the
+    /// post-exit socket cleanup use it too.
+    pub ipc_path: PathBuf,
+    /// Applied in order over the caller's own environment: `Some` sets the key,
+    /// `None` removes one the child would otherwise inherit.
+    pub env: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

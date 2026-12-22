@@ -71,6 +71,35 @@ impl UnixRpcsProcess {
         )
     }
 
+    /// Launch with the argv and env changes in `spec` and none of the
+    /// product's own (no `SKYLANDER_BORDERLESS`, no `RPCS3_CONFIG_DIR`).
+    /// `SKYLANDER_IPC_PATH` comes from `spec.ipc_path`; macOS gets
+    /// `KMP_DUPLICATE_LIB_OK` as every launch does. `spec.env` is applied last,
+    /// so it can override either. Same lifetime as [`Self::launch_no_gui`]:
+    /// the socket file goes when a shutdown or wait call sees the exit, and
+    /// dropping the handle does NOT kill the child.
+    pub fn launch_spec(spec: &crate::LaunchSpec) -> Result<Self> {
+        let mut cmd = Command::new(&spec.exe);
+        cmd.args(&spec.args)
+            .env("SKYLANDER_IPC_PATH", &spec.ipc_path);
+        #[cfg(target_os = "macos")]
+        cmd.env("KMP_DUPLICATE_LIB_OK", "TRUE");
+        for (key, value) in &spec.env {
+            match value {
+                Some(v) => cmd.env(key, v),
+                None => cmd.env_remove(key),
+            };
+        }
+        let child = cmd
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("spawn RPCS3 at {}: {e}", spec.exe.display()))?;
+        tracing::info!(pid = child.id(), exe = %spec.exe.display(), "launched RPCS3 (spec)");
+        Ok(Self {
+            child,
+            socket_path: spec.ipc_path.clone(),
+        })
+    }
+
     fn spawn(
         exe: &Path,
         socket_path: &Path,
@@ -297,6 +326,113 @@ mod tests {
         assert_eq!(r, Readiness::Ready);
         p.shutdown_graceful(Duration::from_secs(2)).ok();
         let _ = std::fs::remove_file(&sock);
+    }
+
+    /// Waits for a stand-in to exit, giving up once `out` has stopped growing
+    /// for 5 s (or after 30 s whatever it does), and leaves no child behind.
+    fn wait_or_stall(p: &mut crate::RpcsProcess, out: &Path) {
+        let (mut len, mut still) = (0, 0);
+        for _ in 0..1500 {
+            if !p.is_alive() {
+                return;
+            }
+            let now = std::fs::metadata(out).map_or(0, |m| m.len());
+            still = if now == len { still + 1 } else { 0 };
+            len = now;
+            if still >= 250 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        p.wait_for_exit_or_force(Duration::ZERO).ok();
+        panic!("stand-in stalled");
+    }
+
+    #[test]
+    fn launch_spec_gives_the_child_the_spec_and_leaves_the_parent_alone() {
+        let dir = std::env::temp_dir().join(format!("skytest-spec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let out = dir.join("seen.txt");
+        let sock = dir.join("p1.sock");
+        // The stand-in for the emulator: writes down what it was given.
+        let script = dir.join("stand-in.sh");
+        std::fs::write(
+            &script,
+            r#"{
+for a in "$@"; do printf 'arg=%s\n' "$a"; done
+printf 'HOME=%s\n' "$HOME"
+printf 'ipc=%s\n' "$SKYLANDER_IPC_PATH"
+printf 'set=%s\n' "${SKYTEST_SET-unset}"
+printf 'back=%s\n' "${SKYTEST_BACK-unset}"
+printf 'gone=%s\n' "${CARGO_PKG_NAME-unset}"
+printf 'inherited=%s\n' "${CARGO_PKG_VERSION-unset}"
+printf 'borderless=%s\n' "${SKYLANDER_BORDERLESS-unset}"
+printf 'config=%s\n' "${RPCS3_CONFIG_DIR-unset}"
+printf 'kmp=%s\n' "${KMP_DUPLICATE_LIB_OK-unset}"
+} > "$SKYTEST_OUT"
+"#,
+        )
+        .unwrap();
+        // Cargo sets both for a test process, so removal and inheritance have
+        // something real to act on.
+        assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+        assert!(std::env::var_os("CARGO_PKG_VERSION").is_some());
+
+        let spec = crate::LaunchSpec {
+            exe: PathBuf::from("/bin/sh"),
+            args: vec![
+                script.into(),
+                "first arg".into(),
+                "--second".into(),
+                "third".into(),
+            ],
+            ipc_path: sock.clone(),
+            env: vec![
+                ("HOME".into(), Some(home.clone().into())),
+                ("SKYTEST_OUT".into(), Some(out.clone().into())),
+                ("SKYTEST_SET".into(), Some("a value".into())),
+                ("SKYTEST_BACK".into(), None),
+                ("SKYTEST_BACK".into(), Some("removed then set".into())),
+                ("CARGO_PKG_NAME".into(), Some("set then removed".into())),
+                ("CARGO_PKG_NAME".into(), None),
+            ],
+        };
+        let before: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
+        // Stands in for the listener's socket file, which a hard kill leaves.
+        std::fs::write(&sock, "").unwrap();
+
+        let mut p = crate::RpcsProcess::launch_spec(&spec).expect("spawn the stand-in");
+        wait_or_stall(&mut p, &out);
+        assert_eq!(
+            p.wait_for_exit_or_force(Duration::ZERO).unwrap(),
+            ShutdownPath::AlreadyExited
+        );
+
+        let after: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
+        assert_eq!(after, before, "the parent's environment changed");
+        assert!(!sock.exists(), "the socket file outlived the child");
+
+        // These three the launch must not add; the child has them only if this
+        // process did.
+        let inherited = |k: &str| std::env::var(k).unwrap_or_else(|_| "unset".into());
+        let kmp = if cfg!(target_os = "macos") {
+            "TRUE".to_string()
+        } else {
+            inherited("KMP_DUPLICATE_LIB_OK")
+        };
+        let want = format!(
+            "arg=first arg\narg=--second\narg=third\nHOME={}\nipc={}\nset=a value\n\
+             back=removed then set\ngone=unset\ninherited={}\nborderless={}\nconfig={}\nkmp={kmp}\n",
+            home.display(),
+            sock.display(),
+            env!("CARGO_PKG_VERSION"),
+            inherited("SKYLANDER_BORDERLESS"),
+            inherited("RPCS3_CONFIG_DIR"),
+        );
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), want);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
