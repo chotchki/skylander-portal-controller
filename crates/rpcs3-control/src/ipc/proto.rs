@@ -9,12 +9,18 @@
 //! ->  PING                     <-  PONG
 //! ->  STATE                    <-  OK status=<s> frames=<n> progr=<a>/<b> seg=<c>/<d>
 //! ->  STATUS                   <-  OK 0:<serial|empty> 1:<..> .. 7:<..>
-//! ->  WINDOW                   <-  OK handle=<hex>
-//! ->  SURFACE                  <-  OK context=<dec> size=<w>x<h>   (P8)
-//! ->  LOAD <abs .sky path>     <-  OK slot=<n>   | ERR <reason>
-//! ->  CLEAR <slot 0-7>         <-  OK            | ERR <reason>
-//! ->  RECONNECT                <-  OK            | ERR no_device    (P5)
-//! (push, ~1 Hz)                <-  HB status=<s> frames=<n> progr=<a>/<b> seg=<c>/<d>
+//! ->  WINDOW                   <-  OK handle=<hex>                  (0 = no window)
+//! ->  SURFACE                  <-  OK context=<dec> [size=<w>x<h>]  (P8)
+//! ->  LOAD <abs .sky path>     <-  OK slot=<n>
+//!                                  | ERR portal_full|open_failed|read_failed
+//! ->  CLEAR <slot 0-7>         <-  OK | ERR bad_slot|not_loaded
+//! ->  RECONNECT                <-  OK                               (P5)
+//! ->  BUTTON_PRESS <name> <ms> <-  OK                               (P6)
+//!                                  | ERR unknown_button|bad_duration|pad_not_ready
+//! ->  WINDOW_SET <x> <y> <w> <h>
+//!                              <-  OK | ERR invalid_geometry|no_window  (P7)
+//! (anything else)              <-  ERR unknown_cmd
+//! (push, ~1 Hz when idle)      <-  HB status=<s> frames=<n> progr=<a>/<b> seg=<c>/<d>
 //! (push, on guest portal cmd)  <-  PE cmd=<activate|reset|write|query|color|sync|audio|status>  (P4)
 //! ```
 
