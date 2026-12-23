@@ -2129,7 +2129,7 @@ async fn unlock_profile(
 /// Load + parse the persisted layout for `profile_id`, returning an
 /// `Event::ResumePrompt` if one should be offered (layout exists and isn't
 /// all-Empty). Caller sends via either `sender` (direct, for handshake)
-/// or `state.events` (broadcast, for post-subscribe events).
+/// or `state.events` (broadcast, once the phone is past its handshake).
 async fn build_resume_prompt(
     state: &Arc<AppState>,
     session_id: u64,
@@ -3130,6 +3130,14 @@ mod ws_handshake_tests {
 
     impl Phone {
         fn connect(state: &Arc<AppState>, on_send: impl FnMut(&Event) + Send + 'static) -> Self {
+            Self::connect_as(state, None, on_send)
+        }
+
+        fn connect_as(
+            state: &Arc<AppState>,
+            reclaim: Option<String>,
+            on_send: impl FnMut(&Event) + Send + 'static,
+        ) -> Self {
             let (to_server, inbound) = mpsc::unbounded_channel();
             let (outbound, from_server) = mpsc::unbounded_channel();
             let socket = FakeSocket {
@@ -3137,7 +3145,7 @@ mod ws_handshake_tests {
                 outbound,
                 on_send: Box::new(on_send),
             };
-            tokio::spawn(handle_ws(socket, state.clone(), None));
+            tokio::spawn(handle_ws(socket, state.clone(), reclaim));
             Self {
                 _to_server: to_server,
                 from_server,
@@ -3311,6 +3319,29 @@ mod ws_handshake_tests {
             ),
             "{first:?}"
         );
+    }
+
+    /// The session can be evicted from the moment it is in the registry, so
+    /// the socket has to be listening by then. With the registry held, the
+    /// handshake stops at its first touch of it, on both ways in; this runtime
+    /// is single-threaded, so once the client is counted it is parked there.
+    #[tokio::test]
+    async fn the_socket_listens_before_its_session_exists() {
+        for reclaim in [None, Some("some-profile".to_string())] {
+            let state = app_state().await;
+            let held = state.sessions.hold().await;
+            let mut phone = Phone::connect_as(&state, reclaim.clone(), |_| {});
+            wait_until(|| async {
+                state
+                    .connected_clients
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    == 1
+            })
+            .await;
+            assert_eq!(state.events.receiver_count(), 1, "reclaim {reclaim:?}");
+            drop(held);
+            phone.handshake().await;
+        }
     }
 
     /// A real eviction of a phone that has registered and not yet been sent
