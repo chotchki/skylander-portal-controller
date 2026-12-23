@@ -3472,14 +3472,44 @@ mod ws_handshake_tests {
         wait_until(|| async { state.events.receiver_count() > 0 }).await;
 
         phone.stall(&state).await;
+        // Slot 0's last word stays queued. Slot 7's is pushed out, so only the
+        // server saying it again can bring it.
+        let seven = SlotIndex::new(7).expect("slot 7");
+        state.portal.lock().await[7] = loaded();
+        let _ = state.events.send(Event::SlotChanged {
+            slot: seven,
+            state: loaded(),
+        });
         change_slot(&state, loading());
-        for _ in 0..80 {
-            change_slot(&state, loaded());
-        }
+        flood(&state);
         phone.drain();
 
         all.extend(phone.until_sentinel(&state).await);
         assert_eq!(phone_slot_0(&all), Some(loaded()));
+        let seventh = last(&all, |e| match e {
+            Event::PortalSnapshot { slots } => Some(slots[7].clone()),
+            Event::SlotChanged { slot, state } if *slot == seven => Some(state.clone()),
+            _ => None,
+        });
+        assert_eq!(seventh, Some(loaded()));
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_hangs_up_frees_its_seat() {
+        let state = app_state().await;
+        let mut phone = Phone::connect(&state, |_| {});
+        phone.handshake().await;
+        assert_eq!(state.sessions.all_ids().await.len(), 1);
+
+        let Phone {
+            _to_server, task, ..
+        } = phone;
+        drop(_to_server);
+        tokio::time::timeout(STALL, task)
+            .await
+            .expect("socket left open")
+            .expect("handler panicked");
+        assert!(state.sessions.all_ids().await.is_empty());
     }
 
     fn giants() -> GameLaunched {

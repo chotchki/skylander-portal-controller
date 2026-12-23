@@ -442,23 +442,29 @@ pub(crate) fn FigureDetail(
             // STATS. Seeds steppers from the current stats (or 1/0 if the
             // figure has no working copy yet — first edit forks from pack).
             {
-                let edit_pid_fn = move || unlocked_profile.get().map(|p| p.id);
-                move || {
-                    if !show_edit_sheet.get() {
-                        return ().into_any();
-                    }
-                    let Some(pid) = edit_pid_fn() else {
-                        // Should not happen — STATS button is hidden until
-                        // a profile is unlocked, but be defensive.
-                        show_edit_sheet.set(false);
-                        return ().into_any();
-                    };
-                    let (initial_level, initial_gold) = stats
+                // A memo, so a refetch or a repeated profile that changes
+                // nothing (every reconnect brings both) doesn't rebuild the
+                // sheet and drop what was typed.
+                let seed = Memo::new(move |_| {
+                    let (level, gold) = stats
                         .get()
                         .as_deref()
                         .and_then(|opt| opt.as_ref())
                         .map(|s| (s.level, s.gold))
                         .unwrap_or((1, 0));
+                    (unlocked_profile.get().map(|p| p.id), level, gold)
+                });
+                move || {
+                    if !show_edit_sheet.get() {
+                        return ().into_any();
+                    }
+                    let (pid, initial_level, initial_gold) = seed.get();
+                    let Some(pid) = pid else {
+                        // Should not happen — STATS button is hidden until
+                        // a profile is unlocked, but be defensive.
+                        show_edit_sheet.set(false);
+                        return ().into_any();
+                    };
                     view! {
                         <FigureEditSheet
                             figure_name=edit_name.clone()

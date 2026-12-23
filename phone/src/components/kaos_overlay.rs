@@ -98,10 +98,13 @@ pub(crate) fn KaosOverlay(
         let tick = {
             let handle = handle.clone();
             Closure::<dyn FnMut()>::new(move || {
-                let dismissed = takeover.get_untracked().is_none();
+                // Dismissed, or a newer takeover runs its own timer.
+                let over = takeover.get_untracked().as_ref() != Some(&t);
                 let next = cooldown_remaining.get_untracked().saturating_sub(1);
-                cooldown_remaining.set(next);
-                if dismissed || next == 0 {
+                if !over {
+                    cooldown_remaining.set(next);
+                }
+                if over || next == 0 {
                     if let (Some(h), Some(w)) = (handle.take(), web_sys::window()) {
                         w.clear_interval_with_handle(h);
                     }

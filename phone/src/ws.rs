@@ -232,11 +232,10 @@ fn spawn_connect(
                         // A Welcome opens the server's account of where
                         // things stand (on every connect, and again if this
                         // socket fell behind). A crash screen it doesn't
-                        // repeat is over, and stats may have been edited.
+                        // repeat is over.
                         if game_crash.get_untracked().is_some() {
                             game_crash.set(None);
                         }
-                        figure_updates_rev.update(|n| *n = n.wrapping_add(1));
                         // Expose the session id in the DOM so e2e tests can
                         // look it up without calling into WASM. Harmless to
                         // production — just an extra `data-` attr on <body>.
@@ -331,12 +330,15 @@ fn spawn_connect(
                         by_kaos,
                         cooldown_remaining_secs,
                     }) => {
-                        // Once: the server may repeat it, and a second set
-                        // starts a second countdown timer.
+                        // Once a session: the server may repeat it to a phone
+                        // that fell behind. A phone that came back as a new
+                        // session still shows the old one until it is told.
+                        let told = takeover.get_untracked().map(|t| t.session_id);
                         if Some(session_id) == crate::api::current_session_id()
-                            && takeover.get_untracked().is_none()
+                            && told != Some(session_id)
                         {
                             takeover.set(Some(TakeoverReason {
+                                session_id,
                                 by_kaos,
                                 cooldown_remaining_secs,
                             }));

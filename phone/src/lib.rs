@@ -30,6 +30,8 @@ use crate::screens::*;
 /// of the normal profile/game/portal flow.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TakeoverReason {
+    /// The session that lost its seat, so a repeat can be told from a new one.
+    pub session_id: u64,
     pub by_kaos: String,
     /// Wall-clock seconds the kickback button should stay greyed
     /// out before a reload could even reach a free seat. Captured

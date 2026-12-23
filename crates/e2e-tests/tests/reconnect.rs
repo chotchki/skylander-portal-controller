@@ -143,16 +143,126 @@ async fn a_takeover_told_twice_counts_down_once() {
     // Long enough for the second event to land if it is going to be heard.
     tokio::time::sleep(Duration::from_secs(2)).await;
 
+    let seconds = countdown(&phone).await;
+    assert!(seconds > 30, "the second telling restarted it: {seconds}");
+
+    phone.close().await.unwrap();
+}
+
+/// Coming back to an unchanged room leaves the phone where the kid had it:
+/// the figure stays open, with the level they hadn't saved yet.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn a_reconnect_with_nothing_changed_keeps_the_open_figure_and_its_edit() {
+    let (server, phone) = phone_on_the_portal().await;
+    phone.open_search().await.unwrap();
+    phone.search("Spyro").await.unwrap();
+    for button in [
+        ".fig-card-p4",
+        ".detail-action-btn[aria-label='Edit stats']",
+        ".edit-scrim [aria-label='Increase level']",
+    ] {
+        phone
+            .wait_for(Locator::Css(button), BACK)
+            .await
+            .unwrap_or_else(|e| panic!("no {button}: {e}"))
+            .click()
+            .await
+            .unwrap();
+    }
+    let level = || async { phone.inner_text(".edit-scrim .edit-stepper-value").await };
+    assert_eq!(level().await.unwrap().as_deref(), Some("2"));
+    let reads = stats_reads(&phone).await;
+
+    drop_link(&server, &phone).await;
+    restore_link_and_wait_for(&server, &phone, ".edit-scrim").await;
+    // The stats may have been edited elsewhere meanwhile, so they are read
+    // again, and that read is the last thing the reconnect sets off.
+    phone
+        .wait_until(BACK, || async { stats_reads(&phone).await > reads })
+        .await
+        .expect("the stats weren't read again");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(level().await.unwrap().as_deref(), Some("2"));
+
+    phone.close().await.unwrap();
+}
+
+/// How many stats reads this page has finished.
+async fn stats_reads(phone: &Phone) -> u64 {
+    phone
+        .client
+        .execute(
+            "return performance.getEntriesByType('resource')
+                 .filter(e => e.name.endsWith('/stats')).length;",
+            vec![],
+        )
+        .await
+        .unwrap()
+        .as_u64()
+        .unwrap()
+}
+
+/// An evicted phone whose socket drops comes back as a new session, still on
+/// the takeover screen. Taken over again, it counts down from the new time,
+/// with the first countdown's timer out of the way.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn a_second_takeover_after_a_reconnect_counts_down_afresh() {
+    let server = TestServer::spawn().expect("spawn");
+    let phone = Phone::new(&server.phone_url().await.unwrap(), &server.chromedriver_url)
+        .await
+        .expect("phone");
+    let welcomed = |not: Option<u64>| {
+        let phone = &phone;
+        async move {
+            phone
+                .wait_until(BACK, || async {
+                    matches!(phone.session_id().await, Ok(Some(sid)) if Some(sid) != not)
+                })
+                .await
+                .expect("a new session id");
+            phone.session_id().await.unwrap().unwrap()
+        }
+    };
+    let first = welcomed(None).await;
+    fire_takeover(&server.url, first, "Kaos!", 100)
+        .await
+        .unwrap();
+    phone
+        .wait_for(Locator::Css(".takeover-void"), BACK)
+        .await
+        .expect("takeover screen");
+
+    // Not signed in, so nothing holds its session while it is away.
+    drop_link(&server, &phone).await;
+    set_phone_link(&server.url, true).await.unwrap();
+    let second = welcomed(Some(first)).await;
+    fire_takeover(&server.url, second, "Kaos again!", 60)
+        .await
+        .unwrap();
+    phone
+        .wait_until(BACK, || async { countdown(&phone).await <= 60 })
+        .await
+        .expect("still counting down the first takeover");
+
+    let before = countdown(&phone).await;
+    assert!(before > 50, "not the second takeover's time: {before}");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let gone = before - countdown(&phone).await;
+    assert!((4..=9).contains(&gone), "{gone} s counted in 6");
+
+    phone.close().await.unwrap();
+}
+
+/// The seconds on the KICK BACK button.
+async fn countdown(phone: &Phone) -> u32 {
     let text = phone
-        .inner_text(".takeover-void")
+        .inner_text(".takeover-kick-btn")
         .await
         .unwrap()
         .unwrap_or_default();
-    let seconds: u32 = text
-        .rsplit_once('\u{00B7}')
-        .and_then(|(_, rest)| rest.trim().split('s').next()?.parse().ok())
-        .unwrap_or_else(|| panic!("no countdown in {text:?}"));
-    assert!(seconds > 30, "the second telling restarted it: {text:?}");
-
-    phone.close().await.unwrap();
+    text.rsplit_once('\u{00B7}')
+        .and_then(|(_, rest)| rest.trim().trim_end_matches('s').parse().ok())
+        .unwrap_or_else(|| panic!("no countdown in {text:?}"))
 }
