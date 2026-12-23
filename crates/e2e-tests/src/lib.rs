@@ -25,6 +25,9 @@ pub struct TestServer {
     _child: ChildGuard,
     _chromedriver: ChildGuard,
     _tmpdir: TempDir,
+    /// Whether [`TestServer::restart_server`] starts the mock server hidden.
+    /// `None` for the live and IPC variants, which it doesn't restart.
+    restart_hidden: Option<bool>,
 }
 
 impl TestServer {
@@ -70,56 +73,7 @@ impl TestServer {
         env.push_str(extra_env);
         std::fs::write(tmp.path().join(".env.dev"), env)?;
 
-        // Build once up front so subsequent spawns are fast; re-invoking
-        // cargo run also rebuilds incrementally if source changed.
-        let mut cmd = Command::new("cargo");
-        cmd.current_dir(tmp.path())
-            .env("CARGO_MANIFEST_DIR", &repo)
-            .env("CARGO_TARGET_DIR", repo.join("target"))
-            // Pin BUILD_TOKEN so the spawned server's stale-bundle
-            // check matches the phone bundle. Without this the phone's
-            // baked-in `<git-hash>-dirty` value drifts away from the
-            // server's whenever the working tree's dirty state changes
-            // independently (e.g., editing tests after the last
-            // `trunk build`), which raises a StaleVersion overlay
-            // mid-test and blocks every click. Contributors should
-            // build the phone the same way: `BUILD_TOKEN=e2e-test
-            // trunk build`. Documented in
-            // `crates/e2e-tests/README.md`.
-            .env("BUILD_TOKEN", "e2e-test")
-            .envs(hidden.then_some(("SKYLANDER_TEST_HIDDEN", "1")))
-            .args([
-                "run",
-                "--manifest-path",
-                repo.join("Cargo.toml").to_str().unwrap(),
-                "-p",
-                "skylander-server",
-                "--features",
-                "test-hooks",
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // Spawn into our own process group so ChildGuard can kill the
-        // entire chain (cargo + rustc + the eventual server binary)
-        // atomically. Without this, killing `cargo` doesn't reliably
-        // take down its descendants. PLAN 10.3.6 process-hygiene.
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-
-        let mut child = cmd.spawn().context("spawn server via cargo run")?;
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
-
-        // Read both streams in parallel; scrape URL from either.
-        let (tx, rx) = mpsc::channel::<String>();
-        spawn_reader("stdout", stdout, tx.clone());
-        spawn_reader("stderr", stderr, tx);
-
-        let url = wait_for_url(&rx, Duration::from_secs(120))?;
-        let guard = ChildGuard::new(child);
+        let (url, guard) = launch_mock_server(&repo, tmp.path(), hidden)?;
 
         let (chromedriver_url, chromedriver_guard) = spawn_chromedriver()?;
 
@@ -129,6 +83,7 @@ impl TestServer {
             _child: guard,
             _chromedriver: chromedriver_guard,
             _tmpdir: tmp,
+            restart_hidden: Some(hidden),
         })
     }
 
@@ -159,6 +114,21 @@ impl TestServer {
     /// session are unaffected and remain usable until normal Drop.
     pub fn kill_server(&mut self) {
         self._child.kill_now();
+    }
+
+    /// Kill the server and start it again on the same port over the same
+    /// `dev-data/`: the next play day, with profiles and saved layouts kept
+    /// and the portal empty. Open phones keep the old page, so open a new
+    /// [`Phone`] afterwards.
+    pub fn restart_server(&mut self) -> Result<()> {
+        let hidden = self
+            .restart_hidden
+            .context("restart_server is for the mock server only")?;
+        self.kill_server();
+        let (url, guard) = launch_mock_server(&repo_root()?, self._tmpdir.path(), hidden)?;
+        self.url = url;
+        self._child = guard;
+        Ok(())
     }
 
     /// Spawn the server configured for **real RPCS3 + real UIA driver**. Used
@@ -257,6 +227,7 @@ impl TestServer {
             _child: guard,
             _chromedriver: chromedriver_guard,
             _tmpdir: tmp,
+            restart_hidden: None,
         })
     }
 
@@ -364,6 +335,7 @@ impl TestServer {
             _child: guard,
             _chromedriver: chromedriver_guard,
             _tmpdir: tmp,
+            restart_hidden: None,
         })
     }
 
@@ -381,6 +353,63 @@ impl TestServer {
     pub fn spawn_ipc_cold() -> Result<Self> {
         Self::spawn_ipc_inner(None)
     }
+}
+
+/// `cargo run` the mock-driver server in `tmp` (which holds its `.env.dev`)
+/// and wait for its URL.
+fn launch_mock_server(repo: &Path, tmp: &Path, hidden: bool) -> Result<(String, ChildGuard)> {
+    // Build once up front so subsequent spawns are fast; re-invoking
+    // cargo run also rebuilds incrementally if source changed.
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(tmp)
+        .env("CARGO_MANIFEST_DIR", repo)
+        .env("CARGO_TARGET_DIR", repo.join("target"))
+        // Pin BUILD_TOKEN so the spawned server's stale-bundle
+        // check matches the phone bundle. Without this the phone's
+        // baked-in `<git-hash>-dirty` value drifts away from the
+        // server's whenever the working tree's dirty state changes
+        // independently (e.g., editing tests after the last
+        // `trunk build`), which raises a StaleVersion overlay
+        // mid-test and blocks every click. Contributors should
+        // build the phone the same way: `BUILD_TOKEN=e2e-test
+        // trunk build`. Documented in
+        // `crates/e2e-tests/README.md`.
+        .env("BUILD_TOKEN", "e2e-test")
+        .envs(hidden.then_some(("SKYLANDER_TEST_HIDDEN", "1")))
+        .args([
+            "run",
+            "--manifest-path",
+            repo.join("Cargo.toml").to_str().unwrap(),
+            "-p",
+            "skylander-server",
+            "--features",
+            "test-hooks",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Spawn into our own process group so ChildGuard can kill the
+    // entire chain (cargo + rustc + the eventual server binary)
+    // atomically. Without this, killing `cargo` doesn't reliably
+    // take down its descendants. PLAN 10.3.6 process-hygiene.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    let mut child = cmd.spawn().context("spawn server via cargo run")?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+
+    // Read both streams in parallel; scrape URL from either.
+    let (tx, rx) = mpsc::channel::<String>();
+    spawn_reader("stdout", stdout, tx.clone());
+    spawn_reader("stderr", stderr, tx);
+
+    let guard = ChildGuard::new(child);
+    let url = wait_for_url(&rx, Duration::from_secs(120))?;
+
+    Ok((url, guard))
 }
 
 async fn fetch_hmac_key_hex(base: &str) -> anyhow::Result<String> {
@@ -1226,6 +1255,31 @@ impl Phone {
         val.as_str()
             .map(str::to_string)
             .ok_or_else(|| anyhow!("no slot {slot} visible in the portal"))
+    }
+
+    /// Sign in as the only profile on the picker, by tapping its card and
+    /// then its PIN.
+    pub async fn sign_in(&self, pin: &str) -> Result<()> {
+        let card = self
+            .wait_for(
+                Locator::Css(".profile-card:not(.add)"),
+                Duration::from_secs(15),
+            )
+            .await?;
+        card.click().await?;
+        self.wait_for(Locator::Css(".pin-keypad-heraldic"), Duration::from_secs(5))
+            .await?;
+        // The pad submits by itself on the fourth digit.
+        for d in pin.chars() {
+            let key =
+                format!("//button[contains(@class,'pin-hkey') and normalize-space(text())='{d}']");
+            self.client
+                .find(Locator::XPath(&key))
+                .await?
+                .click()
+                .await?;
+        }
+        Ok(())
     }
 
     /// Tap the Nth slot (1-indexed).
