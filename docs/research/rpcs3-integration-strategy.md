@@ -19,6 +19,10 @@ PR #18935), back to a clean P1–P8. Re-bumped 2026-09-20 to `accfecd2d` — a
 right where P5 adds `register_ldd_and_connect`) and P1's call into
 `sky_portal::load_skylander`, whose signature went `u8*` -> `const std::array<u8,
 0x400>&`. Everything else replayed untouched.)*
+**Pin note (2026-12-22):** the pin has moved since the lines above (the `c11979d`
+in Status and the `accfecd2d` in Pin are records). It is now `717274790b`; the
+current pin, its history and how that bump went are recorded in
+[`rpcs3-patches/README.md`](../../rpcs3-patches/README.md#the-pin).
 **HTPC handoff:** `docs/dev/rpcs3-fork-htpc-bringup.md`.
 **Supersedes:** Phase 12 (Mac AX driver), Phase 6.1 (RPCS3 window-flicker
 suppression), and the existing Windows UIA portal driver as the *production*

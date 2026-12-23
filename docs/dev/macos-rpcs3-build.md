@@ -6,12 +6,18 @@
 > (PLAN 16.8.1 / CLAUDE.md): the Phase-16 AF_UNIX IPC pivot removed the Windows
 > lock-in (UI Automation), so the *same* control path works on macOS/Linux.
 
-## TL;DR — one command
+## TL;DR — the source, then one command
 
 ```sh
+git submodule update --init vendor/rpcs3   # fetch it, or MOVE it onto the pin
 ./.ci-local/build-mac.sh
 # → vendor/rpcs3/build/bin/rpcs3.app/Contents/MacOS/rpcs3  (ad-hoc signed)
 ```
+
+Run the first line on a fresh clone AND after any pin bump: the script initialises
+only the submodules inside `vendor/rpcs3`, and it calls a tree patched when P1's
+subject is among its last commits (the subject doesn't change with the pin), so a
+`vendor/rpcs3` left on an old patched tip is built as it is.
 
 Prereqs: Homebrew + Xcode command line tools. The script installs everything
 else (unless told not to, below) and is idempotent. It mirrors upstream
@@ -67,10 +73,6 @@ covers).
 
 ## What changed for a Mac builder at pin `717274790b`
 
-- **Move an old submodule first.** The script calls a tree patched when P1's
-  subject is among its last commits, and the subject didn't change with the pin, so
-  a `vendor/rpcs3` left on the old patched tip is built as it is. Run
-  `git submodule update vendor/rpcs3` before the script.
 - **OpenCV is gone upstream.** `-DUSE_SYSTEM_OPENCV=ON` is now reported as an
   unused variable. The script still passes it and installs `opencv@4`, kept
   until CI has built without them (PLAN AY.6).
@@ -162,6 +164,8 @@ These cost real iteration; the script encodes the fixes:
    the clean fix is to de-duplicate `libomp` in the bundle (distribution polish).
    This is an upstream-RPCS3-macOS runtime quirk, **not** part of the IPC control
    work — it gated a clean launch, not the build or the architecture.
+   At `717274790b` the bundle holds no `libomp.dylib` (see "What changed"); the
+   script still sets the key.
 
 7. **`float.h` goes empty (`llvm@21`, SDK 27.3, C++20).** C++20 turns clang's
    `modules` feature on, the SDK's `math.h` then includes `float.h` for

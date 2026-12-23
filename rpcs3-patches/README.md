@@ -23,11 +23,6 @@ rpcs3-patches/
 ```
 (The two local SPU-LLVM Giga crash fixes that used to sit between P3 and P4 were merged upstream as RPCS3 #18935 and dropped on the 2026-06-24 pin bump to `09d602fd5` — the series is now a clean P1-P8.)
 
-Bump history for the curious: `c11979d` -> `09d602fd5` (109 commits) -> `accfecd2d`
-(**516 commits**, 2026-09-20). That last one is the widest window we have replayed and
-only two hunks needed hands — a neighbour-function collision in `sys_usbd` and one
-call-site signature change in P1. The seams are holding.
-
 The submodule **always points at a pristine upstream commit** — it is never
 modified in place. The patches live here, in our repo, where the diff is
 reviewable. They apply in filename order; **0002 (P2) depends on 0001 (P1)**
@@ -95,83 +90,279 @@ What each does:
 
 ## The pin
 
-| | |
-|---|---|
-| Submodule | `vendor/rpcs3` → `https://github.com/RPCS3/rpcs3.git` |
-| Pinned commit | `accfecd2d13ec634e96d0edf97777e657f2d9359` (master, 2026-09-20, `v0.0.42-353`) |
-| Patches generated against | that commit **plus the CRLF->LF normalization `apply.sh` applies** (see below) |
+The current pin is the LAST row. Pin history, upstream commits:
 
-Pin is by **commit**, not branch — `.gitmodules` has no `branch =`, so
-`git submodule update` never silently moves it. Latest-master was chosen for
-newest game-compat + crash fixes; rebasing is cheap because the patches are
-shallow + additive.
+| Pinned (date of the bump) | Commit | Window from the pin before | Hand work |
+|---|---|---|---|
+| 2026-05-29 | `c11979d` (`v0.0.40-528`) | first vendoring | n/a |
+| 2026-06-22 | `927e2492e` | 109 commits | none (context only) |
+| 2026-06-25 | `09d602fd5` | 4 commits | dropped our 2 SPU-Giga patches, upstream as RPCS3 #18935 |
+| 2026-09-20 | `accfecd2d13ec634e96d0edf97777e657f2d9359` (master, `v0.0.42-353`) | 516 commits | 2 hunks: a `sys_usbd` neighbour-function collision, a P1 call-site signature |
+| **2026-12-22** | **`717274790b958e4383e6311b86243d21d65ba390`** (upstream head, committed 2026-12-21, `v0.0.44-101`) | **754 commits** | P1's 2 conflicts, a new `0xFF` return, a compile break (below) |
+
+(This file used to say `c11979d` -> `09d602fd5` was 109 commits; 109 is the hop to `927e2492e`, `09d602fd5` is 4 past it.)
+
+The submodule is `vendor/rpcs3` → `https://github.com/RPCS3/rpcs3.git`, and the
+patches are generated against the pin **plus the CRLF->LF normalization
+[`apply.sh`](apply.sh) applies** (see below). The pin is by **commit**, not
+branch: [`.gitmodules`](../.gitmodules) has no `branch =`, so
+`git submodule update` never moves it silently. Upstream's head was picked for
+the newest game-compat + crash fixes (and, this time, a header fix the Mac build
+needs).
 
 ## Build a patched RPCS3 locally
 
 ```bash
 git submodule update --init --recursive vendor/rpcs3   # full build needs 3rdparty
-rpcs3-patches/apply.sh                                  # → 8 commits on top of the pin
-# then build per docs/dev/rpcs3-fork-htpc-bringup.md (Windows: sln + msbuild Release|x64)
+rpcs3-patches/apply.sh                                  # → normalization + 8 commits on the pin
+# Windows: build per docs/dev/rpcs3-fork-htpc-bringup.md (sln + msbuild Release|x64)
+# macOS:   ./.ci-local/build-mac.sh  (applies the series itself when it isn't there)
 ```
 
-`apply.sh` uses `git am --3way`, so a clean tree ends eight commits ahead of the pin.
-To undo and return to pristine: `git -C vendor/rpcs3 checkout <pinned-commit>` (or
-`git am --abort` if an apply is in progress).
+The two recipes: [the HTPC doc](../docs/dev/rpcs3-fork-htpc-bringup.md) and
+[the Mac doc](../docs/dev/macos-rpcs3-build.md) ([`build-mac.sh`](../.ci-local/build-mac.sh)).
+The apply script uses `git am --3way`, so a clean tree ends NINE commits ahead
+of the pin: the normalization, then P1 to P8. To undo and return to pristine:
+`git submodule update vendor/rpcs3` (or `git am --abort` first if an apply is in
+progress).
 
-The **editable home** of these patches is the dev clone at `D:\workspace\rpcs3`,
-branch `spike-patches` (= pin + the eight commits). Edit there, then re-export (below).
+The dev clone at `D:\workspace\rpcs3` (branch `spike-patches`) was the editable
+home on the HTPC. The `717274790b` bump didn't use it (a scratch clone on the
+Mac), so don't assume it's on the current pin.
 
 ## Rebase onto a newer upstream commit (bumping the pin)
 
-When upstream moves and we want newer fixes:
+As the `accfecd2d` → `717274790b` bump went (2026-12-22, OpenSpec AY). Work in a
+scratch clone OUTSIDE the repo until step 6, never in `vendor/rpcs3`. Read
+[Traps](#traps) first. `REPO` is this repo, `OLD` the current pin (full SHA).
+
+**1. Clone, measure the window, pick the pin.**
 
 ```bash
-cd vendor/rpcs3
-git fetch origin
-NEW=<new-commit-sha>
-
-# 1. Try to replay the series onto the new base. Use apply.sh, NOT a bare `git am` —
-#    it lays down the CRLF->LF normalization commit the series is generated against
-#    (see "The CRLF base commit" below). A bare `git am` fails on P8.
-git checkout "$NEW"
-../../rpcs3-patches/apply.sh .
-#    └─ clean? great. Conflicts? resolve each hunk, `git add`, `git am --continue`.
-#       (The seams rarely churn; expect this to be free or near-free.)
-
-# 2. Re-export the (possibly conflict-resolved) series back into the repo. Export
-#    from the NORMALIZATION commit (HEAD~8 after a clean apply), not from $NEW —
-#    exporting from $NEW would emit the normalization as a 9th patch.
-BASE=$(git rev-parse HEAD~8)
-rm ../../rpcs3-patches/0*.patch
-git format-patch "$BASE" -o ../../rpcs3-patches/
-
-# 3. Record the new pin: move the submodule gitlink + update the docs. Stage the
-#    gitlink EXPLICITLY — a plain `git add vendor/rpcs3` records whatever the
-#    submodule worktree is sitting on, which after step 1 is the PATCHED tip. That
-#    breaks the pristine-pin invariant (and CI, which reads the pin from the gitlink).
-cd ../..
-git update-index --cacheinfo 160000,"$NEW",vendor/rpcs3
-git add rpcs3-patches/
-#    update the pin in: this file, docs/research/rpcs3-integration-strategy.md,
-#    docs/dev/rpcs3-fork-htpc-bringup.md, the TWO hardcoded `rpcs3-patched-<pin>`
-#    download tags in .github/workflows/release.yml, and the memory note.
-#
-# 3b. Sync the Windows build's DEPENDENCY pins. `rpcs3-patched.yml`'s build-windows
-#    env block (QT_VER / QT_DATE / LLVM_VER / VULKAN_* / CCACHE_SHA) is a hardcoded
-#    copy of upstream's Windows_Build env, and it picks which prebuilt drops
-#    `.ci/setup-windows.sh` fetches. It rots on every bump that moves them:
-#      git show "$NEW":.github/workflows/rpcs3.yml | sed -n '/^  Windows_Build:/,/steps:/p'
-#    A guard step in that job now diffs the two and fails in seconds, so you will be
-#    told rather than finding out half an hour into a compile — but updating them
-#    here first saves the round trip.
-
-# 4. Rebuild + smoke-test (tools/rpcs3-ipc/) before committing the bump.
+git clone --filter=blob:none https://github.com/RPCS3/rpcs3.git rpcs3-scratch && cd rpcs3-scratch
+OLD=$(git -C "$REPO" ls-tree HEAD vendor/rpcs3 | awk '{print $3}')
+NEW=<candidate>                                    # start at origin/master
+git merge-base --is-ancestor "$OLD" "$NEW"; echo $? # 0 = plain window; else upstream rewrote history:
+TWIN=$(git log "$NEW" --format='%H %T' | awk -v t="$(git rev-parse "$OLD^{tree}")" '$2==t{print $1}')
+#   (no rewrite: TWIN=$OLD)
+git rev-list --count "$TWIN..$NEW"                 # the window
+FILES=$(grep -h '^diff --git' "$REPO"/rpcs3-patches/0*.patch | awk '{sub("^a/","",$3); print $3}' | LC_ALL=C sort -u)
+git diff --numstat "$TWIN" "$NEW" -- $FILES        # which of our files moved (bash; in zsh use ${=FILES})
+git log --oneline "$TWIN..$NEW" -- $FILES
+git diff "$TWIN" "$NEW" -- .github/workflows/rpcs3.yml .ci/   # what step 8 has to copy
 ```
 
-CI verifies step 1 (apply-clean) on every change to this directory or the pin —
-see `.github/workflows/rpcs3-patched.yml`. That lane is the guard against silent
-patch-rot when the pin moves; the full patched build (Windows + macOS) is a
-manual, gated lane in the same workflow.
+Then, before settling on `NEW`:
+- Confirm that fixes we rely on are in it. Ancestry says NO after a rewrite, so
+  compare `git show <sha> | git patch-id --stable` against the candidate's twin
+  (the Mac shader-mode boot fixes `c938d3e049`, `d08d568d5e` are in
+  `717274790b` as `1bfc2c4af6`, `4c2afb24c6`).
+- Read upstream's GitHub Actions check runs for the commit (the commit-status API
+  holds none), and READ the log of any failed one.
+- Check it compiles HERE, not just upstream: at least a syntax-only pass over
+  `Emu/RSX/VK` and the SPU recompilers.
+- Read upstream's new commits on the files we patch, and the emulator's figure
+  creator (`rpcs3qt/skylander_dialog.cpp`): this window brought a whole upstream
+  portal server.
+
+**2. Replay the series.** Use [`apply.sh`](apply.sh), never a bare `git am` (see
+[the CRLF base commit](#the-crlf-base-commit)).
+
+```bash
+git checkout -b rebased "$NEW"
+"$REPO"/rpcs3-patches/apply.sh "$PWD"
+# conflict: resolve, `git add <files>`, `git am --continue`
+```
+
+This time it stopped ONCE, at P1, with two conflicts in `Skylander.cpp` (both
+"two insertions at one spot", keep both sides): upstream's `skylander_crc16`
+against P1's `g_game_window_handle`, and upstream's `get_figure_info` against P1's
+accessors and listener. P1's `LOAD` also needed the new `0xFF` answer (traps).
+P2 to P8 then followed with no conflict. P4 to P8 "fail" one patch at a time on a
+forecast only because P1's hunks are missing under them.
+
+**3. Compile it, even when the rebase was clean.** Textual merges don't
+typecheck (`int_flip_index` went private with no conflict).
+
+```bash
+RPCS3_NO_SYSTEM_CHANGES=1 RPCS3_BUILD_JOBS=4 "$REPO"/.ci-local/build-mac.sh "$PWD"   # macOS
+```
+
+(This bump compiled the 13 touched translation units first, since the full build
+couldn't then: see the `float.h` trap.) A compile fix goes INTO its patch:
+`git commit --fixup <that patch's commit>`, then
+`git rebase -i --autosquash "$(git log --format=%H --grep='^normalize CRLF' -1)"`.
+
+**4. Compare old and new, patch by patch.**
+
+```bash
+git checkout -b old "$TWIN" && "$REPO"/rpcs3-patches/apply.sh "$PWD"   # the repo still holds the OLD series
+git range-diff "$TWIN..old" "$NEW..rebased"; git checkout rebased
+```
+
+**5. The wire contract.** Read the new `sky_ipc_handle` (the IPC block in
+`Skylander.cpp`) beside the fake's arms in
+[`ipc_loopback.rs`](../crates/rpcs3-control/tests/ipc_loopback.rs): every verb,
+field and error string plus every upstream return value or accessor P1 leans on.
+A change moves the fake and the driver in the same commit, then
+`cargo test -p skylander-rpcs3-control`. This bump changed nothing on the wire
+(one new source of `ERR portal_full`).
+
+**6. Re-export, from the NORMALIZATION commit** (`HEAD~8` after a full apply).
+Exporting from `$NEW` emits it as a ninth patch.
+
+```bash
+BASE=$(git rev-parse HEAD~8)
+rm "$REPO"/rpcs3-patches/0*.patch
+git format-patch "$BASE..HEAD" -o "$REPO"/rpcs3-patches/
+grep -c $'\r' "$REPO"/rpcs3-patches/0*.patch    # every count 0
+```
+
+**7. Commit the series, then move the gitlink, staged ALONE and BY HAND.** A
+plain `git add vendor/rpcs3` records whatever the submodule sits on, which may be
+a PATCHED tip: that breaks the pristine pin (and CI, which reads the pin from the
+gitlink). The index write needs no initialised submodule.
+
+```bash
+cd "$REPO"
+git add -A rpcs3-patches && git commit             # -A: a renamed patch's old file goes too
+git update-index --cacheinfo 160000,"$NEW",vendor/rpcs3 && git commit
+```
+
+Then prove it from nothing: a fresh clone of the branch,
+`git submodule update --init vendor/rpcs3`, `git -C vendor/rpcs3 status` (clean),
+[`rpcs3-patches/apply.sh`](apply.sh) (rc 0, no 3-way fallback) and
+`git -C vendor/rpcs3 rev-parse 'HEAD^{tree}'` equals the scratch clone's
+`git rev-parse 'rebased^{tree}'`.
+
+**8. Follow the pin in CI.** In
+[`rpcs3-patched.yml`](../.github/workflows/rpcs3-patched.yml):
+- the apply-clean allowlist, only if the patched FILE SET changed (it didn't);
+- the Windows job's env block, a hardcoded copy of upstream's `Windows_Build`
+  env (`git show "$NEW":.github/workflows/rpcs3.yml | sed -n '/^  Windows_Build:/,/steps:/p'`
+  in the scratch clone). This bump moved Qt 6.11.2 → 6.12.1 and LLVM 22.1.8 →
+  23.1.6;
+- everything else upstream changed in its Windows and Mac jobs (step 1's diff):
+  give each a verdict. The guard step checks only the versions and hashes, and
+  `SKIP_RPCS3_TEST` had to be copied by eye.
+
+**9. The harness series: rebase it too, or say it is parked.** It sits on top of
+P8 ([below](#the-harness-series-dev-only-openspec-az)); apply with
+[`harness/apply.sh`](harness/apply.sh) on a scratch clone that has P1-P8, build
+with [`harness/build.sh`](harness/build.sh) (it reads the pin from the gitlink),
+re-export as that section says. This bump rebased nothing there: the series was
+written on `717274790b`.
+
+**10. Move the docs.** The pin table above; a dated note in
+[the decision record](../docs/research/rpcs3-integration-strategy.md) and
+[the HTPC doc](../docs/dev/rpcs3-fork-htpc-bringup.md); the
+[Mac doc](../docs/dev/macos-rpcs3-build.md) if the build changed. Then
+`git grep -n <old pin's short SHA>`.
+
+**11. Build the binaries, THEN point the release at them.** Pushing the series or
+the gitlink to `main` starts only the apply-clean job. The full build is a manual
+dispatch, on the maintainer's word:
+
+```bash
+gh workflow run rpcs3-patched.yml -f full_build=true            # -f targets=windows|macos retries one leg
+```
+
+Push nothing under the workflow's paths until it ends. It publishes the
+`rpcs3-patched-<pin>` prerelease (9-character pin) with both artifacts. Only then
+change the TWO hardcoded `rpcs3-patched-<pin>` downloads (and the comment naming
+it) in [`release.yml`](../.github/workflows/release.yml). NO `v*` tag in between.
+
+**12. Run it.** Live checks on the Mac
+([`live_launch.rs`](../crates/rpcs3-control/tests/live_launch.rs),
+[`live_ipc.rs`](../crates/rpcs3-control/tests/live_ipc.rs)) and a person on the
+HTPC, then a prerelease before a release. On `717274790b` these are OpenSpec
+AY.5 to AY.8 and AY.10.
+
+## Traps
+
+Each as: what you see / why / what to do.
+
+- **The old pin isn't an ancestor of upstream's head** (the literal
+  `OLD..NEW` count says 1338 where the window is 754). / Upstream REWROTE
+  `master` from `62d32ab45` (2026-06-06) up; only `origin/master-snapshot` still
+  holds `accfecd2d`. / Find its twin by tree (step 1) and count from the twin
+  (`e382867515`; the 584 trees up to it match one for one).
+- **A fix you know we carry says "not an ancestor".** / Same rewrite: it's there
+  under a new hash. / Compare `patch-id`s.
+- **Upstream's CI passed and it doesn't compile here.** / `253dc1f6cf`, passing on
+  both platforms upstream, fails in `vkutils/device.cpp`: Homebrew's unpinned
+  `vulkan-headers` (1.4.370) dropped `VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME`.
+  / Compile locally before picking; `291ceaf04` fixed it upstream.
+- **Upstream's Mac Apple Silicon check fails.** / At this bump the two logs read
+  died building KosmicKrisp's Mesa before RPCS3 was configured (unpinned Mesa,
+  Xcode's `bison`), and [`build-mac.sh`](../.ci-local/build-mac.sh) doesn't build
+  KosmicKrisp. / Read the log before ruling a commit out.
+- **Upstream now has its own Skylanders portal IPC server**
+  (`Emu/Io/SkylanderPortalIPC.cpp`, `733c3dd75`). / Off unless `sky_ipc.yml`
+  turns it on; `rpcs3.skylanders.sock` under `TMPDIR` (TCP 127.0.0.1:28013 on
+  Windows); `load`/`remove`/`status`/`clear`, one command a connection; NO
+  heartbeat, state, window, surface, button or portal-event verb. / P1 still
+  carries ours; leave theirs off (its default). Both can run at once and share
+  only `g_skyportal`: with theirs on, another client can fill or clear slots
+  behind the controller, and pointing `SKYLANDER_IPC_PATH` at their socket makes
+  each unlink the other's. **Open
+  question for chotchki (not answered):** should a later bump lean on upstream's
+  server, and how much of P1 would that replace?
+- **The series applies and doesn't compile.** / Upstream made `int_flip_index`
+  private, which no patch context touches. / `STATE`/`HB` read
+  `display_ctrl().get_flip_index()` now. Always compile (step 3).
+- **`load_skylander` returns `0xFF`** where it used to assert. / Upstream's
+  slot-request rework (`733c3dd75`). / P1's `LOAD` answers `ERR portal_full`.
+  No test reaches it: the portal has to fill between two lines of `LOAD`.
+- **The game window can be replaced mid-game** (read from source, NOT run). /
+  Upstream swaps the renderer live (`6424ab6bb`) and closes and reopens the window
+  when the backend type changes (`f3921f04f`). / P7's hook clears and is set
+  again and P2 republishes a new Vulkan window's handle. Two gaps: a switch to
+  OpenGL leaves `WINDOW` answering the dead handle, and after a lost Vulkan
+  device P8 hands its one published layer to a second surface, untried. Nothing
+  fixes either yet; AY.5's Mac run is where to watch.
+- **Mac build: `DBL_DIG` undeclared** in protobuf, pugixml, SoundTouch, OpenAL. /
+  `llvm@21`'s libc++ against the 27.3 SDK in C++20: the SDK's `math.h` pulls
+  `float.h` in for `INFINITY`/`NAN` only and libc++'s whole-file guard makes the
+  real include a no-op. / [`build-mac.sh`](../.ci-local/build-mac.sh) adds
+  `-include float.h` ([gotcha 7](../docs/dev/macos-rpcs3-build.md#the-build-gotchas-all-handled-by-the-script)).
+  Whether CI's runner meets it is untried.
+- **Mac build exits 0 and the binary is WRONG** (video/audio decode). / A linked
+  Homebrew `ffmpeg`'s headers (`libavcodec` 63) come before the vendored ones,
+  against the vendored static libs (62). / The script now puts the vendored
+  headers first and FAILS if `ninja -t deps` names a Homebrew FFmpeg header.
+  Homebrew's `png.h` shadows libpng the same way, left alone (both 1.6.59).
+- **A failed Mac rebuild reported success with yesterday's binary.** / The script
+  tolerates a failing post-link step, and the old binary was still there. / Fixed:
+  it deletes the binary before building
+  ([`test-build-mac.sh`](../.ci-local/test-build-mac.sh) checks it).
+- **The main checkout's submodule stays on the OLD patched commits** after the
+  gitlink move lands, and [`build-mac.sh`](../.ci-local/build-mac.sh) says "already
+  applied" and builds the old emulator. / A fast-forward doesn't move a
+  submodule, and the script looks for P1's SUBJECT, which didn't change. /
+  `git submodule update vendor/rpcs3`, then build.
+- **The Windows build dies on a dependency** (`accfecd2d`: about half an hour in,
+  in `JITLLVM.cpp`). / The env block is a COPY of upstream's and rots. / Step 8;
+  the guard step now fails in seconds (run by hand at this bump, it failed on the
+  three stale pins).
+- **`git am` says "does not apply" on P8**, or the re-export has nine patches. /
+  One upstream file is CRLF. / Use the apply script, export from the
+  normalization commit ([below](#the-crlf-base-commit)).
+- **A push during the gated build kills it.** / The workflow's `concurrency`
+  cancels in-progress runs, and any push touching its paths (the series, the
+  gitlink, `.gitmodules`, `.gitattributes`, the workflow) starts a run. / Keep
+  those paths quiet until it ends.
+- **A release ships the OLD emulator, silently.** /
+  [`release.yml`](../.github/workflows/release.yml) downloads
+  `rpcs3-patched-<pin>` BY NAME, and the old name still exists. / No `v*` tag
+  between the pin move and the published binaries with the download names updated
+  (step 11). Old savestates also don't load on a new build (the release note says
+  so).
+
+Closed, from earlier bumps: the macOS `lipo` failure came from upstream's
+`.ci/optimize-mac.sh`, which [`build-mac.sh`](../.ci-local/build-mac.sh) stopped
+calling in `172bd0a2`; and "the seams rarely churn, expect the replay to be free"
+didn't hold here (P1 needed hands and a compile fix).
 
 ### The CRLF base commit
 
