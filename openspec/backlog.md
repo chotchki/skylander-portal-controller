@@ -24,7 +24,6 @@ Unphased work on the 1.x line. Promoting a line means proposing a change and del
   - On Windows the folder is `RPCS3_CONFIG_DIR`, which the launch already passes. macOS RPCS3 ignores `RPCS3_CONFIG_DIR` (Windows-only upstream), so the bundled emulator is location-locked to `~/Library/Application Support/rpcs3`. A P-series patch honours it (was U.10), or the launch gives the emulator a `HOME` of its own as the dev harness does. A `portable` folder beside the executable also wins on every system, but inside a signed app it breaks the seal.
   - A wizard a controller alone can finish: today it needs a mouse and a keyboard, before the server is up, so the phone can't help either.
   - A Steam shortcut and its artwork written by the app (not looked at).
-  - On Windows the server's three `Net` keys can go to a file the emulator never reads. [`rpcs3_config.rs`](../crates/server/src/rpcs3_config.rs) writes `<config_dir>/config.yml`, upstream at `717274790b` reads `<config_dir>/config/config.yml` and moves a root one there only when none exists (`Emulator::Init`, `System.cpp`, the same lines at `accfecd2d`, the build the release bundles; read, never run). An install that has its config keeps its own `Net` settings, the freeze the keys exist to stop (PLAN 16.10) included. The recorder's save-state swap prefers the root file too ([`state.rs`](../crates/server/src/state.rs)). First check on the HTPC which file it has.
   - End to end on a clean Mac from the signed dmg (was U.7), and on the HTPC from the MSI.
 
 ## Carried from the old plan
