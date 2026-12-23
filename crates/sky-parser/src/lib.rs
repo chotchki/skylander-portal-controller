@@ -191,8 +191,8 @@ pub fn encrypt_figure(bytes: &mut [u8; SKY_FILE_LEN]) {
 /// bytes, mutated them, and needs RPCS3 to accept the result. Pass the
 /// original encrypted file bytes as `source_cipher`. A block stays zero
 /// only when it is all-zero in `source_cipher` AND still all-zero in
-/// `plain`: a never-written block the caller has since written is
-/// encrypted like any other.
+/// `plain`, and not even then in a mirror the caller wrote first: a game
+/// writes a mirror whole, empty blocks encrypted with the rest.
 ///
 /// PLAN 11.11.1 — fixes the v1.5.0 "game refused to load edited figure"
 /// bug. Without this asymmetric handling, real played figures with empty
@@ -205,20 +205,39 @@ pub fn encrypt_figure_preserving_unwritten(
     use aes::Aes128;
     use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
 
+    let is_zero = |bytes: &[u8; SKY_FILE_LEN], block: usize| {
+        bytes[block_off(block)..][..BLOCK_LEN]
+            .iter()
+            .all(|&b| b == 0)
+    };
+    // Truly-unwritten block: zero in the source and nothing written to it
+    // since. Judging by the source alone dropped every edit to a never-written
+    // mirror, whose blocks all start out zero.
+    let mut unwritten: [bool; BLOCK_COUNT] =
+        std::array::from_fn(|i| is_zero(source_cipher, i) && is_zero(plain, i));
+    // A mirror written for the first time is encrypted whole. A zero block left
+    // in it reads back as garbage under its checksums: the v1.5.0 bug again.
+    for (base, deltas) in [
+        (0x08, REGION_A_DELTAS),
+        (0x24, REGION_A_DELTAS),
+        (0x11, REGION_B_DELTAS),
+        (0x2D, REGION_B_DELTAS),
+    ] {
+        let first_write = deltas.iter().all(|&d| is_zero(source_cipher, base + d))
+            && deltas.iter().any(|&d| !is_zero(plain, base + d));
+        if first_write {
+            for &d in deltas {
+                unwritten[base + d] = false;
+            }
+        }
+    }
+
     let template = hash_in_template(plain);
-    for i in 0..BLOCK_COUNT {
-        if is_plaintext_block(i) {
+    for (i, &unwritten) in unwritten.iter().enumerate() {
+        if is_plaintext_block(i) || unwritten {
             continue;
         }
         let off = i * BLOCK_LEN;
-        // Truly-unwritten block: zero in the source and nothing written to
-        // it since. Judging by the source alone dropped every edit to a
-        // never-played figure, whose data blocks all start out zero.
-        let unwritten = source_cipher[off..off + BLOCK_LEN].iter().all(|&b| b == 0)
-            && plain[off..off + BLOCK_LEN].iter().all(|&b| b == 0);
-        if unwritten {
-            continue;
-        }
         // Otherwise encrypt unconditionally — even if the plaintext is
         // all-zero (empty field), the game's original ciphertext for that
         // block was a real AES encryption, so we re-produce it.
@@ -2387,8 +2406,53 @@ mod tests {
             assert_eq!(stored(0x0C), crc16_ccitt_false(&[0; 0x30]), "{base:#04X}");
             assert_eq!(stored(0x0A), crc16_ccitt_false(&[0; 0x110]), "{base:#04X}");
         }
-        // A block nothing wrote to is still zero on the tag.
-        assert_eq!(edited[block_off(0x09)..block_off(0x0A)], [0; BLOCK_LEN]);
+        assert_mirrors_whole(&edited, [true, true, false, true]);
+    }
+
+    /// Each mirror (0x08, 0x24, 0x11, 0x2D) is on the tag whole, as a game
+    /// writes it, or not at all: never some blocks encrypted and some raw zero.
+    fn assert_mirrors_whole(tag: &[u8; SKY_FILE_LEN], written: [bool; 4]) {
+        let mirrors = [
+            (0x08, REGION_A_DELTAS),
+            (0x24, REGION_A_DELTAS),
+            (0x11, REGION_B_DELTAS),
+            (0x2D, REGION_B_DELTAS),
+        ];
+        for ((base, deltas), written) in mirrors.into_iter().zip(written) {
+            for &d in deltas {
+                let raw_zero = tag[block_off(base + d)..][..BLOCK_LEN] == [0; BLOCK_LEN];
+                assert_eq!(raw_zero, !written, "block {:#04X}", base + d);
+            }
+        }
+    }
+
+    #[test]
+    fn editing_a_figure_saved_once_writes_whole_mirrors() {
+        // One save fills 0x24 and 0x2D only; the edit is the first write to
+        // 0x08 and 0x11.
+        let mut saved = never_written_figure();
+        set_xp(
+            &mut saved,
+            distribute_xp(xp_for_level(3), SkyGeneration::SpyrosAdventure),
+        );
+        encrypt_figure_preserving_unwritten(&mut saved, &never_written_figure());
+        assert_mirrors_whole(&saved, [false, true, false, true]);
+
+        let mut untouched = saved;
+        decrypt_figure(&mut untouched);
+        encrypt_figure_preserving_unwritten(&mut untouched, &saved);
+        assert_eq!(untouched, saved, "no edit, no change");
+
+        let mut edited = saved;
+        decrypt_figure(&mut edited);
+        set_gold(&mut edited, 300);
+        let slots = distribute_xp(xp_for_level(5), SkyGeneration::SpyrosAdventure);
+        set_xp(&mut edited, slots);
+        encrypt_figure_preserving_unwritten(&mut edited, &saved);
+        assert_mirrors_whole(&edited, [true; 4]);
+        let stats = parse(&edited).unwrap();
+        assert_eq!((stats.level, stats.gold), (5, 300));
+        assert!(stats.checksums_valid);
     }
 
     #[test]
