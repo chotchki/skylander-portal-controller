@@ -41,7 +41,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 - [`tools/emu-harness/`](tools/emu-harness/) — the dev-only test harness's Rust side (OpenSpec AZ): the verbs of the [`rpcs3-patches/harness/`](rpcs3-patches/harness/) series, a client, the pad-script format and a fake that pins the wire, plus the `emu-harness` CLI and the launch under it (an isolated HOME for the emulator, one emulator a home, and a check that the real RPCS3 folders came through unchanged). A workspace member outside `default-members`, Unix only (empty on Windows), linked by nothing that ships.
 - Threading: main OS thread owns eframe. Dedicated background thread hosts the tokio multi-thread runtime (Axum + driver worker).
 - Driver worker: single tokio task drains `mpsc<DriverJob>`; each load/clear runs inside `spawn_blocking`. Portal state lives in `Arc<Mutex<[SlotState; 8]>>`; changes broadcast through `broadcast::Sender<Event>`.
-- Phone is a dumb client. REST for commands (return 202), WS for state (snapshot on connect, `SlotChanged` per event).
+- Phone is a dumb client. REST for commands (return 202), WS for state (snapshot on connect, `SlotChanged` per event). The server subscribes a socket to the event channel before it registers the session or reads anything for the handshake, so a new event kind must stay harmless when the phone gets it twice or after a snapshot that already holds it.
 
 ## Data & paths
 
