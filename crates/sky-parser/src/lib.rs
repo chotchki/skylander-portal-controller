@@ -189,9 +189,10 @@ pub fn encrypt_figure(bytes: &mut [u8; SKY_FILE_LEN]) {
 ///
 /// This is the production path for any caller that decrypted real `.sky`
 /// bytes, mutated them, and needs RPCS3 to accept the result. Pass the
-/// original encrypted file bytes as `source_cipher`; this function uses
-/// the per-block all-zero check on `source_cipher` (not on the mutated
-/// plaintext) to decide which blocks to skip.
+/// original encrypted file bytes as `source_cipher`. A block stays zero
+/// only when it is all-zero in `source_cipher` AND still all-zero in
+/// `plain`: a never-written block the caller has since written is
+/// encrypted like any other.
 ///
 /// PLAN 11.11.1 — fixes the v1.5.0 "game refused to load edited figure"
 /// bug. Without this asymmetric handling, real played figures with empty
@@ -210,11 +211,12 @@ pub fn encrypt_figure_preserving_unwritten(
             continue;
         }
         let off = i * BLOCK_LEN;
-        // Truly-unwritten block: source ciphertext was all zeros. Preserve
-        // that state — the game (or whoever wrote the original) chose to
-        // leave it zero.
-        if source_cipher[off..off + BLOCK_LEN].iter().all(|&b| b == 0) {
-            plain[off..off + BLOCK_LEN].fill(0);
+        // Truly-unwritten block: zero in the source and nothing written to
+        // it since. Judging by the source alone dropped every edit to a
+        // never-played figure, whose data blocks all start out zero.
+        let unwritten = source_cipher[off..off + BLOCK_LEN].iter().all(|&b| b == 0)
+            && plain[off..off + BLOCK_LEN].iter().all(|&b| b == 0);
+        if unwritten {
             continue;
         }
         // Otherwise encrypt unconditionally — even if the plaintext is
@@ -507,6 +509,30 @@ fn compute_crc14(plain: &[u8], region_a_base: usize) -> u16 {
     crc16_ccitt_false(&buf)
 }
 
+/// Checksum a just-written Region A mirror. A never-written mirror has no
+/// data checksums yet (stored zero over zero data) and gets them here;
+/// ones a game already wrote are left as they are, since no edit touches
+/// the bytes they cover. The CRC14 comes last because it covers both.
+fn seal_region_a(plain: &mut [u8], region_a_base: usize) {
+    let off = block_off(region_a_base);
+    // (where the checksum is stored, blocks it covers, zeros appended)
+    for (stored_at, deltas, padding) in [(0x0C, [1, 2, 4], 0), (0x0A, [5, 6, 8], 0xE0)] {
+        let mut data: Vec<u8> = deltas
+            .iter()
+            .flat_map(|&d| &plain[block_off(region_a_base + d)..][..BLOCK_LEN])
+            .copied()
+            .collect();
+        let stored = off + stored_at;
+        if plain[stored..stored + 2] == [0, 0] && data.iter().all(|&b| b == 0) {
+            data.resize(data.len() + padding, 0);
+            let crc = crc16_ccitt_false(&data);
+            plain[stored..stored + 2].copy_from_slice(&crc.to_le_bytes());
+        }
+    }
+    let crc = compute_crc14(plain, region_a_base);
+    plain[off + 0x0E..off + 0x10].copy_from_slice(&crc.to_le_bytes());
+}
+
 /// Compute the Region B start-of-region CRC at a given region base
 /// (0x11 or 0x2D). CRC16-CCITT/FALSE over literal `0x06 0x01` followed
 /// by 0x3E bytes from struct `0x72` (= `region_b_base + 0x02`). Spec
@@ -567,8 +593,7 @@ pub fn set_gold(plain: &mut [u8; SKY_FILE_LEN], gold: u16) {
     let dst = block_off(target.region_a_dst_base);
     plain[dst + 0x03..dst + 0x05].copy_from_slice(&gold.to_le_bytes());
     plain[dst + 0x09] = target.next_seq_a;
-    let crc = compute_crc14(plain, target.region_a_dst_base);
-    plain[dst + 0x0E..dst + 0x10].copy_from_slice(&crc.to_le_bytes());
+    seal_region_a(plain, target.region_a_dst_base);
 }
 
 /// Set XP slot values on a decrypted `.sky`. Writes to both Region A
@@ -595,8 +620,7 @@ pub fn set_xp(plain: &mut [u8; SKY_FILE_LEN], slots: SlotXp) {
     let xp_2011_bytes = slots.xp_2011.to_le_bytes();
     plain[dst_a..dst_a + 3].copy_from_slice(&xp_2011_bytes[..3]);
     plain[dst_a + 0x09] = target.next_seq_a;
-    let crc_a = compute_crc14(plain, target.region_a_dst_base);
-    plain[dst_a + 0x0E..dst_a + 0x10].copy_from_slice(&crc_a.to_le_bytes());
+    seal_region_a(plain, target.region_a_dst_base);
 
     // --- Region B: write xp_2012 (struct 0x73) + xp_2013 (struct 0x78) -
     let src_b_base = if target.region_b_dst_base == 0x11 {
@@ -2328,6 +2352,59 @@ mod tests {
             stats.checksums_valid,
             "blank-area figure with valid header CRC should validate"
         );
+    }
+
+    /// A figure as it leaves the factory: header only, every data block zero.
+    fn never_written_figure() -> [u8; SKY_FILE_LEN] {
+        let mut buf = [0u8; SKY_FILE_LEN];
+        buf[OFFSET_FIGURE_ID..OFFSET_FIGURE_ID + 3].copy_from_slice(&0x10_u32.to_le_bytes()[..3]);
+        let hdr = crc16_ccitt_false(&buf[0..OFFSET_HEADER_CRC]);
+        buf[OFFSET_HEADER_CRC..OFFSET_HEADER_CRC + 2].copy_from_slice(&hdr.to_le_bytes());
+        buf
+    }
+
+    #[test]
+    fn editing_a_never_written_figure_sticks() {
+        // The server's edit pipeline on a figure no game has written.
+        let source = never_written_figure();
+        let mut edited = source;
+        decrypt_figure(&mut edited);
+        set_gold(&mut edited, 300);
+        let slots = distribute_xp(xp_for_level(5), SkyGeneration::SpyrosAdventure);
+        set_xp(&mut edited, slots);
+        encrypt_figure_preserving_unwritten(&mut edited, &source);
+
+        let stats = parse(&edited).unwrap();
+        assert_eq!((stats.level, stats.gold), (5, 300));
+        assert!(stats.checksums_valid);
+
+        // Both mirrors were written and carry their data checksums, though
+        // the data they cover is still zero.
+        let mut plain = edited;
+        decrypt_figure(&mut plain);
+        for base in [0x08, 0x24] {
+            let stored = |at: usize| read_u16(&plain, block_off(base) + at);
+            assert_eq!(stored(0x0C), crc16_ccitt_false(&[0; 0x30]), "{base:#04X}");
+            assert_eq!(stored(0x0A), crc16_ccitt_false(&[0; 0x110]), "{base:#04X}");
+        }
+        // A block nothing wrote to is still zero on the tag.
+        assert_eq!(edited[block_off(0x09)..block_off(0x0A)], [0; BLOCK_LEN]);
+    }
+
+    #[test]
+    fn data_checksums_a_game_wrote_are_not_recomputed() {
+        // Stored values that match no formula of ours, one over zero data and
+        // one over written data: an edit carries both across untouched.
+        let mut plain = never_written_figure();
+        let base = block_off(0x08);
+        plain[base + 0x09] = 1;
+        plain[base + 0x0A..base + 0x0C].copy_from_slice(&0x1234_u16.to_le_bytes());
+        plain[block_off(0x09)] = 7;
+        set_gold(&mut plain, 300);
+
+        let written = block_off(0x24);
+        assert_eq!(read_u16(&plain, written + 0x0A), 0x1234);
+        assert_eq!(read_u16(&plain, written + 0x0C), 0);
     }
 
     #[test]
