@@ -84,29 +84,18 @@ async fn load_uses_canonical_name_not_filename() {
 
 // ---- 3.12: session resume + layout memory -------------------------------
 
-// PLAN 10.3.6b: this test is ported off the legacy `.resume-modal` /
-// `.resume-yes` selectors but the resume-modal-after-reload flow is
-// still failing — the modal never appears within 10 s after
-// `location.reload()` + re-unlock. Either the persist_layout write
-// is racing the reload (500 ms wait may not be enough post-Phase-4
-// SlotChanged → save chain), or the post-reload phone never
-// re-handshakes the HMAC key cleanly. Needs deeper investigation
-// against the live server's emit path. Left `#[ignore = "..."]`-ed
-// out of CI for now; the load_uses_canonical_name_not_filename test
-// above is in CI and covers the working-copy fork primary contract.
+/// The next play day: the server restarts with an empty portal, the player
+/// signs in with their PIN and takes the offer to put last time's figure back.
+///
+/// A page reload is not that: the phone reclaims its ghosted session, the
+/// figure never leaves the portal and no prompt is sent (PLAN 8.1.3).
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "PLAN 10.3.6b WIP — resume modal not appearing post-reload, see file note"]
+#[ignore = "requires chromedriver"]
 async fn resume_prompt_offers_prior_layout() {
-    // 1. P1 loads a figure onto slot 1. Server persists the layout under P1's
-    //    profile via `save_portal_layout`.
-    // 2. P1 reloads the page. New WS session, no resume prompt yet (no
-    //    profile unlocked on the new session).
-    // 3. P1's new session re-unlocks the same profile via the test hook.
-    // 4. Server sends `Event::ResumePrompt`. Phone renders the modal.
-    let server = TestServer::spawn().expect("spawn");
-    unlock_default_profile(&server.url).await.unwrap();
+    let mut server = TestServer::spawn().expect("spawn");
+    let profile_id = unlock_default_profile(&server.url).await.unwrap();
     launch_giants(&server.url).await.unwrap();
-    inject_load_outcomes(&server.url, json!([{"kind": "ok"}, {"kind": "ok"}]))
+    inject_load_outcomes(&server.url, json!([{"kind": "ok"}]))
         .await
         .unwrap();
 
@@ -119,10 +108,7 @@ async fn resume_prompt_offers_prior_layout() {
         .await
         .unwrap();
 
-    // Place the first figure available — any card will do. No need
-    // for search here; we're not
-    // testing a specific figure name, just that slot 1 ends up
-    // populated and the layout persists.
+    // Place the first figure available, any card will do.
     phone.open_toy_box_lid().await.unwrap();
     let first = phone
         .client
@@ -144,24 +130,34 @@ async fn resume_prompt_offers_prior_layout() {
                 .unwrap_or(false)
         })
         .await
+        .expect("slot 1 should show the placed figure");
+    let placed = phone.slot_text(1).await.unwrap();
+
+    // The layout is saved after the slot change is broadcast; wait for it.
+    let layout_url = format!("{}/api/_test/layout/{profile_id}", server.url);
+    phone
+        .wait_until(Duration::from_secs(5), || async {
+            match reqwest::get(&layout_url).await {
+                Ok(r) => r.text().await.is_ok_and(|t| t.contains("loaded")),
+                Err(_) => false,
+            }
+        })
+        .await
+        .expect("the layout with the figure should be saved");
+    phone.close().await.unwrap();
+
+    server.restart_server().expect("restart");
+    launch_giants(&server.url).await.unwrap();
+    inject_load_outcomes(&server.url, json!([{"kind": "ok"}]))
+        .await
         .unwrap();
 
-    // Briefly wait so `persist_layout` (fires after SlotChanged broadcast)
-    // has a chance to write the row before we tear the session down.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
-    // Reload → new WS session. After reload, re-seed unlock so the new
-    // session adopts the same profile and the server sees the prior
-    // layout for it.
-    phone
-        .client
-        .execute("location.reload();", vec![])
+    let phone_url = server.phone_url().await.unwrap();
+    let phone = Phone::new(&phone_url, &server.chromedriver_url)
         .await
-        .ok();
-    unlock_default_profile(&server.url).await.unwrap();
+        .unwrap();
+    phone.sign_in("1234").await.unwrap();
 
-    // Resume modal should appear. It's session-filtered, so the phone
-    // sees it only after its new WS Welcome + ProfileChanged land.
     phone
         .wait_until(Duration::from_secs(10), || async {
             phone
@@ -171,13 +167,12 @@ async fn resume_prompt_offers_prior_layout() {
                 .is_ok()
         })
         .await
-        .expect("resume modal should appear on re-unlock");
+        .expect("resume modal should appear on sign-in");
+    assert!(
+        phone.slot_text(1).await.is_err(),
+        "the portal should be empty until RESUME is tapped"
+    );
 
-    // Click "Resume" — should trigger re-loads. Queue a fresh outcome so
-    // the mock driver can service the resume load.
-    inject_load_outcomes(&server.url, json!([{"kind": "ok"}]))
-        .await
-        .unwrap();
     phone
         .client
         .find(Locator::Css(".resume-btn-primary"))
@@ -187,8 +182,6 @@ async fn resume_prompt_offers_prior_layout() {
         .await
         .unwrap();
 
-    // Modal should dismiss and slot 1 should end up Loaded with the figure
-    // name again.
     phone
         .wait_until(Duration::from_secs(5), || async {
             phone
@@ -198,17 +191,13 @@ async fn resume_prompt_offers_prior_layout() {
                 .is_err()
         })
         .await
-        .unwrap();
+        .expect("resume modal should dismiss");
     phone
         .wait_until(Duration::from_secs(8), || async {
-            phone
-                .slot_text(1)
-                .await
-                .map(|t| !t.is_empty() && t != "empty" && t != "…")
-                .unwrap_or(false)
+            phone.slot_text(1).await.is_ok_and(|t| t == placed)
         })
         .await
-        .unwrap();
+        .expect("slot 1 should get the same figure back");
 
     phone.close().await.unwrap();
 }
