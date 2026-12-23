@@ -83,3 +83,82 @@ pub(super) fn render(
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One headless egui frame of the crash screen, no window and no GPU.
+    fn frame(
+        ctx: &egui::Context,
+        status: &Arc<Mutex<LauncherStatus>>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1920.0, 1080.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render(
+                    ui,
+                    status,
+                    Default::default(),
+                    "Giants exited unexpectedly",
+                    ScreenIntro { elapsed_s: 60.0 },
+                );
+            });
+        })
+    }
+
+    /// Where the word is drawn, out of everything the frame painted.
+    fn drawn_at(shape: &egui::Shape, word: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == word => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| drawn_at(s, word)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_click_on_restart_takes_the_tv_off_the_crash_screen() {
+        let ctx = egui::Context::default();
+        fonts::register(&ctx);
+        let status = Arc::new(Mutex::new(LauncherStatus::default()));
+        status.lock().unwrap().crash("exited".into());
+
+        let out = frame(&ctx, &status, Vec::new());
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| drawn_at(&s.shape, "RESTART"))
+            .expect("no RESTART drawn");
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&ctx, &status, vec![egui::Event::PointerMoved(pos)]);
+        assert!(
+            status.lock().unwrap().game_trouble.is_some(),
+            "not yet clicked"
+        );
+        frame(&ctx, &status, vec![button(true)]);
+        frame(&ctx, &status, vec![button(false)]);
+
+        let st = status.lock().unwrap();
+        assert!(
+            matches!(st.screen, crate::state::LauncherScreen::Main),
+            "{:?}",
+            st.screen
+        );
+        assert!(st.game_trouble.is_none());
+    }
+}

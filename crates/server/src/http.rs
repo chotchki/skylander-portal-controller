@@ -21,7 +21,7 @@ use tracing::{debug, info, warn};
 use skylander_core::InstalledGame;
 
 use crate::profiles::{LockoutCheck, MAX_PROFILES, PublicProfile, RegistrationOutcome, SessionId};
-use crate::state::{AppState, DriverJob};
+use crate::state::{AppState, Booter, DriverJob};
 
 /// Short git hash (+ `-dirty`) baked in by `build.rs`. Surfaced via
 /// `GET /api/version` so the phone can detect it's running a stale
@@ -1113,6 +1113,10 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
         )
             .into_response();
     }
+    // A restart in progress keeps the game it took; so does another launch.
+    let Some(claim) = guard.boot.claim(Booter::Launch) else {
+        return (StatusCode::CONFLICT, "a game is already starting").into_response();
+    };
     drop(guard);
 
     info!(
@@ -1232,6 +1236,7 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
             display_name: game.display_name.clone(),
             serial: body.serial.as_str().to_string(),
             timeout: Duration::from_secs(180),
+            claim: Arc::new(claim),
             done: tx,
         })
         .await
@@ -1520,14 +1525,20 @@ async fn quit_game(
     {
         let guard = state.rpcs3.lock().await;
         if guard.current.is_none() {
-            // RETURN TO GAMES on the crash screen lands here. A recovery in
-            // flight stays the news.
+            // The supervisor took the game and is about to bring it back:
+            // saying it quit would be false.
+            if guard.boot.held_by() == Some(Booter::Recovery) {
+                return (StatusCode::CONFLICT, "the game is restarting").into_response();
+            }
+            // Nothing to quit is what the caller asked for. RETURN TO GAMES on
+            // the crash screen always lands here, and so does a second phone's
+            // quit.
             if let Ok(mut st) = state.launcher_status.lock()
                 && matches!(st.game_trouble, Some(Event::GameCrashed { .. }))
             {
                 st.end_crash();
             }
-            return (StatusCode::CONFLICT, "no game is running").into_response();
+            return (StatusCode::ACCEPTED, "no game is running").into_response();
         }
     }
 
@@ -3736,6 +3747,11 @@ mod ws_handshake_tests {
     async fn return_to_games_ends_the_crash_screen_for_later_connections() {
         let state = app_state().await;
         for crash in [true, false] {
+            // The other case is a restart in flight, which keeps its message.
+            let _restarting = (!crash).then(|| {
+                let slot = state.rpcs3.try_lock().expect("lifecycle").boot.clone();
+                slot.claim(Booter::Recovery).expect("free")
+            });
             {
                 let mut st = state.launcher_status.lock().expect("status");
                 st.screen = LauncherScreen::Main;
@@ -3756,7 +3772,12 @@ mod ws_handshake_tests {
                 Signed(Default::default()),
             )
             .await;
-            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let expected = if crash {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::CONFLICT
+            };
+            assert_eq!(response.status(), expected);
             let st = state.launcher_status.lock().expect("status");
             assert!(matches!(st.screen, LauncherScreen::Main), "{:?}", st.screen);
             assert_eq!(st.game_trouble.is_some(), !crash);
@@ -3837,6 +3858,161 @@ mod ws_handshake_tests {
     async fn launch_giants(state: &Arc<AppState>) -> StatusCode {
         let body = Signed(r#"{"serial":"BLUS30968"}"#.into());
         launch_game(State(state.clone()), body).await.status()
+    }
+
+    async fn quit(state: &Arc<AppState>, switch: bool) -> StatusCode {
+        let query = Query(QuitQuery {
+            force: !switch,
+            switch,
+        });
+        quit_game(State(state.clone()), query, Signed(Default::default()))
+            .await
+            .status()
+    }
+
+    /// Answers a queued boot as the worker would, letting go of the job.
+    fn answer(job: crate::state::DriverJob, result: anyhow::Result<()>) {
+        let crate::state::DriverJob::BootDirect { done, .. } = job else {
+            panic!("not a boot");
+        };
+        let _ = done.send(result);
+    }
+
+    async fn next_job(
+        jobs: &mut mpsc::Receiver<crate::state::DriverJob>,
+    ) -> crate::state::DriverJob {
+        tokio::time::timeout(Duration::from_secs(10), jobs.recv())
+            .await
+            .expect("no boot was queued")
+            .expect("queue closed")
+    }
+
+    /// A launch that must be turned away without queuing a boot.
+    async fn assert_launch_refused(
+        state: &Arc<AppState>,
+        jobs: &mut mpsc::Receiver<crate::state::DriverJob>,
+        when: &str,
+    ) {
+        let state = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&state).await });
+        tokio::select! {
+            status = launch => assert_eq!(status.unwrap(), StatusCode::CONFLICT, "{when}"),
+            _ = next_job(jobs) => panic!("{when}: the launch queued a boot of its own"),
+        }
+    }
+
+    /// The supervisor's own steps, its restarts answered by hand. The frozen
+    /// flag triggers it without a process.
+    #[tokio::test]
+    async fn a_launch_during_a_restart_is_refused_until_the_restarts_are_over() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        {
+            let mut life = state.rpcs3.lock().await;
+            life.current = Some(skylander_core::GameLaunched {
+                serial: GameSerial::new("BLUS30968"),
+                display_name: "Skylanders Giants".into(),
+            });
+            life.current_eboot = Some("EBOOT.BIN".into());
+        }
+        state.launcher_status.lock().expect("status").frozen = true;
+        let mut events = state.events.subscribe();
+        crate::state::spawn_crash_watchdog(
+            state.rpcs3.clone(),
+            state.portal.clone(),
+            state.events.clone(),
+            state.launcher_status.clone(),
+            state.driver_tx.clone(),
+            Arc::new(Vec::new()),
+            Duration::from_millis(10),
+        );
+
+        let first = next_job(&mut jobs).await;
+        assert_launch_refused(&state, &mut jobs, "a restart is queued").await;
+        assert_eq!(quit(&state, true).await, StatusCode::CONFLICT);
+        answer(first, Err(anyhow::anyhow!("no")));
+        // The supervisor hasn't run since: it is between two tries.
+        assert_launch_refused(&state, &mut jobs, "between two tries").await;
+
+        for _ in 0..2 {
+            let job = next_job(&mut jobs).await;
+            answer(job, Err(anyhow::anyhow!("no")));
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !matches!(events.recv().await, Ok(Event::GameCrashed { .. })) {}
+        })
+        .await
+        .expect("the supervisor never gave up");
+
+        // Given up: the next launch is queued.
+        let after = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&after).await });
+        tokio::select! {
+            job = next_job(&mut jobs) => answer(job, Ok(())),
+            status = launch => panic!("refused after the give-up: {status:?}"),
+        }
+    }
+
+    /// The recovery lets go once the game is back, not after the reveal.
+    #[tokio::test]
+    async fn a_restart_that_succeeds_gives_the_boot_up() {
+        let state = app_state().await;
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        {
+            let mut life = state.rpcs3.lock().await;
+            life.current = Some(skylander_core::GameLaunched {
+                serial: GameSerial::new("BLUS30968"),
+                display_name: "Skylanders Giants".into(),
+            });
+            life.current_eboot = Some("EBOOT.BIN".into());
+        }
+        state.launcher_status.lock().expect("status").frozen = true;
+        crate::state::spawn_crash_watchdog(
+            state.rpcs3.clone(),
+            state.portal.clone(),
+            state.events.clone(),
+            state.launcher_status.clone(),
+            driver_tx,
+            Arc::new(Vec::new()),
+            Duration::from_millis(10),
+        );
+
+        let job = next_job(&mut jobs).await;
+        let slot = state.rpcs3.lock().await.boot.clone();
+        assert_eq!(slot.held_by(), Some(Booter::Recovery));
+        answer(job, Ok(()));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while slot.held_by().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the recovery kept the boot");
+    }
+
+    /// A phone that locks mid-boot drops its request; the boot it queued goes
+    /// on, and is still the only one.
+    #[tokio::test]
+    async fn a_boot_is_owned_until_the_worker_is_done_with_it() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+
+        let first = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&first).await });
+        let job = next_job(&mut jobs).await;
+        assert_launch_refused(&state, &mut jobs, "another phone").await;
+        // Nothing is running yet, and no toast is owed for saying quit.
+        assert_eq!(quit(&state, true).await, StatusCode::ACCEPTED);
+        launch.abort();
+        assert!(launch.await.unwrap_err().is_cancelled());
+        assert_launch_refused(&state, &mut jobs, "after the hang-up").await;
+
+        drop(job);
+        assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
     }
 
     // On Windows the mock takes the real-spawn arm (see the BootDirect test
