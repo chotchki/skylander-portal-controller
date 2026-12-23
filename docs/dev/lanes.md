@@ -90,6 +90,15 @@ Both waits also happen by themselves while `LANES_PLAY_PATTERN` matches a runnin
 
 By hand, after a `HOLD` or a `NOGATE`, the same three scripts the driver calls: the gate as `gate.sh <worktree> <lane's folder>/gate-<n> [steps]` (the steps as separate words here, unquoted: only the driver takes them as one quoted argument), a review prompt from the review script (its usage line lists six arguments and an optional seventh; `LANES_REVIEW=full` in its environment puts the full review's prompt in front, the narrow one otherwise) fed to `agent.sh <slug>-review lane-reviewer opus <effort> <prompt file>`, and the landing as `land.sh <tip> <worktree>` from the main checkout.
 
+## The session's own commits
+
+The main checkout stays usable while lanes run, with two cautions:
+
+- A landing is a fast-forward there. A file left modified in the main checkout that a landing lane also changed stops the landing, so commit it or put it back first.
+- The landing script refuses while `main` here and on the remote differ, so a commit of the session's own is pushed at once. A lane that lands afterwards merges it in.
+
+To keep a lane from landing during that push, put `YIELD` in its folder (its second gate then waits) and take it out after. A lane whose review changed nothing has no second gate to hold: read its `DRIVE.txt` first.
+
 ## The gate
 
 - `lint`: `cargo fmt` for the workspace and the phone, clippy for the workspace, clippy again for the server and the e2e crate with `test-hooks` on, `openspec validate --all --strict`.
