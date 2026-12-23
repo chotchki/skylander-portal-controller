@@ -276,7 +276,7 @@ fn start(
             savestate.as_deref(),
             opts.gate_off,
         );
-        identity.version = probe(&spec)?;
+        identity.version = probe(&spec, PROBE_WAIT)?;
         std::fs::write(out_dir.join("identity.txt"), identity.line() + "\n")?;
 
         let outputs = Rpcs3Outputs::new(home.config_dir());
@@ -409,7 +409,7 @@ fn port_held(addr: SocketAddr) -> bool {
 
 /// Runs the binary's `--version` in the boot's own environment: what a missing
 /// library or a refused signature fails at, before a boot waits on it.
-fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
+fn probe(spec: &LaunchSpec, wait: Duration) -> Result<Option<String>> {
     let mut cmd = Command::new(&spec.exe);
     cmd.args(["--headless", "--version"])
         .stdin(Stdio::null())
@@ -447,7 +447,7 @@ fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
     };
     let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
     let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
-    let deadline = Instant::now() + PROBE_WAIT;
+    let deadline = Instant::now() + wait;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -456,10 +456,7 @@ fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
             end_group(child.id());
             let _ = child.wait();
             watchdog.stand_down();
-            bail!(
-                "{} --version didn't exit in {PROBE_WAIT:?}",
-                spec.exe.display()
-            );
+            bail!("{} --version didn't exit in {wait:?}", spec.exe.display());
         }
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -814,6 +811,36 @@ pub fn running(home: &HarnessHome) -> Result<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `--version` that never exits, as one stuck behind a box would.
+    #[test]
+    fn a_probe_that_hangs_is_ended_with_what_it_started() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("hangs");
+        let child = tmp.path().join("child");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\nsleep 45 & echo $! > \"$CHILD\"\nexec sleep 45\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = LaunchSpec {
+            exe,
+            args: Vec::new(),
+            ipc_path: tmp.path().join("p1.sock"),
+            env: vec![("CHILD".into(), Some(child.clone().into()))],
+        };
+        let err = probe(&spec, Duration::from_secs(2)).unwrap_err();
+        assert!(err.to_string().contains("didn't exit in 2s"), "{err:#}");
+        let pid: libc::pid_t = std::fs::read_to_string(&child)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // `probe` waited for the group to go, so there is nothing to wait for.
+        // SAFETY: signal 0 sends nothing.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "pid {pid} outlived it");
+    }
 
     /// Checked on the spec, not on a child: a child only shows a removal when
     /// the key was in the environment to begin with.
