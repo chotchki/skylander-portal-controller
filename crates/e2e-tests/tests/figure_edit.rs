@@ -218,7 +218,8 @@ async fn gold_chevrons_jump_to_bounds_and_max_round_trips() {
         "edit panel must have user-select: none to block iOS long-press callout"
     );
 
-    let gold_value_sel = ".edit-stepper-row:nth-of-type(2) .edit-stepper-value";
+    // By class: a row's `:nth-of-type` counts the sheet's heading `div` too.
+    let gold_value_sel = ".edit-stepper-gold .edit-stepper-value";
 
     // PLAN 11.13(b) — one tap on `>>` jumps to GOLD_MAX (65000), not +1000.
     let max_btn = phone
