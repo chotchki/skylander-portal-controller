@@ -95,7 +95,8 @@ By hand, after a `HOLD` or a `NOGATE`, the same three scripts the driver calls: 
 The main checkout stays usable while lanes run, with two cautions:
 
 - A landing is a fast-forward there. A file left modified in the main checkout that a landing lane also changed stops the landing, so commit it or put it back first.
-- The landing script refuses while `main` here and on the remote differ, so a commit of the session's own is pushed at once. A lane that lands afterwards merges it in.
+- An unpushed commit stops a landing too (step 1 above), so the session pushes its own commit at once. A lane that lands afterwards merges it in.
+- A push runs the hook's tests, and that load can fail a gate's e2e step running beside it. Read each lane's `DRIVE.txt` first and push between gates.
 
 To keep a lane from landing during that push, put `YIELD` in its folder (its second gate then waits) and take it out after. A lane whose review changed nothing has no second gate to hold: read its `DRIVE.txt` first.
 
