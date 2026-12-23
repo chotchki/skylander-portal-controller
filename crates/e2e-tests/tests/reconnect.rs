@@ -10,7 +10,7 @@ use std::time::Duration;
 use fantoccini::Locator;
 use serde_json::json;
 use skylander_e2e_tests::{
-    Phone, TestServer, launch_giants, set_game, set_game_trouble, set_phone_link,
+    Phone, TestServer, fire_takeover, launch_giants, set_game, set_game_trouble, set_phone_link,
     unlock_default_profile,
 };
 
@@ -120,6 +120,39 @@ async fn a_recovery_that_was_over_before_the_phone_came_back() {
     drop_link(&server, &phone).await;
     set_game_trouble(&server.url, None).await.unwrap();
     restore_link_and_wait_for(&server, &phone, ".screen-game-picker").await;
+
+    phone.close().await.unwrap();
+}
+
+/// A phone that fell behind can be told twice that it was taken over. A second
+/// telling starts no second countdown.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn a_takeover_told_twice_counts_down_once() {
+    let (server, phone) = phone_on_the_portal().await;
+    let sid = phone.session_id().await.unwrap().expect("a session id");
+
+    fire_takeover(&server.url, sid, "Kaos!", 60).await.unwrap();
+    phone
+        .wait_for(Locator::Css(".takeover-void"), BACK)
+        .await
+        .expect("takeover screen");
+    fire_takeover(&server.url, sid, "Kaos again!", 5)
+        .await
+        .unwrap();
+    // Long enough for the second event to land if it is going to be heard.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let text = phone
+        .inner_text(".takeover-void")
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    let seconds: u32 = text
+        .rsplit_once('\u{00B7}')
+        .and_then(|(_, rest)| rest.trim().split('s').next()?.parse().ok())
+        .unwrap_or_else(|| panic!("no countdown in {text:?}"));
+    assert!(seconds > 30, "the second telling restarted it: {text:?}");
 
     phone.close().await.unwrap();
 }
