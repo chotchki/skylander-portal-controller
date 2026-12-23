@@ -14,8 +14,13 @@ use skylander_rpcs3_control::ipc::proto::{is_heartbeat, is_portal_event};
 
 use crate::verbs::{Reply, Verb, parse_reply};
 
-/// Longer than the 5 s the emulator waits for a present on `SCREENSHOT`.
+/// How long the emulator waits for a present on `SCREENSHOT` before `ERR timeout`.
+const EMULATOR_SHOT_WAIT: Duration = Duration::from_secs(5);
+
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
+// Shorter, and `SCREENSHOT`'s own refusal would never reach the caller.
+const _: () = assert!(DEFAULT_TIMEOUT.as_secs() > EMULATOR_SHOT_WAIT.as_secs());
 
 /// A client on the patched emulator's socket.
 #[derive(Debug, Clone)]

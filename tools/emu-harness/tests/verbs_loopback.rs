@@ -293,6 +293,16 @@ fn a_pause_lands_on_its_flip_and_the_shot_names_it() {
 }
 
 #[test]
+fn a_target_the_counter_jumps_over_is_dropped() {
+    let fake = Fake::start(true);
+    assert_eq!(fake.client().send(Verb::PauseAt(103)).unwrap(), Reply::Done);
+    // One flip can advance the counter by more than 1.
+    fake.set(|e| e.frames = 103);
+    assert_eq!(fake.state(), ("running".into(), 104));
+    assert_eq!(fake.state(), ("running".into(), 105));
+}
+
+#[test]
 fn a_capture_is_written_and_pauses() {
     let fake = Fake::start(true);
     assert_eq!(fake.client().send(Verb::RsxCap).unwrap(), Reply::Done);
