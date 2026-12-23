@@ -3946,7 +3946,8 @@ mod ws_handshake_tests {
         .await
         .expect("the supervisor never gave up");
 
-        // Given up: the next launch is queued.
+        // Given up: RETURN TO GAMES is answered as done, the next launch queued.
+        assert_eq!(quit(&state, false).await, StatusCode::ACCEPTED);
         let after = state.clone();
         let launch = tokio::spawn(async move { launch_giants(&after).await });
         tokio::select! {
