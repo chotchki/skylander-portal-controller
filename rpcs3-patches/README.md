@@ -353,7 +353,7 @@ Each as: what you see / why / what to do.
   it deletes the binary before building
   ([`test-build-mac.sh`](../.ci-local/test-build-mac.sh) checks it).
 - **The Mac bundle passes "no Homebrew" and starts only beside Homebrew.** / That
-  check grepped `otool -L`, which prints load commands and no rpaths. /
+  check grepped `otool -L`, which prints dependencies, not rpaths. /
   [`check-macos-bundle.sh`](../tools/check-macos-bundle.sh) reads both.
 - **The main checkout's submodule stays on the OLD patched commits** after the
   gitlink move lands, and [`build-mac.sh`](../.ci-local/build-mac.sh) says "already
