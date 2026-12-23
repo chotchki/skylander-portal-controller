@@ -309,6 +309,8 @@ Parsers must treat this state as valid — if you require `crc14_stored == crc14
 
 Otherwise the populated-region CRC check applies as written above. Mutation pipelines (read → mutate → CRC → write) should compute and write real CRCs after touching any byte in a previously-blank area — the blank exemption is read-side only.
 
+**A mirror is written whole.** The first write to a blank mirror encrypts every data block in it, the empty ones too: none of the 174 written core mirrors in the pack (87 of Region A, 87 of Region B) holds a raw-zero block, and a figure saved once has only `0x24` and `0x2D` written. A raw-zero block among encrypted ones is what the games refused in v1.5.0. The same first write to Region A also needs its two data CRCs (`B + 0x0A`, `B + 0x0C`), which a later edit carries over by copy.
+
 ### Area sequence
 
 * The core skylanders at least store the tfbSpyroTagData struct twice, once from block 0x08/0x24 and again from block 0x11/0x2D, these are called data regions or data areas.
