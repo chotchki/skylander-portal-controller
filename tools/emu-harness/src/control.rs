@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -13,6 +14,8 @@ use skylander_rpcs3_control::ipc::proto::EmuState;
 
 use crate::client::Client;
 use crate::outputs::{self, Kind, Rpcs3Outputs};
+use crate::pad::InputScript;
+use crate::pine::{self, Pine};
 use crate::rpcs3_log::LogTail;
 use crate::verbs::{Reply, Verb};
 
@@ -40,6 +43,9 @@ pub struct Saved {
 }
 
 pub struct Control {
+    socket: PathBuf,
+    /// A wait ends when this reads true (a signal handler's flag).
+    cancel: Option<&'static AtomicBool>,
     client: Client,
     driver: IpcPortalDriver,
     outputs: Rpcs3Outputs,
@@ -50,12 +56,34 @@ impl Control {
     /// The verbs on `socket`; `config_dir` and `log` are the isolated home's.
     pub fn new(socket: &Path, config_dir: &Path, log: &Path) -> Self {
         Self {
+            socket: socket.to_path_buf(),
+            cancel: None,
             client: Client::new(socket),
             // On a loaded Mac a STATE has taken over 5 s to come back.
             driver: IpcPortalDriver::with_path(socket).with_timeout(Duration::from_secs(15)),
             outputs: Rpcs3Outputs::new(config_dir),
             log: log.to_path_buf(),
         }
+    }
+
+    /// Ends every wait once `flag` reads true.
+    pub(crate) fn cancel_on(&mut self, flag: Option<&'static AtomicBool>) {
+        self.cancel = flag;
+    }
+
+    /// [`Client::load_script`] on this socket.
+    pub fn load_pads(&self, script: &InputScript, base: u64) -> Result<usize> {
+        self.client.load_script(script, base)
+    }
+
+    /// `len` bytes of guest memory from `addr`, refused unless the emulator is
+    /// paused. The PINE connection opens and closes inside the call, so it can't
+    /// be in the way of a savestate or a shutdown afterwards. A
+    /// [`Session`](crate::session::Session) has one that stays open.
+    pub fn read_memory(&self, addr: u32, len: usize) -> Result<Vec<u8>> {
+        Pine::connect(&pine::socket_beside(&self.socket))
+            .with_context(|| format!("reading {len} bytes at {addr:#010x}"))?
+            .read(addr, len)
     }
 
     /// The product's driver on the same socket (`STATE`, `LOAD`, `CLEAR`).
@@ -79,6 +107,9 @@ impl Control {
         let mut last: Option<EmuState> = None;
         let mut moved = Instant::now();
         loop {
+            if self.cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                bail!("interrupted while waiting on the emulator");
+            }
             check()?;
             if let Ok(state) = self.state() {
                 if state.status == "frozen" {

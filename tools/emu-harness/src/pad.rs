@@ -336,6 +336,25 @@ impl InputScript {
         })
     }
 
+    /// The last offset any step names, 0 for a script with none.
+    pub fn last_offset(&self) -> u64 {
+        self.steps.iter().map(|s| s.at).max().unwrap_or(0)
+    }
+
+    /// The ports whose last step leaves a button down or a stick off centre.
+    pub fn ports_held_at_end(&self) -> Vec<u8> {
+        (0u8..)
+            .take(PORTS)
+            .filter(|port| {
+                self.steps
+                    .iter()
+                    .filter_map(|s| Some((s.at, s.pads.0.get(port)?)))
+                    .max_by_key(|(at, _)| *at)
+                    .is_some_and(|(_, pad)| pad.ds3() != Ds3Pad::REST)
+            })
+            .collect()
+    }
+
     /// The `PAD` verbs that load this script with its offset 0 at frame `base`:
     /// port 0's entries in offset order, then port 1's. All or none: one offset
     /// out of range refuses the script.

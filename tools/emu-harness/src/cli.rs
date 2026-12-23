@@ -7,6 +7,9 @@ use anyhow::{Context, Result, bail};
 use skylander_emu_harness::control::Control;
 use skylander_emu_harness::env;
 use skylander_emu_harness::home::{self, HarnessHome, InitOptions, RealRpcs3};
+use skylander_emu_harness::picture::{self, Mask, Picture};
+use skylander_emu_harness::runner::{self, STEP};
+use skylander_emu_harness::script::SessionScript;
 use skylander_emu_harness::session::{self, BootOptions};
 use skylander_emu_harness::template::GDB_PORT;
 
@@ -23,10 +26,15 @@ usage: emu-harness [--home <dir>] <command>   (the home is $HARNESS_HOME otherwi
       dir of its own under $HARNESS_OUT_DIR. --gate-off leaves SKYLANDER_HARNESS
       unset
   pause-at <flip> | resume | screenshot | savestate
-      against the session `boot` is holding in the home";
-
-/// How long a step waits on an emulator that shows no movement.
-const STEP: Duration = Duration::from_secs(120);
+      against the session `boot` is holding in the home
+  read <addr> <len>
+      print guest memory at <addr> (0x hex or decimal) from that session, which
+      has to be paused
+  run <script.ron> [--ready-secs <n>] [--stall-secs <n>] [--hash-contents]
+      boot $HARNESS_EXE, play the session script and end the session
+  compare <reference> <other> [--bound <f> | --exact] [--mask <x,y,w,h>]...
+      FLIP of two pictures (over --bound fails); --exact counts differing pixels
+      and fails on any";
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -48,6 +56,9 @@ pub fn run(args: &[String]) -> Result<()> {
     match args.as_slice() {
         ["home", "init", rest @ ..] => home_init(&home()?, rest),
         ["boot", rest @ ..] => boot(&home()?, rest),
+        ["run", script, rest @ ..] => run_script(&home()?, script, rest),
+        ["compare", reference, other, rest @ ..] => compare(reference, other, rest),
+        ["read", addr, len] => read(&home()?, addr, len),
         [
             verb @ ("pause-at" | "resume" | "screenshot" | "savestate"),
             rest @ ..,
@@ -86,12 +97,14 @@ fn home_init(root: &std::path::Path, mut rest: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn boot(root: &std::path::Path, mut rest: &[&str]) -> Result<()> {
+/// The flags `boot` and `run` share, over the keys they both read; `savestate`
+/// is `boot`'s alone, since a script names its own.
+fn boot_options(mut rest: &[&str], savestate: bool) -> Result<BootOptions> {
     let mut opts = BootOptions::new(env::require(env::EXE)?, env::require(env::OUT_DIR)?);
     while let [flag, tail @ ..] = rest {
         rest = tail;
         match (*flag, rest) {
-            ("--savestate", [file, tail @ ..]) => {
+            ("--savestate", [file, tail @ ..]) if savestate => {
                 opts.savestate = Some(PathBuf::from(file));
                 rest = tail;
             }
@@ -108,9 +121,12 @@ fn boot(root: &std::path::Path, mut rest: &[&str]) -> Result<()> {
             _ => bail!("{USAGE}"),
         }
     }
-    let home = HarnessHome::open(root)?;
-    // Before the boot, so an interrupt from here on ends the wait for the
-    // emulator or the session, and the real folders are still compared.
+    Ok(opts)
+}
+
+/// An interrupt from here on ends the wait for the emulator or the session, and
+/// the real folders are still compared.
+fn catch_interrupts(opts: &mut BootOptions) {
     opts.cancel = Some(&INTERRUPTED);
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: the handler only stores to an atomic.
@@ -118,6 +134,99 @@ fn boot(root: &std::path::Path, mut rest: &[&str]) -> Result<()> {
             libc::signal(signal, interrupted as *const () as libc::sighandler_t);
         }
     }
+}
+
+fn run_script(root: &std::path::Path, script: &str, rest: &[&str]) -> Result<()> {
+    let script = SessionScript::load(std::path::Path::new(script))?;
+    let mut opts = boot_options(rest, false)?;
+    let home = HarnessHome::open(root)?;
+    catch_interrupts(&mut opts);
+    let ended = runner::run(
+        &script,
+        &home,
+        &RealRpcs3::of_this_user()?,
+        opts,
+        &mut |line| println!("{line}"),
+    )?;
+    println!(
+        "passed ({:?}); the real RPCS3 folders: {} entries, unchanged",
+        ended.shutdown, ended.real_entries
+    );
+    Ok(())
+}
+
+fn compare(reference: &str, other: &str, mut rest: &[&str]) -> Result<()> {
+    let (mut bound, mut exact, mut masks) = (None, false, Vec::new());
+    while let [flag, tail @ ..] = rest {
+        rest = tail;
+        match (*flag, rest) {
+            ("--bound", [f, tail @ ..]) => {
+                bound = Some(f.parse::<f64>().context("--bound takes a number")?);
+                rest = tail;
+            }
+            ("--mask", [m, tail @ ..]) => {
+                let n: Vec<u32> = m
+                    .split(',')
+                    .map(str::parse)
+                    .collect::<Result<_, _>>()
+                    .context("--mask takes x,y,w,h")?;
+                let [x, y, w, h] = n[..] else {
+                    bail!("--mask takes x,y,w,h");
+                };
+                masks.push(Mask { x, y, w, h });
+                rest = tail;
+            }
+            ("--exact", _) => exact = true,
+            _ => bail!("{USAGE}"),
+        }
+    }
+    if exact && bound.is_some() {
+        bail!("{USAGE}");
+    }
+    let reference = Picture::load(std::path::Path::new(reference))?;
+    let other = Picture::load(std::path::Path::new(other))?;
+    if exact {
+        let count = picture::differing_pixels(&reference, &other, &masks)?;
+        if count > 0 {
+            bail!("{count} pixels differ");
+        }
+        println!("equal");
+    } else if let Some(bound) = bound {
+        let judged = picture::judge(&reference, &other, &masks, bound)?;
+        println!("FLIP {:.5}, bound {bound}", judged.score);
+    } else {
+        println!("FLIP {:.5}", picture::flip(&reference, &other, &masks)?);
+    }
+    Ok(())
+}
+
+fn read(root: &std::path::Path, addr: &str, len: &str) -> Result<()> {
+    let number = |s: &str| match s.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => s.parse(),
+    };
+    let addr = u32::try_from(number(addr).context("<addr> is a number")?)
+        .context("<addr> is past the 32-bit address space")?;
+    let len = number(len).context("<len> is a number")?;
+    // The whole answer is printed, so keep it to what a terminal can hold.
+    if len == 0 || len > 1 << 16 {
+        bail!("<len> is 1 to 65536 bytes");
+    }
+    let home = HarnessHome::open(root)?;
+    let (socket, _) = session::running(&home)?;
+    let control = Control::new(&socket, &home.config_dir(), &home.log());
+    let bytes = control.read_memory(addr, len as usize)?;
+    for (n, row) in bytes.chunks(16).enumerate() {
+        let hex: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
+        println!("{:08x}  {}", addr as usize + n * 16, hex.join(" "));
+    }
+    Ok(())
+}
+
+fn boot(root: &std::path::Path, rest: &[&str]) -> Result<()> {
+    let mut opts = boot_options(rest, true)?;
+    let home = HarnessHome::open(root)?;
+    catch_interrupts(&mut opts);
     let mut session = session::boot(&home, &RealRpcs3::of_this_user()?, &opts)?;
     println!("{}", session.identity().line());
     println!(

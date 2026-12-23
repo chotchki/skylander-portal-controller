@@ -9,7 +9,9 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::marker::PhantomData;
 use std::net::{SocketAddr, TcpListener};
+use std::ops::Deref;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -22,12 +24,13 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, anyhow, bail};
 use skylander_rpcs3_control::{LaunchSpec, RpcsProcess, ShutdownPath};
 
-use crate::control::Control;
+use crate::control::{Control, Saved};
 use crate::home::{HarnessHome, HomeLock, RealRpcs3, SESSION};
 use crate::identity::{Identity, app_bundle};
 use crate::listing::Listing;
 use crate::outputs::{self, Kind, Rpcs3Outputs};
 use crate::paths::{outside_checkout, overlaps, physical};
+use crate::pine::{self, EmuStatus, Pine, ScanResult, Span};
 use crate::rpcs3_log;
 
 /// The longest path an AF_UNIX socket takes on macOS (`sun_path` is 104 bytes
@@ -93,6 +96,10 @@ pub struct Ended {
 
 /// A running emulator. However it goes (`end`, a drop, a panic, this process
 /// being killed) the emulator is stopped.
+///
+/// The session is the only holder of a PINE connection that outlives a call:
+/// an open one blocks the emulator's stop, so [`Self::savestate`],
+/// [`Self::control`] and the end drop it first.
 #[must_use = "call `end` to check the real folders and collect the outputs"]
 #[derive(Debug)]
 pub struct Session {
@@ -106,6 +113,10 @@ pub struct Session {
     /// What the home's output folders held at boot.
     baseline: Vec<(Kind, BTreeSet<PathBuf>)>,
     ended: bool,
+    /// Opened by the first read, dropped before anything that stops the
+    /// emulator.
+    pine: Option<Pine>,
+    cancel: Option<&'static AtomicBool>,
     _lock: HomeLock,
 }
 
@@ -160,6 +171,8 @@ pub fn boot(home: &HarnessHome, real: &RealRpcs3, opts: &BootOptions) -> Result<
             identity,
             baseline,
             ended: false,
+            pine: None,
+            cancel: opts.cancel,
             _lock: lock,
         }),
         Err(e) => {
@@ -229,12 +242,7 @@ fn start(
     }
     real.refuse_overlap(&run_dir)?;
     let socket = run_dir.join("p1.sock");
-    if socket.as_os_str().len() > MAX_SOCKET_PATH {
-        bail!(
-            "socket path {} is longer than AF_UNIX takes ({MAX_SOCKET_PATH} bytes); use a shorter TMPDIR",
-            socket.display()
-        );
-    }
+    check_socket_lengths(&run_dir)?;
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -303,6 +311,20 @@ fn start(
             Err(e)
         }
     }
+}
+
+/// Refuses a run dir whose sockets AF_UNIX can't take. PINE's is the longer:
+/// RPCS3 binds `$TMPDIR` (ours ends in `/`), `/` and `rpcs3.sock`.
+fn check_socket_lengths(run_dir: &Path) -> Result<()> {
+    let len = run_dir.as_os_str().len() + 2 + pine::SOCKET_NAME.len();
+    if len > MAX_SOCKET_PATH {
+        bail!(
+            "the PINE socket under {} would be {len} bytes, past what AF_UNIX takes \
+             ({MAX_SOCKET_PATH}); use a shorter TMPDIR",
+            run_dir.display()
+        );
+    }
+    Ok(())
 }
 
 /// The argv and env of one boot. The window stays hidden
@@ -651,9 +673,66 @@ impl Session {
         &self.identity
     }
 
-    /// The verbs on this session's emulator.
-    pub fn control(&self) -> Control {
-        Control::new(&self.socket, &self.home.config_dir(), &self.home.log())
+    /// The verbs on this session's emulator, the savestate among them. Drops the
+    /// PINE connection, and none can be opened while the returned control is
+    /// held, since it borrows the session.
+    pub fn control(&mut self) -> SessionControl<'_> {
+        self.pine = None;
+        SessionControl {
+            control: self.new_control(),
+            _session: PhantomData,
+        }
+    }
+
+    fn new_control(&self) -> Control {
+        let mut control = Control::new(&self.socket, &self.home.config_dir(), &self.home.log());
+        control.cancel_on(self.cancel);
+        control
+    }
+
+    /// [`Control::savestate`] into this session's dir, the PINE connection
+    /// dropped first.
+    pub fn savestate(&mut self, timeout: Duration) -> Result<Saved> {
+        self.pine = None;
+        self.new_control().savestate(&self.out_dir, timeout)
+    }
+
+    fn pine(&mut self) -> Result<&mut Pine> {
+        if self.pine.as_ref().is_some_and(Pine::is_poisoned) {
+            self.pine = None;
+        }
+        match &mut self.pine {
+            Some(pine) => Ok(pine),
+            empty => Ok(empty.insert(Pine::connect(&pine::socket_beside(&self.socket))?)),
+        }
+    }
+
+    /// `len` bytes of guest memory from `addr`, refused unless the emulator is
+    /// paused.
+    pub fn read_memory(&mut self, addr: u32, len: usize) -> Result<Vec<u8>> {
+        self.pine()
+            .with_context(|| format!("reading {len} bytes at {addr:#010x}"))?
+            .read(addr, len)
+    }
+
+    /// Where `pattern` starts in `spans`, on multiples of `align`; refused
+    /// unless the emulator is paused.
+    pub fn scan(&mut self, spans: &[Span], pattern: &[u8], align: u32) -> Result<ScanResult> {
+        self.pine()?.scan(spans, pattern, align)
+    }
+
+    /// RPCS3's version, as PINE says it.
+    pub fn pine_version(&mut self) -> Result<String> {
+        self.pine()?.version()
+    }
+
+    /// The running game's title id, as PINE says it.
+    pub fn pine_title_id(&mut self) -> Result<String> {
+        self.pine()?.title_id()
+    }
+
+    pub fn pine_status(&mut self) -> Result<EmuStatus> {
+        self.pine()?.status()
     }
 
     /// Fails with the end of the log when the emulator has exited.
@@ -676,6 +755,8 @@ impl Session {
 
     fn finish(&mut self) -> Result<Ended> {
         self.ended = true;
+        // First: the emulator's stop waits on a connected PINE client.
+        self.pine = None;
         let shutdown = self.emulator.stop();
         let collected = self.collect();
         // Before any error of the two above: the check must run.
@@ -736,6 +817,20 @@ impl Drop for Session {
     }
 }
 
+/// [`Session::control`]'s: the verbs, borrowing the session.
+pub struct SessionControl<'s> {
+    control: Control,
+    _session: PhantomData<&'s mut Session>,
+}
+
+impl Deref for SessionControl<'_> {
+    type Target = Control;
+
+    fn deref(&self) -> &Control {
+        &self.control
+    }
+}
+
 /// The socket and output dir of the session running in `home`.
 pub fn running(home: &HarnessHome) -> Result<(PathBuf, PathBuf)> {
     if !HomeLock::is_held(home.root()) {
@@ -758,6 +853,15 @@ pub fn running(home: &HarnessHome) -> Result<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_dir_too_long_for_the_pine_socket_is_refused() {
+        // 90 + "//rpcs3.sock" is 102 bytes, 92 + it is 104.
+        assert!(check_socket_lengths(Path::new(&"a".repeat(90))).is_ok());
+        assert!(check_socket_lengths(Path::new(&"a".repeat(91))).is_ok());
+        let err = check_socket_lengths(Path::new(&"a".repeat(92))).unwrap_err();
+        assert!(err.to_string().contains("shorter TMPDIR"), "{err}");
+    }
 
     /// Checked on the spec, not on a child: a child only shows a removal when
     /// the key was in the environment to begin with.
