@@ -2427,6 +2427,19 @@ mod tests {
     }
 
     #[test]
+    fn writing_a_zero_block_of_a_written_mirror_keeps_the_write() {
+        let mut source = never_written_figure();
+        source[block_off(0x09)] = 1;
+        encrypt_figure(&mut source);
+        let mut edited = source;
+        decrypt_figure(&mut edited);
+        edited[block_off(0x0A)] = 7;
+        encrypt_figure_preserving_unwritten(&mut edited, &source);
+        decrypt_figure(&mut edited);
+        assert_eq!(edited[block_off(0x0A)], 7);
+    }
+
+    #[test]
     fn editing_a_figure_saved_once_writes_whole_mirrors() {
         // One save fills 0x24 and 0x2D only; the edit is the first write to
         // 0x08 and 0x11.
