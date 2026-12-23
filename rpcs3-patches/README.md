@@ -2,7 +2,7 @@
 
 The controller drives a **patched** RPCS3 over an AF_UNIX IPC channel (Phase 16).
 Rather than fork RPCS3, we vendor it untouched and carry a thin, ordered patch
-series here. Decision record + rationale: `docs/research/rpcs3-integration-strategy.md`.
+series here. Decision record + rationale: [`docs/research/rpcs3-integration-strategy.md`](../docs/research/rpcs3-integration-strategy.md).
 
 ## Layout
 
@@ -386,7 +386,7 @@ didn't hold here (P1 needed hands and a compile fix).
 One upstream file in the series set — `rpcs3/Emu/RSX/VK/vkutils/swapchain_macos.hpp` —
 is stored CRLF. `git am` strips CR from a patch body before applying (that is
 `--no-keep-cr`, the default), so a CRLF source file can never match an LF patch
-context and P8 fails with "patch does not apply" on a pristine checkout. `apply.sh`
+context and P8 fails with "patch does not apply" on a pristine checkout. [`apply.sh`](apply.sh)
 fixes this the only way that is stable across Windows git-bash and Unix: it normalizes
 BOTH sides to LF unconditionally, landing the source normalization in one commit
 *below* the eight patch commits. LF compiles identically, and CI's
@@ -398,7 +398,7 @@ against that normalization commit, not against the bare pin.** `git format-patch
 would emit nine patches. Use `HEAD~8`.
 
 (Before the 2026-09-20 bump the committed patch files still carried CRLF themselves,
-so every local `apply.sh` run rewrote them in place and left `rpcs3-patches/` dirty.
+so every local [`apply.sh`](apply.sh) run rewrote them in place and left `rpcs3-patches/` dirty.
 They are now pure LF — byte-identical to what `git am` actually consumes, so that
 normalization step is a true no-op.)
 
@@ -407,14 +407,14 @@ normalization step is a true no-op.)
 These C++ patches are tested **from Rust** (no C++ test infra added — keeps the
 patch shallow). Two layers pin both sides of the IPC contract:
 
-- **Wire contract (CI, no RPCS3):** `crates/rpcs3-control/src/ipc/proto.rs` (codec
-  unit tests) + `crates/rpcs3-control/tests/ipc_loopback.rs` (the real
+- **Wire contract (CI, no RPCS3):** [`crates/rpcs3-control/src/ipc/proto.rs`](../crates/rpcs3-control/src/ipc/proto.rs) (codec
+  unit tests) + [`crates/rpcs3-control/tests/ipc_loopback.rs`](../crates/rpcs3-control/tests/ipc_loopback.rs) (the real
   `IpcPortalDriver` against an in-process fake P1 server).
-- **Real emulator (HTPC, `#[ignore]`d):** `crates/rpcs3-control/tests/live_ipc.rs`
+- **Real emulator (HTPC, `#[ignore]`d):** [`crates/rpcs3-control/tests/live_ipc.rs`](../crates/rpcs3-control/tests/live_ipc.rs)
   drives the patched binary over the socket (listener up, `g_skyportal`
   load/clear, STATE frame counter advancing, window handle published).
 
-**If a patch changes wire behaviour, update the fake server in `ipc_loopback.rs`
+**If a patch changes wire behaviour, update the fake server in [`ipc_loopback.rs`](../crates/rpcs3-control/tests/ipc_loopback.rs)
 to match** — it doubles as the executable spec the live binary must satisfy.
 
 **P3 has no dedicated test.** It flips a single guest-visible errno on the
@@ -425,51 +425,29 @@ project's "no silent caps" rule rather than faking coverage.
 
 ## The harness series (dev-only, OpenSpec AZ)
 
-[`harness/`](harness/) is a second series that goes ON TOP of P1-P8: verbs a test uses to hold the emulator still, look at its screen and feed it input. It never ships. Everything that builds a product emulator ([`apply.sh`](apply.sh), [`rpcs3-patched.yml`](../.github/workflows/rpcs3-patched.yml), [`build-mac.sh`](../.ci-local/build-mac.sh)) globs the top-level `0*.patch` only, and [`release.yml`](../.github/workflows/release.yml) downloads what that workflow published.
+[`harness/`](harness/) is a second series that goes ON TOP of P1-P8: verbs a test uses to hold the emulator still, look at its screen and feed it input. **[`docs/dev/emu-harness.md`](../docs/dev/emu-harness.md) owns the harness** (the verbs, the CLI, a first run, the hazards); this section is the series itself. It never ships: everything that builds a product emulator ([`apply.sh`](apply.sh), [`rpcs3-patched.yml`](../.github/workflows/rpcs3-patched.yml), [`build-mac.sh`](../.ci-local/build-mac.sh)) globs the top-level `0*.patch` only, and [`release.yml`](../.github/workflows/release.yml) applies nothing, it downloads what that workflow published.
 
-- **H1** ([`0001`](harness/0001-H1-dev-only-capture-and-control-verbs-over-the-P1-so.patch)): `PAUSE_AT <flip>`, `RESUME`, `SCREENSHOT`, `SAVESTATE`, `RSXCAP` on P1's socket, 2.0's O3 reworked (the patch's message says how). Every one answers P1's `ERR unknown_cmd` unless `SKYLANDER_HARNESS=1` is in the emulator's environment.
-- **H2** ([`0002`](harness/0002-H2-dev-only-frame-locked-pads-over-the-P1-socket-SKY.patch)): `PAD`, `PAD_CLEAR`, `PAD_STATE`, frame-locked input on pads 0 and 1 with readback, 2.0's O4 reworked, behind the same variable. A schedule wins over P6's `BUTTON_PRESS`: from a port's first entry until `PAD_CLEAR` the guest doesn't see P6 on that port (P6 still answers `OK`).
-- **H3** ([`0003`](harness/0003-H3-dev-only-no-dialogs-under-SKYLANDER_HARNESS-1.patch)): under the same variable a fatal error goes to stderr and `RPCS3.log` and the process exits, with no dialog, no second `rpcs3 --error` process and no `abort` (that brings up macOS's crash box); the startup, unresponsive-stop and confirm boxes are off too. The patch message lists what it doesn't cover. `emu-harness boot` refuses a binary without it.
-- **Build** (macOS, one command, [`harness/build.sh`](harness/build.sh)):
+- **H1** ([`0001`](harness/0001-H1-dev-only-capture-and-control-verbs-over-the-P1-so.patch)): `PAUSE_AT`, `RESUME`, `SCREENSHOT`, `SAVESTATE`, `RSXCAP` on P1's socket (2.0's O3 reworked), behind `SKYLANDER_HARNESS=1`.
+- **H2** ([`0002`](harness/0002-H2-dev-only-frame-locked-pads-over-the-P1-socket-SKY.patch)): `PAD`, `PAD_CLEAR`, `PAD_STATE` on pads 0 and 1 (2.0's O4 reworked), same gate.
+- **H3** ([`0003`](harness/0003-H3-dev-only-no-dialogs-under-SKYLANDER_HARNESS-1.patch)): same gate, no dialog on a fatal error or at startup. The harness refuses a binary without it.
+- **Apply order** (the build script does this itself), on a clone outside the repo:
+
+  ```bash
+  rpcs3-patches/apply.sh         ~/somewhere/rpcs3   # P1-P8
+  rpcs3-patches/harness/apply.sh ~/somewhere/rpcs3   # H1, H2, H3
+  ```
+
+  The harness script refuses a target inside any work tree of this repo (`vendor/rpcs3` included), and a HEAD that isn't P8 with P1-P7 under it (compared by patch-id, so an older series under the same subjects is refused too).
+- **Where it is built:** on the Mac, in a clone outside the repo, never in `vendor/rpcs3` and by no CI lane, with [`harness/build.sh`](harness/build.sh):
 
   ```bash
   HARNESS_EXE=~/somewhere/install/rpcs3.app/Contents/MacOS/rpcs3 \
     rpcs3-patches/harness/build.sh ~/somewhere/rpcs3
   ```
 
-  It clones into the path given (from the URL in [`.gitmodules`](../.gitmodules), never touching `vendor/rpcs3`), puts the clone on the pin, applies both series, builds it there with [`build-mac.sh`](../.ci-local/build-mac.sh) (Homebrew left as it is) and installs the `.app` at `HARNESS_EXE` with its identity file beside it (pin, repo commit, source tree, binary and patch SHA-256s, toolchain versions). Refused: a clone path inside any work tree of this repo, an install target inside ANY git work tree, an install over a bundle this script didn't put there (the product's emulator, a stock `RPCS3.app`), a clone that's dirty (submodules included) or holds anything but the pin or the pin plus both series (nothing is reset). [`harness/test-build.sh`](harness/test-build.sh) checks all of that against fakes, building nothing.
-- **Apply order** (the build script does this itself): the product's [`apply.sh`](apply.sh) on a clone outside the repo, then [`harness/apply.sh`](harness/apply.sh) on the same clone:
-
-  ```bash
-  rpcs3-patches/apply.sh         ~/somewhere/rpcs3   # P1-P8
-  rpcs3-patches/harness/apply.sh ~/somewhere/rpcs3   # H1-H3
-  ```
-
-  The harness script refuses a target inside any work tree of this repo (`vendor/rpcs3` included), and a HEAD that isn't P8 with P1-P7 under it (compared by patch-id, so an older series under the same subjects is refused too).
+  It clones (from the URL in [`.gitmodules`](../.gitmodules)), pins, applies both series, builds with [`build-mac.sh`](../.ci-local/build-mac.sh) and installs the `.app` with its identity file beside it. [`harness/test-build.sh`](harness/test-build.sh) checks its refusals against fakes, building nothing.
 - **Re-exporting:** `git format-patch` into `harness/` from the commit under H1, the series' own CRLF->LF one (one file H1 touches is CRLF upstream).
 - **Wire contract:** the codec in [`verbs.rs`](../tools/emu-harness/src/verbs.rs) and the fake in [`verbs_loopback.rs`](../tools/emu-harness/tests/verbs_loopback.rs), under the same rule as the loopback ([Tests](#tests)).
-
-### Pad scripts
-
-A test writes its presses as a RON file ([`pad.rs`](../tools/emu-harness/src/pad.rs), 2.0's format), a step a line: from a frame offset on, what port 0, port 1 or both hold.
-
-```ron
-(
-    steps: [
-        (at: 0, pads: {0: (left: (x: 128, y: 0)), 1: ()}),
-        (at: 60, pads: {0: (buttons: [South], left: (x: 128, y: 0))}),
-        (at: 64, pads: {0: ()}),
-    ],
-)
-```
-
-- Buttons go by position: `South East North West` (face), `LeftTrigger RightTrigger` (L1, R1), `LeftTrigger2 RightTrigger2` (L2, R2), `Select Start`, `LeftThumb RightThumb` (L3, R3), `DPadUp DPadDown DPadLeft DPadRight`. A pad's printed name (`Cross`) and the PS button are refused.
-- Sticks are a DualShock 3's bytes: 128 centred, x 0 full left, y 0 full up. `()` is a pad at rest.
-- `Client::load_script(script, base)` puts offset 0 on frame `base`: `PAD_CLEAR`, then port 0's `PAD` lines in offset order, then port 1's. Load at a pause, `base` ahead of the counter. An offset that overflows sends nothing, and a refusal part way clears both ports.
-  The clear takes the paused flip too (its reads come after the resume), so a second script loaded at a pause lets go there of what the first one held.
-- From the command line, against the session `emu-harness boot` is holding: `pad-load <script.ron> <frame>` (it clears both ports first, never appends), `pad-clear`, `pad-state <port> [<frame>]`.
-- A script that doesn't parse or breaks a rule is refused with its line number (for a comma or bracket left out at a line's end, the line of the next token).
-- No committed script walks a real game's menus: those live beside the live test that needs them.
 
 ## License
 

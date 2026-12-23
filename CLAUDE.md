@@ -38,7 +38,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
   - `crates/server/` — the binary: Axum + eframe + driver worker + config + logging. `dev-tools` feature on by default.
 - Separate from the workspace: `phone/` is a Leptos CSR crate that builds to WASM via trunk. Server's `tower_http::services::ServeDir` serves `phone/dist/`.
 - Dev tooling, built into nothing: [`tools/lanes/`](tools/lanes/) is the shell scripts that run an OpenSpec box as an unattended lane (the lane, its gate, a review, the landing); [`docs/dev/lanes.md`](docs/dev/lanes.md) owns it.
-- [`tools/emu-harness/`](tools/emu-harness/) — the dev-only test harness's Rust side (OpenSpec AZ): the verbs of the [`rpcs3-patches/harness/`](rpcs3-patches/harness/) series, a client, the pad-script format and a fake that pins the wire, plus the `emu-harness` CLI and the launch under it (an isolated HOME for the emulator, one emulator a home, and a check that the real RPCS3 folders came through unchanged). For a test to judge what the game did it has paused, read-only memory reads over RPCS3's PINE server, a FLIP picture compare with masks (the `nv-flip` crate builds NVlabs' C++) and a runner for RON session scripts that place figures with the product's own `LOAD`/`CLEAR`. A workspace member outside `default-members`, Unix only (empty on Windows), linked by nothing that ships.
+- [`tools/emu-harness/`](tools/emu-harness/) — the dev-only test harness's Rust side (OpenSpec AZ; [`docs/dev/emu-harness.md`](docs/dev/emu-harness.md) owns it): the verbs of the [`rpcs3-patches/harness/`](rpcs3-patches/harness/) series (pause, screenshot, savestate, frame-locked pads, and no emulator dialogs), the `emu-harness` CLI and the launch under it (an isolated HOME, a check that the real RPCS3 folders came through unchanged), paused read-only PINE reads, FLIP picture compare (the `nv-flip` crate builds NVlabs' C++) and RON session scripts that place figures with the product's own `LOAD`/`CLEAR`. A workspace member outside `default-members`, Unix only (empty on Windows), linked by nothing that ships.
 - Threading: main OS thread owns eframe. Dedicated background thread hosts the tokio multi-thread runtime (Axum + driver worker).
 - Driver worker: single tokio task drains `mpsc<DriverJob>`; each load/clear runs inside `spawn_blocking`. Portal state lives in `Arc<Mutex<[SlotState; 8]>>`; changes broadcast through `broadcast::Sender<Event>`.
 - Phone is a dumb client. REST for commands (return 202), WS for state (snapshot on connect, `SlotChanged` per event). The server subscribes a socket to the event channel before it registers the session or reads anything for the handshake, so a new event kind must stay harmless when the phone gets it twice or after a snapshot that already holds it.
@@ -132,6 +132,8 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   - **Run it one test at a time:** `-- --ignored --test-threads=1`. Six servers and six Chromes starting together miss the page's ten-second wait.
 - **The game-magic guard** ([`no_game_bytes.rs`](crates/disc-reader/tests/no_game_bytes.rs)) runs in `cargo test --workspace`, so the pre-push hook runs it: it fails on a game file's magic (or a gzip/zstd of one, a PPC64 EBOOT, bare MP3 frames, a story save's shape) in git's index or in unpushed history.
   When it fires, take the file out (and rewrite the unpushed commit that carried it). Never add an exception without chotchki.
+- **The emulator harness** ([`docs/dev/emu-harness.md`](docs/dev/emu-harness.md)): its fakes run in `cargo test --workspace`, no RPCS3 needed.
+  Its `#[ignore]`d live tests on the Mac's harness build are OpenSpec AZ.8 and AZ.9, NOT written yet: nothing in it has met a real emulator.
 - CI deferred until the app works.
 - **Every change ships with a test — including the C++ emulator patches
   (`rpcs3-patches/`), tested from Rust.** Two layers, so each side of the IPC
@@ -158,7 +160,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 - Skip first-launch config by reading paths from a `.env.dev`.
 - E2E harness can inject a profile and bypass PINs.
 - Release builds physically cannot take these shortcuts.
-- The emulator harness reads `HARNESS_EXE`, `HARNESS_HOME`, `HARNESS_SAVESTATE`, `HARNESS_FIGURE` and `HARNESS_OUT_DIR` from the environment or the worktree's `.env.dev` ([`.env.dev.example`](.env.dev.example) says what each points at).
+- The emulator harness reads `HARNESS_EXE`, `HARNESS_HOME` and `HARNESS_OUT_DIR` from the environment or the worktree's `.env.dev`; `HARNESS_SAVESTATE` and `HARNESS_FIGURE` are for the live tests and nothing reads them yet ([`.env.dev.example`](.env.dev.example) says what each points at).
 
 ## macOS support
 
