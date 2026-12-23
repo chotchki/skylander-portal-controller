@@ -229,7 +229,11 @@ impl RpcsProcess {
     /// Launch RPCS3 as `spec` spells it out: none of the product launch's
     /// `SKYLANDER_BORDERLESS` or `RPCS3_CONFIG_DIR` is added (openspec AZ.5,
     /// the dev harness's launch). The child inherits this process's
-    /// environment as changed by `spec.env`. Unix only, as the harness is.
+    /// environment as changed by `spec.env`. It leads a process group of its
+    /// own (its pid is the group's), so a terminal's signals pass it by and the
+    /// caller ends it and whatever it started (openspec AZ.61): `kill` and
+    /// `shutdown_graceful` here signal the one pid. Unix only, as the harness
+    /// is.
     #[cfg(unix)]
     pub fn launch_spec(spec: &LaunchSpec) -> Result<Self> {
         UnixRpcsProcess::launch_spec(spec).map(Self::Unix)

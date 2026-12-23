@@ -13,7 +13,7 @@ chotchki, 2026-12-22: "finally if we can bring the debug capture harness with us
 - **A dev-only patch series on AY's pin**, `rpcs3-patches/harness/`, applied on top of P1 to P8 and built outside the repo:
   - H1, capture and control: `PAUSE_AT`, `RESUME`, `SCREENSHOT`, `SAVESTATE`, `RSXCAP` (2.0's O3, 195 lines into the portal device and the RSX thread).
   - H2, frame-locked input on pads 0 and 1 with readback: `PAD`, `PAD_CLEAR`, `PAD_STATE` (2.0's O4, 378 lines, most of it in `cellPad.cpp`).
-  - H3, a per-frame recorder of named guest-memory ranges (2.0's O5), only if AZ.1 finds the figure research needs it.
+  - H3, no dialogs under the gate: a fatal error goes to stderr and the log and the process exits (AZ.61). The number was to be a per-frame recorder of named guest-memory ranges (2.0's O5), which AZ.1 left out (AZ.4).
   - Every verb answers P1's `ERR unknown_cmd` unless `SKYLANDER_HARNESS=1` is in the emulator's environment. Release CI globs the top-level `0*.patch` only, so the series can't reach a shipped build.
 - **`LaunchSpec` in `crates/rpcs3-control`**: a launch with its own HOME, environment and arguments. 2.0 added it for the harness and main lacks it.
 - **`tools/emu-harness`** (lib and CLI): the isolated home and its refusals, the launch and its preflight, the before-and-after check of the real RPCS3 folders, the verb codec and client, pad scripts, the PINE memory client, screenshot and savestate collection, an image-difference metric (FLIP), and a scripted session runner (cold boot, menus by pad script, figures over the product's own LOAD, screenshots at named frames).

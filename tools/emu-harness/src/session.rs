@@ -92,7 +92,7 @@ pub struct Ended {
 }
 
 /// A running emulator. However it goes (`end`, a drop, a panic, this process
-/// being killed) the emulator is stopped.
+/// being killed) the emulator is stopped, and what it started with it.
 #[must_use = "call `end` to check the real folders and collect the outputs"]
 #[derive(Debug)]
 pub struct Session {
@@ -419,6 +419,8 @@ fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
             None => cmd.env_remove(key),
         };
     }
+    // A group of its own, as the boot's, ended below with whatever it started.
+    cmd.process_group(0);
     let (mut child, mut watchdog) = {
         let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         let mut watchdog = Watchdog::start()?;
@@ -445,7 +447,7 @@ fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
             break status;
         }
         if Instant::now() > deadline {
-            let _ = child.kill();
+            end_group(child.id());
             let _ = child.wait();
             watchdog.stand_down();
             bail!(
@@ -455,6 +457,8 @@ fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    // Before the pipes are drained: a child it left holds them open.
+    end_group(child.id());
     watchdog.stand_down();
     let (out, err) = (
         out.join().unwrap_or_default(),
@@ -474,6 +478,28 @@ fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
         .map(str::to_owned))
 }
 
+/// Kills whatever is left of the process group `pgid` leads, which is what the
+/// emulator started (RPCS3's `rpcs3 --error` box is one such child), and waits
+/// for it to go. Only for a group a child of this harness was spawned to lead.
+/// A process that left the group (`setsid`, `setpgid`) is out of reach.
+fn end_group(pgid: u32) {
+    let Ok(pgid) = libc::pid_t::try_from(pgid) else {
+        return;
+    };
+    // 0 and 1 would name this process's own group and every process.
+    if pgid <= 1 {
+        return;
+    }
+    // SAFETY: kill(2) takes no memory. No process can be given this number
+    // while the group has a member, so it can't name a stranger's group.
+    unsafe { libc::kill(-pgid, libc::SIGKILL) };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: signal 0 sends nothing.
+    while unsafe { libc::kill(-pgid, 0) } == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A process of its own that stops the emulator when this one goes without
 /// having done it: an interrupt or a kill runs no destructor. It waits on a pipe
 /// from here, which the kernel closes however this process ends, and it sits in
@@ -484,18 +510,22 @@ struct Watchdog {
     stdin: Option<ChildStdin>,
 }
 
-/// Takes the pid, notes when that process started, then waits for `stop` or
-/// EOF. On EOF it signals the pid only while it's still that process.
+/// Takes the pid, which leads a process group, notes when that process started,
+/// then waits for `stop` or EOF. On EOF it signals the whole group, unless the
+/// pid is by then another process's: a number isn't given out again while a
+/// group under it has a member, so that group is gone. An exited leader leaves
+/// its children in the group.
 const WATCHDOG: &str = r#"trap '' INT TERM HUP QUIT
 read -r pid || exit 0
 born=$(ps -o lstart= -p "$pid")
 echo armed
 if read -r word && [ "$word" = stop ]; then exit 0; fi
-[ -n "$born" ] && [ "$(ps -o lstart= -p "$pid")" = "$born" ] || exit 0
-kill -TERM "$pid" || exit 0
+now=$(ps -o lstart= -p "$pid")
+[ -z "$now" ] || [ "$now" = "$born" ] || exit 0
+kill -s TERM -- "-$pid" || exit 0
 n=0
-while [ "$n" -lt 100 ] && kill -0 "$pid"; do sleep 0.1; n=$((n + 1)); done
-kill -KILL "$pid"
+while [ "$n" -lt 100 ] && kill -0 -- "-$pid"; do sleep 0.1; n=$((n + 1)); done
+kill -s KILL -- "-$pid"
 "#;
 
 impl Watchdog {
@@ -544,10 +574,13 @@ impl Drop for Watchdog {
     }
 }
 
-/// The emulator process and its watchdog; dropping it stops both.
+/// The emulator process and its watchdog; dropping it stops both, and anything
+/// the emulator started.
 #[derive(Debug)]
 struct Emulator {
     process: Option<RpcsProcess>,
+    /// The process group the emulator leads, until it has been ended.
+    group: Option<u32>,
     watchdog: Watchdog,
 }
 
@@ -557,11 +590,13 @@ impl Emulator {
         let watchdog = Watchdog::start()?;
         let mut emulator = Self {
             process: None,
+            group: None,
             watchdog,
         };
         let process = RpcsProcess::launch_spec(spec)?;
         let pid = process.pid();
         emulator.process = Some(process);
+        emulator.group = Some(pid);
         emulator.watchdog.watch(pid)?;
         Ok(emulator)
     }
@@ -612,11 +647,15 @@ impl Emulator {
 
     fn stop(&mut self) -> Result<ShutdownPath> {
         let outcome = match self.process.take() {
-            Some(mut p) => p.shutdown_graceful(STOP_WAIT)?,
-            None => ShutdownPath::AlreadyExited,
+            Some(mut p) => p.shutdown_graceful(STOP_WAIT),
+            None => Ok(ShutdownPath::AlreadyExited),
         };
+        // After the leader, so a graceful exit is told apart from a signal's.
+        if let Some(group) = self.group.take() {
+            end_group(group);
+        }
         self.watchdog.stand_down();
-        Ok(outcome)
+        outcome
     }
 }
 

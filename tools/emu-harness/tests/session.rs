@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{SERVE, World, alive, gone, put};
+use common::{CHILD, SERVE, World, alive, gone, put};
 use skylander_emu_harness::home::{self, HomeLock, InitOptions, SESSION};
 use skylander_emu_harness::session::{self, BootOptions, boot};
 use skylander_rpcs3_control::ShutdownPath;
@@ -432,7 +432,74 @@ fn a_panic_with_a_session_open_leaves_no_emulator() {
     gone(pid);
 }
 
+#[test]
+fn a_session_that_ends_leaves_nothing_the_emulator_started() {
+    let world = World::new();
+    let exe = world.stand_in("rpcs3", &format!("{CHILD}{SERVE}"));
+    for dropped in [false, true] {
+        let session = boot(&world.home, &world.real, &world.options(exe.clone())).unwrap();
+        let (pid, child) = (world.emulator_pid(), world.child_pid("child"));
+        assert!(alive(child));
+        if dropped {
+            drop(session);
+        } else {
+            session.end().unwrap();
+        }
+        gone(pid);
+        gone(child);
+    }
+}
+
+/// Both ways a boot fails: the emulator exits, or never opens its socket.
+#[test]
+fn a_failed_boot_leaves_nothing_the_emulator_started() {
+    for (body, want) in [
+        ("exit 3", "exited before its socket opened"),
+        ("exec sleep 300", "no socket"),
+    ] {
+        let world = World::new();
+        let exe = world.stand_in("rpcs3", &format!("{CHILD}{body}"));
+        let opts = BootOptions {
+            stall: Duration::from_secs(2),
+            ..world.options(exe)
+        };
+        let err = refusal(&world, &opts);
+        assert!(err.contains(want), "{err}");
+        gone(world.emulator_pid());
+        gone(world.child_pid("child"));
+    }
+}
+
+/// The `--version` probe is the emulator too. A child it leaves holds its output
+/// pipes, which the probe reads to their end.
+#[test]
+fn a_child_of_the_version_probe_is_ended_and_not_waited_for() {
+    let world = World::new();
+    let exe = world.root.join("bin/probes");
+    put(
+        &exe,
+        format!(
+            "#!/bin/sh\n\
+             # SKYLANDER_IPC_PATH SKYLANDER_SURFACE_2X SKYLANDER_HARNESS\n\
+             case \"$*\" in *--version*)\n\
+             sleep 300 & echo $! > \"$HOME/probe-child\"\n\
+             echo 'RPCS3 stand-in'; exit 0;; esac\n\
+             {SERVE}\n"
+        ),
+    );
+    make_executable(&exe);
+    let start = Instant::now();
+    let session = boot(&world.home, &world.real, &world.options(exe)).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(30), "waited on it");
+    gone(world.child_pid("probe-child"));
+    session.end().unwrap();
+}
+
 const ROOT_KEY: &str = "EMU_HARNESS_TEST_INTERRUPT";
+/// Set to have the held session's emulator die first, leaving its child.
+const DIED_KEY: &str = "EMU_HARNESS_TEST_EMULATOR_DIED";
+/// Set to give the stand-in a child that SIGTERM doesn't stop.
+const DEAF_KEY: &str = "EMU_HARNESS_TEST_DEAF_CHILD";
 
 /// Not a test of its own: the process `interrupting_the_harness_process_stops_the_emulator`
 /// starts and kills.
@@ -443,16 +510,32 @@ fn holds_a_session_to_be_killed() {
         return;
     };
     let world = World::new();
-    let exe = world.stand_in("rpcs3", SERVE);
-    let _session = boot(&world.home, &world.real, &world.options(exe)).unwrap();
+    let child = if std::env::var_os(DEAF_KEY).is_some() {
+        "sh -c 'trap \"\" TERM; exec sleep 300' & echo $! > \"$HOME/child\"\n"
+    } else {
+        CHILD
+    };
+    let exe = world.stand_in("rpcs3", &format!("{child}{SERVE}"));
+    let mut session = boot(&world.home, &world.real, &world.options(exe)).unwrap();
+    if std::env::var_os(DIED_KEY).is_some() {
+        // SAFETY: the stand-in this test's session started.
+        unsafe { libc::kill(world.emulator_pid(), libc::SIGKILL) };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // Reaps it, so its pid is nobody's.
+        while session.check_alive().is_ok() {
+            assert!(Instant::now() < deadline, "the stand-in didn't die");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     // Its tempdirs outlive it, so the one that kills it removes them.
     std::fs::write(
         &said,
         format!(
-            "{}\n{}\n{}\n",
+            "{}\n{}\n{}\n{}\n",
             world.emulator_pid(),
             world.root.display(),
-            _session.socket().parent().unwrap().display()
+            session.socket().parent().unwrap().display(),
+            world.child_pid("child")
         ),
     )
     .unwrap();
@@ -460,10 +543,15 @@ fn holds_a_session_to_be_killed() {
 }
 
 /// An interrupt or a kill runs no destructor: the watchdog is what stops the
-/// emulator.
+/// emulator and what it started, the emulator gone already or not.
 #[test]
 fn interrupting_the_harness_process_stops_the_emulator() {
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGKILL] {
+    for (signal, died, deaf) in [
+        (libc::SIGINT, false, false),
+        (libc::SIGTERM, false, true),
+        (libc::SIGKILL, false, false),
+        (libc::SIGKILL, true, false),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let said = tmp.path().join("said");
         let mut harness = Command::new(std::env::current_exe().unwrap());
@@ -473,6 +561,12 @@ fn interrupting_the_harness_process_stops_the_emulator() {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        if died {
+            harness.env(DIED_KEY, "1");
+        }
+        if deaf {
+            harness.env(DEAF_KEY, "1");
+        }
         // A suite started in the background of a script inherits SIGINT ignored
         // and hands that down, so the signal would do nothing here.
         // SAFETY: signal(2) is async-signal-safe and the closure does no more.
@@ -486,7 +580,7 @@ fn interrupting_the_harness_process_stops_the_emulator() {
         let deadline = Instant::now() + Duration::from_secs(20);
         let text = loop {
             match std::fs::read_to_string(&said) {
-                Ok(text) if text.lines().count() == 3 => break text,
+                Ok(text) if text.lines().count() == 4 => break text,
                 _ => {}
             }
             if harness.try_wait().unwrap().is_some() || Instant::now() > deadline {
@@ -505,7 +599,9 @@ fn interrupting_the_harness_process_stops_the_emulator() {
         let mut lines = text.lines();
         let pid: i32 = lines.next().unwrap().parse().unwrap();
         let (root, run) = (lines.next().unwrap(), lines.next().unwrap());
-        assert!(alive(pid));
+        let child: i32 = lines.next().unwrap().parse().unwrap();
+        assert_eq!(alive(pid), !died);
+        assert!(alive(child));
         // SAFETY: the process this test just started.
         unsafe { libc::kill(harness.id() as i32, signal) };
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -521,6 +617,7 @@ fn interrupting_the_harness_process_stops_the_emulator() {
             std::thread::sleep(Duration::from_millis(20));
         };
         gone(pid);
+        gone(child);
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(run);
         // Died of this signal, so no destructor ran.

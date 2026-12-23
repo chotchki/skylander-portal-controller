@@ -15,6 +15,11 @@ use skylander_emu_harness::session::BootOptions;
 /// Listens on the socket the harness gave it, as P1's listener does, and stays.
 pub const SERVE: &str = r#"exec nc -lkU "$SKYLANDER_IPC_PATH""#;
 
+/// A child of the stand-in's own, left running: RPCS3's `rpcs3 --error` box is
+/// one. Put ahead of a body; it holds the stand-in's output pipes, as that does.
+pub const CHILD: &str = r#"sleep 300 & echo $! > "$HOME/child"
+"#;
+
 pub struct World {
     _tmp: tempfile::TempDir,
     pub root: PathBuf,
@@ -106,6 +111,15 @@ impl World {
     pub fn emulator_pid(&self) -> i32 {
         std::fs::read_to_string(self.home.root().join("pid"))
             .expect("the stand-in ran")
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// The pid of the stand-in's own child ([`CHILD`], or a probe's).
+    pub fn child_pid(&self, file: &str) -> i32 {
+        std::fs::read_to_string(self.home.root().join(file))
+            .expect("the stand-in started its child")
             .trim()
             .parse()
             .unwrap()
