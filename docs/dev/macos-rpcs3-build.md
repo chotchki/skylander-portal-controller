@@ -26,6 +26,11 @@ LLVM/opencv/SDL submodules are skipped).
 | `RPCS3_SMOKE_HOME` | fresh temp dir | `HOME` for the final `--headless --version` run (never the real one). |
 | `CCACHE_DIR` | `/tmp/ccache_dir` | |
 
+A build step that fails is tolerated only when this run linked the binary (the
+script deletes the last run's first).
+[`test-build-mac.sh`](../../.ci-local/test-build-mac.sh) runs the script against
+fakes, building nothing; `cargo test --workspace` runs it on a Mac.
+
 ## Building without changing the Mac
 
 On a machine someone is using, the install steps are not free (the `unlink`
@@ -43,17 +48,21 @@ builds anyway. It installs nothing, so a missing formula has to be installed by
 hand.
 
 Measured 2026-12-22 (pin `717274790b`, 4 jobs, `llvm@21` 21.1.8, SDK 27.3, Qt
-6.12.1): 610 s with the build folder deleted first (ccache partly warm from
-earlier runs), one difference (`ffmpeg` linked, which the `-I` in gotcha 3
+6.12.1): 638 s from a fresh clone with an empty ccache (load 4.7 at the start,
+11.3 at the end), one difference (`ffmpeg` linked, which the `-I` in gotcha 3
 covers).
 
 ## What changed for a Mac builder at pin `717274790b`
 
+- **Move an old submodule first.** The script calls a tree patched when P1's
+  subject is among its last commits, and the subject didn't change with the pin, so
+  a `vendor/rpcs3` left on the old patched tip is built as it is. Run
+  `git submodule update vendor/rpcs3` before the script.
 - **OpenCV is gone upstream.** `-DUSE_SYSTEM_OPENCV=ON` is now reported as an
   unused variable. The script still passes it and installs `opencv@4`, kept
   until CI has built without them (PLAN AY.6).
-  The bundle holds no `libomp.dylib` any more. Whether gotcha 6's
-  `KMP_DUPLICATE_LIB_OK` is still needed is untested.
+  The bundle holds no `libomp.dylib` any more. `--version` runs without gotcha
+  6's `KMP_DUPLICATE_LIB_OK`; booting a game without it is untested.
 - **FFmpeg is a prebuilt** that `cmake` downloads at configure time
   (`RPCS3/ffmpeg-core`, static libs + headers, `libavcodec` 62).
 - **Vulkan is MoltenVK** (`USE_SYSTEM_MVK=ON`, loader
@@ -114,15 +123,6 @@ These cost real iteration; the script encodes the fixes:
    if `ninja -t deps` shows a Homebrew FFmpeg header. Homebrew's `png.h` shadows
    the vendored libpng the same way, left alone: both are 1.6.59.
 
-7. **`float.h` goes empty (`llvm@21`, SDK 27.3, C++20).** C++20 turns clang's
-   `modules` feature on, the SDK's `math.h` then includes `float.h` for
-   `INFINITY`/`NAN` only, and libc++ 21's `float.h` has a whole-file guard, so
-   the later real include does nothing (`DBL_DIG` undeclared in protobuf,
-   pugixml, SoundTouch and OpenAL). Probe with
-   `$(brew --prefix)/opt/llvm@21/bin/clang++ -std=gnu++20 -fsyntax-only` on
-   `#include <math.h>`, `#include <float.h>`, `int a = DBL_DIG;`. The script adds
-   `-include float.h` to the C++ flags, which names no SDK.
-
 4. **MoltenVK Vulkan loader.** cmake's Vulkan check wants
    `$VULKAN_SDK/lib/libvulkan.dylib`; the script symlinks the real loader into
    the MoltenVK keg (upstream does the same).
@@ -149,6 +149,15 @@ These cost real iteration; the script encodes the fixes:
    the clean fix is to de-duplicate `libomp` in the bundle (distribution polish).
    This is an upstream-RPCS3-macOS runtime quirk, **not** part of the IPC control
    work — it gated a clean launch, not the build or the architecture.
+
+7. **`float.h` goes empty (`llvm@21`, SDK 27.3, C++20).** C++20 turns clang's
+   `modules` feature on, the SDK's `math.h` then includes `float.h` for
+   `INFINITY`/`NAN` only, and libc++ 21's `float.h` has a whole-file guard, so
+   the later real include does nothing (`DBL_DIG` undeclared in protobuf,
+   pugixml, SoundTouch and OpenAL). Probe with
+   `$(brew --prefix)/opt/llvm@21/bin/clang++ -std=gnu++20 -fsyntax-only` on
+   `#include <math.h>`, `#include <float.h>`, `int a = DBL_DIG;`. The script adds
+   `-include float.h` to the C++ flags, which names no SDK.
 
 ## Known non-blocking warning: deployment target
 
