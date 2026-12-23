@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{CHILD, SERVE, World, alive, gone, put};
+use common::{CHILD, MARKERS, SERVE, World, alive, gone, put};
 use skylander_emu_harness::home::{self, HomeLock, InitOptions, SESSION};
 use skylander_emu_harness::session::{self, BootOptions, boot};
 use skylander_rpcs3_control::ShutdownPath;
@@ -74,7 +74,7 @@ fn a_boot_runs_the_emulator_in_the_home_hidden_and_ends_clean() {
         identity.contains("version=\"RPCS3 stand-in\""),
         "{identity}"
     );
-    assert!(identity.contains("series=p1,p8,harness"), "{identity}");
+    assert!(identity.contains("series=p1,p8,harness,h3"), "{identity}");
     assert_eq!(
         session::running(&world.home).unwrap(),
         (session.socket().to_path_buf(), out.clone())
@@ -304,7 +304,7 @@ fn a_binary_that_cannot_run_hidden_from_where_it_is_is_refused() {
     let broken = world.root.join("bin/broken");
     put(
         &broken,
-        "#!/bin/sh\n# SKYLANDER_SURFACE_2X\necho 'no library' >&2\nexit 1\n",
+        format!("#!/bin/sh\n{MARKERS}\necho 'no library' >&2\nexit 1\n"),
     );
     make_executable(&broken);
     let err = refusal(&world, &world.options(broken));
@@ -317,6 +317,15 @@ fn a_binary_that_cannot_run_hidden_from_where_it_is_is_refused() {
         make_executable(&no_p8);
         let err = refusal(&world, &world.options(no_p8));
         assert!(err.contains("doesn't hold P8"), "{err}");
+
+        let no_h3 = world.root.join("bin/no-h3");
+        put(
+            &no_h3,
+            "#!/bin/sh\n# SKYLANDER_SURFACE_2X SKYLANDER_HARNESS\necho 'RPCS3'\n",
+        );
+        make_executable(&no_h3);
+        let err = refusal(&world, &world.options(no_h3));
+        assert!(err.contains("doesn't hold H3"), "{err}");
     }
 
     let exe = world.stand_in("rpcs3", SERVE);
@@ -450,6 +459,23 @@ fn a_session_that_ends_leaves_nothing_the_emulator_started() {
     }
 }
 
+/// Not left for the session's end: by then the group's number may be another's.
+#[test]
+fn an_emulator_seen_to_have_died_has_its_child_ended_there_and_then() {
+    let world = World::new();
+    let exe = world.stand_in("rpcs3", &format!("{CHILD}{SERVE}"));
+    let mut session = boot(&world.home, &world.real, &world.options(exe)).unwrap();
+    // SAFETY: the stand-in this session started.
+    unsafe { libc::kill(world.emulator_pid(), libc::SIGKILL) };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.check_alive().is_ok() {
+        assert!(Instant::now() < deadline, "the stand-in didn't die");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    gone(world.child_pid("child"));
+    session.end().unwrap();
+}
+
 /// Both ways a boot fails: the emulator exits, or never opens its socket.
 #[test]
 fn a_failed_boot_leaves_nothing_the_emulator_started() {
@@ -480,7 +506,7 @@ fn a_child_of_the_version_probe_is_ended_and_not_waited_for() {
         &exe,
         format!(
             "#!/bin/sh\n\
-             # SKYLANDER_IPC_PATH SKYLANDER_SURFACE_2X SKYLANDER_HARNESS\n\
+             {MARKERS}\n\
              case \"$*\" in *--version*)\n\
              sleep 45 & echo $! > \"$HOME/probe-child\"\n\
              echo 'RPCS3 stand-in'; exit 0;; esac\n\
@@ -516,15 +542,15 @@ fn holds_a_session_to_be_killed() {
         CHILD
     };
     let exe = world.stand_in("rpcs3", &format!("{child}{SERVE}"));
-    let mut session = boot(&world.home, &world.real, &world.options(exe)).unwrap();
+    let session = boot(&world.home, &world.real, &world.options(exe)).unwrap();
     if std::env::var_os(DIED_KEY).is_some() {
-        // SAFETY: the stand-in this test's session started.
-        unsafe { libc::kill(world.emulator_pid(), libc::SIGKILL) };
-        let deadline = Instant::now() + Duration::from_secs(10);
-        // Reaps it, so its pid is nobody's.
-        while session.check_alive().is_ok() {
-            assert!(Instant::now() < deadline, "the stand-in didn't die");
-            std::thread::sleep(Duration::from_millis(20));
+        let pid = world.emulator_pid();
+        // Reaped here, so its pid is nobody's, and unseen by the session, which
+        // would end the child itself.
+        // SAFETY: the stand-in this test's session started, and no status asked.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            assert_eq!(libc::waitpid(pid, std::ptr::null_mut(), 0), pid);
         }
     }
     // Its tempdirs outlive it, so the one that kills it removes them.

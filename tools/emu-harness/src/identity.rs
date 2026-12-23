@@ -11,11 +11,13 @@ use sha2::{Digest, Sha256};
 pub const BUILD_RECORD: &str = "harness-build.txt";
 
 /// A string each series compiles into the binary: P1 reads the socket's path,
-/// P8 alone reads the 2x surface switch (Mac), the harness series reads its gate.
-const MARKERS: [(&str, &str); 3] = [
+/// P8 alone reads the 2x surface switch (Mac), the harness series reads its gate,
+/// and H3 logs a fatal error under these words.
+const MARKERS: [(&str, &str); 4] = [
     ("p1", "SKYLANDER_IPC_PATH"),
     ("p8", "SKYLANDER_SURFACE_2X"),
     ("harness", "SKYLANDER_HARNESS"),
+    ("h3", "Harness: fatal error, exiting"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,7 +149,7 @@ mod tests {
         let exe = bundle(tmp.path(), b"\0SKYLANDER_IPC_PATH\0..SKYLANDER_HARNESS\0");
         let id = Identity::of(&exe).unwrap();
         assert_eq!(id.series, ["p1", "harness"]);
-        assert!(id.has("p1") && !id.has("p8"));
+        assert!(id.has("p1") && !id.has("p8") && !id.has("h3"));
         let line = id.line();
         assert!(line.contains("series=p1,harness"), "{line}");
         assert!(

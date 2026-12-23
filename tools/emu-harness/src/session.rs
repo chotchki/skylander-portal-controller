@@ -201,6 +201,12 @@ fn start(
             exe.display()
         );
     }
+    if cfg!(target_os = "macos") && !identity.has("h3") {
+        bail!(
+            "{} doesn't hold H3: a fatal error would open a dialog on the desktop",
+            exe.display()
+        );
+    }
     for addr in [
         SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), home.gdb_port()),
         real.gdb_stub(),
@@ -480,7 +486,9 @@ fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
 
 /// Kills whatever is left of the process group `pgid` leads, which is what the
 /// emulator started (RPCS3's `rpcs3 --error` box is one such child), and waits
-/// for it to go. Only for a group a child of this harness was spawned to lead.
+/// for it to go. Only for a group a child of this harness was spawned to lead,
+/// and at once when that child has been reaped: with no member left the number
+/// is free, and later on it could name a stranger's group.
 /// A process that left the group (`setsid`, `setpgid`) is out of reach.
 fn end_group(pgid: u32) {
     let Ok(pgid) = libc::pid_t::try_from(pgid) else {
@@ -490,8 +498,7 @@ fn end_group(pgid: u32) {
     if pgid <= 1 {
         return;
     }
-    // SAFETY: kill(2) takes no memory. No process can be given this number
-    // while the group has a member, so it can't name a stranger's group.
+    // SAFETY: kill(2) takes no memory.
     unsafe { libc::kill(-pgid, libc::SIGKILL) };
     let deadline = Instant::now() + Duration::from_secs(5);
     // SAFETY: signal 0 sends nothing.
@@ -579,7 +586,8 @@ impl Drop for Watchdog {
 #[derive(Debug)]
 struct Emulator {
     process: Option<RpcsProcess>,
-    /// The process group the emulator leads, until it has been ended.
+    /// The process group the emulator leads, until it has been ended: when the
+    /// emulator's exit is first seen, or by `stop`.
     group: Option<u32>,
     watchdog: Watchdog,
 }
@@ -605,8 +613,19 @@ impl Emulator {
         self.process.as_ref().map_or(0, RpcsProcess::pid)
     }
 
+    /// Reaps an emulator that has exited, and ends what it left.
     fn is_alive(&mut self) -> bool {
-        self.process.as_mut().is_some_and(RpcsProcess::is_alive)
+        let alive = self.process.as_mut().is_some_and(RpcsProcess::is_alive);
+        if !alive {
+            self.end_group();
+        }
+        alive
+    }
+
+    fn end_group(&mut self) {
+        if let Some(group) = self.group.take() {
+            end_group(group);
+        }
     }
 
     /// Waits for P1's socket to take a connection, failing as soon as the
@@ -651,9 +670,7 @@ impl Emulator {
             None => Ok(ShutdownPath::AlreadyExited),
         };
         // After the leader, so a graceful exit is told apart from a signal's.
-        if let Some(group) = self.group.take() {
-            end_group(group);
-        }
+        self.end_group();
         self.watchdog.stand_down();
         outcome
     }
