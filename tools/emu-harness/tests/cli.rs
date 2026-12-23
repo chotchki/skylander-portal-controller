@@ -9,6 +9,7 @@ mod common;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixListener;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use common::{SERVE, World, gone, put};
@@ -97,6 +98,9 @@ fn a_step_needs_a_session_and_goes_to_its_socket() {
     assert_eq!(asked.join().unwrap(), "RESUME\n");
 }
 
+/// Held by each test that boots, since every boot binds RPCS3's one stock port.
+static BOOTING: Mutex<()> = Mutex::new(());
+
 /// `boot` probes RPCS3's stock GDB port and the CLI has no way to move it, so
 /// with an RPCS3 running on this machine it refuses, which is right.
 fn another_rpcs3_is_running() -> bool {
@@ -144,6 +148,7 @@ thread_local! {
 
 #[test]
 fn boot_holds_until_stdin_closes_or_an_interrupt_and_then_checks() {
+    let _booting = BOOTING.lock().unwrap_or_else(PoisonError::into_inner);
     if another_rpcs3_is_running() {
         return;
     }
@@ -197,6 +202,7 @@ fn boot_holds_until_stdin_closes_or_an_interrupt_and_then_checks() {
 /// that skips the check of the real folders.
 #[test]
 fn an_interrupt_while_the_emulator_is_still_coming_up_ends_the_boot_and_checks() {
+    let _booting = BOOTING.lock().unwrap_or_else(PoisonError::into_inner);
     if another_rpcs3_is_running() {
         return;
     }
@@ -244,4 +250,27 @@ fn an_interrupt_while_the_emulator_is_still_coming_up_ends_the_boot_and_checks()
     assert!(text.contains("interrupted before"), "{text}");
     assert!(text.contains("added "), "{text}");
     gone(pid);
+}
+
+/// A savestate boot's copy and both sockets land in the run dir, under TMPDIR.
+#[test]
+fn a_run_dir_in_a_work_tree_or_the_real_folders_is_refused() {
+    let _booting = BOOTING.lock().unwrap_or_else(PoisonError::into_inner);
+    if another_rpcs3_is_running() {
+        return;
+    }
+    let world = World::new();
+    world.stand_in("rpcs3", SERVE);
+    let tree = world.root.join("tree");
+    std::fs::create_dir_all(tree.join(".git")).unwrap();
+    for (tmpdir, want) in [
+        (tree, "git work tree"),
+        (world.real.config_dir().to_path_buf(), "overlaps the real"),
+    ] {
+        let before = std::fs::read_dir(&tmpdir).unwrap().count();
+        let (ok, text) = run(cli(&world).env("TMPDIR", &tmpdir).arg("boot"));
+        assert!(!ok && text.contains(want), "{want}: {text}");
+        assert_eq!(std::fs::read_dir(&tmpdir).unwrap().count(), before);
+        assert!(!world.home.root().join("pid").exists(), "it ran");
+    }
 }

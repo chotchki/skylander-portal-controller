@@ -39,8 +39,10 @@ const PROBE_WAIT: Duration = Duration::from_secs(60);
 const LOG_TAIL: usize = 40;
 
 static RUNS: AtomicU32 = AtomicU32::new(0);
-/// Held over every spawn here, so no child of one thread inherits the pipe
-/// another thread's watchdog waits on for its EOF.
+/// Held over every spawn and every port probe here: macOS marks a new pipe or
+/// socket close-on-exec in a second step, and a child spawned between the two
+/// keeps it for life. It could be the pipe another thread's watchdog waits on
+/// for its EOF, or a probe's listener.
 static SPAWNING: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone)]
@@ -380,12 +382,23 @@ fn runnable(exe: &Path) -> Result<PathBuf> {
 }
 
 /// Whether something listens on `addr`, found by binding it, never by
-/// connecting: RPCS3's GDB stub pauses the emulator on every connection.
+/// connecting: RPCS3's GDB stub pauses the emulator on every connection. Asked
+/// again for a moment, since another harness's probe holds it for an instant.
 fn port_held(addr: SocketAddr) -> bool {
-    matches!(
-        TcpListener::bind(addr),
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse
-    )
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        let bound = {
+            let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+            TcpListener::bind(addr).map(drop)
+        };
+        if !matches!(bound, Err(e) if e.kind() == std::io::ErrorKind::AddrInUse) {
+            return false;
+        }
+        if Instant::now() > deadline {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Runs the binary's `--version` in the boot's own environment: what a missing

@@ -28,6 +28,12 @@ fn refusal(world: &World, opts: &BootOptions) -> String {
     }
 }
 
+/// Takes the home's lock, which waits out a copy of the old descriptor in a
+/// child another test is spawning.
+fn let_go(world: &World) {
+    HomeLock::acquire(world.home.root(), "a test").expect("the lock was let go");
+}
+
 fn seen_value<'a>(seen: &'a str, key: &str) -> &'a str {
     seen.lines()
         .find_map(|l| l.strip_prefix(key))
@@ -93,7 +99,7 @@ fn a_boot_runs_the_emulator_in_the_home_hidden_and_ends_clean() {
     assert!(!alive(pid));
     assert!(!run.exists(), "the run dir stayed");
     assert!(!world.home.root().join(SESSION).exists());
-    assert!(!HomeLock::is_held(world.home.root()));
+    let_go(&world);
     for (file, text) in [
         ("a.png", "shot"),
         ("a.SAVESTAT.zst", "state"),
@@ -103,6 +109,26 @@ fn a_boot_runs_the_emulator_in_the_home_hidden_and_ends_clean() {
     }
     let report = std::fs::read_to_string(out.join("real-folders.txt")).unwrap();
     assert!(report.ends_with("entries, unchanged\n"), "{report}");
+}
+
+#[test]
+fn a_boot_checks_the_home_again_and_writes_its_config_again() {
+    let world = World::new();
+    let exe = world.stand_in("rpcs3", SERVE);
+    let config = world.home.config_dir();
+    std::fs::write(config.join("config.yml"), "Audio:\n  Renderer: Cubeb\n").unwrap();
+    boot(&world.home, &world.real, &world.options(exe.clone()))
+        .unwrap()
+        .end()
+        .unwrap();
+    let written = std::fs::read_to_string(config.join("config.yml")).unwrap();
+    assert!(written.contains("Renderer: \"Null\""), "{written}");
+
+    std::fs::remove_file(world.home.root().join("pid")).unwrap();
+    std::os::unix::fs::symlink(world.real.config_dir(), config.join("dev_hdd0/link")).unwrap();
+    let err = refusal(&world, &world.options(exe));
+    assert!(err.contains("is a link"), "{err}");
+    assert!(!world.home.root().join("pid").exists(), "it ran");
 }
 
 #[test]
@@ -160,7 +186,7 @@ exit 3"#,
         start.elapsed() < Duration::from_secs(8),
         "waited for the stall instead of seeing the exit"
     );
-    assert!(!HomeLock::is_held(world.home.root()));
+    let_go(&world);
     // The log is kept, and no run dir is left.
     let out = std::fs::read_dir(world.root.join("out"))
         .unwrap()

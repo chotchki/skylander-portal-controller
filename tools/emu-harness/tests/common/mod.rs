@@ -3,9 +3,9 @@
 
 #![allow(dead_code)]
 
-use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use skylander_disc_formats::sfo::builder::SfoBuilder;
@@ -27,12 +27,13 @@ pub fn put(path: &Path, bytes: impl AsRef<[u8]>) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// A port nothing listens on, below the range the system hands out. Counted and
+/// not found by binding: a child some other test spawns at that instant would
+/// inherit the listener and hold the port.
 pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let block = (std::process::id() % 200) as u16 * 60;
+    20_000 + block + NEXT.fetch_add(1, Ordering::Relaxed) % 60
 }
 
 impl World {
