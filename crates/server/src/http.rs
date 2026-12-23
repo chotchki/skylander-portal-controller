@@ -320,6 +320,7 @@ pub fn router(state: Arc<AppState>, _phone_dist: std::path::PathBuf) -> Router {
             .route("/api/_test/inject_load", post(inject_load))
             .route("/api/_test/set_game", post(set_game_state))
             .route("/api/_test/game_trouble", post(set_game_trouble))
+            .route("/api/_test/screen", get(screen_testhook))
             .route("/api/_test/phone_link", post(set_phone_link))
             .route("/api/_test/inject_profile", post(inject_profile))
             .route("/api/_test/unlock_session", post(unlock_session_testhook))
@@ -1134,7 +1135,9 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     if let Ok(mut st) = state.launcher_status.lock() {
         st.loading_game = Some(game.display_name.clone());
         st.switching = false;
-        st.game_trouble = None;
+        // Before the boot, not after: the crash screen would hide LOADING for
+        // the whole of it, and a launch that fails leaves the QR.
+        st.end_crash();
     }
     let mut loading_guard = LoadingGuard::armed(&state.launcher_status);
 
@@ -1400,6 +1403,19 @@ async fn set_phone_link(axum::Json(body): axum::Json<PhoneLinkBody>) -> Response
     (StatusCode::ACCEPTED, "set").into_response()
 }
 
+/// Which surface the TV is told to draw. The e2e can't read the pixels.
+#[cfg(feature = "test-hooks")]
+async fn screen_testhook(State(state): State<Arc<AppState>>) -> Response {
+    use crate::state::LauncherScreen;
+    let screen = state.launcher_status.lock().map(|st| match st.screen {
+        LauncherScreen::Main => "main",
+        LauncherScreen::Crashed { .. } => "crashed",
+        LauncherScreen::Farewell => "farewell",
+        LauncherScreen::ServerError { .. } => "server_error",
+    });
+    screen.unwrap_or("poisoned").into_response()
+}
+
 #[cfg(feature = "test-hooks")]
 #[derive(Deserialize)]
 struct GameTroubleBody {
@@ -1417,7 +1433,10 @@ async fn set_game_trouble(
         state.rpcs3.lock().await.current = None;
     }
     if let Ok(mut st) = state.launcher_status.lock() {
-        st.game_trouble = body.trouble.clone();
+        match body.trouble.clone() {
+            Some(Event::GameCrashed { message }) => st.crash(message),
+            other => st.game_trouble = other,
+        }
     }
     if let Some(evt) = body.trouble {
         let _ = state.events.send(evt);
@@ -1436,7 +1455,7 @@ async fn set_game_state(
     if body.current.is_some()
         && let Ok(mut st) = state.launcher_status.lock()
     {
-        st.game_trouble = None;
+        st.end_crash();
     }
     let _ = state.events.send(Event::GameChanged {
         current: body.current,
@@ -1495,12 +1514,12 @@ async fn quit_game(
     {
         let guard = state.rpcs3.lock().await;
         if guard.current.is_none() {
-            // RETURN TO GAMES on the crash screen lands here: don't put that
-            // screen back on a phone that reconnects.
+            // RETURN TO GAMES on the crash screen lands here. A recovery in
+            // flight stays the news.
             if let Ok(mut st) = state.launcher_status.lock()
                 && matches!(st.game_trouble, Some(Event::GameCrashed { .. }))
             {
-                st.game_trouble = None;
+                st.end_crash();
             }
             return (StatusCode::CONFLICT, "no game is running").into_response();
         }
@@ -3235,6 +3254,7 @@ mod ws_handshake_tests {
 
     use super::*;
     use crate::profiles::{ProfileStore, SessionRegistry};
+    use crate::state::LauncherScreen;
 
     /// Only there so a broken server fails instead of hanging the suite.
     const STALL: Duration = Duration::from_secs(10);
@@ -3709,16 +3729,18 @@ mod ws_handshake_tests {
     #[tokio::test]
     async fn return_to_games_ends_the_crash_screen_for_later_connections() {
         let state = app_state().await;
-        for (trouble, kept) in [
-            (crashed(), false),
-            (
-                Event::GameRecovering {
-                    message: "stopped responding".into(),
-                },
-                true,
-            ),
-        ] {
-            state.launcher_status.lock().expect("status").game_trouble = Some(trouble);
+        for crash in [true, false] {
+            {
+                let mut st = state.launcher_status.lock().expect("status");
+                st.screen = LauncherScreen::Main;
+                if crash {
+                    st.crash("exited".into());
+                } else {
+                    st.game_trouble = Some(Event::GameRecovering {
+                        message: "stopped responding".into(),
+                    });
+                }
+            }
             let response = quit_game(
                 State(state.clone()),
                 Query(QuitQuery {
@@ -3730,8 +3752,23 @@ mod ws_handshake_tests {
             .await;
             assert_eq!(response.status(), StatusCode::CONFLICT);
             let st = state.launcher_status.lock().expect("status");
-            assert_eq!(st.game_trouble.is_some(), kept);
+            assert!(matches!(st.screen, LauncherScreen::Main), "{:?}", st.screen);
+            assert_eq!(st.game_trouble.is_some(), !crash);
         }
+    }
+
+    /// Nothing was asked of the emulator, so the crash is still the news.
+    #[tokio::test]
+    async fn a_refused_launch_keeps_the_crash_screen() {
+        let state = app_state().await;
+        show_crash(&state);
+
+        // No games are installed: an unknown serial.
+        assert_eq!(launch_giants(&state).await, StatusCode::NOT_FOUND);
+
+        let st = state.launcher_status.lock().expect("status");
+        assert!(matches!(st.screen, LauncherScreen::Crashed { .. }));
+        assert!(st.game_trouble.is_some());
     }
 
     #[tokio::test]
@@ -3750,6 +3787,83 @@ mod ws_handshake_tests {
         let response = launch_game(State(state.clone()), body).await;
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let st = state.launcher_status.lock().expect("status");
+        assert!(st.game_trouble.is_none());
+    }
+
+    fn with_giants(state: &mut Arc<AppState>) {
+        Arc::get_mut(state).expect("sole owner").games = vec![InstalledGame {
+            serial: GameSerial::new("BLUS30968"),
+            display_name: "Skylanders Giants".into(),
+        }];
+    }
+
+    fn show_crash(state: &AppState) {
+        let mut st = state.launcher_status.lock().expect("status");
+        st.crash("exited".into());
+    }
+
+    async fn launch_giants(state: &Arc<AppState>) -> StatusCode {
+        let body = Signed(r#"{"serial":"BLUS30968"}"#.into());
+        launch_game(State(state.clone()), body).await.status()
+    }
+
+    // On Windows the mock takes the real-spawn arm (see the BootDirect test
+    // in `state`).
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_game_launched_from_the_crash_screen_is_on_the_tv() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let inner = Arc::get_mut(&mut state).expect("sole owner");
+        inner.driver_tx = crate::state::spawn_driver_worker(
+            Arc::new(skylander_rpcs3_control::MockPortalDriver::new()),
+            inner.portal.clone(),
+            inner.events.clone(),
+            inner.profiles.clone(),
+            inner.sessions.clone(),
+            Arc::new(Vec::new()),
+            inner.rpcs3.clone(),
+            Default::default(),
+            Default::default(),
+            inner.launcher_status.clone(),
+        );
+        show_crash(&state);
+
+        assert_eq!(launch_giants(&state).await, StatusCode::ACCEPTED);
+
+        let st = state.launcher_status.lock().expect("status");
+        assert!(matches!(st.screen, LauncherScreen::Main), "{:?}", st.screen);
+        assert_eq!(st.current_game.as_deref(), Some("Skylanders Giants"));
+        assert!(st.game_trouble.is_none());
+    }
+
+    /// The TV is left on `Main` with nothing loading or covering it, which is
+    /// the QR card.
+    #[tokio::test]
+    async fn a_launch_that_fails_from_the_crash_screen_leaves_the_tv_its_qr() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(1);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        let worker = tokio::spawn(async move {
+            let Some(crate::state::DriverJob::BootDirect { done, .. }) = jobs.recv().await else {
+                panic!("no boot job");
+            };
+            let _ = done.send(Err(anyhow::anyhow!("never playable")));
+        });
+        show_crash(&state);
+
+        assert_eq!(
+            launch_giants(&state).await,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        worker.await.expect("worker");
+
+        let st = state.launcher_status.lock().expect("status");
+        assert!(matches!(st.screen, LauncherScreen::Main), "{:?}", st.screen);
+        assert_eq!(st.loading_game, None);
+        assert_eq!(st.current_game, None);
+        assert!(!st.switching && !st.cover_active);
         assert!(st.game_trouble.is_none());
     }
 

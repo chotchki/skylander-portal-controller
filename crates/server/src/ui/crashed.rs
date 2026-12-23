@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use super::launch_phase::ScreenIntro;
 use super::main_screen::{BackFace, paint_centered_3d_back_card, with_alpha};
-use crate::state::{LauncherScreen, LauncherStatus};
+use crate::state::LauncherStatus;
 use crate::{fonts, palette};
 
 pub(super) fn render(
@@ -73,13 +73,12 @@ pub(super) fn render(
             // memory. For now flipping back to Main is sufficient —
             // the user sees the QR again and can reconnect + re-pick.
             if let Ok(mut st) = status.lock() {
-                st.screen = LauncherScreen::Main;
+                st.end_crash();
                 // The watchdog already cleared these, but be
                 // defensive — the restart-while-still-running case
                 // becomes possible once auto-respawn lands.
                 st.rpcs3_running = false;
                 st.current_game = None;
-                st.game_trouble = None;
             }
         }
     });

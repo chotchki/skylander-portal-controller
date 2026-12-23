@@ -250,8 +250,7 @@ pub struct LauncherStatus {
     pub config_gui_open: bool,
     /// The crash or recovery message the phones were last sent, for a phone
     /// that wasn't listening: `GameRecovering` while the supervisor restarts,
-    /// `GameCrashed` once it gave up, `None` once a new boot, the TV's RESTART
-    /// or a phone's RETURN TO GAMES has moved past it.
+    /// `GameCrashed` once it gave up, `None` after [`Self::end_crash`].
     pub game_trouble: Option<Event>,
     /// `true` when the game has been **playable** but its frame counter
     /// (`EmuState.frames`, the RSX flip index) has stalled while RPCS3 still
@@ -269,6 +268,27 @@ pub struct LauncherStatus {
     /// `connectivity_warning` is raised so the card can specialise its copy
     /// ("no firewall rule for port …" vs "firewall is off — check Wi-Fi/mDNS").
     pub firewall_status: crate::firewall::FirewallStatus,
+}
+
+impl LauncherStatus {
+    /// The supervisor gave up: the TV shows the crash, and a phone that
+    /// connects is told of it, until [`Self::end_crash`].
+    pub fn crash(&mut self, message: String) {
+        self.screen = LauncherScreen::Crashed {
+            message: message.clone(),
+        };
+        self.game_trouble = Some(Event::GameCrashed { message });
+    }
+
+    /// Someone moved on (a launch, a boot that came up, the TV's RESTART, a
+    /// phone's RETURN TO GAMES): the TV leaves the crash screen and no phone is
+    /// told of the trouble again. `Farewell` and `ServerError` stay.
+    pub fn end_crash(&mut self) {
+        if matches!(self.screen, LauncherScreen::Crashed { .. }) {
+            self.screen = LauncherScreen::Main;
+        }
+        self.game_trouble = None;
+    }
 }
 
 /// UI-polled view of one connected phone session. Colour / initial are
@@ -1207,12 +1227,7 @@ pub fn spawn_crash_watchdog(
                 warn!("supervisor: no game/EBOOT recorded — can't auto-restart; showing Crashed");
                 if let Ok(mut st) = launcher_status.lock() {
                     st.loading_game = None;
-                    st.screen = LauncherScreen::Crashed {
-                        message: message.clone(),
-                    };
-                    st.game_trouble = Some(Event::GameCrashed {
-                        message: message.clone(),
-                    });
+                    st.crash(message.clone());
                 }
                 let _ = events.send(Event::GameCrashed { message });
                 let _ = events.send(Event::GameChanged { current: None });
@@ -1276,12 +1291,7 @@ pub fn spawn_crash_watchdog(
             } else {
                 if let Ok(mut st) = launcher_status.lock() {
                     st.loading_game = None;
-                    st.screen = LauncherScreen::Crashed {
-                        message: message.clone(),
-                    };
-                    st.game_trouble = Some(Event::GameCrashed {
-                        message: message.clone(),
-                    });
+                    st.crash(message.clone());
                 }
                 let _ = events.send(Event::GameCrashed { message });
                 let _ = events.send(Event::GameChanged { current: None });
@@ -1781,7 +1791,8 @@ async fn handle_job(
                     if let Ok(mut st) = launcher_status.lock() {
                         st.rpcs3_running = true;
                         st.current_game = Some(display_name.clone());
-                        st.game_trouble = None;
+                        // Again: a recovery may have given up since the launch.
+                        st.end_crash();
                         if no_real_process {
                             st.game_playable = true;
                         }
@@ -2160,10 +2171,9 @@ mod tests {
         let launcher_status: Arc<std::sync::Mutex<LauncherStatus>> =
             Arc::new(std::sync::Mutex::new(LauncherStatus::default()));
 
-        // A crash from before this boot.
-        launcher_status.lock().unwrap().game_trouble = Some(Event::GameCrashed {
-            message: "old".into(),
-        });
+        // A crash that landed after this boot was asked for (a recovery giving
+        // up), so only the boot coming up can end it.
+        launcher_status.lock().unwrap().crash("old".into());
 
         // Precondition: nothing revealed yet.
         assert!(!launcher_status.lock().unwrap().game_playable);
@@ -2202,6 +2212,7 @@ mod tests {
             let st = launcher_status.lock().unwrap();
             assert!(st.game_playable, "mock BootDirect must flip game_playable");
             assert!(st.game_trouble.is_none(), "a new boot ends the old crash");
+            assert!(matches!(st.screen, LauncherScreen::Main), "{:?}", st.screen);
             assert!(st.rpcs3_running);
             assert_eq!(
                 st.current_game.as_deref(),
@@ -2267,6 +2278,11 @@ mod tests {
             };
         }
         assert!(matches!(trouble(), Some(Event::GameCrashed { .. })));
+        let screen = status.lock().unwrap().screen.clone();
+        assert!(
+            matches!(screen, LauncherScreen::Crashed { .. }),
+            "{screen:?}"
+        );
     }
 
     /// With nothing recorded to relaunch it goes straight to the crash.
@@ -2292,10 +2308,30 @@ mod tests {
         })
         .await
         .expect("supervisor stalled");
-        assert!(matches!(
-            status.lock().unwrap().game_trouble,
-            Some(Event::GameCrashed { .. })
-        ));
+        let st = status.lock().unwrap();
+        assert!(matches!(st.game_trouble, Some(Event::GameCrashed { .. })));
+        assert!(matches!(st.screen, LauncherScreen::Crashed { .. }));
+    }
+
+    /// A launch during a goodbye or on a dead server can't bring the QR back.
+    #[test]
+    fn ending_a_crash_leaves_the_other_screens_alone() {
+        for screen in [
+            LauncherScreen::Farewell,
+            LauncherScreen::ServerError {
+                message: "port busy".into(),
+            },
+        ] {
+            let mut st = LauncherStatus {
+                screen: screen.clone(),
+                ..Default::default()
+            };
+            st.end_crash();
+            assert_eq!(
+                std::mem::discriminant(&st.screen),
+                std::mem::discriminant(&screen)
+            );
+        }
     }
 
     fn fig(id: &str, canonical: &str) -> Figure {
