@@ -15,6 +15,8 @@
 # The build leaves Homebrew as it is (RPCS3_NO_SYSTEM_CHANGES defaults to 1 here);
 # build-mac.sh's other keys pass through, CCACHE_DIR defaulting to beside the clone.
 #
+# An existing bundle at HARNESS_EXE is replaced only when it is this script's own install.
+#
 # The identity goes to stdout and to harness-build.txt beside the installed .app: upstream
 # pin, this repo's commit, the source tree, the binary's SHA-256, what it was built
 # against and every patch's SHA-256.
@@ -90,10 +92,16 @@ esac
 case "$(lower "$co")/" in
   "$(lower "$app")"/*) die "the clone '$co' is inside the install target '$app'." ;;
 esac
-if [[ -e "$app" && ! -e "$app/Contents/MacOS/rpcs3" ]]; then
-  die "'$app' exists and isn't an RPCS3 bundle; refusing to replace it."
-fi
 out_dir="$(dirname "$app")"
+identity="$out_dir/harness-build.txt"
+# Only this script's own install is ever replaced: the product's emulator and a stock
+# RPCS3.app have the same shape, and the SHA-256 in the identity beside it is what tells them apart.
+if [[ -e "$app" ]]; then
+  recorded="$(sed -n 's/^sha256  *//p' "$identity" 2>/dev/null || true)"
+  there="$(shasum -a 256 "$app/Contents/MacOS/rpcs3" 2>/dev/null | awk '{print $1}' || true)"
+  [[ -n "$there" && "$there" == "$recorded" ]] ||
+    die "'$app' exists and isn't the build a harness-build.txt beside it records; refusing to replace it."
+fi
 
 # ---- the clone -----------------------------------------------------------------
 pin="$(git -C "$repo" ls-tree HEAD vendor/rpcs3 | awk '{print $3}')"
@@ -108,8 +116,9 @@ if [[ ! -e "$co/.git" ]]; then
   git -C "$co" checkout -q --detach "$pin"
 fi
 
-# Untracked files and edits inside a submodule would be compiled as quietly as any other.
-changes="$(git -C "$co" status --porcelain --ignore-submodules=untracked)" ||
+# Asked for in full: a user's status.showUntrackedFiles=no, or the `ignore = dirty` RPCS3
+# sets on its submodules, would hide a change the compiler still reads.
+changes="$(git -C "$co" status --porcelain --untracked-files=normal --ignore-submodules=none)" ||
   die "can't read the state of $co."
 [[ -z "$changes" ]] ||
   die "$co has uncommitted changes; the harness builds only what the two series make:
@@ -171,15 +180,18 @@ if running="$(pgrep -f -- "$app/Contents/MacOS/rpcs3")"; then
 fi
 brew_prefix="$(brew --prefix)"
 keg() { basename "$(readlink "$brew_prefix/opt/$1" || echo unknown)"; }
-identity="$out_dir/harness-build.txt"
 mkdir -p "$out_dir"
-# The identity goes first, so a failed install can't leave the last one beside it.
+# Copied and checked beside the target first, so a copy that fails leaves the last install
+# and its identity as they were.
+staged="$app.new"
+rm -rf "$staged"
+ditto "$built" "$staged"
+sha="$(shasum -a 256 "$staged/Contents/MacOS/rpcs3" | awk '{print $1}')"
+[[ "$sha" == "$(shasum -a 256 "$built/Contents/MacOS/rpcs3" | awk '{print $1}')" ]] ||
+  die "the copied binary doesn't match the built one."
 rm -f "$identity"
 rm -rf "$app"
-ditto "$built" "$app"
-sha="$(shasum -a 256 "$app/Contents/MacOS/rpcs3" | awk '{print $1}')"
-[[ "$sha" == "$(shasum -a 256 "$built/Contents/MacOS/rpcs3" | awk '{print $1}')" ]] ||
-  die "the installed binary doesn't match the built one."
+mv "$staged" "$app"
 
 {
   echo "harness build (openspec AZ.40), $(date -u +%Y-%m-%dT%H:%M:%SZ)"

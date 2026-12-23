@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs harness/build.sh, with both series' real apply scripts, over fixture repos in a temp
 # dir: a two-file "upstream", a repo with two product and two harness patches made from it,
-# and a fake build-mac.sh, brew, pgrep, sysctl and xcrun. git, shasum and ditto are real.
+# and a fake build-mac.sh, brew, pgrep, sysctl and xcrun. git and shasum are real, and so is
+# ditto unless a check asks it to fail.
 # Nothing is compiled or launched, and nothing leaves the temp dir. macOS only.
 # `cargo test -p skylander-rpcs3-control --test build_mac_script` runs it.
 #
@@ -17,7 +18,7 @@ trap 'rm -rf "$T"' EXIT
 T="$(cd "$T" && pwd -P)"
 R="$T/repo"; U="$T/upstream"; OUT="$T/out-dir"; EXE="$OUT/emu.app/Contents/MacOS/rpcs3"
 mkdir -p "$T/fake" "$T/home" "$T/tmp" "$T/prefix/opt"
-printf '[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n[core]\n\thooksPath = /dev/null\n' > "$T/home/.gitconfig"
+printf '[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n[core]\n\thooksPath = /dev/null\n[protocol "file"]\n\tallow = always\n' > "$T/home/.gitconfig"
 export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
 
 # ---- upstream, and the four patches made from it ------------------------------------
@@ -25,7 +26,12 @@ git init -q "$U" || exit 9
 printf 'one\ntwo\nthree\n' > "$U/a.txt"
 printf 'alpha\r\nbeta\r\ngamma\r\n' > "$U/b.txt"      # CRLF, touched by a harness patch only
 printf '/build\n' > "$U/.gitignore"
-( cd "$U" && git add . && git commit -qm upstream ) || exit 9
+# A submodule marked as RPCS3 marks its own: `ignore = dirty` hides an edit from plain status.
+git init -q "$T/sub" || exit 9
+( cd "$T/sub" && echo sub > s.txt && git add . && git commit -qm sub ) || exit 9
+( cd "$U" && git submodule --quiet add "$T/sub" 3rdparty/sub \
+  && git config -f .gitmodules submodule.3rdparty/sub.ignore dirty \
+  && git add . && git commit -qm upstream ) || exit 9
 PIN="$(git -C "$U" rev-parse HEAD)"
 
 git clone -q "$U" "$T/maker" || exit 9
@@ -61,6 +67,12 @@ printf '#!/bin/bash\n[ "$1" = --prefix ] && echo "%s"\n' "$T/prefix" > "$T/fake/
 printf '#!/bin/bash\n[ -n "${PGREP_HIT:-}" ] && echo 4242\n' > "$T/fake/pgrep"
 printf '#!/bin/bash\necho "{ 1.00 2.00 3.00 }"\n' > "$T/fake/sysctl"
 printf '#!/bin/bash\necho 99.1\n' > "$T/fake/xcrun"
+cat > "$T/fake/ditto" <<'X'
+#!/bin/bash
+/usr/bin/ditto "$@" || exit 1
+[ -z "${DITTO_FAILS:-}" ] || exit 1
+[ -z "${DITTO_CORRUPTS:-}" ] || echo junk >> "$2/Contents/MacOS/rpcs3"
+X
 chmod +x "$T"/fake/*
 for k in molten-vk:1.1.1 vulkan-loader:1.2.2 llvm@21:21.0.1 qtbase:6.9.9; do
   mkdir -p "$T/prefix/Cellar/${k%:*}/${k#*:}"
@@ -108,7 +120,20 @@ run "$T/c" "$T/nowhere/../x.app/Contents/MacOS/rpcs3"
 refused "dot-dot below a missing folder" "below a folder that doesn't exist" "$T/c"
 mkdir -p "$T/notours/emu.app/Contents"
 run "$T/c" "$T/notours/emu.app/Contents/MacOS/rpcs3"
-refused "a bundle that isn't an emulator" "isn't an RPCS3 bundle" "$T/c"
+refused "a bundle that isn't an emulator" "refusing to replace it" "$T/c"
+# The product's emulator, or a stock RPCS3.app: the right shape, and not ours.
+mkdir -p "$T/product/RPCS3.app/Contents/MacOS"
+echo product > "$T/product/RPCS3.app/Contents/MacOS/rpcs3"
+theirs() { refused "$1" "refusing to replace it" "$T/c"
+  check "$1: left as it was" 'grep -qx product "$T/product/RPCS3.app/Contents/MacOS/rpcs3"'; }
+run "$T/c" "$T/product/RPCS3.app/Contents/MacOS/rpcs3"
+theirs "an emulator this script didn't install"
+printf 'binary        %s\nsha256        %064d\n' "$T/product/RPCS3.app/Contents/MacOS/rpcs3" 0 > "$T/product/harness-build.txt"
+run "$T/c" "$T/product/RPCS3.app/Contents/MacOS/rpcs3"
+theirs "an emulator beside another build's identity"
+ln -s "$T/product/RPCS3.app" "$T/product/link.app"
+run "$T/c" "$T/product/link.app/Contents/MacOS/rpcs3"
+refused "a bundle that is a link" "is a link" "$T/c"
 
 # ---- a fresh clone ----------------------------------------------------------------
 C="$T/work/clone"
@@ -150,6 +175,8 @@ check "carried: keys pass through"      'grep -qF "nsc=0 ccache=$T/cc" "$T/calls
 kept() { check "$1" "[ \$rc != 0 ] && grep -qF -- \"$2\" \"\$T/out\" && grep -qx 'emulator 2' \"\$EXE\" && [ -f \"\$I\" ] && ! grep -q 'identity written' \"\$T/out\""; }
 run "$C" "$EXE" STUB_NO_BINARY=1;  kept "no binary: the old install stays"      "left no binary"
 run "$C" "$EXE" STUB_FAILS=1;      kept "failed build: the old install stays"   ""
+run "$C" "$EXE" DITTO_FAILS=1;     kept "failed copy: the old install stays"    ""
+run "$C" "$EXE" DITTO_CORRUPTS=1;  kept "bad copy: the old install stays"       "doesn't match the built one"
 run "$C" "$EXE" PGREP_HIT=1;       kept "running emulator: not replaced"        "is running (pid 4242)"
 
 # ---- clones that are refused, and left as they were ---------------------------------
@@ -165,7 +192,15 @@ echo edit >> "$C/a.txt";                  refused_clone "dirty: a changed file" 
 git -C "$C" add a.txt;                    refused_clone "dirty: a staged file"   "uncommitted changes"
 git -C "$C" reset -q --hard "$head"
 echo new > "$C/new.cpp";                  refused_clone "dirty: an untracked file" "uncommitted changes"
+git config --global status.showUntrackedFiles no
+refused_clone "dirty: an untracked file git is told to hide" "uncommitted changes"
+git config --global --unset status.showUntrackedFiles
 rm "$C/new.cpp"
+git -C "$C" submodule --quiet update --init || exit 9
+echo edit >> "$C/3rdparty/sub/s.txt";     refused_clone "dirty: an edit in a submodule" "uncommitted changes"
+git -C "$C/3rdparty/sub" checkout -q s.txt
+echo new > "$C/3rdparty/sub/new.h";       refused_clone "dirty: an untracked file in a submodule" "uncommitted changes"
+rm "$C/3rdparty/sub/new.h"
 git -C "$C" checkout -q --detach "$head~1"
 refused_clone "the product series alone"  "neither the pin"
 git -C "$C" checkout -q --detach "$head"
