@@ -10,10 +10,11 @@
 #   dependency   a library named by a path outside the bundle, /usr/lib and /System
 #   install-id   a library whose own id is such a path (whatever links it copies it)
 #   unresolved   an @rpath, @loader_path or @executable_path library that isn't there
-# rc 0 clean, 1 faults, 2 couldn't check (no .app, no main executable, no otool).
+# rc 0 clean, 1 faults, 2 couldn't check (no .app, no main executable, no otool,
+# a file it can't read).
 #
 # `otool -L` shows the second and third only. The emulators in v1.9.19 to v1.10.0
-# passed a check built on it and had the first and the last (OpenSpec AY.92).
+# passed a check built on it and had the first and the last (OpenSpec AY.99).
 #
 # An @rpath is tried through the file's own rpaths, then the main executable's.
 # dyld also tries the libraries in between, so this is the stricter of the two.
@@ -80,20 +81,21 @@ fault() { echo "FAULT $1: ${f#"$APP"/}: $2"; faults=$((faults + 1)); }
 main_commands="$(load_commands "$MAIN")"
 files=0
 while IFS= read -r -d '' f; do
+  [ -r "$f" ] || { echo "error: can't read $f" >&2; exit 2; }
   is_macho "$f" || continue
   files=$((files + 1))
   dir="$(dirname "$f")"
   exe_dir="$(dirname "$MAIN")"
   commands="$(load_commands "$f")"
-  # "folder" lines: where this file's @rpath goes. A second program in the bundle
-  # is its own main executable.
-  search="$commands"$'\n'
-  case "$(file -b "$f")" in *executable*) exe_dir="$dir" ;; esac
+  # A second program in the bundle is its own main executable, so the main one's
+  # rpaths don't reach it, not even from the same folder.
+  library=1
+  case "$(file -b "$f")" in *executable*) library=0; exe_dir="$dir" ;; esac
   rpaths=()
   while IFS= read -r line; do
     case "$line" in "rpath "*) rpaths+=("$(expand "${line#rpath }" "$dir" "$exe_dir")") ;; esac
-  done <<<"$search"
-  if [ "$exe_dir" = "$(dirname "$MAIN")" ] && [ "$f" != "$MAIN" ]; then
+  done <<<"$commands"
+  if [ $library = 1 ]; then
     while IFS= read -r line; do
       case "$line" in "rpath "*) rpaths+=("$(expand "${line#rpath }" "$exe_dir" "$exe_dir")") ;; esac
     done <<<"$main_commands"

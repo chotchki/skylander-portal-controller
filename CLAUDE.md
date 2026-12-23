@@ -178,7 +178,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   pulled from `rpcs3-patched-macos-arm64`) and **defaults to IPC** — the
   wizard persists `Ipc`, so a fresh install drives the real emulator
   (v1.9.19 to v1.10.0 only beside the right Homebrew packages: OpenSpec
-  AY.92, and AY.100 for the Vulkan driver, still open).
+  AY.99, and AY.100 for the Vulkan driver, still open).
   `SKYLANDER_PORTAL_DRIVER=mock` is the explicit **demo-mode** override
   (in-memory portal: demo, family-member play, iOS-Sim e2e, no
   firmware). **Dev `cargo run` mirrors prod** — the compile-time default

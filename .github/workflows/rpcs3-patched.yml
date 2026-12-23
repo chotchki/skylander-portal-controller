@@ -315,7 +315,7 @@ jobs:
       - name: Verify self-contained + smoke-check with Homebrew out of reach
         # The runner HAS Homebrew, so a plain --version passes on a bundle that needs
         # it: the accfecd2d and 09d602fd5 builds were published that way and start on
-        # no Mac without the same Homebrew packages (AY.92). `otool -L` can't see it
+        # no Mac without the same Homebrew packages (AY.99). `otool -L` can't see it
         # either, an rpath isn't in its output.
         run: |
           set -euo pipefail

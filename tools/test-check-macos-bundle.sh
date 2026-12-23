@@ -69,6 +69,17 @@ check_app "$APP"
 check "relocate: mends it"               '[ $rc = 0 ]'
 check "relocate: starts without Homebrew" '[ $rc = 0 ] && sandbox "$BIN"'
 
+# A step that fails stops it: a bundle half done must not look finished.
+mkdir -p "$T/no_add" "$T/no_sign"
+printf '#!/bin/bash\n[ "$1" != -add_rpath ] || exit 1\nexec /usr/bin/install_name_tool "$@"\n' > "$T/no_add/install_name_tool"
+printf '#!/bin/bash\n[ "$1" = --verify ] || exit 1\nexec /usr/bin/codesign "$@"\n' > "$T/no_sign/codesign"
+chmod +x "$T/no_add/install_name_tool" "$T/no_sign/codesign"
+bundle half
+for step in no_add no_sign; do
+  PATH="$T/$step:$PATH" "$RELOCATE" "$APP" > "$T/out" 2>&1; rrc=$?
+  check "relocate: stops ($step)"        '[ $rrc != 0 ]'
+done
+
 bundle no_rpath;       edit -delete_rpath "$OWN" "$BIN";                       check_app "$APP"
 check "no rpath at all"                  'grep -qxF "FAULT unresolved: Contents/Frameworks/liba.dylib: @rpath/libb.dylib" "$T/out" && [ $rc = 1 ]'
 bundle abs_rpath;      edit -add_rpath /opt/homebrew/lib "$LIB";               check_app "$APP"
@@ -87,10 +98,15 @@ bundle abs_dep;        edit -change "$OWN/liba.dylib" /usr/local/lib/liba.dylib 
 check "absolute dependency"              'only dependency MacOS/rpcs3 /usr/local/lib/liba.dylib'
 bundle dressed_dep;    edit -change "$OWN/liba.dylib" /usr/lib/../local/lib/liba.dylib "$BIN"; check_app "$APP"
 check "absolute dependency, dressed as the system's" 'only dependency MacOS/rpcs3 /usr/lib/../local/lib/liba.dylib'
+bundle weak_dep;       cc -Wl,-headerpad_max_install_names -Wl,-rpath,"$OWN" -Wl,-weak_library,"$LIB" -o "$BIN" "$T/main.c" "$T/brew/libb.dylib"
+edit -change "$OWN/liba.dylib" /opt/homebrew/lib/liba.dylib "$BIN"; check_app "$APP"
+check "absolute dependency, weakly linked" 'only dependency MacOS/rpcs3 /opt/homebrew/lib/liba.dylib'
 bundle abs_id;         edit -id /opt/homebrew/lib/liba.dylib "$LIB";           check_app "$APP"
 check "absolute install id"              'only install-id Frameworks/liba.dylib /opt/homebrew/lib/liba.dylib'
 bundle no_lib;         rm "$LIB";                                              check_app "$APP"
 check "bundled library missing"          'only unresolved MacOS/rpcs3 $OWN/liba.dylib'
+bundle helper;         cc -o "$APP/Contents/MacOS/helper" "$T/main.c" "$LIB" "$T/brew/libb.dylib"; check_app "$APP"
+check "second program beside the main one" '[ $rc = 1 ] && grep -qF "unresolved: Contents/MacOS/helper: @rpath/libb.dylib" "$T/out"'
 bundle link_out;       ln -sf "$T/brew/libb.dylib" "$APP/Contents/Frameworks/libb.dylib"; check_app "$APP"
 check "library that is a link out"       '[ $rc = 1 ] && grep -qF "unresolved: Contents/Frameworks/liba.dylib: @rpath/libb.dylib" "$T/out"'
 
@@ -109,6 +125,8 @@ bundle script; printf '#!/bin/sh\n' > "$BIN";                                  c
 check "main executable not a Mach-O: rc 2" '[ $rc = 2 ]'
 bundle gone; rm "$BIN";                                                        check_app "$APP"
 check "main executable missing: rc 2"    '[ $rc = 2 ]'
+bundle locked; chmod 000 "$LIB";                                              check_app "$APP"
+check "a library it can't read: rc 2"    '[ $rc = 2 ]'
 check_app "$T/nowhere.app"
 check "no such app: rc 2"                '[ $rc = 2 ]'
 exit $fail

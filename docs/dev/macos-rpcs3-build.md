@@ -43,7 +43,7 @@ fakes, building nothing; `cargo test --workspace` runs it on a Mac.
 A Mac with Homebrew hides a broken bundle: dyld follows an rpath into
 `/opt/homebrew` and the emulator starts. Every emulator published before
 2026-12-23 was like that and starts on no Mac without the same Homebrew packages
-(AY.92 in the [pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md)).
+(AY.99 in the [pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md)).
 
 - [`relocate-mac-bundle.sh`](../../.ci-local/relocate-mac-bundle.sh) fixes what
   `macdeployqt` leaves (gotcha 5).
@@ -254,7 +254,7 @@ Proven at older pins only, on an M3 Max:
 
 `accfecd2d`, the build the release still bundles, has never reached a playable
 game. The published binary was tried on 2026-12-23: as downloaded it doesn't start
-(its OpenCV is looked up in Homebrew, not in the bundle, AY.92), and with its own
+(its OpenCV is looked up in Homebrew, not in the bundle, AY.99), and with its own
 libraries put in reach it died at 18 s on a Metal assertion in the default shader
 mode (AY.90).
 
