@@ -468,10 +468,6 @@ async fn fetch_hmac_key_hex(base: &str) -> anyhow::Result<String> {
     Ok(body.hmac_key)
 }
 
-/// Spawn a dedicated chromedriver on a free port and wait for it to accept
-/// connections. Returns the base URL and an owning guard that kills the
-/// process on drop.
-///
 /// Symlink the repo's scraped figure portraits into a temp server's data_root so
 /// the phone's `/api/figures/:id/image?size=…` requests resolve in the recorder
 /// and e2e harness (#26). The server's `data_root` defaults to `./data` relative
@@ -495,11 +491,8 @@ fn link_repo_images(tmp_path: &std::path::Path, repo: &std::path::Path) {
     let _ = std::os::unix::fs::symlink(&repo_images, &link);
 }
 
-/// Resolution order for the chromedriver binary:
-///   1. `$CHROMEDRIVER` env var (explicit override).
-///   2. `chromedriver` on PATH.
-///   3. The winget install location
-///      (`%LOCALAPPDATA%/Microsoft/WinGet/Packages/Chromium.ChromeDriver_*/chromedriver-win64/chromedriver.exe`).
+/// A chromedriver of the caller's own, on a port it chose. Returns its base
+/// URL and an owning guard that kills it, and its Chromes, on drop.
 fn spawn_chromedriver() -> Result<(String, ChildGuard)> {
     let bin = locate_chromedriver()?;
     // It binds the port it chose on 127.0.0.1 and then on ::1, and exits if
@@ -673,6 +666,11 @@ fn with_port(env: &str, port: u16) -> String {
         .collect()
 }
 
+/// Resolution order for the chromedriver binary:
+///   1. `$CHROMEDRIVER` env var (explicit override).
+///   2. `chromedriver` on PATH.
+///   3. The winget install location
+///      (`%LOCALAPPDATA%/Microsoft/WinGet/Packages/Chromium.ChromeDriver_*/chromedriver-win64/chromedriver.exe`).
 fn locate_chromedriver() -> Result<PathBuf> {
     if let Ok(s) = std::env::var("CHROMEDRIVER") {
         let p = PathBuf::from(s);
