@@ -195,7 +195,7 @@ pub struct PadRead {
     /// How many of them weren't the first one's state.
     pub differ: u32,
     /// The last read's state for `PAD_STATE <port>`, the flip's first read's
-    /// for `PAD_STATE <port> <flip>`.
+    /// for `PAD_STATE <port> <flip>`. The host's PS button isn't in it.
     pub pad: Ds3Pad,
 }
 
@@ -480,6 +480,11 @@ mod tests {
             (
                 VERBS[7],
                 "OK flip=1 reads=1 differ=0 d1=00 d2=0A lx=1 ly=1 rx=1 ry=1",
+            ),
+            // The PS bit, which the patch leaves out.
+            (
+                VERBS[7],
+                "OK flip=1 reads=1 differ=0 d1=100 d2=00 lx=1 ly=1 rx=1 ry=1",
             ),
         ] {
             assert_eq!(

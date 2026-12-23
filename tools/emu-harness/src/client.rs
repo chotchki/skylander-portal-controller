@@ -56,7 +56,9 @@ impl Client {
     /// how many `PAD` lines went in.
     ///
     /// Load at a pause with `base` ahead of the counter: the emulator refuses
-    /// an entry at or behind it. An offset that overflows refuses the script
+    /// an entry at or behind it. Nothing here checks the pause. The clear also
+    /// takes the flip the run is paused at, whose reads come after the resume,
+    /// so a second script lets go of what the first one held there. An offset that overflows refuses the script
     /// before anything is sent; a refusal part way sends `PAD_CLEAR` again, so
     /// it leaves the host's input and never half a script.
     pub fn load_script(&self, script: &InputScript, base: u64) -> Result<usize> {

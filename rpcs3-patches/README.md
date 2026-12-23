@@ -249,7 +249,8 @@ A test writes its presses as a RON file ([`pad.rs`](../tools/emu-harness/src/pad
 - Buttons go by position: `South East North West` (face), `LeftTrigger RightTrigger` (L1, R1), `LeftTrigger2 RightTrigger2` (L2, R2), `Select Start`, `LeftThumb RightThumb` (L3, R3), `DPadUp DPadDown DPadLeft DPadRight`. A pad's printed name (`Cross`) and the PS button are refused.
 - Sticks are a DualShock 3's bytes: 128 centred, x 0 full left, y 0 full up. `()` is a pad at rest.
 - `Client::load_script(script, base)` puts offset 0 on frame `base`: `PAD_CLEAR`, then port 0's `PAD` lines in offset order, then port 1's. Load at a pause, `base` ahead of the counter. An offset that overflows sends nothing, and a refusal part way clears both ports.
-- A script that doesn't parse or breaks a rule is refused with its line number.
+  The clear takes the paused flip too (its reads come after the resume), so a second script loaded at a pause lets go there of what the first one held.
+- A script that doesn't parse or breaks a rule is refused with its line number (for a comma or bracket left out at a line's end, the line of the next token).
 - No committed script walks a real game's menus: those live beside the live test that needs them.
 
 ## License

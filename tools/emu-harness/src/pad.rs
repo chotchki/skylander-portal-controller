@@ -301,7 +301,9 @@ fn steps<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Step>, D::Err
     deserializer.deserialize_seq(StepsVisitor)
 }
 
-/// Why a script didn't load, with the line it's on (from 1).
+/// Why a script didn't load, with the line it's on (from 1). A comma or bracket
+/// left out at the end of a line is only missed at the next token, so that one
+/// carries the next token's line.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("line {line}: {what}")]
 pub struct ScriptError {
@@ -480,6 +482,24 @@ mod tests {
     }
 
     #[test]
+    fn a_step_over_several_lines_is_refused_on_the_line_at_fault() {
+        let error = InputScript::from_ron(
+            "(steps: [\n (at: 1, pads: {\n  0: (left: (x: 300, y: 0)),\n  1: (),\n }),\n])",
+        )
+        .unwrap_err();
+        assert_eq!(error.line, 3, "{error}");
+    }
+
+    #[test]
+    fn a_comma_left_out_is_refused_at_the_next_token() {
+        let error = InputScript::from_ron(
+            "(steps: [\n (at: 0, pads: {0: ()})\n (at: 1, pads: {0: ()}),\n])",
+        )
+        .unwrap_err();
+        assert_eq!(error.line, 3, "{error}");
+    }
+
+    #[test]
     fn every_position_has_its_own_bit() {
         let mut words = [0u8; 2];
         for button in Button::ALL {
@@ -490,10 +510,27 @@ mod tests {
             *into |= bit;
         }
         assert_eq!(words, [0xff, 0xff], "16 positions fill both words");
-        // The face buttons by position, against the pad's printed bits.
-        assert_eq!(Button::South.ds3_bit(), (Word::Digital2, 0x40));
-        assert_eq!(Button::East.ds3_bit(), (Word::Digital2, 0x20));
-        assert_eq!(Button::West.ds3_bit(), (Word::Digital2, 0x80));
-        assert_eq!(Button::North.ds3_bit(), (Word::Digital2, 0x10));
+        // Each word from its lowest bit up, as RPCS3's `pad_types.h` lists
+        // CELL_PAD_CTRL_*: SELECT L3 R3 START UP RIGHT DOWN LEFT, then L2 R2 L1
+        // R1 TRIANGLE CIRCLE CROSS SQUARE.
+        use Button::*;
+        let digital1 = [
+            Select, LeftThumb, RightThumb, Start, DPadUp, DPadRight, DPadDown, DPadLeft,
+        ];
+        let digital2 = [
+            LeftTrigger2,
+            RightTrigger2,
+            LeftTrigger,
+            RightTrigger,
+            North,
+            East,
+            South,
+            West,
+        ];
+        for (word, buttons) in [(Word::Digital1, digital1), (Word::Digital2, digital2)] {
+            for (i, button) in buttons.into_iter().enumerate() {
+                assert_eq!(button.ds3_bit(), (word, 1 << i), "{button:?}");
+            }
+        }
     }
 }

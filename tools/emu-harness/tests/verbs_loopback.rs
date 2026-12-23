@@ -751,6 +751,59 @@ fn an_entry_on_the_next_flip_is_in_and_one_on_this_flip_is_past() {
 }
 
 #[test]
+fn an_entry_on_a_taken_flip_replaces_it_even_in_a_full_schedule() {
+    let fake = Fake::start(true);
+    let client = fake.client();
+    let at = |flip, pad| Verb::Pad { port: 0, flip, pad };
+    fake.set(|e| {
+        e.pads[0].schedule = (101..101 + PAD_MAX_ENTRIES as u64)
+            .map(|f| (f, Ds3Pad::REST))
+            .collect();
+    });
+    let pad = holds(1, 2, (3, 4), (5, 6));
+    assert_eq!(refusal(client.send(at(1_000_000, pad))), Refusal::Full);
+    assert_eq!(client.send(at(101, pad)).unwrap(), Reply::Done);
+    run_to(&fake, 101);
+    assert_eq!(read(&client, 0, 101).pad, pad);
+}
+
+#[test]
+fn a_read_4096_flips_back_is_gone() {
+    let fake = Fake::start(true);
+    let client = fake.client();
+    run_to(&fake, 101);
+    fake.set(|e| (0..PAD_HISTORY - 1).for_each(|_| e.flip()));
+    assert_eq!(read(&client, 0, 101).flip, 101);
+    fake.set(Emu::flip);
+    let gone = client.send(Verb::PadState {
+        port: 0,
+        flip: Some(101),
+    });
+    assert_eq!(refusal(gone), Refusal::NoRead);
+}
+
+#[test]
+fn a_load_whose_clear_fails_too_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("ipc.sock");
+    // The first PAD_CLEAR goes through, the PAD is refused, then nothing answers.
+    let replies = Arc::new(Mutex::new(vec!["ERR past\n", "OK\n"]));
+    serve(&socket, move |stream| {
+        let mut request = String::new();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        reader.read_line(&mut request).unwrap();
+        if let Some(reply) = replies.lock().unwrap().pop() {
+            let _ = (&stream).write_all(reply.as_bytes());
+        }
+    });
+    let client = Client::new(&socket).with_timeout(Duration::from_secs(5));
+    let script = InputScript::from_ron("(steps: [(at: 0, pads: {0: ()})])").unwrap();
+    let error = format!("{:#}", client.load_script(&script, 101).unwrap_err());
+    assert!(error.contains("may still be loaded"), "{error}");
+    assert!(error.contains("refused PAD: past"), "{error}");
+}
+
+#[test]
 fn a_load_refused_part_way_leaves_nothing_scheduled() {
     let fake = Fake::start(true);
     let client = fake.client();
