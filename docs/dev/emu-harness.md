@@ -37,7 +37,7 @@ HARNESS_EXE=$HOME/emu-harness/install/rpcs3.app/Contents/MacOS/rpcs3 \
   rpcs3-patches/harness/build.sh $HOME/emu-harness/rpcs3
 ```
 
-The argument is the clone (made when missing). `HARNESS_EXE` comes from the environment only here: the script doesn't read `.env.dev`. [`build-mac.sh`](../../.ci-local/build-mac.sh)'s keys pass through (`RPCS3_BUILD_JOBS`, `CCACHE_DIR`). The script leaves Homebrew as it is (`RPCS3_NO_SYSTEM_CHANGES=1`), so a machine missing the formulae needs `RPCS3_NO_SYSTEM_CHANGES=0`, which INSTALLS AND RELINKS Homebrew packages.
+The argument is the clone (made when missing). Refused before anything is made: a clone path in a work tree of this repo, an install target in ANY git work tree, a bundle at `HARNESS_EXE` that this script didn't install, a clone that is dirty or holds anything but the pin or the pin plus both series. `HARNESS_EXE` comes from the environment only here: the script doesn't read `.env.dev`. [`build-mac.sh`](../../.ci-local/build-mac.sh)'s keys pass through (`RPCS3_BUILD_JOBS`, `CCACHE_DIR`). The script leaves Homebrew as it is (`RPCS3_NO_SYSTEM_CHANGES=1`), so a machine missing the formulae needs `RPCS3_NO_SYSTEM_CHANGES=0`, which INSTALLS AND RELINKS Homebrew packages.
 
 **2. The keys**, in `.env.dev` at the root of the checkout the CLI is built from:
 
@@ -100,8 +100,8 @@ The harness also uses the product's `STATE`, `LOAD`, `CLEAR` and P5's `RECONNECT
 | Command | Does | Refuses |
 |---|---|---|
 | `home init --dump <dir> [--from <rpcs3 config dir>] [--gdb-port <n>]` | builds or refreshes the home (`dev_flash` copied once, config rewritten) | a home in a work tree, overlapping the real folders, the dump or the firmware source, or non-empty without the marker; links in it; no `dev_flash`; no usable title id; a running session or emulator |
-| `boot [--savestate <file>] [--ready-secs <n>] [--stall-secs <n>] [--hash-contents] [--gate-off]` | boots and holds until stdin closes or Ctrl-C, then checks the real folders. `--gate-off` leaves `SKYLANDER_HARNESS` unset, so H3 is OFF too | the [preflight](#what-a-boot-refuses) |
-| `run <script.ron> [--ready-secs <n>] [--stall-secs <n>] [--hash-contents]` | loads and checks the script, boots, plays it, ends | a script that doesn't load (file and line); the preflight; a failing step ends the session and is reported as `step <n> failed` |
+| `boot [--savestate <file>] [--ready-secs <n>] [--stall-secs <n>] [--hash-contents] [--gate-off]` | boots and holds until stdin closes or Ctrl-C, then checks the real folders. A state comes up paused (`resume` starts it). `--gate-off` leaves `SKYLANDER_HARNESS` unset, so H3 is OFF too | the [preflight](#what-a-boot-refuses) |
+| `run <script.ron> [--ready-secs <n>] [--stall-secs <n>] [--hash-contents]` | loads and checks the script, boots, plays it, ends. It takes `--gate-off` too, which its usage doesn't list (AZ.111): don't | a script that doesn't load (file and line); the preflight; a failing step ends the session and is reported as `step <n> failed` |
 | `pause-at <flip>` | `PAUSE_AT` (then `RESUME` when it was paused), waits for the pause: `paused: frames=<n>` | no session; the verb's `ERR`s; `PAUSE_AT <n> went by without a pause on it` |
 | `resume` | `RESUME` | no session; `not_paused` |
 | `screenshot` | `SCREENSHOT`, waits for the whole PNG, copies it into the session's dir | no session; the verb's `ERR`s; `no new Screenshot under …` after 120 s |
@@ -116,7 +116,7 @@ The harness also uses the product's `STATE`, `LOAD`, `CLEAR` and P5's `RECONNECT
 
 ### What a boot refuses
 
-In the order met: no real RPCS3 config folder (`the real-folder check would be of nothing`); a binary that is missing, not executable or has a `portable/` dir beside it; a home that fails its isolation checks again (links, `vfs.yml`, a config RPCS3 would apply over the harness's); a second session on the home (`is in use by pid …: one emulator a home`); an RPCS3 already running from it; an output root in a work tree, the real folders or the dump; a binary without P8 (`it would open its game window on the desktop`) or without H3 (`a fatal error would open a dialog on the desktop`); a listener on the home's GDB port or on 2345 (`another RPCS3 is running`); no `EBOOT.BIN`; a `TMPDIR` too long for the sockets (`use a shorter TMPDIR`) or overlapping the home; a binary whose `--version` fails.
+In the order met: a folder `home init` didn't build (`isn't a harness home`); no real RPCS3 config folder (`the real-folder check would be of nothing`); a binary that is missing, not executable or has a `portable/` dir beside it; a home that fails its isolation checks again (links, `vfs.yml`, a config RPCS3 would apply over the harness's); a second session on the home (`is in use by pid …: one emulator a home`); an RPCS3 already running from it; an output root in a work tree, the real folders or the dump; a binary without P8 (`it would open its game window on the desktop`) or without H3 (`a fatal error would open a dialog on the desktop`); a listener on the home's GDB port or on 2345 (`another RPCS3 is running`); no `EBOOT.BIN`; a `TMPDIR` too long for the sockets (`use a shorter TMPDIR`) or overlapping the home; a binary whose `--version` fails.
 
 ## Pad scripts
 
@@ -209,7 +209,7 @@ On 2026-12-22 AZ.61's build matches both (binary SHA-256 `cb4d83dd2e72…`). AZ.
 
 Entries go symptom / cause / fix. None of the emulator behaviour here has been seen on this pin (see the top).
 
-- **A boot hangs soon after another emulator exited.** / A CoreMIDI wait on the Mac, about 30 s on 2.0. / Leave a pause between sessions. The harness neither pauses nor says so (the [design](../../openspec/changes/az-emulator-test-harness/design.md) expected both); only the ready wait covers it.
+- **A boot hangs soon after another emulator exited.** / A CoreMIDI wait on the Mac, about 30 s on 2.0. / Leave a pause between sessions. Every boot also runs the binary once for `--version` right before the real start, and whether that exit counts isn't known (AZ.8). The harness neither pauses nor says so (the [design](../../openspec/changes/az-emulator-test-harness/design.md) expected both); only the ready wait covers it.
 - **`RPCS3 turned the savestate down at frame <n>`.** / RPCS3 refuses some savestates AFTER answering `OK` and logs `Failed to savestate`; the run stays where it was. / Run `savestate` again. The harness does NOT retry (the design said it would, the code is what's here).
 - **A savestate or a shutdown never finishes.** / PINE serves one client with a blocking read and RPCS3's stop waits on an idle one. / [`Session`](../../tools/emu-harness/src/session.rs) drops its connection before both, and `read` opens and closes one per call. NOT stopped by types: a `Control` built by hand can `savestate` while its `Session` holds PINE (use `session.control()`), and another process's `savestate` waits on a session that holds it.
 - **A dialog from a `--gate-off` boot.** / Without the variable H3 does nothing, and a fatal error opens its box as upstream does. / `--gate-off` is for AZ.8's gate test only; never provoke a failure under it.
@@ -220,10 +220,11 @@ Entries go symptom / cause / fix. None of the emulator behaviour here has been s
 - **`BUTTON_PRESS` answers `OK` and nothing happens.** / A port's pad schedule wins over P6 from its first entry. / `pad-clear`.
 - **A schedule has no effect, or `pad-state` answers `no_read`.** / `cellPad` skips it while a system overlay intercepts input or input isn't allowed (`Background input enabled`, on by default, keeps an unfocused window allowed), and a port with no connected pad takes `PAD` and reads nothing. / Keep the home's config as written.
 - **After `boot --savestate`, a `LOAD` isn't seen.** / A restored game needs `RECONNECT` and the CLI's `boot` sends none. `run`'s `Boot(savestate:)` sends one; on 2.0 one at the pause wasn't always enough and a second was needed once the game ran. A script has no step for that. / Boot fresh where the portal matters.
+- **`<path> is a link; a harness home holds its own`, on a home that worked before.** / RPCS3 may make links of its own in `dev_hdd0`, and a home with any is refused (from the code, not seen: AZ.8). / Read which link it is. A new home in an empty folder boots.
 - **A savestate that won't load.** / A state belongs to the build that made it, and a pin bump ends it. / Make it again.
 - **The session fails on a slow `SAVESTATE`.** / Under the gate a stop still unfinished after about 10 s (25 s if held) is fatal and the state is lost, where the product would offer to keep waiting. / Try again.
 - **The emulator sits paused and never exits.** / A fatal log line on one of RPCS3's named threads ends that thread: no box, no exit. / Read `RPCS3.log`, end the session.
-- **A box on the desktop anyway.** / H3 can't stop what macOS shows for a crash no handler sees (a fault inside RPCS3's own SIGSEGV handler, a stack overflow, a code-signing kill), and AppKit may ask to reopen windows on the boot AFTER a kill (seen here as a stalled boot). Neither has been seen with RPCS3 here (AZ.90). / After live runs, look in `~/Library/Logs/DiagnosticReports`.
+- **A box on the desktop anyway.** / H3 can't stop what macOS shows for a crash no handler sees (a fault inside RPCS3's own SIGSEGV handler, a stack overflow, a code-signing kill), and AppKit may ask to reopen windows on the boot AFTER a kill (the harness would see a boot that stalls). Neither has been seen with RPCS3 here (AZ.90). / After live runs, look in `~/Library/Logs/DiagnosticReports`.
 - **A test's stand-in dies and the session reports `AlreadyExited`.** / The stand-in's `nc` inherited the test's stdin (a git hook's holds the refs being pushed) and died of SIGPIPE. Fixed: it reads `/dev/null`. AZ.91's box, filed before the cause was found, still says nobody has looked; [AZ.7's later review](../../openspec/changes/az-emulator-test-harness/tasks.md) is the newer word, and AZ.91 stays open until its own Verify is run. / A new stand-in does the same.
 
 ## What never goes in the tree
