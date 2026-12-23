@@ -43,6 +43,8 @@ The old plan file at `bcc1bce0` (its last state is the closing section of [`PLAN
 
 - **A closed game window can toast an error on the phones every half second** (found at AY.4, 2026-12-22, read from source, never run). The patched window's destructor clears P7's `WINDOW_SET` hook but leaves P2's published handle, so `WINDOW` still names a window while `WINDOW_SET` answers `ERR no_window`. On the Mac in Desktop mode, with the game not embedded, [the launcher](../crates/server/src/ui/mod.rs) sends `WINDOW_SET` at least every 0.5 s for as long as it holds a handle, and [the driver worker](../crates/server/src/state.rs) turns each refusal into an error event. It needs the window to close with the emulator still running. Two ends to fix: the destructor zeroes the handle too, and a refused re-tile gets logged, not toasted.
 
+- **On Windows the server can read a `games.yml` the emulator doesn't** (found at AY.83, 2026-12-23, read from source at `717274790b`, never run). [`games_yml.rs`](../crates/rpcs3-control/src/games_yml.rs) prefers `<config_dir>/games.yml` and falls back to `config/games.yml`; Windows RPCS3 loads `config/games.yml` and moves a root one in only when none is there. An install with both gets its game list from the stale one. The rule AY.83 gave `config.yml` ([`rpcs3_config.rs`](../crates/server/src/rpcs3_config.rs)) is the fix.
+
 ## Tooling
 
 - **Six e2e servers at once miss the page's waits.** One test at a time (`--test-threads=1`) is what keeps the suite steady: the six `regressions` tests miss their ten-second page wait when run together on a warm tree (2.0's AD.4).
