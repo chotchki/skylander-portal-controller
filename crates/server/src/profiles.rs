@@ -480,6 +480,13 @@ impl SessionRegistry {
         self.sessions.read().await.get(&id).cloned()
     }
 
+    /// Blocks every registration and claim until the guard drops, so a test
+    /// can look at a handshake that has gone no further.
+    #[cfg(test)]
+    pub(crate) async fn hold(&self) -> impl Drop + '_ {
+        self.sessions.write().await
+    }
+
     /// All currently-registered session ids. Useful for fan-out decisions.
     pub async fn all_ids(&self) -> Vec<SessionId> {
         self.sessions.read().await.keys().copied().collect()

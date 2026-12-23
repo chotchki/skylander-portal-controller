@@ -4,12 +4,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use skylander_core::{
     Event, FigureId, GameLaunched, GameSerial, PublicFigure, SLOT_COUNT, SlotIndex, SlotState,
@@ -1712,12 +1712,23 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| handle_ws(socket, state, q.reclaim))
 }
 
-async fn handle_ws(socket: WebSocket, state: Arc<AppState>, reclaim_profile: Option<String>) {
+/// Generic over the socket so the tests can act between two handshake
+/// messages; production only ever passes axum's `WebSocket`.
+async fn handle_ws<S>(socket: S, state: Arc<AppState>, reclaim_profile: Option<String>)
+where
+    S: Stream<Item = Result<Message, axum::Error>> + Sink<Message> + Send + 'static,
+{
     state
         .connected_clients
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
     let (mut sender, mut receiver) = socket.split();
+
+    // Subscribe before registering and before reading anything the handshake
+    // sends, so a change from here on is either in the handshake or queued for
+    // the writer. A queued event can repeat or predate the snapshot: each one
+    // overwrites what it names, in send order, so the phone ends on the latest.
+    let mut rx: broadcast::Receiver<Event> = state.events.subscribe();
 
     // Reclamation path (PLAN 8.1.4) — phone reconnecting after a
     // ghosting can pass `?reclaim=<profile_id>` to adopt its prior
@@ -1848,9 +1859,8 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>, reclaim_profile: Opt
         // path would silently miss it — `unlock_profile` is only the
         // explicit-PIN-entry path.
         //
-        // Sent on `sender` directly (not broadcast) because we're still
-        // pre-writer-task: broadcast messages emitted before
-        // `state.events.subscribe()` below would be dropped.
+        // Sent on `sender` directly: this one is for this socket, and a
+        // broadcast would reach the other phone too.
         //
         // Skipped on ghost reclaim (PLAN 8.1.3) — the figures are
         // already on the portal (ghost protection), so prompting
@@ -1883,8 +1893,6 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>, reclaim_profile: Opt
             }
         }
     }
-
-    let mut rx: broadcast::Receiver<Event> = state.events.subscribe();
 
     // Writer task — forward broadcast events to the socket. No server-side
     // filtering: each client gets every event, and client-side JS filters
@@ -2121,7 +2129,7 @@ async fn unlock_profile(
 /// Load + parse the persisted layout for `profile_id`, returning an
 /// `Event::ResumePrompt` if one should be offered (layout exists and isn't
 /// all-Empty). Caller sends via either `sender` (direct, for handshake)
-/// or `state.events` (broadcast, for post-subscribe events).
+/// or `state.events` (broadcast, once the phone is past its handshake).
 async fn build_resume_prompt(
     state: &Arc<AppState>,
     session_id: u64,
@@ -3057,5 +3065,339 @@ mod game_image_tests {
         // Wrong length.
         let resp = get_image(root.clone(), "BLUS1").await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+/// The WS handshake against changes that land while it runs. Each test acts
+/// from inside the server's send of a handshake message (or holds a lock the
+/// handshake needs), so none of them depends on timing.
+#[cfg(test)]
+mod ws_handshake_tests {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use skylander_core::{FigureId, SlotIndex};
+    use tokio::sync::{Mutex, mpsc};
+
+    use super::*;
+    use crate::profiles::{ProfileStore, SessionRegistry};
+
+    /// Only there so a broken server fails instead of hanging the suite.
+    const STALL: Duration = Duration::from_secs(10);
+    const SENTINEL: &str = "test sentinel";
+
+    type OnSend = Box<dyn FnMut(&Event) + Send>;
+
+    struct FakeSocket {
+        inbound: mpsc::UnboundedReceiver<Message>,
+        outbound: mpsc::UnboundedSender<Event>,
+        on_send: OnSend,
+    }
+
+    impl Stream for FakeSocket {
+        type Item = Result<Message, axum::Error>;
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.inbound.poll_recv(cx).map(|m| m.map(Ok))
+        }
+    }
+
+    impl Sink<Message> for FakeSocket {
+        type Error = axum::Error;
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+        fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
+            if let Message::Text(json) = item {
+                let evt: Event = serde_json::from_str(&json).expect("server sends Events");
+                (self.on_send)(&evt);
+                let _ = self.outbound.send(evt);
+            }
+            Ok(())
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct Phone {
+        /// Dropping it is the disconnect.
+        _to_server: mpsc::UnboundedSender<Message>,
+        from_server: mpsc::UnboundedReceiver<Event>,
+    }
+
+    impl Phone {
+        fn connect(state: &Arc<AppState>, on_send: impl FnMut(&Event) + Send + 'static) -> Self {
+            Self::connect_as(state, None, on_send)
+        }
+
+        fn connect_as(
+            state: &Arc<AppState>,
+            reclaim: Option<String>,
+            on_send: impl FnMut(&Event) + Send + 'static,
+        ) -> Self {
+            let (to_server, inbound) = mpsc::unbounded_channel();
+            let (outbound, from_server) = mpsc::unbounded_channel();
+            let socket = FakeSocket {
+                inbound,
+                outbound,
+                on_send: Box::new(on_send),
+            };
+            tokio::spawn(handle_ws(socket, state.clone(), reclaim));
+            Self {
+                _to_server: to_server,
+                from_server,
+            }
+        }
+
+        async fn next(&mut self) -> Event {
+            tokio::time::timeout(STALL, self.from_server.recv())
+                .await
+                .expect("server stopped sending")
+                .expect("socket closed")
+        }
+
+        async fn handshake(&mut self) -> [Event; 3] {
+            [self.next().await, self.next().await, self.next().await]
+        }
+
+        /// Everything after the handshake, up to a marker sent once the
+        /// server is listening. A lost event shows as absent, not as a wait.
+        async fn until_sentinel(&mut self, state: &AppState) -> Vec<Event> {
+            wait_until(|| async { state.events.receiver_count() > 0 }).await;
+            state
+                .events
+                .send(Event::Error {
+                    message: SENTINEL.into(),
+                })
+                .expect("a receiver");
+            let mut seen = Vec::new();
+            loop {
+                match self.next().await {
+                    Event::Error { message } if message == SENTINEL => return seen,
+                    evt => seen.push(evt),
+                }
+            }
+        }
+    }
+
+    async fn wait_until<F, Fut>(mut done: F)
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        tokio::time::timeout(STALL, async {
+            while !done().await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("condition never held");
+    }
+
+    async fn app_state() -> Arc<AppState> {
+        let (driver_tx, _) = mpsc::channel(1);
+        let (events, _) = broadcast::channel(64);
+        Arc::new(AppState {
+            figures: Vec::new(),
+            figure_index: Default::default(),
+            driver_kind: crate::config::DriverKind::Mock,
+            window_mode: Default::default(),
+            render_2x: false,
+            driver_tx,
+            portal: Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            events,
+            connected_clients: Default::default(),
+            launcher_status: Default::default(),
+            games: Vec::new(),
+            games_yml: Default::default(),
+            rpcs3_exe: Default::default(),
+            config_dir: Default::default(),
+            data_root: Default::default(),
+            phone_dist: Default::default(),
+            hmac_key: Vec::new(),
+            boot_id: 1,
+            rpcs3: Default::default(),
+            profiles: ProfileStore::open_in_memory().await.expect("store"),
+            sessions: Arc::new(SessionRegistry::default()),
+            join_qr_png: Default::default(),
+            #[cfg(feature = "test-hooks")]
+            test_mock: None,
+        })
+    }
+
+    fn loading() -> SlotState {
+        SlotState::Loading {
+            figure_id: Some(FigureId::new("000009-0000")),
+            placed_by: None,
+        }
+    }
+
+    fn loaded() -> SlotState {
+        SlotState::Loaded {
+            figure_id: Some(FigureId::new("000009-0000")),
+            display_name: "Eruptor".into(),
+            placed_by: None,
+        }
+    }
+
+    /// What the driver worker does: change the portal, then tell the phones.
+    fn change_slot(state: &AppState, to: SlotState) {
+        state.portal.try_lock().expect("portal free")[0] = to.clone();
+        let _ = state.events.send(Event::SlotChanged {
+            slot: SlotIndex::new(0).expect("slot 0"),
+            state: to,
+        });
+    }
+
+    /// Slot 0 as the phone shows it after applying `events` in order.
+    fn phone_slot_0(events: &[Event]) -> Option<SlotState> {
+        events.iter().fold(None, |shown, evt| match evt {
+            Event::PortalSnapshot { slots } => Some(slots[0].clone()),
+            Event::SlotChanged { slot, state } if slot.as_u8() == 0 => Some(state.clone()),
+            _ => shown,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_figure_that_finishes_loading_after_the_snapshot_reaches_the_phone() {
+        let state = app_state().await;
+        state.portal.lock().await[0] = loading();
+        let server = state.clone();
+        let mut phone = Phone::connect(&state, move |sent| {
+            if matches!(sent, Event::PortalSnapshot { .. }) {
+                change_slot(&server, loaded());
+            }
+        });
+
+        let mut all = phone.handshake().await.to_vec();
+        assert_eq!(phone_slot_0(&all), Some(loading()));
+        all.extend(phone.until_sentinel(&state).await);
+        assert_eq!(phone_slot_0(&all), Some(loaded()));
+    }
+
+    /// The other side of subscribing early: the phone gets changes its
+    /// snapshot already holds, the older one included.
+    #[tokio::test]
+    async fn changes_the_snapshot_already_holds_leave_the_phone_on_the_latest() {
+        let state = app_state().await;
+        let server = state.clone();
+        let mut phone = Phone::connect(&state, move |sent| {
+            if matches!(sent, Event::Welcome { .. }) {
+                change_slot(&server, loading());
+                change_slot(&server, loaded());
+            }
+        });
+
+        let mut all = phone.handshake().await.to_vec();
+        assert_eq!(phone_slot_0(&all), Some(loaded()));
+        all.extend(phone.until_sentinel(&state).await);
+        assert_eq!(phone_slot_0(&all), Some(loaded()));
+    }
+
+    #[tokio::test]
+    async fn welcome_snapshot_profile_go_first_whatever_is_queued() {
+        let state = app_state().await;
+        let server = state.clone();
+        let mut phone = Phone::connect(&state, move |sent| {
+            if matches!(sent, Event::Welcome { .. }) {
+                change_slot(&server, loaded());
+            }
+        });
+
+        let first = phone.handshake().await;
+        assert!(
+            matches!(
+                first,
+                [
+                    Event::Welcome { .. },
+                    Event::PortalSnapshot { .. },
+                    Event::ProfileChanged { profile: None, .. },
+                ]
+            ),
+            "{first:?}"
+        );
+    }
+
+    /// The session can be evicted from the moment it is in the registry, so
+    /// the socket has to be listening by then. With the registry held, the
+    /// handshake stops at its first touch of it, on both ways in; this runtime
+    /// is single-threaded, so once the client is counted it is parked there.
+    #[tokio::test]
+    async fn the_socket_listens_before_its_session_exists() {
+        for reclaim in [None, Some("some-profile".to_string())] {
+            let state = app_state().await;
+            let held = state.sessions.hold().await;
+            let mut phone = Phone::connect_as(&state, reclaim.clone(), |_| {});
+            wait_until(|| async {
+                state
+                    .connected_clients
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    == 1
+            })
+            .await;
+            assert_eq!(state.events.receiver_count(), 1, "reclaim {reclaim:?}");
+            drop(held);
+            phone.handshake().await;
+        }
+    }
+
+    /// A real eviction of a phone that has registered and not yet been sent
+    /// anything. Holding `launcher_status` stops every handshake inside
+    /// `publish_session_snapshot`, just past registration.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+    async fn a_phone_evicted_while_it_connects_is_told() {
+        let state = app_state().await;
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let status = state.launcher_status.clone();
+        let holder = std::thread::spawn(move || {
+            let _held = status.lock().expect("status");
+            locked_tx.send(()).expect("test alive");
+            // An Err is the test dropping the sender as it fails.
+            let _ = release_rx.recv();
+        });
+        locked_rx.recv().expect("lock taken");
+        let mut broadcasts = state.events.subscribe();
+        let registered = |n: usize| {
+            let sessions = state.sessions.clone();
+            move || {
+                let sessions = sessions.clone();
+                async move { sessions.all_ids().await.len() == n }
+            }
+        };
+
+        let mut evicted = Phone::connect(&state, |_| {});
+        wait_until(registered(1)).await;
+        let _second = Phone::connect(&state, |_| {});
+        wait_until(registered(2)).await;
+        let _third = Phone::connect(&state, |_| {});
+        let target = tokio::time::timeout(STALL, broadcasts.recv())
+            .await
+            .expect("no eviction")
+            .expect("broadcast open");
+        let Event::TakenOver {
+            session_id: target, ..
+        } = target
+        else {
+            panic!("expected TakenOver, got {target:?}");
+        };
+        drop(broadcasts);
+        release_tx.send(()).expect("holder alive");
+        holder.join().expect("holder");
+
+        let [welcome, ..] = evicted.handshake().await;
+        let Event::Welcome { session_id, .. } = welcome else {
+            panic!("expected Welcome, got {welcome:?}");
+        };
+        assert_eq!(session_id, target, "the first phone is the one evicted");
+        let rest = evicted.until_sentinel(&state).await;
+        assert!(
+            rest.iter()
+                .any(|e| matches!(e, Event::TakenOver { session_id: s, .. } if *s == session_id)),
+            "{rest:?}"
+        );
     }
 }

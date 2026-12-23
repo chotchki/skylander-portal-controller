@@ -6,12 +6,18 @@
 > (PLAN 16.8.1 / CLAUDE.md): the Phase-16 AF_UNIX IPC pivot removed the Windows
 > lock-in (UI Automation), so the *same* control path works on macOS/Linux.
 
-## TL;DR — one command
+## TL;DR — the source, then one command
 
 ```sh
+git submodule update --init vendor/rpcs3   # fetch it, or MOVE it onto the pin
 ./.ci-local/build-mac.sh
 # → vendor/rpcs3/build/bin/rpcs3.app/Contents/MacOS/rpcs3  (ad-hoc signed)
 ```
+
+Run the first line on a fresh clone AND after any pin bump: the script initialises
+only the submodules inside `vendor/rpcs3`, and it calls a tree patched when P1's
+subject is among its last commits (the subject doesn't change with the pin), so a
+`vendor/rpcs3` left on an old patched tip is built as it is.
 
 Prereqs: Homebrew + Xcode command line tools. The script installs everything
 else (unless told not to, below) and is idempotent. It mirrors upstream
@@ -67,10 +73,6 @@ covers).
 
 ## What changed for a Mac builder at pin `717274790b`
 
-- **Move an old submodule first.** The script calls a tree patched when P1's
-  subject is among its last commits, and the subject didn't change with the pin, so
-  a `vendor/rpcs3` left on the old patched tip is built as it is. Run
-  `git submodule update vendor/rpcs3` before the script.
 - **OpenCV is gone upstream.** `-DUSE_SYSTEM_OPENCV=ON` is now reported as an
   unused variable. The script still passes it and installs `opencv@4`, kept
   until CI has built without them (PLAN AY.6).
@@ -97,9 +99,9 @@ The control layer was already cross-platform before any of this:
 The remaining code gap *was* the **process lifecycle** (`RpcsProcess`), which
 was Windows-only and `bail!`'d on non-Windows. **Closed 2026-06-01 (PLAN
 16.11):** `UnixRpcsProcess` is now wired into the `RpcsProcess` enum (the `Unix`
-variant) and `BootDirect`'s IPC spawn path is cross-platform, so
-`SKYLANDER_PORTAL_DRIVER=ipc` drives the patched Mac binary the same way it
-drives Windows. See "Running the server against the patched Mac binary" below.
+variant) and `BootDirect`'s IPC spawn path is cross-platform, so the IPC driver
+(the Mac's default) drives the patched Mac binary as it does the Windows one. See
+"Running the server against the patched Mac binary" below.
 
 ## The build gotchas (all handled by the script)
 
@@ -147,11 +149,24 @@ These cost real iteration; the script encodes the fixes:
    those dylibs' existing (brew) code signatures**. dyld then SIGKILLs the
    process while mapping a tampered page (crash report: `EXC_BAD_ACCESS …
    SIGKILL (Code Signature Invalid)`, `namespace CODESIGNING`) — this is the
-   "rpcs3 closed unexpectedly" dialog. **Fix: re-sign the whole bundle ad-hoc**
-   after the build (`codesign --force --deep --sign - rpcs3.app`); the script
-   does this (plus an idempotent `install_name_tool -add_rpath
-   @executable_path/../Frameworks` so the bundle's own copies are preferred).
-   Distribution (Developer ID) signing is a separate TODO.
+   "rpcs3 closed unexpectedly" dialog. **Fix, after the build, in this order:**
+   the script adds the `@executable_path/../Frameworks` rpath if it's missing (so
+   the bundle's own copies are preferred), **relocates** every Mach-O in the
+   bundle (each Homebrew install id and bundled dependency, `/opt/homebrew` or
+   `/usr/local`, is rewritten to `@executable_path/../Frameworks`, because
+   `macdeployqt` leaves a few dylibs' own ids pointing at their kegs; a
+   dependency that isn't in the bundle prints a `WARNING`), then re-signs the
+   whole bundle ad-hoc (`codesign --force --deep --sign - rpcs3.app`), last
+   because `install_name_tool` breaks signatures.
+
+   Ad-hoc is for local runs, the release does the Developer ID signing.
+   [`release.yml`](../../.github/workflows/release.yml) downloads the published
+   emulator (`rpcs3-patched-accfecd2d`, the old pin, until PLAN AY.6) and
+   [`build-macos-app.sh`](../../tools/build-macos-app.sh) nests it at
+   `Contents/Resources/rpcs3/RPCS3.app` and signs it inside-out (hardened
+   runtime, JIT entitlements on `rpcs3`), then the launcher. The workflow
+   notarizes and staples the `.dmg`. The `.app` inside isn't stapled itself and
+   the `.tar.gz` beside it is unsigned and holds no emulator, so it runs the mock.
 
 6. **Duplicate OpenMP runtime → `OMP: Error #15` abort.** With the signature
    fixed, `rpcs3 --version` first aborted (exit 134): `multiple copies of the
@@ -162,6 +177,8 @@ These cost real iteration; the script encodes the fixes:
    the clean fix is to de-duplicate `libomp` in the bundle (distribution polish).
    This is an upstream-RPCS3-macOS runtime quirk, **not** part of the IPC control
    work — it gated a clean launch, not the build or the architecture.
+   At `717274790b` the bundle holds no `libomp.dylib` (see "What changed"); the
+   script still sets the key.
 
 7. **`float.h` goes empty (`llvm@21`, SDK 27.3, C++20).** C++20 turns clang's
    `modules` feature on, the SDK's `math.h` then includes `float.h` for
@@ -183,58 +200,96 @@ Link warnings: `object file (…libLLVM…) was built for newer 'macOS' version
 
 ## What's proven vs pending (on this Mac)
 
-Proven (the last two at the old pin; at `717274790b` only the build and
-`--version` are, 2026-12-22):
-- ✅ Patched RPCS3 **builds** (`.ci-local/build-mac.sh` → exit 0).
-- ✅ Binary is **patched** (`rpcs3-skylander.sock` present) and **runs**
-  (`--version` exit 0). `.app` bundles Qt6 + MoltenVK via `@rpath`.
-- ✅ Controller half end-to-end (`ipc_loopback` green) + socket path agreement.
+**No game has booted on this Mac at today's pin** (`717274790b`), PLAN AY.5 in
+the [pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md) is
+that check.
 
-Pending (needs a Skylanders game + firmware, which this Mac lacks):
-- ⏳ Full emulator-side `LOAD`/`CLEAR` handshake. The P1 listener only starts in
-  the `usb_device_skylander` ctor — i.e. **after a Skylanders game boots** and
-  opens the USB peripheral. Without a game the socket never binds, so a live
-  `LOAD`/`CLEAR` can't be exercised here. Provable on the HTPC / a Mac with a
-  game (mirror `tests/live_ipc.rs`).
+Proven at `717274790b` (2026-12-22):
+- ✅ Patched RPCS3 **builds** (`.ci-local/build-mac.sh` → exit 0).
+- ✅ It **runs** (`--headless --version` exit 0) and the bundle has no Homebrew
+  reference.
+- ✅ Controller half (`ipc_loopback` green, against a fake emulator).
+
+Proven at older pins only, on an M3 Max:
+- ✅ `927e2492e`: live with a game, ~60fps, and the 2× surface (2560×1440)
+  through a cold boot, no crash ([`PLAN_ARCHIVE.md`](../../PLAN_ARCHIVE.md),
+  Phases 16 and S).
+- ✅ `09d602fd5` (the pin in the tree at both commits, neither message names it):
+  the signed launcher showed the signed emulator's surface under the hardened
+  runtime (`1aa187bf`, 2026-06-26), and Swap Force booted to playable over IPC
+  (`609b7ab8`, 2026-06-28).
+
+Nothing ever booted `accfecd2d`, the build the release still bundles.
+
+Pending:
+- ⏳ At today's pin: Giants to playable, the IPC listener, `LOAD`/`CLEAR`, the
+  `STATE` frame counter, the P8 surface and the frame rate (AY.5). The P1
+  listener only starts in the `usb_device_skylander` ctor, i.e. after a
+  Skylanders game boots and opens the USB peripheral, so it takes a game and
+  firmware.
+- ⏳ A game boot without `KMP_DUPLICATE_LIB_OK` (gotcha 6).
+- ⏳ The signed `.dmg` end to end on a CLEAN Mac (install, wizard, Giants): no run
+  is recorded (U.7 in [`PLAN_ARCHIVE.md`](../../PLAN_ARCHIVE.md) is unticked).
 
 ## Running the server against the patched Mac binary
 
-The wiring (PLAN 16.11) is done — `SKYLANDER_PORTAL_DRIVER=ipc` on macOS spawns
-and supervises the real patched binary over AF_UNIX, exactly like Windows. The
-macOS *compiled default* stays `Mock` (Mac doesn't bundle a patched RPCS3 yet),
-so IPC is **opt-in via env**. In `.env.dev` (dev-tools build):
+**IPC is the Mac's default.** A dev `cargo run` with no
+`SKYLANDER_PORTAL_DRIVER` in `.env.dev` spawns and supervises the patched binary
+over AF_UNIX, as on Windows ([`config.rs`](../../crates/server/src/config.rs));
+`mock` is the demo override. Dev builds read that key from `.env.dev` only, one
+exported in the shell is ignored.
+
+The shipped app carries the emulator and picks at every launch, whatever
+`config.json` says: IPC when `Contents/Resources/rpcs3/RPCS3.app` is there, the
+mock when it isn't, and the environment variable `SKYLANDER_PORTAL_DRIVER=mock`
+forces the mock. (Before v1.9.19, 2026-06, the Mac defaulted to the mock and
+shipped no emulator.)
+
+In `.env.dev`:
 
 ```sh
-SKYLANDER_PORTAL_DRIVER=ipc
 # The patched binary built by .ci-local/build-mac.sh:
 RPCS3_EXE=/abs/path/to/vendor/rpcs3/build/bin/rpcs3.app/Contents/MacOS/rpcs3
-# RPCS3's data/config root: holds dev_flash (firmware) + config/games.yml.
-# May live apart from the exe; defaults to the exe's parent if unset.
-RPCS3_CONFIG_DIR=/abs/path/to/your/rpcs3-config-root
+# Where the SERVER reads games.yml and writes config.yml. Name the folder the
+# emulator uses (below), spelled out: no ~, no $HOME, no quotes.
+RPCS3_CONFIG_DIR=/Users/<you>/Library/Application Support/rpcs3
 # DATA_ROOT defaults to ./data (tracked assets); never point it at ./dev-data
 ```
 
+**The Mac emulator ignores `RPCS3_CONFIG_DIR`.** Upstream reads it on Windows
+only (`fs::get_config_dir`, `Utilities/File.cpp`, at `717274790b`) and no patch
+changes that, so the Mac build uses `$HOME/Library/Application Support/rpcs3/`
+(unless a `portable/` folder sits beside `rpcs3.app`). The server does obey the
+key, and left unset it looks beside the executable, where there's no
+`games.yml`. So this run uses your real RPCS3 folder, and the server sets three
+`Net` keys in its `config.yml` at startup
+([`rpcs3_config.rs`](../../crates/server/src/rpcs3_config.rs)).
+
 Then `cargo run -p skylander-server`. On `/api/launch` the server runs
-`rpcs3 --no-gui <EBOOT.BIN>` with `SKYLANDER_IPC_PATH` + `RPCS3_CONFIG_DIR` set,
-waits on the IPC `STATE` liveness signal (status=running + frames advancing +
-compile complete), then drives load/clear over the socket. `RPCS3_CONFIG_DIR`
-gets a trailing separator appended automatically (the 16.9.5a `get_config_dir`
-gotcha is cross-platform — RPCS3 normalises `\`→`/` then strips the last
-component, so a bare dir would otherwise lose a level and trigger the firmware
-"welcome" wizard).
+`rpcs3 --no-gui <EBOOT.BIN>` with `SKYLANDER_IPC_PATH`,
+`SKYLANDER_BORDERLESS=1`, `RPCS3_CONFIG_DIR` (with a trailing separator, which
+only Windows needs) and `KMP_DUPLICATE_LIB_OK=TRUE` set
+([`process_unix.rs`](../../crates/rpcs3-control/src/process_unix.rs)), waits on
+the IPC `STATE` liveness signal (status=running + frames advancing + compile
+complete), then drives load/clear over the socket.
 
-**Out of scope on macOS (PLAN 16.11):** window coordination (z-order /
-positioning) is Win32-only, so the borderless `SKYLANDER_BORDERLESS` env is *not*
-set on Mac — RPCS3 shows a normal decorated, movable game window that coexists
-with the egui launcher as a plain sibling. Portal control over IPC is the
-cross-platform value; window choreography stays Windows-only.
+## The game window on macOS
 
-## Remaining follow-ons (backlog)
+**The game draws inside the launcher window**, there's no second window.
+`SKYLANDER_BORDERLESS=1` makes P8 render into a `CAMetalLayer`, publish it as a
+`CAContext` id over IPC and never show RPCS3's own window. The launcher hosts
+that layer with `CALayerHost`
+([`compositor.rs`](../../crates/server/src/compositor.rs)), in TV and Desktop
+modes both. The surface is 1280×720, or 2560×1440 with the 2× render setting
+(`RENDER_2X=1` in a dev `.env.dev`, read at launcher boot). (Until 2026-06-24
+the Mac showed a normal RPCS3 window beside the launcher.)
 
-1. **Live test** against a real game (a Mac with a Skylanders title) to close the
-   `LOAD`/`CLEAR` gap end-to-end — mirror `crates/rpcs3-control/tests/live_ipc.rs`
-   / `live_launch.rs`. The P1 listener only binds after a Skylanders game boots
-   and opens the USB peripheral, so a live handshake needs game + firmware.
-2. **Distribution polish:** pin one `CMAKE_OSX_DEPLOYMENT_TARGET`, de-dup
-   `libomp` in the bundle (drops the `KMP_DUPLICATE_LIB_OK` workaround), and
-   Developer-ID `.app` codesigning / notarization.
+## Remaining follow-ons
+
+1. **Live check at today's pin** (PLAN AY.5):
+   [`live_launch.rs`](../../crates/rpcs3-control/tests/live_launch.rs) and
+   [`live_ipc.rs`](../../crates/rpcs3-control/tests/live_ipc.rs).
+2. **Distribution polish:** the build targets macOS 14.4 while the launcher's
+   `Info.plist` says 11.0, the `KMP_DUPLICATE_LIB_OK` workaround can go if a game
+   boots without it, and the `.app` could be stapled itself (a TODO in
+   [`build-macos-app.sh`](../../tools/build-macos-app.sh)).

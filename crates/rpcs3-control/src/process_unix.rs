@@ -236,16 +236,7 @@ impl Drop for UnixRpcsProcess {
     }
 }
 
-/// Build the `RPCS3_CONFIG_DIR` env value for a config-root directory.
-///
-/// The unix twin of `process::rpcs3_config_dir_env` (PLAN 16.9.5a). RPCS3's
-/// `fs::get_config_dir()` normalises `\` → `/` then does
-/// `dir.resize(dir.rfind('/') + 1)`, which lops off the trailing path
-/// component — file-path logic that, applied to a *bare directory*, drops one
-/// level too high and makes RPCS3 miss `dev_flash`/`games.yml` and pop its
-/// first-run wizard. Appending a trailing separator makes the last component
-/// survive. The resize is platform-agnostic (RPCS3 normalises separators
-/// first), so macOS/Linux need the same fix.
+/// `RPCS3_CONFIG_DIR` with a trailing separator, the Windows twin's shape; only Windows RPCS3 reads the key.
 fn rpcs3_config_dir_env(dir: &Path) -> std::ffi::OsString {
     let mut value = dir.as_os_str().to_os_string();
     let already_terminated = dir.as_os_str().to_string_lossy().ends_with(['/', '\\']);

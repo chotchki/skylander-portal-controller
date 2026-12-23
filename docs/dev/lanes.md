@@ -76,6 +76,8 @@ The arguments after the worktree are the lane's model and effort (any the CLI ta
 
 4. Read `~/workspace/guacamole-research/<slug>/DRIVE.txt`. Its last line is the verdict: `LANDED`, `HELD` (the lane left its worktree dirty, a switch file asked for a stop, or the orchestrator found a reason not to land) or `FAILED` (a run didn't end clean). The reports are under `<slug>/headless/` and `<slug>-review/headless/`, one folder a run.
 
+Two lanes in one crate collide at the landing. The second to land needs `main` merged into it: the orchestrator does that itself when only a task list conflicts, and ends `HELD` when code does (2026-12-22, two lanes in the harness crate: five files). What clears a hold like that is a second driver on the same worktree and branch, with a prompt that says to merge `main`, keep both sides whole and prove the seams by mutation, and a narrow review. Starting the second lane after the first has landed costs less.
+
 At most two compile lanes run at once on the Mac, at `CARGO_BUILD_JOBS=4` under `nice`. The gate holds itself while the 1-minute load is over 32 or under 40 GiB is free.
 
 ## The three switches
@@ -92,7 +94,7 @@ By hand, after a `HOLD` or a `NOGATE`, the same three scripts the driver calls: 
 
 ## The session's own commits
 
-The main checkout stays usable while lanes run, with two cautions:
+The main checkout stays usable while lanes run, with these cautions:
 
 - A landing is a fast-forward there. A file left modified in the main checkout that a landing lane also changed stops the landing, so commit it or put it back first.
 - An unpushed commit stops a landing too (step 1 above), so the session pushes its own commit at once. A lane that lands afterwards merges it in.
