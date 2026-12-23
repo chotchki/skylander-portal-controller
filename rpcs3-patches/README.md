@@ -221,7 +221,7 @@ project's "no silent caps" rule rather than faking coverage.
 
 - **H1** ([`0001`](harness/0001-H1-dev-only-capture-and-control-verbs-over-the-P1-so.patch)): `PAUSE_AT <flip>`, `RESUME`, `SCREENSHOT`, `SAVESTATE`, `RSXCAP` on P1's socket, 2.0's O3 reworked (the patch's message says how). Every one answers P1's `ERR unknown_cmd` unless `SKYLANDER_HARNESS=1` is in the emulator's environment.
 - **H2** ([`0002`](harness/0002-H2-dev-only-frame-locked-pads-over-the-P1-socket-SKY.patch)): `PAD`, `PAD_CLEAR`, `PAD_STATE`, frame-locked input on pads 0 and 1 with readback, 2.0's O4 reworked, behind the same variable. A schedule wins over P6's `BUTTON_PRESS`: from a port's first entry until `PAD_CLEAR` the guest doesn't see P6 on that port (P6 still answers `OK`).
-- **H3** ([`0003`](harness/0003-H3-dev-only-no-dialogs-under-SKYLANDER_HARNESS-1.patch)): under the same variable a fatal error goes to stderr and `RPCS3.log` and the process exits, with no dialog, no second `rpcs3 --error` process and no `abort` (that brings up macOS's crash box); the startup, unresponsive-stop and confirm boxes are off too. The patch message lists what it doesn't cover.
+- **H3** ([`0003`](harness/0003-H3-dev-only-no-dialogs-under-SKYLANDER_HARNESS-1.patch)): under the same variable a fatal error goes to stderr and `RPCS3.log` and the process exits, with no dialog, no second `rpcs3 --error` process and no `abort` (that brings up macOS's crash box); the startup, unresponsive-stop and confirm boxes are off too. The patch message lists what it doesn't cover. `emu-harness boot` refuses a binary without it.
 - **Build** (macOS, one command, [`harness/build.sh`](harness/build.sh)):
 
   ```bash
