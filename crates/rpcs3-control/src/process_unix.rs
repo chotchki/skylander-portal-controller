@@ -442,6 +442,30 @@ printf 'kmp=%s\n' "${KMP_DUPLICATE_LIB_OK-unset}"
     }
 
     #[test]
+    fn launch_spec_env_overrides_what_the_launch_sets_itself() {
+        let dir = std::env::temp_dir().join(format!("skytest-spec-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("seen.txt");
+        let script =
+            r#"printf '%s|%s' "$SKYLANDER_IPC_PATH" "$KMP_DUPLICATE_LIB_OK" > "$SKYTEST_OUT""#;
+        let spec = crate::LaunchSpec {
+            exe: PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), script.into()],
+            ipc_path: dir.join("p1.sock"),
+            env: vec![
+                ("SKYTEST_OUT".into(), Some(out.clone().into())),
+                ("SKYLANDER_IPC_PATH".into(), Some("other.sock".into())),
+                ("KMP_DUPLICATE_LIB_OK".into(), Some("FALSE".into())),
+            ],
+        };
+        let mut p = crate::RpcsProcess::launch_spec(&spec).expect("spawn the stand-in");
+        wait_or_stall(&mut p, &out);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "other.sock|FALSE");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn config_dir_env_appends_trailing_separator() {
         let v = rpcs3_config_dir_env(Path::new("/Users/me/rpcs3"));
         assert_eq!(v.to_string_lossy(), "/Users/me/rpcs3/");

@@ -357,7 +357,8 @@ pub struct LaunchSpec {
     /// Everything after the executable on the command line.
     pub args: Vec<std::ffi::OsString>,
     /// `SKYLANDER_IPC_PATH` for the child; the readiness probe and the
-    /// post-exit socket cleanup use it too.
+    /// post-exit socket cleanup use it too, so don't override that key in
+    /// `env`: the child would listen where neither looks.
     pub ipc_path: PathBuf,
     /// Applied in order over the caller's own environment: `Some` sets the key,
     /// `None` removes one the child would otherwise inherit.
