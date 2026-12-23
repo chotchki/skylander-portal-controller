@@ -177,7 +177,9 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   macOS status (Phase U, shipped v1.9.19+): (1) the **shipped Mac
   release BUNDLES the patched RPCS3** (nested in the signed `.app`,
   pulled from `rpcs3-patched-macos-arm64`) and **defaults to IPC** — the
-  wizard persists `Ipc`, so a fresh install drives the real emulator.
+  wizard persists `Ipc`, so a fresh install drives the real emulator
+  (v1.9.19 to v1.10.0 only beside the right Homebrew packages: OpenSpec
+  AY.99, and AY.100 for the Vulkan driver, still open).
   `SKYLANDER_PORTAL_DRIVER=mock` is the explicit **demo-mode** override
   (in-memory portal: demo, family-member play, iOS-Sim e2e, no
   firmware). **Dev `cargo run` mirrors prod** — the compile-time default
@@ -234,10 +236,11 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   decoupled from the bundled control binary (the `config_dir` decoupling, 16.9.0). So v1
   ships no firmware/games, and the one RPCS3 config it writes is three `Net` keys (`DNS address:
   8.8.8.8`, `Internet enabled: Connected`, `PSN status: Disconnected`) set in
-  `<config_dir>/config.yml`, the user's own file, at every start under a real-emulator driver
-  ([`rpcs3_config.rs`](crates/server/src/rpcs3_config.rs); created if absent, never undone, and
-  on Windows at today's pin read only if `config/config.yml` doesn't exist yet, see the
-  [backlog](openspec/backlog.md)), and
+  the user's own global config at every start under a real-emulator driver: `<config_dir>/config/config.yml`
+  on Windows (the root `<config_dir>/config.yml` only while no `config/` one exists, which the emulator
+  then moves in), `<config_dir>/config.yml` on the Mac
+  ([`rpcs3_config.rs`](crates/server/src/rpcs3_config.rs); created if absent, never undone, and a game's
+  own `custom_configs/config_<SERIAL>.yml` beside that file overrides it), and
   nothing else unless the recorder's `SKYLANDER_BOOT_SAVESTATE` knob is set, which swaps save-state
   settings in for one boot and restores them (the rest of 16.9.1/.2 stays deferred). **macOS now ships
   the same way** (Phase U, v1.9.19+): the signed/notarized `.dmg` bundles the patched RPCS3

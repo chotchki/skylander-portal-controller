@@ -301,25 +301,33 @@ jobs:
             rpcs3-mac-ccache-${{ steps.pin.outputs.pin }}-
             rpcs3-mac-ccache-
 
+      - name: Self-test the bundle check
+        # Before the long build, on tiny compiled fixtures: a check that passes
+        # everything would publish what it's there to stop.
+        run: tools/test-check-macos-bundle.sh
+
       - name: Build patched RPCS3 (.ci-local/build-mac.sh)
         # Applies P1-P8, installs brew deps, builds, macdeployqt, the U.2.4 relocate
         # pass → self-contained rpcs3.app, ad-hoc signed. ~1-2h cold, minutes warm.
         timeout-minutes: 150
         run: .ci-local/build-mac.sh
 
-      - name: Smoke-check + verify self-contained
+      - name: Verify self-contained + smoke-check with Homebrew out of reach
+        # The runner HAS Homebrew, so a plain --version passes on a bundle that needs
+        # it: the accfecd2d and 09d602fd5 builds were published that way and start on
+        # no Mac without the same Homebrew packages (AY.99). `otool -L` can't see it
+        # either, an rpath isn't in its output.
         run: |
-          set -uo pipefail
-          BIN=vendor/rpcs3/build/bin/rpcs3.app/Contents/MacOS/rpcs3
-          test -x "$BIN" || { echo "::error::rpcs3 binary not produced"; exit 1; }
+          set -euo pipefail
+          APP=vendor/rpcs3/build/bin/rpcs3.app
+          tools/check-macos-bundle.sh "$APP" || { echo "::error::rpcs3.app needs something outside itself (FAULT lines above)"; exit 1; }
           # build-mac.sh only WARNS on launch failure — hard-gate a DOA artifact.
           # KMP_DUPLICATE_LIB_OK works around the dual-libomp abort (UnixRpcsProcess
-          # ::spawn sets it at runtime too). --version exits before GUI/Vulkan init.
-          KMP_DUPLICATE_LIB_OK=TRUE "$BIN" --version || { echo "::error::rpcs3 --version failed"; exit 1; }
-          # U.2.4: fail if any Mach-O still references Homebrew (won't run on a clean Mac).
-          brewrefs=$(find vendor/rpcs3/build/bin/rpcs3.app -type f -exec sh -c 'file "$1" 2>/dev/null | grep -q Mach-O && otool -L "$1" 2>/dev/null | grep -qE "/opt/homebrew|/usr/local/" && echo "$1"' _ {} \;)
-          if [ -n "$brewrefs" ]; then echo "::error::rpcs3.app still references Homebrew:"; echo "$brewrefs"; exit 1; fi
-          echo "OK: --version clean + zero Homebrew refs (relocatable)"
+          # ::spawn sets it at runtime too). --version exits before GUI/Vulkan init,
+          # so this says nothing about a game (no Vulkan driver is bundled, AY.100).
+          sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))' \
+            /usr/bin/env KMP_DUPLICATE_LIB_OK=TRUE "$APP/Contents/MacOS/rpcs3" --headless --version \
+            || { echo "::error::rpcs3 --version failed without Homebrew"; exit 1; }
 
       - name: Package rpcs3.app tarball + sha256
         run: |
