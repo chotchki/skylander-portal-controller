@@ -105,7 +105,7 @@ To keep a lane from landing during that push, put `YIELD` in its folder (its sec
 ## The gate
 
 - `lint`: `cargo fmt` for the workspace and the phone, clippy for the workspace, clippy again for the server and the e2e crate with `test-hooks` on, `openspec validate --all --strict`.
-- `ws`: `cargo test --workspace`.
+- `ws`: `cargo test --workspace`, then `cargo test` in `phone/` (the phone crate is outside the workspace; its unit tests build for the host).
 - `e2e`: the phone built at `BUILD_TOKEN=e2e-test`, then the product's mock suites one test at a time. The `ios_` suites (a Simulator) and the `live_` suites (a real RPCS3 on the HTPC) are left out by name.
 
 Every launcher the e2e starts is hidden (`SKYLANDER_TEST_HIDDEN=1`, see the [e2e README](../../crates/e2e-tests/README.md)), so a gate can run while the Mac is in use. The tour suite rewrites the tracked screenshots under `docs/assets/screens/`; the gate puts them back.

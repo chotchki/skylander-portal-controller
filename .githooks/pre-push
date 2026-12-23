@@ -41,4 +41,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 step "cargo test --workspace"
 cargo test --workspace
 
+# The phone crate sits outside the workspace, so the line above never ran its unit tests
+# (2026-12-23: 36 of them, run by nothing). They build for the host, not for wasm.
+step "cargo test (phone, host target)"
+( cd phone && cargo test )
+
 printf "\n\033[1;32m[pre-push] all checks passed.\033[0m\n"

@@ -4,7 +4,8 @@
 # Runs in <worktree>. Steps, all by default, or only those named:
 #   lint (fmt for the workspace and the phone, clippy for the workspace and for the server
 #         with test-hooks, openspec)
-#   ws   (cargo test --workspace)
+#   ws   (cargo test --workspace, then the phone crate's own unit tests on the host: it is
+#         outside the workspace)
 #   e2e  (the phone built at BUILD_TOKEN=e2e-test, then the product's mock e2e suites, one
 #         test at a time, each launcher hidden; the ios_ suites need a Simulator and the
 #         live_ suites a real RPCS3 on the HTPC, so neither runs here)
@@ -44,7 +45,8 @@ for st in $steps; do case $st in
         run clippy-ws nice -n 10 cargo clippy --workspace --all-targets -- -D warnings
         run clippy-hooks nice -n 10 cargo clippy -p skylander-server -p skylander-e2e-tests --all-targets --features skylander-server/test-hooks -- -D warnings
         run openspec openspec validate --all --strict ;;
-  ws)   run workspace nice -n 10 cargo test --workspace ;;
+  ws)   run workspace nice -n 10 cargo test --workspace
+        run phone-tests zsh -c 'cd phone && nice -n 10 cargo test' ;;
   e2e)  while pgrep -f '^([^ ]*/)?cargo test -p skylander-e2e-tests .*--ignored' > /dev/null; do echo "hold e2e: another e2e is running $(date +%T)" >> $S; /bin/sleep 30; done
         (cd phone && BUILD_TOKEN=e2e-test nice -n 10 trunk build) > $O/phone.log 2>&1 || { echo "phone rc=1 (trunk build, $O/phone.log)" >> $S; fail=1; }
         suites=(); for f in crates/e2e-tests/tests/*.rs; do b=${f:t:r}; case $b in ios_*|live_*) ;; *) suites+=(--test $b) ;; esac; done
