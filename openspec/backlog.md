@@ -38,6 +38,10 @@ The old plan file at `bcc1bce0` (its last state is the closing section of [`PLAN
 - **Delete the local `.p12` export** (was 14.3.3), a personal chore.
 - V.8 (live-validate v1.10.0 on real hardware) is NOT carried: AY replaces the pin v1.10.0 shipped, and AY.7 is that validation on the new one. v1.10.0 stays a prerelease, its tag never deleted.
 
+## Launcher
+
+- **A closed game window can toast an error on the phones every half second** (found at AY.4, 2026-12-22, read from source, never run). The patched window's destructor clears P7's `WINDOW_SET` hook but leaves P2's published handle, so `WINDOW` still names a window while `WINDOW_SET` answers `ERR no_window`. On the Mac in Desktop mode, with the game not embedded, [the launcher](../crates/server/src/ui/mod.rs) sends `WINDOW_SET` at least every 0.5 s for as long as it holds a handle, and [the driver worker](../crates/server/src/state.rs) turns each refusal into an error event. It needs the window to close with the emulator still running. Two ends to fix: the destructor zeroes the handle too, and a refused re-tile gets logged, not toasted.
+
 ## Tooling
 
 - **Three mock e2e tests fail on the Mac, and nobody has read why.** 2.0 found them on 2026-10-17 and they still fail on main on 2026-12-22, before and after the ACR122 removal (AX.13): `figure_edit`'s `edit_level_and_gold_round_trips_through_stats_strip` (the stats strip never shows the edited level, 5 s) and `gold_chevrons_jump_to_bounds_and_max_round_trips` (the jump to 65000 never lands, 2 s), and `working_copies`' `resume_prompt_offers_prior_layout` (no resume panel on re-unlock, 10 s). Each is either a bug in the figure editor and the resume prompt on the Mac's mock path or a test that assumes the HTPC. The figure editor matters to the first priority, so read these two before that work starts. Until then [the lane gate](../tools/lanes/gate.sh) leaves the three out by name and says so in its summary; fixing one means taking its name out there.

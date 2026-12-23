@@ -39,6 +39,7 @@ THE MACHINE
 - No fuzzing beside a build. Wait loops: never until ! pgrep -f "<pattern>" from a shell whose own command line holds the pattern.
 - If a link fails naming a missing .rcgu.o, remove that profile's target/<profile>/incremental and rebuild, and say so.
 - A hook (voice-enforcer) refuses a Markdown file written with the Write or Edit tool when it names a file without linking it: link what it lists and retry, never work round it.
+- NEVER print the environment's values (env, printenv, set, a test's failure message that dumps std::env::vars()): your run's own session token is in there and lands in the transcript (2026-12-22: a parent-environment check printed the whole environment on failure). A check on the environment names keys only, and a test that compares environments prints the differing KEYS.
 
 COMMITS
 - The repo's commit style (see git log). Commit as each piece lands and at least once an hour of work (say "in progress" in the subject). Each message ends with exactly the trailer your prompt gives.

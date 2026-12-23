@@ -1,4 +1,4 @@
-From 418e9f9240dc7e1a0835c0a45ff289a82b923105 Mon Sep 17 00:00:00 2001
+From e5681f00fca4e748c21eec5c11b19a8aec407204 Mon Sep 17 00:00:00 2001
 From: Christopher Hotchkiss <chris@hotchkiss.io>
 Date: Fri, 29 May 2026 16:34:01 -0700
 Subject: [PATCH 1/8] P1: drive the emulated Skylander portal over an AF_UNIX
@@ -22,15 +22,15 @@ read emulator state without touching the Skylanders Manager GUI dialog.
 
 Shallow + additive; no new .cpp / no rpcs3.vcxproj entry. PLAN 16.1.2 / 16.3.x.
 ---
- rpcs3/Emu/Io/Skylander.cpp | 307 +++++++++++++++++++++++++++++++++++++
+ rpcs3/Emu/Io/Skylander.cpp | 313 +++++++++++++++++++++++++++++++++++++
  rpcs3/Emu/Io/Skylander.h   |   5 +
- 2 files changed, 312 insertions(+)
+ 2 files changed, 318 insertions(+)
 
 diff --git a/rpcs3/Emu/Io/Skylander.cpp b/rpcs3/Emu/Io/Skylander.cpp
-index 9cb909edf..3c3852074 100644
+index d5e54c266..91859c735 100644
 --- a/rpcs3/Emu/Io/Skylander.cpp
 +++ b/rpcs3/Emu/Io/Skylander.cpp
-@@ -1,11 +1,45 @@
+@@ -1,7 +1,37 @@
  #include "stdafx.h"
 +
 +// WinSock2 MUST precede any <windows.h> (pulled in transitively by RSXThread.h
@@ -49,7 +49,7 @@ index 9cb909edf..3c3852074 100644
 +// --- Skylander IPC (PLAN 16.1.2 / 16.3.1) ---
 +#include "Emu/System.h"            // Emu, system_state
 +#include "Emu/system_progress.hpp" // g_progr_* boot/shader-compile progress
-+#include "Emu/RSX/RSXThread.h"     // rsx::get_current_renderer()->int_flip_index
++#include "Emu/RSX/RSXThread.h"     // rsx::get_current_renderer()->display_ctrl().get_flip_index()
 +#include "Utilities/StrUtil.h"     // strcpy_trunc
 +
 +#ifndef _WIN32
@@ -68,6 +68,9 @@ index 9cb909edf..3c3852074 100644
  LOG_CHANNEL(skylander_log, "skylander");
  
  sky_portal g_skyportal;
+@@ -32,6 +62,10 @@ u16 skylander_crc16(u16 init_value, const u8* buffer, u32 size)
+ 	return crc;
+ }
  
 +// PLAN 16.1.3 — defined here (emucore); set by gs_frame on window creation (rpcs3qt),
 +// read by the IPC WINDOW command below.
@@ -76,8 +79,8 @@ index 9cb909edf..3c3852074 100644
  void skylander::save()
  {
  	if (!sky_file)
-@@ -191,6 +225,276 @@ u8 sky_portal::load_skylander(const std::array<u8, 0x40 * 0x10>& data, fs::file
- 	return found_slot;
+@@ -244,6 +278,282 @@ void sky_portal::get_figure_info(u8 sky_num, u8& out_status, u16& out_id, u16& o
+ 	}
  }
  
 +// ============================================================================
@@ -147,7 +150,7 @@ index 9cb909edf..3c3852074 100644
 +	{
 +		u64 frames = 0;
 +		if (rsx::thread* r = rsx::get_current_renderer())
-+			frames = r->int_flip_index;
++			frames = r->display_ctrl().get_flip_index();
 +
 +		const u32 pdone = g_progr_pdone, ptotal = g_progr_ptotal;
 +		const u32 fdone = g_progr_fdone, ftotal = g_progr_ftotal;
@@ -223,6 +226,12 @@ index 9cb909edf..3c3852074 100644
 +				return;
 +			}
 +			const u8 slot = g_skyportal.load_skylander(data, std::move(sky_file));
++			if (slot == 0xFF)
++			{
++				// The portal filled after the check above (another client, or the manager dialog).
++				out = "ERR portal_full\n";
++				return;
++			}
 +			out = "OK slot=" + std::to_string(slot) + "\n";
 +		}
 +		else if (cmd == "CLEAR")
@@ -353,7 +362,7 @@ index 9cb909edf..3c3852074 100644
  usb_device_skylander::usb_device_skylander(const std::array<u8, 7>& location)
  	: usb_device_emulated(location)
  {
-@@ -200,6 +504,9 @@ usb_device_skylander::usb_device_skylander(const std::array<u8, 7>& location)
+@@ -253,6 +563,9 @@ usb_device_skylander::usb_device_skylander(const std::array<u8, 7>& location)
  	config0.add_node(UsbDescriptorNode(USB_DESCRIPTOR_HID, UsbDeviceHID{0x0111, 0x00, 0x01, 0x22, 0x001d}));
  	config0.add_node(UsbDescriptorNode(USB_DESCRIPTOR_ENDPOINT, UsbDeviceEndpoint{0x81, 0x03, 0x40, 0x01}));
  	config0.add_node(UsbDescriptorNode(USB_DESCRIPTOR_ENDPOINT, UsbDeviceEndpoint{0x02, 0x03, 0x40, 0x01}));
@@ -364,12 +373,12 @@ index 9cb909edf..3c3852074 100644
  
  usb_device_skylander::~usb_device_skylander()
 diff --git a/rpcs3/Emu/Io/Skylander.h b/rpcs3/Emu/Io/Skylander.h
-index 0522f1806..8a37ef764 100644
+index a85c12de1..9f72e6390 100644
 --- a/rpcs3/Emu/Io/Skylander.h
 +++ b/rpcs3/Emu/Io/Skylander.h
-@@ -29,6 +29,11 @@ public:
- 	bool remove_skylander(u8 sky_num);
- 	u8 load_skylander(const std::array<u8, 0x40 * 0x10>& data, fs::file in_file);
+@@ -30,6 +30,11 @@ public:
+ 	u8 load_skylander(const std::array<u8, 0x40 * 0x10>& data, fs::file in_file, int requested_slot = -1);
+ 	void get_figure_info(u8 sky_num, u8& out_status, u16& out_id, u16& out_variant);
  
 +	// IPC spike accessors (PLAN 16.3.1) — read slot state without the raw status format
 +	u8   first_free_slot();       // lowest unoccupied slot, 0xFF if full

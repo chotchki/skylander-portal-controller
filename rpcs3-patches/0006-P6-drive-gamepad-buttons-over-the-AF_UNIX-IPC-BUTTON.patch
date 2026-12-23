@@ -1,4 +1,4 @@
-From 38873218f3768f2d8ec49c7df0ba14cf4573ac3e Mon Sep 17 00:00:00 2001
+From 736c0ebd00db202bb86d6f1e66de7a308d5d7b07 Mon Sep 17 00:00:00 2001
 From: Christopher Hotchkiss <christopher.hotchkiss@gmail.com>
 Date: Tue, 23 Jun 2026 14:16:47 -0800
 Subject: [PATCH 6/8] P6: drive gamepad buttons over the AF_UNIX IPC
@@ -16,18 +16,18 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
  3 files changed, 113 insertions(+)
 
 diff --git a/rpcs3/Emu/Io/Skylander.cpp b/rpcs3/Emu/Io/Skylander.cpp
-index 7fbfe00e9..69846c9c1 100644
+index 42c8fa704..15fe01cc4 100644
 --- a/rpcs3/Emu/Io/Skylander.cpp
 +++ b/rpcs3/Emu/Io/Skylander.cpp
 @@ -18,6 +18,7 @@
  #include "Emu/system_progress.hpp" // g_progr_* boot/shader-compile progress
- #include "Emu/RSX/RSXThread.h"     // rsx::get_current_renderer()->int_flip_index
+ #include "Emu/RSX/RSXThread.h"     // rsx::get_current_renderer()->display_ctrl().get_flip_index()
  #include "Utilities/StrUtil.h"     // strcpy_trunc
 +#include "Input/pad_thread.h"      // P6: inject pad button presses over the IPC
  
  #ifndef _WIN32
  #include <sys/socket.h>
-@@ -389,6 +390,60 @@ namespace
+@@ -442,6 +443,60 @@ namespace
  		return s;
  	}
  
@@ -88,7 +88,7 @@ index 7fbfe00e9..69846c9c1 100644
  	void sky_ipc_handle(const std::string& line, std::string& out)
  	{
  		const usz sp = line.find(' ');
-@@ -474,6 +529,37 @@ namespace
+@@ -533,6 +588,37 @@ namespace
  			register_ldd_and_connect("Skylanders Portal", 0x1430, 0x0150, 0x0150);
  			out = "OK\n";
  		}
@@ -127,10 +127,10 @@ index 7fbfe00e9..69846c9c1 100644
  		{
  			out = "ERR unknown_cmd\n";
 diff --git a/rpcs3/Emu/Io/pad_types.h b/rpcs3/Emu/Io/pad_types.h
-index b7f844a22..4599098e5 100644
+index b9e4dc266..6d05201d9 100644
 --- a/rpcs3/Emu/Io/pad_types.h
 +++ b/rpcs3/Emu/Io/pad_types.h
-@@ -546,6 +546,15 @@ struct Pad
+@@ -552,6 +552,15 @@ struct Pad
  	std::vector<ButtonExternal> m_buttons_external;
  	std::array<AnalogStickExternal, 4> m_sticks_external{};
  
@@ -147,10 +147,10 @@ index b7f844a22..4599098e5 100644
  
  	CellPadData data {};
 diff --git a/rpcs3/Input/pad_thread.cpp b/rpcs3/Input/pad_thread.cpp
-index 6d9e4e939..5a63cc3e5 100644
+index c5eadc23c..a22bd19a3 100644
 --- a/rpcs3/Input/pad_thread.cpp
 +++ b/rpcs3/Input/pad_thread.cpp
-@@ -330,6 +330,24 @@ void pad_thread::apply_copilots()
+@@ -370,6 +370,24 @@ void pad_thread::apply_copilots()
  			dst.m_value = src.m_value;
  		}
  

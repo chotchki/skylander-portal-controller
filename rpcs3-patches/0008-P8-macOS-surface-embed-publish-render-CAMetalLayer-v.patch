@@ -1,4 +1,4 @@
-From 77e775fc7993d1ae16ea6b9190993f499ba8d361 Mon Sep 17 00:00:00 2001
+From b7b049d55532a0e5c51049898200c4aea9d74105 Mon Sep 17 00:00:00 2001
 From: Christopher Hotchkiss <christopher.hotchkiss@gmail.com>
 Date: Wed, 24 Jun 2026 18:48:13 -0700
 Subject: [PATCH 8/8] =?UTF-8?q?P8:=20macOS=20surface-embed=20=E2=80=94=20p?=
@@ -48,10 +48,10 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
  create mode 100644 rpcs3/Emu/RSX/VK/vkutils/surface_publish.mm
 
 diff --git a/rpcs3/Emu/CMakeLists.txt b/rpcs3/Emu/CMakeLists.txt
-index 0428f0d98..bf18e7701 100644
+index 3e3bec19c..acbade8d1 100644
 --- a/rpcs3/Emu/CMakeLists.txt
 +++ b/rpcs3/Emu/CMakeLists.txt
-@@ -674,6 +674,7 @@ if(TARGET 3rdparty_vulkan)
+@@ -712,6 +712,7 @@ if(TARGET 3rdparty_vulkan)
      if(APPLE)
          target_sources(rpcs3_emu PRIVATE
              RSX/VK/vkutils/metal_layer.mm
@@ -59,7 +59,7 @@ index 0428f0d98..bf18e7701 100644
          )
      endif()
  endif()
-@@ -719,6 +720,12 @@ if(APPLE)
+@@ -768,6 +769,12 @@ if(APPLE)
      if (HAVE_CLOCK_GETTIME)
          target_compile_definitions(rpcs3_emu PUBLIC -DHAVE_CLOCK_GETTIME)
      endif()
@@ -73,10 +73,10 @@ index 0428f0d98..bf18e7701 100644
  
  
 diff --git a/rpcs3/Emu/Io/Skylander.cpp b/rpcs3/Emu/Io/Skylander.cpp
-index 1dbcd4e47..458f02c23 100644
+index 4e2b23b3c..5a4927980 100644
 --- a/rpcs3/Emu/Io/Skylander.cpp
 +++ b/rpcs3/Emu/Io/Skylander.cpp
-@@ -50,6 +50,28 @@ std::atomic<unsigned long long> g_game_window_handle{0};
+@@ -76,6 +76,28 @@ std::atomic<unsigned long long> g_game_window_handle{0};
  // thread (reader) <-> GUI thread (writer) boundary, and no Qt types leak into emucore.
  std::atomic<void (*)(int, int, int, int)> g_game_window_set_geometry{nullptr};
  
@@ -105,7 +105,7 @@ index 1dbcd4e47..458f02c23 100644
  void skylander::save()
  {
  	if (!sky_file)
-@@ -471,6 +493,37 @@ namespace
+@@ -524,6 +546,37 @@ namespace
  			std::snprintf(hx, sizeof(hx), "%llX", g_game_window_handle.load());
  			out = std::string("OK handle=") + hx + "\n";
  		}
@@ -452,10 +452,10 @@ index 653b4ac41..9c99c96b5 100644
  		CHECK_RESULT(vkCreateMetalSurfaceEXT(vk_instance, &createInfo, NULL, &result));
  		return result;
 diff --git a/rpcs3/rpcs3qt/gs_frame.cpp b/rpcs3/rpcs3qt/gs_frame.cpp
-index a926fc1cf..cadfb0bca 100644
+index add4bc876..cacba1a5d 100644
 --- a/rpcs3/rpcs3qt/gs_frame.cpp
 +++ b/rpcs3/rpcs3qt/gs_frame.cpp
-@@ -766,6 +766,21 @@ void gs_frame::show()
+@@ -770,6 +770,21 @@ void gs_frame::show()
  {
  	Emu.CallFromMainThread([this]()
  	{
@@ -477,7 +477,7 @@ index a926fc1cf..cadfb0bca 100644
  		QWindow::show();
  
  		if (g_cfg.misc.start_fullscreen || m_start_games_fullscreen)
-@@ -846,6 +861,24 @@ void gs_frame::delete_context(draw_context_t context)
+@@ -850,6 +865,24 @@ void gs_frame::delete_context(draw_context_t context)
  
  int gs_frame::client_width()
  {
@@ -502,7 +502,7 @@ index a926fc1cf..cadfb0bca 100644
  #ifdef _WIN32
  	RECT rect;
  	if (GetClientRect(reinterpret_cast<HWND>(winId()), &rect))
-@@ -858,6 +891,12 @@ int gs_frame::client_width()
+@@ -862,6 +895,12 @@ int gs_frame::client_width()
  
  int gs_frame::client_height()
  {

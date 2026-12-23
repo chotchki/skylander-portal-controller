@@ -36,11 +36,11 @@ The env file sets seven things, each overridable from the environment before a s
 - The `claude` CLI, logged in, with the `sonnet`, `opus` and `fable` models (the lane, the review and the orchestrator).
 - The toolchain the hook needs: `cargo` with rustfmt and clippy, the `wasm32-unknown-unknown` target and `trunk` for the phone, `openspec`, `python3`, `zsh`. The e2e step adds Chrome, a matching chromedriver and a figure pack (the [e2e README](../../crates/e2e-tests/README.md) has all three).
 - The hook switched on in the main checkout: `git config core.hooksPath .githooks`. Landing means pushing through it.
-- A lane worktree. The Mac has three (`lane-a`, `lane-b`, `lane-c` under `~/workspace/guac-lanes/`); a new one is `git worktree add ~/workspace/guac-lanes/lane-d main`. A worktree is free when `git -C <it> status --short` is empty and no driver listed by `pgrep -fl lanes/drive` names it. The gate builds the phone bundle in a worktree that has none, since the server embeds it and nothing compiles without one.
+- A lane worktree. The Mac has three (`lane-a`, `lane-b`, `lane-c` under `~/workspace/guac-lanes/`); a new one is `git worktree add --detach ~/workspace/guac-lanes/lane-d main` (detached, since `main` is already checked out in the main checkout; launching puts a branch on it). A worktree is free when `git -C <it> status --short` is empty, no driver listed by `pgrep -fl lanes/drive` names it and the last lane there has landed or been dealt with (one stopped by `HOLD`, `NOGATE` or `HELD` keeps its worktree until someone has reviewed it). The gate builds the phone bundle in a worktree that has none, since the server embeds it and nothing compiles without one.
 
 ## Launching one
 
-1. Pick a free worktree and branch it from the working branch: `git -C ~/workspace/guac-lanes/lane-a checkout -b <slug> main`.
+1. Pick a free worktree and branch it from the working branch: `git -C ~/workspace/guac-lanes/lane-a checkout -b <slug> main`. `main` in the main checkout and on the remote have to agree by the time the lane lands (the landing script refuses otherwise), so push what is unpushed first.
 2. Write the lane's prompt to `~/workspace/guacamole-research/<slug>/prompt.txt`, on this skeleton:
 
 ```
@@ -63,7 +63,7 @@ COMMITS end with exactly:
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 ```
 
-The trailer names the model that did the work (the review's prompt carries its own). The lane writes its own env file from the standing rules' recipe; a prompt names one to copy only when an earlier lane left a good one.
+The trailer names the model that did the work (the review's prompt carries its own). The lane writes its own env file from the standing rules' recipe; a prompt names one to copy only when an earlier lane left a good one. The id block starts past the highest id the change's `tasks.md` or any block still out holds (the rule is in [`openspec/config.yaml`](../../openspec/config.yaml)); the blocks handed out so far are in the earlier prompts: `grep -h 'YOUR ID BLOCK' ~/workspace/guacamole-research/*/prompt.txt`.
 
 3. Start it detached, from anywhere (the script's own path decides which checkout is main), and leave it:
 
@@ -84,11 +84,11 @@ All three are files in the lane's folder, checked at the moment they matter:
 
 - `HOLD`: the driver stops after the first gate. The session reviews and lands by hand. For a lane that changes behaviour other parts of the product share.
 - `NOGATE`: the driver stops before the first gate. The session reviews first and gates the review's tip itself.
-- `YIELD`: every `cargo` the lane starts waits while the file is there (the lane's env file ends by sourcing the yield script, which puts a waiting `cargo` first on its PATH), and the gate starts no next step.
+- `YIELD`: every `cargo` the lane starts waits while the file is there (the lane's env file ends by sourcing the yield script, which puts a waiting `cargo` first on its PATH), and the gate starts no next step. A review's builds read the file in the review's own folder (`<slug>-review/`), not the lane's.
 
 Both waits also happen by themselves while `LANES_PLAY_PATTERN` matches a running process. A step or a build already running ends first: nothing is stopped mid-compile.
 
-By hand, after a `HOLD` or a `NOGATE`, the same three scripts the driver calls: the gate as `gate.sh <worktree> <lane's folder>/gate-<n> [steps]`, a review prompt from the review script (its usage line lists the seven arguments) fed to `agent.sh <slug>-review lane-reviewer opus <effort> <prompt file>`, and the landing as `land.sh <tip> <worktree>` from the main checkout once `main` here and on the remote agree.
+By hand, after a `HOLD` or a `NOGATE`, the same three scripts the driver calls: the gate as `gate.sh <worktree> <lane's folder>/gate-<n> [steps]` (the steps as separate words here, unquoted: only the driver takes them as one quoted argument), a review prompt from the review script (its usage line lists six arguments and an optional seventh; `LANES_REVIEW=full` in its environment puts the full review's prompt in front, the narrow one otherwise) fed to `agent.sh <slug>-review lane-reviewer opus <effort> <prompt file>`, and the landing as `land.sh <tip> <worktree>` from the main checkout.
 
 ## The gate
 
@@ -128,18 +128,20 @@ To try the framework without touching `main` or GitHub, point it at a scratch br
 ```
 git branch lanes-dryrun main
 git init --bare ~/workspace/guac-lanes/dryrun-remote.git
-git push --no-verify ~/workspace/guac-lanes/dryrun-remote.git lanes-dryrun
+git push --no-verify ~/workspace/guac-lanes/dryrun-remote.git lanes-dryrun   # your own setup push to a scratch repo, not a landing
 git worktree add ~/workspace/guac-lanes/dryrun-main lanes-dryrun
 (cd ~/workspace/guac-lanes/dryrun-main/phone && trunk build)   # the hook's cargo check embeds the phone bundle
-git -C ~/workspace/guac-lanes/lane-a checkout -b <slug> lanes-dryrun
+git -C ~/workspace/guac-lanes/lane-a checkout -b <slug> lanes-dryrun   # lane-a stands for any FREE worktree: check it first
+# write ~/workspace/guacamole-research/<slug>/prompt.txt on the skeleton above (a small docs box does)
 
 LANES_BRANCH=lanes-dryrun LANES_REMOTE=~/workspace/guac-lanes/dryrun-remote.git \
 LANES_NOTES=~/workspace/guacamole-research/<slug>/NOTES-dryrun.md \
-  ~/workspace/guac-lanes/dryrun-main/tools/lanes/drive.sh <slug> ~/workspace/guac-lanes/lane-a \
-  sonnet medium narrow ~/workspace/guacamole-research/<slug>/prompt.txt "lint"
+  nohup ~/workspace/guac-lanes/dryrun-main/tools/lanes/drive.sh <slug> ~/workspace/guac-lanes/lane-a \
+  sonnet medium narrow ~/workspace/guacamole-research/<slug>/prompt.txt "lint" \
+  > ~/workspace/guacamole-research/<slug>/drive.out 2>&1 &
 ```
 
-The lane's prompt names `lanes-dryrun` (not `main`) as the branch it starts from, and the stand-in as the main checkout whose standing rules it reads. Run from the stand-in's copy of the scripts, `LANES_MAIN` resolves to the stand-in, so the fast-forward and the hook's build happen there and the real checkout is never touched. The run ends with `LANDED lanes-dryrun at <tip>` in `DRIVE.txt` and the tip on the scratch remote. Afterwards merge `lanes-dryrun` into `main` if the box was real work, then remove the worktree, the bare repo and the branch.
+The lane's prompt names `lanes-dryrun` (not `main`) as the branch it starts from, and the stand-in as the main checkout whose standing rules it reads. Run from the stand-in's copy of the scripts, `LANES_MAIN` resolves to the stand-in, so the fast-forward and the hook's build happen there and the real checkout is never touched. The run ends with `LANDED lanes-dryrun at <tip>` in `DRIVE.txt` and the tip on the scratch remote. Afterwards merge `lanes-dryrun` into `main` and push it if the box was real work, then remove the `dryrun-main` worktree, the bare repo and the branch.
 
 The first one ran on 2026-12-22 with AX.10 (the [research index](../research/giants-from-2.0.md)) as its box and landed in 12 minutes of wall time:
 
