@@ -78,6 +78,12 @@ cargo test -p skylander-e2e-tests --test smoke --test regressions … \
   --no-fail-fast -- --ignored --test-threads=1
 ```
 
+`Phone::new` returns once the SPA has mounted, not at the page's load
+event: the debug WASM takes seconds to compile from cold, more under load,
+and a test's own deadline should time what the app does after that. A
+check on something on screen waits until it shows: WebDriver reads the text
+of an element at `opacity: 0` or under `display: none` as `""`.
+
 `--test-threads=1` matters on a warm tree: six servers and six Chromes
 starting at once miss the portal page's ten-second wait.
 
