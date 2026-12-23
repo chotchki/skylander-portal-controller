@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use common::fake::{FIGURE_BYTES, Fake, Status};
-use common::{World, gone, put, stand_in_over as stand_in};
+use common::{CHILD, World, alive, gone, put, stand_in_over as stand_in};
 use skylander_emu_harness::home::SESSION;
 use skylander_emu_harness::runner;
 use skylander_emu_harness::script::SessionScript;
@@ -214,6 +214,33 @@ fn the_end_closes_pine_before_it_stops_the_emulator() {
         }
         assert_eq!(stopped(&fake), "stopped\n", "dropped: {dropped}");
     }
+}
+
+/// One end owes all three: PINE closed before the stop, what the emulator
+/// started killed with it, and the real folders compared.
+#[test]
+fn an_end_with_pine_open_kills_the_group_and_still_compares_the_real_folders() {
+    let (world, fake) = world_and_fake();
+    map(&fake);
+    let added = world.real.config_dir().join("added");
+    let exe = stand_in(&world, &fake);
+    let body = std::fs::read_to_string(&exe).unwrap().replacen(
+        "ln -s '",
+        &format!("{CHILD}echo x > '{}'\nln -s '", added.display()),
+        1,
+    );
+    std::fs::write(&exe, body).unwrap();
+    let mut session = session::boot(&world.home, &world.real, &world.options(exe)).unwrap();
+    paused(&fake);
+    session.read_memory(0x1000, 4).unwrap();
+    let (pid, child) = (world.emulator_pid(), world.child_pid("child"));
+    assert!(alive(child));
+
+    let error = format!("{:#}", session.end().unwrap_err());
+    assert!(error.contains("changed during the session"), "{error}");
+    assert_eq!(stopped(&fake), "stopped\n");
+    gone(pid);
+    gone(child);
 }
 
 /// Gradients, so a FLIP of it against itself and against another is meaningful.
