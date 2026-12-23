@@ -763,6 +763,14 @@ impl Drop for ChildGuard {
 
 // ---------------------------------------------------------------- Phone
 
+/// How long [`Phone::new`] gives the SPA to mount after the page's load event.
+/// `goto` returns before the WASM is compiled, and the e2e bundle is a 55 MB
+/// debug build that a headless Chrome compiles from cold beside the other
+/// phones: 1.6 to 4.4 s measured on an M3 Max, and 6.5 s once for a third
+/// phone beside a cargo build (its Chrome session included). A booted app ends the wait at once, so the cap only
+/// bounds a page that never mounts.
+const APP_MOUNT_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// A fantoccini `Client` bound to the server URL.
 pub struct Phone {
     pub client: Client,
@@ -770,7 +778,8 @@ pub struct Phone {
 
 impl Phone {
     /// Connect a new headless Chrome session via the given chromedriver URL,
-    /// navigate to `server_url`.
+    /// navigate to `server_url` and wait for the SPA to mount, so a caller's
+    /// own deadlines time the app and not its boot.
     pub async fn new(server_url: &str, chromedriver_url: &str) -> Result<Self> {
         let caps = serde_json::from_str::<serde_json::Value>(
             r#"{"goog:chromeOptions": {"args": ["--headless=new", "--no-sandbox", "--disable-gpu", "--window-size=420,900"]}}"#,
@@ -781,7 +790,12 @@ impl Phone {
             .await
             .with_context(|| format!("connect to chromedriver at {chromedriver_url}"))?;
         client.goto(server_url).await?;
-        Ok(Self { client })
+        let phone = Self { client };
+        phone
+            .wait_for(Locator::Css(".app"), APP_MOUNT_TIMEOUT)
+            .await
+            .with_context(|| format!("the phone app didn't mount within {APP_MOUNT_TIMEOUT:?}"))?;
+        Ok(phone)
     }
 
     /// Like [`Phone::new`] but a VISIBLE (non-headless) Chrome window pinned
