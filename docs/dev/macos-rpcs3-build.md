@@ -200,9 +200,10 @@ Link warnings: `object file (…libLLVM…) was built for newer 'macOS' version
 
 ## What's proven vs pending (on this Mac)
 
-**No game has booted on this Mac at today's pin** (`717274790b`), PLAN AY.5 in
-the [pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md) is
-that check.
+**No game boots on this Mac at today's pin** (`717274790b`): tried 2026-12-23,
+the emulator dies with `SIGTRAP` in SPU LLVM code before the first frame (AY.90 in
+the [pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md), AY.5
+is the check).
 
 Proven at `717274790b` (2026-12-22):
 - ✅ Patched RPCS3 **builds** (`.ci-local/build-mac.sh` → exit 0).
@@ -222,11 +223,11 @@ Proven at older pins only, on an M3 Max:
 Nothing ever booted `accfecd2d`, the build the release still bundles.
 
 Pending:
-- ⏳ At today's pin: Giants to playable, the IPC listener, `LOAD`/`CLEAR`, the
-  `STATE` frame counter, the P8 surface and the frame rate (AY.5). The P1
-  listener only starts in the `usb_device_skylander` ctor, i.e. after a
-  Skylanders game boots and opens the USB peripheral, so it takes a game and
-  firmware.
+- ⏳ At today's pin: Giants to playable, the `STATE` frame counter and the frame
+  rate (AY.90, then AY.5). The IPC listener, `LOAD`/`CLEAR` and a published P8
+  surface were seen in the seconds before the crash. The P1 listener only starts
+  in the `usb_device_skylander` ctor, i.e. after a Skylanders game boots and
+  opens the USB peripheral, so it takes a game and firmware.
 - ⏳ A game boot without `KMP_DUPLICATE_LIB_OK` (gotcha 6).
 - ⏳ The signed `.dmg` end to end on a CLEAN Mac (install, wizard, Giants): no run
   is recorded (U.7 in [`PLAN_ARCHIVE.md`](../../PLAN_ARCHIVE.md) is unticked).
