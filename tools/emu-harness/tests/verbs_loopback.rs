@@ -137,7 +137,11 @@ impl Emu {
                 if self.status == Status::Stopped {
                     "ERR not_running".into()
                 } else if self.turns_saves_down {
-                    self.write("logs", "RPCS3.log", b"E SYS: Failed to savestate: made up\n");
+                    self.write(
+                        "logs",
+                        "RPCS3.log",
+                        b"E SYS: Failed to savestate: made up\n",
+                    );
                     "OK".into()
                 } else {
                     self.write(
@@ -512,7 +516,13 @@ fn the_shot_and_the_state_steps_copy_what_the_emulator_wrote() {
     let control = fake.control();
     let shot = control.screenshot(out.path(), STEP).unwrap();
     assert_eq!(shot.flip, 100);
-    assert_eq!(shot.path, out.path().canonicalize().unwrap().join("FAKE00000_screenshot_1.png"));
+    assert_eq!(
+        shot.path,
+        out.path()
+            .canonicalize()
+            .unwrap()
+            .join("FAKE00000_screenshot_1.png")
+    );
     assert_eq!(std::fs::read(&shot.path).unwrap(), SHOT);
 
     let saved = control.savestate(out.path(), STEP).unwrap();
@@ -527,7 +537,11 @@ fn a_savestate_the_emulator_turns_down_says_so_at_once() {
     fake.set(|e| e.turns_saves_down = true);
     let out = tempfile::tempdir().unwrap();
     let start = std::time::Instant::now();
-    let err = fake.control().savestate(out.path(), STEP).unwrap_err().to_string();
+    let err = fake
+        .control()
+        .savestate(out.path(), STEP)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("turned the savestate down"), "{err}");
     assert!(start.elapsed() < STEP, "waited out the stall instead");
 }

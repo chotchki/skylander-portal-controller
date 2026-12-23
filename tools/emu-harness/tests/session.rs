@@ -63,7 +63,10 @@ fn a_boot_runs_the_emulator_in_the_home_hidden_and_ends_clean() {
     let out = session.out_dir().to_path_buf();
     assert!(out.starts_with(world.root.join("out")));
     let identity = std::fs::read_to_string(out.join("identity.txt")).unwrap();
-    assert!(identity.contains("version=\"RPCS3 stand-in\""), "{identity}");
+    assert!(
+        identity.contains("version=\"RPCS3 stand-in\""),
+        "{identity}"
+    );
     assert!(identity.contains("series=p1,p8,harness"), "{identity}");
     assert_eq!(
         session::running(&world.home).unwrap(),
@@ -338,7 +341,10 @@ fn a_session_that_changed_the_real_folders_or_the_dump_fails_naming_them() {
         } else {
             world.real.config_dir().join("dev_hdd0/save")
         };
-        let exe = world.stand_in("rpcs3", &format!("echo more >> '{}'\n{SERVE}", path.display()));
+        let exe = world.stand_in(
+            "rpcs3",
+            &format!("echo more >> '{}'\n{SERVE}", path.display()),
+        );
         let session = boot(&world.home, &world.real, &world.options(exe)).unwrap();
         let out = session.out_dir().to_path_buf();
         let err = format!("{:#}", session.end().unwrap_err());
@@ -449,7 +455,12 @@ fn interrupting_the_harness_process_stops_the_emulator() {
             if harness.try_wait().unwrap().is_some() || Instant::now() > deadline {
                 let _ = harness.kill();
                 let mut err = String::new();
-                harness.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+                harness
+                    .stderr
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut err)
+                    .unwrap();
                 panic!("the harness process never booted: {err}");
             }
             std::thread::sleep(Duration::from_millis(50));

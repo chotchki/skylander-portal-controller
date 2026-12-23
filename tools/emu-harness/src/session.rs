@@ -191,7 +191,9 @@ fn start(
         real.gdb_stub(),
     ] {
         if port_held(addr) {
-            bail!("something holds {addr}, an RPCS3 GDB stub: another RPCS3 is running; stop it first");
+            bail!(
+                "something holds {addr}, an RPCS3 GDB stub: another RPCS3 is running; stop it first"
+            );
         }
     }
     if opts.savestate.is_none() && !home.eboot().is_file() {
@@ -200,8 +202,8 @@ fn start(
     home.write_config()?;
 
     let n = RUNS.fetch_add(1, Ordering::Relaxed);
-    let run_dir = outside_checkout(&std::env::temp_dir())?
-        .join(format!("emh-{}-{n}", std::process::id()));
+    let run_dir =
+        outside_checkout(&std::env::temp_dir())?.join(format!("emh-{}-{n}", std::process::id()));
     if overlaps(&run_dir, home.root()) {
         // RPCS3 refuses a config dir under its temp dir.
         bail!(
@@ -244,7 +246,14 @@ fn start(
             }
             None => None,
         };
-        let spec = spec(exe, home, &run_dir, &socket, savestate.as_deref(), opts.gate_off);
+        let spec = spec(
+            exe,
+            home,
+            &run_dir,
+            &socket,
+            savestate.as_deref(),
+            opts.gate_off,
+        );
         identity.version = probe(&spec)?;
         std::fs::write(out_dir.join("identity.txt"), identity.line() + "\n")?;
 
@@ -412,7 +421,10 @@ fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
             let _ = child.kill();
             let _ = child.wait();
             watchdog.stand_down();
-            bail!("{} --version didn't exit in {PROBE_WAIT:?}", spec.exe.display());
+            bail!(
+                "{} --version didn't exit in {PROBE_WAIT:?}",
+                spec.exe.display()
+            );
         }
         std::thread::sleep(Duration::from_millis(20));
     };

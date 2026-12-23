@@ -182,11 +182,7 @@ impl Control {
         let source = self.outputs.wait_new(Kind::SaveState, &before, timeout)?;
         let path = outputs::copy_out(&source, out_dir)?;
         let rebooted = self
-            .wait_state(
-                timeout,
-                |s| s.status == "paused" && s.frames > 0,
-                || Ok(()),
-            )
+            .wait_state(timeout, |s| s.status == "paused" && s.frames > 0, || Ok(()))
             .with_context(|| {
                 format!(
                     "the state is written ({}), but its reboot didn't reach a pause",

@@ -133,8 +133,7 @@ fn walk(
 
 /// The file's SHA-256, hex, read in pieces.
 pub(crate) fn sha256_file(path: &Path) -> Result<String> {
-    let mut file =
-        fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut file = fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
     let mut sha = Sha256::new();
     io::copy(&mut file, &mut sha).with_context(|| format!("reading {}", path.display()))?;
     Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
@@ -201,14 +200,20 @@ mod tests {
         let diff = fx.changed_by(false, |fx| {
             fs::write(fx.dirs[0].join("dev_hdd0/new"), "x").unwrap();
         });
-        assert!(line_for(&diff, "dev_hdd0/new").starts_with("added "), "{diff:?}");
+        assert!(
+            line_for(&diff, "dev_hdd0/new").starts_with("added "),
+            "{diff:?}"
+        );
     }
 
     #[test]
     fn a_removed_file_is_caught_and_named() {
         let fx = Fixture::new();
         let diff = fx.changed_by(false, |fx| fs::remove_file(fx.save()).unwrap());
-        assert!(line_for(&diff, "dev_hdd0/save").starts_with("removed "), "{diff:?}");
+        assert!(
+            line_for(&diff, "dev_hdd0/save").starts_with("removed "),
+            "{diff:?}"
+        );
     }
 
     #[test]
@@ -245,7 +250,10 @@ mod tests {
         assert_eq!(fx.changed_by(false, rewrite), Vec::<String>::new());
         let fx = Fixture::new();
         let diff = fx.changed_by(true, rewrite);
-        assert!(line_for(&diff, "dev_hdd0/save").ends_with("(contents)"), "{diff:?}");
+        assert!(
+            line_for(&diff, "dev_hdd0/save").ends_with("(contents)"),
+            "{diff:?}"
+        );
     }
 
     #[test]
@@ -273,6 +281,9 @@ mod tests {
         let before = Listing::take(std::slice::from_ref(&alias), false).unwrap();
         fs::write(fx.save(), "longer").unwrap();
         let diff = before.diff(&before.again().unwrap());
-        assert!(line_for(&diff, "alias/dev_hdd0/save").starts_with("changed "), "{diff:?}");
+        assert!(
+            line_for(&diff, "alias/dev_hdd0/save").starts_with("changed "),
+            "{diff:?}"
+        );
     }
 }

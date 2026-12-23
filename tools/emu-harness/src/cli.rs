@@ -48,9 +48,10 @@ pub fn run(args: &[String]) -> Result<()> {
     match args.as_slice() {
         ["home", "init", rest @ ..] => home_init(&home()?, rest),
         ["boot", rest @ ..] => boot(&home()?, rest),
-        [verb @ ("pause-at" | "resume" | "screenshot" | "savestate"), rest @ ..] => {
-            step(&home()?, verb, rest)
-        }
+        [
+            verb @ ("pause-at" | "resume" | "screenshot" | "savestate"),
+            rest @ ..,
+        ] => step(&home()?, verb, rest),
         _ => bail!("{USAGE}"),
     }
 }

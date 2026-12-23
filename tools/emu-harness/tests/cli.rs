@@ -86,7 +86,11 @@ fn a_step_needs_a_session_and_goes_to_its_socket() {
     let _lock = HomeLock::acquire(world.home.root(), "a test").unwrap();
     put(
         &world.home.root().join(SESSION),
-        format!("socket={}\nout={}\n", socket.display(), dir.path().display()),
+        format!(
+            "socket={}\nout={}\n",
+            socket.display(),
+            dir.path().display()
+        ),
     );
     let (ok, text) = run(cli(&world).arg("resume"));
     assert!(ok && text.contains("resumed"), "{text}");
@@ -111,7 +115,12 @@ fn booted(child: &mut Child) -> String {
         let mut line = String::new();
         if out.read_line(&mut line).unwrap() == 0 {
             let mut err = String::new();
-            child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+            child
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut err)
+                .unwrap();
             panic!("boot ended early: {seen}{err}");
         }
         seen.push_str(&line);

@@ -94,9 +94,6 @@ mod tests {
             let err = named(name, None).unwrap_err().to_string();
             assert!(err.contains(name), "{err}");
         }
-        assert_eq!(
-            named(HOME, Some("/h".into())).unwrap(),
-            PathBuf::from("/h")
-        );
+        assert_eq!(named(HOME, Some("/h".into())).unwrap(), PathBuf::from("/h"));
     }
 }

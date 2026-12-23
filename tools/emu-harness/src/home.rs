@@ -213,7 +213,10 @@ impl HarnessHome {
     /// turn audio or a first-run dialog back on.
     pub fn write_config(&self) -> Result<()> {
         let config = self.config_dir();
-        write(&config.join("config.yml"), template::config_yml(self.gdb_port))?;
+        write(
+            &config.join("config.yml"),
+            template::config_yml(self.gdb_port),
+        )?;
         write(&config.join("ipc.yml"), template::ipc_yml())?;
         write(
             &config.join("games.yml"),
@@ -449,7 +452,11 @@ fn title_id(dump: &Path) -> Result<String> {
         .title_id()
         .with_context(|| format!("{} has no TITLE_ID", path.display()))?;
     // It becomes a YAML key and a dir name under the emulator's folders.
-    if id.len() != 9 || !id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+    if id.len() != 9
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
         bail!("{} holds a title id that isn't one", path.display());
     }
     Ok(id.to_owned())
@@ -630,9 +637,11 @@ mod tests {
             let entries = parse(&fs::read_to_string(config.join("config.yml")).unwrap());
             assert_eq!(value(&entries, "Audio", "Renderer"), "Null");
             assert_eq!(value(&entries, "Audio", "Music Handler"), "Null");
-            let gui =
-                fs::read_to_string(config.join("GuiConfigs/CurrentSettings.ini")).unwrap();
-            assert!(gui.contains("[main_window]\ninfoBoxEnabledWelcome=false\n"), "{gui}");
+            let gui = fs::read_to_string(config.join("GuiConfigs/CurrentSettings.ini")).unwrap();
+            assert!(
+                gui.contains("[main_window]\ninfoBoxEnabledWelcome=false\n"),
+                "{gui}"
+            );
             assert!(gui.contains("[Meta]\ncheckUpdateStart=false\n"), "{gui}");
         };
         check();
@@ -677,7 +686,10 @@ mod tests {
         let at = fx.root.join("mine");
         write(&at.join("notes.txt"), "keep").unwrap();
         let err = fx.refusal(&at);
-        assert!(err.contains("isn't empty and isn't a harness home"), "{err}");
+        assert!(
+            err.contains("isn't empty and isn't a harness home"),
+            "{err}"
+        );
         assert_eq!(fs::read_dir(&at).unwrap().count(), 1);
         // An empty dir is fine, and so is the home it becomes, again.
         let empty = fx.root.join("empty");
@@ -771,7 +783,10 @@ mod tests {
             firmware_from: source.clone(),
             ..fx.opts()
         };
-        let err = format!("{:#}", init(&source.join("h"), &fx.real, &opts).unwrap_err());
+        let err = format!(
+            "{:#}",
+            init(&source.join("h"), &fx.real, &opts).unwrap_err()
+        );
         assert!(err.contains("overlaps the firmware source"), "{err}");
     }
 
@@ -781,7 +796,10 @@ mod tests {
         let at = fx.root.join("home");
         let sfo = fx.root.join("dump/PS3_GAME/PARAM.SFO");
         for (bytes, want) in [
-            (SfoBuilder::new().utf8("CATEGORY", "DG").build(), "no TITLE_ID"),
+            (
+                SfoBuilder::new().utf8("CATEGORY", "DG").build(),
+                "no TITLE_ID",
+            ),
             (
                 SfoBuilder::disc_game("../../..x", "01.00", "01.00").build(),
                 "title id that isn't one",

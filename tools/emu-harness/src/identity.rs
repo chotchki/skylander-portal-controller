@@ -98,12 +98,7 @@ pub(crate) fn app_bundle(exe: &Path) -> Option<&Path> {
 }
 
 fn record_path(exe: &Path) -> Option<PathBuf> {
-    Some(
-        app_bundle(exe)
-            .unwrap_or(exe)
-            .parent()?
-            .join(BUILD_RECORD),
-    )
+    Some(app_bundle(exe).unwrap_or(exe).parent()?.join(BUILD_RECORD))
 }
 
 #[cfg(test)]
@@ -140,7 +135,10 @@ mod tests {
         );
         std::fs::write(&exe, b"rebuilt").unwrap();
         let line = Identity::of(&exe).unwrap().line();
-        assert!(line.ends_with("(the binary doesn't match its harness-build.txt)"), "{line}");
+        assert!(
+            line.ends_with("(the binary doesn't match its harness-build.txt)"),
+            "{line}"
+        );
     }
 
     #[test]
@@ -152,6 +150,9 @@ mod tests {
         assert!(id.has("p1") && !id.has("p8"));
         let line = id.line();
         assert!(line.contains("series=p1,harness"), "{line}");
-        assert!(line.ends_with("(no harness-build.txt beside the binary)"), "{line}");
+        assert!(
+            line.ends_with("(no harness-build.txt beside the binary)"),
+            "{line}"
+        );
     }
 }
