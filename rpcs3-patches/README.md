@@ -221,22 +221,20 @@ project's "no silent caps" rule rather than faking coverage.
 
 - **H1** ([`0001`](harness/0001-H1-dev-only-capture-and-control-verbs-over-the-P1-so.patch)): `PAUSE_AT <flip>`, `RESUME`, `SCREENSHOT`, `SAVESTATE`, `RSXCAP` on P1's socket, 2.0's O3 reworked (the patch's message says how). Every one answers P1's `ERR unknown_cmd` unless `SKYLANDER_HARNESS=1` is in the emulator's environment.
 - **H2** ([`0002`](harness/0002-H2-dev-only-frame-locked-pads-over-the-P1-socket-SKY.patch)): `PAD`, `PAD_CLEAR`, `PAD_STATE`, frame-locked input on pads 0 and 1 with readback, 2.0's O4 reworked, behind the same variable. A schedule wins over P6's `BUTTON_PRESS`: from a port's first entry until `PAD_CLEAR` the guest doesn't see P6 on that port (P6 still answers `OK`).
-- **Build** (macOS, one command; [`harness/build.sh`](harness/build.sh)):
+- **Build** (macOS, one command, [`harness/build.sh`](harness/build.sh)):
 
   ```bash
   HARNESS_EXE=~/somewhere/install/rpcs3.app/Contents/MacOS/rpcs3 \
     rpcs3-patches/harness/build.sh ~/somewhere/rpcs3
   ```
 
-  It clones into the path given (from the submodule URL, never touching `vendor/rpcs3`), puts it on the pin, applies both series, builds it there with [`build-mac.sh`](../.ci-local/build-mac.sh) (Homebrew left as it is) and installs the `.app` at `HARNESS_EXE`, with `harness-build.txt` beside it (pin, repo commit, source tree, binary and patch SHA-256s, toolchain versions). Refused: a clone path inside any work tree of this repo, an install target inside ANY git work tree, a clone that is dirty or holds anything but the pin or the pin plus both series (nothing is reset). [`harness/test-build.sh`](harness/test-build.sh) checks all of that against fakes, building nothing.
-- **Apply order:** the product's [`apply.sh`](apply.sh) on a clone outside the repo, then [`harness/apply.sh`](harness/apply.sh) on the same clone:
+  It clones into the path given (from the URL in [`.gitmodules`](../.gitmodules), never touching `vendor/rpcs3`), puts the clone on the pin, applies both series, builds it there with [`build-mac.sh`](../.ci-local/build-mac.sh) (Homebrew left as it is) and installs the `.app` at `HARNESS_EXE` with its identity file beside it (pin, repo commit, source tree, binary and patch SHA-256s, toolchain versions). Refused: a clone path inside any work tree of this repo, an install target inside ANY git work tree, a clone that's dirty or holds anything but the pin or the pin plus both series (nothing is reset). [`harness/test-build.sh`](harness/test-build.sh) checks all of that against fakes, building nothing.
+- **Apply order** (the build script does this itself): the product's [`apply.sh`](apply.sh) on a clone outside the repo, then [`harness/apply.sh`](harness/apply.sh) on the same clone:
 
   ```bash
   rpcs3-patches/apply.sh         ~/somewhere/rpcs3   # P1-P8
   rpcs3-patches/harness/apply.sh ~/somewhere/rpcs3   # H1, H2
   ```
-
-  The build script runs both; by hand it is only for working on the series.
 
   The harness script refuses a target inside any work tree of this repo (`vendor/rpcs3` included), and a HEAD that isn't P8 with P1-P7 under it (compared by patch-id, so an older series under the same subjects is refused too).
 - **Re-exporting:** `git format-patch` into `harness/` from the commit under H1, the series' own CRLF->LF one (one file H1 touches is CRLF upstream).
