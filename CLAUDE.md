@@ -128,7 +128,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 - (2) Integration tests for DB + filesystem.
 - (3) E2E: pure-Rust WebDriver drives a headless browser against the phone SPA; test harness reads the QR URL from the log file by pattern. Run locally, not in CI.
   - **The launcher under test is hidden.** `TestServer::spawn` sets `SKYLANDER_TEST_HIDDEN=1` (honoured only in `test-hooks` builds, `crates/server/src/test_hidden.rs`): a small, unfocused, see-through window that takes no mouse or keyboard, so the suite runs while someone is using the Mac. Without it every test opens the launcher fullscreen and focused. The demo recorder is the one caller that keeps it visible.
-  - **Run it one test at a time:** `-- --ignored --test-threads=1`. Six servers and six Chromes starting together miss the page's ten-second wait. Three tests fail on the Mac today and are named in [`openspec/backlog.md`](openspec/backlog.md).
+  - **Run it one test at a time:** `-- --ignored --test-threads=1`. Six servers and six Chromes starting together miss the page's ten-second wait.
 - **The game-magic guard** ([`no_game_bytes.rs`](crates/disc-reader/tests/no_game_bytes.rs)) runs in `cargo test --workspace`, so the pre-push hook runs it: it fails on a game file's magic (or a gzip/zstd of one, a PPC64 EBOOT, bare MP3 frames, a story save's shape) in git's index or in unpushed history.
   When it fires, take the file out (and rewrite the unpushed commit that carried it). Never add an exception without chotchki.
 - CI deferred until the app works.
