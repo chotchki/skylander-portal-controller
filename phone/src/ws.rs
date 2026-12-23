@@ -1,7 +1,7 @@
 //! WebSocket client. Connects on mount, auto-reconnects with backoff,
 //! deserialises incoming `Event`s and updates the portal signal.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use leptos::prelude::*;
@@ -23,6 +23,26 @@ use crate::{
 /// the in-flight wait and reconnect immediately. Single-threaded WASM so
 /// `Rc<Cell<_>>` is fine; never crosses a thread.
 type PendingTimer = Rc<Cell<Option<i32>>>;
+
+thread_local! {
+    /// The page's one socket.
+    static SOCKET: RefCell<Option<WebSocket>> = const { RefCell::new(None) };
+}
+
+/// Makes `ws` the page's socket and shuts the one before it. TRY AGAIN can come
+/// while a try is still in flight, and both would present the same seat token:
+/// the server gives the seat to the later one and tells the earlier it was
+/// taken over, which this page must not hear about itself.
+fn replace_socket(ws: &WebSocket) {
+    let Some(old) = SOCKET.with(|s| s.borrow_mut().replace(ws.clone())) else {
+        return;
+    };
+    old.set_onopen(None);
+    old.set_onmessage(None);
+    old.set_onclose(None);
+    old.set_onerror(None);
+    let _ = old.close();
+}
 
 /// The server's close code for a socket whose session another socket took
 /// (another tab of this browser, or a copy of its token).
@@ -221,6 +241,7 @@ fn spawn_connect(
             return;
         }
     };
+    replace_socket(&ws);
 
     // onopen — successful connection clears the attempt counter so the
     // next disconnect's overlay starts fresh (TRY AGAIN won't be premature).

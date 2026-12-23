@@ -633,7 +633,8 @@ async fn a_phone_that_went_silent_comes_back_to_its_own_seat() {
     }
     assert_eq!(wait_for_session_id(&sleeper).await, seat);
 
-    // The page is told its socket closed and the server is not.
+    // The page is told its socket closed and the server is not, then or when
+    // the page shuts it.
     let before = socket_count(&sleeper).await;
     sleeper
         .client
@@ -641,6 +642,7 @@ async fn a_phone_that_went_silent_comes_back_to_its_own_seat() {
             "const s = window.__sockets.at(-1);
              const closed = s.onclose;
              s.onopen = s.onmessage = s.onclose = s.onerror = null;
+             s.close = () => {};
              closed.call(s, new CloseEvent('close', { code: 1006 }));",
             vec![],
         )
@@ -737,6 +739,108 @@ async fn a_second_tab_takes_the_seat_and_the_first_stays_out() {
             .is_err(),
         "the seat went back"
     );
+
+    phone.close().await.unwrap();
+}
+
+/// TRY AGAIN tapped while a try is still in flight, as on a phone whose Wi-Fi
+/// is slow to wake. Both sockets carry the same token, and the page must not
+/// take its own seat from itself and show Kaos.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn try_again_during_a_try_is_not_a_takeover() {
+    let server = TestServer::spawn().expect("spawn");
+    unlock_default_profile(&server.url).await.unwrap();
+    launch_giants(&server.url).await.unwrap();
+    let phone = new_phone(&server).await;
+    let seat = wait_for_session_id(&phone).await;
+    phone.wait_for_portal(BACK).await.unwrap();
+
+    set_phone_link(&server.url, false).await.unwrap();
+    let try_again = Locator::Css(".conn-lost-retry-btn");
+    phone.wait_for(try_again, BACK).await.expect("TRY AGAIN");
+    // From here a socket reaches the server only when the test lets it.
+    phone
+        .client
+        .execute(
+            "const Real = window.WebSocket;
+             window.__sockets = [];
+             window.WebSocket = class {
+                 constructor(url) { this.url = url; window.__sockets.push(this); }
+                 close() { this.shut = true; this.real?.close(); }
+                 connect() {
+                     if (this.shut) return;
+                     this.real = new Real(this.url);
+                     for (const on of ['onopen', 'onmessage', 'onclose', 'onerror'])
+                         this.real[on] = e => this[on]?.(e);
+                 }
+             };",
+            vec![],
+        )
+        .await
+        .unwrap();
+    let tries = |n| {
+        let phone = &phone;
+        async move {
+            phone
+                .wait_until(BACK, || async { socket_count(phone).await == n })
+                .await
+                .unwrap_or_else(|e| panic!("never made try {n}: {e}"));
+        }
+    };
+    tries(1).await;
+    phone
+        .client
+        .find(try_again)
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    tries(2).await;
+
+    set_phone_link(&server.url, true).await.unwrap();
+    // In order, the second once the first has been answered.
+    phone
+        .client
+        .execute_async(
+            "const done = arguments[0];
+             const [first, second] = window.__sockets;
+             first.connect();
+             if (!first.real) { second.connect(); return done(); }
+             first.real.addEventListener('message', () => {
+                 second.connect(); done();
+             }, { once: true });",
+            vec![],
+        )
+        .await
+        .unwrap();
+    phone
+        .wait_for(Locator::Css(".status-dot[aria-label=connected]"), BACK)
+        .await
+        .expect("never reconnected");
+    // Long enough for a takeover, or its close, to show.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    assert!(
+        phone
+            .client
+            .find(Locator::Css(".takeover-void"))
+            .await
+            .is_err(),
+        "the page took its own seat over"
+    );
+    phone
+        .client
+        .find(Locator::Css(".status-dot[aria-label=connected]"))
+        .await
+        .expect("the earlier try's close reads as the page's own");
+    phone
+        .client
+        .find(Locator::Css(".portal-p4"))
+        .await
+        .expect("asked to sign in again");
+    assert_eq!(wait_for_session_id(&phone).await, seat);
 
     phone.close().await.unwrap();
 }

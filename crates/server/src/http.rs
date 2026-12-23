@@ -4490,6 +4490,60 @@ mod ws_handshake_tests {
         assert_eq!(profile_in(&all), None);
     }
 
+    /// The everyday drop: the server saw the socket go, so the session waited as
+    /// a ghost. It is live again after, or the ghost sweep would clear its figures
+    /// mid-game; the phone hears what it missed, and isn't offered back figures
+    /// that never left the portal.
+    #[tokio::test]
+    async fn a_ghost_comes_back_live_with_what_it_missed() {
+        for by_token in [true, false] {
+            let state = app_state().await;
+            let kid = seat(&state, Some("Ash")).await;
+            let profile = kid.profile.expect("profile");
+            let mut placed: [SlotState; SLOT_COUNT] = std::array::from_fn(|_| SlotState::Empty);
+            placed[0] = SlotState::Loaded {
+                figure_id: None,
+                display_name: "Eruptor".into(),
+                placed_by: Some(profile.clone()),
+            };
+            state
+                .profiles
+                .save_portal_layout(&profile, &serde_json::to_string(&placed).expect("json"))
+                .await
+                .expect("layout");
+            let mut old = kid.phone;
+            drop(std::mem::replace(
+                &mut old._to_server,
+                mpsc::unbounded_channel().0,
+            ));
+            ended(&mut old.task).await;
+            assert!(is_ghost(&state, kid.sid).await);
+            let missed = Event::Error {
+                message: "missed".into(),
+            };
+            state
+                .sessions
+                .push_replay_for_profile(&profile, &missed)
+                .await;
+
+            let token = by_token.then_some(kid.token.as_str());
+            let mut back = Phone::come_back(&state, token, Some(&profile));
+            assert_eq!(welcome(&back.handshake().await).0, kid.sid);
+            let rest = back.until_sentinel(&state).await;
+
+            assert!(!is_ghost(&state, kid.sid).await, "by token: {by_token}");
+            assert!(
+                rest.iter()
+                    .any(|e| matches!(e, Event::Error { message } if message == "missed")),
+                "by token: {by_token}: {rest:?}"
+            );
+            assert!(
+                !rest.iter().any(|e| matches!(e, Event::ResumePrompt { .. })),
+                "by token: {by_token}: {rest:?}"
+            );
+        }
+    }
+
     /// The token also picks the phone's own ghost out of two on one profile.
     #[tokio::test]
     async fn a_token_takes_its_own_ghost_not_the_oldest_on_the_profile() {
