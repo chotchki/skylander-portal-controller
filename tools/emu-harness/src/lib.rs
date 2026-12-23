@@ -7,6 +7,7 @@
 //!   and the check that the real RPCS3 folders came through untouched.
 //! - [`verbs`], [`client`], [`control`]: the wire of
 //!   `rpcs3-patches/harness/`, and the steps built on it.
+//! - [`pad`]: the pad-script file.
 //! - [`env`], [`paths`]: the `HARNESS_*` keys and the refusal to write inside
 //!   a git work tree.
 //!
@@ -22,6 +23,7 @@ pub mod home;
 pub mod identity;
 pub mod listing;
 pub mod outputs;
+pub mod pad;
 pub mod paths;
 pub mod rpcs3_log;
 pub mod session;

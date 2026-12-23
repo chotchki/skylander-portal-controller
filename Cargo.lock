@@ -4905,10 +4905,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
+ "ron",
+ "serde",
  "sha2 0.10.9",
  "skylander-disc-formats",
  "skylander-rpcs3-control",
  "tempfile",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

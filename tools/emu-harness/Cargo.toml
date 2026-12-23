@@ -24,6 +24,10 @@ libc = "0.2"
 # The push-line predicates of P1's line protocol. The harness's own verbs live
 # here and not there: the shipped crate never names a verb a shipped emulator refuses.
 skylander-rpcs3-control = { path = "../../crates/rpcs3-control" }
+# The pad-script file: its format and its errors, which carry a line number.
+ron = "0.12"
+serde = { workspace = true }
+thiserror = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 tempfile = "3"

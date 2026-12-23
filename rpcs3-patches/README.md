@@ -217,19 +217,41 @@ project's "no silent caps" rule rather than faking coverage.
 
 ## The harness series (dev-only, OpenSpec AZ)
 
-[`harness/`](harness/) is a second series that goes ON TOP of P1-P8: verbs a test uses to hold the emulator still and look at its screen. It never ships. Everything that builds a product emulator ([`apply.sh`](apply.sh), [`rpcs3-patched.yml`](../.github/workflows/rpcs3-patched.yml), [`build-mac.sh`](../.ci-local/build-mac.sh)) globs the top-level `0*.patch` only, and [`release.yml`](../.github/workflows/release.yml) downloads what that workflow published.
+[`harness/`](harness/) is a second series that goes ON TOP of P1-P8: verbs a test uses to hold the emulator still, look at its screen and feed it input. It never ships. Everything that builds a product emulator ([`apply.sh`](apply.sh), [`rpcs3-patched.yml`](../.github/workflows/rpcs3-patched.yml), [`build-mac.sh`](../.ci-local/build-mac.sh)) globs the top-level `0*.patch` only, and [`release.yml`](../.github/workflows/release.yml) downloads what that workflow published.
 
 - **H1** ([`0001`](harness/0001-H1-dev-only-capture-and-control-verbs-over-the-P1-so.patch)): `PAUSE_AT <flip>`, `RESUME`, `SCREENSHOT`, `SAVESTATE`, `RSXCAP` on P1's socket, 2.0's O3 reworked (the patch's message says how). Every one answers P1's `ERR unknown_cmd` unless `SKYLANDER_HARNESS=1` is in the emulator's environment.
+- **H2** ([`0002`](harness/0002-H2-dev-only-frame-locked-pads-over-the-P1-socket-SKY.patch)): `PAD`, `PAD_CLEAR`, `PAD_STATE`, frame-locked input on pads 0 and 1 with readback, 2.0's O4 reworked, behind the same variable. A schedule wins over P6's `BUTTON_PRESS`: from a port's first entry until `PAD_CLEAR` the guest doesn't see P6 on that port (P6 still answers `OK`).
 - **Apply order:** the product's [`apply.sh`](apply.sh) on a clone outside the repo, then [`harness/apply.sh`](harness/apply.sh) on the same clone:
 
   ```bash
   rpcs3-patches/apply.sh         ~/somewhere/rpcs3   # P1-P8
-  rpcs3-patches/harness/apply.sh ~/somewhere/rpcs3   # H1
+  rpcs3-patches/harness/apply.sh ~/somewhere/rpcs3   # H1, H2
   ```
 
   The harness script refuses a target inside any work tree of this repo (`vendor/rpcs3` included), and a HEAD that isn't P8 with P1-P7 under it (compared by patch-id, so an older series under the same subjects is refused too).
 - **Re-exporting:** `git format-patch` into `harness/` from the commit under H1, the series' own CRLF->LF one (one file H1 touches is CRLF upstream).
 - **Wire contract:** the codec in [`verbs.rs`](../tools/emu-harness/src/verbs.rs) and the fake in [`verbs_loopback.rs`](../tools/emu-harness/tests/verbs_loopback.rs), under the same rule as the loopback ([Tests](#tests)).
+
+### Pad scripts
+
+A test writes its presses as a RON file ([`pad.rs`](../tools/emu-harness/src/pad.rs), 2.0's format), a step a line: from a frame offset on, what port 0, port 1 or both hold.
+
+```ron
+(
+    steps: [
+        (at: 0, pads: {0: (left: (x: 128, y: 0)), 1: ()}),
+        (at: 60, pads: {0: (buttons: [South], left: (x: 128, y: 0))}),
+        (at: 64, pads: {0: ()}),
+    ],
+)
+```
+
+- Buttons go by position: `South East North West` (face), `LeftTrigger RightTrigger` (L1, R1), `LeftTrigger2 RightTrigger2` (L2, R2), `Select Start`, `LeftThumb RightThumb` (L3, R3), `DPadUp DPadDown DPadLeft DPadRight`. A pad's printed name (`Cross`) and the PS button are refused.
+- Sticks are a DualShock 3's bytes: 128 centred, x 0 full left, y 0 full up. `()` is a pad at rest.
+- `Client::load_script(script, base)` puts offset 0 on frame `base`: `PAD_CLEAR`, then port 0's `PAD` lines in offset order, then port 1's. Load at a pause, `base` ahead of the counter. An offset that overflows sends nothing, and a refusal part way clears both ports.
+  The clear takes the paused flip too (its reads come after the resume), so a second script loaded at a pause lets go there of what the first one held.
+- A script that doesn't parse or breaks a rule is refused with its line number (for a comma or bracket left out at a line's end, the line of the next token).
+- No committed script walks a real game's menus: those live beside the live test that needs them.
 
 ## License
 
