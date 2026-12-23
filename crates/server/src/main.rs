@@ -98,7 +98,10 @@ fn main() -> Result<()> {
 
     // --- Pick bind address. ---
     let ip = first_non_loopback_ipv4().unwrap_or(Ipv4Addr::LOCALHOST);
-    let bind = SocketAddr::from((ip, cfg.bind_port));
+    // Bound here, ahead of everything that names the port: under `BIND_PORT=0`
+    // only the bound socket knows it. A failure is reported on the server
+    // thread, where the launcher can show it.
+    let (bind, listener) = skylander_server::listen::listen(SocketAddr::from((ip, cfg.bind_port)));
     let key_hex = hex::encode(&cfg.hmac_key);
 
     // --- Phone-facing URL ---
@@ -112,8 +115,7 @@ fn main() -> Result<()> {
     // Earlier cuts tried to publish a custom `skylander-portal.local`
     // hostname via mdns-sd then via Windows's `DnsServiceRegister` — see
     // the `mdns` module doc for why both failed in practice.
-    let (phone_url, used_mdns) =
-        skylander_server::mdns::build_phone_url(ip, cfg.bind_port, &key_hex);
+    let (phone_url, used_mdns) = skylander_server::mdns::build_phone_url(ip, bind.port(), &key_hex);
     if used_mdns {
         info!("phone URL {phone_url}");
     } else {
@@ -121,7 +123,7 @@ fn main() -> Result<()> {
     }
     // Raw-IP form for the PLAN 17.1 connectivity card / 17.4 fallback QR — always
     // the literal IP, even when the QR above uses the `.local` hostname.
-    let raw_ip_url = skylander_server::mdns::raw_ip_url(ip, cfg.bind_port, &key_hex);
+    let raw_ip_url = skylander_server::mdns::raw_ip_url(ip, bind.port(), &key_hex);
 
     // Pre-render the round-QR PNG once — the URL is fixed for the life
     // of the server, so `/api/join-qr.png` is just an `Arc<Vec<u8>>`
@@ -211,7 +213,8 @@ fn main() -> Result<()> {
             // calls this and then returns — the tokio thread exits but
             // egui keeps running and renders the message.
             let report_fatal = |scope: &str, err: &dyn std::fmt::Display| {
-                tracing::error!("{scope}: {err}");
+                // The e2e harness ends its wait on this prefix.
+                tracing::error!("fatal server error: {scope}: {err}");
                 if let Ok(mut st) = status_for_errors.lock() {
                     st.screen = state::LauncherScreen::ServerError {
                         message: format!("{scope}: {err}"),
@@ -336,7 +339,7 @@ fn main() -> Result<()> {
                 // in use, permission denied on a privileged port). Don't
                 // panic — flip the launcher to ServerError so the user
                 // sees the actual reason instead of a closed window.
-                let listener = match tokio::net::TcpListener::bind(bind_addr).await {
+                let listener = match listener.and_then(tokio::net::TcpListener::from_std) {
                     Ok(l) => l,
                     Err(e) => {
                         report_fatal(&format!("bind {bind_addr}"), &e);
