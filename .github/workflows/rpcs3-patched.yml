@@ -98,7 +98,7 @@ jobs:
   build-windows:
     name: patched RPCS3 (Windows)
     if: github.event_name == 'workflow_dispatch' && inputs.full_build && (inputs.targets == 'both' || inputs.targets == 'windows')
-    runs-on: windows-2025   # upstream uses windows-2025-vs2026; adjust if the v143/msvc2022 toolset mismatches Qt
+    runs-on: windows-2025   # the VS2026 image since 2026-06, as upstream's windows-2025-vs2026
     permissions:
       contents: write   # publish the trimmed bin/ as the rpcs3-patched-<pin> prerelease
     defaults:
@@ -112,10 +112,10 @@ jobs:
       # must move with the pin. The guard step below fails the job in seconds if
       # they drift. (2026-09-20: 19.1.7 vs the pin's 22.1.8 cost a ~30min build,
       # dying in JITLLVM.cpp on a setTargetTriple overload that only exists in 22.)
-      QT_VER: '6.11.2'
+      QT_VER: '6.12.1'
       QT_VER_MSVC: 'msvc2022'
-      QT_DATE: '202608131017'
-      LLVM_VER: '22.1.8'
+      QT_DATE: '202611180427'
+      LLVM_VER: '23.1.6'
       VULKAN_VER: '1.4.341.1'
       VULKAN_SDK_SHA: 'bcf2d75aa9556889ab974858666e20b3655b6055a0db704ccb47279ff33b5bfe'
       CCACHE_SHA: '859141059ac950e1e8cd042c66f842f26b9e3a62a1669a69fe6ba180cb58bbdf'
@@ -128,6 +128,9 @@ jobs:
       # own `./dependency_cache`. (Was `./vendor/rpcs3/dependency_cache`, which
       # doubled to vendor/rpcs3/vendor/rpcs3/... from that cwd and broke `mkdir`.)
       DEPS_CACHE_DIR: ./dependency_cache
+      # Upstream's Windows_Build builds the unit tests in a job of their own and
+      # leaves them out of this one; we ship only the emulator. Not guard-checked.
+      SKIP_RPCS3_TEST: 'true'
     steps:
       - name: Checkout (recursive — full build needs 3rdparty)
         uses: actions/checkout@v4
