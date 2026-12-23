@@ -324,20 +324,22 @@ async fn a_fifth_drop_reconnects_as_fast_as_the_first() {
 #[ignore = "requires chromedriver + built phone SPA"]
 async fn a_socket_shut_before_welcome_keeps_the_backoff_climbing() {
     let (server, phone) = phone_on_the_portal().await;
-    // The page's next two sockets close as they open, ahead of any message.
+    // The page's next two sockets to open close at once, ahead of any message.
     phone
         .client
         .execute(
             "window.__sockets = [];
-             let shut = 2;
+             window.__shut = 0;
              window.WebSocket = class extends WebSocket {
                  constructor(url) {
                      super(url);
                      window.__sockets.push(performance.now());
-                     if (shut > 0) {
-                         shut--;
-                         this.addEventListener('open', () => this.close());
-                     }
+                     this.addEventListener('open', () => {
+                         if (window.__shut < 2) {
+                             window.__shut++;
+                             this.close();
+                         }
+                     });
                  }
              };",
             vec![],
@@ -345,23 +347,32 @@ async fn a_socket_shut_before_welcome_keeps_the_backoff_climbing() {
         .await
         .unwrap();
 
-    drop_link(&server, &phone).await;
+    // Back up before the first retry: one the server refuses never opens, and
+    // climbs whatever a socket's open does.
+    set_phone_link(&server.url, false).await.unwrap();
+    phone
+        .wait_for(Locator::Css(".status-dot[aria-label=disconnected]"), BACK)
+        .await
+        .expect("the phone never noticed the drop");
     set_phone_link(&server.url, true).await.unwrap();
-    let sockets = || async {
+    let seen = || async {
         let v = phone
             .client
-            .execute("return window.__sockets;", vec![])
+            .execute("return [window.__shut, window.__sockets];", vec![])
             .await
             .unwrap();
-        serde_json::from_value::<Vec<f64>>(v).unwrap()
+        serde_json::from_value::<(u32, Vec<f64>)>(v).unwrap()
     };
     phone
-        .wait_until(BACK, || async { sockets().await.len() >= 3 })
+        .wait_until(BACK, || async {
+            let (shut, sockets) = seen().await;
+            shut == 2 && sockets.len() >= 3
+        })
         .await
-        .expect("never made a third socket");
+        .expect("never tried again after two shut sockets");
 
-    let at = sockets().await;
-    let gaps = [at[1] - at[0], at[2] - at[1]];
+    let (_, at) = seen().await;
+    let gaps: Vec<f64> = at.windows(2).map(|w| w[1] - w[0]).collect();
     println!("gaps between sockets: {gaps:?} ms");
     assert!(gaps[0] > 1800.0, "no climb after one shut socket: {gaps:?}");
     assert!(
