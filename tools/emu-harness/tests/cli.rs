@@ -192,3 +192,56 @@ fn boot_holds_until_stdin_closes_or_an_interrupt_and_then_checks() {
         gone(pid);
     }
 }
+
+/// Ignoring it would leave SIGKILL as the only way out of a stuck boot, and
+/// that skips the check of the real folders.
+#[test]
+fn an_interrupt_while_the_emulator_is_still_coming_up_ends_the_boot_and_checks() {
+    if another_rpcs3_is_running() {
+        return;
+    }
+    let world = World::new();
+    let touched = world.root.join("user").join("touched");
+    // Changes a real folder, then never opens its socket.
+    world.stand_in(
+        "rpcs3",
+        &format!(
+            "echo x > '{}'\necho x > '{}'\nexec sleep 60",
+            world.real.config_dir().join("added").display(),
+            touched.display()
+        ),
+    );
+    let mut child = cli(&world)
+        .arg("boot")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !touched.exists() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the stand-in never ran");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = world.emulator_pid();
+    // SAFETY: the process this test just started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            gone(pid);
+            panic!("the interrupt was ignored");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let Output { status, stderr, .. } = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&stderr);
+    assert!(!status.success());
+    assert!(text.contains("interrupted before"), "{text}");
+    assert!(text.contains("added "), "{text}");
+    gone(pid);
+}

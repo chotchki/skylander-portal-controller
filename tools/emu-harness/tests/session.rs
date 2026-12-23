@@ -7,6 +7,7 @@ mod common;
 
 use std::io::Read;
 use std::net::TcpListener;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -311,6 +312,7 @@ fn outputs_never_land_in_a_work_tree_or_the_real_folders() {
     for (out_root, want) in [
         (inside.clone(), "git work tree"),
         (world.real.config_dir().join("out"), "overlaps the real"),
+        (world.root.join("dump/out"), "overlaps the dump"),
     ] {
         let opts = BootOptions {
             out_root: out_root.clone(),
@@ -438,14 +440,23 @@ fn interrupting_the_harness_process_stops_the_emulator() {
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGKILL] {
         let tmp = tempfile::tempdir().unwrap();
         let said = tmp.path().join("said");
-        let mut harness = Command::new(std::env::current_exe().unwrap())
+        let mut harness = Command::new(std::env::current_exe().unwrap());
+        harness
             .args(["--exact", "holds_a_session_to_be_killed", "--ignored"])
             .env(ROOT_KEY, &said)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        // A suite started in the background of a script inherits SIGINT ignored
+        // and hands that down, so the signal would do nothing here.
+        // SAFETY: signal(2) is async-signal-safe and the closure does no more.
+        unsafe {
+            harness.pre_exec(move || {
+                libc::signal(signal, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let mut harness = harness.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         let text = loop {
             match std::fs::read_to_string(&said) {
@@ -471,10 +482,22 @@ fn interrupting_the_harness_process_stops_the_emulator() {
         assert!(alive(pid));
         // SAFETY: the process this test just started.
         unsafe { libc::kill(harness.id() as i32, signal) };
-        let status = harness.wait().unwrap();
-        assert!(!status.success());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = harness.try_wait().unwrap() {
+                break Some(status);
+            }
+            if Instant::now() > deadline {
+                let _ = harness.kill();
+                let _ = harness.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         gone(pid);
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(run);
+        // Died of this signal, so no destructor ran.
+        assert_eq!(status.and_then(|s| s.signal()), Some(signal));
     }
 }

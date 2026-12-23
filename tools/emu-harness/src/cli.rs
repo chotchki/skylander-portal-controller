@@ -109,7 +109,9 @@ fn boot(root: &std::path::Path, mut rest: &[&str]) -> Result<()> {
         }
     }
     let home = HarnessHome::open(root)?;
-    // Before the boot, so a Ctrl-C from here on still ends the session.
+    // Before the boot, so an interrupt from here on ends the wait for the
+    // emulator or the session, and the real folders are still compared.
+    opts.cancel = Some(&INTERRUPTED);
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: the handler only stores to an atomic.
         unsafe {

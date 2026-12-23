@@ -15,7 +15,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -60,6 +60,8 @@ pub struct BootOptions {
     pub ready_timeout: Duration,
     /// The wait ends sooner when RPCS3's log hasn't grown for this long.
     pub stall: Duration,
+    /// The wait ends as soon as this reads true (a signal handler's flag).
+    pub cancel: Option<&'static AtomicBool>,
 }
 
 impl BootOptions {
@@ -73,6 +75,7 @@ impl BootOptions {
             // A cold home compiles the game's modules before the portal opens.
             ready_timeout: Duration::from_secs(900),
             stall: Duration::from_secs(180),
+            cancel: None,
         }
     }
 }
@@ -120,6 +123,13 @@ pub fn boot(home: &HarnessHome, real: &RealRpcs3, opts: &BootOptions) -> Result<
     home.refuse_running_emulator()?;
     let out_root = outside_checkout(&opts.out_root)?;
     real.refuse_overlap(&out_root)?;
+    if overlaps(&out_root, home.dump()) {
+        bail!(
+            "refusing {}: it overlaps the dump {}, which is only read",
+            out_root.display(),
+            home.dump().display()
+        );
+    }
 
     let mut watched = real.dirs().to_vec();
     if !watched
@@ -151,7 +161,10 @@ pub fn boot(home: &HarnessHome, real: &RealRpcs3, opts: &BootOptions) -> Result<
             _lock: lock,
         }),
         Err(e) => {
-            let diff = before.diff(&before.again()?);
+            let after = before
+                .again()
+                .with_context(|| format!("{e:#}\nand the real folders can't be listed again"))?;
+            let diff = before.diff(&after);
             if diff.is_empty() {
                 Err(e)
             } else {
@@ -212,6 +225,7 @@ fn start(
             home.root().display()
         );
     }
+    real.refuse_overlap(&run_dir)?;
     let socket = run_dir.join("p1.sock");
     if socket.as_os_str().len() > MAX_SOCKET_PATH {
         bail!(
@@ -262,7 +276,7 @@ fn start(
         // RPCS3 rewrites it at start; a stale one would pass for this boot's.
         let _ = std::fs::remove_file(home.log());
         let mut emulator = Emulator::spawn(&spec)?;
-        emulator.wait_ready(&socket, &home.log(), opts.ready_timeout, opts.stall)?;
+        emulator.wait_ready(&socket, &home.log(), opts)?;
         std::fs::write(
             home.root().join(SESSION),
             format!("socket={}\nout={}\n", socket.display(), out_dir.display()),
@@ -548,14 +562,10 @@ impl Emulator {
     }
 
     /// Waits for P1's socket to take a connection, failing as soon as the
-    /// process exits, when the log stops growing for `stall` and at `timeout`.
-    fn wait_ready(
-        &mut self,
-        socket: &Path,
-        log: &Path,
-        timeout: Duration,
-        stall: Duration,
-    ) -> Result<()> {
+    /// process exits, on `cancel`, when the log stops growing for `stall` and at
+    /// `ready_timeout`.
+    fn wait_ready(&mut self, socket: &Path, log: &Path, opts: &BootOptions) -> Result<()> {
+        let (timeout, stall) = (opts.ready_timeout, opts.stall);
         let deadline = Instant::now() + timeout;
         let (mut len, mut moved) = (0, Instant::now());
         loop {
@@ -567,6 +577,9 @@ impl Emulator {
             }
             if UnixStream::connect(socket).is_ok() {
                 return Ok(());
+            }
+            if opts.cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                bail!("interrupted before the emulator's socket opened");
             }
             let now = std::fs::metadata(log).map_or(0, |m| m.len());
             if now != len {
@@ -727,4 +740,45 @@ pub fn running(home: &HarnessHome) -> Result<(PathBuf, PathBuf)> {
             .with_context(|| format!("{} has no {key} line", path.display()))
     };
     Ok((field("socket=")?, field("out=")?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checked on the spec, not on a child: a child only shows a removal when
+    /// the key was in the environment to begin with.
+    #[test]
+    fn the_launch_sets_and_removes_what_keeps_a_run_in_its_home_and_hidden() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = crate::home::tests::made(&root);
+        let run = root.join("run");
+        for gate_off in [false, true] {
+            let spec = spec(
+                Path::new("/x/rpcs3"),
+                &home,
+                &run,
+                &run.join("p1.sock"),
+                None,
+                gate_off,
+            );
+            let mut run_slash = run.clone().into_os_string();
+            run_slash.push("/");
+            let want: [(&str, Option<OsString>); 9] = [
+                ("HOME", Some(home.root().into())),
+                ("TMPDIR", Some(run_slash)),
+                ("SKYLANDER_HARNESS", (!gate_off).then(|| "1".into())),
+                ("SKYLANDER_BORDERLESS", Some("1".into())),
+                ("SKYLANDER_SURFACE_2X", None),
+                ("RPCS3_CONFIG_DIR", None),
+                ("XDG_CONFIG_HOME", None),
+                ("XDG_CACHE_HOME", None),
+                ("XDG_SESSION_TYPE", None),
+            ];
+            assert_eq!(spec.env, want.map(|(k, v)| (OsString::from(k), v)));
+            // Moving the socket through the env would leave the probe behind.
+            assert_eq!(spec.ipc_path, run.join("p1.sock"));
+        }
+    }
 }

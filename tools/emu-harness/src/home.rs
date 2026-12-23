@@ -191,9 +191,11 @@ impl HarnessHome {
     }
 
     /// The isolation checks again, for a launch: no link on the way to the
-    /// virtual disks, nothing that moves them, no overlap with the real folders.
+    /// virtual disks, nothing that moves them, no overlap with the real folders,
+    /// and no config that RPCS3 would lay over the harness's.
     pub fn check_isolated(&self, real: &RealRpcs3) -> Result<()> {
         refuse_links(&self.root)?;
+        self.refuse_config_overrides()?;
         real.refuse_overlap(&self.root)?;
         for dir in [self.config_dir(), self.cache_dir()] {
             real.refuse_overlap(&physical(&dir)?)?;
@@ -206,6 +208,28 @@ impl HarnessHome {
     /// harness still shows.
     pub fn refuse_running_emulator(&self) -> Result<()> {
         refuse_running_emulator(&self.root)
+    }
+
+    /// Refuses the files RPCS3 applies after `config.yml` at a boot
+    /// (`System.cpp` at the pin): one beside the executable, one per title, and
+    /// the downloaded database. Any of them could turn audio back on.
+    fn refuse_config_overrides(&self) -> Result<()> {
+        let mut beside_eboot = self.eboot().into_os_string();
+        beside_eboot.push(".yml");
+        let config = self.config_dir();
+        for path in [
+            PathBuf::from(beside_eboot),
+            config.join(format!("custom_configs/config_{}.yml", self.title_id)),
+            config.join("GuiConfigs/config_database.dat"),
+        ] {
+            if path.symlink_metadata().is_ok() {
+                bail!(
+                    "refusing {}: RPCS3 would apply it over the harness's silent config",
+                    path.display()
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Writes the config files from the templates. Done at init and before every
@@ -241,9 +265,6 @@ impl HarnessHome {
 /// config files are rewritten every time. hdd0 and hdd1 are left as RPCS3 or a
 /// savestate load left them.
 pub fn init(root: &Path, real: &RealRpcs3, opts: &InitOptions) -> Result<HarnessHome> {
-    if cfg!(not(unix)) {
-        bail!("the harness is Unix only");
-    }
     let root = outside_checkout(root)?;
     real.refuse_overlap(&root)?;
     let dump = physical(&opts.dump)?;
@@ -544,7 +565,7 @@ impl HomeLock {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::os::unix::fs::symlink;
 
     use skylander_disc_formats::sfo::builder::SfoBuilder;
@@ -591,6 +612,19 @@ mod tests {
         fn refusal(&self, at: &Path) -> String {
             format!("{:#}", self.init(at).unwrap_err())
         }
+    }
+
+    /// A home built under `root`, for another module's test.
+    pub(crate) fn made(root: &Path) -> HarnessHome {
+        let real = RealRpcs3::under(&root.join("user"));
+        write(&real.config.join("dev_flash/sys/a.sprx"), "flash").unwrap();
+        make_dump(&root.join("dump"), "BLUS00001");
+        let opts = InitOptions {
+            dump: root.join("dump"),
+            firmware_from: real.config.clone(),
+            gdb_port: 2399,
+        };
+        init(&root.join("home"), &real, &opts).unwrap()
     }
 
     fn make_dump(dir: &Path, title_id: &str) {
@@ -759,6 +793,25 @@ mod tests {
         fs::write(home.config_dir().join("vfs.yml"), "x").unwrap();
         let err = format!("{:#}", home.check_isolated(&fx.real).unwrap_err());
         assert!(err.contains("vfs.yml"), "{err}");
+    }
+
+    #[test]
+    fn a_config_rpcs3_would_lay_over_the_harnesss_is_refused() {
+        let fx = Fixture::new();
+        let home = fx.init(&fx.root.join("home")).unwrap();
+        for over in [
+            fx.root.join("dump/PS3_GAME/USRDIR/EBOOT.BIN.yml"),
+            home.config_dir()
+                .join("custom_configs/config_BLUS00001.yml"),
+            home.config_dir().join("GuiConfigs/config_database.dat"),
+        ] {
+            home.check_isolated(&fx.real).unwrap();
+            write(&over, "Audio:\n  Renderer: Cubeb\n").unwrap();
+            let err = format!("{:#}", home.check_isolated(&fx.real).unwrap_err());
+            assert!(err.contains(&over.display().to_string()), "{err}");
+            assert!(err.contains("silent config"), "{err}");
+            fs::remove_file(&over).unwrap();
+        }
     }
 
     #[test]
