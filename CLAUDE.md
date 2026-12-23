@@ -38,7 +38,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
   - `crates/server/` — the binary: Axum + eframe + driver worker + config + logging. `dev-tools` feature on by default.
 - Separate from the workspace: `phone/` is a Leptos CSR crate that builds to WASM via trunk. Server's `tower_http::services::ServeDir` serves `phone/dist/`.
 - Dev tooling, built into nothing: [`tools/lanes/`](tools/lanes/) is the shell scripts that run an OpenSpec box as an unattended lane (the lane, its gate, a review, the landing); [`docs/dev/lanes.md`](docs/dev/lanes.md) owns it.
-- [`tools/emu-harness/`](tools/emu-harness/) — the dev-only test harness's Rust side (OpenSpec AZ): the verbs of the [`rpcs3-patches/harness/`](rpcs3-patches/harness/) series, a client and a fake that pins the wire. A workspace member outside `default-members`, Unix only (empty on Windows), linked by nothing that ships.
+- [`tools/emu-harness/`](tools/emu-harness/) — the dev-only test harness's Rust side (OpenSpec AZ): the verbs of the [`rpcs3-patches/harness/`](rpcs3-patches/harness/) series, a client, the pad-script format and a fake that pins the wire. A workspace member outside `default-members`, Unix only (empty on Windows), linked by nothing that ships.
 - Threading: main OS thread owns eframe. Dedicated background thread hosts the tokio multi-thread runtime (Axum + driver worker).
 - Driver worker: single tokio task drains `mpsc<DriverJob>`; each load/clear runs inside `spawn_blocking`. Portal state lives in `Arc<Mutex<[SlotState; 8]>>`; changes broadcast through `broadcast::Sender<Event>`.
 - Phone is a dumb client. REST for commands (return 202), WS for state (snapshot on connect, `SlotChanged` per event).

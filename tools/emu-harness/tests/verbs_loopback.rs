@@ -1,12 +1,15 @@
-//! H1's verbs against an in-process fake of P1's listener with the harness series
-//! in it (`rpcs3-patches/harness/0001`, `sky_harness_handle`): same checks in the
-//! same order, same reply strings, same gate. It pins the wire, not the C++.
+//! The harness verbs against an in-process fake of P1's listener with the harness
+//! series in it (`rpcs3-patches/harness/`, `sky_harness_handle` and
+//! `sky_harness_pad_handle`): same checks in the same order, same reply strings,
+//! same gate. It pins the wire, not the C++.
 //!
-//! The fake's clock is `STATE`: each one asked while running is one more flip.
+//! The fake's clock is `STATE`: each one asked while running is one more flip,
+//! in which its guest reads pads 0 and 1 once each.
 //! What it writes for a screenshot, a capture or a savestate is made-up text.
 
 #![cfg(unix)]
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -15,20 +18,43 @@ use std::thread;
 use std::time::Duration;
 
 use skylander_emu_harness::client::Client;
-use skylander_emu_harness::verbs::{Refusal, Reply, ReplyError, Verb};
+use skylander_emu_harness::pad::{Ds3Pad, InputScript, Stick};
+use skylander_emu_harness::verbs::{PadRead, Refusal, Reply, ReplyError, Verb};
 use skylander_rpcs3_control::ipc::IpcPortalDriver;
 
 const SHOT: &[u8] = b"made-up screenshot bytes\n";
 const STATE_BYTES: &[u8] = b"made-up savestate bytes\n";
 const CAPTURE: &[u8] = b"made-up capture bytes\n";
 
-const VERBS: [Verb; 5] = [
+const VERBS: [Verb; 8] = [
     Verb::PauseAt(500),
     Verb::Resume,
     Verb::RsxCap,
     Verb::Screenshot,
     Verb::SaveState,
+    Verb::Pad {
+        port: 0,
+        flip: 500,
+        pad: Ds3Pad::REST,
+    },
+    Verb::PadClear,
+    Verb::PadState {
+        port: 0,
+        flip: None,
+    },
 ];
+
+const PAD_HISTORY: u64 = 4096;
+const PAD_MAX_ENTRIES: usize = 1 << 16;
+
+/// One port of `g_harness_pad`.
+#[derive(Default)]
+struct Port {
+    schedule: BTreeMap<u64, Ds3Pad>,
+    /// By `flip % 4096`: the flip and what its one read got.
+    history: BTreeMap<u64, (u64, Ds3Pad)>,
+    last_flip: Option<u64>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -52,6 +78,9 @@ struct Emu {
     presents: bool,
     /// The emulator's data folder.
     dir: PathBuf,
+    pads: [Port; 2],
+    /// Every request line that reached the harness verbs' gate.
+    received: Vec<String>,
 }
 
 impl Emu {
@@ -70,6 +99,18 @@ impl Emu {
             self.status = Status::Paused;
         }
         self.frames += 1;
+        for port in &mut self.pads {
+            // With no entry at or before this flip it's the host's input: nobody
+            // is at the fake's.
+            let pad = port
+                .schedule
+                .range(..=self.frames)
+                .next_back()
+                .map_or(Ds3Pad::REST, |(_, pad)| *pad);
+            port.history
+                .insert(self.frames % PAD_HISTORY, (self.frames, pad));
+            port.last_flip = Some(self.frames);
+        }
         if self.pause_at != 0 && self.frames >= self.pause_at {
             if self.frames == self.pause_at {
                 self.status = Status::Paused;
@@ -84,6 +125,104 @@ impl Emu {
             return None;
         }
         arg.parse().ok()
+    }
+
+    /// `sky_parse_num`.
+    fn parse_num(arg: &str, base: u32, digits: usize, max: u32) -> Option<u32> {
+        if arg.is_empty() || arg.len() > digits || !arg.chars().all(|c| c.is_digit(base)) {
+            return None;
+        }
+        u32::from_str_radix(arg, base).ok().filter(|v| *v <= max)
+    }
+
+    /// `sky_harness_pad_handle`; `None` for a word that isn't one of its verbs.
+    fn pad(&mut self, cmd: &str, arg: &str) -> Option<String> {
+        let words: Vec<&str> = arg.split(' ').collect();
+        let reply = match cmd {
+            "PAD" => self
+                .pad_set(&words)
+                .map_or_else(|reason| format!("ERR {reason}"), |()| "OK".into()),
+            "PAD_CLEAR" => {
+                if !arg.is_empty() {
+                    "ERR bad_args".into()
+                } else {
+                    for port in &mut self.pads {
+                        port.schedule.clear();
+                    }
+                    "OK".into()
+                }
+            }
+            "PAD_STATE" => self
+                .pad_state(if arg.is_empty() { &[] } else { &words })
+                .unwrap_or_else(|reason| format!("ERR {reason}")),
+            _ => return None,
+        };
+        Some(reply)
+    }
+
+    fn pad_set(&mut self, w: &[&str]) -> Result<(), &'static str> {
+        if w.len() != 8 {
+            return Err("bad_args");
+        }
+        let port = Self::parse_num(w[0], 10, 1, 1).ok_or("bad_port")?;
+        let flip = Self::parse_flip(w[1])
+            .filter(|f| *f != 0)
+            .ok_or("bad_flip")?;
+        let word = |s| Self::parse_num(s, 16, 4, 0xff).map(|v| v as u8);
+        let (Some(digital1), Some(digital2)) = (word(w[2]), word(w[3])) else {
+            return Err("bad_button");
+        };
+        let axis = |s| {
+            Self::parse_num(s, 10, 3, 255)
+                .map(|v| v as u8)
+                .ok_or("bad_axis")
+        };
+        let pad = Ds3Pad {
+            digital1,
+            digital2,
+            left: Stick {
+                x: axis(w[4])?,
+                y: axis(w[5])?,
+            },
+            right: Stick {
+                x: axis(w[6])?,
+                y: axis(w[7])?,
+            },
+        };
+        if !self.renderer {
+            return Err("no_renderer");
+        }
+        // This flip's reads may have happened, so it's past too.
+        if flip <= self.frames {
+            return Err("past");
+        }
+        let schedule = &mut self.pads[port as usize].schedule;
+        if !schedule.contains_key(&flip) && schedule.len() >= PAD_MAX_ENTRIES {
+            return Err("full");
+        }
+        schedule.insert(flip, pad);
+        Ok(())
+    }
+
+    fn pad_state(&self, w: &[&str]) -> Result<String, &'static str> {
+        if w.is_empty() || w.len() > 2 {
+            return Err("bad_args");
+        }
+        let port = &self.pads[Self::parse_num(w[0], 10, 1, 1).ok_or("bad_port")? as usize];
+        let flip = match w.get(1) {
+            Some(arg) => Some(Self::parse_flip(arg).ok_or("bad_flip")?),
+            None => port.last_flip,
+        };
+        let flip = flip.ok_or("no_read")?;
+        let (_, pad) = port
+            .history
+            .get(&(flip % PAD_HISTORY))
+            .filter(|(at, _)| *at == flip)
+            .ok_or("no_read")?;
+        Ok(format!(
+            "OK flip={flip} reads=1 differ=0 d1={:02x} d2={:02x} lx={} ly={} rx={} ry={}",
+            pad.digital1, pad.digital2, pad.left.x, pad.left.y, pad.right.x, pad.right.y
+        ))
     }
 
     /// `sky_harness_handle`; `None` for a word that isn't one of its verbs.
@@ -141,6 +280,8 @@ impl Emu {
                     self.frames = 2;
                     self.pause_at = 0;
                     self.capture_asked = false;
+                    // A new emulation session drops the schedules and the reads.
+                    self.pads = Default::default();
                     "OK".into()
                 }
             }
@@ -166,7 +307,12 @@ impl Emu {
                 self.frames
             );
         }
-        match self.gate.then(|| self.harness(cmd, arg)).flatten() {
+        self.received.push(line.to_owned());
+        match self
+            .gate
+            .then(|| self.harness(cmd, arg).or_else(|| self.pad(cmd, arg)))
+            .flatten()
+        {
             Some(reply) => reply,
             None => "ERR unknown_cmd".into(),
         }
@@ -193,6 +339,8 @@ impl Fake {
             shot_pending: false,
             presents: true,
             dir: dir.path().to_path_buf(),
+            pads: Default::default(),
+            received: Vec::new(),
         }));
         let socket = dir.path().join("ipc.sock");
         let shared = Arc::clone(&emu);
@@ -324,7 +472,18 @@ fn a_savestate_writes_its_file_and_holds_the_reboot() {
 #[test]
 fn every_refusal_reaches_the_client() {
     type Setup = fn(&mut Emu);
-    let cases: [(Verb, Refusal, Setup); 10] = [
+    fn pad(port: u8, flip: u64) -> Verb {
+        Verb::Pad {
+            port,
+            flip,
+            pad: Ds3Pad::REST,
+        }
+    }
+    const STATE_0: Verb = Verb::PadState {
+        port: 0,
+        flip: None,
+    };
+    let cases: [(Verb, Refusal, Setup); 19] = [
         (Verb::PauseAt(0), Refusal::BadFlip, |_| {}),
         (Verb::PauseAt(500), Refusal::NoRenderer, |e| {
             e.renderer = false
@@ -342,7 +501,67 @@ fn every_refusal_reaches_the_client() {
         (Verb::SaveState, Refusal::NotRunning, |e| {
             e.status = Status::Stopped
         }),
+        (pad(2, 500), Refusal::BadPort, |_| {}),
+        (pad(0, 0), Refusal::BadFlip, |_| {}),
+        (pad(0, 500), Refusal::NoRenderer, |e| e.renderer = false),
+        // Behind the counter, and at it.
+        (pad(0, 99), Refusal::Past, |_| {}),
+        (pad(1, 100), Refusal::Past, |_| {}),
+        (pad(0, 1_000_000), Refusal::Full, |e| {
+            e.pads[0].schedule = (1..=PAD_MAX_ENTRIES as u64)
+                .map(|f| (f, Ds3Pad::REST))
+                .collect();
+        }),
+        (
+            Verb::PadState {
+                port: 2,
+                flip: None,
+            },
+            Refusal::BadPort,
+            |_| {},
+        ),
+        (
+            Verb::PadState {
+                port: 0,
+                flip: Some(u64::MAX),
+            },
+            Refusal::BadFlip,
+            |_| {},
+        ),
+        // The guest hasn't read anything yet.
+        (STATE_0, Refusal::NoRead, |_| {}),
     ];
+    // What the codec can't send: a word too wide, a missing or an extra field.
+    let raw = [
+        (Verb::PadClear, Refusal::BadArgs, "PAD_CLEAR 0"),
+        (pad(0, 500), Refusal::BadArgs, "PAD 0 500 00 00 128 128 128"),
+        (
+            pad(0, 500),
+            Refusal::BadButton,
+            "PAD 0 500 100 00 128 128 128 128",
+        ),
+        (
+            pad(0, 500),
+            Refusal::BadButton,
+            "PAD 0 500 00 0g 128 128 128 128",
+        ),
+        (
+            pad(0, 500),
+            Refusal::BadAxis,
+            "PAD 0 500 00 00 128 128 128 256",
+        ),
+        (STATE_0, Refusal::BadArgs, "PAD_STATE"),
+        (STATE_0, Refusal::BadArgs, "PAD_STATE 0 1 2"),
+    ];
+    for (verb, expected, line) in raw {
+        let fake = Fake::start(true);
+        assert!(verb.refusals().contains(&expected), "{line}");
+        assert_eq!(
+            ask(&fake.socket, line),
+            format!("ERR {}", expected.wire()),
+            "{line}"
+        );
+    }
     for (verb, expected, setup) in cases {
         let fake = Fake::start(true);
         fake.set(setup);
@@ -354,7 +573,9 @@ fn every_refusal_reaches_the_client() {
             assert!(
                 cases
                     .iter()
-                    .any(|(v, got, _)| v.name() == verb.name() && got == r),
+                    .map(|(v, got, _)| (v, got))
+                    .chain(raw.iter().map(|(v, got, _)| (v, got)))
+                    .any(|(v, got)| v.name() == verb.name() && got == r),
                 "{verb:?} {r:?}"
             );
         }
@@ -401,6 +622,179 @@ fn without_the_variable_every_verb_is_unknown_cmd() {
             .unwrap()
             .all(|e| e.unwrap().file_name() == "ipc.sock")
     );
+}
+
+// A made-up sequence.
+const SCRIPT: &str = "(steps: [
+    (at: 0, pads: {0: (left: (x: 10, y: 20), right: (x: 30, y: 40)), 1: ()}),
+    (at: 2, pads: {1: (buttons: [South, Start])}),
+    (at: 3, pads: {0: (buttons: [DPadLeft])}),
+])";
+
+/// Ask `STATE` until the fake's counter is at `flip`.
+fn run_to(fake: &Fake, flip: u64) {
+    for _ in 0..100 {
+        if fake.state().1 >= flip {
+            return;
+        }
+    }
+    panic!("the fake never reached {flip}");
+}
+
+fn read(client: &Client, port: u8, flip: u64) -> PadRead {
+    match client
+        .send(Verb::PadState {
+            port,
+            flip: Some(flip),
+        })
+        .unwrap()
+    {
+        Reply::PadRead(read) => read,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn holds(digital1: u8, digital2: u8, left: (u8, u8), right: (u8, u8)) -> Ds3Pad {
+    Ds3Pad {
+        digital1,
+        digital2,
+        left: Stick {
+            x: left.0,
+            y: left.1,
+        },
+        right: Stick {
+            x: right.0,
+            y: right.1,
+        },
+    }
+}
+
+#[test]
+fn a_loaded_script_reads_back_frame_by_frame_and_clears() {
+    let fake = Fake::start(true);
+    let client = fake.client();
+    let script = InputScript::from_ron(SCRIPT).unwrap();
+    assert_eq!(client.send(Verb::PauseAt(102)).unwrap(), Reply::Done);
+    run_to(&fake, 102);
+    fake.set(|e| e.received.clear());
+
+    assert_eq!(client.load_script(&script, 103).unwrap(), 4);
+    fake.set(|e| {
+        assert_eq!(
+            e.received,
+            [
+                "PAD_CLEAR",
+                "PAD 0 103 00 00 10 20 30 40",
+                "PAD 0 106 80 00 128 128 128 128",
+                "PAD 1 103 00 00 128 128 128 128",
+                "PAD 1 105 08 40 128 128 128 128",
+            ]
+        );
+    });
+
+    assert_eq!(client.send(Verb::Resume).unwrap(), Reply::Done);
+    run_to(&fake, 108);
+
+    let first = holds(0, 0, (10, 20), (30, 40));
+    let left = holds(0x80, 0, (128, 128), (128, 128));
+    let pressed = holds(0x08, 0x40, (128, 128), (128, 128));
+    // Flip 102 came before the script: the host's input.
+    for (flip, port0, port1) in [
+        (102, Ds3Pad::REST, Ds3Pad::REST),
+        (103, first, Ds3Pad::REST),
+        (104, first, Ds3Pad::REST),
+        (105, first, pressed),
+        (106, left, pressed),
+        (108, left, pressed),
+    ] {
+        assert_eq!(read(&client, 0, flip).pad, port0, "port 0 at {flip}");
+        assert_eq!(read(&client, 1, flip).pad, port1, "port 1 at {flip}");
+    }
+    let last = client
+        .send(Verb::PadState {
+            port: 0,
+            flip: None,
+        })
+        .unwrap();
+    assert_eq!(
+        last,
+        Reply::PadRead(PadRead {
+            flip: 108,
+            reads: 1,
+            differ: 0,
+            pad: left
+        })
+    );
+
+    assert_eq!(client.send(Verb::PadClear).unwrap(), Reply::Done);
+    run_to(&fake, 109);
+    assert_eq!(read(&client, 0, 109).pad, Ds3Pad::REST);
+    assert_eq!(read(&client, 1, 109).pad, Ds3Pad::REST);
+    // What was read before the clear stays readable.
+    assert_eq!(read(&client, 0, 108).pad, left);
+}
+
+#[test]
+fn an_entry_on_the_next_flip_is_in_and_one_on_this_flip_is_past() {
+    let fake = Fake::start(true);
+    let client = fake.client();
+    let at = |flip| Verb::Pad {
+        port: 1,
+        flip,
+        pad: holds(1, 2, (3, 4), (5, 6)),
+    };
+    assert_eq!(refusal(client.send(at(100))), Refusal::Past);
+    assert_eq!(client.send(at(101)).unwrap(), Reply::Done);
+    run_to(&fake, 101);
+    assert_eq!(read(&client, 1, 101).pad, holds(1, 2, (3, 4), (5, 6)));
+    assert_eq!(read(&client, 0, 101).pad, Ds3Pad::REST);
+}
+
+#[test]
+fn a_load_refused_part_way_leaves_nothing_scheduled() {
+    let fake = Fake::start(true);
+    let client = fake.client();
+    // Port 0's entries are ahead of the counter; port 1's first one is at it.
+    let script = InputScript::from_ron(
+        "(steps: [(at: 5, pads: {0: (buttons: [North])}), (at: 0, pads: {1: ()})])",
+    )
+    .unwrap();
+    let error = client.load_script(&script, 100).unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<ReplyError>()
+            .and_then(ReplyError::refusal),
+        Some(Refusal::Past),
+        "{error:#}"
+    );
+    assert!(format!("{error:#}").contains("PAD 1 100"), "{error:#}");
+    fake.set(|e| assert!(e.pads.iter().all(|p| p.schedule.is_empty())));
+}
+
+#[test]
+fn a_script_that_overflows_sends_nothing() {
+    let fake = Fake::start(true);
+    let script =
+        InputScript::from_ron("(steps: [(at: 18446744073709551615, pads: {0: ()})])").unwrap();
+    let error = fake.client().load_script(&script, 101).unwrap_err();
+    assert!(error.to_string().contains("offset"), "{error:#}");
+    fake.set(|e| assert!(e.received.is_empty(), "{:?}", e.received));
+}
+
+#[test]
+fn a_savestate_drops_the_schedules_and_the_reads() {
+    let fake = Fake::start(true);
+    let client = fake.client();
+    let script = InputScript::from_ron(SCRIPT).unwrap();
+    client.load_script(&script, 101).unwrap();
+    run_to(&fake, 101);
+    assert_eq!(client.send(Verb::SaveState).unwrap(), Reply::Done);
+    fake.set(|e| assert!(e.pads.iter().all(|p| p.schedule.is_empty())));
+    let gone = client.send(Verb::PadState {
+        port: 0,
+        flip: None,
+    });
+    assert_eq!(refusal(gone), Refusal::NoRead);
 }
 
 /// A server that reads the request, writes `reply` and then holds the
