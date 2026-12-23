@@ -14,10 +14,52 @@
 ```
 
 Prereqs: Homebrew + Xcode command line tools. The script installs everything
-else and is idempotent. ~20–40 min cold; minutes warm (ccache at
-`/tmp/ccache_dir`). It mirrors upstream `vendor/rpcs3/.ci/build-mac.sh` but uses
-Homebrew's Qt instead of the fragile `qt-downloader`, and static-links
-Homebrew's `llvm@21` (so the vendored LLVM/opencv/SDL submodules are skipped).
+else (unless told not to, below) and is idempotent. It mirrors upstream
+`vendor/rpcs3/.ci/build-mac.sh` but uses Homebrew's Qt instead of the fragile
+`qt-downloader`, and static-links Homebrew's `llvm@21` (so the vendored
+LLVM/opencv/SDL submodules are skipped).
+
+| Env key | Default | Effect |
+| --- | --- | --- |
+| `RPCS3_NO_SYSTEM_CHANGES` | `0` | `1` skips every `brew install`/`link`/`unlink` and the `ln`, see below. Anything but `0`/`1` stops the script. |
+| `RPCS3_BUILD_JOBS` | build tool's own | Compile jobs. |
+| `RPCS3_SMOKE_HOME` | fresh temp dir | `HOME` for the final `--headless --version` run (never the real one). |
+| `CCACHE_DIR` | `/tmp/ccache_dir` | |
+
+## Building without changing the Mac
+
+On a machine someone is using, the install steps are not free (the `unlink`
+takes the `ffmpeg` command off the `PATH`):
+
+```sh
+RPCS3_NO_SYSTEM_CHANGES=1 RPCS3_BUILD_JOBS=4 ./.ci-local/build-mac.sh
+```
+
+The script then only reads: which formulae are installed, whether each Qt6
+component resolves under `$(brew --prefix)/lib/cmake`, whether
+protobuf/ffmpeg/fmt are linked, whether the MoltenVK `libvulkan` link exists. It
+prints one `differs:` line per thing the skipped steps would have changed and
+builds anyway. It installs nothing, so a missing formula has to be installed by
+hand.
+
+Measured 2026-12-22 (pin `717274790b`, 4 jobs, `llvm@21` 21.1.8, SDK 27.3, Qt
+6.12.1): 610 s with the build folder deleted first (ccache partly warm from
+earlier runs), one difference (`ffmpeg` linked, which the `-I` in gotcha 3
+covers).
+
+## What changed for a Mac builder at pin `717274790b`
+
+- **OpenCV is gone upstream.** `-DUSE_SYSTEM_OPENCV=ON` is now reported as an
+  unused variable. The script still passes it and installs `opencv@4`, kept
+  until CI has built without them (PLAN AY.6).
+  The bundle holds no `libomp.dylib` any more. Whether gotcha 6's
+  `KMP_DUPLICATE_LIB_OK` is still needed is untested.
+- **FFmpeg is a prebuilt** that `cmake` downloads at configure time
+  (`RPCS3/ffmpeg-core`, static libs + headers, `libavcodec` 62).
+- **Vulkan is MoltenVK** (`USE_SYSTEM_MVK=ON`, loader
+  `$(brew --prefix)/lib/libvulkan.dylib` 1.4.370). Upstream also added
+  KosmicKrisp for arm64 Macs, which this script doesn't build.
+- **Deployment target** stays 14.4 here, upstream's own Mac script says 15.0.
 
 ## Why "how bad is it" turned out **not bad**
 
@@ -63,6 +105,24 @@ These cost real iteration; the script encodes the fixes:
    (`USE_SYSTEM_FFMPEG=OFF`). **Configure with these already unlinked** — a stale
    `build/CMakeCache.txt` that baked `/opt/homebrew/bin/protoc` re-triggers it.
 
+   **A linked brew `ffmpeg` mismatches silently.** `/opt/homebrew/include` is
+   searched before the vendored headers, so RPCS3 compiles against
+   `libavcodec` 63, links the vendored 62, and the build exits 0. The script puts
+   `-I3rdparty/ffmpeg/include` in the C++ flags (searched before any
+   `-isystem`), marks those headers system with `--system-header-prefix=libav` /
+   `libsw` (else their C casts hit `-Werror=old-style-cast`), and fails the run
+   if `ninja -t deps` shows a Homebrew FFmpeg header. Homebrew's `png.h` shadows
+   the vendored libpng the same way, left alone: both are 1.6.59.
+
+7. **`float.h` goes empty (`llvm@21`, SDK 27.3, C++20).** C++20 turns clang's
+   `modules` feature on, the SDK's `math.h` then includes `float.h` for
+   `INFINITY`/`NAN` only, and libc++ 21's `float.h` has a whole-file guard, so
+   the later real include does nothing (`DBL_DIG` undeclared in protobuf,
+   pugixml, SoundTouch and OpenAL). Probe with
+   `$(brew --prefix)/opt/llvm@21/bin/clang++ -std=gnu++20 -fsyntax-only` on
+   `#include <math.h>`, `#include <float.h>`, `int a = DBL_DIG;`. The script adds
+   `-include float.h` to the C++ flags, which names no SDK.
+
 4. **MoltenVK Vulkan loader.** cmake's Vulkan check wants
    `$VULKAN_SDK/lib/libvulkan.dylib`; the script symlinks the real loader into
    the MoltenVK keg (upstream does the same).
@@ -92,21 +152,17 @@ These cost real iteration; the script encodes the fixes:
 
 ## Known non-blocking warning: deployment target
 
-Link warning: `object file () was built for newer 'macOS' version (14.4) than
-being linked (11.0)`.
+Link warnings: `object file (…libLLVM…) was built for newer 'macOS' version
+(27.0) than being linked (14.4)`, and the same for Homebrew's dylibs (1345
+`ld: warning` lines on 2026-12-22).
 
-- The produced binary is stamped `minos 11.0` (inherited from Homebrew's static
-  libs, which target 11.0), while our objects compile at 14.4.
-- **Harmless on current Macs** — verified: `rpcs3 --version` exits 0 here
-  (sdk 26.2). It would only matter if the binary were run on macOS 11–13 (claims
-  11.0 but contains 14.4 objects → possible missing-symbol crash on old OS).
-- We don't ship the mac RPCS3 build today, so it's not a blocker. **If/when we
-  distribute**, pin one consistent `CMAKE_OSX_DEPLOYMENT_TARGET` (11.0 = broad
-  compat and silences the warning; or force 14.4 everywhere).
+- The binary is stamped `minos 14.4`. Whether it runs on 14.4 is **untested**:
+  only this Mac has run it. CI's runner has its own Homebrew bottles.
 
 ## What's proven vs pending (on this Mac)
 
-Proven:
+Proven (the last two at the old pin; at `717274790b` only the build and
+`--version` are, 2026-12-22):
 - ✅ Patched RPCS3 **builds** (`.ci-local/build-mac.sh` → exit 0).
 - ✅ Binary is **patched** (`rpcs3-skylander.sock` present) and **runs**
   (`--version` exit 0). `.app` bundles Qt6 + MoltenVK via `@rpath`.
