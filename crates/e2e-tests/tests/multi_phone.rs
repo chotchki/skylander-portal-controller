@@ -397,7 +397,7 @@ async fn ownership_pip_shows_correct_owner_per_slot() {
                 shown >= 2
             })
             .await
-            .unwrap();
+            .expect("two settled ownership plates should show an initial");
     }
 
     // Each connected phone should see both pips with the correct owner

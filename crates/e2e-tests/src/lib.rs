@@ -766,8 +766,8 @@ impl Drop for ChildGuard {
 /// How long [`Phone::new`] gives the SPA to mount after the page's load event.
 /// `goto` returns before the WASM is compiled, and the e2e bundle is a 55 MB
 /// debug build that a headless Chrome compiles from cold beside the other
-/// phones: 1.6 to 4.4 s measured on an M3 Max at a 1-minute load of 5 to 16,
-/// growing with load. A booted app ends the wait at once, so the cap only
+/// phones: 1.6 to 4.4 s measured on an M3 Max, and 6.5 s once for a third
+/// phone beside a cargo build (its Chrome session included). A booted app ends the wait at once, so the cap only
 /// bounds a page that never mounts.
 const APP_MOUNT_TIMEOUT: Duration = Duration::from_secs(30);
 
