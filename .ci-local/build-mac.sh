@@ -203,6 +203,11 @@ cmake -S "$VENDOR" -B "$BUILD_DIR" -G Ninja \
   -DUSE_NATIVE_INSTRUCTIONS=OFF \
   -DUSE_PRECOMPILED_HEADERS=OFF
 
+APP="$BUILD_DIR/bin/rpcs3.app"
+BIN="$APP/Contents/MacOS/rpcs3"
+# A failed build is tolerated below, so the last run's binary must not stand in for it.
+rm -f "$BIN"
+
 echo "==> building (ninja)"
 # The rpcs3 target's macdeployqt POST_BUILD step (rpcs3/CMakeLists.txt) bundles
 # Qt frameworks for *distribution* and can fail ad-hoc-signing a Homebrew dylib
@@ -213,8 +218,6 @@ echo "==> building (ninja)"
 build_rc=0
 cmake --build "$BUILD_DIR" --parallel ${BUILD_JOBS:+"$BUILD_JOBS"} || build_rc=$?
 
-APP="$BUILD_DIR/bin/rpcs3.app"
-BIN="$APP/Contents/MacOS/rpcs3"
 if [ ! -x "$BIN" ]; then
   echo "ERROR: rpcs3 binary not produced (build rc=$build_rc)" >&2
   exit 1
