@@ -27,6 +27,9 @@ pub fn listen(asked: SocketAddr) -> (SocketAddr, io::Result<TcpListener>) {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, TcpStream};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
 
     #[test]
     fn port_zero_reports_the_port_it_got_and_holds_it() {
@@ -35,11 +38,17 @@ mod tests {
         assert_ne!(addr.port(), 0);
         assert_eq!(addr, socket.local_addr().unwrap());
         TcpStream::connect(addr).expect("something is listening there");
-        // Non-blocking: an accept with nobody waiting returns at once.
-        let _first = socket.accept();
+        // Non-blocking: an accept with nobody waiting returns at once. On a
+        // thread, so a blocking socket fails the test rather than hanging it.
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _first = socket.accept();
+            let _ = tx.send(socket.accept().map(|_| ()).map_err(|e| e.kind()));
+        });
         assert_eq!(
-            socket.accept().unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("the accept blocked"),
+            Err(io::ErrorKind::WouldBlock)
         );
     }
 

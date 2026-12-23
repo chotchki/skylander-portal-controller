@@ -52,7 +52,7 @@ fn main() -> Result<()> {
     // gap on the shipped Mac/Windows app where there's no terminal in reach
     // (A.8.10).
     let reconfigure = std::env::args().any(|a| a == "--reconfigure");
-    let cfg = config::load(gl.software, reconfigure).context("load config")?;
+    let mut cfg = config::load(gl.software, reconfigure).context("load config")?;
     let _log_guard = logging::init(&cfg.log_dir)?;
 
     info!(gl = %gl.detail, software = gl.software, "graphics backend selected");
@@ -102,6 +102,8 @@ fn main() -> Result<()> {
     // only the bound socket knows it. A failure is reported on the server
     // thread, where the launcher can show it.
     let (bind, listener) = skylander_server::listen::listen(SocketAddr::from((ip, cfg.bind_port)));
+    // From here on nothing can read the port that was asked for.
+    cfg.bind_port = bind.port();
     let key_hex = hex::encode(&cfg.hmac_key);
 
     // --- Phone-facing URL ---
@@ -115,7 +117,8 @@ fn main() -> Result<()> {
     // Earlier cuts tried to publish a custom `skylander-portal.local`
     // hostname via mdns-sd then via Windows's `DnsServiceRegister` — see
     // the `mdns` module doc for why both failed in practice.
-    let (phone_url, used_mdns) = skylander_server::mdns::build_phone_url(ip, bind.port(), &key_hex);
+    let (phone_url, used_mdns) =
+        skylander_server::mdns::build_phone_url(ip, cfg.bind_port, &key_hex);
     if used_mdns {
         info!("phone URL {phone_url}");
     } else {
@@ -123,7 +126,7 @@ fn main() -> Result<()> {
     }
     // Raw-IP form for the PLAN 17.1 connectivity card / 17.4 fallback QR — always
     // the literal IP, even when the QR above uses the `.local` hostname.
-    let raw_ip_url = skylander_server::mdns::raw_ip_url(ip, bind.port(), &key_hex);
+    let raw_ip_url = skylander_server::mdns::raw_ip_url(ip, cfg.bind_port, &key_hex);
 
     // Pre-render the round-QR PNG once — the URL is fixed for the life
     // of the server, so `/api/join-qr.png` is just an `Arc<Vec<u8>>`
