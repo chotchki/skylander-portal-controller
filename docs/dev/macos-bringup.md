@@ -1,12 +1,17 @@
 # macOS dev bringup
 
-Contributor notes for running the server + the phone SPA on macOS,
-against the mock RPCS3 driver. Mac is a supported production target
-(see PLAN 10.6 release artifact) but only the mock driver works there
-— there's no AXUIElement-based equivalent of the Windows UIA driver,
-so a Mac binary can't talk to a real RPCS3. For development, the
-iOS-Simulator e2e harness (PLAN 10.4), and on-device iPhone/iPad
-iteration the mock-only constraint isn't a limitation.
+Contributor notes for running the server + the phone SPA on macOS
+against the mock RPCS3 driver: a portal held in memory, no emulator. It's
+for a demo with no PS3 firmware or games, for the
+[e2e harness](../../crates/e2e-tests/README.md) (including the
+iOS-Simulator lane, PLAN 10.4) and for on-device iPhone/iPad iteration on
+the phone SPA.
+
+The Mac is also a production target: the shipped app drives the patched
+RPCS3 over IPC, and IPC is what a dev `cargo run` picks when `.env.dev`
+names no driver ([`config.rs`](../../crates/server/src/config.rs)). So the
+mock has to be asked for. To bring up the real emulator instead, see
+[the other bringup](#with-the-real-emulator-ipc).
 
 ## Prereqs
 
@@ -23,7 +28,7 @@ iteration the mock-only constraint isn't a limitation.
 - (Optional) `brew install ios-webkit-debug-proxy` — only needed for
   iOS Simulator iteration via `ios-inspect`.
 
-No PS3/RPCS3 install on Mac. The mock driver replaces the emulator
+The mock driver replaces the emulator
 end-to-end (`SKYLANDER_PORTAL_DRIVER=mock` in `.env.dev`); the
 `RPCS3_EXE` env var becomes a sentinel path the server never opens.
 
@@ -44,8 +49,19 @@ BIND_PORT=8765
 
 `RPCS3_EXE` is required-by-shape but never opened under the mock driver.
 `FIRMWARE_PACK_ROOT` should point at a directory containing `.sky` files
-in the `{Game}/{Element}/` layout (see `docs/research/firmware-inventory.md`);
-without it the library is empty and the SPA shows the empty-state copy.
+in the `{Game}/{Element}/` layout (see
+[`firmware-inventory.md`](../research/firmware-inventory.md)); without it
+the library is empty and the SPA shows the empty-state copy.
+
+About the env files:
+
+- [`.env.dev.example`](../../.env.dev.example) carries Windows paths and
+  leaves the driver line commented out: change both. `WINDOW_MODE=desktop`
+  (not in the example) makes the launcher a normal window.
+- A dev build reads `.env.dev` in the working directory and no other env
+  file. `.env.dev.mock` isn't in the repo and nothing reads it: it's a name
+  for a private mock-mode copy, to be copied over `.env.dev`
+  (git ignores `.env.dev` but not that name).
 
 Build the phone SPA at least once so `phone/dist/index.html` exists:
 
@@ -54,8 +70,10 @@ cd phone && trunk build && cd ..
 ```
 
 For iterative phone work, prefer `cd phone && trunk serve --address 0.0.0.0 --port 8090`
-in a sibling terminal — the server's `phone_dist` reads from disk in
-debug builds, so changes show up on a phone reload.
+in a sibling terminal — a debug build of the server reads `phone/dist/` from
+disk on every request
+([`embedded_assets.rs`](../../crates/server/src/embedded_assets.rs)), so
+changes show up on a phone reload.
 
 ## Run the server
 
@@ -63,16 +81,19 @@ debug builds, so changes show up on a phone reload.
 cargo run -p skylander-server
 ```
 
-Expected log lines on a clean boot:
+Expected log lines on a clean boot (among others):
 
 ```
 INFO starting server rpcs3=/tmp/nonexistent-rpcs3-mock-mode pack=… port=8765 driver=Mock
 INFO indexed pack figures count=504
 INFO phone URL http://<your-localhostname>.local:8765/?k=…
-INFO RPCS3 lifecycle ready driver_kind=Mock
-INFO loaded Skylanders game catalogue from RPCS3 library installed=6 enumerated=6
+INFO Mock RPCS3 lifecycle ready
+WARN read games.yml failed: …
 INFO serving on http://192.168.1.x:8765
 ```
+
+The warning is expected: the sentinel `RPCS3_EXE` has no `games.yml` beside
+it, and the mock doesn't need one.
 
 The eframe launcher window opens fullscreen on a new Space (Mac
 fullscreen is per-Space; swipe with three fingers or `Ctrl-←/→` to
@@ -84,8 +105,8 @@ to survive DHCP-lease changes for pinned PWA bookmarks.
 
 ## Connect from a browser
 
-The server binds to the en0 IP, not loopback — connect via the IP
-shown in the `serving on` log line:
+The server binds to the Mac's LAN IP (usually en0's), not loopback —
+connect via the IP shown in the `serving on` log line:
 
 ```sh
 open "http://$(ipconfig getifaddr en0):8765/"
@@ -112,15 +133,27 @@ The simulator and the server share the host's network stack, so
 standalone mode (Add-to-Home-Screen) inside the sim is the only way
 to get a non-zero `safe-area-inset-bottom` for layout work.
 
+## With the real emulator (IPC)
+
+The differences from the steps above: build the patched RPCS3, point
+`RPCS3_EXE` at it, set `RPCS3_CONFIG_DIR` and drop the
+`SKYLANDER_PORTAL_DRIVER=mock` line. The steps and the settings are in the
+build doc, [Running the server against the patched Mac
+binary](macos-rpcs3-build.md#running-the-server-against-the-patched-mac-binary).
+Read it first: that run uses your real RPCS3 folder and writes to its
+`config.yml`.
+
 ## Known caveats
 
-- `force_topmost_via_win32` (`crates/server/src/ui/mod.rs`) is a no-op
-  on Mac — eframe windows can be hidden behind other apps. Cmd-Tab
-  back to the launcher to bring it forward.
+- `force_topmost_via_win32`
+  ([`ui/mod.rs`](../../crates/server/src/ui/mod.rs)) is a no-op on Mac. Under
+  the mock (which counts as a running game) a dev launcher still asks for an
+  always-on-top window level; if something covers it anyway, Cmd-Tab back.
 - The mock driver returns a fixed 6-game catalogue (matching the
-  `SKYLANDERS_SERIALS` table in `crates/core`). Add or remove
-  installed games via the catalogue source, not via the runtime
+  `SKYLANDERS_SERIALS` table in [`crates/core`](../../crates/core)). Add or
+  remove installed games via the catalogue source, not via the runtime
   `.env.dev`.
 - Logs go to `./logs/` next to the working directory, not
   `~/Library/Logs/...` (dev-mode behaviour, mirrors the Windows dev
-  layout). Release builds on Mac are not a supported configuration.
+  layout). The shipped app is a release build and keeps its config, database
+  and logs under `~/Library/Application Support/skylander-portal-controller/`.
