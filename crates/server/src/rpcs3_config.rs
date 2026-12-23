@@ -36,6 +36,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::config::DriverKind;
+
 /// The three `Net:` keys we pin, written in RPCS3's own alphabetical key order
 /// so an appended block matches what RPCS3 would emit on its next save.
 const NET_KEYS: &[(&str, &str)] = &[
@@ -92,8 +94,17 @@ pub fn emulator_config_yml(config_dir: &Path, layout: ConfigLayout) -> PathBuf {
 /// Best-effort by contract — the caller treats any error as non-fatal (worst
 /// case the game keeps the prior config, exactly as before this fix), so
 /// failures are returned, not panicked.
-pub fn ensure_rpcs3_net_config(config_dir: &Path) -> Result<()> {
+fn ensure_rpcs3_net_config(config_dir: &Path) -> Result<()> {
     ensure_net_config_in(config_dir, ConfigLayout::HOST)
+}
+
+/// The startup write, for the driver this run uses. The mock driver (demo mode)
+/// launches nothing and writes NOTHING into an RPCS3 folder.
+pub fn ensure_net_config_for(driver: DriverKind, config_dir: &Path) -> Result<()> {
+    if driver == DriverKind::Mock {
+        return Ok(());
+    }
+    ensure_rpcs3_net_config(config_dir)
 }
 
 fn ensure_net_config_in(config_dir: &Path, layout: ConfigLayout) -> Result<()> {
@@ -752,5 +763,20 @@ Savestate:
         let out = set_savestate_keys(input);
         assert!(!out.contains("SPU Decoder"));
         assert!(out.contains("  Compatible Savestate Mode: true"));
+    }
+
+    // openspec BB.2: demo writes nothing into RPCS3's folder.
+    #[test]
+    fn demo_writes_nothing_into_the_rpcs3_folder() {
+        let d = tempfile::tempdir().unwrap();
+        ensure_net_config_for(DriverKind::Mock, d.path()).unwrap();
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+        ensure_net_config_for(DriverKind::Ipc, d.path()).unwrap();
+        let written = emulator_config_yml(d.path(), ConfigLayout::HOST);
+        assert!(
+            std::fs::read_to_string(written)
+                .unwrap()
+                .contains("PSN status")
+        );
     }
 }

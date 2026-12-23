@@ -227,12 +227,11 @@ fn main() -> Result<()> {
                 // fatal) + DNS 8.8.8.8. Surgical: sets just those three keys and
                 // preserves every other RPCS3 setting; idempotent. Runs once at
                 // startup, well before the first phone-triggered launch reads the
-                // config. Real-emulator drivers only — Mock launches nothing.
+                // config. Real-emulator drivers only — demo writes nothing.
                 // Non-fatal: a write failure just leaves the prior config (the
                 // pre-fix behaviour), so log and carry on rather than block boot.
-                if !matches!(driver_kind, crate::config::DriverKind::Mock)
-                    && let Err(e) =
-                        skylander_server::rpcs3_config::ensure_rpcs3_net_config(&config_dir)
+                if let Err(e) =
+                    skylander_server::rpcs3_config::ensure_net_config_for(driver_kind, &config_dir)
                 {
                     tracing::warn!("ensure RPCS3 Net config failed (non-fatal): {e}");
                 }

@@ -16,6 +16,8 @@ use std::time::Instant;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::config::{System, WindowMode};
+
 // ---- Validation ----------------------------------------------------------
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -235,6 +237,11 @@ pub struct PersistedConfig {
     /// so pre-S configs load as `false`. Toggled via the Konami-gated admin UI.
     #[serde(default)]
     pub render_2x: bool,
+    /// The user picked demo mode in setup. No config shipped before this field
+    /// has it, which is how a chosen demo is told from the `mock` a mock-only
+    /// Mac release wrote by itself (openspec BB.2).
+    #[serde(default)]
+    pub demo_chosen: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -286,6 +293,7 @@ impl PersistedConfig {
             hmac_key: Some(crate::config::generate_hmac_key()),
             window_mode,
             render_2x: false,
+            demo_chosen: false,
         }
     }
 
@@ -294,7 +302,6 @@ impl PersistedConfig {
     /// is the prompted dir verbatim. Portal **control** still runs the bundled
     /// patched RPCS3 nested in the launcher `.app`
     /// ([`crate::paths::bundled_rpcs3_exe`]), driven over IPC.
-    #[cfg(target_os = "macos")]
     pub fn from_user_config_dir(
         config_dir: PathBuf,
         firmware_pack_root: PathBuf,
@@ -319,6 +326,7 @@ impl PersistedConfig {
             hmac_key: Some(crate::config::generate_hmac_key()),
             window_mode,
             render_2x: false,
+            demo_chosen: false,
         }
     }
 
@@ -362,6 +370,49 @@ impl PersistedConfig {
             hmac_key: Some(crate::config::generate_hmac_key()),
             window_mode: crate::config::WindowMode::Tv,
             render_2x: false,
+            demo_chosen: false,
+        }
+    }
+
+    /// What the wizard's demo page saves: [`mock_default`](Self::mock_default)
+    /// marked as a choice, so the loader keeps it.
+    pub fn demo(runtime_dir: &Path) -> Self {
+        PersistedConfig {
+            demo_chosen: true,
+            ..Self::mock_default(runtime_dir)
+        }
+    }
+
+    /// The RPCS3 folder this config points at. `None` for a demo or mock config
+    /// that never had one.
+    fn install_dir(&self) -> Option<PathBuf> {
+        if !self.config_dir.as_os_str().is_empty() {
+            Some(self.config_dir.clone())
+        } else if self.driver_kind == PersistedDriverKind::Mock {
+            None
+        } else {
+            // Pre-16.9: no `config_dir`, the user's own binary in `rpcs3_exe`.
+            self.rpcs3_exe.parent().map(Path::to_path_buf)
+        }
+    }
+
+    /// Carry over from `old` what setup never asks for.
+    ///
+    /// | Field | Running setup again |
+    /// |---|---|
+    /// | `hmac_key`, `bind_port`, `render_2x` | kept: paired phones keep working |
+    /// | `log_dir` | kept |
+    /// | `config_dir`, `firmware_pack_root`, `window_mode` | on the form, which starts from the saved value |
+    /// | `driver_kind`, `demo_chosen` | decided by the page setup finishes on |
+    /// | `rpcs3_exe`, `phone_dist_dir`, `data_root` | from the install layout, as at every launch |
+    fn keep_unasked(&mut self, old: &PersistedConfig) {
+        if old.hmac_key.as_ref().is_some_and(|k| k.len() == 32) {
+            self.hmac_key = old.hmac_key.clone();
+        }
+        self.bind_port = old.bind_port;
+        self.render_2x = old.render_2x;
+        if !old.log_dir.as_os_str().is_empty() {
+            self.log_dir = old.log_dir.clone();
         }
     }
 
@@ -401,6 +452,98 @@ mod hex_key_opt {
     }
 }
 
+// ---- What the wizard's pages edit ----------------------------------------
+
+/// The wizard's answers, apart from its screens so the default test run reaches
+/// them. Starts from the saved config when there is one (`--reconfigure`).
+#[cfg_attr(feature = "dev-tools", allow(dead_code))]
+#[derive(Debug, Clone)]
+struct WizardForm {
+    system: System,
+    /// Windows: the path to `rpcs3.exe`. macOS: the RPCS3 data folder.
+    rpcs3_input: String,
+    pack_input: String,
+    window_mode: WindowMode,
+    saved: Option<PersistedConfig>,
+}
+
+#[cfg_attr(feature = "dev-tools", allow(dead_code))]
+impl WizardForm {
+    /// `rpcs3_guess` and `pack_guess` fill only what no saved config answers.
+    fn new(
+        system: System,
+        saved: Option<&PersistedConfig>,
+        rpcs3_guess: Option<PathBuf>,
+        pack_guess: Option<PathBuf>,
+    ) -> Self {
+        let text = |p: PathBuf| p.display().to_string();
+        let rpcs3 = saved
+            .and_then(PersistedConfig::install_dir)
+            .map(|dir| match system {
+                System::Mac => dir,
+                System::Windows => dir.join("rpcs3.exe"),
+            })
+            .or(rpcs3_guess);
+        // A saved empty pack is an answer ("skipped"), except from a demo,
+        // which never showed the pack page.
+        let pack = match saved {
+            Some(old)
+                if !old.firmware_pack_root.as_os_str().is_empty()
+                    || old.driver_kind != PersistedDriverKind::Mock =>
+            {
+                Some(old.firmware_pack_root.clone())
+            }
+            _ => pack_guess,
+        };
+        WizardForm {
+            system,
+            rpcs3_input: rpcs3.map(text).unwrap_or_default(),
+            pack_input: pack.map(text).unwrap_or_default(),
+            window_mode: saved.map(|old| old.window_mode).unwrap_or_default(),
+            saved: saved.cloned(),
+        }
+    }
+
+    fn rpcs3_path(&self) -> PathBuf {
+        PathBuf::from(self.rpcs3_input.trim())
+    }
+
+    fn pack_path(&self) -> PathBuf {
+        PathBuf::from(self.pack_input.trim())
+    }
+
+    /// The config a full setup saves.
+    fn finish(&self, runtime_dir: &Path) -> PersistedConfig {
+        let build = match self.system {
+            System::Mac => PersistedConfig::from_user_config_dir,
+            System::Windows => PersistedConfig::from_user_paths,
+        };
+        let mut cfg = build(
+            self.rpcs3_path(),
+            self.pack_path(),
+            self.window_mode,
+            runtime_dir,
+        );
+        if let Some(old) = &self.saved {
+            cfg.keep_unasked(old);
+        }
+        cfg
+    }
+
+    /// The config the demo page saves. It asks nothing, so a saved config's
+    /// answers stay for the next full setup to start from.
+    fn finish_demo(&self, runtime_dir: &Path) -> PersistedConfig {
+        let mut cfg = PersistedConfig::demo(runtime_dir);
+        if let Some(old) = &self.saved {
+            cfg.keep_unasked(old);
+            cfg.config_dir = old.install_dir().unwrap_or_default();
+            cfg.firmware_pack_root = old.firmware_pack_root.clone();
+            cfg.window_mode = old.window_mode;
+        }
+        cfg
+    }
+}
+
 // ---- egui wizard (release-only) ------------------------------------------
 
 /// `software_gl` is true when [`crate::gl_fallback`] routed the launcher onto
@@ -410,13 +553,12 @@ mod hex_key_opt {
 /// "TRY DEMO MODE" entry (PLAN 19.4).
 #[cfg(not(feature = "dev-tools"))]
 pub fn run_wizard_blocking(
-    config_path: &Path,
+    saved: Option<&PersistedConfig>,
     runtime_dir: &Path,
     software_gl: bool,
 ) -> Result<PersistedConfig> {
     use std::sync::{Arc, Mutex};
 
-    use crate::config::WindowMode;
     use crate::{fonts, palette, vortex};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -434,71 +576,61 @@ pub fn run_wizard_blocking(
 
     struct WizardState {
         page: Page,
-        rpcs3_input: String,
-        pack_input: String,
+        form: WizardForm,
         result: Option<PersistedConfig>,
         cancelled: bool,
         runtime_dir: PathBuf,
         /// No hardware GPU — the launcher is on the Mesa software renderer
         /// (PLAN 19). Drives the demo-page copy and makes Demo the start page.
         software_gl: bool,
-        /// PLAN 20 — TV (fullscreen) vs Desktop (windowed). Chosen on the
-        /// `Page::Display` step; flows into the final `PersistedConfig`.
-        window_mode: WindowMode,
         /// Memoized supported-game advisory: recognize a Skylanders game in the
         /// chosen install, not just the binary. Recomputed only when
-        /// `rpcs3_input` differs from `game_check_for`, so games.yml isn't
+        /// `form.rpcs3_input` differs from `game_check_for`, so games.yml isn't
         /// re-read every frame.
         game_check_for: String,
         game_check: Option<SupportedGameCheck>,
     }
 
     impl WizardState {
-        fn rpcs3_path(&self) -> PathBuf {
-            PathBuf::from(self.rpcs3_input.trim())
-        }
-        fn pack_path(&self) -> PathBuf {
-            PathBuf::from(self.pack_input.trim())
-        }
         fn rpcs3_valid(&self) -> Result<(), ValidationError> {
             #[cfg(target_os = "macos")]
             {
-                validate_rpcs3_config_dir(&self.rpcs3_path())
+                validate_rpcs3_config_dir(&self.form.rpcs3_path())
             }
             #[cfg(not(target_os = "macos"))]
             {
-                validate_rpcs3_path(&self.rpcs3_path())
+                validate_rpcs3_path(&self.form.rpcs3_path())
             }
         }
         /// Empty input is now **explicitly valid** — it means "skip the
         /// pack, start empty". Non-empty goes through the normal validator.
         fn pack_valid(&self) -> Result<(), ValidationError> {
-            if self.pack_input.trim().is_empty() {
+            if self.form.pack_input.trim().is_empty() {
                 Ok(())
             } else {
-                validate_firmware_pack(&self.pack_path())
+                validate_firmware_pack(&self.form.pack_path())
             }
         }
         fn pack_skipped(&self) -> bool {
-            self.pack_input.trim().is_empty()
+            self.form.pack_input.trim().is_empty()
         }
-        /// Memoized supported-game check for the current `rpcs3_input`. `None`
+        /// Memoized supported-game check for the current `form.rpcs3_input`. `None`
         /// until a valid `rpcs3.exe` is entered; recomputes (one games.yml read)
         /// only when the path changes, never per frame.
         fn supported_game(&mut self) -> Option<SupportedGameCheck> {
             if self.rpcs3_valid().is_err() {
                 return None;
             }
-            if self.game_check_for != self.rpcs3_input {
-                self.game_check_for = self.rpcs3_input.clone();
+            if self.game_check_for != self.form.rpcs3_input {
+                self.game_check_for = self.form.rpcs3_input.clone();
                 #[cfg(target_os = "macos")]
                 {
                     // The mac input is the RPCS3 data/config root itself.
-                    self.game_check = Some(check_supported_game(&self.rpcs3_path()));
+                    self.game_check = Some(check_supported_game(&self.form.rpcs3_path()));
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    let exe = self.rpcs3_path();
+                    let exe = self.form.rpcs3_path();
                     self.game_check = Some(match exe.parent() {
                         Some(dir) => check_supported_game(dir),
                         None => SupportedGameCheck::NoGames,
@@ -510,16 +642,15 @@ pub fn run_wizard_blocking(
     }
 
     #[cfg(target_os = "macos")]
-    let rpcs3_default = default_rpcs3_config_dir_guess()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
+    let rpcs3_guess = default_rpcs3_config_dir_guess();
     #[cfg(not(target_os = "macos"))]
-    let rpcs3_default = default_rpcs3_path_guess()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
-    let pack_default = default_firmware_pack_guess()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
+    let rpcs3_guess = default_rpcs3_path_guess();
+    let form = WizardForm::new(
+        System::HOST,
+        saved,
+        rpcs3_guess,
+        default_firmware_pack_guess(),
+    );
 
     let state = Arc::new(Mutex::new(WizardState {
         // No GPU → RPCS3 can't run, so open straight on the demo page.
@@ -528,13 +659,11 @@ pub fn run_wizard_blocking(
         } else {
             Page::Welcome
         },
-        rpcs3_input: rpcs3_default,
-        pack_input: pack_default,
+        form,
         result: None,
         cancelled: false,
         runtime_dir: runtime_dir.to_path_buf(),
         software_gl,
-        window_mode: WindowMode::Tv,
         game_check_for: String::new(),
         game_check: None,
     }));
@@ -757,7 +886,7 @@ pub fn run_wizard_blocking(
         ui.add_space(48.0);
         ui.horizontal(|ui| {
             if primary_button(ui, true, "START DEMO MODE").clicked() {
-                s.result = Some(PersistedConfig::mock_default(&s.runtime_dir));
+                s.result = Some(s.form.finish_demo(&s.runtime_dir));
                 s.page = Page::Done;
             }
             ui.add_space(12.0);
@@ -795,7 +924,7 @@ pub fn run_wizard_blocking(
         );
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            styled_input(ui, &mut s.rpcs3_input, 620.0);
+            styled_input(ui, &mut s.form.rpcs3_input, 620.0);
             ui.add_space(8.0);
             if ghost_button(ui, "BROWSE").clicked() {
                 #[cfg(target_os = "macos")]
@@ -808,7 +937,7 @@ pub fn run_wizard_blocking(
                     .set_title("Select rpcs3.exe")
                     .pick_file();
                 if let Some(p) = picked {
-                    s.rpcs3_input = p.display().to_string();
+                    s.form.rpcs3_input = p.display().to_string();
                 }
             }
         });
@@ -890,19 +1019,19 @@ pub fn run_wizard_blocking(
         );
         ui.add_space(16.0);
         ui.horizontal(|ui| {
-            styled_input(ui, &mut s.pack_input, 620.0);
+            styled_input(ui, &mut s.form.pack_input, 620.0);
             ui.add_space(8.0);
             if ghost_button(ui, "BROWSE").clicked()
                 && let Some(p) = rfd::FileDialog::new()
                     .set_title("Select firmware pack folder")
                     .pick_folder()
             {
-                s.pack_input = p.display().to_string();
+                s.form.pack_input = p.display().to_string();
             }
-            if !s.pack_input.trim().is_empty() {
+            if !s.pack_skipped() {
                 ui.add_space(8.0);
                 if ghost_button(ui, "CLEAR").clicked() {
-                    s.pack_input.clear();
+                    s.form.pack_input.clear();
                 }
             }
         });
@@ -946,13 +1075,13 @@ pub fn run_wizard_blocking(
 
         // Living-room (TV) option — fullscreen, phone-driven (the default).
         let tv_label = "LIVING ROOM - TV + PHONES";
-        let tv = if matches!(s.window_mode, WindowMode::Tv) {
+        let tv = if matches!(s.form.window_mode, WindowMode::Tv) {
             primary_button(ui, true, tv_label)
         } else {
             ghost_button(ui, tv_label)
         };
         if tv.clicked() {
-            s.window_mode = WindowMode::Tv;
+            s.form.window_mode = WindowMode::Tv;
         }
         ui.add_space(4.0);
         status_info(
@@ -963,13 +1092,13 @@ pub fn run_wizard_blocking(
 
         // Desktop option — a normal resizable window; portal control via a browser.
         let desk_label = "DESKTOP - WINDOWED APP";
-        let desk = if matches!(s.window_mode, WindowMode::Desktop) {
+        let desk = if matches!(s.form.window_mode, WindowMode::Desktop) {
             primary_button(ui, true, desk_label)
         } else {
             ghost_button(ui, desk_label)
         };
         if desk.clicked() {
-            s.window_mode = WindowMode::Desktop;
+            s.form.window_mode = WindowMode::Desktop;
         }
         ui.add_space(4.0);
         status_info(
@@ -985,22 +1114,9 @@ pub fn run_wizard_blocking(
             ui.add_space(12.0);
             if primary_button(ui, true, "FINISH").clicked() {
                 // macOS prompts for the data/config root directly (config_dir);
-                // control = bundled nested RPCS3. Windows prompts for rpcs3.exe
-                // and derives config_dir from its parent.
-                #[cfg(target_os = "macos")]
-                let cfg = PersistedConfig::from_user_config_dir(
-                    s.rpcs3_path(),
-                    s.pack_path(),
-                    s.window_mode,
-                    &s.runtime_dir,
-                );
-                #[cfg(not(target_os = "macos"))]
-                let cfg = PersistedConfig::from_user_paths(
-                    s.rpcs3_path(),
-                    s.pack_path(),
-                    s.window_mode,
-                    &s.runtime_dir,
-                );
+                // Windows prompts for rpcs3.exe and derives config_dir from its
+                // parent. Control is the bundled patched RPCS3 on both.
+                let cfg = s.form.finish(&s.runtime_dir);
                 s.result = Some(cfg);
                 s.page = Page::Done;
             }
@@ -1044,11 +1160,11 @@ pub fn run_wizard_blocking(
 
     let guard = state.lock().unwrap();
     if guard.cancelled || guard.result.is_none() {
-        anyhow::bail!("Setup cancelled. Re-run when you're ready.");
+        anyhow::bail!(
+            "Setup was cancelled and nothing was saved. Start the app again to set it up."
+        );
     }
-    let cfg = guard.result.clone().unwrap();
-    cfg.write(config_path)?;
-    Ok(cfg)
+    Ok(guard.result.clone().unwrap())
 }
 
 // ---- Tests ---------------------------------------------------------------
@@ -1317,5 +1433,158 @@ mod tests {
     #[test]
     fn config_dir_guess_returns_option() {
         let _ = default_rpcs3_config_dir_guess();
+    }
+
+    // ---- Running setup again (openspec BB.6) -------------------------------
+
+    /// A config as a full setup leaves it, then edited by everything setup
+    /// doesn't ask about: a moved port, the 2x toggle, a log folder.
+    fn lived_in(system: System, dir: &Path) -> PersistedConfig {
+        type Build = fn(PathBuf, PathBuf, WindowMode, &Path) -> PersistedConfig;
+        let pack = dir.join("pack");
+        let (install, build): (PathBuf, Build) = match system {
+            System::Mac => (
+                dir.join("rpcs3-data"),
+                PersistedConfig::from_user_config_dir,
+            ),
+            System::Windows => (
+                dir.join("rpcs3").join("rpcs3.exe"),
+                PersistedConfig::from_user_paths,
+            ),
+        };
+        let mut cfg = build(install, pack, WindowMode::Desktop, dir);
+        cfg.bind_port = 9123;
+        cfg.render_2x = true;
+        cfg.log_dir = dir.join("my-logs");
+        cfg
+    }
+
+    /// Setup run again with nothing changed: guesses that differ from what is
+    /// saved, so one leaking into the form shows.
+    fn rerun(system: System, saved: &PersistedConfig) -> WizardForm {
+        WizardForm::new(
+            system,
+            Some(saved),
+            Some(PathBuf::from("guessed/rpcs3.exe")),
+            Some(PathBuf::from("guessed-pack")),
+        )
+    }
+
+    #[test]
+    fn reconfigure_with_nothing_changed_writes_back_an_equal_config() {
+        for system in [System::Mac, System::Windows] {
+            let d = tempdir().unwrap();
+            let saved = lived_in(system, d.path());
+            let again = rerun(system, &saved).finish(d.path());
+            assert_eq!(again, saved, "{system:?}");
+        }
+    }
+
+    // The same through the loader and the file, as `--reconfigure` runs it.
+    #[test]
+    fn reconfigure_through_the_loader_leaves_the_file_equal() {
+        for system in [System::Mac, System::Windows] {
+            let d = tempdir().unwrap();
+            let env = crate::config::ReleaseEnv {
+                config_path: d.path().join("config.json"),
+                runtime_dir: d.path().to_path_buf(),
+                system,
+                force_mock: false,
+                reconfigure: true,
+                bundled_rpcs3_exe: d.path().join("absent"),
+            };
+            let saved = lived_in(system, d.path());
+            saved.write(&env.config_path).unwrap();
+            let cfg = crate::config::load_release(&env, |existing| {
+                Ok(rerun(system, existing.expect("the saved config")).finish(d.path()))
+            })
+            .unwrap();
+            assert_eq!(Some(&cfg.hmac_key), saved.hmac_key.as_ref());
+            assert_eq!(PersistedConfig::read(&env.config_path).unwrap(), saved);
+        }
+    }
+
+    #[test]
+    fn a_first_run_takes_the_guesses_and_makes_a_new_key() {
+        let d = tempdir().unwrap();
+        let form = WizardForm::new(
+            System::Windows,
+            None,
+            Some(PathBuf::from("guessed/rpcs3.exe")),
+            Some(PathBuf::from("guessed-pack")),
+        );
+        assert_eq!(form.rpcs3_input, "guessed/rpcs3.exe");
+        assert_eq!(form.pack_input, "guessed-pack");
+        let (a, b) = (form.finish(d.path()), form.finish(d.path()));
+        assert_eq!(a.bind_port, 8765);
+        assert!(!a.render_2x);
+        assert_eq!(a.hmac_key.as_ref().map(Vec::len), Some(32));
+        assert_ne!(a.hmac_key, b.hmac_key, "each first run makes its own");
+    }
+
+    #[test]
+    fn a_skipped_pack_stays_skipped() {
+        let d = tempdir().unwrap();
+        let mut saved = lived_in(System::Windows, d.path());
+        saved.firmware_pack_root = PathBuf::new();
+        let form = rerun(System::Windows, &saved);
+        assert_eq!(form.pack_input, "");
+    }
+
+    #[test]
+    fn a_change_on_the_form_is_saved_and_the_rest_kept() {
+        let d = tempdir().unwrap();
+        let saved = lived_in(System::Mac, d.path());
+        let mut form = rerun(System::Mac, &saved);
+        form.rpcs3_input = "elsewhere".into();
+        form.window_mode = WindowMode::Tv;
+        let again = form.finish(d.path());
+        assert_eq!(again.config_dir, PathBuf::from("elsewhere"));
+        assert_eq!(again.window_mode, WindowMode::Tv);
+        assert_eq!(again.hmac_key, saved.hmac_key);
+        assert_eq!(again.bind_port, 9123);
+        assert!(again.render_2x);
+    }
+
+    // Demo chosen on a second run keeps the pairing too, and switching back
+    // starts from the same answers.
+    #[test]
+    fn demo_on_a_rerun_keeps_the_pairing_and_the_answers() {
+        for system in [System::Mac, System::Windows] {
+            let d = tempdir().unwrap();
+            let saved = lived_in(system, d.path());
+            let demo = rerun(system, &saved).finish_demo(d.path());
+            assert!(demo.demo_chosen);
+            assert_eq!(demo.driver_kind, PersistedDriverKind::Mock);
+            assert_eq!(demo.hmac_key, saved.hmac_key);
+            assert_eq!(demo.bind_port, 9123);
+            assert!(demo.render_2x);
+            let back = rerun(system, &demo).finish(d.path());
+            assert_eq!(back, saved, "{system:?}");
+        }
+    }
+
+    // A first-run demo never asked for a pack or a folder, so the next full
+    // setup guesses both.
+    #[test]
+    fn full_setup_after_a_first_run_demo_takes_the_guesses() {
+        let d = tempdir().unwrap();
+        let demo = PersistedConfig::demo(d.path());
+        let form = rerun(System::Windows, &demo);
+        assert_eq!(form.rpcs3_input, "guessed/rpcs3.exe");
+        assert_eq!(form.pack_input, "guessed-pack");
+        assert!(!form.finish(d.path()).demo_chosen);
+    }
+
+    // Pre-16.9 configs have no `config_dir`: the form names the user's binary.
+    #[test]
+    fn a_config_with_no_folder_starts_from_its_binary() {
+        let d = tempdir().unwrap();
+        let mut saved = lived_in(System::Windows, d.path());
+        saved.config_dir = PathBuf::new();
+        saved.rpcs3_exe = d.path().join("stock").join("rpcs3.exe");
+        saved.driver_kind = PersistedDriverKind::Uia;
+        let form = rerun(System::Windows, &saved);
+        assert_eq!(form.rpcs3_path(), saved.rpcs3_exe);
     }
 }

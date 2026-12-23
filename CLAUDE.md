@@ -45,7 +45,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 
 ## Data & paths
 
-- **First-launch config** (PC keyboard, one time): RPCS3 executable path, firmware-pack root. Games auto-detected by scanning RPCS3's library for known serials; missing games don't delete their per-game settings.
+- **First-launch config** (PC keyboard, one time; `--reconfigure` edits it, keeping the pairing key, port and 2x setting): RPCS3 executable path, firmware-pack root. Games auto-detected by scanning RPCS3's library for known serials; missing games don't delete their per-game settings.
 - **Firmware pack** layout: `{Game}/{Element}/[Alternate types/]{Name}.sky`. Top-level `Items`, `Adventure Packs` (per-game subfolders), `Sidekicks` (top-level is a duplicate — ignore it; Giants' internal `Sidekicks` is authoritative). Ignore `desktop.ini`, posters, element-symbol PNGs (reuse as element icons), readme `.txt` files.
 - **Runtime state roots** (resolved once at startup, gated by the `dev-tools` Cargo feature — release builds physically can't pick the dev path):
   - Release: `%APPDATA%\skylander-portal-controller\` — `db.sqlite`, `working/<profile_id>/<figure_id>.sky`, `logs/` (daily rotation, 7-day retention).
@@ -177,9 +177,11 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   release BUNDLES the patched RPCS3** (nested in the signed `.app`,
   pulled from `rpcs3-patched-macos-arm64`) and **defaults to IPC** — the
   wizard persists `Ipc`, so a fresh install drives the real emulator.
-  `SKYLANDER_PORTAL_DRIVER=mock` is the explicit **demo-mode** override
-  (in-memory portal: demo, family-member play, iOS-Sim e2e, no
-  firmware). **Dev `cargo run` mirrors prod** — the compile-time default
+  Demo mode (in-memory portal: demo, family-member play, iOS-Sim e2e, no
+  firmware) is the wizard's demo page, saved as `demo_chosen` in
+  `config.json` so it outranks the bundled emulator until setup is run
+  again, or `SKYLANDER_PORTAL_DRIVER=mock` for one launch. Demo writes
+  nothing into RPCS3's folder. **Dev `cargo run` mirrors prod** — the compile-time default
   is IPC on both shipping targets (Win + macOS); only Linux/non-target
   builds default to Mock (`config.rs` cfg-gate). `.env.dev` sets `=ipc`,
   `.env.dev.mock` sets `=mock` for a no-emulator demo. (2) **window

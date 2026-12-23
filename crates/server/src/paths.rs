@@ -42,8 +42,8 @@ pub fn app_asset_dir() -> PathBuf {
 /// value, so a `.app` relocation is picked up rather than left stale (mirrors
 /// Windows' `migrate_install_paths`). Both call sites MUST route through this one
 /// fn. No existence check on the fallback — callers test `.exists()` to decide
-/// IPC-vs-Mock.
-#[cfg(target_os = "macos")]
+/// IPC-vs-Mock. Pure, so it compiles everywhere and the Mac rules are tested
+/// on Windows too.
 pub fn bundled_rpcs3_exe() -> PathBuf {
     let exe_parent = app_asset_dir();
     let nested = exe_parent
