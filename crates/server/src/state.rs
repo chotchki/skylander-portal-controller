@@ -248,6 +248,11 @@ pub struct LauncherStatus {
     /// restores when the user closes RPCS3. Set by `/api/rpcs3/settings`, cleared
     /// by the config watcher on GUI exit.
     pub config_gui_open: bool,
+    /// The crash or recovery message the phones were last sent, for a phone
+    /// that wasn't listening: `GameRecovering` while the supervisor restarts,
+    /// `GameCrashed` once it gave up, `None` once a new boot, the TV's RESTART
+    /// or a phone's RETURN TO GAMES has moved past it.
+    pub game_trouble: Option<Event>,
     /// `true` when the game has been **playable** but its frame counter
     /// (`EmuState.frames`, the RSX flip index) has stalled while RPCS3 still
     /// reports `running` for `FREEZE_AFTER` — i.e. the game hung (PLAN 16.7.1).
@@ -1184,6 +1189,9 @@ pub fn spawn_crash_watchdog(
                 st.game_surface = None;
                 st.loading_game = game_name.clone();
                 st.screen = LauncherScreen::Main;
+                st.game_trouble = Some(Event::GameRecovering {
+                    message: message.clone(),
+                });
             }
             *portal.lock().await = std::array::from_fn(|_| SlotState::Empty);
             let _ = events.send(Event::PortalSnapshot {
@@ -1202,6 +1210,9 @@ pub fn spawn_crash_watchdog(
                     st.screen = LauncherScreen::Crashed {
                         message: message.clone(),
                     };
+                    st.game_trouble = Some(Event::GameCrashed {
+                        message: message.clone(),
+                    });
                 }
                 let _ = events.send(Event::GameCrashed { message });
                 let _ = events.send(Event::GameChanged { current: None });
@@ -1268,6 +1279,9 @@ pub fn spawn_crash_watchdog(
                     st.screen = LauncherScreen::Crashed {
                         message: message.clone(),
                     };
+                    st.game_trouble = Some(Event::GameCrashed {
+                        message: message.clone(),
+                    });
                 }
                 let _ = events.send(Event::GameCrashed { message });
                 let _ = events.send(Event::GameChanged { current: None });
@@ -1767,6 +1781,7 @@ async fn handle_job(
                     if let Ok(mut st) = launcher_status.lock() {
                         st.rpcs3_running = true;
                         st.current_game = Some(display_name.clone());
+                        st.game_trouble = None;
                         if no_real_process {
                             st.game_playable = true;
                         }
@@ -2145,6 +2160,11 @@ mod tests {
         let launcher_status: Arc<std::sync::Mutex<LauncherStatus>> =
             Arc::new(std::sync::Mutex::new(LauncherStatus::default()));
 
+        // A crash from before this boot.
+        launcher_status.lock().unwrap().game_trouble = Some(Event::GameCrashed {
+            message: "old".into(),
+        });
+
         // Precondition: nothing revealed yet.
         assert!(!launcher_status.lock().unwrap().game_playable);
 
@@ -2181,6 +2201,7 @@ mod tests {
         {
             let st = launcher_status.lock().unwrap();
             assert!(st.game_playable, "mock BootDirect must flip game_playable");
+            assert!(st.game_trouble.is_none(), "a new boot ends the old crash");
             assert!(st.rpcs3_running);
             assert_eq!(
                 st.current_game.as_deref(),
@@ -2198,6 +2219,83 @@ mod tests {
             life.current.as_ref().map(|g| g.serial.as_str()),
             Some("BLUS30617")
         );
+    }
+
+    /// What the supervisor broadcasts is also what it leaves for a phone that
+    /// wasn't listening. The freeze flag triggers it without a process.
+    #[tokio::test]
+    async fn the_supervisor_leaves_its_message_for_phones_that_missed_it() {
+        let (events, mut erx) = broadcast::channel::<Event>(32);
+        let (driver_tx, mut jobs) = mpsc::channel::<DriverJob>(8);
+        let rpcs3: Arc<Mutex<RpcsLifecycle>> = Arc::new(Mutex::new(RpcsLifecycle {
+            current: Some(GameLaunched {
+                serial: GameSerial::new("BLUS30968"),
+                display_name: "Skylanders Giants".into(),
+            }),
+            current_eboot: Some(PathBuf::from("EBOOT.BIN")),
+            ..Default::default()
+        }));
+        let status = Arc::new(std::sync::Mutex::new(LauncherStatus {
+            frozen: true,
+            ..Default::default()
+        }));
+        spawn_crash_watchdog(
+            rpcs3,
+            Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            events,
+            status.clone(),
+            driver_tx,
+            Arc::new(Vec::new()),
+            std::time::Duration::from_millis(10),
+        );
+        let stall = std::time::Duration::from_secs(10);
+        let trouble = || status.lock().unwrap().game_trouble.clone();
+
+        // The first restart is queued: recovering.
+        let mut job = tokio::time::timeout(stall, jobs.recv()).await.unwrap();
+        assert!(matches!(trouble(), Some(Event::GameRecovering { .. })));
+
+        // Every restart fails: it gives up.
+        while let Some(DriverJob::BootDirect { done, .. }) = job {
+            let _ = done.send(Err(anyhow::anyhow!("no")));
+            job = tokio::select! {
+                j = jobs.recv() => j,
+                () = async {
+                    while !matches!(erx.recv().await, Ok(Event::GameCrashed { .. })) {}
+                } => None,
+                () = tokio::time::sleep(stall) => panic!("supervisor stalled"),
+            };
+        }
+        assert!(matches!(trouble(), Some(Event::GameCrashed { .. })));
+    }
+
+    /// With nothing recorded to relaunch it goes straight to the crash.
+    #[tokio::test]
+    async fn a_crash_with_nothing_to_relaunch_is_left_for_phones() {
+        let (events, mut erx) = broadcast::channel::<Event>(32);
+        let (driver_tx, _jobs) = mpsc::channel::<DriverJob>(8);
+        let status = Arc::new(std::sync::Mutex::new(LauncherStatus {
+            frozen: true,
+            ..Default::default()
+        }));
+        spawn_crash_watchdog(
+            Arc::new(Mutex::new(RpcsLifecycle::default())),
+            Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            events,
+            status.clone(),
+            driver_tx,
+            Arc::new(Vec::new()),
+            std::time::Duration::from_millis(10),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !matches!(erx.recv().await, Ok(Event::GameCrashed { .. })) {}
+        })
+        .await
+        .expect("supervisor stalled");
+        assert!(matches!(
+            status.lock().unwrap().game_trouble,
+            Some(Event::GameCrashed { .. })
+        ));
     }
 
     fn fig(id: &str, canonical: &str) -> Figure {

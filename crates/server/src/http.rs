@@ -319,6 +319,8 @@ pub fn router(state: Arc<AppState>, _phone_dist: std::path::PathBuf) -> Router {
         api = api
             .route("/api/_test/inject_load", post(inject_load))
             .route("/api/_test/set_game", post(set_game_state))
+            .route("/api/_test/game_trouble", post(set_game_trouble))
+            .route("/api/_test/phone_link", post(set_phone_link))
             .route("/api/_test/inject_profile", post(inject_profile))
             .route("/api/_test/unlock_session", post(unlock_session_testhook))
             .route("/api/_test/hmac_key", get(hmac_key_testhook))
@@ -1132,6 +1134,7 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     if let Ok(mut st) = state.launcher_status.lock() {
         st.loading_game = Some(game.display_name.clone());
         st.switching = false;
+        st.game_trouble = None;
     }
     let mut loading_guard = LoadingGuard::armed(&state.launcher_status);
 
@@ -1378,6 +1381,51 @@ struct SetGameBody {
     current: Option<GameLaunched>,
 }
 
+/// Up unless a test cut it (`/api/_test/phone_link`).
+#[cfg(feature = "test-hooks")]
+static PHONE_LINK: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(true));
+
+#[cfg(feature = "test-hooks")]
+#[derive(Deserialize)]
+struct PhoneLinkBody {
+    up: bool,
+}
+
+/// Drops every phone's socket and refuses new ones until it is up again, so a
+/// test can change things while a phone isn't listening.
+#[cfg(feature = "test-hooks")]
+async fn set_phone_link(axum::Json(body): axum::Json<PhoneLinkBody>) -> Response {
+    PHONE_LINK.send_replace(body.up);
+    (StatusCode::ACCEPTED, "set").into_response()
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Deserialize)]
+struct GameTroubleBody {
+    /// A `game_crashed` or `game_recovering` event, or `None` once over.
+    trouble: Option<Event>,
+}
+
+/// What the crash supervisor leaves behind and broadcasts, without an emulator.
+#[cfg(feature = "test-hooks")]
+async fn set_game_trouble(
+    State(state): State<Arc<AppState>>,
+    axum::Json(body): axum::Json<GameTroubleBody>,
+) -> Response {
+    if body.trouble.is_some() {
+        state.rpcs3.lock().await.current = None;
+    }
+    if let Ok(mut st) = state.launcher_status.lock() {
+        st.game_trouble = body.trouble.clone();
+    }
+    if let Some(evt) = body.trouble {
+        let _ = state.events.send(evt);
+        let _ = state.events.send(Event::GameChanged { current: None });
+    }
+    (StatusCode::ACCEPTED, "set").into_response()
+}
+
 #[cfg(feature = "test-hooks")]
 async fn set_game_state(
     State(state): State<Arc<AppState>>,
@@ -1385,6 +1433,11 @@ async fn set_game_state(
 ) -> Response {
     let mut guard = state.rpcs3.lock().await;
     guard.current = body.current.clone();
+    if body.current.is_some()
+        && let Ok(mut st) = state.launcher_status.lock()
+    {
+        st.game_trouble = None;
+    }
     let _ = state.events.send(Event::GameChanged {
         current: body.current,
     });
@@ -1442,6 +1495,13 @@ async fn quit_game(
     {
         let guard = state.rpcs3.lock().await;
         if guard.current.is_none() {
+            // RETURN TO GAMES on the crash screen lands here: don't put that
+            // screen back on a phone that reconnects.
+            if let Ok(mut st) = state.launcher_status.lock()
+                && matches!(st.game_trouble, Some(Event::GameCrashed { .. }))
+            {
+                st.game_trouble = None;
+            }
             return (StatusCode::CONFLICT, "no game is running").into_response();
         }
     }
@@ -1708,8 +1768,129 @@ async fn ws_handler(
     ws: WebSocketUpgrade,
     Query(q): Query<WsQuery>,
     State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+) -> Response {
+    #[cfg(feature = "test-hooks")]
+    if !*PHONE_LINK.borrow() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "link cut by a test").into_response();
+    }
     ws.on_upgrade(move |socket| handle_ws(socket, state, q.reclaim))
+        .into_response()
+}
+
+/// Sends one event; `false` means the socket is dead.
+async fn send_event<S>(sender: &mut S, evt: &Event) -> bool
+where
+    S: Sink<Message> + Unpin,
+{
+    match serde_json::to_string(evt) {
+        Ok(j) => sender.send(Message::Text(j)).await.is_ok(),
+        Err(e) => {
+            debug!("serialize event: {e}");
+            true
+        }
+    }
+}
+
+/// Welcome, the portal snapshot and the session's profile. Returns the profile
+/// id the session holds.
+async fn send_session_state<S>(
+    sender: &mut S,
+    state: &Arc<AppState>,
+    sid: SessionId,
+) -> Option<String>
+where
+    S: Sink<Message> + Unpin,
+{
+    // First: the client's session id, so it can attach it on REST and filter
+    // targeted broadcast events for itself.
+    let welcome = Event::Welcome {
+        session_id: sid.0,
+        boot_id: state.boot_id,
+    };
+    send_event(sender, &welcome).await;
+
+    let snap: [SlotState; SLOT_COUNT] = state.portal.lock().await.clone();
+    send_event(sender, &Event::PortalSnapshot { slots: snap }).await;
+
+    // May have been seeded by `pending_unlock` from a test-hook, or stay None
+    // in production until the phone unlocks.
+    let current_profile = state.sessions.profile_of(sid).await;
+    let unlocked = match &current_profile {
+        Some(pid) => match state.profiles.get(pid).await {
+            Ok(Some(row)) => Some(UnlockedProfile {
+                id: row.id,
+                display_name: row.display_name,
+                color: row.color,
+                kaos_enabled: row.kaos_enabled,
+            }),
+            _ => None,
+        },
+        None => None,
+    };
+    let evt = Event::ProfileChanged {
+        session_id: sid.0,
+        profile: unlocked,
+    };
+    send_event(sender, &evt).await;
+    current_profile
+}
+
+/// What every phone shares beyond the portal: the game, the settings screen on
+/// the TV, a crash or recovery still showing. A phone that reconnects or falls
+/// behind has no other way to learn what it missed of these.
+async fn send_room_state<S>(sender: &mut S, state: &Arc<AppState>) -> bool
+where
+    S: Sink<Message> + Unpin,
+{
+    let current = state.rpcs3.lock().await.current.clone();
+    let (open, trouble) = state
+        .launcher_status
+        .lock()
+        .map(|st| (st.config_gui_open, st.game_trouble.clone()))
+        .unwrap_or_default();
+    // The game first: on the phone a running game dismisses the crash screen.
+    let mut ok = send_event(sender, &Event::GameChanged { current }).await;
+    ok &= send_event(sender, &Event::Rpcs3SettingsChanged { open }).await;
+    if let Some(evt) = trouble {
+        ok &= send_event(sender, &evt).await;
+    }
+    ok
+}
+
+/// For a phone that fell behind the event channel. `false` means the socket is
+/// dead.
+async fn resend_state<S>(sender: &mut S, state: &Arc<AppState>, sid: SessionId) -> bool
+where
+    S: Sink<Message> + Unpin,
+{
+    // Only an eviction takes a connected session out of the registry, and its
+    // `TakenOver` may be among the events this phone lost.
+    if state.sessions.get(sid).await.is_none() {
+        let left = state
+            .sessions
+            .forced_evict_cooldown_left(std::time::Instant::now())
+            .await;
+        let evt = Event::TakenOver {
+            session_id: sid.0,
+            by_kaos: random_kaos_taunt().to_string(),
+            cooldown_remaining_secs: left.as_secs_f32().ceil() as u32,
+        };
+        return send_event(sender, &evt).await;
+    }
+    send_session_state(sender, state, sid).await;
+    send_room_state(sender, state).await
+}
+
+/// Resolves when a test cuts the phones' network.
+#[cfg(feature = "test-hooks")]
+async fn link_cut() {
+    let mut up = PHONE_LINK.subscribe();
+    let _ = up.wait_for(|up| !*up).await;
+}
+
+#[cfg(not(feature = "test-hooks"))]
+async fn link_cut() {
+    std::future::pending().await
 }
 
 /// Generic over the socket so the tests can act between two handshake
@@ -1808,76 +1989,33 @@ where
     // orbit pip count + max-players card flip (PLAN 4.15.6 / 4.15.7).
     state.publish_session_snapshot().await;
 
-    // First message: tell the client its session id so it can attach it on
-    // REST and filter targeted broadcast events for itself.
+    // Where the phone stands: Welcome, portal, profile.
+    let current_profile = send_session_state(&mut sender, &state, sid).await;
+
+    // If this session came in with a profile already bound (via
+    // `pending_unlock`, typically after a reload or test-hook seed), offer the
+    // resume prompt here. Without this hook the WS-reconnect path would
+    // silently miss it — `unlock_profile` is only the explicit-PIN-entry path.
+    //
+    // Sent on `sender` directly: this one is for this socket, and a broadcast
+    // would reach the other phone too.
+    //
+    // Skipped on ghost reclaim (PLAN 8.1.3) — the figures are already on the
+    // portal (ghost protection), so prompting "Resume last setup?" would be
+    // redundant + confusing.
+    if !is_reclaim
+        && let Some(pid) = current_profile
+        && let Some(evt) = build_resume_prompt(&state, sid.0, &pid).await
     {
-        let evt = Event::Welcome {
-            session_id: sid.0,
-            boot_id: state.boot_id,
-        };
-        if let Ok(j) = serde_json::to_string(&evt) {
-            let _ = sender.send(Message::Text(j)).await;
-        }
+        send_event(&mut sender, &evt).await;
     }
 
-    // Portal snapshot.
-    {
-        let snap: [SlotState; SLOT_COUNT] = state.portal.lock().await.clone();
-        let evt = Event::PortalSnapshot { slots: snap };
-        if let Ok(j) = serde_json::to_string(&evt) {
-            let _ = sender.send(Message::Text(j)).await;
-        }
-    }
-
-    // Session's unlocked profile (may have been seeded by `pending_unlock`
-    // from a test-hook, or stay None in production until the phone
-    // unlocks).
-    {
-        let current_profile = state.sessions.profile_of(sid).await;
-        let unlocked = match &current_profile {
-            Some(pid) => match state.profiles.get(pid).await {
-                Ok(Some(row)) => Some(UnlockedProfile {
-                    id: row.id,
-                    display_name: row.display_name,
-                    color: row.color,
-                    kaos_enabled: row.kaos_enabled,
-                }),
-                _ => None,
-            },
-            None => None,
-        };
-        let evt = Event::ProfileChanged {
-            session_id: sid.0,
-            profile: unlocked,
-        };
-        if let Ok(j) = serde_json::to_string(&evt) {
-            let _ = sender.send(Message::Text(j)).await;
-        }
-        // If this session came in with a profile already bound (via
-        // `pending_unlock`, typically after a reload or test-hook seed),
-        // offer the resume prompt here. Without this hook the WS-reconnect
-        // path would silently miss it — `unlock_profile` is only the
-        // explicit-PIN-entry path.
-        //
-        // Sent on `sender` directly: this one is for this socket, and a
-        // broadcast would reach the other phone too.
-        //
-        // Skipped on ghost reclaim (PLAN 8.1.3) — the figures are
-        // already on the portal (ghost protection), so prompting
-        // "Resume last setup?" would be redundant + confusing.
-        if !is_reclaim
-            && let Some(pid) = current_profile
-            && let Some(evt) = build_resume_prompt(&state, sid.0, &pid).await
-            && let Ok(j) = serde_json::to_string(&evt)
-        {
-            let _ = sender.send(Message::Text(j)).await;
-        }
-    }
+    send_room_state(&mut sender, &state).await;
 
     // Replay buffer (PLAN 8.1.4) — events that arrived while this
     // session was ghosted, flushed in arrival order to the
     // freshly-reclaimed connection. Sent on `sender` directly (not
-    // broadcast) so they land before the writer task starts pumping
+    // broadcast) so they land before the writer starts pumping
     // live events. Empty for every non-reclaim path.
     if !replay_events.is_empty() {
         info!(
@@ -1886,40 +2024,56 @@ where
             "ghost reclaim — flushing replay buffer to reconnected phone",
         );
         for evt in &replay_events {
-            if let Ok(j) = serde_json::to_string(evt)
-                && sender.send(Message::Text(j)).await.is_err()
-            {
+            if !send_event(&mut sender, evt).await {
                 break;
             }
         }
     }
 
-    // Writer task — forward broadcast events to the socket. No server-side
+    // Writer — forward broadcast events to the socket. No server-side
     // filtering: each client gets every event, and client-side JS filters
     // session-targeted variants (`ProfileChanged`, `TakenOver`) by
     // `session_id`. The set of possible values is tiny (≤2) so the network
     // overhead is negligible.
-    let writer = tokio::spawn(async move {
-        while let Ok(evt) = rx.recv().await {
-            match serde_json::to_string(&evt) {
-                Ok(j) => {
-                    if sender.send(Message::Text(j)).await.is_err() {
-                        break;
-                    }
+    let writer = async {
+        loop {
+            let delivered = match rx.recv().await {
+                Ok(evt) => send_event(&mut sender, &evt).await,
+                // Events are gone for good, so say where things stand instead.
+                // What is still queued follows and repeats or predates that,
+                // which the phone takes (each event overwrites, in send order).
+                Err(broadcast::error::RecvError::Lagged(missed)) => {
+                    info!(
+                        session_id = sid.0,
+                        missed, "phone fell behind; resending state"
+                    );
+                    resend_state(&mut sender, &state, sid).await
                 }
-                Err(e) => debug!("serialize event: {e}"),
+                Err(broadcast::error::RecvError::Closed) => false,
+            };
+            if !delivered {
+                break;
             }
         }
-    });
+    };
 
-    // Reader loop — no inbound commands yet (REST covers those); just watch
+    // Reader — no inbound commands yet (REST covers those); just watch
     // for close.
-    while let Some(Ok(msg)) = receiver.next().await {
-        if matches!(msg, Message::Close(_)) {
-            break;
+    let reader = async {
+        while let Some(Ok(msg)) = receiver.next().await {
+            if matches!(msg, Message::Close(_)) {
+                break;
+            }
         }
+    };
+
+    // Either one ending ends the connection: a socket left open with nobody
+    // writing to it shows as connected on the phone and never changes again.
+    tokio::select! {
+        () = writer => {}
+        () = reader => {}
+        () = link_cut() => {}
     }
-    writer.abort();
 
     // Disconnect dispatch (PLAN 8.1.4):
     //   - Locked session (no profile bound) → drop it. Nothing to
@@ -3092,6 +3246,19 @@ mod ws_handshake_tests {
         inbound: mpsc::UnboundedReceiver<Message>,
         outbound: mpsc::UnboundedSender<Event>,
         on_send: OnSend,
+        link: Arc<std::sync::Mutex<Link>>,
+    }
+
+    /// The network under a [`FakeSocket`].
+    #[derive(Default)]
+    struct Link {
+        /// Not draining: a send waits until the test lets go.
+        stalled: bool,
+        /// A send has run into the stall.
+        waiting: bool,
+        /// Every send from here on fails.
+        broken: bool,
+        waker: Option<std::task::Waker>,
     }
 
     impl Stream for FakeSocket {
@@ -3103,7 +3270,16 @@ mod ws_handshake_tests {
 
     impl Sink<Message> for FakeSocket {
         type Error = axum::Error;
-        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            let mut link = self.link.lock().expect("link");
+            if link.broken {
+                return Poll::Ready(Err(axum::Error::new("broken pipe")));
+            }
+            if link.stalled {
+                link.waiting = true;
+                link.waker = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
             Poll::Ready(Ok(()))
         }
         fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
@@ -3126,6 +3302,8 @@ mod ws_handshake_tests {
         /// Dropping it is the disconnect.
         _to_server: mpsc::UnboundedSender<Message>,
         from_server: mpsc::UnboundedReceiver<Event>,
+        link: Arc<std::sync::Mutex<Link>>,
+        task: tokio::task::JoinHandle<()>,
     }
 
     impl Phone {
@@ -3140,15 +3318,40 @@ mod ws_handshake_tests {
         ) -> Self {
             let (to_server, inbound) = mpsc::unbounded_channel();
             let (outbound, from_server) = mpsc::unbounded_channel();
+            let link = Arc::new(std::sync::Mutex::new(Link::default()));
             let socket = FakeSocket {
                 inbound,
                 outbound,
                 on_send: Box::new(on_send),
+                link: link.clone(),
             };
-            tokio::spawn(handle_ws(socket, state.clone(), reclaim));
+            let task = tokio::spawn(handle_ws(socket, state.clone(), reclaim));
             Self {
                 _to_server: to_server,
                 from_server,
+                link,
+                task,
+            }
+        }
+
+        /// Stops draining, and returns once the server is stuck sending one
+        /// `Error` the test broadcasts to it.
+        async fn stall(&self, state: &AppState) {
+            self.link.lock().expect("link").stalled = true;
+            state
+                .events
+                .send(Event::Error {
+                    message: "into the stall".into(),
+                })
+                .expect("a receiver");
+            wait_until(|| async { self.link.lock().expect("link").waiting }).await;
+        }
+
+        fn drain(&self) {
+            let mut link = self.link.lock().expect("link");
+            link.stalled = false;
+            if let Some(w) = link.waker.take() {
+                w.wake();
             }
         }
 
@@ -3259,6 +3462,265 @@ mod ws_handshake_tests {
             Event::SlotChanged { slot, state } if slot.as_u8() == 0 => Some(state.clone()),
             _ => shown,
         })
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_fell_behind_is_brought_current_and_stays_connected() {
+        let state = app_state().await;
+        let mut phone = Phone::connect(&state, |_| {});
+        let mut all = phone.handshake().await.to_vec();
+        wait_until(|| async { state.events.receiver_count() > 0 }).await;
+
+        phone.stall(&state).await;
+        change_slot(&state, loading());
+        for _ in 0..80 {
+            change_slot(&state, loaded());
+        }
+        phone.drain();
+
+        all.extend(phone.until_sentinel(&state).await);
+        assert_eq!(phone_slot_0(&all), Some(loaded()));
+    }
+
+    fn giants() -> GameLaunched {
+        GameLaunched {
+            serial: GameSerial::new("BLUS30968"),
+            display_name: "Skylanders Giants".into(),
+        }
+    }
+
+    fn crashed() -> Event {
+        Event::GameCrashed {
+            message: "Skylanders Giants exited unexpectedly".into(),
+        }
+    }
+
+    /// The last value `pick` found, the phone's view after applying `events`.
+    fn last<T>(events: &[Event], pick: impl Fn(&Event) -> Option<T>) -> Option<T> {
+        events.iter().filter_map(pick).next_back()
+    }
+
+    /// The serial of the game the phone shows, `Some(None)` for the picker.
+    fn phone_game(events: &[Event]) -> Option<Option<String>> {
+        last(events, |e| match e {
+            Event::GameChanged { current } => {
+                Some(current.as_ref().map(|g| g.serial.as_str().to_string()))
+            }
+            _ => None,
+        })
+    }
+
+    fn phone_settings_open(events: &[Event]) -> Option<bool> {
+        last(events, |e| match e {
+            Event::Rpcs3SettingsChanged { open } => Some(*open),
+            _ => None,
+        })
+    }
+
+    fn welcomed_as(events: &[Event]) -> u64 {
+        last(events, |e| match e {
+            Event::Welcome { session_id, .. } => Some(*session_id),
+            _ => None,
+        })
+        .expect("a Welcome")
+    }
+
+    /// More than the channel's 64, so whatever was sent before is dropped.
+    fn flood(state: &AppState) {
+        for _ in 0..80 {
+            change_slot(state, loaded());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_connects_is_told_the_game_the_settings_screen_and_the_crash() {
+        let state = app_state().await;
+        state.rpcs3.lock().await.current = Some(giants());
+        state
+            .launcher_status
+            .lock()
+            .expect("status")
+            .config_gui_open = true;
+        let mut phone = Phone::connect(&state, |_| {});
+        let mut all = phone.handshake().await.to_vec();
+        all.extend(phone.until_sentinel(&state).await);
+        assert_eq!(phone_game(&all), Some(Some("BLUS30968".to_string())));
+        assert_eq!(phone_settings_open(&all), Some(true));
+        assert!(!all.iter().any(|e| matches!(e, Event::GameCrashed { .. })));
+
+        state.rpcs3.lock().await.current = None;
+        {
+            let mut st = state.launcher_status.lock().expect("status");
+            st.config_gui_open = false;
+            st.game_trouble = Some(crashed());
+        }
+        let mut phone = Phone::connect(&state, |_| {});
+        let mut all = phone.handshake().await.to_vec();
+        all.extend(phone.until_sentinel(&state).await);
+        assert_eq!(phone_game(&all), Some(None));
+        assert_eq!(phone_settings_open(&all), Some(false));
+        assert!(all.iter().any(|e| matches!(e, Event::GameCrashed { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_game_that_ends_while_a_phone_connects_reaches_it() {
+        let state = app_state().await;
+        state.rpcs3.lock().await.current = Some(giants());
+        let server = state.clone();
+        let mut phone = Phone::connect(&state, move |sent| {
+            if matches!(sent, Event::GameChanged { current: Some(_) }) {
+                server.rpcs3.try_lock().expect("lifecycle free").current = None;
+                let _ = server.events.send(Event::GameChanged { current: None });
+            }
+        });
+        let mut all = phone.handshake().await.to_vec();
+        all.extend(phone.until_sentinel(&state).await);
+        assert_eq!(phone_game(&all), Some(None));
+    }
+
+    /// The game is read with the socket already listening, so an end that
+    /// follows the read is queued. Held at the lock, the handshake has gone
+    /// exactly that far.
+    #[tokio::test]
+    async fn the_socket_listens_before_the_game_is_read() {
+        let state = app_state().await;
+        let held = state.rpcs3.lock().await;
+        let mut phone = Phone::connect(&state, |_| {});
+        phone.handshake().await;
+        assert_eq!(state.events.receiver_count(), 1);
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_fell_behind_learns_the_game_the_screens_and_its_profile() {
+        let state = app_state().await;
+        state.rpcs3.lock().await.current = Some(giants());
+        let mut phone = Phone::connect(&state, |_| {});
+        let mut all = phone.handshake().await.to_vec();
+        let sid = welcomed_as(&all);
+        wait_until(|| async { state.events.receiver_count() > 0 }).await;
+        phone.stall(&state).await;
+
+        let pid = state
+            .profiles
+            .create("Ash", "1234", "#ff0000")
+            .await
+            .expect("profile");
+        state
+            .sessions
+            .set_profile(SessionId(sid), Some(pid.clone()))
+            .await;
+        state.rpcs3.lock().await.current = None;
+        {
+            let mut st = state.launcher_status.lock().expect("status");
+            st.config_gui_open = true;
+            st.game_trouble = Some(crashed());
+        }
+        let _ = state.events.send(Event::GameChanged { current: None });
+        flood(&state);
+        phone.drain();
+
+        all.extend(phone.until_sentinel(&state).await);
+        assert_eq!(phone_game(&all), Some(None));
+        assert_eq!(phone_settings_open(&all), Some(true));
+        assert!(all.iter().any(|e| matches!(e, Event::GameCrashed { .. })));
+        let profile = last(&all, |e| match e {
+            Event::ProfileChanged { profile, .. } => Some(profile.clone()),
+            _ => None,
+        });
+        assert_eq!(profile.flatten().map(|p| p.id), Some(pid));
+    }
+
+    #[tokio::test]
+    async fn a_phone_evicted_while_it_was_behind_is_still_told() {
+        let state = app_state().await;
+        let mut evicted = Phone::connect(&state, |_| {});
+        let sid = welcomed_as(&evicted.handshake().await);
+        wait_until(|| async { state.events.receiver_count() > 0 }).await;
+        evicted.stall(&state).await;
+
+        let mut second = Phone::connect(&state, |_| {});
+        second.handshake().await;
+        let mut third = Phone::connect(&state, |_| {});
+        third.handshake().await;
+        // The `TakenOver` for the first phone is among what this pushes out.
+        flood(&state);
+        evicted.drain();
+
+        let all = evicted.until_sentinel(&state).await;
+        assert!(
+            all.iter().any(|e| matches!(
+                e,
+                Event::TakenOver { session_id, cooldown_remaining_secs: 1.., .. }
+                    if *session_id == sid
+            )),
+            "{all:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_socket_nobody_can_write_to_is_dropped_not_left_open() {
+        let state = app_state().await;
+        let mut phone = Phone::connect(&state, |_| {});
+        phone.handshake().await;
+        wait_until(|| async { state.events.receiver_count() > 0 }).await;
+
+        phone.link.lock().expect("link").broken = true;
+        change_slot(&state, loaded());
+
+        // The phone says nothing and doesn't close: only the writer can end it.
+        tokio::time::timeout(STALL, &mut phone.task)
+            .await
+            .expect("socket left open")
+            .expect("handler panicked");
+        assert!(state.sessions.all_ids().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn return_to_games_ends_the_crash_screen_for_later_connections() {
+        let state = app_state().await;
+        for (trouble, kept) in [
+            (crashed(), false),
+            (
+                Event::GameRecovering {
+                    message: "stopped responding".into(),
+                },
+                true,
+            ),
+        ] {
+            state.launcher_status.lock().expect("status").game_trouble = Some(trouble);
+            let response = quit_game(
+                State(state.clone()),
+                Query(QuitQuery {
+                    force: true,
+                    switch: false,
+                }),
+                Signed(Default::default()),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            let st = state.launcher_status.lock().expect("status");
+            assert_eq!(st.game_trouble.is_some(), kept);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_launch_ends_the_old_crash_screen() {
+        let mut state = app_state().await;
+        let inner = Arc::get_mut(&mut state).expect("sole owner");
+        inner.games = vec![InstalledGame {
+            serial: GameSerial::new("BLUS30968"),
+            display_name: "Skylanders Giants".into(),
+        }];
+        state.launcher_status.lock().expect("status").game_trouble = Some(crashed());
+
+        // The launch itself fails (no driver worker here), past the point
+        // where the crash stopped being the news.
+        let body = Signed(r#"{"serial":"BLUS30968"}"#.into());
+        let response = launch_game(State(state.clone()), body).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let st = state.launcher_status.lock().expect("status");
+        assert!(st.game_trouble.is_none());
     }
 
     #[tokio::test]

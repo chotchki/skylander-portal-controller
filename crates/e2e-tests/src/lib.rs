@@ -995,6 +995,36 @@ pub async fn set_game(base: &str, current: Option<serde_json::Value>) -> Result<
     Ok(())
 }
 
+/// Drop every phone's socket and refuse new ones (`up: false`), or let them
+/// back in: what changes in between reaches a phone only if the server tells
+/// it again.
+pub async fn set_phone_link(base: &str, up: bool) -> Result<()> {
+    post_test_hook(base, "phone_link", serde_json::json!({ "up": up })).await
+}
+
+/// What the crash supervisor leaves and broadcasts, without an emulator: a
+/// `game_crashed` or `game_recovering` event, or `None` once it's over.
+pub async fn set_game_trouble(base: &str, trouble: Option<serde_json::Value>) -> Result<()> {
+    post_test_hook(
+        base,
+        "game_trouble",
+        serde_json::json!({ "trouble": trouble }),
+    )
+    .await
+}
+
+async fn post_test_hook(base: &str, hook: &str, body: serde_json::Value) -> Result<()> {
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/api/_test/{hook}"))
+        .json(&body)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        bail!("{hook} returned {}: {}", resp.status(), resp.text().await?);
+    }
+    Ok(())
+}
+
 /// Inject a profile via the test-hook. Returns the new profile id.
 pub async fn inject_profile(base: &str, name: &str, pin: &str, color: &str) -> Result<String> {
     let resp = reqwest::Client::new()

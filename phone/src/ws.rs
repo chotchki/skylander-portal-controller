@@ -229,6 +229,14 @@ fn spawn_connect(
                             return;
                         }
                         set_session_id(session_id);
+                        // A Welcome opens the server's account of where
+                        // things stand (on every connect, and again if this
+                        // socket fell behind). A crash screen it doesn't
+                        // repeat is over, and stats may have been edited.
+                        if game_crash.get_untracked().is_some() {
+                            game_crash.set(None);
+                        }
+                        figure_updates_rev.update(|n| *n = n.wrapping_add(1));
                         // Expose the session id in the DOM so e2e tests can
                         // look it up without calling into WASM. Harmless to
                         // production — just an extra `data-` attr on <body>.
@@ -270,7 +278,11 @@ fn spawn_connect(
                         if current.is_some() {
                             game_crash.set(None);
                         }
-                        current_game.set(current);
+                        // Only on a change: a set rebuilds the figure
+                        // browser, and every reconnect repeats the game.
+                        if current_game.get_untracked() != current {
+                            current_game.set(current);
+                        }
                     }
                     Ok(Event::GameCrashed { message }) => {
                         // Terminal crash (or auto-recovery gave up) — show the
@@ -319,7 +331,11 @@ fn spawn_connect(
                         by_kaos,
                         cooldown_remaining_secs,
                     }) => {
-                        if Some(session_id) == crate::api::current_session_id() {
+                        // Once: the server may repeat it, and a second set
+                        // starts a second countdown timer.
+                        if Some(session_id) == crate::api::current_session_id()
+                            && takeover.get_untracked().is_none()
+                        {
                             takeover.set(Some(TakeoverReason {
                                 by_kaos,
                                 cooldown_remaining_secs,

@@ -530,6 +530,15 @@ impl SessionRegistry {
         *self.pending_unlock.write().await = profile_id;
     }
 
+    /// What is left of the cooldown the last forced eviction started.
+    pub async fn forced_evict_cooldown_left(&self, now: Instant) -> Duration {
+        self.last_forced_evict_at
+            .read()
+            .await
+            .and_then(|at| FORCED_EVICT_COOLDOWN.checked_sub(now.saturating_duration_since(at)))
+            .unwrap_or_default()
+    }
+
     /// Clear the forced-eviction cooldown clock. Used by the `test-hooks`
     /// e2e suite to validate cooldown behaviour without real 60-second
     /// sleeps. Production code never calls this.

@@ -14,7 +14,7 @@ mod ws;
 
 use leptos::prelude::*;
 
-use crate::api::{fetch_games, fetch_status, fetch_version_check, VersionCheck, BUILD_TOKEN};
+use crate::api::{fetch_games, fetch_version_check, VersionCheck, BUILD_TOKEN};
 use crate::components::{
     ConnectionLost, GameCrashScreen, Header, KaosOverlay, PairingRequired, Rpcs3SettingsOverlay,
     StaleVersion,
@@ -234,13 +234,8 @@ pub fn App() -> impl IntoView {
     });
     let games = LocalResource::new(fetch_games);
 
-    // Fetch the current game on boot; the WS will keep it updated after.
-    leptos::task::spawn_local(async move {
-        if let Some(g) = fetch_status().await {
-            current_game.set(Some(g));
-        }
-    });
-
+    // The current game comes down the socket with the rest of the state. A
+    // REST read beside it could land after a newer event and undo it.
     ws::connect(
         portal,
         conn,

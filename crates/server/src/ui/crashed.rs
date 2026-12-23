@@ -79,6 +79,7 @@ pub(super) fn render(
                 // becomes possible once auto-respawn lands.
                 st.rpcs3_running = false;
                 st.current_game = None;
+                st.game_trouble = None;
             }
         }
     });

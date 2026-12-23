@@ -35,7 +35,7 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, Response};
 
-use crate::model::{GameLaunched, InstalledGame, PublicFigure, PublicProfile, UnlockedProfile};
+use crate::model::{InstalledGame, PublicFigure, PublicProfile, UnlockedProfile};
 
 // Session-id storage shared between `ws.rs` (writes it on `Event::Welcome`)
 // and this module (reads it for the `X-Session-Id` header on every mutating
@@ -416,21 +416,6 @@ pub async fn fetch_games() -> Vec<InstalledGame> {
     match do_fetch(&url, "GET", None).await {
         Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
         Err(_) => Vec::new(),
-    }
-}
-
-#[derive(serde::Deserialize)]
-struct StatusBody {
-    current_game: Option<GameLaunched>,
-}
-
-pub async fn fetch_status() -> Option<GameLaunched> {
-    let url = format!("{}/api/status", origin());
-    match do_fetch(&url, "GET", None).await {
-        Ok(text) => serde_json::from_str::<StatusBody>(&text)
-            .ok()
-            .and_then(|s| s.current_game),
-        Err(_) => None,
     }
 }
 
