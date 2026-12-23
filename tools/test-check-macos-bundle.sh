@@ -75,6 +75,10 @@ bundle abs_rpath;      edit -add_rpath /opt/homebrew/lib "$LIB";               c
 check "absolute rpath on a library"      'only rpath Frameworks/liba.dylib /opt/homebrew/lib'
 "$RELOCATE" "$APP" > "$T/out" 2>&1; check_app "$APP"
 check "relocate: libraries' rpaths too"  '[ $rc = 0 ]'
+bundle brew_names;     edit -id /opt/homebrew/lib/liba.dylib "$LIB"
+edit -change "$OWN/liba.dylib" /opt/homebrew/lib/liba.dylib "$BIN"
+"$RELOCATE" "$APP" > "$T/out" 2>&1; check_app "$APP"
+check "relocate: ids and dependencies too" '[ $rc = 0 ]'
 bundle climbs;         edit -add_rpath @loader_path/../../../lib "$LIB";       check_app "$APP"
 check "rpath that climbs out"            'only rpath Frameworks/liba.dylib @loader_path/../../../lib'
 bundle in_bundle;      edit -add_rpath @loader_path/../lib "$LIB";             check_app "$APP"
