@@ -33,9 +33,41 @@ LLVM/opencv/SDL submodules are skipped).
 | `CCACHE_DIR` | `/tmp/ccache_dir` | |
 
 A build step that fails is tolerated only when this run linked the binary (the
-script deletes the last run's first).
+script deletes the last run's first) and the finished bundle needs nothing outside
+itself ([below](#the-bundle-has-to-stand-alone)).
 [`test-build-mac.sh`](../../.ci-local/test-build-mac.sh) runs the script against
 fakes, building nothing; `cargo test --workspace` runs it on a Mac.
+
+## The bundle has to stand alone
+
+A Mac with Homebrew hides a broken bundle: dyld follows an rpath into
+`/opt/homebrew` and the emulator starts. Every emulator published before
+2026-12-23 was like that and starts on no Mac without the same Homebrew packages
+(AY.92 in the [pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md)).
+
+- [`relocate-mac-bundle.sh`](../../.ci-local/relocate-mac-bundle.sh) fixes what
+  `macdeployqt` leaves (gotcha 5).
+- [`check-macos-bundle.sh`](../../tools/check-macos-bundle.sh) fails on any rpath,
+  dependency or install id that leads outside the bundle, and on any library the
+  bundle's own rpaths don't find. It runs in the build script, in
+  [`rpcs3-patched.yml`](../../.github/workflows/rpcs3-patched.yml) before the
+  tarball and in [`build-macos-app.sh`](../../tools/build-macos-app.sh) before the
+  signing. `otool -L` can't replace it, it doesn't print rpaths.
+- [`test-check-macos-bundle.sh`](../../tools/test-check-macos-bundle.sh) tests both
+  on tiny compiled bundles.
+
+To see it at runtime, take Homebrew away (`DYLD_PRINT_LIBRARIES=1` after `env`
+lists what was loaded, from where):
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))' \
+  /usr/bin/env HOME="$(mktemp -d)" KMP_DUPLICATE_LIB_OK=TRUE \
+  path/to/rpcs3.app/Contents/MacOS/rpcs3 --headless --version
+```
+
+**Not covered: the Vulkan driver.** The bundle has the loader and no MoltenVK, so a
+game still needs Homebrew's `molten-vk` (AY.100). The check can't see that, the
+loader opens the driver by hand.
 
 ## Building another tree
 
@@ -149,15 +181,15 @@ These cost real iteration; the script encodes the fixes:
    those dylibs' existing (brew) code signatures**. dyld then SIGKILLs the
    process while mapping a tampered page (crash report: `EXC_BAD_ACCESS …
    SIGKILL (Code Signature Invalid)`, `namespace CODESIGNING`) — this is the
-   "rpcs3 closed unexpectedly" dialog. **Fix, after the build, in this order:**
-   the script adds the `@executable_path/../Frameworks` rpath if it's missing (so
-   the bundle's own copies are preferred), **relocates** every Mach-O in the
-   bundle (each Homebrew install id and bundled dependency, `/opt/homebrew` or
-   `/usr/local`, is rewritten to `@executable_path/../Frameworks`, because
-   `macdeployqt` leaves a few dylibs' own ids pointing at their kegs; a
-   dependency that isn't in the bundle prints a `WARNING`), then re-signs the
-   whole bundle ad-hoc (`codesign --force --deep --sign - rpcs3.app`), last
-   because `install_name_tool` breaks signatures.
+   "rpcs3 closed unexpectedly" dialog. **Fix, after the build:**
+   [`relocate-mac-bundle.sh`](../../.ci-local/relocate-mac-bundle.sh) rewrites each
+   Homebrew install id and bundled dependency (`/opt/homebrew` or `/usr/local`) to
+   `@executable_path/../Frameworks`, deletes every rpath in the bundle, gives
+   `rpcs3` that folder as its only one, then re-signs the whole bundle ad-hoc, last
+   because `install_name_tool` breaks signatures. A dependency that isn't in the
+   bundle prints a `WARNING` and fails the check that follows. (Until 2026-12-23
+   the script added the rpath only if a grep didn't find that path anywhere in
+   `otool -l`, where every relocated dependency has it, so it could skip the add.)
 
    Ad-hoc is for local runs, the release does the Developer ID signing.
    [`release.yml`](../../.github/workflows/release.yml) downloads the published
