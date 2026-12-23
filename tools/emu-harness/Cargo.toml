@@ -1,0 +1,20 @@
+[package]
+name = "skylander-emu-harness"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Dev-only test tooling (openspec AZ): the Rust side of the harness patch series,
+# rpcs3-patches/harness/. Nothing the product ships links it, so it stays out of
+# the workspace's default-members. It's Unix code; on Windows the lib is empty,
+# hence every dependency sits under cfg(unix).
+
+[target.'cfg(unix)'.dependencies]
+anyhow = { workspace = true }
+# The push-line predicates of P1's line protocol. The harness's own verbs live
+# here and not there: the shipped crate never names a verb a shipped emulator refuses.
+skylander-rpcs3-control = { path = "../../crates/rpcs3-control" }
+
+[target.'cfg(unix)'.dev-dependencies]
+tempfile = "3"

@@ -18,6 +18,7 @@ rpcs3-patches/
   0007-P7-…-WINDOW_SET.patch          P7 — tile the game window over IPC (gs_frame.cpp + Skylander.cpp)
   0008-P8-…-SURFACE.patch             P8 — macOS surface-embed: publish CAMetalLayer via CAContext (CALayerHost)
   apply.sh                            apply the series onto a checkout (git am --3way)
+  harness/                            dev-only series on top of P1-P8, never shipped (below)
   README.md                           this file
 ```
 (The two local SPU-LLVM Giga crash fixes that used to sit between P3 and P4 were merged upstream as RPCS3 #18935 and dropped on the 2026-06-24 pin bump to `09d602fd5` — the series is now a clean P1-P8.)
@@ -213,6 +214,22 @@ offline `connect()` path, and the bug it fixes is gated on a real game's retry
 policy — a unit test would only re-assert the constant. It's validated by the
 controller's live freeze-repro (the freeze it cures). Called out here per the
 project's "no silent caps" rule rather than faking coverage.
+
+## The harness series (dev-only, OpenSpec AZ)
+
+[`harness/`](harness/) is a second series that goes ON TOP of P1-P8: verbs a test uses to hold the emulator still and look at its screen. It never ships. Everything that builds a product emulator ([`apply.sh`](apply.sh), [`rpcs3-patched.yml`](../.github/workflows/rpcs3-patched.yml), [`build-mac.sh`](../.ci-local/build-mac.sh)) globs the top-level `0*.patch` only, and [`release.yml`](../.github/workflows/release.yml) downloads what that workflow published.
+
+- **H1** ([`0001`](harness/0001-H1-dev-only-capture-and-control-verbs-over-the-P1-so.patch)): `PAUSE_AT <flip>`, `RESUME`, `SCREENSHOT`, `SAVESTATE`, `RSXCAP` on P1's socket, 2.0's O3 reworked (the patch's message says how). Every one answers P1's `ERR unknown_cmd` unless `SKYLANDER_HARNESS=1` is in the emulator's environment.
+- **Apply order:** the product's [`apply.sh`](apply.sh) on a clone outside the repo, then [`harness/apply.sh`](harness/apply.sh) on the same clone:
+
+  ```bash
+  rpcs3-patches/apply.sh         ~/somewhere/rpcs3   # P1-P8
+  rpcs3-patches/harness/apply.sh ~/somewhere/rpcs3   # H1
+  ```
+
+  The harness script refuses a target inside any work tree of this repo (`vendor/rpcs3` included), and a HEAD that isn't P8 with P1-P7 under it (compared by patch-id, so an older series under the same subjects is refused too).
+- **Re-exporting:** `git format-patch` into `harness/` from the commit under H1, the series' own CRLF->LF one (one file H1 touches is CRLF upstream).
+- **Wire contract:** the codec in [`verbs.rs`](../tools/emu-harness/src/verbs.rs) and the fake in [`verbs_loopback.rs`](../tools/emu-harness/tests/verbs_loopback.rs), under the same rule as the loopback ([Tests](#tests)).
 
 ## License
 
