@@ -10,6 +10,7 @@ members = [
     "crates/sky-parser",
     "crates/e2e-tests",
     "tools/brand-bake",
+    "tools/emu-harness",
     "tools/icon-bake",
     "tools/playthrough",
     "tools/rekey-figure-ids",

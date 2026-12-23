@@ -1,0 +1,298 @@
+From 4805f154629aab64c3a390cfc13d09f569d07822 Mon Sep 17 00:00:00 2001
+From: Christopher Hotchkiss <chris@hotchkiss.io>
+Date: Tue, 22 Dec 2026 16:16:47 -0800
+Subject: [PATCH] H1: dev-only capture and control verbs over the P1 socket
+ (SKYLANDER_HARNESS=1)
+
+Five verbs on P1's AF_UNIX listener so a test can hold the emulator still and look at its screen (openspec AZ.2). Each answers P1's `ERR unknown_cmd` unless SKYLANDER_HARNESS=1 is in the emulator's environment, so a client that doesn't set it sees the product protocol. Nothing knows the game: every number is the display engine's flip counter, the one STATE and HB already report.
+
+- PAUSE_AT <flip> -> OK | ERR bad_flip | ERR no_renderer | ERR past. Pauses on that flip, where Start Paused pauses (rsx::display_engine::flip). The target is absolute and the RSX thread checks it at every guest flip, because a relative count set from the IPC thread races the RSX thread's decrement. A target already passed is dropped and logged, never honored late.
+- RESUME -> OK | ERR not_paused. Emu.Resume on the main thread, OK once it ran.
+- RSXCAP -> OK | ERR busy | ERR no_renderer. Sets the flag the game window's capture shortcut sets; RSX arms at the next frame end, records the frame after it, writes captures/<TITLE>_<time>_capture.rrc.gz and pauses.
+- SCREENSHOT -> OK flip=<n> | ERR busy | ERR no_renderer | ERR timeout. Sets the screenshot flag; VKGSRender::flip copies the guest's display buffer out of the surface cache at the next present and gs_frame::take_screenshot writes screenshots/<TITLE>/<TITLE>_screenshot_<time>.png. Paused, it asks for a native-UI flip, which re-presents the current display buffer, so the shot is the frame the counter names. Replies once a present took the flag (5 s, then withdrawn).
+- SAVESTATE -> OK | ERR not_running. The game window's savestate shortcut on the main thread: stop, write savestates/<TITLE>/*.SAVESTAT.zst, boot it again (Start Paused holds it 2 flips in). The client sends P5's RECONNECT after. OK means asked for.
+
+Carried from 2.0's O3, reworked for this pin. 2.0 added it in 154fac0c1b10 (AF.5) and last regenerated it in 46359aece138. The rework:
+- The PAUSE_AT check moved from rsx::thread::flip to rsx::display_engine::flip (Core/RSXDisplayEngine.cpp, beside m_pause_after_x_flips, which it sat beside before), with the target's extern.
+- The three reads of the flip counter in Skylander.cpp go through display_ctrl().get_flip_index(): upstream made int_flip_index private.
+- The gate variable renamed to SKYLANDER_HARNESS, with the functions, the global and the log line.
+- One observation about a particular game's run dropped from a comment.
+
+Touches Skylander.cpp beside P1, RSXThread.cpp (the target and its reset with each RSX session) and RSXDisplayEngine.cpp (the check). Applied by rpcs3-patches/harness/apply.sh on top of P1-P8, never by the product's apply.sh.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ rpcs3/Emu/Io/Skylander.cpp              | 176 ++++++++++++++++++++++++
+ rpcs3/Emu/RSX/Core/RSXDisplayEngine.cpp |  16 +++
+ rpcs3/Emu/RSX/RSXThread.cpp             |   3 +
+ 3 files changed, 195 insertions(+)
+
+diff --git a/rpcs3/Emu/Io/Skylander.cpp b/rpcs3/Emu/Io/Skylander.cpp
+index 5a4927980..53c28a59b 100644
+--- a/rpcs3/Emu/Io/Skylander.cpp
++++ b/rpcs3/Emu/Io/Skylander.cpp
+@@ -19,6 +19,7 @@
+ #include "Emu/RSX/RSXThread.h"     // rsx::get_current_renderer()->display_ctrl().get_flip_index()
+ #include "Utilities/StrUtil.h"     // strcpy_trunc
+ #include "Input/pad_thread.h"      // P6: inject pad button presses over the IPC
++#include "Emu/system_config.h"     // H1: g_cfg.savestate (SAVESTATE)
+ 
+ #ifndef _WIN32
+ #include <sys/socket.h>
+@@ -35,9 +36,19 @@
+ #include <queue>
+ #include <chrono>
+ #include <unordered_map>
++#include <string_view>
+ 
+ LOG_CHANNEL(skylander_log, "skylander");
+ 
++// H1 (harness verbs): RSX's screenshot flag and PAUSE_AT target (RSXThread.cpp), declared here as
++// gs_frame.cpp declares the flag, and the native-UI flip request the pause message uses.
++extern atomic_t<bool> g_user_asked_for_screenshot;
++extern atomic_t<u64> g_harness_pause_at_flip;
++namespace rsx
++{
++	void set_native_ui_flip();
++}
++
+ sky_portal g_skyportal;
+ 
+ u16 skylander_crc16(u16 init_value, const u8* buffer, u32 size)
+@@ -525,6 +536,167 @@ namespace
+ 		return true;
+ 	}
+ 
++	// --- H1: the harness's capture and control verbs (openspec AZ.2) ----------
++	// Dev-only (rpcs3-patches/harness/, never in a shipped build). Each answers P1's
++	// `ERR unknown_cmd` unless SKYLANDER_HARNESS=1 is in the emulator's environment, so a
++	// client that doesn't set it sees the product protocol. Nothing here knows the
++	// game: the flip counter is the display engine's, the one STATE and HB report.
++	bool sky_harness_gate()
++	{
++		static const bool on = []
++		{
++			const char* v = std::getenv("SKYLANDER_HARNESS");
++			return v && std::string_view(v) == "1";
++		}();
++		return on;
++	}
++
++	// A decimal flip number, digits only; false on anything else.
++	bool sky_parse_flip(const std::string& arg, u64& out)
++	{
++		if (arg.empty() || arg.size() > 19)
++			return false;
++		u64 v = 0;
++		for (const char c : arg)
++		{
++			if (c < '0' || c > '9')
++				return false;
++			v = v * 10 + static_cast<u64>(c - '0');
++		}
++		out = v;
++		return true;
++	}
++
++	// Handles a harness verb into `out`; false when `cmd` isn't one.
++	bool sky_harness_handle(const std::string& cmd, const std::string& arg, std::string& out)
++	{
++		if (cmd == "PAUSE_AT")
++		{
++			// "PAUSE_AT <flip>": pause when the flip counter reaches <flip>, so STATE then reads
++			// status=paused frames=<flip>. The RSX thread checks the target at every guest flip
++			// (H1's check in rsx::display_engine::flip, beside Start Paused's count).
++			u64 at = 0;
++			rsx::thread* r = rsx::get_current_renderer();
++			if (!sky_parse_flip(arg, at) || at == 0)
++				out = "ERR bad_flip\n";
++			else if (!r)
++				out = "ERR no_renderer\n";
++			else if (at <= r->display_ctrl().get_flip_index())
++				out = "ERR past\n";
++			else
++			{
++				g_harness_pause_at_flip = at;
++				// A flip reaching the target between the check and the store went by unseen:
++				// withdraw it rather than leave the RSX thread to drop it.
++				if (at <= r->display_ctrl().get_flip_index() && g_harness_pause_at_flip.compare_and_swap_test(at, 0))
++					out = "ERR past\n";
++				else
++					out = "OK\n";
++			}
++			return true;
++		}
++		if (cmd == "RESUME")
++		{
++			// Resume on the main thread, as the GUI's pause toggle does; OK once it has run.
++			// BlockingCallFromMainThread's own wait, without its error line for a caller that
++			// isn't a named_thread (this connection thread isn't).
++			if (Emu.GetStatus() != system_state::paused)
++			{
++				out = "ERR not_paused\n";
++				return true;
++			}
++			atomic_t<u32> done = 0;
++			Emu.CallFromMainThread([] { Emu.Resume(); }, &done);
++			while (!done)
++				done.wait(0);
++			out = "OK\n";
++			return true;
++		}
++		if (cmd == "RSXCAP")
++		{
++			// The flag the game window's capture shortcut sets (gs_frame.cpp). RSX arms at the next
++			// frame end, records the frame after it, writes captures/<TITLE>_<time>_capture.rrc.gz
++			// at that frame's end and pauses.
++			rsx::thread* r = rsx::get_current_renderer();
++			if (!r)
++				out = "ERR no_renderer\n";
++			else if (r->capture_current_frame || g_user_asked_for_frame_capture.exchange(true))
++				out = "ERR busy\n";
++			else
++				out = "OK\n";
++			return true;
++		}
++		if (cmd == "SCREENSHOT")
++		{
++			// The flag the screenshot shortcut sets. The renderer's next present takes the frame
++			// (VKGSRender::flip copies the guest's display buffer out of the surface cache) and
++			// gs_frame::take_screenshot writes screenshots/<TITLE>/<TITLE>_screenshot_<time>.png on
++			// a thread of its own. While paused no guest flip comes, so ask RSX for a native-UI
++			// flip, which re-presents the current display buffer: the shot is the frame the counter
++			// names. Replies `OK flip=<n>` once a present has taken the request (exact at a pause;
++			// running, the counter as this thread saw it just after).
++			rsx::thread* r = rsx::get_current_renderer();
++			if (!r)
++			{
++				out = "ERR no_renderer\n";
++				return true;
++			}
++			if (g_user_asked_for_screenshot.exchange(true))
++			{
++				out = "ERR busy\n";
++				return true;
++			}
++			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
++			while (g_user_asked_for_screenshot)
++			{
++				if (std::chrono::steady_clock::now() > deadline)
++				{
++					// No present took it: withdraw the request, unless one did just now.
++					if (g_user_asked_for_screenshot.exchange(false))
++					{
++						out = "ERR timeout\n";
++						return true;
++					}
++					break;
++				}
++				if (Emu.IsPaused())
++					rsx::set_native_ui_flip();
++				std::this_thread::sleep_for(std::chrono::milliseconds(1));
++			}
++			out = "OK flip=" + std::to_string(r->display_ctrl().get_flip_index()) + "\n";
++			return true;
++		}
++		if (cmd == "SAVESTATE")
++		{
++			// The game window's savestate shortcut (gs_frame.cpp, gw_savestate) on the main thread.
++			// With Suspend Emulation Savestate Mode off the emulator stops, writes a new
++			// savestates/<TITLE>/<TITLE>_*.SAVESTAT.zst and boots it again, where Start Paused holds
++			// it 2 flips in. The portal's USB device goes with the old session, so the client sends
++			// P5's RECONNECT after. OK means the save was asked for, not that it landed.
++			const system_state s = Emu.GetStatus();
++			if (s != system_state::running && s != system_state::paused)
++			{
++				out = "ERR not_running\n";
++				return true;
++			}
++			Emu.CallFromMainThread([]
++			{
++				if (!g_cfg.savestate.suspend_emu)
++				{
++					Emu.after_kill_callback = []
++					{
++						Emu.Restart(true, false);
++					};
++					Emu.SetContinuousMode(true);
++				}
++				Emu.Kill(false, true);
++			});
++			out = "OK\n";
++			return true;
++		}
++		return false;
++	}
++
+ 	void sky_ipc_handle(const std::string& line, std::string& out)
+ 	{
+ 		const usz sp = line.find(' ');
+@@ -698,6 +870,10 @@ namespace
+ 			sky_force_pad_button(offset, bit, false);
+ 			out = "OK\n";
+ 		}
++		else if (sky_harness_gate() && sky_harness_handle(cmd, arg, out))
++		{
++			// H1: a harness verb, answered above.
++		}
+ 		else
+ 		{
+ 			out = "ERR unknown_cmd\n";
+diff --git a/rpcs3/Emu/RSX/Core/RSXDisplayEngine.cpp b/rpcs3/Emu/RSX/Core/RSXDisplayEngine.cpp
+index c367be690..ded000a74 100644
+--- a/rpcs3/Emu/RSX/Core/RSXDisplayEngine.cpp
++++ b/rpcs3/Emu/RSX/Core/RSXDisplayEngine.cpp
+@@ -15,6 +15,7 @@
+ #include "util/serialization.hpp"
+ 
+ extern atomic_t<u32> g_lv2_preempts_taken;
++extern atomic_t<u64> g_harness_pause_at_flip; // H1, RSXThread.cpp
+ 
+ LOG_CHANNEL(perf_log, "PERF");
+ 
+@@ -273,6 +274,21 @@ namespace rsx
+ 			{
+ 				Emu.Pause();
+ 			}
++
++			// H1 (harness, PAUSE_AT): pause at the target flip, where Start Paused pauses. The target is
++			// absolute and checked here, on the RSX thread, so the IPC thread setting it can't race this
++			// flip the way a relative count would. A target already passed is dropped, never late.
++			if (const u64 at = g_harness_pause_at_flip; at && int_flip_index >= at && g_harness_pause_at_flip.compare_and_swap_test(at, 0))
++			{
++				if (int_flip_index == at)
++				{
++					Emu.Pause();
++				}
++				else
++				{
++					rsx_log.error("Harness: PAUSE_AT %u passed (the flip counter is at %u)", at, int_flip_index);
++				}
++			}
+ 		}
+ 
+ 		last_host_flip_timestamp = get_system_time();
+diff --git a/rpcs3/Emu/RSX/RSXThread.cpp b/rpcs3/Emu/RSX/RSXThread.cpp
+index 3cd60608f..17a9c01e7 100644
+--- a/rpcs3/Emu/RSX/RSXThread.cpp
++++ b/rpcs3/Emu/RSX/RSXThread.cpp
+@@ -43,6 +43,8 @@
+ atomic_t<bool> g_user_asked_for_recording = false;
+ atomic_t<bool> g_user_asked_for_screenshot = false;
+ atomic_t<bool> g_user_asked_for_frame_capture = false;
++// H1 (harness, PAUSE_AT): the flip to pause at, 0 for none. Only the SKYLANDER_HARNESS=1 IPC verb sets it.
++atomic_t<u64> g_harness_pause_at_flip = 0;
+ atomic_t<bool> g_disable_frame_limit = false;
+ rsx::frame_trace_data frame_debug;
+ rsx::frame_capture_data frame_capture;
+@@ -581,6 +583,7 @@ namespace rsx
+ 		};
+ 
+ 		g_user_asked_for_frame_capture = false;
++		g_harness_pause_at_flip = 0; // H1: a target never outlives its session's flip count
+ 
+ 		m_display.init(this, &m_display_out);
+ 
+-- 
+2.54.0 (Apple Git-157)
+

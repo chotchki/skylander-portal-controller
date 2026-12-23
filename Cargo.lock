@@ -4900,6 +4900,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "skylander-emu-harness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ron",
+ "serde",
+ "skylander-rpcs3-control",
+ "tempfile",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "skylander-icon-bake"
 version = "0.1.0"
 dependencies = [
