@@ -35,6 +35,7 @@ async fn return_to_games_and_a_new_game_take_the_tv_off_the_crash_screen() {
         .await
         .expect("phone");
     phone.wait_for_portal(WAIT).await.expect("portal");
+    wait_for_screen(&server, &phone, "in_game").await;
 
     set_game_trouble(
         &server.url,
@@ -61,7 +62,7 @@ async fn return_to_games_and_a_new_game_take_the_tv_off_the_crash_screen() {
         .await
         .unwrap();
     phone.wait_for_portal(WAIT).await.expect("portal again");
-    assert_eq!(launcher_screen(&server.url).await.unwrap(), "main");
+    wait_for_screen(&server, &phone, "in_game").await;
 
     phone.close().await.unwrap();
 }

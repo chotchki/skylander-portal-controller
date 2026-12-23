@@ -1013,8 +1013,8 @@ pub async fn set_game_trouble(base: &str, trouble: Option<serde_json::Value>) ->
     .await
 }
 
-/// Which surface the TV is told to draw: `main`, `crashed`, `farewell` or
-/// `server_error`.
+/// Which surface the TV is told to draw: `main` (the QR or LOADING), `in_game`,
+/// `crashed`, `farewell` or `server_error`.
 pub async fn launcher_screen(base: &str) -> Result<String> {
     let resp = reqwest::get(format!("{base}/api/_test/screen")).await?;
     Ok(resp.error_for_status()?.text().await?)

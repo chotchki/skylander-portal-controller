@@ -1403,11 +1403,17 @@ async fn set_phone_link(axum::Json(body): axum::Json<PhoneLinkBody>) -> Response
     (StatusCode::ACCEPTED, "set").into_response()
 }
 
-/// Which surface the TV is told to draw. The e2e can't read the pixels.
+/// Which surface the TV is told to draw: `in_game` is `Main` with a game in
+/// play, `main` the QR or LOADING. The e2e can't read the pixels.
 #[cfg(feature = "test-hooks")]
 async fn screen_testhook(State(state): State<Arc<AppState>>) -> Response {
     use crate::state::LauncherScreen;
     let screen = state.launcher_status.lock().map(|st| match st.screen {
+        LauncherScreen::Main
+            if st.rpcs3_running && st.current_game.is_some() && st.game_playable =>
+        {
+            "in_game"
+        }
         LauncherScreen::Main => "main",
         LauncherScreen::Crashed { .. } => "crashed",
         LauncherScreen::Farewell => "farewell",
@@ -3755,6 +3761,32 @@ mod ws_handshake_tests {
             assert!(matches!(st.screen, LauncherScreen::Main), "{:?}", st.screen);
             assert_eq!(st.game_trouble.is_some(), !crash);
         }
+    }
+
+    /// The QR card, not an in-game view of a game that is gone.
+    #[tokio::test]
+    async fn return_to_games_after_a_crash_in_play_leaves_the_tv_its_qr() {
+        let state = app_state().await;
+        {
+            let mut st = state.launcher_status.lock().expect("status");
+            st.rpcs3_running = true;
+            st.current_game = Some("Skylanders Giants".into());
+            st.game_playable = true;
+            st.loading_game = Some("Skylanders Giants".into());
+        }
+        show_crash(&state);
+
+        let query = Query(QuitQuery {
+            force: true,
+            switch: false,
+        });
+        quit_game(State(state.clone()), query, Signed(Default::default())).await;
+
+        let st = state.launcher_status.lock().expect("status");
+        assert!(matches!(st.screen, LauncherScreen::Main), "{:?}", st.screen);
+        assert_eq!(st.current_game, None);
+        assert_eq!(st.loading_game, None);
+        assert!(!st.rpcs3_running && !st.game_playable);
     }
 
     /// Nothing was asked of the emulator, so the crash is still the news.

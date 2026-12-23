@@ -274,6 +274,8 @@ impl LauncherStatus {
     /// The supervisor gave up: the TV shows the crash, and a phone that
     /// connects is told of it, until [`Self::end_crash`].
     pub fn crash(&mut self, message: String) {
+        self.no_game();
+        self.loading_game = None;
         self.screen = LauncherScreen::Crashed {
             message: message.clone(),
         };
@@ -288,6 +290,14 @@ impl LauncherStatus {
             self.screen = LauncherScreen::Main;
         }
         self.game_trouble = None;
+    }
+
+    /// Nothing is running. Left set, `Main` draws its see-through in-game view
+    /// over the desktop instead of the QR.
+    fn no_game(&mut self) {
+        self.rpcs3_running = false;
+        self.current_game = None;
+        self.game_playable = false;
     }
 }
 
@@ -1226,7 +1236,6 @@ pub fn spawn_crash_watchdog(
             let (Some(game), Some(eboot)) = (game, eboot) else {
                 warn!("supervisor: no game/EBOOT recorded — can't auto-restart; showing Crashed");
                 if let Ok(mut st) = launcher_status.lock() {
-                    st.loading_game = None;
                     st.crash(message.clone());
                 }
                 let _ = events.send(Event::GameCrashed { message });
@@ -1290,7 +1299,6 @@ pub fn spawn_crash_watchdog(
                 }
             } else {
                 if let Ok(mut st) = launcher_status.lock() {
-                    st.loading_game = None;
                     st.crash(message.clone());
                 }
                 let _ = events.send(Event::GameCrashed { message });
@@ -1805,7 +1813,16 @@ async fn handle_job(
                     });
                     Ok(())
                 }
-                Err(e) => Err(e),
+                Err(e) => {
+                    // The Windows UIA boot marks the game as in play before its
+                    // last step, so a failure there has to take that back.
+                    if rpcs3.lock().await.current.is_none()
+                        && let Ok(mut st) = launcher_status.lock()
+                    {
+                        st.no_game();
+                    }
+                    Err(e)
+                }
             };
             let _ = done.send(outcome);
         }
@@ -2230,6 +2247,48 @@ mod tests {
             life.current.as_ref().map(|g| g.serial.as_str()),
             Some("BLUS30617")
         );
+    }
+
+    /// The Windows UIA boot marks the game as in play before its last step can
+    /// fail. Stood in for here by a status already marked when the launch fails.
+    #[tokio::test]
+    async fn a_boot_that_fails_late_leaves_no_game_on_the_tv() {
+        let driver: Arc<dyn PortalDriver> = Arc::new(
+            skylander_rpcs3_control::IpcPortalDriver::with_path("/nonexistent/ipc.sock"),
+        );
+        let (events, _erx) = broadcast::channel::<Event>(8);
+        let status = Arc::new(std::sync::Mutex::new(LauncherStatus {
+            rpcs3_running: true,
+            current_game: Some("Skylanders Giants".into()),
+            game_playable: true,
+            ..Default::default()
+        }));
+        let (done, done_rx) = tokio::sync::oneshot::channel::<Result<()>>();
+        handle_job(
+            DriverJob::BootDirect {
+                eboot_path: PathBuf::from("/nonexistent/EBOOT.BIN"),
+                expected_name: "Skylanders Giants".into(),
+                display_name: "Skylanders Giants".into(),
+                serial: "BLUS30968".into(),
+                timeout: std::time::Duration::from_millis(1),
+                done,
+            },
+            &driver,
+            &Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            &events,
+            &[],
+            &Arc::new(Mutex::new(RpcsLifecycle::default())),
+            Path::new("/nonexistent/rpcs3"),
+            Path::new("/nonexistent/config"),
+            &status,
+        )
+        .await
+        .expect("a failed boot is answered on its channel");
+        assert!(matches!(done_rx.await, Ok(Err(_))));
+
+        let st = status.lock().unwrap();
+        assert_eq!(st.current_game, None);
+        assert!(!st.rpcs3_running && !st.game_playable);
     }
 
     /// What the supervisor broadcasts is also what it leaves for a phone that
