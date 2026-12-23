@@ -373,10 +373,11 @@ async fn ownership_pip_shows_correct_owner_per_slot() {
         .unwrap();
     p2_place.click().await.unwrap();
 
-    // Poll until both phones see both ownership plates settled (not pending).
-    // The `--pending` class is stripped once the slot flips from Loading
-    // to Loaded; if either slot stays in-flight the assertion would fire
-    // against transient state.
+    // Poll until both phones SHOW both ownership plates, settled (not
+    // pending). The `--pending` class is stripped once the slot flips from
+    // Loading to Loaded. Existing isn't showing: a new pip fades in from
+    // opacity 0 (and the whole grid is hidden while the toy box is open), and
+    // WebDriver reads an invisible plate's text as "".
     for phone in [&p1, &p2] {
         phone
             .wait_until(Duration::from_secs(10), || async {
@@ -387,10 +388,16 @@ async fn ownership_pip_shows_correct_owner_per_slot() {
                     ))
                     .await
                     .unwrap_or_default();
-                plates.len() >= 2
+                let mut shown = 0;
+                for plate in plates {
+                    if !plate.text().await.unwrap_or_default().trim().is_empty() {
+                        shown += 1;
+                    }
+                }
+                shown >= 2
             })
             .await
-            .unwrap();
+            .expect("two settled ownership plates should show an initial");
     }
 
     // Each connected phone should see both pips with the correct owner
