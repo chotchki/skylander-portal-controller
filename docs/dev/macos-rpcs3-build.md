@@ -222,7 +222,7 @@ Proven at older pins only, on an M3 Max:
 
 `accfecd2d`, the build the release still bundles, has never reached a playable
 game. The published binary was tried on 2026-12-23: as downloaded it doesn't start
-(its OpenCV is looked up in Homebrew, not in the bundle, AY.92), and with its own
+(its OpenCV is looked up in Homebrew, not in the bundle, AY.99), and with its own
 libraries put in reach it died at 18 s on a Metal assertion in the default shader
 mode (AY.90).
 
