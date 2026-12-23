@@ -482,7 +482,7 @@ fn a_child_of_the_version_probe_is_ended_and_not_waited_for() {
             "#!/bin/sh\n\
              # SKYLANDER_IPC_PATH SKYLANDER_SURFACE_2X SKYLANDER_HARNESS\n\
              case \"$*\" in *--version*)\n\
-             sleep 300 & echo $! > \"$HOME/probe-child\"\n\
+             sleep 45 & echo $! > \"$HOME/probe-child\"\n\
              echo 'RPCS3 stand-in'; exit 0;; esac\n\
              {SERVE}\n"
         ),
