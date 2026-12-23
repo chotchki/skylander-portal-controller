@@ -16,6 +16,9 @@
 //!   set RPCS3_SKY_TEST_PATH=C:\...\working\Spyro.sky   (optional: exercises LOAD/CLEAR)
 //!   cargo test -p skylander-rpcs3-control --test live_ipc -- --ignored --nocapture
 //!
+//! On macOS the emulator has to have been started with `SKYLANDER_BORDERLESS=1`,
+//! as the server starts it: the P8 surface is asserted.
+//!
 //! Run without a patched RPCS3 listening and it skips cleanly (returns).
 
 use std::path::PathBuf;
@@ -79,6 +82,19 @@ fn patched_rpcs3_ipc_load_clear_state() {
     match driver.window_handle() {
         Ok(h) => eprintln!("window handle = 0x{h:X}"),
         Err(e) => eprintln!("WINDOW query failed (pre-window?): {e}"),
+    }
+
+    // SURFACE (P8): the macOS launch (`SKYLANDER_BORDERLESS`) publishes the render
+    // layer the launcher hosts. Context 0 is a launcher with no game in it, and
+    // nothing else here notices.
+    #[cfg(target_os = "macos")]
+    {
+        let surface = driver.surface().expect("SURFACE over IPC");
+        eprintln!(
+            "surface context={} size={}x{}",
+            surface.context_id, surface.width, surface.height
+        );
+        assert!(surface.context_id != 0, "P8 published no surface");
     }
 
     // STATUS shape.
