@@ -648,7 +648,7 @@ mod tests {
         // Simulate the emulator nested under the host .app's Resources.
         let bundled = tmp
             .path()
-            .join("Contents/Resources/rpcs3/rpcs3.app/Contents/MacOS/rpcs3");
+            .join("Contents/Resources/rpcs3/RPCS3.app/Contents/MacOS/rpcs3");
         std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
         std::fs::write(&bundled, b"stub").unwrap();
 
@@ -656,7 +656,7 @@ mod tests {
             migrate_install_paths_macos(Path::new("/users/custom/rpcs3-data"), &bundled, false);
         assert_eq!(
             exe, bundled,
-            "control binary = bundled rpcs3.app inner Mach-O"
+            "control binary = bundled RPCS3.app inner Mach-O"
         );
         assert_eq!(driver, DriverKind::Ipc);
         assert_eq!(config_dir, Path::new("/users/custom/rpcs3-data"));
@@ -684,7 +684,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bundled = tmp
             .path()
-            .join("Contents/Resources/rpcs3/rpcs3.app/Contents/MacOS/rpcs3");
+            .join("Contents/Resources/rpcs3/RPCS3.app/Contents/MacOS/rpcs3");
         std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
         std::fs::write(&bundled, b"stub").unwrap();
         let (_, driver, _) = migrate_install_paths_macos(Path::new(""), &bundled, true);
@@ -699,7 +699,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bundled = tmp
             .path()
-            .join("Contents/Resources/rpcs3/rpcs3.app/Contents/MacOS/rpcs3");
+            .join("Contents/Resources/rpcs3/RPCS3.app/Contents/MacOS/rpcs3");
         std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
         std::fs::write(&bundled, b"stub").unwrap();
         let (_, driver, config_dir) = migrate_install_paths_macos(Path::new(""), &bundled, false);

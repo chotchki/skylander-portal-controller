@@ -13,11 +13,15 @@
 //!
 //! **Why the controller writes it.** The v1 distribution model (PLAN 16.9.0b)
 //! points RPCS3 at the *user's existing install* as `config_dir`, so these keys
-//! live in the **user's** `<config_dir>/config.yml`, not in anything we ship —
-//! the controller has to ensure them at startup. This is a narrow, justified
+//! live in the **user's** `config.yml`, not in anything we ship — the
+//! controller has to ensure them at startup. This is a narrow, justified
 //! exception to the 16.9.1/.2 "write no RPCS3 config" deferral: without these
 //! keys the games are *unplayable* (they freeze), so it's *required* config, not
 //! tuning.
+//!
+//! **Which file.** [`emulator_config_yml`] names it: `<config_dir>/config/config.yml`
+//! on Windows, `<config_dir>/config.yml` everywhere else. The Net writer and the
+//! recorder's save-state swap both go through it.
 //!
 //! **How.** [`ensure_rpcs3_net_config`] reads the file, sets exactly the three
 //! keys (creating the `Net:` block if absent), preserves every other key
@@ -40,15 +44,67 @@ const NET_KEYS: &[(&str, &str)] = &[
     ("PSN status", "Disconnected"),
 ];
 
-/// Ensure `<config_dir>/config.yml` has the proven-stable `Net` keys (see the
-/// module docs). Idempotent and surgical: sets only the three keys, preserves
-/// everything else, and skips the write entirely when the file is already
-/// correct. A missing file is created with just the `Net:` block (RPCS3 fills
-/// the rest of its defaults on next launch). Best-effort by contract — the
-/// caller treats any error as non-fatal (worst case the game keeps the prior
-/// config, exactly as before this fix), so failures are returned, not panicked.
+/// Where the emulator keeps its global config, which differs by platform
+/// (`fs::get_config_dir(true)` in RPCS3 adds `config/` on Windows only). A value
+/// rather than a `cfg!` so both layouts are tested on every OS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigLayout {
+    Windows,
+    Unix,
+}
+
+impl ConfigLayout {
+    /// The layout of the emulator this build drives.
+    pub const HOST: Self = if cfg!(windows) {
+        Self::Windows
+    } else {
+        Self::Unix
+    };
+}
+
+/// The global `config.yml` the emulator will load at its next start for
+/// `config_dir`.
+///
+/// Windows: `config/config.yml` when it exists. Else a root `config.yml` when
+/// THAT exists, because `Emulator::Init` moves it in (keys and all) before
+/// loading. Else `config/config.yml`, which the writer creates. A `portable/`
+/// folder next to the exe overrides `config_dir` in RPCS3 and isn't handled.
+pub fn emulator_config_yml(config_dir: &Path, layout: ConfigLayout) -> PathBuf {
+    let root = config_dir.join("config.yml");
+    match layout {
+        ConfigLayout::Unix => root,
+        ConfigLayout::Windows => {
+            let nested = config_dir.join("config").join("config.yml");
+            if nested.is_file() || !root.is_file() {
+                nested
+            } else {
+                root
+            }
+        }
+    }
+}
+
+/// Ensure the emulator's `config.yml` ([`emulator_config_yml`]) has the
+/// proven-stable `Net` keys (see the module docs). Idempotent and surgical:
+/// sets only the three keys, preserves everything else, and skips the write
+/// entirely when the file is already correct. A missing file is created with
+/// just the `Net:` block (RPCS3 fills the rest of its defaults on next launch).
+/// Best-effort by contract — the caller treats any error as non-fatal (worst
+/// case the game keeps the prior config, exactly as before this fix), so
+/// failures are returned, not panicked.
 pub fn ensure_rpcs3_net_config(config_dir: &Path) -> Result<()> {
-    let path = config_dir.join("config.yml");
+    ensure_net_config_in(config_dir, ConfigLayout::HOST)
+}
+
+fn ensure_net_config_in(config_dir: &Path, layout: ConfigLayout) -> Result<()> {
+    let path = emulator_config_yml(config_dir, layout);
+    // The emulator's move of a root file fails if `config/` isn't there, and it
+    // then runs on defaults. An empty folder is enough.
+    if layout == ConfigLayout::Windows {
+        let nested = config_dir.join("config");
+        std::fs::create_dir_all(&nested)
+            .with_context(|| format!("create config dir {}", nested.display()))?;
+    }
     let existing = match std::fs::read_to_string(&path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -63,11 +119,11 @@ pub fn ensure_rpcs3_net_config(config_dir: &Path) -> Result<()> {
 
     let merged = merge_net_config(&existing);
     if merged == existing {
-        tracing::debug!(path = %path.display(), "rpcs3 Net config already correct — no change");
+        tracing::info!(path = %path.display(), "rpcs3 Net config already correct — no change");
         return Ok(());
     }
 
-    // A fresh install may not have created `config/` yet.
+    // A fresh install may not have created the config dir yet.
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create config dir {}", parent.display()))?;
@@ -169,9 +225,8 @@ fn line_key(line: &str) -> Option<&str> {
 // in-game tier. Resuming a save state needs the ASMJIT SPU recompiler it was
 // taken under + RPCS3's compatible-savestate mode — settings the user does NOT
 // run generally — so the recorder swaps them in only around a recording run and
-// restores afterwards. Target RPCS3's REAL global config: that's
-// `<RPCS3_CONFIG_DIR>/config/config.yml` (the full 8 KB file), NOT the bare
-// `<dir>/config.yml` the Net writer touches.
+// restores afterwards. It swaps the same file the Net writer does
+// ([`emulator_config_yml`]).
 // ---------------------------------------------------------------------------
 
 /// The settings a save state needs to RESUME (not just capture) — swapped into
@@ -238,6 +293,8 @@ fn set_savestate_keys(existing: &str) -> String {
 /// manual recovery.
 pub struct SavestateConfigGuard {
     path: PathBuf,
+    /// Where the emulator moves `path` at its start (a Windows root file only).
+    moved_to: Option<PathBuf>,
     backup: PathBuf,
 }
 
@@ -246,10 +303,16 @@ impl Drop for SavestateConfigGuard {
         if !self.backup.exists() {
             return;
         }
-        match std::fs::copy(&self.backup, &self.path) {
+        // Restore where the emulator now keeps the file, or the swapped
+        // settings stay behind in the one it reads.
+        let target = match &self.moved_to {
+            Some(moved) if !self.path.exists() && moved.exists() => moved,
+            _ => &self.path,
+        };
+        match std::fs::copy(&self.backup, target) {
             Ok(_) => {
                 let _ = std::fs::remove_file(&self.backup);
-                tracing::info!(path = %self.path.display(), "restored RPCS3 config after recording");
+                tracing::info!(path = %target.display(), "restored RPCS3 config after recording");
             }
             Err(e) => tracing::warn!(
                 error = %e,
@@ -260,17 +323,28 @@ impl Drop for SavestateConfigGuard {
     }
 }
 
-/// Transiently apply the save-state settings to `config_yml` for the life of the
-/// returned guard (restored on drop). Backs up to `<name>.recorder-bak` and
-/// self-heals a prior crashed run (a leftover backup means the live file is the
-/// modified one → restore it first, then re-apply). Pass RPCS3's real global
-/// config — `<RPCS3_CONFIG_DIR>/config/config.yml`.
-pub fn apply_savestate_config(config_yml: &Path) -> Result<SavestateConfigGuard> {
-    let name = config_yml
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("config.yml");
-    let backup = config_yml.with_file_name(format!("{name}.recorder-bak"));
+/// Transiently apply the save-state settings to the emulator's global config
+/// ([`emulator_config_yml`]) for the life of the returned guard (restored on
+/// drop). Backs up to `config.yml.recorder-bak` and self-heals a prior crashed
+/// run (a leftover backup means the live file is the modified one → restore it
+/// first, then re-apply). The backup sits where the emulator will KEEP the file,
+/// not where it is now, so the next run finds it even if the emulator moved a
+/// Windows root file in between.
+pub fn apply_savestate_config(config_dir: &Path) -> Result<SavestateConfigGuard> {
+    apply_savestate_config_in(config_dir, ConfigLayout::HOST)
+}
+
+fn apply_savestate_config_in(
+    config_dir: &Path,
+    layout: ConfigLayout,
+) -> Result<SavestateConfigGuard> {
+    let config_yml = &emulator_config_yml(config_dir, layout);
+    let nested = config_dir.join("config").join("config.yml");
+    let moved_to = (layout == ConfigLayout::Windows && *config_yml != nested).then_some(nested);
+    let backup = moved_to
+        .as_ref()
+        .unwrap_or(config_yml)
+        .with_file_name("config.yml.recorder-bak");
 
     if backup.exists() {
         std::fs::copy(&backup, config_yml)
@@ -278,6 +352,10 @@ pub fn apply_savestate_config(config_yml: &Path) -> Result<SavestateConfigGuard>
     }
     let original = std::fs::read_to_string(config_yml)
         .with_context(|| format!("read {}", config_yml.display()))?;
+    if let Some(parent) = backup.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create config dir {}", parent.display()))?;
+    }
     std::fs::write(&backup, &original)
         .with_context(|| format!("write backup {}", backup.display()))?;
     let swapped = set_savestate_keys(&original);
@@ -290,6 +368,7 @@ pub fn apply_savestate_config(config_yml: &Path) -> Result<SavestateConfigGuard>
     );
     Ok(SavestateConfigGuard {
         path: config_yml.to_path_buf(),
+        moved_to,
         backup,
     })
 }
@@ -316,6 +395,220 @@ mod tests {
             }
         }
         out
+    }
+
+    const OFFLINE: &str = "Net:\n  Internet enabled: Disconnected\n";
+
+    /// A config dir holding the root file, the `config/` file, both or neither.
+    fn config_dir(root: Option<&str>, nested: Option<&str>) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        if let Some(body) = root {
+            std::fs::write(d.path().join("config.yml"), body).unwrap();
+        }
+        if let Some(body) = nested {
+            std::fs::create_dir(d.path().join("config")).unwrap();
+            std::fs::write(d.path().join("config").join("config.yml"), body).unwrap();
+        }
+        d
+    }
+
+    fn read(d: &tempfile::TempDir, rel: &str) -> Option<String> {
+        std::fs::read_to_string(d.path().join(rel)).ok()
+    }
+
+    fn connected(body: Option<String>) -> bool {
+        body.is_some_and(|b| b.contains("Internet enabled: Connected"))
+    }
+
+    /// The bug: a Windows install that has run keeps `config/config.yml`, and
+    /// the keys went to a root file nothing reads.
+    #[test]
+    fn windows_writes_the_config_subfolder_file_and_makes_no_root_file() {
+        let d = config_dir(None, Some(OFFLINE));
+        ensure_net_config_in(d.path(), ConfigLayout::Windows).unwrap();
+        assert!(connected(read(&d, "config/config.yml")));
+        assert_eq!(read(&d, "config.yml"), None);
+    }
+
+    #[test]
+    fn windows_with_both_files_writes_the_subfolder_one_and_leaves_the_root_one() {
+        let d = config_dir(Some(OFFLINE), Some(OFFLINE));
+        ensure_net_config_in(d.path(), ConfigLayout::Windows).unwrap();
+        assert!(connected(read(&d, "config/config.yml")));
+        assert_eq!(read(&d, "config.yml").as_deref(), Some(OFFLINE));
+    }
+
+    /// The emulator moves the root file in at its next start, so it gets the
+    /// keys, and `config/` has to exist for the move to work.
+    #[test]
+    fn windows_with_only_a_root_file_writes_it_and_makes_the_subfolder() {
+        let d = config_dir(Some(OFFLINE), None);
+        ensure_net_config_in(d.path(), ConfigLayout::Windows).unwrap();
+        assert!(connected(read(&d, "config.yml")));
+        assert!(d.path().join("config").is_dir());
+        assert_eq!(read(&d, "config/config.yml"), None);
+
+        // Already correct: the folder is still made.
+        std::fs::remove_dir(d.path().join("config")).unwrap();
+        ensure_net_config_in(d.path(), ConfigLayout::Windows).unwrap();
+        assert!(d.path().join("config").is_dir());
+    }
+
+    #[test]
+    fn windows_with_neither_file_creates_the_subfolder_one() {
+        let d = config_dir(None, None);
+        ensure_net_config_in(d.path(), ConfigLayout::Windows).unwrap();
+        assert!(connected(read(&d, "config/config.yml")));
+        assert_eq!(read(&d, "config.yml"), None);
+    }
+
+    #[test]
+    fn unix_writes_the_root_file_whatever_the_subfolder_holds() {
+        for (root, nested) in [
+            (None, None),
+            (None, Some(OFFLINE)),
+            (Some(OFFLINE), None),
+            (Some(OFFLINE), Some(OFFLINE)),
+        ] {
+            let d = config_dir(root, nested);
+            ensure_net_config_in(d.path(), ConfigLayout::Unix).unwrap();
+            assert!(connected(read(&d, "config.yml")));
+            assert_eq!(read(&d, "config/config.yml").as_deref(), nested);
+            assert_eq!(d.path().join("config").exists(), nested.is_some());
+        }
+    }
+
+    #[test]
+    fn a_config_dir_that_does_not_exist_yet_is_created() {
+        for layout in [ConfigLayout::Windows, ConfigLayout::Unix] {
+            let d = config_dir(None, None);
+            let dir = d.path().join("rpcs3");
+            ensure_net_config_in(&dir, layout).unwrap();
+            assert!(connected(
+                std::fs::read_to_string(emulator_config_yml(&dir, layout)).ok()
+            ));
+        }
+    }
+
+    /// The public entry points use the layout of the OS they were built for.
+    #[test]
+    fn savestate_swap_picks_the_host_layout() {
+        let d = config_dir(Some(SAVESTATE_OFF), Some(SAVESTATE_OFF));
+        let guard = apply_savestate_config(d.path()).unwrap();
+        let swapped = |rel| read(&d, rel).unwrap().contains("Mode: true");
+        assert_eq!(swapped("config/config.yml"), cfg!(windows));
+        assert_eq!(swapped("config.yml"), !cfg!(windows));
+        drop(guard);
+    }
+
+    #[test]
+    fn net_writer_picks_the_host_layout() {
+        let d = config_dir(None, Some(OFFLINE));
+        ensure_rpcs3_net_config(d.path()).unwrap();
+        assert_eq!(connected(read(&d, "config/config.yml")), cfg!(windows));
+        assert_eq!(connected(read(&d, "config.yml")), !cfg!(windows));
+    }
+
+    #[test]
+    fn windows_write_keeps_crlf_and_is_idempotent() {
+        let input = "Core:\r\n  PPU Decoder: x\r\nNet:\r\n  Internet enabled: Disconnected\r\n";
+        let d = config_dir(None, Some(input));
+        ensure_net_config_in(d.path(), ConfigLayout::Windows).unwrap();
+        let once = read(&d, "config/config.yml").unwrap();
+        assert_eq!(
+            once,
+            "Core:\r\n  PPU Decoder: x\r\nNet:\r\n  DNS address: 8.8.8.8\r\n  \
+             PSN status: Disconnected\r\n  Internet enabled: Connected\r\n"
+        );
+        ensure_net_config_in(d.path(), ConfigLayout::Windows).unwrap();
+        assert_eq!(read(&d, "config/config.yml").unwrap(), once);
+    }
+
+    const SAVESTATE_OFF: &str = "Savestate:\n  Compatible Savestate Mode: false\n";
+
+    #[test]
+    fn savestate_swaps_the_file_the_net_writer_picks() {
+        for layout in [ConfigLayout::Windows, ConfigLayout::Unix] {
+            for (root, nested) in [(true, true), (true, false), (false, true)] {
+                if layout == ConfigLayout::Unix && !root {
+                    continue;
+                }
+                let d = config_dir(
+                    root.then_some(SAVESTATE_OFF),
+                    nested.then_some(SAVESTATE_OFF),
+                );
+                let picked = emulator_config_yml(d.path(), layout);
+                let guard = apply_savestate_config_in(d.path(), layout).unwrap();
+                for file in [
+                    d.path().join("config.yml"),
+                    d.path().join("config").join("config.yml"),
+                ] {
+                    if !file.exists() {
+                        continue;
+                    }
+                    let swapped = std::fs::read_to_string(&file)
+                        .unwrap()
+                        .contains("Mode: true");
+                    assert_eq!(swapped, file == picked, "{layout:?} {}", file.display());
+                }
+                drop(guard);
+                assert_eq!(std::fs::read_to_string(&picked).unwrap(), SAVESTATE_OFF);
+            }
+        }
+    }
+
+    /// The emulator moves a Windows root file into `config/` between the swap and
+    /// the restore.
+    #[test]
+    fn savestate_restore_follows_a_root_file_the_emulator_moved() {
+        let d = config_dir(Some(SAVESTATE_OFF), None);
+        let guard = apply_savestate_config_in(d.path(), ConfigLayout::Windows).unwrap();
+        emulator_moves_the_root_file(&d);
+        drop(guard);
+        assert_eq!(
+            read(&d, "config/config.yml").as_deref(),
+            Some(SAVESTATE_OFF)
+        );
+        assert_eq!(read(&d, "config.yml"), None);
+    }
+
+    fn emulator_moves_the_root_file(d: &tempfile::TempDir) {
+        std::fs::rename(
+            d.path().join("config.yml"),
+            d.path().join("config").join("config.yml"),
+        )
+        .unwrap();
+    }
+
+    /// A recorder that died never dropped its guard: the next run puts the
+    /// original back first, or the swapped settings become the "original".
+    #[test]
+    fn savestate_swap_recovers_the_original_after_a_crashed_run() {
+        for (layout, root, nested, moved) in [
+            (ConfigLayout::Unix, true, false, false),
+            (ConfigLayout::Windows, false, true, false),
+            (ConfigLayout::Windows, true, false, false),
+            (ConfigLayout::Windows, true, false, true),
+        ] {
+            let d = config_dir(
+                root.then_some(SAVESTATE_OFF),
+                nested.then_some(SAVESTATE_OFF),
+            );
+            std::mem::forget(apply_savestate_config_in(d.path(), layout).unwrap());
+            if moved {
+                emulator_moves_the_root_file(&d);
+            }
+            let live = emulator_config_yml(d.path(), layout);
+            drop(apply_savestate_config_in(d.path(), layout).unwrap());
+            assert_eq!(
+                std::fs::read_to_string(&live).unwrap(),
+                SAVESTATE_OFF,
+                "{layout:?} moved={moved}"
+            );
+            for left in ["config.yml.recorder-bak", "config/config.yml.recorder-bak"] {
+                assert_eq!(read(&d, left), None, "{layout:?} moved={moved} {left}");
+            }
+        }
     }
 
     #[test]

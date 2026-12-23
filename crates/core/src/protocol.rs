@@ -55,7 +55,16 @@ pub enum Event {
     /// the phone should reset its in-memory UI state (which profile
     /// is unlocked, current screen, etc.) since the server has no
     /// record of any of it.
-    Welcome { session_id: u64, boot_id: u64 },
+    ///
+    /// `token` is this session's secret. The phone sends it back as
+    /// `/ws?token=` to take the session's place on a new socket. Only
+    /// ever written to the session's own socket, never broadcast.
+    Welcome {
+        session_id: u64,
+        boot_id: u64,
+        #[serde(default)]
+        token: String,
+    },
     /// Full snapshot of all 8 slots. Sent on connect and after `RefreshPortal`.
     PortalSnapshot { slots: [SlotState; SLOT_COUNT] },
     /// One slot changed state.

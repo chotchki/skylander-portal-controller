@@ -31,7 +31,7 @@ pub fn app_asset_dir() -> PathBuf {
 /// Path to the bundled, *patched* RPCS3 control binary shipped inside the app
 /// (the IPC production path — NEVER user-prompted; the wizard only asks for the
 /// user's existing RPCS3 *data dir*). macOS analogue of the Windows
-/// `<app>/rpcs3/rpcs3.exe` placement: the nested `rpcs3.app` lives under
+/// `<app>/rpcs3/rpcs3.exe` placement: the nested `RPCS3.app` lives under
 /// `Contents/Resources/rpcs3/`, because codesign rejects non-Mach-O payloads
 /// inside `Contents/MacOS/` (the same constraint [`app_data_root`] works
 /// around). Falls back to a flat `<exe_parent>/rpcs3/...` for non-bundle dev /
@@ -45,27 +45,21 @@ pub fn app_asset_dir() -> PathBuf {
 /// IPC-vs-Mock.
 #[cfg(target_os = "macos")]
 pub fn bundled_rpcs3_exe() -> PathBuf {
-    let exe_parent = app_asset_dir();
-    let nested = exe_parent
+    bundled_rpcs3_exe_in(&app_asset_dir())
+}
+
+/// Spelled to the letter, as a Mac volume can be case-sensitive and there any other
+/// spelling finds nothing and the app quietly runs the mock. `tools/build-macos-app.sh`
+/// nests the emulator as `RPCS3.app`; the build and its tarball call it `rpcs3.app`,
+/// which is what a flat extract has.
+#[cfg(target_os = "macos")]
+fn bundled_rpcs3_exe_in(exe_parent: &std::path::Path) -> PathBuf {
+    const BIN: &str = "Contents/MacOS/rpcs3";
+    exe_parent
         .parent() // Contents/MacOS -> Contents
-        .map(|contents| {
-            contents
-                .join("Resources")
-                .join("rpcs3")
-                .join("rpcs3.app")
-                .join("Contents")
-                .join("MacOS")
-                .join("rpcs3")
-        })
-        .filter(|p| p.exists());
-    nested.unwrap_or_else(|| {
-        exe_parent
-            .join("rpcs3")
-            .join("rpcs3.app")
-            .join("Contents")
-            .join("MacOS")
-            .join("rpcs3")
-    })
+        .map(|contents| contents.join("Resources/rpcs3/RPCS3.app").join(BIN))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| exe_parent.join("rpcs3/rpcs3.app").join(BIN))
 }
 
 /// Resolve the shipped `data/` root (figure portraits + box-art + figures.json).
@@ -197,5 +191,30 @@ mod tests {
     fn working_copy_dir_is_created() {
         let d = working_copy_dir("bob").unwrap();
         assert!(d.is_dir(), "dir was not created: {}", d.display());
+    }
+
+    // The disk these tests run on ignores case, so the name is compared as text with
+    // the one the packaging script writes.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bundled_emulator_is_looked_up_by_the_name_the_package_gives_it() {
+        let script = include_str!("../../../tools/build-macos-app.sh");
+        let packed = script
+            .lines()
+            .find_map(|l| {
+                l.trim()
+                    .strip_prefix("ditto \"$RPCS3_APP_SRC\" \"$APP/Contents/")
+            })
+            .and_then(|l| l.strip_suffix('"'))
+            .expect("the line that nests the emulator");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let contents = tmp.path().join("Some.app/Contents");
+        let exe = contents.join(packed).join("Contents/MacOS/rpcs3");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"stub").unwrap();
+
+        let found = bundled_rpcs3_exe_in(&contents.join("MacOS"));
+        assert_eq!(found.as_os_str(), exe.as_os_str());
     }
 }

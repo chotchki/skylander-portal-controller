@@ -23,7 +23,7 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = [
     "WebSocket", "MessageEvent", "Event", "BinaryType", "console",
     "Window", "Location", "Request", "RequestInit", "RequestMode",
-    "Response", "Headers", "PointerEvent", "Element", "HtmlElement",
+    "Response", "Headers", "CloseEvent", "PointerEvent", "Element", "HtmlElement",
     # PWA install-hint detection (PLAN 4.18.1b):
     #   Navigator      → user_agent() + max_touch_points() for iOS/iPad-Pro sniff
     #   MediaQueryList → matchMedia("(display-mode: standalone)")
