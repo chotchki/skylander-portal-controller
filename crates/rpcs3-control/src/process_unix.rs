@@ -29,7 +29,7 @@ use anyhow::Result;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::ShutdownPath;
@@ -76,13 +76,16 @@ impl UnixRpcsProcess {
     /// product's own (no `SKYLANDER_BORDERLESS`, no `RPCS3_CONFIG_DIR`).
     /// `SKYLANDER_IPC_PATH` comes from `spec.ipc_path`; macOS gets
     /// `KMP_DUPLICATE_LIB_OK` as every launch does. `spec.env` is applied last,
-    /// so it can override either. Same lifetime as [`Self::launch_no_gui`]:
+    /// so it can override either. The child's stdin is `/dev/null`: the harness
+    /// CLI holds its session on its own stdin, and a reader that shared it would
+    /// take the lines and the Ctrl-D (openspec AZ.91). Same lifetime as [`Self::launch_no_gui`]:
     /// the socket file goes when a shutdown or wait call sees the exit, and
     /// dropping the handle does NOT kill the child.
     pub fn launch_spec(spec: &crate::LaunchSpec) -> Result<Self> {
         let mut cmd = Command::new(&spec.exe);
         cmd.args(&spec.args)
             .env("SKYLANDER_IPC_PATH", &spec.ipc_path)
+            .stdin(Stdio::null())
             // It leads a group of its own, so the caller can end what it
             // started too (openspec AZ.61).
             .process_group(0);
@@ -457,6 +460,56 @@ printf 'kmp=%s\n' "${KMP_DUPLICATE_LIB_OK-unset}"
         let mut p = crate::RpcsProcess::launch_spec(&spec).expect("spawn the stand-in");
         wait_or_stall(&mut p, &out);
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "other.sock|FALSE");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const STDIN_OUT_KEY: &str = "SKYTEST_STDIN_OUT";
+
+    /// Not a test of its own: the process
+    /// `launch_spec_gives_the_child_no_stdin` starts with a line on stdin.
+    #[test]
+    #[ignore = "run by launch_spec_gives_the_child_no_stdin"]
+    fn launches_a_stand_in_that_reads_stdin() {
+        let Some(out) = std::env::var_os(STDIN_OUT_KEY) else {
+            return;
+        };
+        let spec = crate::LaunchSpec {
+            exe: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                r#"printf 'stdin=%s' "$(cat)" > "$SKYTEST_STDIN_OUT""#.into(),
+            ],
+            ipc_path: Path::new(&out).with_extension("sock"),
+            env: Vec::new(),
+        };
+        let mut p = crate::RpcsProcess::launch_spec(&spec).expect("spawn the stand-in");
+        wait_or_stall(&mut p, Path::new(&out));
+    }
+
+    /// A stand-in that reports what it read from stdin, launched by a process
+    /// whose stdin holds a line: a git hook's does.
+    #[test]
+    fn launch_spec_gives_the_child_no_stdin() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("skytest-stdin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("seen.txt");
+        let mut inner = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "process_unix::tests::launches_a_stand_in_that_reads_stdin",
+                "--ignored",
+            ])
+            .env(STDIN_OUT_KEY, &out)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        // The handle is dropped here, so a child that does read it sees EOF.
+        inner.stdin.take().unwrap().write_all(b"a line\n").unwrap();
+        assert!(inner.wait().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "stdin=");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
