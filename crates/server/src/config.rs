@@ -594,7 +594,14 @@ mod tests {
         )
     }
 
-    /// v1.2.0 to v1.9.18 on a Mac: the mock config the app wrote by itself.
+    /// v1.2.0 on a Mac: the first mock config the app wrote by itself, before
+    /// `config_dir`, `window_mode` and `render_2x` existed.
+    fn mac_first_mock_only() -> PersistedConfig {
+        saved(r#""rpcs3_exe": "", "driver_kind": "mock""#)
+    }
+
+    /// The same as v1.9.12 to v1.9.18 wrote it. The demo page of v1.9.19 to
+    /// v1.10.0 wrote these bytes too, so those installs move like any other.
     fn mac_mock_only() -> PersistedConfig {
         saved(
             r#""rpcs3_exe": "", "config_dir": "", "driver_kind": "mock",
@@ -660,12 +667,17 @@ mod tests {
     fn mac_mock_only_config_moves_to_the_bundled_emulator() {
         let tmp = tempfile::tempdir().unwrap();
         let bundled = bundled_emulator(tmp.path());
-        let old = mac_mock_only();
-        assert!(!old.demo_chosen);
-        assert_eq!(
-            migrate_install_paths_macos(&old, &bundled, false),
-            (bundled, DriverKind::Ipc, default_macos_rpcs3_config_dir())
-        );
+        for old in [mac_first_mock_only(), mac_mock_only()] {
+            assert!(!old.demo_chosen);
+            assert_eq!(
+                migrate_install_paths_macos(&old, &bundled, false),
+                (
+                    bundled.clone(),
+                    DriverKind::Ipc,
+                    default_macos_rpcs3_config_dir()
+                )
+            );
+        }
     }
 
     #[test]
