@@ -494,12 +494,15 @@ fn link_repo_images(tmp_path: &std::path::Path, repo: &std::path::Path) {
 /// A chromedriver of the caller's own, on a port it chose. Returns its base
 /// URL and an owning guard that kills it, and its Chromes, on drop.
 fn spawn_chromedriver() -> Result<(String, ChildGuard)> {
-    let bin = locate_chromedriver()?;
+    spawn_chromedriver_at(&locate_chromedriver()?)
+}
+
+fn spawn_chromedriver_at(bin: &Path) -> Result<(String, ChildGuard)> {
     // It binds the port it chose on 127.0.0.1 and then on ::1, and exits if
     // the second is taken, so a start gets more than one try.
     let mut tries = 1;
     loop {
-        match start_chromedriver(&bin) {
+        match start_chromedriver(bin) {
             Err(e) if tries < 3 => {
                 eprintln!("chromedriver start {tries} failed: {e:#}");
                 tries += 1;
@@ -1827,6 +1830,31 @@ mod tests {
             false,
         );
         assert_eq!(wait_for_driver_port(&rx, CAP).unwrap(), 63104);
+    }
+
+    /// A stand-in driver that fails its first start the way the real one
+    /// does when `::1` has its port, and reports a port on the second.
+    #[cfg(unix)]
+    #[test]
+    fn chromedriver_chooses_its_port_and_gets_another_try() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("chromedriver");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n\
+             [ \"$*\" = --port=0 ] || { echo \"asked for $*\"; exit 2; }\n\
+             if [ ! -e \"$0.tried\" ]; then\n\
+             : > \"$0.tried\"; echo 'IPv6 port not available. Exiting...'; exit 1\n\
+             fi\n\
+             echo 'ChromeDriver was started successfully on port 4321.'\n\
+             exec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (url, _running) = spawn_chromedriver_at(&bin).unwrap();
+        assert_eq!(url, "http://127.0.0.1:4321");
     }
 
     #[test]
