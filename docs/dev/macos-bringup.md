@@ -63,7 +63,7 @@ About the env files:
   for a private mock-mode copy, to be copied over `.env.dev`
   (git ignores `.env.dev` but not that name).
 
-Build the phone SPA at least once so `phone/dist/index.html` exists:
+Build the phone SPA at least once so `phone/dist/` holds the bundle:
 
 ```sh
 cd phone && trunk build && cd ..
