@@ -2460,16 +2460,16 @@ mod tests {
         assert!(matches!(st.screen, LauncherScreen::Crashed { .. }));
     }
 
-    /// The supervisor over a Giants that has just hung on `screen`: its
-    /// restarts are left for the test to answer.
-    fn hung_giants(
-        screen: LauncherScreen,
-    ) -> (
+    type HungGiants = (
         Arc<Mutex<RpcsLifecycle>>,
         Arc<std::sync::Mutex<LauncherStatus>>,
         mpsc::Receiver<DriverJob>,
         broadcast::Receiver<Event>,
-    ) {
+    );
+
+    /// The supervisor over a Giants that has just hung on `screen`: its
+    /// restarts are left for the test to answer.
+    fn hung_giants(screen: LauncherScreen) -> HungGiants {
         let (events, erx) = broadcast::channel::<Event>(32);
         let (driver_tx, jobs) = mpsc::channel::<DriverJob>(8);
         let status = Arc::new(std::sync::Mutex::new(LauncherStatus {
