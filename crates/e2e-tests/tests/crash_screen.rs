@@ -7,7 +7,7 @@ use std::time::Duration;
 use fantoccini::Locator;
 use serde_json::json;
 use skylander_e2e_tests::{
-    Phone, TestServer, launch_giants, launcher_screen, set_game_trouble, unlock_default_profile,
+    Phone, TestServer, launcher_screen, set_game_trouble, unlock_default_profile,
 };
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -25,17 +25,28 @@ async fn wait_for_screen(server: &TestServer, phone: &Phone, screen: &str) {
         });
 }
 
+/// From the phone and not `launch_giants`, which tells the launcher nothing.
+async fn pick_giants(server: &TestServer, phone: &Phone) {
+    phone
+        .wait_for(Locator::Css(".game-card--giants"), WAIT)
+        .await
+        .expect("no Giants card")
+        .click()
+        .await
+        .unwrap();
+    phone.wait_for_portal(WAIT).await.expect("portal");
+    wait_for_screen(server, phone, "in_game").await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires chromedriver + built phone SPA"]
 async fn return_to_games_and_a_new_game_take_the_tv_off_the_crash_screen() {
     let server = TestServer::spawn().expect("spawn");
     unlock_default_profile(&server.url).await.unwrap();
-    launch_giants(&server.url).await.unwrap();
     let phone = Phone::new(&server.phone_url().await.unwrap(), &server.chromedriver_url)
         .await
         .expect("phone");
-    phone.wait_for_portal(WAIT).await.expect("portal");
-    wait_for_screen(&server, &phone, "in_game").await;
+    pick_giants(&server, &phone).await;
 
     set_game_trouble(
         &server.url,
@@ -54,15 +65,7 @@ async fn return_to_games_and_a_new_game_take_the_tv_off_the_crash_screen() {
         .unwrap();
     wait_for_screen(&server, &phone, "main").await;
 
-    phone
-        .wait_for(Locator::Css(".game-card--giants"), WAIT)
-        .await
-        .expect("no Giants card")
-        .click()
-        .await
-        .unwrap();
-    phone.wait_for_portal(WAIT).await.expect("portal again");
-    wait_for_screen(&server, &phone, "in_game").await;
+    pick_giants(&server, &phone).await;
 
     phone.close().await.unwrap();
 }
