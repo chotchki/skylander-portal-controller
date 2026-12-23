@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::ws::{Message, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -1790,14 +1790,15 @@ async fn open_rpcs3_settings(
     (StatusCode::ACCEPTED, "settings opening").into_response()
 }
 
-/// Optional WS query string. `?reclaim=<profile_id>` lets a reconnecting
-/// phone hint that it had a profile unlocked + figures on the portal
-/// before the disconnect, so the server should adopt its ghost session
-/// (PLAN 8.1.4) instead of registering fresh. Without the hint the WS
-/// goes through the normal `register()` path.
-#[derive(Deserialize)]
+/// Optional WS query string, how a reconnecting phone gets its old seat back.
+/// `?token=` is the secret from its last `Welcome` and takes that session
+/// whether or not its old socket has been noticed gone. `?reclaim=<profile_id>`
+/// only adopts a ghost (PLAN 8.1.4): profile ids are public, so one must never
+/// take a live session. Neither matching means the normal `register()` path.
+#[derive(Debug, Clone, Default, Deserialize)]
 struct WsQuery {
     reclaim: Option<String>,
+    token: Option<String>,
 }
 
 async fn ws_handler(
@@ -1809,7 +1810,7 @@ async fn ws_handler(
     if !*PHONE_LINK.borrow() {
         return (StatusCode::SERVICE_UNAVAILABLE, "link cut by a test").into_response();
     }
-    ws.on_upgrade(move |socket| handle_ws(socket, state, q.reclaim))
+    ws.on_upgrade(move |socket| handle_ws(socket, state, q))
         .into_response()
 }
 
@@ -1839,9 +1840,12 @@ where
 {
     // First: the client's session id, so it can attach it on REST and filter
     // targeted broadcast events for itself.
+    // No token for a session evicted before it got here.
+    let token = state.sessions.get(sid).await.map(|s| s.token);
     let welcome = Event::Welcome {
         session_id: sid.0,
         boot_id: state.boot_id,
+        token: token.unwrap_or_default(),
     };
     send_event(sender, &welcome).await;
 
@@ -1917,6 +1921,29 @@ where
     send_room_state(sender, state).await
 }
 
+/// Tells a socket its session has moved to another, so its page stops trying.
+/// To the phone it is a takeover with nothing to wait out. A socket that is
+/// really gone can't take the words, so they get a second and no more.
+async fn say_replaced<S>(sender: &mut S, sid: SessionId)
+where
+    S: Sink<Message> + Unpin,
+{
+    let evt = Event::TakenOver {
+        session_id: sid.0,
+        by_kaos: random_kaos_taunt().to_string(),
+        cooldown_remaining_secs: 0,
+    };
+    let farewell = async {
+        send_event(sender, &evt).await;
+        let close = CloseFrame {
+            code: crate::profiles::CLOSE_REPLACED,
+            reason: "replaced".into(),
+        };
+        let _ = sender.send(Message::Close(Some(close))).await;
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(1), farewell).await;
+}
+
 /// Resolves when a test cuts the phones' network.
 #[cfg(feature = "test-hooks")]
 async fn link_cut() {
@@ -1931,7 +1958,7 @@ async fn link_cut() {
 
 /// Generic over the socket so the tests can act between two handshake
 /// messages; production only ever passes axum's `WebSocket`.
-async fn handle_ws<S>(socket: S, state: Arc<AppState>, reclaim_profile: Option<String>)
+async fn handle_ws<S>(socket: S, state: Arc<AppState>, query: WsQuery)
 where
     S: Stream<Item = Result<Message, axum::Error>> + Sink<Message> + Send + 'static,
 {
@@ -1947,15 +1974,20 @@ where
     // overwrites what it names, in send order, so the phone ends on the latest.
     let mut rx: broadcast::Receiver<Event> = state.events.subscribe();
 
-    // Reclamation path (PLAN 8.1.4) — phone reconnecting after a
-    // ghosting can pass `?reclaim=<profile_id>` to adopt its prior
-    // ghost session. Returns the same `SessionId` it had before the
-    // disconnect plus any events that arrived during the gap; we
-    // flush those to the new socket after the snapshot block below.
-    // No match (no ghost, wrong profile, expired) → fall through to
-    // the normal `register()` path.
-    let claimed = match reclaim_profile.as_deref() {
-        Some(pid) if !pid.is_empty() => state.sessions.claim_ghost(pid).await,
+    // A phone coming back. Its token takes its own session, live or ghosted;
+    // failing that, the profile id it last had unlocked adopts a ghost (PLAN
+    // 8.1.4). Either way the SessionId is the one it had.
+    let taken = match query.token.as_deref() {
+        Some(t) if !t.is_empty() => state.sessions.take_over(t).await,
+        _ => None,
+    };
+    let claimed = match (taken, query.reclaim.as_deref()) {
+        (Some((sid, events, conn)), _) => Some((sid, events, Some(conn))),
+        (None, Some(pid)) if !pid.is_empty() => state
+            .sessions
+            .claim_ghost(pid)
+            .await
+            .map(|(sid, events)| (sid, events, None)),
         _ => None,
     };
 
@@ -1968,10 +2000,9 @@ where
     //   - RejectedByCooldown: both seats full and the 1-min forced-evict
     //     cooldown hasn't elapsed; send an Error event and close.
     let is_reclaim = claimed.is_some();
-    let (sid, replay_events) = if let Some((claimed_sid, events)) = claimed {
-        // Adopted a ghost — same SessionId, replay buffer drained.
-        // No registration / no eviction. Skip TakenOver entirely.
-        (claimed_sid, events)
+    let (sid, replay_events, taken_connection) = if let Some(claimed) = claimed {
+        // No registration, no eviction, no cooldown.
+        claimed
     } else {
         let outcome = state.sessions.register().await;
         let sid = match outcome {
@@ -2019,7 +2050,18 @@ where
                 return;
             }
         };
-        (sid, Vec::new())
+        (sid, Vec::new(), None)
+    };
+    // Nobody else can have taken a session whose token hasn't been sent yet. An
+    // evicted one has no connection to hand out, and the default matches none.
+    let connection = match taken_connection {
+        Some(c) => c,
+        None => state
+            .sessions
+            .get(sid)
+            .await
+            .map(|s| s.connection)
+            .unwrap_or_default(),
     };
     // Publish the new session snapshot so the TV launcher can update its
     // orbit pip count + max-players card flip (PLAN 4.15.6 / 4.15.7).
@@ -2036,7 +2078,7 @@ where
     // Sent on `sender` directly: this one is for this socket, and a broadcast
     // would reach the other phone too.
     //
-    // Skipped on ghost reclaim (PLAN 8.1.3) — the figures are already on the
+    // Skipped on a reclaim (PLAN 8.1.3) — the figures are already on the
     // portal (ghost protection), so prompting "Resume last setup?" would be
     // redundant + confusing.
     if !is_reclaim
@@ -2105,20 +2147,25 @@ where
 
     // Either one ending ends the connection: a socket left open with nobody
     // writing to it shows as connected on the phone and never changes again.
-    tokio::select! {
-        () = writer => {}
-        () = reader => {}
-        () = link_cut() => {}
+    let replaced = tokio::select! {
+        () = writer => false,
+        () = reader => false,
+        () = link_cut() => false,
+        () = connection.replaced() => true,
+    };
+    if replaced {
+        info!(session_id = sid.0, "session taken over by a new socket");
+        say_replaced(&mut sender, sid).await;
     }
 
     // Disconnect dispatch (PLAN 8.1.4):
     //   - Locked session (no profile bound) → drop it. Nothing to
     //     preserve; a fresh connect re-registers from scratch.
     //   - Profile-bound session → ghost it. The profile's placed
-    //     figures stay on the portal until the same profile reconnects
-    //     with `?reclaim=<pid>` (claims the ghost) or `GHOST_TIMEOUT`
-    //     elapses (the periodic sweep clears slots and removes the
-    //     entry).
+    //     figures stay on the portal until the phone comes back with its
+    //     token or `?reclaim=<pid>`, or `GHOST_TIMEOUT` elapses (the
+    //     periodic sweep clears slots and removes the entry).
+    //   - Taken over by a newer socket → it isn't ours to touch.
     //
     // Ghosts continue to count against `MAX_SESSIONS`, so a 3rd
     // connection still triggers forced eviction; the ghost path in
@@ -2126,19 +2173,16 @@ where
     // there too. PLAN 3.10.9's eager-cleanup contract is preserved
     // for live phones whose connection was never associated with a
     // profile.
-    let departing_profile = state.sessions.profile_of(sid).await;
-    match departing_profile {
-        Some(pid) => {
-            info!(
-                session_id = sid.0,
-                profile_id = %pid,
-                "WS dropped — ghosting session, deferring slot cleanup"
-            );
-            state.sessions.ghost(sid, std::time::Instant::now()).await;
-        }
-        None => {
-            state.sessions.remove(sid).await;
-        }
+    let ghosted = state
+        .sessions
+        .release(sid, &connection, std::time::Instant::now())
+        .await;
+    if let Some(pid) = ghosted {
+        info!(
+            session_id = sid.0,
+            profile_id = %pid,
+            "WS dropped — ghosting session, deferring slot cleanup"
+        );
     }
     state.publish_session_snapshot().await;
     state
@@ -3296,6 +3340,8 @@ mod ws_handshake_tests {
         /// Every send from here on fails.
         broken: bool,
         waker: Option<std::task::Waker>,
+        /// The code of the close frame the server sent.
+        closed_with: Option<u16>,
     }
 
     impl Stream for FakeSocket {
@@ -3320,10 +3366,16 @@ mod ws_handshake_tests {
             Poll::Ready(Ok(()))
         }
         fn start_send(mut self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
-            if let Message::Text(json) = item {
-                let evt: Event = serde_json::from_str(&json).expect("server sends Events");
-                (self.on_send)(&evt);
-                let _ = self.outbound.send(evt);
+            match item {
+                Message::Text(json) => {
+                    let evt: Event = serde_json::from_str(&json).expect("server sends Events");
+                    (self.on_send)(&evt);
+                    let _ = self.outbound.send(evt);
+                }
+                Message::Close(Some(frame)) => {
+                    self.link.lock().expect("link").closed_with = Some(frame.code);
+                }
+                _ => {}
             }
             Ok(())
         }
@@ -3345,12 +3397,21 @@ mod ws_handshake_tests {
 
     impl Phone {
         fn connect(state: &Arc<AppState>, on_send: impl FnMut(&Event) + Send + 'static) -> Self {
-            Self::connect_as(state, None, on_send)
+            Self::connect_as(state, WsQuery::default(), on_send)
+        }
+
+        /// A phone coming back, with what it kept from before.
+        fn come_back(state: &Arc<AppState>, token: Option<&str>, profile: Option<&str>) -> Self {
+            let query = WsQuery {
+                reclaim: profile.map(str::to_string),
+                token: token.map(str::to_string),
+            };
+            Self::connect_as(state, query, |_| {})
         }
 
         fn connect_as(
             state: &Arc<AppState>,
-            reclaim: Option<String>,
+            query: WsQuery,
             on_send: impl FnMut(&Event) + Send + 'static,
         ) -> Self {
             let (to_server, inbound) = mpsc::unbounded_channel();
@@ -3362,7 +3423,7 @@ mod ws_handshake_tests {
                 on_send: Box::new(on_send),
                 link: link.clone(),
             };
-            let task = tokio::spawn(handle_ws(socket, state.clone(), reclaim));
+            let task = tokio::spawn(handle_ws(socket, state.clone(), query));
             Self {
                 _to_server: to_server,
                 from_server,
@@ -4142,10 +4203,14 @@ mod ws_handshake_tests {
     /// is single-threaded, so once the client is counted it is parked there.
     #[tokio::test]
     async fn the_socket_listens_before_its_session_exists() {
-        for reclaim in [None, Some("some-profile".to_string())] {
+        for (token, profile) in [
+            (None, None),
+            (None, Some("some-profile")),
+            (Some("some-token"), None),
+        ] {
             let state = app_state().await;
             let held = state.sessions.hold().await;
-            let mut phone = Phone::connect_as(&state, reclaim.clone(), |_| {});
+            let mut phone = Phone::come_back(&state, token, profile);
             wait_until(|| async {
                 state
                     .connected_clients
@@ -4153,7 +4218,7 @@ mod ws_handshake_tests {
                     == 1
             })
             .await;
-            assert_eq!(state.events.receiver_count(), 1, "reclaim {reclaim:?}");
+            assert_eq!(state.events.receiver_count(), 1, "{token:?} {profile:?}");
             drop(held);
             phone.handshake().await;
         }
@@ -4214,5 +4279,259 @@ mod ws_handshake_tests {
                 .any(|e| matches!(e, Event::TakenOver { session_id: s, .. } if *s == session_id)),
             "{rest:?}"
         );
+    }
+
+    /// A phone on a seat: what it would keep to come back with.
+    struct Seat {
+        phone: Phone,
+        sid: u64,
+        token: String,
+        profile: Option<String>,
+    }
+
+    async fn seat(state: &Arc<AppState>, name: Option<&str>) -> Seat {
+        let mut phone = Phone::connect(state, |_| {});
+        let (sid, token) = welcome(&phone.handshake().await);
+        let mut profile = None;
+        if let Some(name) = name {
+            let pid = state
+                .profiles
+                .create(name, "1234", "#ff0000")
+                .await
+                .expect("profile");
+            state
+                .sessions
+                .set_profile(SessionId(sid), Some(pid.clone()))
+                .await;
+            profile = Some(pid);
+        }
+        Seat {
+            phone,
+            sid,
+            token,
+            profile,
+        }
+    }
+
+    fn welcome(events: &[Event]) -> (u64, String) {
+        last(events, |e| match e {
+            Event::Welcome {
+                session_id, token, ..
+            } => Some((*session_id, token.clone())),
+            _ => None,
+        })
+        .expect("a Welcome")
+    }
+
+    fn profile_in(events: &[Event]) -> Option<String> {
+        last(events, |e| match e {
+            Event::ProfileChanged { profile, .. } => Some(profile.as_ref().map(|p| p.id.clone())),
+            _ => None,
+        })
+        .flatten()
+    }
+
+    async fn seated(state: &AppState) -> Vec<u64> {
+        let mut ids: Vec<u64> = state.sessions.all_ids().await.iter().map(|s| s.0).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    async fn is_ghost(state: &AppState, sid: u64) -> bool {
+        state
+            .sessions
+            .get(SessionId(sid))
+            .await
+            .expect("session")
+            .is_ghost()
+    }
+
+    async fn ended(task: &mut tokio::task::JoinHandle<()>) {
+        tokio::time::timeout(STALL, task)
+            .await
+            .expect("socket left open")
+            .expect("handler panicked");
+    }
+
+    fn told_taken_over(events: &[Event]) -> bool {
+        events.iter().any(|e| matches!(e, Event::TakenOver { .. }))
+    }
+
+    /// Two kids on both seats; one phone goes quiet without closing and comes
+    /// back. It gets its own seat, and the other kid hears nothing.
+    #[tokio::test]
+    async fn a_silent_phone_that_comes_back_takes_its_own_seat() {
+        // Both ways a socket is silent: never read, and stuck mid-send.
+        for stuck in [false, true] {
+            let state = app_state().await;
+            let gone = seat(&state, Some("Ash")).await;
+            let mut other = seat(&state, Some("Sam")).await;
+            wait_until(|| async { state.events.receiver_count() == 2 }).await;
+            if stuck {
+                gone.phone.stall(&state).await;
+            }
+            let mut old = gone.phone;
+
+            let mut back = Phone::come_back(&state, Some(&gone.token), gone.profile.as_deref());
+            let mut all = back.handshake().await.to_vec();
+
+            assert_eq!(welcome(&all), (gone.sid, gone.token.clone()), "{stuck}");
+            assert_eq!(profile_in(&all), gone.profile, "no PIN to ask for");
+            assert_eq!(seated(&state).await, [gone.sid, other.sid]);
+            ended(&mut old.task).await;
+            // The old socket's end is none of the session's business now.
+            assert!(!is_ghost(&state, gone.sid).await, "{stuck}");
+            assert_eq!(seated(&state).await, [gone.sid, other.sid]);
+            all.extend(back.until_sentinel(&state).await);
+            assert!(!told_taken_over(&all), "{all:?}");
+            assert!(!told_taken_over(&other.phone.until_sentinel(&state).await));
+        }
+    }
+
+    /// A kid still at the profile picker holds a seat too, and gets that one
+    /// back rather than the sibling's.
+    #[tokio::test]
+    async fn a_silent_phone_with_no_profile_takes_its_own_seat() {
+        let state = app_state().await;
+        let mut other = seat(&state, Some("Sam")).await;
+        let mut gone = seat(&state, None).await;
+
+        let mut back = Phone::come_back(&state, Some(&gone.token), None);
+        let all = back.handshake().await;
+
+        assert_eq!(welcome(&all).0, gone.sid);
+        ended(&mut gone.phone.task).await;
+        // A session with no profile is dropped when its socket ends; not this one.
+        assert_eq!(seated(&state).await, [other.sid, gone.sid]);
+        assert!(!told_taken_over(&other.phone.until_sentinel(&state).await));
+    }
+
+    /// Profile ids are on a public list, so one alone is no claim on a seat
+    /// somebody is using: the sibling gets what a new phone gets.
+    #[tokio::test]
+    async fn without_its_token_a_live_session_is_not_to_be_had() {
+        for guess in [None, Some(""), Some("0123456789abcdef0123456789abcdef")] {
+            let state = app_state().await;
+            let kid = seat(&state, Some("Ash")).await;
+            let other = seat(&state, Some("Sam")).await;
+
+            let mut third = Phone::come_back(&state, guess, kid.profile.as_deref());
+            let all = third.handshake().await;
+
+            let (sid, token) = welcome(&all);
+            assert!(sid != kid.sid && sid != other.sid, "{guess:?}");
+            assert_ne!(token, kid.token);
+            assert_eq!(profile_in(&all), None, "{guess:?}");
+            // The third phone's eviction of the oldest, as ever.
+            assert_eq!(seated(&state).await, [other.sid, sid], "{guess:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_session_has_a_token_of_its_own() {
+        let state = app_state().await;
+        let a = seat(&state, None).await;
+        let b = seat(&state, None).await;
+        assert_eq!(a.token.len(), 32);
+        assert_ne!(a.token, b.token);
+    }
+
+    /// The same phone in two tabs, or a copied token: the newest socket has the
+    /// seat, and the other is told so in a way its page won't retry.
+    #[tokio::test]
+    async fn a_healthy_socket_that_loses_its_session_is_told_and_closed() {
+        let state = app_state().await;
+        let mut first = seat(&state, Some("Ash")).await;
+        let other = seat(&state, Some("Sam")).await;
+        wait_until(|| async { state.events.receiver_count() == 2 }).await;
+
+        let mut second = Phone::come_back(&state, Some(&first.token), None);
+        second.handshake().await;
+        ended(&mut first.phone.task).await;
+
+        let mut said = Vec::new();
+        while let Some(evt) = first.phone.from_server.recv().await {
+            said.push(evt);
+        }
+        assert!(
+            said.iter().any(|e| matches!(
+                e,
+                Event::TakenOver { session_id, cooldown_remaining_secs: 0, .. }
+                    if *session_id == first.sid
+            )),
+            "{said:?}"
+        );
+        assert_eq!(
+            first.phone.link.lock().expect("link").closed_with,
+            Some(crate::profiles::CLOSE_REPLACED)
+        );
+        assert_eq!(seated(&state).await, [first.sid, other.sid]);
+        assert!(!told_taken_over(&second.until_sentinel(&state).await));
+    }
+
+    /// Evicted is not replaced: the token went with the session, so that phone
+    /// comes back through KICK BACK IN, cooldown and all.
+    #[tokio::test]
+    async fn an_evicted_phones_token_gets_it_nothing() {
+        let state = app_state().await;
+        let first = seat(&state, Some("Ash")).await;
+        let second = seat(&state, Some("Sam")).await;
+        let third = seat(&state, None).await;
+        assert_eq!(seated(&state).await, [second.sid, third.sid]);
+
+        let mut back = Phone::come_back(&state, Some(&first.token), first.profile.as_deref());
+        assert!(matches!(back.next().await, Event::Error { .. }), "cooldown");
+        assert_eq!(seated(&state).await, [second.sid, third.sid]);
+
+        state.sessions.clear_forced_evict_cooldown().await;
+        let mut back = Phone::come_back(&state, Some(&first.token), first.profile.as_deref());
+        let all = back.handshake().await;
+        assert!(welcome(&all).0 > third.sid);
+        assert_eq!(profile_in(&all), None);
+    }
+
+    /// The token also picks the phone's own ghost out of two on one profile.
+    #[tokio::test]
+    async fn a_token_takes_its_own_ghost_not_the_oldest_on_the_profile() {
+        let state = app_state().await;
+        let a = seat(&state, Some("Ash")).await;
+        let mut b = seat(&state, None).await;
+        state
+            .sessions
+            .set_profile(SessionId(b.sid), a.profile.clone())
+            .await;
+        for mut phone in [a.phone, b.phone] {
+            let Phone {
+                _to_server, task, ..
+            } = &mut phone;
+            drop(std::mem::replace(_to_server, mpsc::unbounded_channel().0));
+            ended(task).await;
+        }
+        b.phone = Phone::come_back(&state, Some(&b.token), a.profile.as_deref());
+        assert_eq!(welcome(&b.phone.handshake().await).0, b.sid);
+        assert!(is_ghost(&state, a.sid).await);
+    }
+
+    /// A ghost adopted on the profile id alone may not be its owner's phone, so
+    /// the owner's old token stops opening it.
+    #[tokio::test]
+    async fn a_ghost_adopted_by_profile_gets_a_new_token() {
+        let state = app_state().await;
+        let kid = seat(&state, Some("Ash")).await;
+        let mut old = kid.phone;
+        drop(std::mem::replace(
+            &mut old._to_server,
+            mpsc::unbounded_channel().0,
+        ));
+        ended(&mut old.task).await;
+
+        let mut claimer = Phone::come_back(&state, None, kid.profile.as_deref());
+        let (sid, token) = welcome(&claimer.handshake().await);
+        assert_eq!(sid, kid.sid);
+        assert_ne!(token, kid.token);
+
+        let mut owner = Phone::come_back(&state, Some(&kid.token), kid.profile.as_deref());
+        assert_ne!(welcome(&owner.handshake().await).0, sid);
+        assert!(!claimer.task.is_finished());
     }
 }
