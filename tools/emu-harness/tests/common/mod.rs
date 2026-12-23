@@ -3,6 +3,9 @@
 
 #![allow(dead_code)]
 
+pub mod fake;
+pub mod pine;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -13,7 +16,10 @@ use skylander_emu_harness::home::{self, HarnessHome, InitOptions, RealRpcs3};
 use skylander_emu_harness::session::BootOptions;
 
 /// Listens on the socket the harness gave it, as P1's listener does, and stays.
-pub const SERVE: &str = r#"exec nc -lkU "$SKYLANDER_IPC_PATH""#;
+/// Without the test's stdin: `nc` sends what it reads there to its client, and
+/// dies of SIGPIPE when that was a readiness probe, already gone (a git hook's
+/// stdin holds the refs being pushed).
+pub const SERVE: &str = r#"exec nc -lkU "$SKYLANDER_IPC_PATH" < /dev/null"#;
 
 /// The strings a stand-in is told from a stock RPCS3 by, as a comment in it.
 pub const MARKERS: &str = "# SKYLANDER_IPC_PATH SKYLANDER_SURFACE_2X SKYLANDER_HARNESS \
@@ -152,4 +158,25 @@ pub fn gone(pid: i32) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// A stand-in that is the fake: P1's and PINE's sockets are links to it. On the
+/// emulator's SIGTERM it gives a PINE client a moment to be gone, as the real
+/// stop waits on one, and writes down whether it went.
+pub fn stand_in_over(world: &World, fake: &fake::Fake) -> PathBuf {
+    let dir = fake.dir.path().display();
+    // PINE's first: the emulator binds it before P1's, whose socket is what says
+    // the boot is ready.
+    let body = format!(
+        r#"ln -s '{pine}' "$TMPDIR/rpcs3.sock"
+ln -s '{socket}' "$SKYLANDER_IPC_PATH"
+trap 'n=0; while [ -e "{dir}/pine-open" ] && [ $n -lt 40 ]; do sleep 0.05; n=$((n+1)); done
+if [ -e "{dir}/pine-open" ]; then echo stopped with PINE open; else echo stopped; fi > "{dir}/stopped"
+kill $!; exit 0' TERM
+sleep 60 &
+wait"#,
+        socket = fake.socket.display(),
+        pine = fake.pine.display(),
+    );
+    world.stand_in("rpcs3", &body)
 }

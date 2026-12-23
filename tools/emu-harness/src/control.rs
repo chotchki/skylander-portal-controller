@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -13,6 +14,8 @@ use skylander_rpcs3_control::ipc::proto::EmuState;
 
 use crate::client::Client;
 use crate::outputs::{self, Kind, Rpcs3Outputs};
+use crate::pad::InputScript;
+use crate::pine::{self, Pine};
 use crate::rpcs3_log::LogTail;
 use crate::verbs::{Reply, Verb};
 
@@ -40,6 +43,9 @@ pub struct Saved {
 }
 
 pub struct Control {
+    socket: PathBuf,
+    /// A wait ends when this reads true (a signal handler's flag).
+    cancel: Option<&'static AtomicBool>,
     client: Client,
     driver: IpcPortalDriver,
     outputs: Rpcs3Outputs,
@@ -50,12 +56,34 @@ impl Control {
     /// The verbs on `socket`; `config_dir` and `log` are the isolated home's.
     pub fn new(socket: &Path, config_dir: &Path, log: &Path) -> Self {
         Self {
+            socket: socket.to_path_buf(),
+            cancel: None,
             client: Client::new(socket),
             // On a loaded Mac a STATE has taken over 5 s to come back.
             driver: IpcPortalDriver::with_path(socket).with_timeout(Duration::from_secs(15)),
             outputs: Rpcs3Outputs::new(config_dir),
             log: log.to_path_buf(),
         }
+    }
+
+    /// Ends every wait once `flag` reads true.
+    pub(crate) fn cancel_on(&mut self, flag: Option<&'static AtomicBool>) {
+        self.cancel = flag;
+    }
+
+    /// [`Client::load_script`] on this socket.
+    pub fn load_pads(&self, script: &InputScript, base: u64) -> Result<usize> {
+        self.client.load_script(script, base)
+    }
+
+    /// `len` bytes of guest memory from `addr`, refused unless the emulator is
+    /// paused. The PINE connection opens and closes inside the call, so it can't
+    /// be in the way of a savestate or a shutdown afterwards. A
+    /// [`Session`](crate::session::Session) has one that stays open.
+    pub fn read_memory(&self, addr: u32, len: usize) -> Result<Vec<u8>> {
+        Pine::connect(&pine::socket_beside(&self.socket))
+            .with_context(|| format!("reading {len} bytes at {addr:#010x}"))?
+            .read(addr, len)
     }
 
     /// The product's driver on the same socket (`STATE`, `LOAD`, `CLEAR`).
@@ -65,6 +93,13 @@ impl Control {
 
     pub fn state(&self) -> Result<EmuState> {
         self.driver.read_state()
+    }
+
+    fn not_cancelled(&self) -> Result<()> {
+        if self.cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            bail!("interrupted while waiting on the emulator");
+        }
+        Ok(())
     }
 
     /// Polls `STATE` until `done` holds, failing on `frozen`, on a `check`
@@ -79,6 +114,7 @@ impl Control {
         let mut last: Option<EmuState> = None;
         let mut moved = Instant::now();
         loop {
+            self.not_cancelled()?;
             check()?;
             if let Ok(state) = self.state() {
                 if state.status == "frozen" {
@@ -87,10 +123,9 @@ impl Control {
                 if done(&state) {
                     return Ok(state);
                 }
-                if last
-                    .as_ref()
-                    .is_none_or(|l| l.status != state.status || l.frames != state.frames)
-                {
+                // Compile progress is movement too: a cold boot shows no
+                // frame for a while.
+                if last.as_ref() != Some(&state) {
                     moved = Instant::now();
                 }
                 last = Some(state);
@@ -100,6 +135,12 @@ impl Control {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Waits for a first frame: the socket opens before the renderer does, and
+    /// until it has, the frame verbs answer `ERR no_renderer`.
+    pub fn wait_rendering(&self, stall: Duration) -> Result<EmuState> {
+        self.wait_state(stall, |s| s.frames > 0, || Ok(()))
     }
 
     /// `PAUSE_AT flip`, then the pause: fails unless `STATE` reads paused on
@@ -146,9 +187,23 @@ impl Control {
         let Reply::Shot { flip } = self.client.send(Verb::Screenshot)? else {
             bail!("SCREENSHOT answered without a flip");
         };
-        let source = self.outputs.wait_new(Kind::Screenshot, &before, timeout)?;
+        let source = self
+            .outputs
+            .wait_new(Kind::Screenshot, &before, timeout, || self.not_cancelled())?;
         let path = outputs::copy_out(&source, out_dir)?;
         Ok(Shot { path, flip })
+    }
+
+    /// After a state boots: waits for `Start Paused`'s pause, then sends P5's
+    /// `RECONNECT`, without which the restored game can't see the portal.
+    pub fn restored(&self, stall: Duration) -> Result<EmuState> {
+        let state = self
+            .wait_state(stall, |s| s.status == "paused" && s.frames > 0, || Ok(()))
+            .context("waiting for the restored state's pause")?;
+        self.driver
+            .reconnect()
+            .context("RECONNECT at the restored state's pause")?;
+        Ok(state)
     }
 
     /// `SAVESTATE`, the stop, the new state file, the reboot's `Start Paused`
@@ -179,19 +234,16 @@ impl Control {
                 None => Ok(()),
             },
         )?;
-        let source = self.outputs.wait_new(Kind::SaveState, &before, timeout)?;
+        let source = self
+            .outputs
+            .wait_new(Kind::SaveState, &before, timeout, || self.not_cancelled())?;
         let path = outputs::copy_out(&source, out_dir)?;
-        let rebooted = self
-            .wait_state(timeout, |s| s.status == "paused" && s.frames > 0, || Ok(()))
-            .with_context(|| {
-                format!(
-                    "the state is written ({}), but its reboot didn't reach a pause",
-                    path.display()
-                )
-            })?;
-        self.driver
-            .reconnect()
-            .context("RECONNECT after the savestate's reboot")?;
+        let rebooted = self.restored(timeout).with_context(|| {
+            format!(
+                "the state is written ({}), but its reboot failed",
+                path.display()
+            )
+        })?;
         Ok(Saved {
             path,
             saved_at,

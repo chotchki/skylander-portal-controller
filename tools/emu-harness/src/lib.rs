@@ -9,14 +9,21 @@
 //! - [`verbs`], [`client`], [`control`]: the wire of
 //!   `rpcs3-patches/harness/`, and the steps built on it.
 //! - [`pad`]: the pad-script file.
+//! - `pine` (private): paused reads of guest memory over RPCS3's PINE server,
+//!   reached through a [`session::Session`], which owns the connection, or
+//!   [`control::Control::read_memory`], which keeps none.
+//! - [`picture`]: screenshots judged by FLIP against a reference.
+//! - [`script`], [`runner`]: a whole scripted session, boot to end.
 //! - [`env`], [`paths`]: the `HARNESS_*` keys and the refusal to write inside
 //!   a git work tree.
 //!
 //! The `emu-harness` binary is the CLI: `home init --dump <dir>`, then `boot`
 //! (which holds the session until stdin closes) and, from another shell,
-//! `pause-at <flip>`, `resume`, `screenshot`, `savestate`, `pad-load
-//! <script.ron> <frame>` (clears both ports' schedules first), `pad-clear` and
-//! `pad-state <port> [<frame>]`.
+//! `state`, `pause-at <flip>`, `resume`, `screenshot`, `savestate`,
+//! `read <addr> <len>`,
+//! `pad-load <script.ron> <frame>` (clears both ports' schedules first),
+//! `pad-clear` and `pad-state <port> [<frame>]`. `run <script>` boots, plays a
+//! script and ends; `compare <a> <b>` judges two pictures.
 #![cfg(unix)]
 
 pub mod client;
@@ -28,7 +35,13 @@ pub mod listing;
 pub mod outputs;
 pub mod pad;
 pub mod paths;
+pub mod picture;
+mod pine;
 pub mod rpcs3_log;
+pub mod runner;
+pub mod script;
 pub mod session;
 pub mod template;
 pub mod verbs;
+
+pub use pine::{EmuStatus, ScanResult, Span};

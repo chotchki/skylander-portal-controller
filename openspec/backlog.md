@@ -44,6 +44,8 @@ The old plan file at `bcc1bce0` (its last state is the closing section of [`PLAN
 
 ## Launcher
 
+- **The emulator inherits the launcher's stdin** (was AZ.100, found at AZ.91, 2026-12-22). `UnixRpcsProcess::spawn` in [`process_unix.rs`](../crates/rpcs3-control/src/process_unix.rs) and the Windows launches in [`process.rs`](../crates/rpcs3-control/src/process.rs) set none; the dev harness's `launch_spec` gives a null one. No case found where it hurts: at pin `717274790b` RPCS3 reads stdin only under `--decrypt` (no launch passes it) and Finder and the Dock hand `/dev/null`. Unknown: what Steam hands the launcher (it wasn't running to look), on either OS. Promote when a launch path hands the launcher a stdin something else holds, or a pin bump reads stdin in a no-GUI boot; the test is a stand-in that reports what its stdin held.
+
 - **A closed game window can toast an error on the phones every half second** (found at AY.4, 2026-12-22, read from source, never run). The patched window's destructor clears P7's `WINDOW_SET` hook but leaves P2's published handle, so `WINDOW` still names a window while `WINDOW_SET` answers `ERR no_window`. On the Mac in Desktop mode, with the game not embedded, [the launcher](../crates/server/src/ui/mod.rs) sends `WINDOW_SET` at least every 0.5 s for as long as it holds a handle, and [the driver worker](../crates/server/src/state.rs) turns each refusal into an error event. It needs the window to close with the emulator still running. Two ends to fix: the destructor zeroes the handle too, and a refused re-tile gets logged, not toasted.
 
 ## Tooling

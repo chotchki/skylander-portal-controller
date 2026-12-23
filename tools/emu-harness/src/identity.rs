@@ -74,8 +74,8 @@ impl Identity {
             "harness sha256={} version=\"{}\" series={series} base={} series-commit=\"{}\"",
             self.sha256,
             self.version.as_deref().unwrap_or("?"),
-            self.recorded("upstream base ").unwrap_or("?"),
-            self.recorded("series commit ").unwrap_or("?"),
+            self.recorded("upstream pin ").unwrap_or("?"),
+            self.recorded("repo commit ").unwrap_or("?"),
         );
         if self.record.is_none() {
             line.push_str(&format!(" (no {BUILD_RECORD} beside the binary)"));
@@ -117,13 +117,34 @@ mod tests {
     // SHA-256 of "abc".
     const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
+    /// The record from the script's own `echo` lines, so its keys can't be
+    /// renamed there and leave the identity line with `?`.
+    fn as_build_sh_writes_it(values: &[(&str, &str)]) -> String {
+        let script = include_str!("../../../rpcs3-patches/harness/build.sh");
+        values
+            .iter()
+            .map(|(var, value)| {
+                let line = script
+                    .lines()
+                    .filter_map(|l| l.trim().strip_prefix("echo \"")?.strip_suffix('"'))
+                    .find(|l| l.ends_with(&format!("  {var}")))
+                    .unwrap_or_else(|| panic!("build.sh records no {var}"));
+                line.replace(var, value) + "\n"
+            })
+            .collect()
+    }
+
     #[test]
     fn the_line_names_the_binary_by_its_own_hash_and_the_record_beside_it() {
         let tmp = tempfile::tempdir().unwrap();
         let exe = bundle(tmp.path(), b"abc");
         std::fs::write(
             tmp.path().join("out").join(BUILD_RECORD),
-            format!("sha256        {ABC}\nupstream base 1234abcd\nseries commit 5678 (clean)\n"),
+            as_build_sh_writes_it(&[
+                ("$sha", ABC),
+                ("$pin", "1234abcd"),
+                ("$commit", "5678 (modified)"),
+            ]),
         )
         .unwrap();
         let mut id = Identity::of(&exe).unwrap();
@@ -132,7 +153,7 @@ mod tests {
             id.line(),
             format!(
                 "harness sha256={ABC} version=\"RPCS3 9.9\" series=none base=1234abcd \
-                 series-commit=\"5678 (clean)\""
+                 series-commit=\"5678 (modified)\""
             )
         );
         std::fs::write(&exe, b"rebuilt").unwrap();

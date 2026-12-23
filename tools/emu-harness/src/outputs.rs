@@ -69,15 +69,17 @@ impl Rpcs3Outputs {
     }
 
     /// Waits for a file of `kind` that isn't in `before` and is whole; the
-    /// newest-named when several are.
+    /// newest-named when several are. A failing `check` ends the wait.
     pub fn wait_new(
         &self,
         kind: Kind,
         before: &BTreeSet<PathBuf>,
         timeout: Duration,
+        mut check: impl FnMut() -> Result<()>,
     ) -> Result<PathBuf> {
         let deadline = Instant::now() + timeout;
         loop {
+            check()?;
             let fresh = self
                 .list(kind)
                 .into_iter()
@@ -168,13 +170,18 @@ mod tests {
         let bytes = whole_png();
         fs::write(&new_shot, &bytes[..bytes.len() - 1]).unwrap();
         let err = outputs
-            .wait_new(Kind::Screenshot, &before, Duration::from_millis(150))
+            .wait_new(
+                Kind::Screenshot,
+                &before,
+                Duration::from_millis(150),
+                || Ok(()),
+            )
             .unwrap_err()
             .to_string();
         assert!(err.contains("no new Screenshot"), "{err}");
         fs::write(&new_shot, bytes).unwrap();
         let found = outputs
-            .wait_new(Kind::Screenshot, &before, Duration::from_secs(1))
+            .wait_new(Kind::Screenshot, &before, Duration::from_secs(1), || Ok(()))
             .unwrap();
         assert_eq!(found, new_shot);
 
