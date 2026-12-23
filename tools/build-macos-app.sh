@@ -159,6 +159,11 @@ EOF
 # easy-to-make typo of unbalanced <key>/<string> pairs.
 plutil -lint "$PLIST" >/dev/null
 
+# An emulator that finds its libraries only on a Mac with the right Homebrew
+# packages opens as an app whose games never start, which is how v1.9.19 to
+# v1.10.0 shipped (AY.92). Checked before any signature goes on it.
+tools/check-macos-bundle.sh "$APP"
+
 # Notarization-grade signing (PLAN U.4). Apple REJECTS `--deep` for notarized
 # apps and requires: hardened runtime (--options runtime) on EVERY executable, a
 # secure --timestamp, ONE Developer ID Application identity throughout, and NO
