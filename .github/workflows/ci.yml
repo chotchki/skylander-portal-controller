@@ -138,6 +138,12 @@ jobs:
         working-directory: phone
         run: trunk build --release
 
+      # The crate's unit tests build for the host, not for wasm. Outside the
+      # workspace, so `cargo test --workspace` in the job above never ran them.
+      - name: cargo test (phone, host target)
+        working-directory: phone
+        run: cargo test
+
   # Mac coverage of the workspace, including the production-flavored
   # release build and the Mac-only mdns/scutil branch (PLAN 10.1.6 +
   # 10.6.4). Mirrors the Windows lane structure: clippy + build + test.

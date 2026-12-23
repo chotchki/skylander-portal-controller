@@ -9,7 +9,7 @@ What runs in `.github/workflows/`, why, and on which runners.
 | `fmt` | `ci.yml` | `ubuntu-latest` | `cargo fmt --check` (workspace + phone) | every PR + main |
 | `clippy-build-test` (windows) | `ci.yml` | `windows-latest` | `cargo clippy -- -D warnings`, `cargo build --workspace --all-features`, `cargo test --workspace` | every PR + main |
 | `clippy-build-test` (macos) | `ci.yml` | `macos-14` | same as Windows; cross-OS coverage of the workspace under Apple Silicon | every PR + main |
-| `phone-wasm` | `ci.yml` | `ubuntu-latest` | `trunk build --release` for the phone SPA | every PR + main |
+| `phone-wasm` | [`ci.yml`](../../.github/workflows/ci.yml) | `ubuntu-latest` | `trunk build --release` for the phone SPA, then its unit tests on the host (`cargo test` in `phone/`, since 2026-12-23) | every PR + main |
 | `e2e-mock-macos` | `ci.yml` | `macos-14` | mock-driver chromedriver e2e tests (currently `tests/smoke.rs` only — see 10.3.6) | every PR + main |
 | `e2e-ios-sim` | `ci.yml` | `macos-14` | iOS-Simulator-driven e2e (PLAN 10.4) | label-gated (`run-ios-sim`) + manual dispatch |
 | `build-windows-release` | `release.yml` | `windows-latest` | `cargo build --release` + zip | tag push + manual dispatch |
@@ -47,7 +47,7 @@ PRs whose diff touches `phone/`, `crates/e2e-tests/`, or `crates/server/src/http
 
 ## Pre-push hook (opt-in)
 
-`.githooks/pre-push` runs `cargo check --workspace` + `cargo test --workspace` locally before push, catching everything the `clippy-build-test` lane would catch on either OS. Opt-in:
+`.githooks/pre-push` runs `cargo check --workspace` + `cargo test --workspace` + the phone crate's `cargo test` locally before push, catching everything the `clippy-build-test` lane would catch on either OS. Opt-in:
 
 ```sh
 git config core.hooksPath .githooks
