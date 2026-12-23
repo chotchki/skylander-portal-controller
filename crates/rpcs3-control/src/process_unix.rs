@@ -27,6 +27,7 @@
 
 use anyhow::Result;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -81,7 +82,10 @@ impl UnixRpcsProcess {
     pub fn launch_spec(spec: &crate::LaunchSpec) -> Result<Self> {
         let mut cmd = Command::new(&spec.exe);
         cmd.args(&spec.args)
-            .env("SKYLANDER_IPC_PATH", &spec.ipc_path);
+            .env("SKYLANDER_IPC_PATH", &spec.ipc_path)
+            // It leads a group of its own, so the caller can end what it
+            // started too (openspec AZ.61).
+            .process_group(0);
         #[cfg(target_os = "macos")]
         cmd.env("KMP_DUPLICATE_LIB_OK", "TRUE");
         for (key, value) in &spec.env {

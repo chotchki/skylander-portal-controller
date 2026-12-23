@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs harness/build.sh, with both series' real apply scripts, over fixture repos in a temp
-# dir: a two-file "upstream", a repo with two product and two harness patches made from it,
+# dir: a two-file "upstream", a repo with two product and three harness patches made from it,
 # and a fake build-mac.sh, brew, pgrep, sysctl and xcrun. git and shasum are real, and so is
 # ditto unless a check asks it to fail.
 # Nothing is compiled or launched, and nothing leaves the temp dir. macOS only.
@@ -21,7 +21,7 @@ mkdir -p "$T/fake" "$T/home" "$T/tmp" "$T/prefix/opt"
 printf '[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n[core]\n\thooksPath = /dev/null\n[protocol "file"]\n\tallow = always\n' > "$T/home/.gitconfig"
 export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
 
-# ---- upstream, and the four patches made from it ------------------------------------
+# ---- upstream, and the five patches made from it ------------------------------------
 git init -q "$U" || exit 9
 printf 'one\ntwo\nthree\n' > "$U/a.txt"
 printf 'alpha\r\nbeta\r\ngamma\r\n' > "$U/b.txt"      # CRLF, touched by a harness patch only
@@ -43,7 +43,8 @@ git -C "$T/maker" format-patch -q "$PIN" -o "$R/rpcs3-patches"
 perl -i -pe 's/\r\n/\n/' "$T/maker/b.txt";      commit "normalize"
 perl -i -pe 's/alpha/alpha H1/' "$T/maker/b.txt";   commit "H1: capture"
 perl -i -pe 's/three/three H2/' "$T/maker/a.txt";   commit "H2: pads"
-git -C "$T/maker" format-patch -q HEAD~2 -o "$R/rpcs3-patches/harness"
+perl -i -pe 's/two P2/two P2 H3/' "$T/maker/a.txt";  commit "H3: no dialogs"
+git -C "$T/maker" format-patch -q HEAD~3 -o "$R/rpcs3-patches/harness"
 
 cp "$here/../apply.sh" "$R/rpcs3-patches/apply.sh" || exit 9
 cp "$here/apply.sh" "$R/rpcs3-patches/harness/apply.sh" || exit 9
@@ -141,7 +142,7 @@ run "$C" "$EXE"
 check "fresh: rc 0"                     '[ $rc = 0 ]'
 check "fresh: cloned from .gitmodules"  '[ "$(git -C "$C" remote get-url origin)" = "$U" ]'
 subjects="$(git -C "$C" log --reverse --format=%s "$PIN..HEAD" | cut -c1-3 | tr '\n' ' ')"
-check "fresh: P series, then harness"   '[ "$subjects" = "P1: P2: nor H1: H2: " ]'
+check "fresh: P series, then harness"   '[ "$subjects" = "P1: P2: nor H1: H2: H3: " ]'
 check "fresh: builds the clone"         'grep -qF "build-mac $C " "$T/calls"'
 check "fresh: no system changes"        'grep -q " nsc=1 " "$T/calls"'
 check "fresh: ccache beside the clone"  'grep -qF "ccache=$T/work/ccache" "$T/calls"'
@@ -162,10 +163,14 @@ n=0
 for p in "$R"/rpcs3-patches/0*.patch "$R"/rpcs3-patches/harness/0*.patch; do
   want "  $(shasum -a 256 "$p" | awk '{print $1}')  ${p#"$R"/}" && n=$((n + 1))
 done
-check "identity: all four patches"      '[ $n = 4 ]'
+check "identity: all five patches"      '[ $n = 5 ]'
+
+# The harness apply script on a clone that carries it: all three went on, once.
+head="$(git -C "$C" rev-parse HEAD)"
+if bash "$R/rpcs3-patches/harness/apply.sh" "$C" >"$T/out" 2>&1; then rc=0; else rc=1; fi
+check "applied twice: refused, untouched" '[ $rc != 0 ] && grep -qF "already carries a harness patch" "$T/out" && [ "$(git -C "$C" rev-parse HEAD)" = "$head" ]'
 
 # ---- the same clone again -----------------------------------------------------------
-head="$(git -C "$C" rev-parse HEAD)"
 run "$C" "$EXE" STUB_BUILD=2 RPCS3_NO_SYSTEM_CHANGES=0 CCACHE_DIR="$T/cc"
 check "carried: rc 0, as it stands"     '[ $rc = 0 ] && grep -qF "already carries both" "$T/out" && [ "$(git -C "$C" rev-parse HEAD)" = "$head" ]'
 check "carried: the new build installed" 'grep -qx "emulator 2" "$EXE"'
@@ -207,7 +212,7 @@ git -C "$C" checkout -q --detach "$head"
 git -C "$C" commit -q --allow-empty -m extra
 refused_clone "a commit on top"           "neither the pin"
 git -C "$C" checkout -q --detach "$head"
-echo edit >> "$C/a.txt"; git -C "$C" commit -q --amend -am "H2: pads"
+echo edit >> "$C/a.txt"; git -C "$C" commit -q --amend -am "H3: no dialogs"
 refused_clone "same subjects, other text" "neither the pin"
 git -C "$C" checkout -q --detach "$head"
 echo edit >> "$C/a.txt"
@@ -217,7 +222,7 @@ refused_clone "a change under the line-ending subject" "neither the pin"
 # A second clone at the pin, made by hand, gets both series.
 git clone -q "$U" "$T/byhand"
 run "$T/byhand" "$EXE" GIT_DIR="$T/elsewhere/.git"
-check "a clone at the pin gets both, a git hook's GIT_DIR or not" '[ $rc = 0 ] && [ "$(git -C "$T/byhand" log -1 --format=%s)" = "H2: pads" ]'
+check "a clone at the pin gets both, a git hook's GIT_DIR or not" '[ $rc = 0 ] && [ "$(git -C "$T/byhand" log -1 --format=%s)" = "H3: no dialogs" ]'
 
 git -C "$C" checkout -q --detach "$head"
 echo '# edited since the commit' >> "$R/.ci-local/build-mac.sh"

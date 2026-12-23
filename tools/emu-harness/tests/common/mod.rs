@@ -18,6 +18,15 @@ use skylander_emu_harness::session::BootOptions;
 /// Listens on the socket the harness gave it, as P1's listener does, and stays.
 pub const SERVE: &str = r#"exec nc -lkU "$SKYLANDER_IPC_PATH""#;
 
+/// The strings a stand-in is told from a stock RPCS3 by, as a comment in it.
+pub const MARKERS: &str = "# SKYLANDER_IPC_PATH SKYLANDER_SURFACE_2X SKYLANDER_HARNESS \
+                           Harness: fatal error, exiting";
+
+/// A child of the stand-in's own, left running: RPCS3's `rpcs3 --error` box is
+/// one. Put ahead of a body; it holds the stand-in's output pipes, as that does.
+pub const CHILD: &str = r#"sleep 300 & echo $! > "$HOME/child"
+"#;
+
 pub struct World {
     _tmp: tempfile::TempDir,
     pub root: PathBuf,
@@ -70,7 +79,7 @@ impl World {
     }
 
     /// A program that answers `--version`, then writes its pid and what it was
-    /// given into the home and runs `body`. The comment in it is where a real
+    /// given into the home and runs `body`. [`MARKERS`] is where a real
     /// binary holds its patches' strings.
     pub fn stand_in(&self, name: &str, body: &str) -> PathBuf {
         let exe = self.root.join("bin").join(name);
@@ -78,7 +87,7 @@ impl World {
             &exe,
             format!(
                 "#!/bin/sh\n\
-                 # SKYLANDER_IPC_PATH SKYLANDER_SURFACE_2X SKYLANDER_HARNESS\n\
+                 {MARKERS}\n\
                  case \"$*\" in *--version*) echo 'RPCS3 stand-in'; exit 0;; esac\n\
                  echo $$ > \"$HOME/pid\"\n\
                  for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done > \"$HOME/seen\"\n\
@@ -109,6 +118,15 @@ impl World {
     pub fn emulator_pid(&self) -> i32 {
         std::fs::read_to_string(self.home.root().join("pid"))
             .expect("the stand-in ran")
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// The pid of the stand-in's own child ([`CHILD`], or a probe's).
+    pub fn child_pid(&self, file: &str) -> i32 {
+        std::fs::read_to_string(self.home.root().join(file))
+            .expect("the stand-in started its child")
             .trim()
             .parse()
             .unwrap()

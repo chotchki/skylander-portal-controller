@@ -4,7 +4,8 @@
 //!
 //! - [`home`]: the isolated HOME the emulator runs in, and its refusals.
 //! - [`session`]: preflight, launch, the watchdog that outlives this process,
-//!   and the check that the real RPCS3 folders came through untouched.
+//!   and the check that the real RPCS3 folders came through untouched. The
+//!   emulator runs in a process group of its own, ended with it.
 //! - [`verbs`], [`client`], [`control`]: the wire of
 //!   `rpcs3-patches/harness/`, and the steps built on it.
 //! - [`pad`]: the pad-script file.
@@ -18,9 +19,10 @@
 //!
 //! The `emu-harness` binary is the CLI: `home init --dump <dir>`, then `boot`
 //! (which holds the session until stdin closes) and, from another shell,
-//! `pause-at <flip>`, `resume`, `screenshot`, `savestate`, `read <addr> <len>`.
-//! `run <script>` boots, plays a script and ends; `compare <a> <b>` judges two
-//! pictures.
+//! `pause-at <flip>`, `resume`, `screenshot`, `savestate`, `read <addr> <len>`,
+//! `pad-load <script.ron> <frame>` (clears both ports' schedules first),
+//! `pad-clear` and `pad-state <port> [<frame>]`. `run <script>` boots, plays a
+//! script and ends; `compare <a> <b>` judges two pictures.
 #![cfg(unix)]
 
 pub mod client;

@@ -95,7 +95,7 @@ pub struct Ended {
 }
 
 /// A running emulator. However it goes (`end`, a drop, a panic, this process
-/// being killed) the emulator is stopped.
+/// being killed) the emulator is stopped, and what it started with it.
 ///
 /// The session is the only holder of a PINE connection that outlives a call:
 /// an open one blocks the emulator's stop, so [`Self::savestate`],
@@ -214,6 +214,12 @@ fn start(
             exe.display()
         );
     }
+    if cfg!(target_os = "macos") && !identity.has("h3") {
+        bail!(
+            "{} doesn't hold H3: a fatal error would open a dialog on the desktop",
+            exe.display()
+        );
+    }
     for addr in [
         SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), home.gdb_port()),
         real.gdb_stub(),
@@ -278,7 +284,7 @@ fn start(
             savestate.as_deref(),
             opts.gate_off,
         );
-        identity.version = probe(&spec)?;
+        identity.version = probe(&spec, PROBE_WAIT)?;
         std::fs::write(out_dir.join("identity.txt"), identity.line() + "\n")?;
 
         let outputs = Rpcs3Outputs::new(home.config_dir());
@@ -425,7 +431,7 @@ fn port_held(addr: SocketAddr) -> bool {
 
 /// Runs the binary's `--version` in the boot's own environment: what a missing
 /// library or a refused signature fails at, before a boot waits on it.
-fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
+fn probe(spec: &LaunchSpec, wait: Duration) -> Result<Option<String>> {
     let mut cmd = Command::new(&spec.exe);
     cmd.args(["--headless", "--version"])
         .stdin(Stdio::null())
@@ -441,6 +447,8 @@ fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
             None => cmd.env_remove(key),
         };
     }
+    // A group of its own, as the boot's, ended below with whatever it started.
+    cmd.process_group(0);
     let (mut child, mut watchdog) = {
         let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
         let mut watchdog = Watchdog::start()?;
@@ -461,22 +469,21 @@ fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
     };
     let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
     let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
-    let deadline = Instant::now() + PROBE_WAIT;
+    let deadline = Instant::now() + wait;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
         if Instant::now() > deadline {
-            let _ = child.kill();
+            end_group(child.id());
             let _ = child.wait();
             watchdog.stand_down();
-            bail!(
-                "{} --version didn't exit in {PROBE_WAIT:?}",
-                spec.exe.display()
-            );
+            bail!("{} --version didn't exit in {wait:?}", spec.exe.display());
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    // Before the pipes are drained: a child it left holds them open.
+    end_group(child.id());
     watchdog.stand_down();
     let (out, err) = (
         out.join().unwrap_or_default(),
@@ -496,6 +503,29 @@ fn probe(spec: &LaunchSpec) -> Result<Option<String>> {
         .map(str::to_owned))
 }
 
+/// Kills whatever is left of the process group `pgid` leads, which is what the
+/// emulator started (RPCS3's `rpcs3 --error` box is one such child), and waits
+/// for it to go. Only for a group a child of this harness was spawned to lead,
+/// and at once when that child has been reaped: with no member left the number
+/// is free, and later on it could name a stranger's group.
+/// A process that left the group (`setsid`, `setpgid`) is out of reach.
+fn end_group(pgid: u32) {
+    let Ok(pgid) = libc::pid_t::try_from(pgid) else {
+        return;
+    };
+    // 0 and 1 would name this process's own group and every process.
+    if pgid <= 1 {
+        return;
+    }
+    // SAFETY: kill(2) takes no memory.
+    unsafe { libc::kill(-pgid, libc::SIGKILL) };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: signal 0 sends nothing.
+    while unsafe { libc::kill(-pgid, 0) } == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A process of its own that stops the emulator when this one goes without
 /// having done it: an interrupt or a kill runs no destructor. It waits on a pipe
 /// from here, which the kernel closes however this process ends, and it sits in
@@ -506,18 +536,22 @@ struct Watchdog {
     stdin: Option<ChildStdin>,
 }
 
-/// Takes the pid, notes when that process started, then waits for `stop` or
-/// EOF. On EOF it signals the pid only while it's still that process.
+/// Takes the pid, which leads a process group, notes when that process started,
+/// then waits for `stop` or EOF. On EOF it signals the whole group, unless the
+/// pid is by then another process's: a number isn't given out again while a
+/// group under it has a member, so that group is gone. An exited leader leaves
+/// its children in the group.
 const WATCHDOG: &str = r#"trap '' INT TERM HUP QUIT
 read -r pid || exit 0
 born=$(ps -o lstart= -p "$pid")
 echo armed
 if read -r word && [ "$word" = stop ]; then exit 0; fi
-[ -n "$born" ] && [ "$(ps -o lstart= -p "$pid")" = "$born" ] || exit 0
-kill -TERM "$pid" || exit 0
+now=$(ps -o lstart= -p "$pid")
+[ -z "$now" ] || [ "$now" = "$born" ] || exit 0
+kill -s TERM -- "-$pid" || exit 0
 n=0
-while [ "$n" -lt 100 ] && kill -0 "$pid"; do sleep 0.1; n=$((n + 1)); done
-kill -KILL "$pid"
+while [ "$n" -lt 100 ] && kill -0 -- "-$pid"; do sleep 0.1; n=$((n + 1)); done
+kill -s KILL -- "-$pid"
 "#;
 
 impl Watchdog {
@@ -566,10 +600,14 @@ impl Drop for Watchdog {
     }
 }
 
-/// The emulator process and its watchdog; dropping it stops both.
+/// The emulator process and its watchdog; dropping it stops both, and anything
+/// the emulator started.
 #[derive(Debug)]
 struct Emulator {
     process: Option<RpcsProcess>,
+    /// The process group the emulator leads, until it has been ended: when the
+    /// emulator's exit is first seen, or by `stop`.
+    group: Option<u32>,
     watchdog: Watchdog,
 }
 
@@ -579,11 +617,13 @@ impl Emulator {
         let watchdog = Watchdog::start()?;
         let mut emulator = Self {
             process: None,
+            group: None,
             watchdog,
         };
         let process = RpcsProcess::launch_spec(spec)?;
         let pid = process.pid();
         emulator.process = Some(process);
+        emulator.group = Some(pid);
         emulator.watchdog.watch(pid)?;
         Ok(emulator)
     }
@@ -592,8 +632,19 @@ impl Emulator {
         self.process.as_ref().map_or(0, RpcsProcess::pid)
     }
 
+    /// Reaps an emulator that has exited, and ends what it left.
     fn is_alive(&mut self) -> bool {
-        self.process.as_mut().is_some_and(RpcsProcess::is_alive)
+        let alive = self.process.as_mut().is_some_and(RpcsProcess::is_alive);
+        if !alive {
+            self.end_group();
+        }
+        alive
+    }
+
+    fn end_group(&mut self) {
+        if let Some(group) = self.group.take() {
+            end_group(group);
+        }
     }
 
     /// Waits for P1's socket to take a connection, failing as soon as the
@@ -634,11 +685,13 @@ impl Emulator {
 
     fn stop(&mut self) -> Result<ShutdownPath> {
         let outcome = match self.process.take() {
-            Some(mut p) => p.shutdown_graceful(STOP_WAIT)?,
-            None => ShutdownPath::AlreadyExited,
+            Some(mut p) => p.shutdown_graceful(STOP_WAIT),
+            None => Ok(ShutdownPath::AlreadyExited),
         };
+        // After the leader, so a graceful exit is told apart from a signal's.
+        self.end_group();
         self.watchdog.stand_down();
-        Ok(outcome)
+        outcome
     }
 }
 
@@ -863,6 +916,36 @@ mod tests {
         assert!(check_socket_lengths(Path::new(&"a".repeat(91))).is_ok());
         let err = check_socket_lengths(Path::new(&"a".repeat(92))).unwrap_err();
         assert!(err.to_string().contains("shorter TMPDIR"), "{err}");
+    }
+
+    /// A `--version` that never exits, as one stuck behind a box would.
+    #[test]
+    fn a_probe_that_hangs_is_ended_with_what_it_started() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("hangs");
+        let child = tmp.path().join("child");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\nsleep 45 & echo $! > \"$CHILD\"\nexec sleep 45\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = LaunchSpec {
+            exe,
+            args: Vec::new(),
+            ipc_path: tmp.path().join("p1.sock"),
+            env: vec![("CHILD".into(), Some(child.clone().into()))],
+        };
+        let err = probe(&spec, Duration::from_secs(2)).unwrap_err();
+        assert!(err.to_string().contains("didn't exit in 2s"), "{err:#}");
+        let pid: libc::pid_t = std::fs::read_to_string(&child)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // `probe` waited for the group to go, so there is nothing to wait for.
+        // SAFETY: signal 0 sends nothing.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "pid {pid} outlived it");
     }
 
     /// Checked on the spec, not on a child: a child only shows a removal when

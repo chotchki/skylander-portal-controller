@@ -4,14 +4,17 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use skylander_emu_harness::client::Client;
 use skylander_emu_harness::control::Control;
 use skylander_emu_harness::env;
 use skylander_emu_harness::home::{self, HarnessHome, InitOptions, RealRpcs3};
+use skylander_emu_harness::pad::InputScript;
 use skylander_emu_harness::picture::{self, Mask, Picture};
 use skylander_emu_harness::runner::{self, STEP};
 use skylander_emu_harness::script::SessionScript;
 use skylander_emu_harness::session::{self, BootOptions};
 use skylander_emu_harness::template::GDB_PORT;
+use skylander_emu_harness::verbs::{Reply, Verb};
 
 const USAGE: &str = "\
 usage: emu-harness [--home <dir>] <command>   (the home is $HARNESS_HOME otherwise)
@@ -26,7 +29,11 @@ usage: emu-harness [--home <dir>] <command>   (the home is $HARNESS_HOME otherwi
       dir of its own under $HARNESS_OUT_DIR. --gate-off leaves SKYLANDER_HARNESS
       unset
   pause-at <flip> | resume | screenshot | savestate
-      against the session `boot` is holding in the home
+  pad-load <script.ron> <frame> | pad-clear | pad-state <port> [<frame>]
+      against the session `boot` is holding in the home. pad-load clears both
+      ports' schedules first (the paused frame's entry with them), then loads the
+      script with its offset 0 on <frame>, ahead of the counter; pad-state prints
+      what the guest read, its last read or <frame>'s first
   read <addr> <len>
       print guest memory at <addr> (0x hex or decimal) from that session, which
       has to be paused
@@ -63,6 +70,7 @@ pub fn run(args: &[String]) -> Result<()> {
             verb @ ("pause-at" | "resume" | "screenshot" | "savestate"),
             rest @ ..,
         ] => step(&home()?, verb, rest),
+        [verb @ ("pad-load" | "pad-clear" | "pad-state"), rest @ ..] => pad(&home()?, verb, rest),
         _ => bail!("{USAGE}"),
     }
 }
@@ -257,7 +265,7 @@ fn boot(root: &std::path::Path, rest: &[&str]) -> Result<()> {
         "ended ({:?}); the real RPCS3 folders: {} entries, unchanged",
         ended.shutdown, ended.real_entries
     );
-    // An interrupt reaches the emulator too, so its exit is the interrupt's.
+    // An emulator that exited as the interrupt arrived is the interrupt's end.
     if INTERRUPTED.load(Ordering::SeqCst) {
         return Ok(());
     }
@@ -289,6 +297,48 @@ fn step(root: &std::path::Path, verb: &str, rest: &[&str]) -> Result<()> {
                 saved.saved_at.frames,
                 saved.rebooted.status,
                 saved.rebooted.frames
+            );
+        }
+        _ => bail!("{USAGE}"),
+    }
+    Ok(())
+}
+
+fn pad(root: &std::path::Path, verb: &str, rest: &[&str]) -> Result<()> {
+    let home = HarnessHome::open(root)?;
+    let client = || session::running(&home).map(|(socket, _)| Client::new(socket));
+    match (verb, rest) {
+        ("pad-load", [file, base]) => {
+            let base = base.parse().context("<frame> is a decimal")?;
+            let text = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            let script = InputScript::from_ron(&text).with_context(|| (*file).to_string())?;
+            let lines = client()?.load_script(&script, base)?;
+            println!("cleared both ports and loaded {lines} PAD lines from frame {base}");
+        }
+        ("pad-clear", []) => {
+            client()?.send(Verb::PadClear)?;
+            println!("cleared");
+        }
+        ("pad-state", [port, frame @ ..]) if frame.len() <= 1 => {
+            let port = port.parse().context("<port> is 0 or 1")?;
+            let flip = frame
+                .first()
+                .map(|f| f.parse().context("<frame> is a decimal"))
+                .transpose()?;
+            let Reply::PadRead(read) = client()?.send(Verb::PadState { port, flip })? else {
+                bail!("PAD_STATE was answered without a read");
+            };
+            println!(
+                "flip={} reads={} differ={} d1={:02x} d2={:02x} lx={} ly={} rx={} ry={}",
+                read.flip,
+                read.reads,
+                read.differ,
+                read.pad.digital1,
+                read.pad.digital2,
+                read.pad.left.x,
+                read.pad.left.y,
+                read.pad.right.x,
+                read.pad.right.y
             );
         }
         _ => bail!("{USAGE}"),
