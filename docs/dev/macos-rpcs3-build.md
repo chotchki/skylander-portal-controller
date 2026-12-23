@@ -224,10 +224,11 @@ Nothing ever booted `accfecd2d`, the build the release still bundles.
 
 Pending:
 - ⏳ At today's pin: Giants to playable, the `STATE` frame counter and the frame
-  rate (AY.90, then AY.5). The IPC listener, `LOAD`/`CLEAR` and a published P8
-  surface were seen in the seconds before the crash. The P1 listener only starts
-  in the `usb_device_skylander` ctor, i.e. after a Skylanders game boots and
-  opens the USB peripheral, so it takes a game and firmware.
+  rate (AY.90, then AY.5). In the seconds before the crash `live_ipc` and a socket
+  probe got the IPC listener, `LOAD`/`CLEAR` and a published P8 surface. The P1
+  listener only starts in the `usb_device_skylander` ctor, i.e. after a
+  Skylanders game boots and opens the USB peripheral, so it takes a game and
+  firmware.
 - ⏳ A game boot without `KMP_DUPLICATE_LIB_OK` (gotcha 6).
 - ⏳ The signed `.dmg` end to end on a CLEAN Mac (install, wizard, Giants): no run
   is recorded (U.7 in [`PLAN_ARCHIVE.md`](../../PLAN_ARCHIVE.md) is unticked).
