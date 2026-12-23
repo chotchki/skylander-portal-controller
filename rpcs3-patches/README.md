@@ -21,7 +21,7 @@ rpcs3-patches/
   harness/                            dev-only series on top of P1-P8 and its build, never shipped (below)
   README.md                           this file
 ```
-(The two local SPU-LLVM Giga crash fixes that used to sit between P3 and P4 were merged upstream as RPCS3 #18935 and dropped on the 2026-06-24 pin bump to `09d602fd5` — the series is now a clean P1-P8.)
+(The two local SPU-LLVM Giga crash fixes that used to sit between P3 and P4 were merged upstream as RPCS3 #18935 and dropped on the 2026-06-25 pin bump to `09d602fd5` — the series is now a clean P1-P8.)
 
 The submodule **always points at a pristine upstream commit** — it is never
 modified in place. The patches live here, in our repo, where the diff is
@@ -141,7 +141,7 @@ scratch clone OUTSIDE the repo until step 6, never in `vendor/rpcs3`. Read
 ```bash
 git clone --filter=blob:none https://github.com/RPCS3/rpcs3.git rpcs3-scratch && cd rpcs3-scratch
 OLD=$(git -C "$REPO" ls-tree HEAD vendor/rpcs3 | awk '{print $3}')
-NEW=<candidate>                                    # start at origin/master
+NEW=$(git rev-parse origin/master)                 # or an older candidate; the FULL SHA (step 7 refuses less)
 git merge-base --is-ancestor "$OLD" "$NEW"; echo $? # 0 = plain window; else upstream rewrote history:
 TWIN=$(git log "$NEW" --format='%H %T' | awk -v t="$(git rev-parse "$OLD^{tree}")" '$2==t{print $1}')
 #   (no rewrite: TWIN=$OLD)
@@ -158,9 +158,25 @@ Then, before settling on `NEW`:
   (the Mac shader-mode boot fixes `c938d3e049`, `d08d568d5e` are in
   `717274790b` as `1bfc2c4af6`, `4c2afb24c6`).
 - Read upstream's GitHub Actions check runs for the commit (the commit-status API
-  holds none), and READ the log of any failed one.
+  holds none), and READ the log of any failed one:
+  `gh api repos/RPCS3/rpcs3/commits/$NEW/check-runs --jq '.check_runs[] | [.name,.conclusion,.html_url] | @tsv'`.
 - Check it compiles HERE, not just upstream: at least a syntax-only pass over
-  `Emu/RSX/VK` and the SPU recompilers.
+  `Emu/RSX/VK` and the SPU recompilers, a `.cpp` at a time from the clone's root
+  (macOS; it fails `vkutils/device.cpp` at `253dc1f6cf` and passes it at
+  `717274790b`):
+
+  ```bash
+  git checkout --detach "$NEW"
+  git submodule update --init --depth=1 3rdparty/GPUOpen/VulkanMemoryAllocator \
+    3rdparty/glslang/glslang 3rdparty/stblib/stb 3rdparty/wolfssl/wolfssl 3rdparty/asmjit/asmjit
+  L=$(brew --prefix)/opt/llvm@21; T=3rdparty
+  $L/bin/clang++ -std=c++23 -fsyntax-only -DHAVE_VULKAN -DLLVM_AVAILABLE \
+    -include rpcs3/stdafx.h -I. -Irpcs3 -I$T -I$T/GPUOpen/VulkanMemoryAllocator/include \
+    -I$T/GPUOpen/include -I$T/glslang/glslang -I$T/stblib/stb -I$T/wolfssl/wolfssl \
+    -I$T/wolfssl/extra/win32 -I$T/asmjit/asmjit/src -I$T/asmjit/asmjit \
+    -isystem $L/include -I$(brew --prefix)/include rpcs3/Emu/RSX/VK/vkutils/device.cpp
+  ```
+
 - Read upstream's new commits on the files we patch, and the emulator's figure
   creator (`rpcs3qt/skylander_dialog.cpp`): this window brought a whole upstream
   portal server.
@@ -349,15 +365,16 @@ Each as: what you see / why / what to do.
   One upstream file is CRLF. / Use the apply script, export from the
   normalization commit ([below](#the-crlf-base-commit)).
 - **A push during the gated build kills it.** / The workflow's `concurrency`
-  cancels in-progress runs, and any push touching its paths (the series, the
-  gitlink, `.gitmodules`, `.gitattributes`, the workflow) starts a run. / Keep
+  cancels in-progress runs, and any push touching its paths (ANYTHING under
+  `rpcs3-patches/`, this file and `harness/` included; the gitlink, `.gitmodules`,
+  `.gitattributes`, the workflow) starts a run. / Keep
   those paths quiet until it ends.
 - **A release ships the OLD emulator, silently.** /
   [`release.yml`](../.github/workflows/release.yml) downloads
   `rpcs3-patched-<pin>` BY NAME, and the old name still exists. / No `v*` tag
   between the pin move and the published binaries with the download names updated
-  (step 11). Old savestates also don't load on a new build (the release note says
-  so).
+  (step 11). Old savestates also don't load on a new build: the release note has
+  to say so (AY.7's will).
 
 Closed, from earlier bumps: the macOS `lipo` failure came from upstream's
 `.ci/optimize-mac.sh`, which [`build-mac.sh`](../.ci-local/build-mac.sh) stopped
