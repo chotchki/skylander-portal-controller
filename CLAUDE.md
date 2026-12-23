@@ -237,7 +237,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   on Windows (the root `<config_dir>/config.yml` only while no `config/` one exists, which the emulator
   then moves in), `<config_dir>/config.yml` on the Mac
   ([`rpcs3_config.rs`](crates/server/src/rpcs3_config.rs); created if absent, never undone, and a game's
-  own `config/custom_configs/` file overrides it), and
+  own `custom_configs/config_<SERIAL>.yml` beside that file overrides it), and
   nothing else unless the recorder's `SKYLANDER_BOOT_SAVESTATE` knob is set, which swaps save-state
   settings in for one boot and restores them (the rest of 16.9.1/.2 stays deferred). **macOS now ships
   the same way** (Phase U, v1.9.19+): the signed/notarized `.dmg` bundles the patched RPCS3
