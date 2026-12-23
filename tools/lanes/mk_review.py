@@ -2,7 +2,8 @@
 """Assemble a review prompt for a review the session starts by hand (a lane held by HOLD or NOGATE).
 
 Usage: mk_review.py <lane slug> <worktree> <tip8> <brief file> "<worktree state>" "<gate sentence>" [review slug]
-Reads LANES_RESEARCH (lanes.env's default when unset). Writes <research>/<review slug>/review-prompt.txt.
+Reads LANES_RESEARCH (lanes.env's default when unset) and LANES_REVIEW (narrow, the default, or full:
+which of the two review prompts goes in front). Writes <research>/<review slug>/review-prompt.txt.
 """
 import glob, os, sys
 
@@ -10,7 +11,9 @@ slug, worktree, tip, brief, state, gate = sys.argv[1:7]
 rslug = sys.argv[7] if len(sys.argv) > 7 else slug + "-review"
 here = os.path.dirname(os.path.abspath(__file__))
 R = os.environ.get("LANES_RESEARCH") or os.path.expanduser("~/workspace/guacamole-research")
-head = open(f"{here}/review-narrow.txt").read().rstrip("\n")
+kind = os.environ.get("LANES_REVIEW") or "narrow"
+assert kind in ("narrow", "full"), f"LANES_REVIEW is {kind!r}: narrow or full"
+head = open(f"{here}/review-{kind}.txt").read().rstrip("\n")
 reports = sorted(glob.glob(f"{R}/{slug}/headless/*/REPORT.md"))
 assert reports, "no lane report"
 out = (
