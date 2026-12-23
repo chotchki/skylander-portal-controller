@@ -1013,6 +1013,13 @@ pub async fn set_game_trouble(base: &str, trouble: Option<serde_json::Value>) ->
     .await
 }
 
+/// Which surface the TV is told to draw: `main` (the QR or LOADING), `in_game`,
+/// `crashed`, `farewell` or `server_error`.
+pub async fn launcher_screen(base: &str) -> Result<String> {
+    let resp = reqwest::get(format!("{base}/api/_test/screen")).await?;
+    Ok(resp.error_for_status()?.text().await?)
+}
+
 async fn post_test_hook(base: &str, hook: &str, body: serde_json::Value) -> Result<()> {
     let resp = reqwest::Client::new()
         .post(format!("{base}/api/_test/{hook}"))
