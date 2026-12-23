@@ -104,7 +104,7 @@ To keep a lane from landing during that push, put `YIELD` in its folder (its sec
 
 ## The gate
 
-- `lint`: `cargo fmt` for the workspace and the phone, clippy for the workspace, clippy again for the server and the e2e crate with `test-hooks` on, `openspec validate --all --strict`.
+- `lint`: `cargo fmt` for the workspace and the phone, clippy for the workspace, clippy again for the server and the e2e crate with `test-hooks` on, `cargo check` and clippy on the release feature set ([why](ci.md#the-release-feature-set)), `openspec validate --all --strict`.
 - `ws`: `cargo test --workspace`, then `cargo test` in `phone/` (the phone crate is outside the workspace; its unit tests build for the host).
 - `e2e`: the phone built at `BUILD_TOKEN=e2e-test`, then the product's mock suites one test at a time. The `ios_` suites (a Simulator) and the `live_` suites (a real RPCS3 on the HTPC) are left out by name.
 

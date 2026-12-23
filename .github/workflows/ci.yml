@@ -102,6 +102,16 @@ jobs:
       - name: cargo build --workspace --all-features
         run: cargo build --workspace --all-features
 
+      # The feature set release.yml builds with. `--all-features` above turns
+      # `dev-tools` ON, which compiles the first-launch wizard and the release
+      # config loader OUT, so a release tag was their first compile (openspec
+      # BB.1). Type-check only, dev profile.
+      - name: cargo check (release features)
+        run: cargo check -p skylander-server --no-default-features --features sky-stats,mock-driver-runtime
+
+      - name: cargo clippy (release features)
+        run: cargo clippy -p skylander-server --no-default-features --features sky-stats,mock-driver-runtime -- -D warnings
+
       # `cargo test` skips `#[ignore]`-gated tests by default. Per CLAUDE.md,
       # the live-RPCS3 tests (crates/rpcs3-control/tests/live*.rs and parts of
       # process.rs) plus every e2e test are session-bound — they need an

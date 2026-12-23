@@ -629,10 +629,10 @@ pub fn run_wizard_blocking(
     fn styled_input(ui: &mut egui::Ui, buf: &mut String, width: f32) {
         let prev_stroke = ui.style().visuals.widgets.inactive.bg_stroke;
         ui.style_mut().visuals.widgets.inactive.bg_stroke =
-            egui::Stroke::new(1.5, palette::GOLD_SHADOW);
+            egui::Stroke::new(1.5_f32, palette::GOLD_SHADOW);
         ui.style_mut().visuals.widgets.hovered.bg_stroke =
-            egui::Stroke::new(1.5, palette::GOLD_MID);
-        ui.style_mut().visuals.widgets.active.bg_stroke = egui::Stroke::new(2.0, palette::GOLD);
+            egui::Stroke::new(1.5_f32, palette::GOLD_MID);
+        ui.style_mut().visuals.widgets.active.bg_stroke = egui::Stroke::new(2.0_f32, palette::GOLD);
         ui.add(
             egui::TextEdit::singleline(buf)
                 .desired_width(width)
@@ -662,7 +662,7 @@ pub fn run_wizard_blocking(
                 .color(palette::GOLD_BRIGHT),
         )
         .fill(egui::Color32::TRANSPARENT)
-        .stroke(egui::Stroke::new(1.5, palette::GOLD_SHADOW))
+        .stroke(egui::Stroke::new(1.5_f32, palette::GOLD_SHADOW))
         .rounding(egui::Rounding::same(10.0))
         .min_size(egui::vec2(140.0, 52.0));
         ui.add(btn)
