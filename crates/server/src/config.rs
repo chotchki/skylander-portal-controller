@@ -795,6 +795,19 @@ mod tests {
         PersistedConfig::read(&env.config_path).expect("rewritten");
     }
 
+    // A cancelled wizard is an error for `load_logged` to show, and leaves the
+    // saved config as it was.
+    #[test]
+    fn a_cancelled_reconfigure_keeps_the_config() {
+        let d = tempfile::tempdir().unwrap();
+        let mut env = release_env(d.path(), System::HOST);
+        env.reconfigure = true;
+        real_ipc().write(&env.config_path).unwrap();
+        let err = load_release(&env, |_| anyhow::bail!("cancelled")).unwrap_err();
+        assert_eq!(err.to_string(), "cancelled");
+        assert_eq!(PersistedConfig::read(&env.config_path).unwrap(), real_ipc());
+    }
+
     #[test]
     fn a_config_with_no_key_gets_one_written() {
         let d = tempfile::tempdir().unwrap();

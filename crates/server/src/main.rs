@@ -14,7 +14,9 @@
 //!  - Shared state lives inside `Arc<AppState>` and an `AtomicUsize` client
 //!    counter that both sides read.
 
-use skylander_server::{config, gl_fallback, http, logging, profiles, state, test_hidden, ui};
+use skylander_server::{
+    config, gl_fallback, http, paths, profiles, startup, state, test_hidden, ui,
+};
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -41,9 +43,8 @@ fn main() -> Result<()> {
     // the right GL stack. On a GPU-less box (winget validation VM, headless
     // RDP) this RE-EXECS into the bundled Mesa software renderer (and the
     // parent then exits), so the window actually appears instead of failing
-    // silently. PLAN 19. Runs before `logging::init` (which needs
-    // `cfg.log_dir`), so its decision is logged just below once the
-    // subscriber is up; if it re-execs, this call never returns.
+    // silently. PLAN 19. Runs before the log opens, so its decision is logged
+    // just below; if it re-execs, this call never returns.
     let gl = gl_fallback::bootstrap();
 
     // `--reconfigure` re-runs the first-launch wizard even when config.json
@@ -52,8 +53,17 @@ fn main() -> Result<()> {
     // gap on the shipped Mac/Windows app where there's no terminal in reach
     // (A.8.10).
     let reconfigure = std::env::args().any(|a| a == "--reconfigure");
-    let cfg = config::load(gl.software, reconfigure).context("load config")?;
-    let _log_guard = logging::init(&cfg.log_dir)?;
+    // The log opens first, so a config that can't load (or a cancelled
+    // wizard) is written down, and a release build says so in a window.
+    let default_log_dir = paths::log_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("skylander-portal-controller-logs"));
+    let (cfg, _log_guard) = startup::load_logged(
+        paths::config_json_path().ok().as_deref(),
+        &default_log_dir,
+        || config::load(gl.software, reconfigure),
+        startup::show_failure,
+    )
+    .context("load config")?;
 
     info!(gl = %gl.detail, software = gl.software, "graphics backend selected");
     info!(

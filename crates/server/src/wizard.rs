@@ -1161,7 +1161,7 @@ pub fn run_wizard_blocking(
     let guard = state.lock().unwrap();
     if guard.cancelled || guard.result.is_none() {
         anyhow::bail!(
-            "Setup was cancelled and nothing was saved. Start the app again to set it up."
+            "Setup was cancelled and nothing was saved. Start the app again to continue."
         );
     }
     Ok(guard.result.clone().unwrap())

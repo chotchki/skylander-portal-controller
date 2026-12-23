@@ -23,6 +23,7 @@ pub mod rpcs3_config;
 pub mod sky_edit;
 #[cfg(feature = "sky-stats")]
 pub mod sky_stats;
+pub mod startup;
 pub mod state;
 pub mod test_hidden;
 pub mod ui;
