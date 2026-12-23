@@ -19,7 +19,8 @@
 //!
 //! The `emu-harness` binary is the CLI: `home init --dump <dir>`, then `boot`
 //! (which holds the session until stdin closes) and, from another shell,
-//! `pause-at <flip>`, `resume`, `screenshot`, `savestate`, `read <addr> <len>`,
+//! `state`, `pause-at <flip>`, `resume`, `screenshot`, `savestate`,
+//! `read <addr> <len>`,
 //! `pad-load <script.ron> <frame>` (clears both ports' schedules first),
 //! `pad-clear` and `pad-state <port> [<frame>]`. `run <script>` boots, plays a
 //! script and ends; `compare <a> <b>` judges two pictures.

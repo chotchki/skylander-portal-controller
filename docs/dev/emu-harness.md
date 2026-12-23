@@ -72,9 +72,17 @@ It prints the [identity line](#which-binary-is-current) then `booted pid <n>; ou
 target/debug/emu-harness screenshot
 ```
 
-It prints `<path> flip=<n>`. The socket opens before the renderer, so `emulator refused SCREENSHOT: no_renderer` right after a boot means try again. `flip=<n>` is also the only way the CLI shows the frame counter: there is no `state` command, so take a shot to choose a `pause-at` target.
+It prints `<path> flip=<n>`. The socket opens before the renderer, so `emulator refused SCREENSHOT: no_renderer` right after a boot means try again.
 
-**6. End.** Ctrl-D (or Ctrl-C) in the first shell. It prints `ended (Graceful); the real RPCS3 folders: <n> entries, unchanged`. The session's dir under `HARNESS_OUT_DIR` (`<title id>-<time>-<pid>-<n>/`) holds `identity.txt`, the shot, `RPCS3.log` and `real-folders.txt`.
+**6. Aim a pause.** `pause-at` and `pad-load` take a flip AHEAD of the counter, and `state` reads it:
+
+```bash
+target/debug/emu-harness state
+```
+
+It prints `status=<s> frames=<n> progr=<done>/<total> seg=<done>/<total>`, the product's `STATE`. A running game's counter moves on between your two commands, so aim well past `<n>`; paused, it holds.
+
+**7. End.** Ctrl-D (or Ctrl-C) in the first shell. It prints `ended (Graceful); the real RPCS3 folders: <n> entries, unchanged`. The session's dir under `HARNESS_OUT_DIR` (`<title id>-<time>-<pid>-<n>/`) holds `identity.txt`, the shot, `RPCS3.log` and `real-folders.txt`.
 
 ## Verbs
 
@@ -100,8 +108,9 @@ The harness also uses the product's `STATE`, `LOAD`, `CLEAR` and P5's `RECONNECT
 | Command | Does | Refuses |
 |---|---|---|
 | `home init --dump <dir> [--from <rpcs3 config dir>] [--gdb-port <n>]` | builds or refreshes the home (`dev_flash` copied once, config rewritten) | a home in a work tree, overlapping the real folders, the dump or the firmware source, or non-empty without the marker; links in it; no `dev_flash`; no usable title id; a running session or emulator |
-| `boot [--savestate <file>] [--ready-secs <n>] [--stall-secs <n>] [--hash-contents] [--gate-off]` | boots and holds until stdin closes or Ctrl-C, then checks the real folders. A state comes up paused (`resume` starts it). `--gate-off` leaves `SKYLANDER_HARNESS` unset, so H3 is OFF too | the [preflight](#what-a-boot-refuses) |
-| `run <script.ron> [--ready-secs <n>] [--stall-secs <n>] [--hash-contents]` | loads and checks the script, boots, plays it, ends. It takes `--gate-off` too, which its usage doesn't list (AZ.111): don't | a script that doesn't load (file and line); the preflight; a failing step ends the session and is reported as `step <n> failed` |
+| `boot [--savestate <file>] [--ready-secs <n>] [--stall-secs <n>] [--hash-contents] [--gate-off]` | boots and holds until stdin closes or Ctrl-C, then checks the real folders. A state comes up paused (`resume` starts it). `--gate-off` leaves `SKYLANDER_HARNESS` unset: every H1/H2 verb is refused and H3 is OFF, so a fatal error opens a DIALOG on the desktop | the [preflight](#what-a-boot-refuses) |
+| `run <script.ron> [--ready-secs <n>] [--stall-secs <n>] [--hash-contents]` | loads and checks the script, boots, plays it, ends | `--gate-off` (the script's waits, pads and shots would be refused, and a fatal error's dialog would open on an unattended run: use `boot --gate-off`); a script that doesn't load (file and line); the preflight; a failing step ends the session and is reported as `step <n> failed` |
+| `state` | the product's `STATE`, gate on or off: `status=<s> frames=<n> progr=<done>/<total> seg=<done>/<total>`. `frames` is the flip `pause-at` and `pad-load` aim ahead of | no session |
 | `pause-at <flip>` | `PAUSE_AT` (then `RESUME` when it was paused), waits for the pause: `paused: frames=<n>` | no session; the verb's `ERR`s; `PAUSE_AT <n> went by without a pause on it` |
 | `resume` | `RESUME` | no session; `not_paused` |
 | `screenshot` | `SCREENSHOT`, waits for the whole PNG, copies it into the session's dir | no session; the verb's `ERR`s; `no new Screenshot under …` after 120 s |
@@ -212,7 +221,7 @@ Entries go symptom / cause / fix. None of the emulator behaviour here has been s
 - **A boot hangs soon after another emulator exited.** / A CoreMIDI wait on the Mac, about 30 s on 2.0. / Leave a pause between sessions. Every boot also runs the binary once for `--version` right before the real start, and whether that exit counts isn't known (AZ.8). The harness neither pauses nor says so (the [design](../../openspec/changes/az-emulator-test-harness/design.md) expected both); only the ready wait covers it.
 - **`RPCS3 turned the savestate down at frame <n>`.** / RPCS3 refuses some savestates AFTER answering `OK` and logs `Failed to savestate`; the run stays where it was. / Run `savestate` again. The harness does NOT retry (the design said it would, the code is what's here).
 - **A savestate or a shutdown never finishes.** / PINE serves one client with a blocking read and RPCS3's stop waits on an idle one. / [`Session`](../../tools/emu-harness/src/session.rs) drops its connection before both, and `read` opens and closes one per call. NOT stopped by types: a `Control` built by hand can `savestate` while its `Session` holds PINE (use `session.control()`), and another process's `savestate` waits on a session that holds it.
-- **A dialog from a `--gate-off` boot.** / Without the variable H3 does nothing, and a fatal error opens its box as upstream does. / `--gate-off` is for AZ.8's gate test only; never provoke a failure under it.
+- **A dialog from a `--gate-off` boot.** / Without the variable H3 does nothing, and a fatal error opens its box as upstream does. / `--gate-off` is for AZ.8's gate test only (`run` refuses it); never provoke a failure under it.
 - **The emulator pauses by itself.** / RPCS3's GDB stub pauses it whenever ANYTHING connects. / Never connect to 2346 (or 2345). The harness probes ports by binding.
 - **`doesn't hold H3` / `doesn't hold P8`.** / The [preflight](#what-a-boot-refuses) keeps a dialog or a game window off the desktop. / Use a binary built by [`build.sh`](../../rpcs3-patches/harness/build.sh). Don't work round it.
 - **`PAUSE_AT <n> went by without a pause on it`.** / Under the `PS3 Native` frame limit the counter can advance by more than 1 in one flip and jump the target; the emulator drops it and logs `Harness: PAUSE_AT … passed`. The harness config doesn't set the frame limit. / Aim again, further on.

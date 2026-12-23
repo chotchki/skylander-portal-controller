@@ -27,10 +27,13 @@ usage: emu-harness [--home <dir>] <command>   (the home is $HARNESS_HOME otherwi
       boot $HARNESS_EXE in the home, hidden, and hold it until stdin closes (or
       Ctrl-C); then check the real RPCS3 folders are untouched. Output lands in a
       dir of its own under $HARNESS_OUT_DIR. --gate-off leaves SKYLANDER_HARNESS
-      unset
-  pause-at <flip> | resume | screenshot | savestate
+      unset: every harness verb is refused, and a fatal error opens a DIALOG on
+      the desktop
+  state | pause-at <flip> | resume | screenshot | savestate
   pad-load <script.ron> <frame> | pad-clear | pad-state <port> [<frame>]
-      against the session `boot` is holding in the home. pad-load clears both
+      against the session `boot` is holding in the home. state prints the product's
+      STATE (status, frames, compile progress), with the gate on or off; frames is
+      the counter pause-at and pad-load aim ahead of. pad-load clears both
       ports' schedules first (the paused frame's entry with them), then loads the
       script with its offset 0 on <frame>, ahead of the counter; pad-state prints
       what the guest read, its last read or <frame>'s first
@@ -67,7 +70,7 @@ pub fn run(args: &[String]) -> Result<()> {
         ["compare", reference, other, rest @ ..] => compare(reference, other, rest),
         ["read", addr, len] => read(&home()?, addr, len),
         [
-            verb @ ("pause-at" | "resume" | "screenshot" | "savestate"),
+            verb @ ("state" | "pause-at" | "resume" | "screenshot" | "savestate"),
             rest @ ..,
         ] => step(&home()?, verb, rest),
         [verb @ ("pad-load" | "pad-clear" | "pad-state"), rest @ ..] => pad(&home()?, verb, rest),
@@ -105,14 +108,15 @@ fn home_init(root: &std::path::Path, mut rest: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// The flags `boot` and `run` share, over the keys they both read; `savestate`
-/// is `boot`'s alone, since a script names its own.
-fn boot_options(mut rest: &[&str], savestate: bool) -> Result<BootOptions> {
+/// The flags `boot` and `run` share, over the keys they both read.
+/// `--savestate` is `boot`'s alone, since a script names its own, and so is
+/// `--gate-off`, which also takes the crash-dialog patch (H3) off.
+fn boot_options(mut rest: &[&str], is_boot: bool) -> Result<BootOptions> {
     let mut opts = BootOptions::new(env::require(env::EXE)?, env::require(env::OUT_DIR)?);
     while let [flag, tail @ ..] = rest {
         rest = tail;
         match (*flag, rest) {
-            ("--savestate", [file, tail @ ..]) if savestate => {
+            ("--savestate", [file, tail @ ..]) if is_boot => {
                 opts.savestate = Some(PathBuf::from(file));
                 rest = tail;
             }
@@ -125,7 +129,12 @@ fn boot_options(mut rest: &[&str], savestate: bool) -> Result<BootOptions> {
                 rest = tail;
             }
             ("--hash-contents", _) => opts.hash_contents = true,
-            ("--gate-off", _) => opts.gate_off = true,
+            ("--gate-off", _) if is_boot => opts.gate_off = true,
+            ("--gate-off", _) => bail!(
+                "run takes no --gate-off: without SKYLANDER_HARNESS the harness's own steps \
+                 are refused and a fatal error opens a dialog on the desktop. \
+                 Use `boot --gate-off` with someone at the screen"
+            ),
             _ => bail!("{USAGE}"),
         }
     }
@@ -277,6 +286,13 @@ fn step(root: &std::path::Path, verb: &str, rest: &[&str]) -> Result<()> {
     let (socket, out) = session::running(&home)?;
     let control = Control::new(&socket, &home.config_dir(), &home.log());
     match (verb, rest) {
+        ("state", []) => {
+            let s = control.state()?;
+            println!(
+                "status={} frames={} progr={}/{} seg={}/{}",
+                s.status, s.frames, s.progr_done, s.progr_total, s.seg_done, s.seg_total
+            );
+        }
         ("pause-at", [flip]) => {
             let state = control.pause_at(flip.parse().context("<flip> is a decimal")?, STEP)?;
             println!("paused: frames={}", state.frames);

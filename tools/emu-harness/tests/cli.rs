@@ -99,6 +99,77 @@ fn a_step_needs_a_session_and_goes_to_its_socket() {
     assert_eq!(asked.join().unwrap(), "RESUME\n");
 }
 
+/// Points the world's home at `fake` as a session some `boot` is holding.
+fn holding(world: &World, fake: &Fake) -> HomeLock {
+    let lock = HomeLock::acquire(world.home.root(), "a test").unwrap();
+    put(
+        &world.home.root().join(SESSION),
+        format!(
+            "socket={}\nout={}\n",
+            fake.socket.display(),
+            fake.dir.path().display()
+        ),
+    );
+    lock
+}
+
+#[test]
+fn state_prints_the_frame_counter_of_the_held_session_with_the_gate_on_or_off() {
+    let world = World::new();
+    let (ok, text) = run(cli(&world).arg("state"));
+    assert!(!ok && text.contains("no session is running"), "{text}");
+
+    for gate in [true, false] {
+        let fake = Fake::start(gate);
+        let _lock = holding(&world, &fake);
+        // The fake's clock: it starts on 100 and each running STATE is a flip.
+        let (ok, text) = run(cli(&world).arg("state"));
+        assert!(ok, "{text}");
+        assert_eq!(text, "status=running frames=101 progr=8/8 seg=4/4\n");
+        fake.set(|e| e.status = Status::Paused);
+        let (ok, text) = run(cli(&world).arg("state"));
+        assert!(ok, "{text}");
+        assert_eq!(text, "status=paused frames=101 progr=8/8 seg=4/4\n");
+
+        let (ok, text) = run(cli(&world).args(["state", "101"]));
+        assert!(!ok && text.contains("usage:"), "{text}");
+    }
+}
+
+#[test]
+fn the_usage_says_what_gate_off_costs_and_that_state_works_either_way() {
+    let world = World::new();
+    let (ok, text) = run(&mut cli(&world));
+    assert!(!ok, "{text}");
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for want in [
+        "every harness verb is refused, and a fatal error opens a DIALOG on the desktop",
+        "STATE (status, frames, compile progress), with the gate on or off",
+    ] {
+        assert!(flat.contains(want), "{want}: {text}");
+    }
+    let run_usage = &text[text.find("  run <script.ron>").unwrap()..];
+    assert!(!run_usage.contains("--gate-off"), "{text}");
+}
+
+#[test]
+fn run_refuses_gate_off_before_anything_boots() {
+    let world = World::new();
+    world.stand_in("rpcs3", SERVE);
+    let script = world.root.join("script/run.ron");
+    put(&script, "(steps: [Boot()])");
+    let (ok, text) = run(cli(&world).arg("run").arg(&script).arg("--gate-off"));
+    assert!(!ok, "{text}");
+    for want in [
+        "run takes no --gate-off",
+        "a fatal error opens a dialog on the desktop",
+        "Use `boot --gate-off`",
+    ] {
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    assert!(!world.home.root().join("pid").exists(), "it booted");
+}
+
 /// Held by each test that boots, since every boot binds RPCS3's one stock port.
 static BOOTING: Mutex<()> = Mutex::new(());
 
@@ -145,6 +216,24 @@ fn booted(child: &mut Child) -> String {
 thread_local! {
     static REST: std::cell::RefCell<Option<std::thread::JoinHandle<String>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+#[test]
+fn boot_still_takes_gate_off_and_leaves_the_variable_unset() {
+    let _booting = BOOTING.lock().unwrap_or_else(PoisonError::into_inner);
+    if another_rpcs3_is_running() {
+        return;
+    }
+    let world = World::new();
+    world.stand_in("rpcs3", SERVE);
+    // Stdin is null, so the session ends as soon as it's up.
+    let (ok, text) = run(cli(&world).args(["boot", "--gate-off"]));
+    assert!(ok, "{text}");
+    assert!(
+        world.seen().lines().any(|l| l == "harness=unset"),
+        "{}",
+        world.seen()
+    );
 }
 
 #[test]
