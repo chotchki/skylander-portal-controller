@@ -93,6 +93,13 @@ fn a_read_of_a_running_emulator_or_an_unmapped_address_is_refused_naming_it() {
     // The failed batch left the connection usable.
     assert_eq!(session.read_memory(0x1000, 2).unwrap(), [0, 1]);
 
+    // An answer cut short leaves that connection out of step: the next read
+    // opens another.
+    fake.set(|e| e.cuts_a_read_short = true);
+    let error = refused(&mut session, 0x1000, 4);
+    assert!(error.contains("the rest of PINE's reply"), "{error}");
+    assert_eq!(session.read_memory(0x1000, 2).unwrap(), [0, 1]);
+
     // Another client resuming under the read: not one moment in time.
     fake.set(|e| e.resumes_under_a_read = true);
     let error = refused(&mut session, 0x1000, 4);
@@ -135,6 +142,13 @@ fn a_scan_finds_the_pattern_across_reads_and_reports_what_it_could_not_read() {
     );
     assert_eq!(found.bytes, 0x1FF0 + 0x2000);
     assert_eq!(session.scan(&spans, &pattern, 4).unwrap().hits, [0x1200]);
+    // Two halves either side of an unreadable gap are no match.
+    fake.set(|e| {
+        e.memory.get_mut(&0x1000).unwrap()[0x1FFE..].copy_from_slice(&pattern[..2]);
+        e.memory.get_mut(&0xF000).unwrap()[..3].copy_from_slice(&pattern[2..]);
+    });
+    let across = session.scan(&[span(0x2000, 0xE000)], &pattern, 1).unwrap();
+    assert_eq!(across.hits, [0x2FF0]);
     let error = format!("{:#}", session.scan(&spans, &[], 1).unwrap_err());
     assert!(error.contains("at least a byte"), "{error}");
     let past = [span(u32::MAX - 3, 8)];
@@ -403,8 +417,8 @@ fn a_wait_right_after_the_boot_waits_for_the_renderer() {
     ended.unwrap();
 }
 
-/// A wait the counter never reaches: the fake is paused and stays paused under a
-/// `PAUSE_AT` it was told to ignore, so only the flag ends it.
+/// A wait the counter never reaches: the fake's stands still, so only the flag
+/// ends it.
 #[test]
 fn an_interrupt_ends_a_wait_and_the_session() {
     static STOP: AtomicBool = AtomicBool::new(false);
@@ -414,8 +428,13 @@ fn an_interrupt_ends_a_wait_and_the_session() {
         cancel: Some(&STOP),
         ..scripted.options()
     };
-    let interrupter = std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(1));
+    let emu = std::sync::Arc::clone(&scripted.fake.emu);
+    let interrupter = std::thread::spawn(move || {
+        // The step asks twice before its `PAUSE_AT`, then once a poll.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while emu.lock().unwrap().states < 4 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         STOP.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     let start = Instant::now();

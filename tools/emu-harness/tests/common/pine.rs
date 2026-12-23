@@ -82,7 +82,14 @@ fn session(mut stream: UnixStream, emu: &Mutex<Emu>, trace: &Trace) {
         if stream.read_exact(&mut body).is_err() {
             return;
         }
-        let reply = answer(&body, &mut emu.lock().unwrap(), trace);
+        let mut emu = emu.lock().unwrap();
+        let reply = answer(&body, &mut emu, trace);
+        // Opcodes up to 0x03 read.
+        if body[0] <= 0x03 && std::mem::take(&mut emu.cuts_a_read_short) {
+            let _ = stream.write_all(&reply[..reply.len() - 1]);
+            return;
+        }
+        drop(emu);
         if stream.write_all(&reply).is_err() {
             return;
         }

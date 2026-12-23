@@ -109,6 +109,10 @@ pub struct Emu {
     pub memory: BTreeMap<u32, Vec<u8>>,
     /// Resume right after PINE answers a read, as another client could.
     pub resumes_under_a_read: bool,
+    /// Cut PINE's next answer to a read short and hang up, once.
+    pub cuts_a_read_short: bool,
+    /// How many `STATE`s were asked.
+    pub states: u64,
     /// What happened, in the order it did.
     pub trace: Arc<Trace>,
 }
@@ -387,6 +391,7 @@ impl Emu {
         let line = line.trim_end_matches(['\r', ' ']);
         let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
         if cmd == "STATE" {
+            self.states += 1;
             self.flip();
             let status = match self.status {
                 Status::Running => "running",
@@ -462,6 +467,8 @@ impl Fake {
             slots: Default::default(),
             memory: BTreeMap::new(),
             resumes_under_a_read: false,
+            cuts_a_read_short: false,
+            states: 0,
             trace: Arc::clone(&trace),
         }));
         let socket = dir.path().join("ipc.sock");
