@@ -32,13 +32,13 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 - Cargo workspace:
   - `crates/core/` — shared types (Figure, SlotState, Command, Event). No I/O. Public/private split enforced via `Figure::to_public()`.
   - `crates/indexer/` — walks the firmware pack, emits `Vec<Figure>` with stable SHA-256-truncated IDs.
-  - `crates/disc-formats/` — pure parsers (no I/O, no `unsafe`) over the user's own Giants disc dump: the archive and object containers, figure roster, language table, texture decoder. Only `disc-reader` links it.
+  - `crates/disc-formats/` — pure parsers (no I/O, no `unsafe`) over the user's own Giants disc dump: the archive and object containers, figure roster, language table, texture decoder. Only `disc-reader` and the dev-only `tools/emu-harness` (the PARAM.SFO reader) link it.
   - `crates/disc-reader/` — reads the user's dump, read-only: which disc it is (known-dump table), the figure roster and its portraits, into a cache outside the tree; a lib plus a dev CLI ([`README`](crates/disc-reader/README.md)). Nothing in the product calls it yet.
   - `crates/rpcs3-control/` — `PortalDriver` trait; `IpcPortalDriver` (Phase 16 — blocking AF_UNIX to the patched RPCS3 via `uds_windows`; the **Windows production driver**), `UiaPortalDriver` (legacy Windows UI Automation; the stock-RPCS3 fallback), `MockPortalDriver` (feature `mock`; the macOS/dev driver). RPCS3 process lifecycle (`RpcsProcess`, Job-Object kill; `LaunchSpec`, the Unix launch with its own HOME, env and args, for the dev harness) + Win32 window handling (`SetWindowPos`) live here too.
   - `crates/server/` — the binary: Axum + eframe + driver worker + config + logging. `dev-tools` feature on by default.
 - Separate from the workspace: `phone/` is a Leptos CSR crate that builds to WASM via trunk. Server's `tower_http::services::ServeDir` serves `phone/dist/`.
 - Dev tooling, built into nothing: [`tools/lanes/`](tools/lanes/) is the shell scripts that run an OpenSpec box as an unattended lane (the lane, its gate, a review, the landing); [`docs/dev/lanes.md`](docs/dev/lanes.md) owns it.
-- [`tools/emu-harness/`](tools/emu-harness/) — the dev-only test harness's Rust side (OpenSpec AZ): the verbs of the [`rpcs3-patches/harness/`](rpcs3-patches/harness/) series, a client, the pad-script format and a fake that pins the wire. A workspace member outside `default-members`, Unix only (empty on Windows), linked by nothing that ships.
+- [`tools/emu-harness/`](tools/emu-harness/) — the dev-only test harness's Rust side (OpenSpec AZ): the verbs of the [`rpcs3-patches/harness/`](rpcs3-patches/harness/) series, a client, the pad-script format and a fake that pins the wire, plus the `emu-harness` CLI and the launch under it (an isolated HOME for the emulator, one emulator a home, and a check that the real RPCS3 folders came through unchanged). A workspace member outside `default-members`, Unix only (empty on Windows), linked by nothing that ships.
 - Threading: main OS thread owns eframe. Dedicated background thread hosts the tokio multi-thread runtime (Axum + driver worker).
 - Driver worker: single tokio task drains `mpsc<DriverJob>`; each load/clear runs inside `spawn_blocking`. Portal state lives in `Arc<Mutex<[SlotState; 8]>>`; changes broadcast through `broadcast::Sender<Event>`.
 - Phone is a dumb client. REST for commands (return 202), WS for state (snapshot on connect, `SlotChanged` per event).
@@ -158,6 +158,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 - Skip first-launch config by reading paths from a `.env.dev`.
 - E2E harness can inject a profile and bypass PINs.
 - Release builds physically cannot take these shortcuts.
+- The emulator harness reads `HARNESS_EXE`, `HARNESS_HOME`, `HARNESS_SAVESTATE`, `HARNESS_FIGURE` and `HARNESS_OUT_DIR` from the environment or the worktree's `.env.dev` ([`.env.dev.example`](.env.dev.example) says what each points at).
 
 ## macOS support
 

@@ -9,6 +9,8 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -17,12 +19,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use common::{World, put};
 use skylander_emu_harness::client::Client;
+use skylander_emu_harness::control::Control;
+use skylander_emu_harness::home::{HomeLock, SESSION};
 use skylander_emu_harness::pad::{Ds3Pad, InputScript, Stick};
 use skylander_emu_harness::verbs::{PadRead, Refusal, Reply, ReplyError, Verb};
 use skylander_rpcs3_control::ipc::IpcPortalDriver;
 
-const SHOT: &[u8] = b"made-up screenshot bytes\n";
+/// Ends as a PNG does, which is what says a shot is whole.
+const SHOT: &[u8] = b"made-up screenshot bytes\n\0\0\0\0IEND\xae\x42\x60\x82";
 const STATE_BYTES: &[u8] = b"made-up savestate bytes\n";
 const CAPTURE: &[u8] = b"made-up capture bytes\n";
 
@@ -76,6 +82,10 @@ struct Emu {
     shot_pending: bool,
     /// Off: no present ever takes a screenshot request.
     presents: bool,
+    /// How many `RECONNECT`s came.
+    reconnects: u32,
+    /// On: `SAVESTATE` answers `OK` and the emulator turns it down in its log.
+    turns_saves_down: bool,
     /// The emulator's data folder.
     dir: PathBuf,
     pads: [Port; 2],
@@ -269,6 +279,13 @@ impl Emu {
             "SAVESTATE" => {
                 if self.status == Status::Stopped {
                     "ERR not_running".into()
+                } else if self.turns_saves_down {
+                    self.write(
+                        "logs",
+                        "RPCS3.log",
+                        b"E SYS: Failed to savestate: made up\n",
+                    );
+                    "OK".into()
                 } else {
                     self.write(
                         "savestates/FAKE00000",
@@ -307,6 +324,10 @@ impl Emu {
                 self.frames
             );
         }
+        if cmd == "RECONNECT" {
+            self.reconnects += 1;
+            return "OK".into();
+        }
         self.received.push(line.to_owned());
         match self
             .gate
@@ -338,6 +359,8 @@ impl Fake {
             capture_asked: false,
             shot_pending: false,
             presents: true,
+            reconnects: 0,
+            turns_saves_down: false,
             dir: dir.path().to_path_buf(),
             pads: Default::default(),
             received: Vec::new(),
@@ -371,6 +394,14 @@ impl Fake {
 
     fn written(&self, path: &str) -> Vec<u8> {
         std::fs::read(self.dir.path().join(path)).unwrap()
+    }
+
+    fn control(&self) -> Control {
+        Control::new(
+            &self.socket,
+            self.dir.path(),
+            &self.dir.path().join("logs/RPCS3.log"),
+        )
     }
 
     /// The product's own driver, on the same socket.
@@ -905,4 +936,193 @@ fn a_connection_that_only_pushes_fails() {
     let client = Client::new(&socket).with_timeout(Duration::from_millis(300));
     let error = format!("{:#}", client.send(Verb::Resume).unwrap_err());
     assert!(error.contains("only pushes"), "{error}");
+}
+
+const STEP: Duration = Duration::from_secs(5);
+
+#[test]
+fn the_pause_step_lands_on_its_flip_or_says_it_went_by() {
+    let fake = Fake::start(true);
+    let control = fake.control();
+    assert_eq!(control.pause_at(105, STEP).unwrap().frames, 105);
+    // At a pause: the next target goes in, then the run is resumed.
+    assert_eq!(control.pause_at(108, STEP).unwrap().frames, 108);
+
+    let fake = Fake::start(true);
+    let jumping = Arc::clone(&fake.emu);
+    thread::spawn(move || {
+        while jumping.lock().unwrap().pause_at == 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        jumping.lock().unwrap().frames = 200;
+    });
+    let err = fake.control().pause_at(103, STEP).unwrap_err().to_string();
+    assert!(err.contains("went by"), "{err}");
+}
+
+#[test]
+fn the_shot_and_the_state_steps_copy_what_the_emulator_wrote() {
+    let fake = Fake::start(true);
+    let out = tempfile::tempdir().unwrap();
+    let control = fake.control();
+    let shot = control.screenshot(out.path(), STEP).unwrap();
+    assert_eq!(shot.flip, 100);
+    assert_eq!(
+        shot.path,
+        out.path()
+            .canonicalize()
+            .unwrap()
+            .join("FAKE00000_screenshot_1.png")
+    );
+    assert_eq!(std::fs::read(&shot.path).unwrap(), SHOT);
+
+    let saved = control.savestate(out.path(), STEP).unwrap();
+    assert_eq!(std::fs::read(&saved.path).unwrap(), STATE_BYTES);
+    assert_eq!(saved.rebooted.frames, 2);
+    assert_eq!(fake.emu.lock().unwrap().reconnects, 1);
+}
+
+#[test]
+fn a_savestate_the_emulator_turns_down_says_so_at_once() {
+    let fake = Fake::start(true);
+    fake.set(|e| e.turns_saves_down = true);
+    let out = tempfile::tempdir().unwrap();
+    let start = std::time::Instant::now();
+    let err = fake
+        .control()
+        .savestate(out.path(), STEP)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("turned the savestate down"), "{err}");
+    assert!(start.elapsed() < STEP, "waited out the stall instead");
+}
+
+// The CLI's pad commands, from the binary to this fake.
+
+/// The binary against `world`'s home, with `fake`'s socket as its session when
+/// `held`.
+fn pad_cli(world: &World, args: &[&str]) -> (bool, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_emu-harness"))
+        .env("HOME", world.root.join("user"))
+        .env("HARNESS_HOME", world.home.root())
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.success(), text)
+}
+
+/// Makes `fake` the session running in `world`'s home, as `boot` records one.
+fn hold_session(world: &World, fake: &Fake) -> HomeLock {
+    let lock = HomeLock::acquire(world.home.root(), "a test").unwrap();
+    put(
+        &world.home.root().join(SESSION),
+        format!(
+            "socket={}\nout={}\n",
+            fake.socket.display(),
+            fake.dir.path().display()
+        ),
+    );
+    lock
+}
+
+fn script_file(world: &World, name: &str, text: &str) -> String {
+    let path = world.root.join(name);
+    put(&path, text);
+    path.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn the_pad_commands_reach_the_socket_from_the_binary() {
+    let world = World::new();
+    let fake = Fake::start(true);
+    let _session = hold_session(&world, &fake);
+    let script = script_file(&world, "a.ron", SCRIPT);
+
+    let (ok, text) = pad_cli(&world, &["pad-load", &script, "103"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("loaded 4 PAD lines from frame 103"), "{text}");
+    fake.set(|e| {
+        assert_eq!(e.received[0], "PAD_CLEAR");
+        assert_eq!(e.received[1], "PAD 0 103 00 00 10 20 30 40");
+        e.received.clear();
+    });
+
+    run_to(&fake, 108);
+    let (ok, text) = pad_cli(&world, &["pad-state", "0", "103"]);
+    assert!(ok, "{text}");
+    assert_eq!(
+        text,
+        "flip=103 reads=1 differ=0 d1=00 d2=00 lx=10 ly=20 rx=30 ry=40\n"
+    );
+    let (ok, text) = pad_cli(&world, &["pad-state", "1"]);
+    assert!(ok, "{text}");
+    assert!(text.contains(" d1=08 d2=40 "), "{text}");
+    fake.set(|e| {
+        assert_eq!(e.received, ["PAD_STATE 0 103", "PAD_STATE 1"]);
+        assert!(!e.pads[0].schedule.is_empty());
+        e.received.clear();
+    });
+
+    let (ok, text) = pad_cli(&world, &["pad-clear"]);
+    assert!(ok && text == "cleared\n", "{text}");
+    fake.set(|e| {
+        assert_eq!(e.received, ["PAD_CLEAR"]);
+        assert!(e.pads.iter().all(|p| p.schedule.is_empty()));
+    });
+}
+
+/// `pad-load` over a loaded schedule replaces it and adds nothing to it.
+#[test]
+fn a_second_pad_load_clears_the_first_ones_schedule() {
+    let world = World::new();
+    let fake = Fake::start(true);
+    let _session = hold_session(&world, &fake);
+    let first = script_file(&world, "a.ron", SCRIPT);
+    let second = script_file(&world, "b.ron", "(steps: [(at: 0, pads: {0: ()})])");
+
+    let (ok, text) = pad_cli(&world, &["pad-load", &first, "103"]);
+    assert!(ok, "{text}");
+    let (ok, text) = pad_cli(&world, &["pad-load", &second, "200"]);
+    assert!(ok, "{text}");
+    fake.set(|e| {
+        assert_eq!(e.pads[0].schedule.keys().collect::<Vec<_>>(), [&200]);
+        assert!(e.pads[1].schedule.is_empty());
+    });
+}
+
+#[test]
+fn a_script_that_does_not_load_is_refused_naming_the_line() {
+    let world = World::new();
+    let fake = Fake::start(true);
+    let _session = hold_session(&world, &fake);
+    let bad = script_file(
+        &world,
+        "bad.ron",
+        "(steps: [\n  (at: 0, pads: {0: ()}),\n  (at: 1, pads: {0: (buttons: [Cross])}),\n])",
+    );
+
+    let (ok, text) = pad_cli(&world, &["pad-load", &bad, "200"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("bad.ron: line 3: "), "{text}");
+    fake.set(|e| assert_eq!(e.received, Vec::<String>::new()));
+}
+
+#[test]
+fn a_pad_command_with_no_session_is_refused() {
+    let world = World::new();
+    let script = script_file(&world, "a.ron", SCRIPT);
+    for args in [
+        &["pad-load", &script, "200"][..],
+        &["pad-clear"],
+        &["pad-state", "0"],
+    ] {
+        let (ok, text) = pad_cli(&world, args);
+        assert!(
+            !ok && text.contains("no session is running"),
+            "{args:?}: {text}"
+        );
+    }
 }
