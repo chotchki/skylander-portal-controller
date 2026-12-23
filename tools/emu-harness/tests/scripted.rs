@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use common::fake::{Fake, Status};
-use common::{World, gone, put};
+use common::{World, gone, put, stand_in_over as stand_in};
 use skylander_emu_harness::home::SESSION;
 use skylander_emu_harness::runner;
 use skylander_emu_harness::script::SessionScript;
@@ -19,27 +19,6 @@ use skylander_emu_harness::session::{self, BootOptions, Session};
 use skylander_emu_harness::{EmuStatus, Span};
 
 const STEP: Duration = Duration::from_secs(5);
-
-/// A stand-in that is the fake: P1's and PINE's sockets are links to it. On the
-/// emulator's SIGTERM it gives a PINE client a moment to be gone, as the real
-/// stop waits on one, and writes down whether it went.
-fn stand_in(world: &World, fake: &Fake) -> PathBuf {
-    let dir = fake.dir.path().display();
-    // PINE's first: the emulator binds it before P1's, whose socket is what says
-    // the boot is ready.
-    let body = format!(
-        r#"ln -s '{pine}' "$TMPDIR/rpcs3.sock"
-ln -s '{socket}' "$SKYLANDER_IPC_PATH"
-trap 'n=0; while [ -e "{dir}/pine-open" ] && [ $n -lt 40 ]; do sleep 0.05; n=$((n+1)); done
-if [ -e "{dir}/pine-open" ]; then echo stopped with PINE open; else echo stopped; fi > "{dir}/stopped"
-kill $!; exit 0' TERM
-sleep 60 &
-wait"#,
-        socket = fake.socket.display(),
-        pine = fake.pine.display(),
-    );
-    world.stand_in("rpcs3", &body)
-}
 
 fn world_and_fake() -> (World, Fake) {
     let world = World::new();
@@ -82,7 +61,12 @@ fn a_paused_read_returns_the_bytes_and_keeps_one_connection() {
     assert_eq!(session.pine_title_id().unwrap(), "FAKE00000");
     assert_eq!(session.pine_status().unwrap(), EmuStatus::Paused);
     session.end().unwrap();
-    let opens = fake.trace.events().iter().filter(|e| *e == "pine open").count();
+    let opens = fake
+        .trace
+        .events()
+        .iter()
+        .filter(|e| *e == "pine open")
+        .count();
     assert_eq!(opens, 1, "{:?}", fake.trace.events());
 }
 
@@ -130,9 +114,14 @@ fn a_scan_finds_the_pattern_across_reads_and_reports_what_it_could_not_read() {
     });
     let mut session = boot(&world, &fake);
     let span = |start, len| Span { start, len };
-    let spans = [span(0x1000, 0x1FF0), span(0x3000, 0x2000), span(0xF000, 0x2000)];
+    let spans = [
+        span(0x1000, 0x1FF0),
+        span(0x3000, 0x2000),
+        span(0xF000, 0x2000),
+    ];
     let refused = format!("{:#}", session.scan(&spans, &pattern, 1).unwrap_err());
     assert!(refused.contains("Running before the search"), "{refused}");
+    assert!(refused.contains("8176 bytes at 0x00001000"), "{refused}");
 
     paused(&fake);
     let found = session.scan(&spans, &pattern, 1).unwrap();
@@ -148,7 +137,7 @@ fn a_scan_finds_the_pattern_across_reads_and_reports_what_it_could_not_read() {
     assert!(error.contains("at least a byte"), "{error}");
     let past = [span(u32::MAX - 3, 8)];
     let error = format!("{:#}", session.scan(&past, &[1], 1).unwrap_err());
-    assert!(error.contains("scanning 8 bytes at 0xfffffffc"), "{error}");
+    assert!(error.contains("8 bytes at 0xfffffffc runs past"), "{error}");
     session.end().unwrap();
 }
 
@@ -179,7 +168,10 @@ fn a_savestate_with_pine_open_closes_it_first() {
     // As the borrowed control's savestate does. The fake says it rebooted by
     // the counter starting over, so put it well past a reboot's 2 flips.
     fake.set(|e| e.frames = 500);
-    session.control().savestate(session_out(&world).as_path(), STEP).unwrap();
+    session
+        .control()
+        .savestate(session_out(&world).as_path(), STEP)
+        .unwrap();
     assert_eq!(
         pine_events(&fake)[3..],
         ["pine open", "pine close", "SAVESTATE with PINE closed"]
@@ -302,7 +294,8 @@ fn a_whole_scripted_session_places_shoots_compares_and_clears() {
     assert_eq!(ended.out_dir, out);
     assert!(out.join("placed.png").is_file());
     assert!(
-        said.iter().any(|l| l.contains("step 6: shot \"placed\" matches")),
+        said.iter()
+            .any(|l| l.contains("step 6: shot \"placed\" matches")),
         "{said:?}"
     );
 
@@ -356,7 +349,14 @@ fn a_compare_over_its_bound_fails_with_both_numbers_and_still_ends() {
     assert!(error.contains("FLIP 0."), "{error}");
     assert!(error.contains("ended cleanly after it"), "{error}");
     // Nothing after the failing step ran.
-    assert!(!scripted.fake.trace.events().iter().any(|e| e.starts_with("LOAD")));
+    assert!(
+        !scripted
+            .fake
+            .trace
+            .events()
+            .iter()
+            .any(|e| e.starts_with("LOAD"))
+    );
     scripted.ended_properly();
 }
 
@@ -387,6 +387,18 @@ fn a_failing_step_and_a_changed_real_folder_are_both_reported() {
     assert!(error.contains("not_loaded"), "{error}");
     assert!(error.contains("changed during the session"), "{error}");
     gone(scripted.world.emulator_pid());
+}
+
+#[test]
+fn a_wait_right_after_the_boot_waits_for_the_renderer() {
+    let scripted = Scripted::new();
+    scripted.fake.set(|e| {
+        e.frames = 0;
+        e.renderer = false;
+        e.booting = 3;
+    });
+    let (_, ended) = scripted.run("WaitFrame(frame: 40)", scripted.options());
+    ended.unwrap();
 }
 
 /// A wait the counter never reaches: the fake is paused and stays paused under a

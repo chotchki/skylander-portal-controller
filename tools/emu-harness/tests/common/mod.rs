@@ -138,3 +138,24 @@ pub fn gone(pid: i32) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// A stand-in that is the fake: P1's and PINE's sockets are links to it. On the
+/// emulator's SIGTERM it gives a PINE client a moment to be gone, as the real
+/// stop waits on one, and writes down whether it went.
+pub fn stand_in_over(world: &World, fake: &fake::Fake) -> PathBuf {
+    let dir = fake.dir.path().display();
+    // PINE's first: the emulator binds it before P1's, whose socket is what says
+    // the boot is ready.
+    let body = format!(
+        r#"ln -s '{pine}' "$TMPDIR/rpcs3.sock"
+ln -s '{socket}' "$SKYLANDER_IPC_PATH"
+trap 'n=0; while [ -e "{dir}/pine-open" ] && [ $n -lt 40 ]; do sleep 0.05; n=$((n+1)); done
+if [ -e "{dir}/pine-open" ]; then echo stopped with PINE open; else echo stopped; fi > "{dir}/stopped"
+kill $!; exit 0' TERM
+sleep 60 &
+wait"#,
+        socket = fake.socket.display(),
+        pine = fake.pine.display(),
+    );
+    world.stand_in("rpcs3", &body)
+}

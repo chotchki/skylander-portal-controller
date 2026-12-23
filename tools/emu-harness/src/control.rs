@@ -118,10 +118,9 @@ impl Control {
                 if done(&state) {
                     return Ok(state);
                 }
-                if last
-                    .as_ref()
-                    .is_none_or(|l| l.status != state.status || l.frames != state.frames)
-                {
+                // Compile progress is movement too: a cold boot shows no
+                // frame for a while.
+                if last.as_ref() != Some(&state) {
                     moved = Instant::now();
                 }
                 last = Some(state);
@@ -131,6 +130,12 @@ impl Control {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Waits for a first frame: the socket opens before the renderer does, and
+    /// until it has, the frame verbs answer `ERR no_renderer`.
+    pub fn wait_rendering(&self, stall: Duration) -> Result<EmuState> {
+        self.wait_state(stall, |s| s.frames > 0, || Ok(()))
     }
 
     /// `PAUSE_AT flip`, then the pause: fails unless `STATE` reads paused on

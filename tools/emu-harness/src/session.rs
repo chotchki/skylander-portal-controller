@@ -718,7 +718,9 @@ impl Session {
     /// Where `pattern` starts in `spans`, on multiples of `align`; refused
     /// unless the emulator is paused.
     pub fn scan(&mut self, spans: &[Span], pattern: &[u8], align: u32) -> Result<ScanResult> {
-        self.pine()?.scan(spans, pattern, align)
+        self.pine()
+            .context("connecting for a scan")?
+            .scan(spans, pattern, align)
     }
 
     /// RPCS3's version, as PINE says it.

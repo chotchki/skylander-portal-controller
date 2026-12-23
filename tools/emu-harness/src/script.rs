@@ -147,8 +147,8 @@ impl Rules {
                 let path = file(dir, &script)?;
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| format!("reading {}: {e}", path.display()))?;
-                let script = InputScript::from_ron(&text)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let script =
+                    InputScript::from_ron(&text).map_err(|e| format!("{}: {e}", path.display()))?;
                 self.held = script.ports_held_at_end();
                 Action::Pads { path, script }
             }
@@ -331,8 +331,14 @@ mod tests {
     fn folder() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in [
-            ("pads.ron", "(steps: [(at: 0, pads: {0: (buttons: [South])}), (at: 4, pads: {0: ()})])"),
-            ("held.ron", "(steps: [(at: 0, pads: {1: (buttons: [Start])})])"),
+            (
+                "pads.ron",
+                "(steps: [(at: 0, pads: {0: (buttons: [South])}), (at: 4, pads: {0: ()})])",
+            ),
+            (
+                "held.ron",
+                "(steps: [(at: 0, pads: {1: (buttons: [Start])})])",
+            ),
             ("broken.ron", "(steps: [\n (at: 0, pads: {7: ()}),\n])"),
             ("figure.sky", "made up"),
             ("state.SAVESTAT.zst", "made up"),
@@ -413,7 +419,10 @@ mod tests {
             ("Teleport(to: 3)", "Teleport"),
             ("Load()", "figure"),
             ("WaitFrame()", "frame"),
-            ("Compare(shot: \"a\", reference: \"refs/placed.png\")", "bound"),
+            (
+                "Compare(shot: \"a\", reference: \"refs/placed.png\")",
+                "bound",
+            ),
             ("Clear(slot: 0, hard: true)", "hard"),
             ("Load(figure: \"nowhere.sky\")", "no file at"),
             ("Load(figure: \"refs\")", "no file at"),
@@ -462,7 +471,11 @@ mod tests {
         let dir = folder();
         let refused = |text: &str| SessionScript::from_ron(text, dir.path()).unwrap_err();
         for (text, line, says) in [
-            ("(steps: [\n WaitFrame(frame: 1),\n])", 2, "the first step is Boot()"),
+            (
+                "(steps: [\n WaitFrame(frame: 1),\n])",
+                2,
+                "the first step is Boot()",
+            ),
             ("(steps: [\n])", 2, "no step"),
             (
                 "(steps: [\n Boot(),\n Pads(script: \"pads.ron\"),\n])",

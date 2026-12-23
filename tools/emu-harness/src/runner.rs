@@ -40,7 +40,10 @@ pub fn run(
     let cancel = opts.cancel;
     let mut session = session::boot(home, real, &opts)?;
     say(&session.identity().line());
-    say(&format!("booted; output in {}", session.out_dir().display()));
+    say(&format!(
+        "booted; output in {}",
+        session.out_dir().display()
+    ));
 
     let mut shots = BTreeMap::new();
     let played = rest.iter().enumerate().try_for_each(|(n, action)| {
@@ -81,6 +84,7 @@ fn play(
     Ok(match action {
         Action::Boot { .. } => bail!("a script boots once"),
         Action::WaitFrame(frame) => {
+            control.wait_rendering(STEP)?;
             control.pause_at(*frame, STEP)?;
             format!("paused at frame {frame}")
         }
@@ -106,10 +110,8 @@ fn play(
             // The emulator writes to the file it loads, and the script's is the
             // caller's to keep.
             let name = figure.file_name().context("the figure has no file name")?;
-            let copy = outside_checkout(&out.join(format!(
-                "load-{number}-{}",
-                name.to_string_lossy()
-            )))?;
+            let copy =
+                outside_checkout(&out.join(format!("load-{number}-{}", name.to_string_lossy())))?;
             std::fs::copy(figure, &copy)
                 .with_context(|| format!("copying {}", figure.display()))?;
             control.driver().load(SlotIndex::new(0)?, &copy)?;
@@ -120,6 +122,7 @@ fn play(
             format!("cleared slot {slot}")
         }
         Action::Screenshot(name) => {
+            control.wait_rendering(STEP)?;
             let shot = control.screenshot(&out, STEP)?;
             let named = outside_checkout(&out.join(format!("{name}.png")))?;
             std::fs::copy(&shot.path, &named)

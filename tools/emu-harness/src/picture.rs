@@ -47,7 +47,10 @@ impl Picture {
         }
         let expected = width as usize * height as usize * 3;
         if rgb.len() != expected {
-            bail!("{width}x{height} takes {expected} bytes of RGB, not {}", rgb.len());
+            bail!(
+                "{width}x{height} takes {expected} bytes of RGB, not {}",
+                rgb.len()
+            );
         }
         Ok(Self { width, height, rgb })
     }
@@ -168,8 +171,10 @@ pub fn differing_pixels(reference: &Picture, test: &Picture, masks: &[Mask]) -> 
     let keep = kept(masks, reference)?;
     Ok(reference
         .rgb
-        .chunks_exact(3)
-        .zip(test.rgb.chunks_exact(3))
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(test.rgb.as_chunks::<3>().0)
         .zip(keep)
         .filter(|((a, b), keep)| *keep && a != b)
         .count() as u64)
@@ -229,7 +234,11 @@ mod tests {
                 let lifted = (8..24).contains(&x) && (8..24).contains(&y);
                 let stripe = if (x / 4 + y / 4) % 2 == 0 { 120 } else { 40 };
                 for base in [(x * 3) as u8, (y * 4) as u8, stripe] {
-                    rgb.push(if lifted { base.saturating_add(lift) } else { base });
+                    rgb.push(if lifted {
+                        base.saturating_add(lift)
+                    } else {
+                        base
+                    });
                 }
             }
         }
@@ -294,7 +303,11 @@ mod tests {
         }
         for mask in [
             Mask { w: 0, ..SQUARE },
-            Mask { x: W - 1, w: 2, ..SQUARE },
+            Mask {
+                x: W - 1,
+                w: 2,
+                ..SQUARE
+            },
             Mask {
                 y: u32::MAX,
                 ..SQUARE
@@ -312,7 +325,10 @@ mod tests {
         let err = flip(&picture(0), &picture(0), &[all]).unwrap_err();
         assert!(err.to_string().contains("whole picture"), "{err}");
         for bound in [-0.1, 1.5, f64::NAN, f64::INFINITY] {
-            assert!(judge(&picture(0), &picture(0), &[], bound).is_err(), "{bound}");
+            assert!(
+                judge(&picture(0), &picture(0), &[], bound).is_err(),
+                "{bound}"
+            );
         }
         assert!(Picture::from_rgb8(4, 4, vec![0; 47]).is_err());
         assert!(Picture::from_rgb8(0, 4, vec![]).is_err());

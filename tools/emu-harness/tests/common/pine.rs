@@ -112,10 +112,14 @@ fn answer(body: &[u8], emu: &mut Emu, trace: &Trace) -> Vec<u8> {
                 let width = 1usize << op;
                 let addr = u32::from_le_bytes(body[at..at + 4].try_into().unwrap());
                 at += 4;
-                let found = emu.memory.range(..=addr).next_back().and_then(|(&start, m)| {
-                    let from = (addr - start) as usize;
-                    m.get(from..from + width)
-                });
+                let found = emu
+                    .memory
+                    .range(..=addr)
+                    .next_back()
+                    .and_then(|(&start, m)| {
+                        let from = (addr - start) as usize;
+                        m.get(from..from + width)
+                    });
                 let Some(bytes) = found else {
                     return framed(0xFF, &[]);
                 };

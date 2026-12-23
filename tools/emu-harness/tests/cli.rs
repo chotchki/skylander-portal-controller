@@ -12,7 +12,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use common::{SERVE, World, gone, put};
+use common::fake::{Fake, Status};
+use common::{SERVE, World, gone, put, stand_in_over};
 use skylander_emu_harness::home::{HomeLock, SESSION};
 
 fn cli(world: &World) -> Command {
@@ -273,4 +274,134 @@ fn a_run_dir_in_a_work_tree_or_the_real_folders_is_refused() {
         assert_eq!(std::fs::read_dir(&tmpdir).unwrap().count(), before);
         assert!(!world.home.root().join("pid").exists(), "it ran");
     }
+}
+
+/// A gradient PNG, `shift` setting one channel so two of them differ.
+fn png(path: &std::path::Path, shift: u8) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image::RgbImage::from_fn(32, 32, |x, y| {
+        image::Rgb([(x * 7) as u8, (y * 7) as u8, shift])
+    })
+    .save(path)
+    .unwrap();
+}
+
+#[test]
+fn compare_scores_two_pictures_and_holds_them_to_a_bound_or_to_equality() {
+    let world = World::new();
+    let (a, b) = (world.root.join("a.png"), world.root.join("b.png"));
+    png(&a, 10);
+    png(&b, 250);
+    let compare = |other: &std::path::Path, flags: &[&str]| {
+        run(cli(&world).arg("compare").arg(&a).arg(other).args(flags))
+    };
+    let (ok, text) = compare(&a, &[]);
+    assert!(ok && text.contains("FLIP 0.00000"), "{text}");
+    let (ok, text) = compare(&b, &[]);
+    assert!(ok && text.contains("FLIP 0."), "{text}");
+    let (ok, text) = compare(&b, &["--bound", "0.01"]);
+    assert!(!ok && text.contains("over the bound 0.01"), "{text}");
+    let (ok, text) = compare(&b, &["--bound", "0.99"]);
+    assert!(ok && text.contains("bound 0.99"), "{text}");
+    let (ok, text) = compare(&a, &["--exact"]);
+    assert!(ok && text.contains("equal"), "{text}");
+    let (ok, text) = compare(&b, &["--exact"]);
+    assert!(!ok && text.contains("1024 pixels differ"), "{text}");
+    let (ok, text) = compare(&b, &["--exact", "--mask", "0,0,32,16"]);
+    assert!(!ok && text.contains("512 pixels differ"), "{text}");
+    for bad in [
+        &["--mask", "1,2,3"][..],
+        &["--exact", "--bound", "0.1"],
+        &["--what"],
+    ] {
+        let (ok, text) = compare(&a, bad);
+        assert!(!ok, "{bad:?}: {text}");
+    }
+    let tree = world.root.join("tree");
+    std::fs::create_dir_all(tree.join(".git")).unwrap();
+    png(&tree.join("ref.png"), 10);
+    let (ok, text) = compare(&tree.join("ref.png"), &[]);
+    assert!(!ok && text.contains("git work tree"), "{text}");
+}
+
+#[test]
+fn read_prints_paused_memory_from_the_held_session() {
+    let world = World::new();
+    let fake = Fake::start(true);
+    fake.set(|e| {
+        e.memory.insert(0x1000, (0..64).collect());
+    });
+    let _lock = HomeLock::acquire(world.home.root(), "a test").unwrap();
+    put(
+        &world.home.root().join(SESSION),
+        format!(
+            "socket={}\nout={}\n",
+            fake.socket.display(),
+            fake.dir.path().display()
+        ),
+    );
+    let (ok, text) = run(cli(&world).args(["read", "0x1000", "18"]));
+    assert!(!ok && text.contains("Running before the read"), "{text}");
+    assert!(text.contains("reading 18 bytes at 0x00001000"), "{text}");
+    fake.set(|e| e.status = Status::Paused);
+    let (ok, text) = run(cli(&world).args(["read", "4096", "18"]));
+    assert!(ok, "{text}");
+    assert_eq!(
+        text,
+        "00001000  00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f\n00001010  10 11\n"
+    );
+    for (addr, len) in [
+        ("x", "4"),
+        ("0x1000", "0"),
+        ("0x1000", "65537"),
+        ("4294967296", "1"),
+    ] {
+        let (ok, text) = run(cli(&world).args(["read", addr, len]));
+        assert!(!ok, "{addr} {len}: {text}");
+    }
+}
+
+#[test]
+fn run_plays_a_session_script_and_says_how_each_step_went() {
+    let _booting = BOOTING.lock().unwrap_or_else(PoisonError::into_inner);
+    if another_rpcs3_is_running() {
+        return;
+    }
+    let world = World::new();
+    let fake = Fake::start_over(true, Some(&world.home.config_dir()));
+    stand_in_over(&world, &fake);
+    let folder = world.root.join("script");
+    put(&folder.join("figure.sky"), "made up");
+    let script = folder.join("run.ron");
+    put(
+        &script,
+        "(steps: [Boot(), WaitFrame(frame: 120), Load(figure: \"figure.sky\"), Clear(slot: 0)])",
+    );
+    let (ok, text) = run(cli(&world).arg("run").arg(&script));
+    assert!(ok, "{text}");
+    for line in [
+        "step 2: paused at frame 120",
+        "step 4: cleared slot 0",
+        "passed (",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(text.contains("entries, unchanged"), "{text}");
+    gone(world.emulator_pid());
+
+    // A script's savestate is its own business: the flag is `boot`'s.
+    let (ok, text) = run(cli(&world)
+        .arg("run")
+        .arg(&script)
+        .args(["--savestate", "x"]));
+    assert!(!ok && text.contains("usage:"), "{text}");
+    // A bad script is refused before anything boots.
+    std::fs::remove_file(world.home.root().join("pid")).unwrap();
+    put(
+        &script,
+        "(steps: [\n Boot(),\n Load(figure: \"none.sky\"),\n])",
+    );
+    let (ok, text) = run(cli(&world).arg("run").arg(&script));
+    assert!(!ok && text.contains("line 3: no file at"), "{text}");
+    assert!(!world.home.root().join("pid").exists(), "it booted");
 }

@@ -240,7 +240,7 @@ fn without_the_variable_every_verb_is_unknown_cmd() {
     assert_eq!(fake.state(), ("running".into(), 101));
     assert!(std::fs::read_dir(fake.dir.path()).unwrap().all(|e| {
         let name = e.unwrap().file_name();
-        name == "ipc.sock" || name == "pine.sock"
+        name == "ipc.sock" || name == "rpcs3.sock"
     }));
 }
 

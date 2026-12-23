@@ -73,6 +73,8 @@ pub struct Emu {
     /// `SKYLANDER_HARNESS=1` in the emulator's environment.
     pub gate: bool,
     pub renderer: bool,
+    /// How many more `STATE`s the renderer takes to come up, showing no frame.
+    pub booting: u32,
     pub status: Status,
     /// The display engine's flip counter.
     pub frames: u64,
@@ -119,6 +121,11 @@ impl Emu {
         if std::mem::take(&mut self.capture_asked) {
             self.write("captures", "FAKE00000_1_capture.rrc.gz", CAPTURE);
             self.status = Status::Paused;
+        }
+        if self.booting > 0 {
+            self.booting -= 1;
+            self.renderer = self.booting == 0;
+            return;
         }
         self.frames += 1;
         for port in &mut self.pads {
@@ -415,6 +422,7 @@ impl Fake {
         let emu = Arc::new(Mutex::new(Emu {
             gate,
             renderer: true,
+            booting: 0,
             status: Status::Running,
             frames: 100,
             pause_at: 0,
@@ -435,7 +443,8 @@ impl Fake {
             trace: Arc::clone(&trace),
         }));
         let socket = dir.path().join("ipc.sock");
-        let pine = dir.path().join("pine.sock");
+        // Where the harness looks for it: RPCS3's name, beside P1's socket.
+        let pine = dir.path().join("rpcs3.sock");
         super::pine::serve(&pine, Arc::clone(&emu), Arc::clone(&trace));
         let shared = Arc::clone(&emu);
         let seen = Arc::clone(&trace);

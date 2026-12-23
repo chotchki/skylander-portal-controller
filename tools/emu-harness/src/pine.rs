@@ -88,8 +88,12 @@ pub(crate) enum Op {
 impl Op {
     fn opcode(self) -> u8 {
         match self {
-            Op::Read { width: Width::W8, .. } => 0x00,
-            Op::Read { width: Width::W64, .. } => 0x03,
+            Op::Read {
+                width: Width::W8, ..
+            } => 0x00,
+            Op::Read {
+                width: Width::W64, ..
+            } => 0x03,
             Op::Version => 0x08,
             Op::TitleId => 0x0C,
             Op::Status => 0x0F,
@@ -309,9 +313,8 @@ pub(crate) struct Pine {
 
 impl Pine {
     pub(crate) fn connect(path: &Path) -> Result<Self> {
-        let stream = UnixStream::connect(path).with_context(|| {
-            format!("connect RPCS3's PINE socket {}", path.display())
-        })?;
+        let stream = UnixStream::connect(path)
+            .with_context(|| format!("connect RPCS3's PINE socket {}", path.display()))?;
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
         Ok(Self {
@@ -426,18 +429,27 @@ impl Pine {
     /// chunk that fails again page by page; what still fails is reported, not
     /// guessed at. A match may cross reads, but not an unreadable gap or a
     /// span's end. Refused unless the emulator is paused before and after.
-    pub(crate) fn scan(&mut self, spans: &[Span], pattern: &[u8], align: u32) -> Result<ScanResult> {
+    pub(crate) fn scan(
+        &mut self,
+        spans: &[Span],
+        pattern: &[u8],
+        align: u32,
+    ) -> Result<ScanResult> {
+        self.search_spans(spans, pattern, align)
+            .with_context(|| format!("scanning {}", named(spans)))
+    }
+
+    fn search_spans(&mut self, spans: &[Span], pattern: &[u8], align: u32) -> Result<ScanResult> {
         if pattern.is_empty() || align == 0 {
             bail!("a scan takes a pattern of at least a byte and an alignment of at least 1");
         }
         self.require_paused("before the search")?;
         let mut found = ScanResult::default();
         for &span in spans {
-            let asked = || format!("scanning {} bytes at {:#010x}", span.len, span.start);
+            let asked = || named(&[span]);
             let end = u64::from(span.start) + u64::from(span.len);
             if end > 1 << 32 {
-                return Err(anyhow!("they run past the 32-bit address space"))
-                    .with_context(asked);
+                return Err(anyhow!("{} runs past the 32-bit address space", asked()));
             }
             // The last `pattern - 1` bytes read, while they run on unbroken.
             let mut held = Vec::new();
@@ -476,6 +488,15 @@ impl Pine {
         found.hits.dedup();
         Ok(found)
     }
+}
+
+/// The spans as asked for: each one's length and address.
+fn named(spans: &[Span]) -> String {
+    let named: Vec<String> = spans
+        .iter()
+        .map(|s| format!("{} bytes at {:#010x}", s.len, s.start))
+        .collect();
+    named.join(", ")
 }
 
 /// Searches `bytes` (read from `at`) with what was `held` before them.
