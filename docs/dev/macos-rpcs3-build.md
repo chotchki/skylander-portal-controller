@@ -201,9 +201,11 @@ Link warnings: `object file (…libLLVM…) was built for newer 'macOS' version
 ## What's proven vs pending (on this Mac)
 
 **No game boots on this Mac at today's pin** (`717274790b`): tried 2026-12-23,
-the emulator dies with `SIGTRAP` in SPU LLVM code before the first frame (AY.90 in
-the [pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md), AY.5
-is the check).
+the emulator dies with `SIGTRAP` in SPU LLVM code before the first frame. The
+likely cause is upstream [#20231](https://github.com/RPCS3/rpcs3/pull/20231),
+read from the crash reports, not yet proven by a fixed build (AY.90 in the
+[pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md), AY.5 is
+the check).
 
 Proven at `717274790b` (2026-12-22):
 - ✅ Patched RPCS3 **builds** (`.ci-local/build-mac.sh` → exit 0).
@@ -228,8 +230,8 @@ mode (AY.90).
 
 Pending:
 - ⏳ At today's pin: Giants to playable, the `STATE` frame counter and the frame
-  rate (AY.90, then AY.5). In the seconds before the crash `live_ipc` and a socket
-  probe got the IPC listener, `LOAD`/`CLEAR` and a published P8 surface. The P1
+  rate (AY.90, then AY.5). In the seconds before the crash a socket probe got the
+  IPC listener, `LOAD`/`CLEAR` and a published P8 surface. The P1
   listener only starts in the `usb_device_skylander` ctor, i.e. after a
   Skylanders game boots and opens the USB peripheral, so it takes a game and
   firmware.
