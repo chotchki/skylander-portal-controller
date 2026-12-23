@@ -255,6 +255,138 @@ async fn a_second_takeover_after_a_reconnect_counts_down_afresh() {
     phone.close().await.unwrap();
 }
 
+/// Every phone that comes back starts its backoff over (OpenSpec AX.94): five
+/// drops in one page's life, each let back at once, and the fifth takes no
+/// longer than the first.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn a_fifth_drop_reconnects_as_fast_as_the_first() {
+    let (server, phone) = phone_on_the_portal().await;
+    // The page times its own status dot, so WebDriver round trips aren't in
+    // the figure.
+    phone
+        .client
+        .execute(
+            "window.__status = [];
+             new MutationObserver(records => {
+                 for (const r of records) {
+                     if (r.target.classList.contains('status-dot')) {
+                         window.__status.push(
+                             [r.target.getAttribute('aria-label'), performance.now()]);
+                     }
+                 }
+             }).observe(document.body,
+                        { subtree: true, attributes: true, attributeFilter: ['aria-label'] });",
+            vec![],
+        )
+        .await
+        .unwrap();
+
+    let mut took = Vec::new();
+    for _ in 0..5 {
+        status_log(&phone, "window.__status = [];").await;
+        set_phone_link(&server.url, false).await.unwrap();
+        phone
+            .wait_until(BACK, || async {
+                saw(&status_log(&phone, "").await, "disconnected").is_some()
+            })
+            .await
+            .expect("the phone never noticed the drop");
+        set_phone_link(&server.url, true).await.unwrap();
+        phone
+            .wait_until(BACK, || async {
+                saw(&status_log(&phone, "").await, "connected").is_some()
+            })
+            .await
+            .expect("the phone never came back");
+        let log = status_log(&phone, "").await;
+        let ms = saw(&log, "connected").unwrap() - saw(&log, "disconnected").unwrap();
+        took.push(Duration::from_secs_f64(ms / 1000.0));
+    }
+    println!("reconnects took {took:?}");
+
+    // The ladder's next rung is a second longer than its first, so a phone
+    // that climbed even one is over this.
+    for t in &took[1..] {
+        assert!(
+            *t < took[0] + Duration::from_millis(750),
+            "a later reconnect was slower than the first: {took:?}"
+        );
+    }
+
+    phone.close().await.unwrap();
+}
+
+/// A server that takes a socket and drops it before saying anything is not a
+/// reconnect: the backoff keeps climbing, or a phone tries a restarting server
+/// once a second.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn a_socket_shut_before_welcome_keeps_the_backoff_climbing() {
+    let (server, phone) = phone_on_the_portal().await;
+    // The page's next two sockets close as they open, ahead of any message.
+    phone
+        .client
+        .execute(
+            "window.__sockets = [];
+             let shut = 2;
+             window.WebSocket = class extends WebSocket {
+                 constructor(url) {
+                     super(url);
+                     window.__sockets.push(performance.now());
+                     if (shut > 0) {
+                         shut--;
+                         this.addEventListener('open', () => this.close());
+                     }
+                 }
+             };",
+            vec![],
+        )
+        .await
+        .unwrap();
+
+    drop_link(&server, &phone).await;
+    set_phone_link(&server.url, true).await.unwrap();
+    let sockets = || async {
+        let v = phone
+            .client
+            .execute("return window.__sockets;", vec![])
+            .await
+            .unwrap();
+        serde_json::from_value::<Vec<f64>>(v).unwrap()
+    };
+    phone
+        .wait_until(BACK, || async { sockets().await.len() >= 3 })
+        .await
+        .expect("never made a third socket");
+
+    let at = sockets().await;
+    let gaps = [at[1] - at[0], at[2] - at[1]];
+    println!("gaps between sockets: {gaps:?} ms");
+    assert!(gaps[0] > 1800.0, "no climb after one shut socket: {gaps:?}");
+    assert!(
+        gaps[1] > 3600.0,
+        "no climb after two shut sockets: {gaps:?}"
+    );
+
+    phone.close().await.unwrap();
+}
+
+/// Runs `first` in the page, then returns its status changes.
+async fn status_log(phone: &Phone, first: &str) -> Vec<(String, f64)> {
+    let v = phone
+        .client
+        .execute(&format!("{first} return window.__status;"), vec![])
+        .await
+        .unwrap();
+    serde_json::from_value(v).unwrap()
+}
+
+/// When the status first read `what`.
+fn saw(log: &[(String, f64)], what: &str) -> Option<f64> {
+    log.iter().find(|(s, _)| s == what).map(|(_, at)| *at)
+}
+
 /// The seconds on the KICK BACK button.
 async fn countdown(phone: &Phone) -> u32 {
     let text = phone

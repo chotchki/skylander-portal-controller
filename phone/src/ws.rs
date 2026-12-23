@@ -24,6 +24,24 @@ use crate::{
 /// `Rc<Cell<_>>` is fine; never crosses a thread.
 type PendingTimer = Rc<Cell<Option<i32>>>;
 
+/// How long to wait before try number `attempt`: 500 ms doubling, 8 s at most.
+/// A drop starts at try 1.
+fn retry_delay_ms(attempt: u32) -> u32 {
+    500u32.saturating_mul(1 << attempt.min(4))
+}
+
+/// The try that follows a socket closing. One the server said Welcome on was a
+/// reconnect, so the ladder starts over. Opening isn't enough: a server that is
+/// restarting, or turns the phone away, can take a socket and shut it at once,
+/// and that phone has to keep backing off.
+fn next_attempt(attempt: u32, welcomed: bool) -> u32 {
+    if welcomed {
+        1
+    } else {
+        attempt.saturating_add(1)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn connect(
     portal: RwSignal<[Slot; SLOT_COUNT]>,
@@ -197,8 +215,12 @@ fn spawn_connect(
         on_open.forget();
     }
 
+    // Set by this socket's Welcome, read when it closes.
+    let welcomed = Rc::new(Cell::new(false));
+
     // onmessage
     {
+        let welcomed = welcomed.clone();
         let portal = portal;
         let toasts = toasts;
         let current_game = current_game;
@@ -228,6 +250,7 @@ fn spawn_connect(
                             }
                             return;
                         }
+                        welcomed.set(true);
                         set_session_id(session_id);
                         // A Welcome opens the server's account of where
                         // things stand (on every connect, and again if this
@@ -417,7 +440,7 @@ fn spawn_connect(
                 figure_updates_rev,
                 rpcs3_settings_open,
                 pending.clone(),
-                attempt + 1,
+                next_attempt(attempt, welcomed.get()),
             );
         });
         ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
@@ -455,8 +478,7 @@ fn schedule_reconnect(
     pending: PendingTimer,
     attempt: u32,
 ) {
-    // Exponential backoff, clamped: 500ms, 1s, 2s, 4s, 8s (max).
-    let delay = 500u32.saturating_mul(1 << attempt.min(4));
+    let delay = retry_delay_ms(attempt);
     let pending_for_cb = pending.clone();
     let cb = Closure::once_into_js(move || {
         // Timer fired — clear the stored handle so a follow-up TRY AGAIN
@@ -488,4 +510,35 @@ fn schedule_reconnect(
         )
         .ok();
     pending.set(handle);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The delays a run of closes waits, `welcomed` saying which sockets had
+    /// been greeted.
+    fn waits(welcomed: &[bool]) -> Vec<u32> {
+        let mut attempt = 0;
+        welcomed
+            .iter()
+            .map(|&w| {
+                attempt = next_attempt(attempt, w);
+                retry_delay_ms(attempt)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sockets_nobody_greeted_climb_to_the_cap() {
+        assert_eq!(waits(&[false; 6]), [1000, 2000, 4000, 8000, 8000, 8000]);
+    }
+
+    #[test]
+    fn a_greeted_socket_starts_the_ladder_over() {
+        assert_eq!(
+            waits(&[true, true, false, false, false, true]),
+            [1000, 1000, 2000, 4000, 8000, 1000]
+        );
+    }
 }
