@@ -1,0 +1,190 @@
+From dc185fa5d86faee28939e8ac644f3e5101ba0cc4 Mon Sep 17 00:00:00 2001
+From: Christopher Hotchkiss <chris@hotchkiss.io>
+Date: Tue, 22 Dec 2026 17:41:23 -0800
+Subject: [PATCH] H3: dev-only no dialogs under SKYLANDER_HARNESS=1
+
+A harness run is unattended, on a Mac someone else is using (openspec AZ.61). At this pin report_fatal_error opens a box unless the emulator runs --headless: in the process when Qt isn't up yet or the fatal thread isn't the main one, and from the main thread by starting a second "rpcs3 --error" and waiting on it. A crash under test put a dialog on the screen and left a process the harness's watchdog didn't know. Everything below is behind H1's gate, sky_harness_gate(); without SKYLANDER_HARNESS=1 every branch is upstream's.
+
+- report_fatal_error: the text to stderr and, as "Harness: fatal error, exiting: ...", to RPCS3.log (synced), then _Exit(1). No QApplication, no fatal_error_dialog, no --error process. _Exit and not the headless path's abort: SIGABRT from a GUI process brings up macOS's "quit unexpectedly" box. Covers every caller: boot failures (bad or missing path, incompatible savestate, missing firmware), config and instance-lock errors, an unhandled exception (std::terminate), a fatal on a thread that isn't one of RPCS3's named ones, a stop that never finishes. Errors before the log file exists (the instance lock) reach stderr only.
+- SIGABRT and SIGTRAP: installed at the top of run_rpcs3, one line to stderr and _exit(128+signal), for an abort or a __builtin_trap that doesn't go through report_fatal_error (Qt's qFatal, libc++'s abort, utils::trap).
+- gui_application::exec: skips the startup boxes (experimental-build warning, Vulkan warnings, welcome dialog, file-descriptor warning). A Vulkan enumeration timeout, whose box defaults to Abort, is a fatal error.
+- on_emulation_stop_no_response: no "Keep Waiting" box; a stop still unfinished after RPCS3's watchdog (about 10 s, 25 s if held) is fatal, as under --headless.
+- on_save_state_progress: no progress window (only with Suspend Emulation Savestate Mode).
+- gui_settings::ShowBox: no confirmation or info box (the game window's "Exit Game?"); the caller's preset answer stands.
+- "Cannot run no-gui mode without boot target": no box, exit 1.
+
+Not covered, because a harness launch can't reach them: dialogs that need the main window (firmware missing, the boot error boxes, config errors from the settings dialog, the updater, package install), microphone and camera permission prompts (their handlers default to null and the home's config leaves them), and Windows' MessageBox calls. Not covered at all: a crash no handler of ours sees (a second fault inside RPCS3's own SIGSEGV handler, a stack overflow, a kill by the code signing), which macOS may still report in a box. A fatal log line on one of RPCS3's named threads ends that thread and pauses the emulator, as under --headless: no box, and no exit either.
+
+Applied by rpcs3-patches/harness/apply.sh on top of P1-P8, H1 and H2, never by the product's apply.sh.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ rpcs3/rpcs3.cpp                   | 36 +++++++++++++++++++++++++++++--
+ rpcs3/rpcs3qt/gui_application.cpp | 34 +++++++++++++++++++++++++++++
+ rpcs3/rpcs3qt/gui_settings.cpp    |  9 ++++++++
+ 3 files changed, 77 insertions(+), 2 deletions(-)
+
+diff --git a/rpcs3/rpcs3.cpp b/rpcs3/rpcs3.cpp
+index 78154f639c..6de078e8d6 100644
+--- a/rpcs3/rpcs3.cpp
++++ b/rpcs3/rpcs3.cpp
+@@ -166,6 +166,19 @@ std::set<std::string> get_one_drive_paths()
+ }
+ #endif
+ 
++bool sky_harness_gate(); // Skylander.cpp
++
++#ifndef _WIN32
++// Harness (openspec AZ.61): an abort or a trap would otherwise kill the process by signal, and the OS answers that with
++// its own "quit unexpectedly" box. Async-signal-safe: a write and an exit.
++[[noreturn]] static void harness_crash_signal(int sig)
++{
++	static constexpr char msg[] = "RPCS3: Harness: abort or trap, exiting\n";
++	[[maybe_unused]] const auto written = ::write(STDERR_FILENO, msg, sizeof(msg) - 1);
++	::_exit(128 + sig);
++}
++#endif
++
+ [[noreturn]] extern void report_fatal_error(std::string_view _text, bool is_html = false, bool include_help_text = true)
+ {
+ #ifdef __linux__
+@@ -218,6 +231,17 @@ std::set<std::string> get_one_drive_paths()
+ 
+ 	std::string_view text = s_is_error_launch ? _text : buf;
+ 
++	// Harness (openspec AZ.61): no box in this process and no second "--error" one. _Exit and not abort: abort raises
++	// SIGABRT, which brings up the OS's own crash box.
++	if (sky_harness_gate())
++	{
++		utils::attach_console(utils::console_stream::std_err, true);
++		utils::output_stderr(fmt::format("RPCS3: %s\n", text));
++		sys_log.error("Harness: fatal error, exiting: %s", std::string(text));
++		logs::listener::sync_all();
++		std::_Exit(1);
++	}
++
+ 	if (g_headless)
+ 	{
+ 		utils::attach_console(utils::console_stream::std_err, true);
+@@ -578,6 +602,14 @@ int run_rpcs3(int argc, char** argv)
+ 
+ 	s_argv0 = argv[0]; // Save for report_fatal_error
+ 
++#ifndef _WIN32
++	if (sky_harness_gate())
++	{
++		::signal(SIGABRT, harness_crash_signal);
++		::signal(SIGTRAP, harness_crash_signal);
++	}
++#endif
++
+ 	std::span<char* const> argv_span{ argv, argc + 0u };
+ 	std::span<char* const> emu_argv;
+ 	std::span<char* const> qt_argv;
+@@ -1366,13 +1398,13 @@ int run_rpcs3(int argc, char** argv)
+ 		sys_log.error("Cannot run %s mode without boot target. Terminating...", g_headless ? "headless" : "no-gui");
+ 		fprintf(stderr, "Cannot run %s mode without boot target. Terminating...\n", g_headless ? "headless" : "no-gui");
+ 
+-		if (s_no_gui)
++		if (s_no_gui && !sky_harness_gate()) // Harness (openspec AZ.61): the lines above already say it
+ 		{
+ 			QMessageBox::warning(nullptr, QObject::tr("Missing command-line arguments!"), QObject::tr("Cannot run no-gui mode without boot target.\nTerminating..."));
+ 		}
+ 
+ 		Emu.Quit(true);
+-		return 0;
++		return sky_harness_gate() ? 1 : 0;
+ 	}
+ 	else if (g_cfg.misc.start_big_picture_mode || parser.isSet(arg_big_picture))
+ 	{
+diff --git a/rpcs3/rpcs3qt/gui_application.cpp b/rpcs3/rpcs3qt/gui_application.cpp
+index 154c526654..ac0144a5b0 100644
+--- a/rpcs3/rpcs3qt/gui_application.cpp
++++ b/rpcs3/rpcs3qt/gui_application.cpp
+@@ -85,8 +85,26 @@ gui_application::~gui_application()
+ #endif
+ }
+ 
++bool sky_harness_gate(); // Skylander.cpp
++
+ int gui_application::exec()
+ {
++	// Harness (openspec AZ.61): none of the startup boxes below, some of which wait for a click.
++	if (sky_harness_gate())
++	{
++		if (m_render_creator->vulkan_timed_out)
++		{
++			report_fatal_error("Vulkan device enumeration timed out");
++		}
++
++		if (m_main_window)
++		{
++			m_main_window->show();
++		}
++
++		return QGuiApplication::exec();
++	}
++
+ 	// Show a series of dialogs using the main event loop before finally showing the main window.
+ 	// We used to do this synchronous with e.g. QDialog::exec() before we called gui_application::exec(),
+ 	// but when you call quit() (as seen in these dialogs) without a running event loop,
+@@ -954,6 +972,16 @@ void gui_application::create_callbacks()
+ 			report_fatal_error(terminate_message);
+ 		}
+ 
++		// Harness (openspec AZ.61): no "Keep Waiting" box; a stop that hasn't finished is fatal, as under --headless.
++		if (sky_harness_gate())
++		{
++			if (!*closed_successfully)
++			{
++				report_fatal_error(terminate_message);
++			}
++			return;
++		}
++
+ 		Emu.CallFromMainThread([closed_successfully, seconds_waiting_already, terminate_message]
+ 		{
+ 			const auto seconds = std::make_shared<int>(seconds_waiting_already);
+@@ -1001,6 +1029,12 @@ void gui_application::create_callbacks()
+ 
+ 	g_emu_callbacks.on_save_state_progress = [this](std::shared_ptr<atomic_t<bool>> closed_successfully, stx::shared_ptr<utils::serial> ar_ptr, stx::atomic_ptr<std::string>* code_location, std::shared_ptr<void> init_mtx)
+ 	{
++		// Harness (openspec AZ.61): no progress window.
++		if (sky_harness_gate())
++		{
++			return;
++		}
++
+ 		Emu.CallFromMainThread([this, closed_successfully, ar_ptr, code_location, init_mtx]
+ 		{
+ 			const auto half_seconds = std::make_shared<int>(1);
+diff --git a/rpcs3/rpcs3qt/gui_settings.cpp b/rpcs3/rpcs3qt/gui_settings.cpp
+index 48a0136309..5e00275cf1 100644
+--- a/rpcs3/rpcs3qt/gui_settings.cpp
++++ b/rpcs3/rpcs3qt/gui_settings.cpp
+@@ -452,6 +452,8 @@ void gui_settings::SetCategoryVisibility(int cat, bool val, bool is_list_mode) c
+ 	SetValue(value, val);
+ }
+ 
++bool sky_harness_gate(); // Skylander.cpp
++
+ void gui_settings::ShowBox(QMessageBox::Icon icon, const QString& title, const QString& text, const gui_save& entry, int* result = nullptr, QWidget* parent = nullptr, bool always_on_top = false)
+ {
+ 	const std::string dialog_type = icon != QMessageBox::Information ? "Confirmation" : "Info";
+@@ -463,6 +465,13 @@ void gui_settings::ShowBox(QMessageBox::Icon icon, const QString& title, const Q
+ 		return;
+ 	}
+ 
++	// Harness (openspec AZ.61): answered as if ignored, so a caller's preset result stands.
++	if (sky_harness_gate())
++	{
++		cfg_log.notice("Harness: %s Dialog not shown: %s", dialog_type, title.toStdString());
++		return;
++	}
++
+ 	const QFlags<QMessageBox::StandardButton> buttons = icon != QMessageBox::Information ? QMessageBox::Yes | QMessageBox::No : QMessageBox::Ok;
+ 
+ 	QMessageBox mb(icon, title, text, buttons, parent, Qt::Dialog | Qt::MSWindowsFixedSizeDialogHint | (always_on_top ? Qt::WindowStaysOnTopHint : Qt::Widget));
+-- 
+2.54.0 (Apple Git-157)
+
