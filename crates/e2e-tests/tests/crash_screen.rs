@@ -62,6 +62,20 @@ async fn quit_answered(phone: &Phone) -> u64 {
     read().await.expect("status")
 }
 
+/// Error toasts only: the launch's success toast can still be up.
+async fn error_toasts(phone: &Phone) -> Vec<String> {
+    let mut texts = Vec::new();
+    for t in phone
+        .client
+        .find_all(Locator::Css(".toast-error"))
+        .await
+        .unwrap()
+    {
+        texts.push(t.text().await.unwrap_or_default());
+    }
+    texts
+}
+
 async fn crash(server: &TestServer, phone: &Phone) {
     set_game_trouble(
         &server.url,
@@ -111,9 +125,9 @@ async fn return_to_games_and_a_new_game_take_the_tv_off_the_crash_screen() {
     wait_for_screen(&server, &phone, "main").await;
     let status = quit_answered(&phone).await;
     assert_eq!(
-        phone.last_toast_text().await.unwrap(),
-        None,
-        "a button that worked showed a toast (quit answered {status})"
+        error_toasts(&phone).await,
+        Vec::<String>::new(),
+        "a button that worked showed an error (quit answered {status})"
     );
 
     pick_giants(&server, &phone).await;
@@ -136,8 +150,13 @@ async fn a_return_to_games_quit_that_fails_still_reaches_the_kid() {
     return_to_games(&phone).await;
 
     assert_eq!(quit_answered(&phone).await, 500);
-    let toast = phone.last_toast_text().await.unwrap().expect("no toast");
-    assert!(toast.contains("Cleanup quit failed: HTTP 500"), "{toast}");
+    let toasts = error_toasts(&phone).await;
+    assert!(
+        toasts
+            .iter()
+            .any(|t| t.contains("Cleanup quit failed: HTTP 500")),
+        "{toasts:?}"
+    );
 
     phone.close().await.unwrap();
 }
