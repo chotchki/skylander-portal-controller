@@ -12,7 +12,8 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,9 @@ use super::pine::Trace;
 pub const SHOT: &[u8] = b"made-up screenshot bytes\n\0\0\0\0IEND\xae\x42\x60\x82";
 pub const STATE_BYTES: &[u8] = b"made-up savestate bytes\n";
 pub const CAPTURE: &[u8] = b"made-up capture bytes\n";
+
+/// What P1's `LOAD` reads.
+pub const FIGURE_BYTES: usize = 0x40 * 0x10;
 
 pub const VERBS: [Verb; 8] = [
     Verb::PauseAt(500),
@@ -75,6 +79,8 @@ pub struct Emu {
     pub renderer: bool,
     /// How many more `STATE`s the renderer takes to come up, showing no frame.
     pub booting: u32,
+    /// On: the boot is a state's, which `Start Paused` holds 2 flips in.
+    pub start_paused: bool,
     pub status: Status,
     /// The display engine's flip counter.
     pub frames: u64,
@@ -125,6 +131,10 @@ impl Emu {
         if self.booting > 0 {
             self.booting -= 1;
             self.renderer = self.booting == 0;
+            if self.renderer && self.start_paused {
+                self.status = Status::Paused;
+                self.frames = 2;
+            }
             return;
         }
         self.frames += 1;
@@ -327,16 +337,26 @@ impl Emu {
         Some(reply)
     }
 
-    /// The product's portal verbs, as `ipc_loopback.rs`'s fake answers them.
+    /// The product's portal verbs, with the patches' refusals. `LOAD` takes the
+    /// lowest free slot; the emulator prefers one that held the figure before.
     fn portal(&mut self, cmd: &str, arg: &str) -> Option<String> {
         Some(match cmd {
             "LOAD" => {
                 let Some(slot) = (0..8).find(|&i| self.slots[i].is_none()) else {
                     return Some("ERR portal_full".into());
                 };
-                let Ok(bytes) = std::fs::read(arg) else {
+                // P1 opens the file to read and write, locks it while it's placed,
+                // and reads one whole 1 KiB figure.
+                let placed = self.slots.iter().flatten();
+                let locked = placed.into_iter().any(|(path, _)| path == Path::new(arg));
+                let file = OpenOptions::new().read(true).write(true).open(arg);
+                let Some(mut file) = file.ok().filter(|_| !locked) else {
                     return Some("ERR open_failed".into());
                 };
+                let mut bytes = vec![0; FIGURE_BYTES];
+                if file.read_exact(&mut bytes).is_err() {
+                    return Some("ERR read_failed".into());
+                }
                 self.slots[slot] = Some((PathBuf::from(arg), bytes));
                 self.trace.push(format!("LOAD {arg}"));
                 format!("OK slot={slot}")
@@ -380,6 +400,7 @@ impl Emu {
         }
         if cmd == "RECONNECT" {
             self.reconnects += 1;
+            self.trace.push("RECONNECT");
             return "OK".into();
         }
         if let Some(reply) = self.portal(cmd, arg) {
@@ -423,6 +444,7 @@ impl Fake {
             gate,
             renderer: true,
             booting: 0,
+            start_paused: false,
             status: Status::Running,
             frames: 100,
             pause_at: 0,

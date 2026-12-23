@@ -95,6 +95,13 @@ impl Control {
         self.driver.read_state()
     }
 
+    fn not_cancelled(&self) -> Result<()> {
+        if self.cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            bail!("interrupted while waiting on the emulator");
+        }
+        Ok(())
+    }
+
     /// Polls `STATE` until `done` holds, failing on `frozen`, on a `check`
     /// error and when neither status nor frame count has moved for `stall`. A
     /// `STATE` that fails is retried: RSX is gone while a savestate reboots.
@@ -107,9 +114,7 @@ impl Control {
         let mut last: Option<EmuState> = None;
         let mut moved = Instant::now();
         loop {
-            if self.cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-                bail!("interrupted while waiting on the emulator");
-            }
+            self.not_cancelled()?;
             check()?;
             if let Ok(state) = self.state() {
                 if state.status == "frozen" {
@@ -182,9 +187,23 @@ impl Control {
         let Reply::Shot { flip } = self.client.send(Verb::Screenshot)? else {
             bail!("SCREENSHOT answered without a flip");
         };
-        let source = self.outputs.wait_new(Kind::Screenshot, &before, timeout)?;
+        let source = self
+            .outputs
+            .wait_new(Kind::Screenshot, &before, timeout, || self.not_cancelled())?;
         let path = outputs::copy_out(&source, out_dir)?;
         Ok(Shot { path, flip })
+    }
+
+    /// After a state boots: waits for `Start Paused`'s pause, then sends P5's
+    /// `RECONNECT`, without which the restored game can't see the portal.
+    pub fn restored(&self, stall: Duration) -> Result<EmuState> {
+        let state = self
+            .wait_state(stall, |s| s.status == "paused" && s.frames > 0, || Ok(()))
+            .context("waiting for the restored state's pause")?;
+        self.driver
+            .reconnect()
+            .context("RECONNECT at the restored state's pause")?;
+        Ok(state)
     }
 
     /// `SAVESTATE`, the stop, the new state file, the reboot's `Start Paused`
@@ -215,19 +234,16 @@ impl Control {
                 None => Ok(()),
             },
         )?;
-        let source = self.outputs.wait_new(Kind::SaveState, &before, timeout)?;
+        let source = self
+            .outputs
+            .wait_new(Kind::SaveState, &before, timeout, || self.not_cancelled())?;
         let path = outputs::copy_out(&source, out_dir)?;
-        let rebooted = self
-            .wait_state(timeout, |s| s.status == "paused" && s.frames > 0, || Ok(()))
-            .with_context(|| {
-                format!(
-                    "the state is written ({}), but its reboot didn't reach a pause",
-                    path.display()
-                )
-            })?;
-        self.driver
-            .reconnect()
-            .context("RECONNECT after the savestate's reboot")?;
+        let rebooted = self.restored(timeout).with_context(|| {
+            format!(
+                "the state is written ({}), but its reboot failed",
+                path.display()
+            )
+        })?;
         Ok(Saved {
             path,
             saved_at,

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use common::fake::{Fake, Status};
+use common::fake::{FIGURE_BYTES, Fake, Status};
 use common::{World, gone, put, stand_in_over as stand_in};
 use skylander_emu_harness::home::SESSION;
 use skylander_emu_harness::runner;
@@ -19,6 +19,8 @@ use skylander_emu_harness::session::{self, BootOptions, Session};
 use skylander_emu_harness::{EmuStatus, Span};
 
 const STEP: Duration = Duration::from_secs(5);
+/// As long as a figure, and nothing else like one.
+const FIGURE: [u8; FIGURE_BYTES] = [0x5A; FIGURE_BYTES];
 
 fn world_and_fake() -> (World, Fake) {
     let world = World::new();
@@ -225,7 +227,7 @@ impl Scripted {
         let shot = png(&folder.join("refs/same.png"), 40);
         png(&folder.join("refs/other.png"), 240);
         fake.set(|e| e.shot = shot);
-        put(&folder.join("figure.sky"), "made-up figure bytes");
+        put(&folder.join("figure.sky"), FIGURE);
         put(
             &folder.join("pads.ron"),
             "(steps: [(at: 0, pads: {0: (buttons: [South])}), (at: 3, pads: {0: ()})])",
@@ -324,10 +326,10 @@ fn a_whole_scripted_session_places_shoots_compares_and_clears() {
             "CLEAR 0",
         ]
     );
-    assert_eq!(std::fs::read(&copy).unwrap(), b"made-up figure bytes");
+    assert_eq!(std::fs::read(&copy).unwrap(), FIGURE);
     assert_eq!(
         std::fs::read(scripted.folder.join("figure.sky")).unwrap(),
-        b"made-up figure bytes"
+        FIGURE
     );
     // The guest read the script's press on its frame.
     scripted.fake.set(|e| {
@@ -422,5 +424,74 @@ fn an_interrupt_ends_a_wait_and_the_session() {
     let error = format!("{:#}", ended.unwrap_err());
     assert!(error.contains("interrupted while waiting"), "{error}");
     assert!(start.elapsed() < Duration::from_secs(30), "{error}");
+    scripted.ended_properly();
+}
+
+/// The socket opens before `Start Paused`'s pause, and the restored game can't
+/// see the portal until P5's `RECONNECT`.
+#[test]
+fn a_booted_state_is_at_its_pause_and_reconnected_before_the_next_step() {
+    let scripted = Scripted::new();
+    scripted.fake.set(|e| {
+        e.frames = 0;
+        e.renderer = false;
+        e.booting = 3;
+        e.start_paused = true;
+    });
+    put(&scripted.folder.join("a.SAVESTAT.zst"), "made up");
+    let script = SessionScript::from_ron(
+        r#"(steps: [Boot(savestate: "a.SAVESTAT.zst"), Pads(script: "pads.ron"), Load(figure: "figure.sky")])"#,
+        &scripted.folder,
+    )
+    .unwrap();
+    runner::run(
+        &script,
+        &scripted.world.home,
+        &scripted.world.real,
+        scripted.options(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let events = scripted.fake.trace.events();
+    let order: Vec<&str> = events.iter().filter_map(|e| e.split(' ').next()).collect();
+    assert_eq!(order, ["RECONNECT", "PAD_CLEAR", "PAUSE_AT", "LOAD"]);
+    scripted.ended_properly();
+}
+
+/// The emulator opens what it loads for writing.
+#[test]
+fn a_read_only_figure_is_placed() {
+    use std::os::unix::fs::PermissionsExt;
+    let scripted = Scripted::new();
+    let figure = scripted.folder.join("figure.sky");
+    std::fs::set_permissions(&figure, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let (_, ended) = scripted.run(r#"Load(figure: "figure.sky")"#, scripted.options());
+    ended.unwrap();
+}
+
+/// `SCREENSHOT` answers before RPCS3 has written the file, which may never come.
+#[test]
+fn an_interrupt_ends_the_wait_for_a_shots_file() {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let scripted = Scripted::new();
+    scripted.fake.set(|e| e.shot = b"never whole".to_vec());
+    let opts = BootOptions {
+        cancel: Some(&STOP),
+        ..scripted.options()
+    };
+    let shared = std::sync::Arc::clone(&scripted.fake.trace);
+    let interrupter = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !shared.events().iter().any(|e| e == "SCREENSHOT") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let start = Instant::now();
+    let (_, ended) = scripted.run(r#"Screenshot(name: "a")"#, opts);
+    interrupter.join().unwrap();
+    let error = format!("{:#}", ended.unwrap_err());
+    assert!(error.contains("interrupted while waiting"), "{error}");
+    assert!(start.elapsed() < Duration::from_secs(40), "{error}");
     scripted.ended_properly();
 }

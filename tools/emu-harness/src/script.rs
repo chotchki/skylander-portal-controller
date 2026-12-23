@@ -19,7 +19,8 @@
 //! ```
 //!
 //! - `Boot` is the first step and the only one of its kind. `Boot(savestate:
-//!   "x.SAVESTAT.zst")` boots a state, which comes up paused.
+//!   "x.SAVESTAT.zst")` boots a state and waits for the pause it comes up in,
+//!   where the portal is reconnected (P5).
 //! - `WaitFrame` runs the emulator to that frame of its flip counter and pauses
 //!   it there.
 //! - `Pads` loads a [pad script](crate::pad) at the pause, its offset 0 on the
@@ -110,6 +111,8 @@ struct Rules {
     paused: bool,
     /// The ports the last pad script left holding something.
     held: Vec<u8>,
+    /// Lowercased: names a file on a disk that may not tell case apart.
+    shot_files: BTreeSet<String>,
     shots: BTreeSet<String>,
 }
 
@@ -169,9 +172,10 @@ impl Rules {
                         "a shot's name is letters, digits, `-` and `_`, not {name:?}"
                     ));
                 }
-                if !self.shots.insert(name.clone()) {
-                    return Err(format!("two shots are named {name:?}"));
+                if !self.shot_files.insert(name.to_ascii_lowercase()) {
+                    return Err(format!("two shots are named {name:?} (case aside)"));
                 }
+                self.shots.insert(name.clone());
                 Action::Screenshot(name)
             }
             Step::Compare {
@@ -445,6 +449,8 @@ mod tests {
             ("WaitFrame(frame: 0)", "no frame 0"),
             ("Clear(slot: 8)", "outside 0-7"),
             ("Screenshot(name: \"a\")", "two shots"),
+            // One file on the Mac's disk.
+            ("Screenshot(name: \"A\")", "two shots"),
             ("Screenshot(name: \"../a\")", "letters, digits"),
         ] {
             let error = refusal_of(bad);

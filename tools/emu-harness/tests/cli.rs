@@ -12,7 +12,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use common::fake::{Fake, Status};
+use common::fake::{FIGURE_BYTES, Fake, Status};
 use common::{SERVE, World, gone, put, stand_in_over};
 use skylander_emu_harness::home::{HomeLock, SESSION};
 
@@ -371,7 +371,7 @@ fn run_plays_a_session_script_and_says_how_each_step_went() {
     let fake = Fake::start_over(true, Some(&world.home.config_dir()));
     stand_in_over(&world, &fake);
     let folder = world.root.join("script");
-    put(&folder.join("figure.sky"), "made up");
+    put(&folder.join("figure.sky"), [0x5A; FIGURE_BYTES]);
     let script = folder.join("run.ron");
     put(
         &script,
@@ -404,4 +404,52 @@ fn run_plays_a_session_script_and_says_how_each_step_went() {
     let (ok, text) = run(cli(&world).arg("run").arg(&script));
     assert!(!ok && text.contains("line 3: no file at"), "{text}");
     assert!(!world.home.root().join("pid").exists(), "it booted");
+}
+
+/// An interrupt that killed the CLI outright would skip the real folders' check.
+#[test]
+fn an_interrupt_during_a_script_ends_its_session_and_checks() {
+    let _booting = BOOTING.lock().unwrap_or_else(PoisonError::into_inner);
+    if another_rpcs3_is_running() {
+        return;
+    }
+    let world = World::new();
+    let fake = Fake::start_over(true, Some(&world.home.config_dir()));
+    // No frame ever comes, so the wait lasts until something ends it.
+    fake.set(|e| e.status = Status::Stopped);
+    stand_in_over(&world, &fake);
+    let script = world.root.join("script/run.ron");
+    put(&script, "(steps: [Boot(), WaitFrame(frame: 5000)])");
+    let mut child = cli(&world)
+        .arg("run")
+        .arg(&script)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.starts_with("booted") {
+        line.clear();
+        assert!(out.read_line(&mut line).unwrap() > 0, "it ended early");
+    }
+    let pid = world.emulator_pid();
+    // SAFETY: the process this test just started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            gone(pid);
+            panic!("the interrupt was ignored");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let Output { status, stderr, .. } = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&stderr);
+    assert!(!status.success());
+    assert!(text.contains("interrupted"), "{text}");
+    assert!(text.contains("real entries unchanged"), "{text}");
+    gone(pid);
 }

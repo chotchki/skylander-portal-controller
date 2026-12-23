@@ -46,15 +46,25 @@ pub fn run(
     ));
 
     let mut shots = BTreeMap::new();
-    let played = rest.iter().enumerate().try_for_each(|(n, action)| {
-        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-            bail!("interrupted");
-        }
-        // Numbered from the script's first step, which is the boot.
-        let number = n + 2;
-        play(&mut session, number, action, &mut shots)
-            .map(|said| say(&format!("step {number}: {said}")))
-            .with_context(|| format!("step {number} failed"))
+    let restored = match savestate {
+        Some(_) => session
+            .control()
+            .restored(STEP)
+            .map(|s| say(&format!("step 1: the state paused at frame {}", s.frames)))
+            .context("step 1 failed"),
+        None => Ok(()),
+    };
+    let played = restored.and_then(|()| {
+        rest.iter().enumerate().try_for_each(|(n, action)| {
+            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                bail!("interrupted");
+            }
+            // Numbered from the script's first step, which is the boot.
+            let number = n + 2;
+            play(&mut session, number, action, &mut shots)
+                .map(|said| say(&format!("step {number}: {said}")))
+                .with_context(|| format!("step {number} failed"))
+        })
     });
     match played {
         Ok(()) => session.end(),
@@ -108,11 +118,13 @@ fn play(
         }
         Action::Load(figure) => {
             // The emulator writes to the file it loads, and the script's is the
-            // caller's to keep.
+            // caller's to keep. Written anew: a file copy would keep a read-only
+            // source's mode, and the emulator couldn't open it.
             let name = figure.file_name().context("the figure has no file name")?;
             let copy =
                 outside_checkout(&out.join(format!("load-{number}-{}", name.to_string_lossy())))?;
-            std::fs::copy(figure, &copy)
+            std::fs::read(figure)
+                .and_then(|bytes| std::fs::write(&copy, bytes))
                 .with_context(|| format!("copying {}", figure.display()))?;
             control.driver().load(SlotIndex::new(0)?, &copy)?;
             format!("loaded a copy of {}", figure.display())

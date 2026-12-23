@@ -245,6 +245,15 @@ mod tests {
         Picture::from_rgb8(W, H, rgb).unwrap()
     }
 
+    /// `picture(0)` with one corner pixel pure blue, too far from the lower half for
+    /// FLIP's filters to reach it.
+    fn top_left() -> Picture {
+        let mut picture = picture(0);
+        picture.rgb[..3].fill(0);
+        picture.rgb[2] = 255;
+        picture
+    }
+
     const SQUARE: Mask = Mask {
         x: 8,
         y: 8,
@@ -290,6 +299,18 @@ mod tests {
         let half = Mask { w: 8, ..SQUARE };
         assert!(flip(&a, &b, &[half]).unwrap() > 0.0);
         assert_eq!(differing_pixels(&a, &b, &[half]).unwrap(), 128);
+        // A mask far from the difference takes its pixels out of the mean, so the
+        // same error over half the picture scores twice as much.
+        let far = Mask {
+            x: 0,
+            y: 24,
+            w: W,
+            h: 24,
+        };
+        let (a, b) = (picture(0), top_left());
+        let whole = flip(&a, &b, &[]).unwrap();
+        let masked = flip(&a, &b, &[far]).unwrap();
+        assert!((masked / whole - 2.0).abs() < 1e-3, "{masked} {whole}");
     }
 
     #[test]
