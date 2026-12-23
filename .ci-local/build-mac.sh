@@ -23,7 +23,12 @@
 #                              temp dir, never the real HOME).
 #   CCACHE_DIR=DIR             default /tmp/ccache_dir.
 #
-# Usage: .ci-local/build-mac.sh   (usually invoked via ../build-rpcs3.sh)
+# Usage: .ci-local/build-mac.sh [rpcs3-checkout]   (usually invoked via ../build-rpcs3.sh)
+#
+# With no argument it builds vendor/rpcs3, applying the P-series first when the
+# submodule isn't patched yet: the product's build. With one it builds that
+# checkout in <checkout>/build, as it stands: it must already carry the series,
+# and nothing is patched (rpcs3-patches/harness/build.sh).
 set -euo pipefail
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -37,7 +42,21 @@ fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENDOR="$REPO_ROOT/vendor/rpcs3"
-BUILD_DIR="$VENDOR/build"
+SRC="$VENDOR"
+# Refused before the submodule step, which would fetch into a tree this won't build.
+if [ $# -gt 0 ]; then
+  if [ $# -gt 1 ] || [ ! -d "$1" ] || [ ! -e "$1/.git" ]; then
+    echo "usage: .ci-local/build-mac.sh [rpcs3-checkout] (got: $*)" >&2
+    exit 1
+  fi
+  SRC="$(cd -P "$1" && pwd -P)"
+  # By history, not a fixed lookback: the harness series sits on top of P8.
+  if [ -z "$(git -C "$SRC" log -1 --format=%h --grep='^P1: drive the emulated Skylander' HEAD)" ]; then
+    echo "error: $SRC doesn't carry the P-series; apply it first (rpcs3-patches/apply.sh $SRC)" >&2
+    exit 1
+  fi
+fi
+BUILD_DIR="$SRC/build"
 BREW="$(brew --prefix)"
 
 # Pin matches CI (.github/workflows/rpcs3-patched.yml build-macos).
@@ -66,8 +85,8 @@ FORMULAE="cmake ninja nasm ccache llvm@${LLVM_VER} googletest opencv@4 sdl3
 # Pull every 3rdparty submodule EXCEPT the ones we satisfy from Homebrew
 # (llvm/opencv/SDL/feralinteractive) — exactly upstream build-mac.sh's filter.
 echo "==> submodule checkout (skipping brew-satisfied llvm/opencv/SDL)"
-git -C "$VENDOR" submodule update --init --depth=1 --jobs=8 \
-  $(awk '/path/ && !/llvm/ && !/opencv/ && !/SDL/ && !/feralinteractive/ { print $3 }' "$VENDOR/.gitmodules")
+git -C "$SRC" submodule update --init --depth=1 --jobs=8 \
+  $(awk '/path/ && !/llvm/ && !/opencv/ && !/SDL/ && !/feralinteractive/ { print $3 }' "$SRC/.gitmodules")
 
 # ---- patch series -----------------------------------------------------------
 # Apply the P-series if the working tree isn't already patched (idempotent —
@@ -76,7 +95,9 @@ git -C "$VENDOR" submodule update --init --depth=1 --jobs=8 \
 # back on an already-patched tree; a hardcoded window silently breaks whenever
 # the series grows (it did: 4 vs the 8 patches we now carry).
 PATCH_COUNT="$(ls "$REPO_ROOT"/rpcs3-patches/0*.patch | wc -l | tr -d ' ')"
-if ! git -C "$VENDOR" log --oneline -"$PATCH_COUNT" | grep -q "P1: drive the emulated Skylander"; then
+if [ $# -gt 0 ]; then
+  echo "==> building $SRC as it stands"
+elif ! git -C "$VENDOR" log --oneline -"$PATCH_COUNT" | grep -q "P1: drive the emulated Skylander"; then
   echo "==> applying RPCS3 patch series ($PATCH_COUNT patches)"
   bash "$REPO_ROOT/rpcs3-patches/apply.sh"
 else
@@ -184,11 +205,11 @@ CXX_FLAGS="${CXXFLAGS:-} -include float.h"
 # A linked brew ffmpeg's headers ($BREW/include, -isystem) otherwise come before the
 # vendored ones, against the vendored static libs. -I is searched before -isystem;
 # --system-header-prefix keeps their C casts out of RPCS3's -Werror, as -isystem did.
-CXX_FLAGS="$CXX_FLAGS -I\"$VENDOR/3rdparty/ffmpeg/include\""
+CXX_FLAGS="$CXX_FLAGS -I\"$SRC/3rdparty/ffmpeg/include\""
 CXX_FLAGS="$CXX_FLAGS --system-header-prefix=libav --system-header-prefix=libsw"
 
 echo "==> cmake configure (Ninja, brew Qt6, system MoltenVK/SDL/OpenCV, static LLVM)"
-cmake -S "$VENDOR" -B "$BUILD_DIR" -G Ninja \
+cmake -S "$SRC" -B "$BUILD_DIR" -G Ninja \
   -DBUILD_RPCS3_TESTS=OFF -DRUN_RPCS3_TESTS=OFF \
   -DCMAKE_OSX_DEPLOYMENT_TARGET=14.4 \
   -DCMAKE_OSX_SYSROOT="$(xcrun --sdk macosx --show-sdk-path)" \

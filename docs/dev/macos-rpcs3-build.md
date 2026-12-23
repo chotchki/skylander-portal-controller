@@ -31,6 +31,19 @@ script deletes the last run's first).
 [`test-build-mac.sh`](../../.ci-local/test-build-mac.sh) runs the script against
 fakes, building nothing; `cargo test --workspace` runs it on a Mac.
 
+## Building another tree
+
+```sh
+./.ci-local/build-mac.sh ~/somewhere/rpcs3   # → ~/somewhere/rpcs3/build/bin/rpcs3.app
+```
+
+[`build-mac.sh`](../../.ci-local/build-mac.sh) builds a checkout it is pointed at
+as it stands: the P-series has to be in its history already, and nothing is
+patched. With no argument it is the product's build of `vendor/rpcs3`, as above.
+The dev-only harness emulator is built this way, by
+[`rpcs3-patches/harness/build.sh`](../../rpcs3-patches/harness/build.sh) (see the
+[patch README](../../rpcs3-patches/README.md#the-harness-series-dev-only-openspec-az)).
+
 ## Building without changing the Mac
 
 On a machine someone is using, the install steps are not free (the `unlink`
