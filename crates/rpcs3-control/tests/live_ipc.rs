@@ -7,7 +7,8 @@
 //! STATE/heartbeat liveness signal advances, the window handle is published).
 //!
 //! It **attaches** to an already-running patched RPCS3 (no launch/boot here —
-//! that's involved and machine-specific): boot a Skylanders game first, e.g.
+//! that's involved and machine-specific): boot a Skylanders game to playable
+//! first (one that isn't rendering yet fails here), e.g.
 //!   D:\workspace\rpcs3\run_game.bat
 //! which sets SKYLANDER_IPC_PATH + SKYLANDER_BORDERLESS and boots Giants no-GUI.
 //!
@@ -69,13 +70,15 @@ fn patched_rpcs3_ipc_load_clear_state() {
         s1.frames,
         s2.frames
     );
-    if s2.status == "running" {
-        assert!(
-            s2.frames > s1.frames,
-            "a running game should be advancing frames (playable={})",
-            s2.is_playable()
-        );
-    }
+    // An emulator still booting answers every verb below, and may be about to die
+    // (AY.90): only a game that renders proves anything here.
+    assert!(
+        s2.is_playable() && s2.frames > s1.frames,
+        "no game is rendering (status={} frames {} -> {}): boot one to playable first",
+        s2.status,
+        s1.frames,
+        s2.frames
+    );
 
     // WINDOW (P2): the native game-window handle is published once the window is
     // created. Log it; assert it parses. (Non-zero once rendering has started.)
