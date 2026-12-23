@@ -7,7 +7,8 @@
 //! STATE/heartbeat liveness signal advances, the window handle is published).
 //!
 //! It **attaches** to an already-running patched RPCS3 (no launch/boot here —
-//! that's involved and machine-specific): boot a Skylanders game first, e.g.
+//! that's involved and machine-specific): boot a Skylanders game to playable
+//! first (one that isn't rendering yet fails here), e.g.
 //!   D:\workspace\rpcs3\run_game.bat
 //! which sets SKYLANDER_IPC_PATH + SKYLANDER_BORDERLESS and boots Giants no-GUI.
 //!
@@ -15,6 +16,9 @@
 //! Skylander USB device is instantiated, i.e. a Skylanders game is running):
 //!   set RPCS3_SKY_TEST_PATH=C:\...\working\Spyro.sky   (optional: exercises LOAD/CLEAR)
 //!   cargo test -p skylander-rpcs3-control --test live_ipc -- --ignored --nocapture
+//!
+//! On macOS the emulator has to have been started with `SKYLANDER_BORDERLESS=1`,
+//! as the server starts it: the P8 surface is asserted.
 //!
 //! Run without a patched RPCS3 listening and it skips cleanly (returns).
 
@@ -66,19 +70,34 @@ fn patched_rpcs3_ipc_load_clear_state() {
         s1.frames,
         s2.frames
     );
-    if s2.status == "running" {
-        assert!(
-            s2.frames > s1.frames,
-            "a running game should be advancing frames (playable={})",
-            s2.is_playable()
-        );
-    }
+    // An emulator still booting answers every verb below, and may be about to die
+    // (AY.90): only a game that renders proves anything here.
+    assert!(
+        s2.is_playable() && s2.frames > s1.frames,
+        "no game is rendering (status={} frames {} -> {}): boot one to playable first",
+        s2.status,
+        s1.frames,
+        s2.frames
+    );
 
     // WINDOW (P2): the native game-window handle is published once the window is
     // created. Log it; assert it parses. (Non-zero once rendering has started.)
     match driver.window_handle() {
         Ok(h) => eprintln!("window handle = 0x{h:X}"),
         Err(e) => eprintln!("WINDOW query failed (pre-window?): {e}"),
+    }
+
+    // SURFACE (P8): the macOS launch (`SKYLANDER_BORDERLESS`) publishes the render
+    // layer the launcher hosts. Context 0 is a launcher with no game in it, and
+    // nothing else here notices.
+    #[cfg(target_os = "macos")]
+    {
+        let surface = driver.surface().expect("SURFACE over IPC");
+        eprintln!(
+            "surface context={} size={}x{}",
+            surface.context_id, surface.width, surface.height
+        );
+        assert!(surface.context_id != 0, "P8 published no surface");
     }
 
     // STATUS shape.

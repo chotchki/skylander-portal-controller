@@ -253,49 +253,19 @@ if leaked="$(grep -E "^ +$BREW/[^ ]*/lib(av|sw)[a-z]+/" <<<"$deps")"; then
   exit 1
 fi
 
-# macdeployqt copies Qt + MoltenVK/abseil/brotli into Contents/Frameworks and
-# rewrites their install names, which INVALIDATES those dylibs' brew code
-# signatures → dyld SIGKILLs rpcs3 at launch ("Code Signature Invalid", the
-# macOS "closed unexpectedly" dialog). Re-sign the whole bundle ad-hoc to fix it.
-# Belt-and-suspenders: keep the bundle's own Frameworks dir on the rpath.
-if ! otool -l "$BIN" | grep -q "@executable_path/../Frameworks"; then
-  install_name_tool -add_rpath @executable_path/../Frameworks "$BIN" || true
+# ---- relocate: make the bundle self-contained (Phase U.2.4) -------------------
+# macdeployqt copies the libraries in, but leaves names and rpaths that point into
+# Homebrew, and breaks the signature of everything it touches (dyld then SIGKILLs
+# rpcs3 at launch: "Code Signature Invalid").
+echo "==> relocating to @executable_path/../Frameworks, signing ad-hoc (NOT for distribution)"
+"$REPO_ROOT/.ci-local/relocate-mac-bundle.sh" "$APP"
+
+# The --version run below can't tell: here Homebrew is there to fall back on.
+echo "==> checking that the bundle needs nothing outside itself"
+if ! "$REPO_ROOT/tools/check-macos-bundle.sh" "$APP"; then
+  echo "ERROR: $APP won't start on a Mac without this one's Homebrew (build rc=$build_rc)" >&2
+  exit 1
 fi
-
-# ---- relocate: make the bundle fully self-contained (Phase U.2.4) -----------
-# macdeployqt relocates the rpcs3 binary's deps to @executable_path/../Frameworks
-# but leaves a few bundled dylibs' OWN install-name id (LC_ID_DYLIB) pointing at
-# their Homebrew keg (libbrotlicommon / libgcc_s / libc++abi). Those refs make the
-# .app non-relocatable → it won't run on a Mac without Homebrew, and would fail
-# notarization + library validation in the signed release. Rewrite every
-# /opt/homebrew|/usr/local id + (bundled) dependency across all Mach-O to
-# @executable_path/../Frameworks. A general pass (no hardcoded list) so a Qt/dep
-# bump can't silently reintroduce a stray ref; warns on a brew dep whose target
-# ISN'T bundled (a genuine gap). Validated: `otool -L` reports zero brew refs
-# afterward and `rpcs3 --version` still runs.
-echo "==> relocating Homebrew install-names → @executable_path/../Frameworks"
-while IFS= read -r f; do
-  file "$f" 2>/dev/null | grep -q "Mach-O" || continue
-  dylib_id="$(otool -D "$f" 2>/dev/null | tail -n +2 | head -1)"
-  case "$dylib_id" in
-    /opt/homebrew/*|/usr/local/*)
-      install_name_tool -id "@executable_path/../Frameworks/$(basename "$dylib_id")" "$f" ;;
-  esac
-  while IFS= read -r dep; do
-    case "$dep" in
-      /opt/homebrew/*|/usr/local/*)
-        b="$(basename "$dep")"
-        if [ -f "$APP/Contents/Frameworks/$b" ]; then
-          install_name_tool -change "$dep" "@executable_path/../Frameworks/$b" "$f"
-        else
-          echo "    WARNING: unbundled Homebrew dep $dep in ${f#"$APP"/}" >&2
-        fi ;;
-    esac
-  done < <(otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}')
-done < <(find "$APP" -type f)
-
-echo "==> ad-hoc signing the bundle for local execution (NOT for distribution)"
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 
 # Sanity check. NOTE the OpenMP caveat: RPCS3's static llvm@21 libomp + opencv's
 # libomp trip "OMP: Error #15 … multiple copies of the OpenMP runtime" → abort.

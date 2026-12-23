@@ -164,6 +164,10 @@ pub enum Event {
     Welcome {
         session_id: u64,
         boot_id: u64,
+        /// This session's secret, sent back as `/ws?token=` to get the seat
+        /// again on a new socket. Empty from a server that has none.
+        #[serde(default)]
+        token: String,
     },
     /// This session was forcibly evicted by a 3rd connection (FIFO). Phone
     /// shows the Kaos takeover screen with a "kick back" button. The

@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use argon2::Argon2;
 use argon2::password_hash::{
-    PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng,
+    PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
+    rand_core::{OsRng, RngCore},
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Pool, Sqlite};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock};
 
 /// Maximum number of profiles. SPEC Q20 — the family-size cap.
 pub const MAX_PROFILES: usize = 4;
@@ -167,6 +168,39 @@ pub const GHOST_TIMEOUT: Duration = Duration::from_secs(3600);
 /// if real-world replay logs show events getting truncated.
 pub const REPLAY_BUFFER_LIMIT: usize = 32;
 
+/// The WS close code for a socket whose session another socket has taken over.
+/// The phone must not reconnect on it, or the two would trade the seat forever.
+pub const CLOSE_REPLACED: u16 = 4001;
+
+/// One socket's hold on a session. A session changes hands when its phone comes
+/// back on a new socket, and the old one is told through this.
+#[derive(Debug, Clone, Default)]
+pub struct Connection(Arc<Notify>);
+
+impl Connection {
+    /// Resolves once another socket has taken the session, even if that was
+    /// before the call.
+    pub async fn replaced(&self) {
+        self.0.notified().await
+    }
+
+    fn replace(&mut self) {
+        // `notify_one` keeps the permit for a socket not yet listening.
+        std::mem::take(self).0.notify_one();
+    }
+
+    fn is(&self, other: &Connection) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// 128 random bits, hex.
+fn new_token() -> String {
+    let mut bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
 /// Opaque per-connection id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionId(pub u64);
@@ -202,9 +236,25 @@ pub struct SessionState {
     /// picks up its pending schedule on reconnect without a fresh
     /// 20-min warmup.
     pub kaos_next_fire_at: Option<Instant>,
+    /// What a phone presents to take this session's place on a new socket.
+    pub token: String,
+    /// The socket that holds the session now.
+    pub connection: Connection,
 }
 
 impl SessionState {
+    fn new(profile_id: Option<String>, now: Instant) -> Self {
+        Self {
+            profile_id,
+            created_at: now,
+            ghosted_at: None,
+            replay_buffer: VecDeque::new(),
+            kaos_next_fire_at: None,
+            token: new_token(),
+            connection: Connection::default(),
+        }
+    }
+
     /// True when this session has been ghosted (WS dropped, slots
     /// kept). See [`SessionState::ghosted_at`] for lifecycle.
     pub fn is_ghost(&self) -> bool {
@@ -283,16 +333,7 @@ impl SessionRegistry {
         if sessions.len() < MAX_SESSIONS {
             let sid = self.mint();
             let pending = self.pending_unlock.write().await.take();
-            sessions.insert(
-                sid,
-                SessionState {
-                    profile_id: pending,
-                    created_at: now,
-                    ghosted_at: None,
-                    replay_buffer: VecDeque::new(),
-                    kaos_next_fire_at: None,
-                },
-            );
+            sessions.insert(sid, SessionState::new(pending, now));
             return RegistrationOutcome::Admitted(sid);
         }
 
@@ -324,16 +365,7 @@ impl SessionRegistry {
             .flatten();
         let sid = self.mint();
         let pending = self.pending_unlock.write().await.take();
-        sessions.insert(
-            sid,
-            SessionState {
-                profile_id: pending,
-                created_at: now,
-                ghosted_at: None,
-                replay_buffer: VecDeque::new(),
-                kaos_next_fire_at: None,
-            },
-        );
+        sessions.insert(sid, SessionState::new(pending, now));
         drop(sessions);
         *self.last_forced_evict_at.write().await = Some(now);
         RegistrationOutcome::AdmittedByEvicting {
@@ -365,6 +397,48 @@ impl SessionRegistry {
                 s.profile_id.clone()
             }
             None => None,
+        }
+    }
+
+    /// Give the session `token` belongs to to a new socket, ghost or not: a
+    /// phone that slept can be back before anything noticed its old socket was
+    /// gone. The id, profile and place in the FIFO stay, and the old socket is
+    /// told it was replaced. Also returns what a ghost had queued.
+    pub async fn take_over(
+        &self,
+        token: &str,
+    ) -> Option<(SessionId, Vec<skylander_core::Event>, Connection)> {
+        let mut map = self.sessions.write().await;
+        let (sid, s) = map.iter_mut().find(|(_, s)| s.token == token)?;
+        s.ghosted_at = None;
+        s.connection.replace();
+        let replay = s.replay_buffer.drain(..).collect();
+        Some((*sid, replay, s.connection.clone()))
+    }
+
+    /// A socket is finished with its session: ghost it if it holds a profile,
+    /// drop it if not. Does nothing when another socket has taken the session
+    /// since, or it has been evicted. Returns the profile of a session ghosted.
+    pub async fn release(
+        &self,
+        id: SessionId,
+        connection: &Connection,
+        now: Instant,
+    ) -> Option<String> {
+        let mut map = self.sessions.write().await;
+        let s = map.get_mut(&id)?;
+        if !s.connection.is(connection) {
+            return None;
+        }
+        match s.profile_id.clone() {
+            Some(pid) => {
+                s.ghosted_at = Some(now);
+                Some(pid)
+            }
+            None => {
+                map.remove(&id);
+                None
+            }
         }
     }
 
@@ -472,6 +546,10 @@ impl SessionRegistry {
             .map(|(sid, _)| *sid)?;
         let s = map.get_mut(&sid).expect("just located");
         s.ghosted_at = None;
+        // Knowing the profile doesn't prove this is the phone that left, so the
+        // old token stops working.
+        s.token = new_token();
+        s.connection = Connection::default();
         let replay: Vec<_> = s.replay_buffer.drain(..).collect();
         Some((sid, replay))
     }

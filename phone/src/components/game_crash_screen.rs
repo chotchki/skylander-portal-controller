@@ -110,8 +110,9 @@ fn GameCrashTerminal(
     // GamePicker will render under us as soon as we clear the overlay.
     // Belt-and-braces: also clear `current_game` locally in case a
     // future server change stops sending the implicit game-ended event.
-    // Fire a best-effort `/api/quit?force=true` so any half-alive RPCS3
-    // process that the supervisor missed gets cleaned up server-side.
+    // `/api/quit?force=true` is how the server hears the crash was answered:
+    // it takes the TV off the crash screen (the supervisor left no game to
+    // stop). The server accepts it; a toast means it really failed.
     let on_return = move |_| {
         game_crash.set(None);
         current_game.set(None);

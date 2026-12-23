@@ -41,7 +41,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 - [`tools/emu-harness/`](tools/emu-harness/) — the dev-only test harness's Rust side (OpenSpec AZ; [`docs/dev/emu-harness.md`](docs/dev/emu-harness.md) owns it): the verbs of the [`rpcs3-patches/harness/`](rpcs3-patches/harness/) series (pause, screenshot, savestate, frame-locked pads, and no emulator dialogs), the `emu-harness` CLI and the launch under it (an isolated HOME, a check that the real RPCS3 folders came through unchanged), paused read-only PINE reads, FLIP picture compare (the `nv-flip` crate builds NVlabs' C++) and RON session scripts that place figures with the product's own `LOAD`/`CLEAR`. A workspace member outside `default-members`, Unix only (empty on Windows), linked by nothing that ships.
 - Threading: main OS thread owns eframe. Dedicated background thread hosts the tokio multi-thread runtime (Axum + driver worker).
 - Driver worker: single tokio task drains `mpsc<DriverJob>`; each load/clear runs inside `spawn_blocking`. Portal state lives in `Arc<Mutex<[SlotState; 8]>>`; changes broadcast through `broadcast::Sender<Event>`.
-- Phone is a dumb client. REST for commands (return 202), WS for state: on connect the portal snapshot, its profile, the running game, the TV's settings screen and any crash or recovery still showing, then one event per change. A phone that falls behind the event channel is sent all of that again on the same socket, and the phone reads no state over REST that the socket also carries (a late reply would undo a newer event). The server subscribes a socket to the event channel before it registers the session or reads anything, so a new event kind must stay harmless when the phone gets it twice or after a snapshot that already holds it, and a new kind of standing state goes into `send_room_state` ([`http.rs`](crates/server/src/http.rs)). The TV's crash screen and what phones are told of it change together, through `LauncherStatus::crash` and `end_crash` ([`state.rs`](crates/server/src/state.rs)).
+- Phone is a dumb client. REST for commands (return 202), WS for state: on connect the portal snapshot, its profile, the running game, the TV's settings screen and any crash or recovery still showing, then one event per change. A phone that falls behind the event channel is sent all of that again on the same socket, and the phone reads no state over REST that the socket also carries (a late reply would undo a newer event). The server subscribes a socket to the event channel before it registers the session or reads anything, so a new event kind must stay harmless when the phone gets it twice or after a snapshot that already holds it, and a new kind of standing state goes into `send_room_state` ([`http.rs`](crates/server/src/http.rs)). The TV's crash screen and what phones are told of it change together, through `LauncherStatus::crash` and `end_crash` ([`state.rs`](crates/server/src/state.rs)), and neither replaces a goodbye or a startup error on the TV.
 
 ## Data & paths
 
@@ -80,6 +80,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 - 3rd connection evicts the **oldest** session (FIFO) — evicted phone sees the Kaos "taken over" screen with a "kick back" button.
 - 1-minute cooldown applies only to forced eviction (anti-ping-pong). Joining into a free slot has no cooldown.
 - Evicted session's kick-back inherits game/portal state but the profile re-locks; PIN re-entry required.
+- A phone that reconnects takes back its own session (no PIN, no eviction, no cooldown) with the secret token its last `Welcome` carried, even when the server hasn't noticed its old socket is gone. A socket still listening on that session (a second tab of the same browser, a copied token) gets the takeover screen and stays closed. `?reclaim=<profile_id>` alone only adopts a ghost, because profile ids are public.
 - Any connected phone can display the join QR in-app ("show join code") so existing players can hand it to a new joiner.
 - Portal view shows an **ownership indicator** per occupied slot (profile colour/initial) so players can tell whose figure is whose. Ownership = the profile that placed the figure into that slot.
 - Post-disconnect figure-cleanup semantics (2-player case) are deliberately deferred — revisit alongside the reconnect-overlay phase.
@@ -176,7 +177,9 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   macOS status (Phase U, shipped v1.9.19+): (1) the **shipped Mac
   release BUNDLES the patched RPCS3** (nested in the signed `.app`,
   pulled from `rpcs3-patched-macos-arm64`) and **defaults to IPC** — the
-  wizard persists `Ipc`, so a fresh install drives the real emulator.
+  wizard persists `Ipc`, so a fresh install drives the real emulator
+  (v1.9.19 to v1.10.0 only beside the right Homebrew packages: OpenSpec
+  AY.99, and AY.100 for the Vulkan driver, still open).
   `SKYLANDER_PORTAL_DRIVER=mock` is the explicit **demo-mode** override
   (in-memory portal: demo, family-member play, iOS-Sim e2e, no
   firmware). **Dev `cargo run` mirrors prod** — the compile-time default
@@ -233,10 +236,11 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   decoupled from the bundled control binary (the `config_dir` decoupling, 16.9.0). So v1
   ships no firmware/games, and the one RPCS3 config it writes is three `Net` keys (`DNS address:
   8.8.8.8`, `Internet enabled: Connected`, `PSN status: Disconnected`) set in
-  `<config_dir>/config.yml`, the user's own file, at every start under a real-emulator driver
-  ([`rpcs3_config.rs`](crates/server/src/rpcs3_config.rs); created if absent, never undone, and
-  on Windows at today's pin read only if `config/config.yml` doesn't exist yet, see the
-  [backlog](openspec/backlog.md)), and
+  the user's own global config at every start under a real-emulator driver: `<config_dir>/config/config.yml`
+  on Windows (the root `<config_dir>/config.yml` only while no `config/` one exists, which the emulator
+  then moves in), `<config_dir>/config.yml` on the Mac
+  ([`rpcs3_config.rs`](crates/server/src/rpcs3_config.rs); created if absent, never undone, and a game's
+  own `custom_configs/config_<SERIAL>.yml` beside that file overrides it), and
   nothing else unless the recorder's `SKYLANDER_BOOT_SAVESTATE` knob is set, which swaps save-state
   settings in for one boot and restores them (the rest of 16.9.1/.2 stays deferred). **macOS now ships
   the same way** (Phase U, v1.9.19+): the signed/notarized `.dmg` bundles the patched RPCS3

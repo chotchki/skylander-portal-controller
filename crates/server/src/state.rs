@@ -130,6 +130,48 @@ pub struct RpcsLifecycle {
     /// lockfile + IPC socket). A one-shot watcher clears it when the user closes
     /// the settings window.
     pub config_gui: Option<RpcsProcess>,
+    /// Who owns the boot in progress, if anyone does.
+    pub boot: BootSlot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Booter {
+    /// A phone's launch.
+    Launch,
+    /// The crash supervisor's restarts, from the crash until they succeed or
+    /// it gives up.
+    Recovery,
+}
+
+/// Which game is booting has one owner: [`Self::claim`] fails while another
+/// [`BootClaim`] is alive.
+#[derive(Debug, Default, Clone)]
+pub struct BootSlot(Arc<std::sync::Mutex<Option<Booter>>>);
+
+impl BootSlot {
+    pub fn claim(&self, who: Booter) -> Option<BootClaim> {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_some() {
+            return None;
+        }
+        *held = Some(who);
+        Some(BootClaim(self.clone()))
+    }
+
+    pub fn held_by(&self) -> Option<Booter> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Releases the slot on drop. It travels with [`DriverJob::BootDirect`], so a
+/// launch whose phone hung up still owns the boot it queued.
+#[derive(Debug)]
+pub struct BootClaim(BootSlot);
+
+impl Drop for BootClaim {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 /// UI-polled snapshot of the launcher's status indicators (PLAN 4.15.4).
@@ -272,13 +314,19 @@ pub struct LauncherStatus {
 
 impl LauncherStatus {
     /// The supervisor gave up: the TV shows the crash, and a phone that
-    /// connects is told of it, until [`Self::end_crash`].
+    /// connects is told of it, until [`Self::end_crash`]. `Farewell` and
+    /// `ServerError` stay on the TV.
     pub fn crash(&mut self, message: String) {
         self.no_game();
         self.loading_game = None;
-        self.screen = LauncherScreen::Crashed {
-            message: message.clone(),
-        };
+        if matches!(
+            self.screen,
+            LauncherScreen::Main | LauncherScreen::Crashed { .. }
+        ) {
+            self.screen = LauncherScreen::Crashed {
+                message: message.clone(),
+            };
+        }
         self.game_trouble = Some(Event::GameCrashed { message });
     }
 
@@ -771,6 +819,9 @@ pub enum DriverJob {
         /// First-launch shader compile can take 60–120s, so this
         /// runs longer than the old `BootGame` timeout.
         timeout: std::time::Duration,
+        /// Dropped before `done` is answered. The supervisor keeps its own
+        /// handle across its tries.
+        claim: Arc<BootClaim>,
         done: tokio::sync::oneshot::Sender<Result<()>>,
     },
     /// **PLAN B.2 (macOS window fit).** Move + resize the running game window to
@@ -1163,6 +1214,11 @@ pub fn spawn_crash_watchdog(
                 drop(guard);
                 continue;
             }
+            // A launch that owns the boot replaces whatever just died.
+            let Some(claim) = guard.boot.claim(Booter::Recovery) else {
+                continue;
+            };
+            let claim = Arc::new(claim);
             // Capture recovery context and detach the (dead or hung) process so
             // a second tick can't double-fire while we recover.
             let game = guard.current.take();
@@ -1218,7 +1274,6 @@ pub fn spawn_crash_watchdog(
                 // detach the old CALayerHost and re-attach on the new id (P8).
                 st.game_surface = None;
                 st.loading_game = game_name.clone();
-                st.screen = LauncherScreen::Main;
                 st.game_trouble = Some(Event::GameRecovering {
                     message: message.clone(),
                 });
@@ -1235,11 +1290,7 @@ pub fn spawn_crash_watchdog(
             // the terminal crash overlay so the user can pick a game again.
             let (Some(game), Some(eboot)) = (game, eboot) else {
                 warn!("supervisor: no game/EBOOT recorded — can't auto-restart; showing Crashed");
-                if let Ok(mut st) = launcher_status.lock() {
-                    st.crash(message.clone());
-                }
-                let _ = events.send(Event::GameCrashed { message });
-                let _ = events.send(Event::GameChanged { current: None });
+                give_up(&rpcs3, &launcher_status, &events, claim, message).await;
                 continue;
             };
 
@@ -1259,6 +1310,7 @@ pub fn spawn_crash_watchdog(
                     display_name: game.display_name.clone(),
                     serial: game.serial.as_str().to_string(),
                     timeout: BOOT_TIMEOUT,
+                    claim: claim.clone(),
                     done: done_tx,
                 };
                 if driver_tx.send(job).await.is_err() {
@@ -1279,6 +1331,7 @@ pub fn spawn_crash_watchdog(
             };
 
             if recovered {
+                drop(claim);
                 // Re-place the figures that were on the portal, then hold the
                 // cover until the STATE poller re-latches `game_playable` so the
                 // reveal lands on a rendering game rather than flashing the QR.
@@ -1294,18 +1347,38 @@ pub fn spawn_crash_watchdog(
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 }
-                if let Ok(mut st) = launcher_status.lock() {
+                // Quit and another launched meanwhile: LOADING is that one's.
+                let lifecycle = rpcs3.lock().await;
+                if lifecycle.boot.held_by().is_none()
+                    && let Ok(mut st) = launcher_status.lock()
+                {
                     st.loading_game = None;
                 }
             } else {
-                if let Ok(mut st) = launcher_status.lock() {
-                    st.crash(message.clone());
-                }
-                let _ = events.send(Event::GameCrashed { message });
-                let _ = events.send(Event::GameChanged { current: None });
+                give_up(&rpcs3, &launcher_status, &events, claim, message).await;
             }
         }
     });
+}
+
+/// The end of a recovery that failed. One step to a launch or a quit, which
+/// look under the same lock: none gets in before the crash card and has it
+/// written over its boot, and none that heard of the crash is still refused.
+async fn give_up(
+    rpcs3: &Mutex<RpcsLifecycle>,
+    launcher_status: &std::sync::Mutex<LauncherStatus>,
+    events: &broadcast::Sender<Event>,
+    claim: Arc<BootClaim>,
+    message: String,
+) {
+    let lifecycle = rpcs3.lock().await;
+    if let Ok(mut st) = launcher_status.lock() {
+        st.crash(message.clone());
+    }
+    let _ = events.send(Event::GameCrashed { message });
+    let _ = events.send(Event::GameChanged { current: None });
+    drop(claim);
+    drop(lifecycle);
 }
 
 /// One-shot watcher for the on-demand RPCS3 **settings GUI** (PLAN 16.9.3).
@@ -1581,6 +1654,7 @@ async fn handle_job(
             display_name,
             serial,
             timeout,
+            claim,
             done,
         } => {
             // PLAN 16.11: the IPC boot path (patched RPCS3 + AF_UNIX) is
@@ -1619,18 +1693,9 @@ async fn handle_job(
                     // Dev/recorder knob only; unset in normal use.
                     let savestate = std::env::var_os("SKYLANDER_BOOT_SAVESTATE").map(PathBuf::from);
                     let _config_guard = match &savestate {
-                        Some(_) => {
-                            // RPCS3 keeps config.yml at the config-dir ROOT in the
-                            // current layout; older installs used config/config.yml.
-                            // Prefer the root, fall back to the legacy path — the same
-                            // macOS fix as games.yml (config/ lookup found nothing, so
-                            // apply_savestate_config errored before its first log and
-                            // the save-state boot silently never started).
-                            let root = config_dir_owned.join("config.yml");
-                            let legacy = config_dir_owned.join("config").join("config.yml");
-                            let cfg = if root.is_file() { root } else { legacy };
-                            Some(crate::rpcs3_config::apply_savestate_config(&cfg)?)
-                        }
+                        Some(_) => Some(crate::rpcs3_config::apply_savestate_config(
+                            &config_dir_owned,
+                        )?),
                         None => None,
                     };
                     let boot_target: &std::path::Path =
@@ -1799,7 +1864,7 @@ async fn handle_job(
                     if let Ok(mut st) = launcher_status.lock() {
                         st.rpcs3_running = true;
                         st.current_game = Some(display_name.clone());
-                        // Again: a recovery may have given up since the launch.
+                        // A restart that worked ends its own GameRecovering here.
                         st.end_crash();
                         if no_real_process {
                             st.game_playable = true;
@@ -1824,6 +1889,7 @@ async fn handle_job(
                     Err(e)
                 }
             };
+            drop(claim);
             let _ = done.send(outcome);
         }
         DriverJob::WindowSet { x, y, w, h } => {
@@ -2161,6 +2227,10 @@ mod tests {
         let _ = std::fs::remove_file(path); // clean up the dev-data working copy.
     }
 
+    fn any_claim() -> Arc<BootClaim> {
+        Arc::new(BootSlot::default().claim(Booter::Launch).expect("free"))
+    }
+
     // ---- BootDirect mock reveal (PLAN U.1) ----------------------------------
     //
     // Regression guard: on the non-Windows mock path BootDirect spawns no real
@@ -2188,8 +2258,7 @@ mod tests {
         let launcher_status: Arc<std::sync::Mutex<LauncherStatus>> =
             Arc::new(std::sync::Mutex::new(LauncherStatus::default()));
 
-        // A crash that landed after this boot was asked for (a recovery giving
-        // up), so only the boot coming up can end it.
+        // Trouble only the boot coming up can end, as after a restart.
         launcher_status.lock().unwrap().crash("old".into());
 
         // Precondition: nothing revealed yet.
@@ -2202,10 +2271,14 @@ mod tests {
             display_name: "Skylanders Spyro's Adventure".into(),
             serial: "BLUS30617".into(),
             timeout: std::time::Duration::from_secs(5),
+            claim: Arc::new(rpcs3.lock().await.boot.claim(Booter::Launch).expect("free")),
             done: done_tx,
         };
 
-        handle_job(
+        // A launch looks under this lock: until the game is down as running,
+        // the boot must still be owned, or a second one gets in between.
+        let looking = rpcs3.lock().await;
+        let mut boot = std::pin::pin!(handle_job(
             job,
             &driver,
             &portal,
@@ -2215,9 +2288,13 @@ mod tests {
             Path::new("/nonexistent/rpcs3"), // mock branch never spawns
             Path::new("/nonexistent/config"),
             &launcher_status,
-        )
-        .await
-        .expect("handle_job(BootDirect) must not error on the mock path");
+        ));
+        let early = tokio::time::timeout(std::time::Duration::from_millis(50), &mut boot).await;
+        assert!(early.is_err(), "it can't have recorded the game yet");
+        assert_eq!(looking.boot.held_by(), Some(Booter::Launch));
+        drop(looking);
+        boot.await
+            .expect("handle_job(BootDirect) must not error on the mock path");
 
         // Boot "succeeded" — there was no real process to fail.
         assert!(matches!(done_rx.await, Ok(Ok(()))));
@@ -2247,6 +2324,7 @@ mod tests {
             life.current.as_ref().map(|g| g.serial.as_str()),
             Some("BLUS30617")
         );
+        assert_eq!(life.boot.held_by(), None);
     }
 
     /// The Windows UIA boot marks the game as in play before its last step can
@@ -2271,6 +2349,7 @@ mod tests {
                 display_name: "Skylanders Giants".into(),
                 serial: "BLUS30968".into(),
                 timeout: std::time::Duration::from_millis(1),
+                claim: any_claim(),
                 done,
             },
             &driver,
@@ -2372,7 +2451,181 @@ mod tests {
         assert!(matches!(st.screen, LauncherScreen::Crashed { .. }));
     }
 
-    /// A launch during a goodbye or on a dead server can't bring the QR back.
+    type HungGiants = (
+        Arc<Mutex<RpcsLifecycle>>,
+        Arc<std::sync::Mutex<LauncherStatus>>,
+        mpsc::Receiver<DriverJob>,
+        broadcast::Receiver<Event>,
+    );
+
+    /// The supervisor over a Giants that has just hung on `screen`: its
+    /// restarts are left for the test to answer.
+    fn hung_giants(screen: LauncherScreen) -> HungGiants {
+        let (events, erx) = broadcast::channel::<Event>(32);
+        let (driver_tx, jobs) = mpsc::channel::<DriverJob>(8);
+        let status = Arc::new(std::sync::Mutex::new(LauncherStatus {
+            frozen: true,
+            screen,
+            ..Default::default()
+        }));
+        let rpcs3 = Arc::new(Mutex::new(RpcsLifecycle {
+            current: Some(GameLaunched {
+                serial: GameSerial::new("BLUS30968"),
+                display_name: "Skylanders Giants".into(),
+            }),
+            current_eboot: Some(PathBuf::from("EBOOT.BIN")),
+            ..Default::default()
+        }));
+        spawn_crash_watchdog(
+            rpcs3.clone(),
+            Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            events,
+            status.clone(),
+            driver_tx,
+            Arc::new(Vec::new()),
+            std::time::Duration::from_millis(10),
+        );
+        (rpcs3, status, jobs, erx)
+    }
+
+    async fn answer_restart(jobs: &mut mpsc::Receiver<DriverJob>, result: Result<()>) {
+        let stall = std::time::Duration::from_secs(10);
+        let job = tokio::time::timeout(stall, jobs.recv()).await.unwrap();
+        let Some(DriverJob::BootDirect { done, .. }) = job else {
+            panic!("no restart");
+        };
+        let _ = done.send(result);
+    }
+
+    /// A launch looks under the lifecycle lock: while one is looking, the
+    /// supervisor neither frees the boot nor says it gave up.
+    #[tokio::test]
+    async fn a_give_up_is_one_step_to_a_launch() {
+        let (rpcs3, status, mut jobs, mut erx) = hung_giants(LauncherScreen::Main);
+        answer_restart(&mut jobs, Err(anyhow::anyhow!("no"))).await;
+        answer_restart(&mut jobs, Err(anyhow::anyhow!("no"))).await;
+        let job = jobs.recv().await;
+        let looking = rpcs3.lock().await;
+        let Some(DriverJob::BootDirect { claim, done, .. }) = job else {
+            panic!("no last restart");
+        };
+        drop(claim);
+        let _ = done.send(Err(anyhow::anyhow!("no")));
+        // One thread: the supervisor runs until it waits for the lock.
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(looking.boot.held_by(), Some(Booter::Recovery));
+        assert!(matches!(
+            status.lock().unwrap().screen,
+            LauncherScreen::Main
+        ));
+        drop(looking);
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !matches!(erx.recv().await, Ok(Event::GameCrashed { .. })) {}
+        })
+        .await
+        .expect("supervisor stalled");
+        let life = rpcs3.lock().await;
+        assert_eq!(life.boot.held_by(), None);
+        assert!(matches!(
+            status.lock().unwrap().screen,
+            LauncherScreen::Crashed { .. }
+        ));
+    }
+
+    /// While a launch owns the boot the supervisor starts no restart, and picks
+    /// the trouble up once the launch is done.
+    #[tokio::test]
+    async fn no_recovery_starts_over_a_launch() {
+        let (rpcs3, _status, mut jobs, mut erx) = hung_giants(LauncherScreen::Main);
+        let launch = rpcs3.lock().await.boot.claim(Booter::Launch);
+        assert!(launch.is_some(), "the supervisor hasn't run yet");
+        // Twenty of its ticks.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(erx.try_recv().is_err(), "a recovery was announced");
+        assert!(rpcs3.lock().await.current.is_some(), "the game was taken");
+
+        drop(launch);
+        answer_restart(&mut jobs, Ok(())).await;
+    }
+
+    /// The restarted game is quit and another picked before the supervisor has
+    /// seen the first one render.
+    #[tokio::test]
+    async fn a_recovery_leaves_the_next_launch_its_loading() {
+        let (rpcs3, status, mut jobs, _erx) = hung_giants(LauncherScreen::Main);
+        answer_restart(&mut jobs, Ok(())).await;
+        let slot = rpcs3.lock().await.boot.clone();
+        let stall = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let _launch = loop {
+            if let Some(claim) = slot.claim(Booter::Launch) {
+                break claim;
+            }
+            assert!(tokio::time::Instant::now() < stall, "never let go");
+            tokio::task::yield_now().await;
+        };
+        {
+            let mut st = status.lock().unwrap();
+            st.loading_game = Some("Another".into());
+            st.game_playable = true;
+        }
+        // Five of the supervisor's looks at `game_playable`.
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            assert!(status.lock().unwrap().loading_game.is_some());
+        }
+    }
+
+    /// SHUT DOWN arrives while a restart is queued (`before` false), or the
+    /// emulator dies inside the goodbye (`before` true). Every restart fails.
+    async fn give_up_on_the_goodbye(before: bool) {
+        let (_rpcs3, status, mut jobs, mut erx) = hung_giants(if before {
+            LauncherScreen::Farewell
+        } else {
+            LauncherScreen::Main
+        });
+        let stall = std::time::Duration::from_secs(10);
+        let farewell = |when: &str| {
+            let screen = status.lock().unwrap().screen.clone();
+            assert!(
+                matches!(screen, LauncherScreen::Farewell),
+                "{when}: {screen:?}"
+            );
+        };
+
+        for attempt in 0..3 {
+            let job = tokio::time::timeout(stall, jobs.recv()).await.unwrap();
+            let Some(DriverJob::BootDirect { done, .. }) = job else {
+                panic!("no restart {attempt}");
+            };
+            if attempt == 0 && !before {
+                status.lock().unwrap().screen = LauncherScreen::Farewell;
+            }
+            farewell("restarting");
+            let _ = done.send(Err(anyhow::anyhow!("no")));
+        }
+        tokio::time::timeout(stall, async {
+            while !matches!(erx.recv().await, Ok(Event::GameCrashed { .. })) {}
+        })
+        .await
+        .expect("supervisor stalled");
+        farewell("given up");
+    }
+
+    #[tokio::test]
+    async fn a_give_up_during_the_goodbye_leaves_the_goodbye() {
+        give_up_on_the_goodbye(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_crash_during_the_goodbye_leaves_the_goodbye() {
+        give_up_on_the_goodbye(true).await;
+    }
+
+    /// A launch during a goodbye or on a dead server can't bring the QR back,
+    /// and a give-up can't put the crash card over either.
     #[test]
     fn ending_a_crash_leaves_the_other_screens_alone() {
         for screen in [
@@ -2386,6 +2639,7 @@ mod tests {
                 ..Default::default()
             };
             st.end_crash();
+            st.crash("exited".into());
             assert_eq!(
                 std::mem::discriminant(&st.screen),
                 std::mem::discriminant(&screen)
