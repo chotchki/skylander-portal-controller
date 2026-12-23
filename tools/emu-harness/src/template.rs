@@ -49,6 +49,8 @@ pub fn silent_wav() -> Vec<u8> {
 /// `config.yml`: silent (null renderer and music handler, no boot music), never
 /// fullscreen, a savestate boot stopping 2 flips in, and overlays kept out of a
 /// `SCREENSHOT`. FIFO reordering off keeps the RSX command order the guest's.
+/// The native overlay is on by default and set anyway: without it a paused
+/// `SCREENSHOT` never gets its re-present.
 pub fn config_yml(gdb_port: u16) -> String {
     format!(
         "# Written by the emulator harness at init and before every boot.\n\
@@ -57,7 +59,8 @@ pub fn config_yml(gdb_port: u16) -> String {
          Show trophy popups: false\n  Start games in fullscreen mode: false\n\
          Net:\n  Internet enabled: Disconnected\n\
          Savestate:\n  Compatible Savestate Mode: true\n  Start Paused: true\n  Suspend Emulation Savestate Mode: false\n\
-         Video:\n  Disable FIFO Reordering: true\n  Record With Overlays: false\n"
+         Video:\n  Disable FIFO Reordering: true\n  Record With Overlays: false\n  \
+         Native UI:\n    Render native user interface: true\n"
     )
 }
 
@@ -97,17 +100,26 @@ pub fn games_yml(title_id: &str, dump: &Path) -> String {
 pub(crate) mod tests {
     use super::*;
 
-    /// `section -> key -> value` for the two-level YAML RPCS3's configs use,
+    /// `section -> key -> value` for the YAML RPCS3's configs use (a nested
+    /// node's section reads `Video/Native UI`),
     /// each value the scalar yaml-cpp hands RPCS3: a double-quoted value
     /// unquoted, and a plain one yaml-cpp reads as null refused, since RPCS3
     /// drops it and keeps the pin's default.
     pub(crate) fn parse(yaml: &str) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
         let mut section = String::new();
+        let mut nested = String::new();
         for line in yaml.lines().filter(|l| !l.trim_start().starts_with('#')) {
             if let Some(name) = line.strip_suffix(':').filter(|_| !line.starts_with(' ')) {
                 section = name.to_owned();
+                nested.clear();
+            } else if let Some(name) = line.strip_prefix("  ").and_then(|l| l.strip_suffix(':')) {
+                nested = format!("{section}/{name}");
             } else if let Some(body) = line.strip_prefix("  ") {
+                let (at, body) = match body.strip_prefix("  ") {
+                    Some(inner) => (nested.clone(), inner),
+                    None => (section.clone(), body),
+                };
                 let (k, v) = body.split_once(": ").expect("key: value");
                 let v = match v.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
                     Some(quoted) => quoted,
@@ -119,7 +131,7 @@ pub(crate) mod tests {
                         v
                     }
                 };
-                out.push((section.clone(), k.to_owned(), v.to_owned()));
+                out.push((at, k.to_owned(), v.to_owned()));
             } else {
                 panic!("unexpected line {line:?}");
             }
@@ -163,6 +175,7 @@ pub(crate) mod tests {
             ("Savestate", "Suspend Emulation Savestate Mode", "false"),
             ("Video", "Disable FIFO Reordering", "true"),
             ("Video", "Record With Overlays", "false"),
+            ("Video/Native UI", "Render native user interface", "true"),
         ] {
             assert_eq!(value(&entries, section, key), want, "{section}: {key}");
         }
