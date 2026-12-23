@@ -166,7 +166,7 @@ These cost real iteration; the script encodes the fixes:
    `Contents/Resources/rpcs3/RPCS3.app` and signs it inside-out (hardened
    runtime, JIT entitlements on `rpcs3`), then the launcher. The workflow
    notarizes and staples the `.dmg`. The `.app` inside isn't stapled itself and
-   the `.tar.gz` beside it is unsigned.
+   the `.tar.gz` beside it is unsigned and holds no emulator, so it runs the mock.
 
 6. **Duplicate OpenMP runtime → `OMP: Error #15` abort.** With the signature
    fixed, `rpcs3 --version` first aborted (exit 134): `multiple copies of the
@@ -210,10 +210,16 @@ Proven at `717274790b` (2026-12-22):
   reference.
 - ✅ Controller half (`ipc_loopback` green, against a fake emulator).
 
-Proven at the older pin `927e2492e` only
-([`PLAN_ARCHIVE.md`](../../PLAN_ARCHIVE.md), Phases 16 and S):
-- ✅ Live with a game on an M3 Max, ~60fps.
-- ✅ The 2× surface (2560×1440) through a cold boot, no crash.
+Proven at older pins only, on an M3 Max:
+- ✅ `927e2492e`: live with a game, ~60fps, and the 2× surface (2560×1440)
+  through a cold boot, no crash ([`PLAN_ARCHIVE.md`](../../PLAN_ARCHIVE.md),
+  Phases 16 and S).
+- ✅ `09d602fd5` (the pin in the tree at both commits, neither message names it):
+  the signed launcher showed the signed emulator's surface under the hardened
+  runtime (`1aa187bf`, 2026-06-26), and Swap Force booted to playable over IPC
+  (`609b7ab8`, 2026-06-28).
+
+Nothing ever booted `accfecd2d`, the build the release still bundles.
 
 Pending:
 - ⏳ At today's pin: Giants to playable, the IPC listener, `LOAD`/`CLEAR`, the
@@ -222,8 +228,8 @@ Pending:
   Skylanders game boots and opens the USB peripheral, so it takes a game and
   firmware.
 - ⏳ A game boot without `KMP_DUPLICATE_LIB_OK` (gotcha 6).
-- ⏳ The signed `.dmg` end to end on a clean Mac: no run is recorded (U.7 in
-  [`PLAN_ARCHIVE.md`](../../PLAN_ARCHIVE.md) is unticked).
+- ⏳ The signed `.dmg` end to end on a CLEAN Mac (install, wizard, Giants): no run
+  is recorded (U.7 in [`PLAN_ARCHIVE.md`](../../PLAN_ARCHIVE.md) is unticked).
 
 ## Running the server against the patched Mac binary
 
