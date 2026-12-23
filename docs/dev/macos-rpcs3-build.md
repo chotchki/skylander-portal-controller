@@ -220,7 +220,11 @@ Proven at older pins only, on an M3 Max:
   runtime (`1aa187bf`, 2026-06-26), and Swap Force booted to playable over IPC
   (`609b7ab8`, 2026-06-28).
 
-Nothing ever booted `accfecd2d`, the build the release still bundles.
+`accfecd2d`, the build the release still bundles, has never reached a playable
+game. The published binary was tried on 2026-12-23: as downloaded it doesn't start
+(its OpenCV is looked up in Homebrew, not in the bundle, AY.92), and with its own
+libraries put in reach it died at 18 s on a Metal assertion in the default shader
+mode (AY.90).
 
 Pending:
 - ⏳ At today's pin: Giants to playable, the `STATE` frame counter and the frame
