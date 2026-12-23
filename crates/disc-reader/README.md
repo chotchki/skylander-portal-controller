@@ -9,6 +9,23 @@ skylander-disc-reader identify <dump-dir>   # <dump-dir> holds PS3_GAME
 skylander-disc-reader roster <dump-dir>
 ```
 
+## Testing against a real disc
+
+Four `#[ignore]`d tests run the parsers and the reader on your own Giants dump (BLUS30968 01.00): three in [`tests/real_dump.rs`](tests/real_dump.rs) (the dump is the known one, the roster, the portraits) and one in the formats crate's [`real_textures.rs`](../disc-formats/tests/real_textures.rs) (every texture in the character archives decodes). CI and `cargo test --workspace` skip them.
+
+| Key | What it names |
+|---|---|
+| `DISC_GIANTS_DUMP` | the folder holding `PS3_GAME`; only ever read |
+| `DISC_CACHE_DIR` | the cache root, outside every git checkout; only the portraits test writes there |
+
+The tests look each up in the environment, then in the workspace's `.env.dev` (the CLI reads the one in the folder it's run from). A test missing its key fails naming it.
+
+```sh
+cargo test -p skylander-disc-reader -p skylander-disc-formats -- --ignored --nocapture
+```
+
+The portraits test removes this dump's own folder under `DISC_CACHE_DIR` partway and builds it again (the path is printed first), so it leaves a complete cache behind.
+
 ## Trying it without a disc
 
 [`examples/synthetic-dump.rs`](examples/synthetic-dump.rs) writes the dump the tests use, built in code (nothing in it comes off a disc), from [`tests/common/mod.rs`](tests/common/mod.rs):
