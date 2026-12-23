@@ -56,6 +56,16 @@ for d in "$O" "$BARE"; do
     && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null \
          commit -qm "upstream" ) || exit 9
 done
+# Two submodules, one of them a kind the script leaves to Homebrew.
+git init -q "$T/sub" || exit 9
+git -C "$T/sub" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+  commit -q --allow-empty -m sub || exit 9
+for m in 3rdparty/zlib 3rdparty/llvm; do
+  git -C "$O" config -f .gitmodules "submodule.$m.path" "$m"
+  git -C "$O" config -f .gitmodules "submodule.$m.url" "$T/sub"
+  git -C "$O" update-index --add --cacheinfo "160000,$(git -C "$T/sub" rev-parse HEAD),$m" || exit 9
+done
+git -C "$O" add .gitmodules
 for m in "P1: drive the emulated Skylander" "P8: x" "H1: y"; do
   git -C "$O" -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null \
     commit -q --allow-empty -m "$m" || exit 9
@@ -107,8 +117,9 @@ check "brew ffmpeg header fails the run" '[ $rc != 0 ] && grep -q "compiled agai
 
 # Pointed at another tree.
 ARGS=("$O")
-run RPCS3_NO_SYSTEM_CHANGES=1 FAKE_APPBIN="$O/build/bin/rpcs3.app/Contents/MacOS"
+run RPCS3_NO_SYSTEM_CHANGES=1 FAKE_APPBIN="$O/build/bin/rpcs3.app/Contents/MacOS" GIT_ALLOW_PROTOCOL=file
 check "argument: rc 0"                   '[ $rc = 0 ]'
+check "argument: its submodules, by its list" '[ -e "$O/3rdparty/zlib/.git" ] && [ ! -e "$O/3rdparty/llvm/.git" ]'
 check "argument: configures that tree"   'grep -qF "cmake -S $O -B $O/build " "$T/calls"'
 check "argument: its ffmpeg -I"          'grep -qF -- " -I\"$O/3rdparty/ffmpeg/include\" " "$T/calls"'
 check "argument: nothing patched"        'grep -qF "building $O as it stands" "$T/out" && ! grep -q "applying RPCS3" "$T/out"'

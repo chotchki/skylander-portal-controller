@@ -216,8 +216,8 @@ refused_clone "a change under the line-ending subject" "neither the pin"
 
 # A second clone at the pin, made by hand, gets both series.
 git clone -q "$U" "$T/byhand"
-run "$T/byhand" "$EXE"
-check "a clone at the pin gets both"    '[ $rc = 0 ] && [ "$(git -C "$T/byhand" log -1 --format=%s)" = "H2: pads" ]'
+run "$T/byhand" "$EXE" GIT_DIR="$T/elsewhere/.git"
+check "a clone at the pin gets both, a git hook's GIT_DIR or not" '[ $rc = 0 ] && [ "$(git -C "$T/byhand" log -1 --format=%s)" = "H2: pads" ]'
 
 git -C "$C" checkout -q --detach "$head"
 echo '# edited since the commit' >> "$R/.ci-local/build-mac.sh"
