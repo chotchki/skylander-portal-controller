@@ -154,10 +154,19 @@ fn the_roster_is_123_named_figures() {
         ],
         [15, 24, 8]
     );
-    // One spot check that the names, elements and ids line up.
+    // Two spot checks: the names, elements and ids line up, and an English
+    // name is the English pack's (Eruptor is Eruptor in all twelve; no other
+    // language calls the item what English does).
     let eruptor = r.figure("000009-0000").expect("toy 9's base figure");
     assert_eq!(r.display_name(eruptor, ENGLISH).as_deref(), Some("Eruptor"));
     assert_eq!(eruptor.element, Some(Element::Fire));
+    let anvil = r.figure("0000c8-0000").expect("toy 200's base figure");
+    assert_eq!(
+        r.display_name(anvil, ENGLISH).as_deref(),
+        Some("Anvil Rain")
+    );
+    let same = anvil.name.texts.iter().filter(|t| *t == "Anvil Rain");
+    assert_eq!(same.count(), 1);
 }
 
 /// Width, height and the decoded RGBA8 pixels.
@@ -177,7 +186,8 @@ fn decode_png(path: &Path) -> (u32, u32, Vec<u8>) {
 }
 
 /// The portraits as they sit in the cache: 123 files of 256x256, no two with
-/// the same pixels, one for each figure the written roster names.
+/// the same pixels, one for each figure the written roster names, the right
+/// way up.
 fn check_portraits(dir: &Path, r: &Roster) {
     let on_disk: BTreeSet<String> = fs::read_dir(dir.join("portraits"))
         .unwrap()
@@ -194,15 +204,26 @@ fn check_portraits(dir: &Path, r: &Roster) {
     assert_eq!(named.len(), FIGURES);
     assert_eq!(on_disk, named);
     let mut pixels = BTreeSet::new();
+    let mut masks = BTreeSet::new();
     for rel in &named {
         let (w, h, rgba) = decode_png(&dir.join(rel));
         assert_eq!((w, h), (256, 256), "{rel}");
-        assert!(
-            rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0),
-            "{rel} is blank"
-        );
+        let mask: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        assert!(mask.iter().any(|&a| a != 0), "{rel} is blank");
+        masks.insert(mask);
         pixels.insert(rgba);
     }
+    // Every portrait is cut by the same round mask, which sits a little high:
+    // its top quarter covers more than its bottom one. Upside down it's the
+    // other way about.
+    assert_eq!(masks.len(), 1, "the portraits' masks differ");
+    let mask = masks.first().unwrap();
+    let covered = |rows: &[u8]| rows.iter().map(|&a| u64::from(a)).sum::<u64>();
+    let quarter = mask.len() / 4;
+    assert!(
+        covered(&mask[..quarter]) > covered(&mask[3 * quarter..]),
+        "the portraits are upside down"
+    );
     assert_eq!(pixels.len(), FIGURES, "two portraits have the same pixels");
 }
 
@@ -241,11 +262,9 @@ fn the_portraits_are_written_kept_and_rebuilt() {
     // The roster's file and every portrait.
     let outputs = FIGURES + 1;
 
-    // Whatever an earlier run left.
+    // Whatever an earlier run left, whole, partial or written by other code:
+    // this one puts it right, so what it wrote says nothing.
     let (first, written) = run();
-    if first.state == DirState::Current {
-        assert_eq!(written.files.written, 0, "a complete cache was rewritten");
-    }
     assert_eq!(written.portraits, FIGURES);
     let dir = first.dir.path().to_path_buf();
     assert!(first.dir.manifest().complete);
