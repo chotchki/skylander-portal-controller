@@ -1,0 +1,137 @@
+//! A stand-in world for the launch: temp folders play the real RPCS3 folders
+//! and the dump, and a shell script plays the emulator.
+
+#![allow(dead_code)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::{Duration, Instant};
+
+use skylander_disc_formats::sfo::builder::SfoBuilder;
+use skylander_emu_harness::home::{self, HarnessHome, InitOptions, RealRpcs3};
+use skylander_emu_harness::session::BootOptions;
+
+/// Listens on the socket the harness gave it, as P1's listener does, and stays.
+pub const SERVE: &str = r#"exec nc -lkU "$SKYLANDER_IPC_PATH""#;
+
+pub struct World {
+    _tmp: tempfile::TempDir,
+    pub root: PathBuf,
+    pub real: RealRpcs3,
+    pub home: HarnessHome,
+}
+
+pub fn put(path: &Path, bytes: impl AsRef<[u8]>) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A port nothing listens on, below the range the system hands out. Counted and
+/// not found by binding: a child some other test spawns at that instant would
+/// inherit the listener and hold the port.
+pub fn free_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let block = (std::process::id() % 200) as u16 * 60;
+    20_000 + block + NEXT.fetch_add(1, Ordering::Relaxed) % 60
+}
+
+impl World {
+    pub fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let real = RealRpcs3::under(&root.join("user")).with_gdb_port(free_port());
+        put(&real.config_dir().join("dev_flash/sys/a.sprx"), "flash");
+        put(&real.config_dir().join("dev_hdd0/save"), "mine");
+        put(
+            &root.join("dump/PS3_GAME/PARAM.SFO"),
+            SfoBuilder::disc_game("BLUS00001", "01.00", "01.00").build(),
+        );
+        put(&root.join("dump/PS3_GAME/USRDIR/EBOOT.BIN"), "stand-in");
+        let home = home::init(
+            &root.join("home"),
+            &real,
+            &InitOptions {
+                dump: root.join("dump"),
+                firmware_from: real.config_dir().to_path_buf(),
+                gdb_port: free_port(),
+            },
+        )
+        .unwrap();
+        Self {
+            _tmp: tmp,
+            root,
+            real,
+            home,
+        }
+    }
+
+    /// A program that answers `--version`, then writes its pid and what it was
+    /// given into the home and runs `body`. The comment in it is where a real
+    /// binary holds its patches' strings.
+    pub fn stand_in(&self, name: &str, body: &str) -> PathBuf {
+        let exe = self.root.join("bin").join(name);
+        put(
+            &exe,
+            format!(
+                "#!/bin/sh\n\
+                 # SKYLANDER_IPC_PATH SKYLANDER_SURFACE_2X SKYLANDER_HARNESS\n\
+                 case \"$*\" in *--version*) echo 'RPCS3 stand-in'; exit 0;; esac\n\
+                 echo $$ > \"$HOME/pid\"\n\
+                 for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done > \"$HOME/seen\"\n\
+                 {{\n\
+                 echo \"HOME=$HOME\"\n\
+                 echo \"TMPDIR=$TMPDIR\"\n\
+                 echo \"harness=${{SKYLANDER_HARNESS-unset}}\"\n\
+                 echo \"borderless=${{SKYLANDER_BORDERLESS-unset}}\"\n\
+                 echo \"surface2x=${{SKYLANDER_SURFACE_2X-unset}}\"\n\
+                 echo \"config=${{RPCS3_CONFIG_DIR-unset}}\"\n\
+                 }} >> \"$HOME/seen\"\n\
+                 {body}\n"
+            ),
+        );
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe
+    }
+
+    pub fn options(&self, exe: PathBuf) -> BootOptions {
+        BootOptions {
+            ready_timeout: Duration::from_secs(20),
+            stall: Duration::from_secs(10),
+            ..BootOptions::new(exe, self.root.join("out"))
+        }
+    }
+
+    /// The pid the stand-in wrote.
+    pub fn emulator_pid(&self) -> i32 {
+        std::fs::read_to_string(self.home.root().join("pid"))
+            .expect("the stand-in ran")
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    pub fn seen(&self) -> String {
+        std::fs::read_to_string(self.home.root().join("seen")).unwrap()
+    }
+}
+
+/// By pid: whether the process exists.
+pub fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 sends nothing, it only asks.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Waits for `pid` to go, failing after 20 s.
+pub fn gone(pid: i32) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while alive(pid) {
+        if Instant::now() > deadline {
+            // Don't leave it behind.
+            // SAFETY: a pid this test started.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("pid {pid} outlived the harness");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

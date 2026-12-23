@@ -1,11 +1,31 @@
-//! The Rust side of the emulator test harness (openspec AZ): dev-only, speaks
-//! the verbs of `rpcs3-patches/harness/` to an emulator that has that series
-//! applied and `SKYLANDER_HARNESS=1` in its environment. Knows no game.
-//! [`verbs`] is the wire, [`client`] sends it, [`pad`] is the pad-script file.
+//! The Rust side of the emulator test harness (openspec AZ): dev-only tooling
+//! that boots the patched emulator for a test, holds it still, looks at its
+//! screen and feeds it input. Knows no game. Unix only; empty elsewhere.
 //!
-//! Unix only; empty elsewhere.
+//! - [`home`]: the isolated HOME the emulator runs in, and its refusals.
+//! - [`session`]: preflight, launch, the watchdog that outlives this process,
+//!   and the check that the real RPCS3 folders came through untouched.
+//! - [`verbs`], [`client`], [`control`]: the wire of
+//!   `rpcs3-patches/harness/`, and the steps built on it.
+//! - [`pad`]: the pad-script file.
+//! - [`env`], [`paths`]: the `HARNESS_*` keys and the refusal to write inside
+//!   a git work tree.
+//!
+//! The `emu-harness` binary is the CLI: `home init --dump <dir>`, then `boot`
+//! (which holds the session until stdin closes) and, from another shell,
+//! `pause-at <flip>`, `resume`, `screenshot`, `savestate`.
 #![cfg(unix)]
 
 pub mod client;
+pub mod control;
+pub mod env;
+pub mod home;
+pub mod identity;
+pub mod listing;
+pub mod outputs;
 pub mod pad;
+pub mod paths;
+pub mod rpcs3_log;
+pub mod session;
+pub mod template;
 pub mod verbs;

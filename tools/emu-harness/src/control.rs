@@ -1,0 +1,201 @@
+//! H1's verbs as steps a run takes: each sends its verb, waits on `STATE` and
+//! the home's output dirs until the step has happened, and copies what RPCS3
+//! wrote into the session's output dir. From 2.0's `control.rs`.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use skylander_rpcs3_control::PortalDriver;
+use skylander_rpcs3_control::ipc::IpcPortalDriver;
+use skylander_rpcs3_control::ipc::proto::EmuState;
+
+use crate::client::Client;
+use crate::outputs::{self, Kind, Rpcs3Outputs};
+use crate::rpcs3_log::LogTail;
+use crate::verbs::{Reply, Verb};
+
+/// What RPCS3 logs when it turns a savestate down after `SAVESTATE` has
+/// answered `OK`. The emulator stays where it was, so only the log says so.
+pub const SAVESTATE_REFUSED: &str = "Failed to savestate";
+
+/// RPCS3 names a shot to the second and creates it exclusively, so a second one
+/// inside the same second is lost.
+const SHOT_SPACING: Duration = Duration::from_millis(1100);
+
+/// A screenshot copied out, with the flip it shows.
+#[derive(Debug, Clone)]
+pub struct Shot {
+    pub path: PathBuf,
+    pub flip: u64,
+}
+
+/// A savestate copied out, and the pause its reboot reached.
+#[derive(Debug, Clone)]
+pub struct Saved {
+    pub path: PathBuf,
+    pub saved_at: EmuState,
+    pub rebooted: EmuState,
+}
+
+pub struct Control {
+    client: Client,
+    driver: IpcPortalDriver,
+    outputs: Rpcs3Outputs,
+    log: PathBuf,
+}
+
+impl Control {
+    /// The verbs on `socket`; `config_dir` and `log` are the isolated home's.
+    pub fn new(socket: &Path, config_dir: &Path, log: &Path) -> Self {
+        Self {
+            client: Client::new(socket),
+            // On a loaded Mac a STATE has taken over 5 s to come back.
+            driver: IpcPortalDriver::with_path(socket).with_timeout(Duration::from_secs(15)),
+            outputs: Rpcs3Outputs::new(config_dir),
+            log: log.to_path_buf(),
+        }
+    }
+
+    /// The product's driver on the same socket (`STATE`, `LOAD`, `CLEAR`).
+    pub fn driver(&self) -> &IpcPortalDriver {
+        &self.driver
+    }
+
+    pub fn state(&self) -> Result<EmuState> {
+        self.driver.read_state()
+    }
+
+    /// Polls `STATE` until `done` holds, failing on `frozen`, on a `check`
+    /// error and when neither status nor frame count has moved for `stall`. A
+    /// `STATE` that fails is retried: RSX is gone while a savestate reboots.
+    fn wait_state(
+        &self,
+        stall: Duration,
+        mut done: impl FnMut(&EmuState) -> bool,
+        mut check: impl FnMut() -> Result<()>,
+    ) -> Result<EmuState> {
+        let mut last: Option<EmuState> = None;
+        let mut moved = Instant::now();
+        loop {
+            check()?;
+            if let Ok(state) = self.state() {
+                if state.status == "frozen" {
+                    bail!("RPCS3 reports frozen at frame {}", state.frames);
+                }
+                if done(&state) {
+                    return Ok(state);
+                }
+                if last
+                    .as_ref()
+                    .is_none_or(|l| l.status != state.status || l.frames != state.frames)
+                {
+                    moved = Instant::now();
+                }
+                last = Some(state);
+            }
+            if moved.elapsed() > stall {
+                bail!("nothing moved for {stall:?} (last state {last:?})");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// `PAUSE_AT flip`, then the pause: fails unless `STATE` reads paused on
+    /// that flip. At a pause the target goes in first and then `RESUME`, so it
+    /// can't race the counter. The emulator drops a target the counter jumps
+    /// over, so running past it fails at once.
+    pub fn pause_at(&self, flip: u64, stall: Duration) -> Result<EmuState> {
+        let before = self.state()?;
+        self.client.send(Verb::PauseAt(flip))?;
+        if before.status == "paused" {
+            self.resume()?;
+        }
+        let state = self.wait_state(
+            stall,
+            |s| (s.status == "paused" && s.frames >= flip) || s.frames > flip,
+            || Ok(()),
+        )?;
+        if state.status != "paused" || state.frames != flip {
+            bail!(
+                "PAUSE_AT {flip} went by without a pause on it: STATE reads {} frames={}",
+                state.status,
+                state.frames
+            );
+        }
+        Ok(state)
+    }
+
+    /// `RESUME`. Back means the emulator resumed, not that a flip has come.
+    pub fn resume(&self) -> Result<()> {
+        self.client.send(Verb::Resume)?;
+        Ok(())
+    }
+
+    /// `SCREENSHOT`, then the PNG RPCS3 writes, copied into `out_dir`.
+    pub fn screenshot(&self, out_dir: &Path, timeout: Duration) -> Result<Shot> {
+        let before = self.outputs.list(Kind::Screenshot);
+        let newest = before
+            .iter()
+            .filter_map(|p| p.metadata().ok()?.modified().ok())
+            .max();
+        if let Some(age) = newest.and_then(|t| t.elapsed().ok()) {
+            std::thread::sleep(SHOT_SPACING.saturating_sub(age));
+        }
+        let Reply::Shot { flip } = self.client.send(Verb::Screenshot)? else {
+            bail!("SCREENSHOT answered without a flip");
+        };
+        let source = self.outputs.wait_new(Kind::Screenshot, &before, timeout)?;
+        let path = outputs::copy_out(&source, out_dir)?;
+        Ok(Shot { path, flip })
+    }
+
+    /// `SAVESTATE`, the stop, the new state file, the reboot's `Start Paused`
+    /// pause and then P5's `RECONNECT`, so the game talks to the portal again.
+    /// The file is copied out as soon as it's whole, since a reboot can die in
+    /// the guest after RPCS3 has written it.
+    pub fn savestate(&self, out_dir: &Path, timeout: Duration) -> Result<Saved> {
+        let before: BTreeSet<PathBuf> = self.outputs.list(Kind::SaveState);
+        let saved_at = self.state()?;
+        // From here on: a save RPCS3 turns down leaves the run where it was.
+        let mut log = LogTail::new(self.log.clone());
+        log.lines();
+        self.client.send(Verb::SaveState)?;
+        // The old session goes first: another status, or the counter starting over.
+        self.wait_state(
+            timeout,
+            |s| !matches!(s.status.as_str(), "running" | "paused") || s.frames < saved_at.frames,
+            || match log
+                .lines()
+                .into_iter()
+                .find(|l| l.contains(SAVESTATE_REFUSED))
+            {
+                Some(line) => bail!(
+                    "RPCS3 turned the savestate down at frame {}, the run left as it was: {}",
+                    saved_at.frames,
+                    line.trim()
+                ),
+                None => Ok(()),
+            },
+        )?;
+        let source = self.outputs.wait_new(Kind::SaveState, &before, timeout)?;
+        let path = outputs::copy_out(&source, out_dir)?;
+        let rebooted = self
+            .wait_state(timeout, |s| s.status == "paused" && s.frames > 0, || Ok(()))
+            .with_context(|| {
+                format!(
+                    "the state is written ({}), but its reboot didn't reach a pause",
+                    path.display()
+                )
+            })?;
+        self.driver
+            .reconnect()
+            .context("RECONNECT after the savestate's reboot")?;
+        Ok(Saved {
+            path,
+            saved_at,
+            rebooted,
+        })
+    }
+}
