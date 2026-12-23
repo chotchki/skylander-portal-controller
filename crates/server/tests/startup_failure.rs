@@ -20,7 +20,10 @@ fn logs(dir: &std::path::Path) -> String {
 fn a_config_that_wont_parse_leaves_the_binarys_error_in_the_log() {
     let dir = tempfile::tempdir().unwrap();
     // A config the dev loader can't parse, so the launcher never gets as far as
-    // a window.
+    // a window. This build has no `test-hooks`, so a window would be a real
+    // fullscreen one: the bad key file stops the loader too if the port doesn't.
+    std::fs::create_dir(dir.path().join("dev-data")).unwrap();
+    std::fs::write(dir.path().join("dev-data/hmac.key"), "not hex").unwrap();
     std::fs::write(
         dir.path().join(".env.dev"),
         "RPCS3_EXE=nowhere\nBIND_PORT=not-a-port\n",

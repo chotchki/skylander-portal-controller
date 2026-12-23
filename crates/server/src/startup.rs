@@ -20,6 +20,22 @@ fn saved_log_dir(config_path: &Path) -> Option<PathBuf> {
     (!dir.is_empty()).then(|| PathBuf::from(dir))
 }
 
+/// Open the log in `saved` if it's there and can be written, else in `default`.
+/// Returns the folder that was opened. `init` is a parameter because the real one
+/// sets a process-wide subscriber.
+fn open_log<G>(
+    saved: Option<PathBuf>,
+    default: &Path,
+    init: impl Fn(&Path) -> Result<G>,
+) -> Result<(G, PathBuf)> {
+    if let Some(dir) = saved
+        && let Ok(guard) = init(&dir)
+    {
+        return Ok((guard, dir));
+    }
+    Ok((init(default)?, default.to_path_buf()))
+}
+
 /// Open the log, then run `load`. A failure is logged and handed to `show` with
 /// the log's folder before it's returned.
 ///
@@ -31,18 +47,13 @@ pub fn load_logged<T>(
     load: impl FnOnce() -> Result<T>,
     show: impl FnOnce(&str, &Path),
 ) -> Result<(T, WorkerGuard)> {
-    let saved = config_path
-        .and_then(saved_log_dir)
-        .and_then(|dir| Some((logging::init(&dir).ok()?, dir)));
-    let (guard, log_dir) = match saved {
-        Some(open) => open,
-        None => match logging::init(default_log_dir) {
-            Ok(guard) => (guard, default_log_dir.to_path_buf()),
-            Err(e) => {
-                show(&format!("can't write a log: {e:#}"), default_log_dir);
-                return Err(e);
-            }
-        },
+    let saved = config_path.and_then(saved_log_dir);
+    let (guard, log_dir) = match open_log(saved, default_log_dir, logging::init) {
+        Ok(open) => open,
+        Err(e) => {
+            show(&format!("can't write a log: {e:#}"), default_log_dir);
+            return Err(e);
+        }
     };
 
     match load() {
@@ -143,5 +154,21 @@ mod tests {
         assert_eq!(saved_log_dir(&path), None);
         std::fs::write(&path, r#"{ "log_dir": "" }"#).unwrap();
         assert_eq!(saved_log_dir(&path), None);
+    }
+
+    #[test]
+    fn the_log_opens_in_the_saved_folder_else_the_default() {
+        let (saved, default) = (PathBuf::from("saved"), Path::new("default"));
+        let open = |dir: Option<&PathBuf>, bad: &[&str]| {
+            open_log(dir.cloned(), default, |d| {
+                anyhow::ensure!(!bad.iter().any(|b| d == Path::new(b)), "can't write");
+                Ok(())
+            })
+            .map(|(_, dir)| dir)
+        };
+        assert_eq!(open(Some(&saved), &[]).unwrap(), saved);
+        assert_eq!(open(Some(&saved), &["saved"]).unwrap(), default);
+        assert_eq!(open(None, &[]).unwrap(), default);
+        assert!(open(Some(&saved), &["saved", "default"]).is_err());
     }
 }

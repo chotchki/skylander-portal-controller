@@ -587,11 +587,10 @@ mod tests {
         serde_json::from_str(&json).expect("a shipped config parses")
     }
 
-    /// v1.0.0 to v1.1.0: UIA against the user's own binary, with `games_yaml`.
+    /// v1.0.0 to v1.6.0 on Windows: UIA against the user's own binary, before
+    /// `config_dir`.
     fn v1_0_uia() -> PersistedConfig {
-        saved(
-            r#""rpcs3_exe": "stock/rpcs3.exe", "games_yaml": "stock/games.yml", "driver_kind": "uia""#,
-        )
+        saved(r#""rpcs3_exe": "stock/rpcs3.exe", "driver_kind": "uia""#)
     }
 
     /// v1.2.0 on a Mac: the first mock config the app wrote by itself, before
