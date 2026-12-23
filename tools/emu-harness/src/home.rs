@@ -357,12 +357,38 @@ fn refuse_links(root: &Path) -> Result<()> {
     for path in written_dirs(root).iter().chain(&written) {
         refuse_link_on_the_way(root, path)?;
     }
+    // A savestate load rewrites these two, through any link in them.
+    for disk in ["dev_hdd0", "dev_hdd1"] {
+        refuse_links_within(&config.join(disk))?;
+    }
     let vfs = config.join("vfs.yml");
     if vfs.symlink_metadata().is_ok() {
         bail!(
             "refusing {}: a harness home has none, since it can point the virtual disks anywhere",
             vfs.display()
         );
+    }
+    Ok(())
+}
+
+fn refuse_links_within(dir: &Path) -> Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            bail!(
+                "{} is a link; a harness home holds its own",
+                entry.path().display()
+            );
+        }
+        if kind.is_dir() {
+            refuse_links_within(&entry.path())?;
+        }
     }
     Ok(())
 }
@@ -507,5 +533,292 @@ impl HomeLock {
     pub fn is_held(root: &Path) -> bool {
         fs::File::open(root.join(LOCK))
             .is_ok_and(|f| matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use skylander_disc_formats::sfo::builder::SfoBuilder;
+
+    use super::*;
+    use crate::template::tests::{parse, value};
+
+    /// A stand-in for the real HOME (an RPCS3 folder holding firmware and a
+    /// save) and a dump made in code, all in a tempdir.
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        root: PathBuf,
+        real: RealRpcs3,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().canonicalize().unwrap();
+            let real = RealRpcs3::under(&root.join("user"));
+            write(&real.config.join("dev_flash/sys/a.sprx"), "flash").unwrap();
+            write(&real.config.join("dev_hdd0/game/save"), "mine").unwrap();
+            fs::create_dir_all(&real.cache).unwrap();
+            make_dump(&root.join("dump"), "BLUS00001");
+            Self {
+                _tmp: tmp,
+                root,
+                real,
+            }
+        }
+
+        fn opts(&self) -> InitOptions {
+            InitOptions {
+                dump: self.root.join("dump"),
+                firmware_from: self.real.config.clone(),
+                gdb_port: 2399,
+            }
+        }
+
+        fn init(&self, at: &Path) -> Result<HarnessHome> {
+            init(at, &self.real, &self.opts())
+        }
+
+        fn refusal(&self, at: &Path) -> String {
+            format!("{:#}", self.init(at).unwrap_err())
+        }
+    }
+
+    fn make_dump(dir: &Path, title_id: &str) {
+        let sfo = SfoBuilder::disc_game(title_id, "01.00", "01.00").build();
+        write(&dir.join("PS3_GAME/PARAM.SFO"), sfo).unwrap();
+    }
+
+    #[test]
+    fn init_builds_a_silent_home_for_whatever_title_the_dump_holds() {
+        let fx = Fixture::new();
+        let home = fx.init(&fx.root.join("home")).unwrap();
+        let config = home.config_dir();
+        assert_eq!(home.title_id(), "BLUS00001");
+        assert_eq!(
+            fs::read_to_string(config.join("games.yml")).unwrap(),
+            format!("BLUS00001: \"{}/\"\n", fx.root.join("dump").display())
+        );
+        assert_eq!(
+            fs::read_to_string(config.join("dev_flash/sys/a.sprx")).unwrap(),
+            "flash"
+        );
+        // Copies: the save stays the user's, and hdd0 starts empty.
+        assert_eq!(fs::read_dir(config.join("dev_hdd0")).unwrap().count(), 0);
+        assert!(config.join("dev_hdd1").is_dir());
+        for name in template::BEEP_SOUNDS {
+            assert_eq!(
+                fs::read(config.join("sounds").join(name)).unwrap(),
+                template::silent_wav()
+            );
+        }
+        let marker = fs::read_to_string(home.root().join(MARKER)).unwrap();
+        assert!(marker.contains("title_id=BLUS00001"), "{marker}");
+        let opened = HarnessHome::open(home.root()).unwrap();
+        assert_eq!((opened.title_id(), opened.gdb_port()), ("BLUS00001", 2399));
+    }
+
+    /// The two guarantees, on the files as written.
+    #[test]
+    fn the_written_config_has_audio_off_and_no_first_run_or_update_dialog() {
+        let fx = Fixture::new();
+        let home = fx.init(&fx.root.join("home")).unwrap();
+        let config = home.config_dir();
+        let check = || {
+            let entries = parse(&fs::read_to_string(config.join("config.yml")).unwrap());
+            assert_eq!(value(&entries, "Audio", "Renderer"), "Null");
+            assert_eq!(value(&entries, "Audio", "Music Handler"), "Null");
+            let gui =
+                fs::read_to_string(config.join("GuiConfigs/CurrentSettings.ini")).unwrap();
+            assert!(gui.contains("[main_window]\ninfoBoxEnabledWelcome=false\n"), "{gui}");
+            assert!(gui.contains("[Meta]\ncheckUpdateStart=false\n"), "{gui}");
+        };
+        check();
+        // What the emulator or a hand did to them is undone before a boot.
+        fs::write(config.join("config.yml"), "Audio:\n  Renderer: Cubeb\n").unwrap();
+        fs::write(config.join("GuiConfigs/CurrentSettings.ini"), "").unwrap();
+        home.write_config().unwrap();
+        check();
+    }
+
+    #[test]
+    fn a_home_inside_around_or_linked_to_the_real_folders_is_refused() {
+        let fx = Fixture::new();
+        symlink(&fx.real.config, fx.root.join("alias")).unwrap();
+        let by_case = fx.root.join("user/LIBRARY/application support/RPCS3/h");
+        let mut inside = vec![
+            fx.real.config.clone(),
+            fx.real.config.join("harness-home"),
+            fx.real.cache.join("harness-home"),
+            fx.root.join("alias/harness-home"),
+        ];
+        if cfg!(target_os = "macos") {
+            inside.push(by_case);
+        }
+        // Around them: the user's HOME, whose RPCS3 dirs a run would write.
+        inside.extend([fx.root.join("user"), fx.root.clone()]);
+        for at in inside {
+            let err = fx.refusal(&at);
+            assert!(
+                err.contains("overlaps the real RPCS3 folder"),
+                "{}: {err}",
+                at.display()
+            );
+        }
+        assert!(!fx.real.config.join("harness-home").exists());
+        assert!(!fx.real.config.join(MARKER).exists());
+    }
+
+    #[test]
+    fn a_home_that_holds_something_and_no_marker_is_refused() {
+        let fx = Fixture::new();
+        let at = fx.root.join("mine");
+        write(&at.join("notes.txt"), "keep").unwrap();
+        let err = fx.refusal(&at);
+        assert!(err.contains("isn't empty and isn't a harness home"), "{err}");
+        assert_eq!(fs::read_dir(&at).unwrap().count(), 1);
+        // An empty dir is fine, and so is the home it becomes, again.
+        let empty = fx.root.join("empty");
+        fs::create_dir(&empty).unwrap();
+        let home = fx.init(&empty).unwrap();
+        fs::write(home.config_dir().join("dev_hdd0/progress"), "p").unwrap();
+        fx.init(&empty).unwrap();
+        assert!(home.config_dir().join("dev_hdd0/progress").is_file());
+    }
+
+    /// Each link points somewhere harmless, so only the walk can refuse it.
+    #[test]
+    fn a_link_anywhere_on_the_way_to_the_virtual_disks_is_refused() {
+        let fx = Fixture::new();
+        let elsewhere = fx.root.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let ways = [
+            "Library",
+            "Library/Application Support",
+            "Library/Application Support/rpcs3",
+            "Library/Application Support/rpcs3/dev_flash",
+            "Library/Application Support/rpcs3/dev_hdd0",
+            "Library/Application Support/rpcs3/dev_hdd1",
+            "Library/Application Support/rpcs3/savestates",
+            "Library/Application Support/rpcs3/config.yml",
+            "Library/Caches",
+            "Library/Caches/rpcs3",
+        ];
+        for (n, way) in ways.iter().enumerate() {
+            if cfg!(not(target_os = "macos")) {
+                break;
+            }
+            let at = fx.root.join(format!("home-{n}"));
+            let home = fx.init(&at).unwrap();
+            let link = at.join(way);
+            fs::rename(&link, fx.root.join(format!("moved-{n}"))).unwrap_or_default();
+            symlink(&elsewhere, &link).unwrap();
+            for err in [
+                HarnessHome::open(&at).unwrap_err(),
+                fx.init(&at).unwrap_err(),
+                home.check_isolated(&fx.real).unwrap_err(),
+            ] {
+                let err = format!("{err:#}");
+                assert!(err.contains("is a link"), "{way}: {err}");
+            }
+        }
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_link_inside_a_virtual_disk_is_refused() {
+        let fx = Fixture::new();
+        for disk in ["dev_hdd0", "dev_hdd1"] {
+            let home = fx.init(&fx.root.join(disk)).unwrap();
+            let deep = home.config_dir().join(disk).join("home/00000001");
+            fs::create_dir_all(&deep).unwrap();
+            symlink(&fx.root, deep.join("savedata")).unwrap();
+            let err = format!("{:#}", home.check_isolated(&fx.real).unwrap_err());
+            assert!(err.contains("savedata is a link"), "{disk}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_vfs_config_that_could_move_the_disks_is_refused() {
+        let fx = Fixture::new();
+        let home = fx.init(&fx.root.join("home")).unwrap();
+        fs::write(home.config_dir().join("vfs.yml"), "x").unwrap();
+        let err = format!("{:#}", home.check_isolated(&fx.real).unwrap_err());
+        assert!(err.contains("vfs.yml"), "{err}");
+    }
+
+    #[test]
+    fn a_home_inside_a_work_tree_is_refused() {
+        let fx = Fixture::new();
+        let inside = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-home");
+        let err = fx.refusal(&inside);
+        assert!(err.contains("git work tree"), "{err}");
+        assert!(!inside.exists());
+        let err = format!("{:#}", HarnessHome::open(&inside).unwrap_err());
+        assert!(err.contains("git work tree"), "{err}");
+    }
+
+    #[test]
+    fn the_home_never_overlaps_what_it_only_reads() {
+        let fx = Fixture::new();
+        let err = fx.refusal(&fx.root.join("dump/home"));
+        assert!(err.contains("overlaps the dump"), "{err}");
+        let source = fx.root.join("source");
+        write(&source.join("dev_flash/x"), "x").unwrap();
+        let opts = InitOptions {
+            firmware_from: source.clone(),
+            ..fx.opts()
+        };
+        let err = format!("{:#}", init(&source.join("h"), &fx.real, &opts).unwrap_err());
+        assert!(err.contains("overlaps the firmware source"), "{err}");
+    }
+
+    #[test]
+    fn a_dump_without_a_usable_title_id_and_a_source_without_firmware_fail() {
+        let fx = Fixture::new();
+        let at = fx.root.join("home");
+        let sfo = fx.root.join("dump/PS3_GAME/PARAM.SFO");
+        for (bytes, want) in [
+            (SfoBuilder::new().utf8("CATEGORY", "DG").build(), "no TITLE_ID"),
+            (
+                SfoBuilder::disc_game("../../..x", "01.00", "01.00").build(),
+                "title id that isn't one",
+            ),
+            (b"not an sfo".to_vec(), "parsing"),
+        ] {
+            fs::write(&sfo, bytes).unwrap();
+            let err = fx.refusal(&at);
+            assert!(err.contains(want), "{want}: {err}");
+        }
+        fs::remove_file(&sfo).unwrap();
+        assert!(fx.refusal(&at).contains("PS3_GAME"));
+        make_dump(&fx.root.join("dump"), "BLES00002");
+        fs::remove_dir_all(fx.real.config.join("dev_flash")).unwrap();
+        assert!(fx.refusal(&at).contains("no dev_flash"));
+    }
+
+    #[test]
+    fn init_waits_on_the_lock_and_on_a_running_emulator() {
+        let fx = Fixture::new();
+        let home = fx.init(&fx.root.join("home")).unwrap();
+        let lock = HomeLock::acquire(home.root(), "a test").unwrap();
+        assert!(HomeLock::is_held(home.root()));
+        let err = fx.refusal(home.root());
+        assert!(
+            err.contains(&format!("pid {} (a test)", std::process::id())),
+            "{err}"
+        );
+        drop(lock);
+        assert!(!HomeLock::is_held(home.root()));
+
+        // RPCS3's own hold on its log dir, as one that outlived its harness has.
+        let buf = fs::File::create(home.cache_dir().join("RPCS3.buf")).unwrap();
+        buf.lock().unwrap();
+        let err = fx.refusal(home.root());
+        assert!(err.contains("an RPCS3 is running"), "{err}");
+        drop(buf);
+        fx.init(home.root()).unwrap();
     }
 }

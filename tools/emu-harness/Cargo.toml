@@ -27,5 +27,7 @@ skylander-rpcs3-control = { path = "../../crates/rpcs3-control" }
 
 [target.'cfg(unix)'.dev-dependencies]
 tempfile = "3"
+# The launch tests ask after a stand-in by pid.
+libc = "0.2"
 # Its PARAM.SFO builder: a test's dump is made in code.
 skylander-disc-formats = { path = "../../crates/disc-formats", features = ["test-fixtures"] }
