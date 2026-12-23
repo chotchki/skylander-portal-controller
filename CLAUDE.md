@@ -34,9 +34,10 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
   - `crates/indexer/` — walks the firmware pack, emits `Vec<Figure>` with stable SHA-256-truncated IDs.
   - `crates/disc-formats/` — pure parsers (no I/O, no `unsafe`) over the user's own Giants disc dump: the archive and object containers, figure roster, language table, texture decoder. Only `disc-reader` links it.
   - `crates/disc-reader/` — reads the user's dump, read-only: which disc it is (known-dump table), the figure roster and its portraits, into a cache outside the tree; a lib plus a dev CLI ([`README`](crates/disc-reader/README.md)). Nothing in the product calls it yet.
-  - `crates/rpcs3-control/` — `PortalDriver` trait; `IpcPortalDriver` (Phase 16 — blocking AF_UNIX to the patched RPCS3 via `uds_windows`; the **Windows production driver**), `UiaPortalDriver` (legacy Windows UI Automation; the stock-RPCS3 fallback), `MockPortalDriver` (feature `mock`; the macOS/dev driver). RPCS3 process lifecycle (`RpcsProcess`, Job-Object kill) + Win32 window handling (`SetWindowPos`) live here too.
+  - `crates/rpcs3-control/` — `PortalDriver` trait; `IpcPortalDriver` (Phase 16 — blocking AF_UNIX to the patched RPCS3 via `uds_windows`; the **Windows production driver**), `UiaPortalDriver` (legacy Windows UI Automation; the stock-RPCS3 fallback), `MockPortalDriver` (feature `mock`; the macOS/dev driver). RPCS3 process lifecycle (`RpcsProcess`, Job-Object kill; `LaunchSpec`, the Unix launch with its own HOME, env and args, for the dev harness) + Win32 window handling (`SetWindowPos`) live here too.
   - `crates/server/` — the binary: Axum + eframe + driver worker + config + logging. `dev-tools` feature on by default.
 - Separate from the workspace: `phone/` is a Leptos CSR crate that builds to WASM via trunk. Server's `tower_http::services::ServeDir` serves `phone/dist/`.
+- Dev tooling, built into nothing: [`tools/lanes/`](tools/lanes/) is the shell scripts that run an OpenSpec box as an unattended lane (the lane, its gate, a review, the landing); [`docs/dev/lanes.md`](docs/dev/lanes.md) owns it.
 - Threading: main OS thread owns eframe. Dedicated background thread hosts the tokio multi-thread runtime (Axum + driver worker).
 - Driver worker: single tokio task drains `mpsc<DriverJob>`; each load/clear runs inside `spawn_blocking`. Portal state lives in `Arc<Mutex<[SlotState; 8]>>`; changes broadcast through `broadcast::Sender<Event>`.
 - Phone is a dumb client. REST for commands (return 202), WS for state (snapshot on connect, `SlotChanged` per event).
@@ -136,8 +137,9 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   contract is pinned:
   - **Controller side / wire contract (runs in CI):** `crates/rpcs3-control/src/ipc/proto.rs`
     unit-tests the codec, and `tests/ipc_loopback.rs` runs the real
-    `IpcPortalDriver` against an in-process fake AF_UNIX server speaking the P1
-    protocol — no RPCS3 needed (Win+mac CI).
+    `IpcPortalDriver` against an in-process fake AF_UNIX server that answers every
+    verb the driver sends (P1-P8), refusals included, as the patches do — no RPCS3
+    needed (Win+mac CI).
   - **Emulator side (HTPC, `#[ignore]`d):** `tests/live_ipc.rs` (attach to a
     running instance) and `tests/live_launch.rs` (the 16.6.1 `launch_no_gui` +
     IPC-readiness + window-handle path) drive the **real patched binary** — proving

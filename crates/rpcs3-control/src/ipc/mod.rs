@@ -8,11 +8,12 @@
 //! the server already calls it inside `spawn_blocking`).
 //!
 //! **Slot model (PLAN 16.x decision):** the *emulator* owns slot numbering.
-//! `LOAD` places a figure in the emulator's first free slot and reports which
-//! one; the controller reflects that rather than dictating a position. So the
-//! trait's `load(slot, …)` slot argument is a **hint only** on this driver. The
-//! user cares about portal *contents*, not positions — the positional model the
-//! old UIA path implied is being collapsed (the phone never surfaced it).
+//! `LOAD` places a figure in the free slot that last held it (else the lowest
+//! free one) and reports which; the controller reflects that rather than
+//! dictating a position. So the trait's `load(slot, …)` slot argument is a
+//! **hint only** on this driver. The user cares about portal *contents*, not
+//! positions — the positional model the old UIA path implied is being collapsed
+//! (the phone never surfaced it).
 
 pub mod proto;
 

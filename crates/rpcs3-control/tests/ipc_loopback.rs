@@ -1,10 +1,12 @@
 //! Loopback integration test for `IpcPortalDriver` (PLAN 16.5).
 //!
 //! Spins up an **in-process fake AF_UNIX server** that speaks the patched-RPCS3
-//! P1 protocol (first-free `LOAD`, `STATUS`, `CLEAR`, plus interleaved `HB`
-//! heartbeats), points the driver at it, and asserts the connect → send → parse
-//! round-trips. No real RPCS3 needed, so unlike the `live*` suites this is **not
-//! `#[ignore]`d** — it runs in CI on Windows + macOS (both ship AF_UNIX).
+//! protocol (P1-P8, plus interleaved `HB` / `PE` pushes), points the driver at
+//! it, and asserts the connect → send → parse round-trips. The fake is the
+//! executable spec of `sky_ipc_handle` in `rpcs3-patches/`: for every verb the
+//! driver sends it answers with the emulator's reply and refusal strings. No real
+//! RPCS3 needed, so unlike the `live*` suites this is **not `#[ignore]`d** — it
+//! runs in CI on Windows + macOS (both ship AF_UNIX).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -14,14 +16,14 @@ use std::thread;
 use std::time::Duration;
 
 #[cfg(unix)]
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
-use uds_windows::UnixListener;
+use uds_windows::{UnixListener, UnixStream};
 
 use skylander_core::{SlotIndex, SlotState};
 use skylander_rpcs3_control::PortalDriver;
 use skylander_rpcs3_control::ipc::IpcPortalDriver;
-use skylander_rpcs3_control::ipc::proto::PadButton;
+use skylander_rpcs3_control::ipc::proto::{self, PadButton};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -32,17 +34,54 @@ fn unique_sock() -> PathBuf {
     std::env::temp_dir().join(format!("sky-ipc-{}-{}.sock", std::process::id(), n))
 }
 
-/// Bind a fake P1 server at `path` (synchronously, before returning, so the
-/// driver can't lose a connect race), then service connections on a detached
-/// thread. `prepend_hb` makes it emit a heartbeat line before every reply, to
-/// exercise the driver's HB-skip. Returns the bound path plus a shared log of
-/// every `LOAD` arg the server received — so a test can assert the *exact* path
-/// that reached the wire (the patched RPCS3 opens it against its own CWD, so the
-/// driver must send it absolute).
-fn spawn_fake_server_pushes(
-    prepend_hb: bool,
-    prepend_pe: bool,
-) -> (PathBuf, Arc<Mutex<Vec<String>>>) {
+/// The native window handle the fake publishes once its window exists.
+const WINDOW_HANDLE: u64 = 0x0012_0412;
+
+/// Why the next `LOAD` is refused: the emulator's refusals that a fake portal
+/// can't produce by itself.
+#[derive(Clone, Copy)]
+enum LoadRefusal {
+    /// The portal filled between the free-slot check and the load.
+    FilledAfterCheck,
+    OpenFailed,
+    ReadFailed,
+}
+
+/// A figure on the fake portal.
+struct Placed {
+    serial: u32,
+    /// The emulator keeps this file open and locked until the slot is cleared.
+    path: String,
+}
+
+/// Emulator-side state. Persists across the (one-per-op) connections the driver
+/// opens; a test flips the fields to get the refusals.
+#[derive(Default)]
+struct Emu {
+    slots: [Option<Placed>; 8],
+    /// The serial each slot last held, kept across `CLEAR`.
+    last_id: [u32; 8],
+    /// No game window yet: no handle, nothing to tile, no surface.
+    no_window: bool,
+    /// The guest has no pad connected.
+    no_pad: bool,
+    refuse_next_load: Option<LoadRefusal>,
+    /// The flip counter `STATE` reports; one more each time it's asked.
+    frames: u64,
+}
+
+/// A running fake: its socket, every `LOAD` arg it received and its state.
+struct Fake {
+    path: PathBuf,
+    loads: Arc<Mutex<Vec<String>>>,
+    emu: Arc<Mutex<Emu>>,
+}
+
+/// Bind a fake P1 server (synchronously, before returning, so the driver can't
+/// lose a connect race), then service connections on a detached thread.
+/// `prepend_hb` / `prepend_pe` push an `HB` / `PE` line before every reply, to
+/// exercise the driver's push-skip.
+fn spawn_fake(prepend_hb: bool, prepend_pe: bool) -> Fake {
     let path = unique_sock();
     let _ = std::fs::remove_file(&path); // AF_UNIX bind needs no stale file
     let listener = UnixListener::bind(&path).expect("bind fake IPC socket");
@@ -50,10 +89,9 @@ fn spawn_fake_server_pushes(
     let loads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let loads_srv = Arc::clone(&loads);
 
-    // Emulator-side portal model: serial per occupied slot, persists across the
-    // (one-per-op) connections the driver opens. Behind a Mutex so each connection
-    // can be serviced on its own thread (below).
-    let portal: Arc<Mutex<[Option<u32>; 8]>> = Arc::new(Mutex::new([None; 8]));
+    // Behind a Mutex so each connection can be serviced on its own thread (below).
+    let emu: Arc<Mutex<Emu>> = Arc::default();
+    let emu_srv = Arc::clone(&emu);
 
     thread::spawn(move || {
         for conn in listener.incoming() {
@@ -65,7 +103,7 @@ fn spawn_fake_server_pushes(
             // on `load_clear_status_roundtrip`. Per-connection threads accept + reply
             // immediately regardless of any lingering connection.
             let loads_conn = Arc::clone(&loads_srv);
-            let portal_conn = Arc::clone(&portal);
+            let emu_conn = Arc::clone(&emu_srv);
             thread::spawn(move || {
                 let mut writer = stream.try_clone().expect("clone fake conn");
                 let mut reader = BufReader::new(stream);
@@ -76,17 +114,11 @@ fn spawn_fake_server_pushes(
                         Ok(0) | Err(_) => break, // client closed after its one op
                         Ok(_) => {}
                     }
-                    let cmd = line.trim_end_matches(['\r', '\n']);
-                    if cmd.is_empty() {
-                        continue;
-                    }
+                    let cmd = line.trim_end_matches(['\r', '\n', ' ']);
                     if let Some(arg) = cmd.strip_prefix("LOAD ") {
                         loads_conn.lock().unwrap().push(arg.to_string());
                     }
-                    let reply = {
-                        let mut p = portal_conn.lock().unwrap();
-                        handle(cmd, &mut p)
-                    };
+                    let reply = handle(cmd, &mut emu_conn.lock().unwrap());
                     if prepend_hb {
                         let _ = writer.write_all(b"HB status=running frames=1 progr=8/8 seg=0/0\n");
                     }
@@ -102,12 +134,26 @@ fn spawn_fake_server_pushes(
         }
     });
 
-    (path, loads)
+    Fake { path, loads, emu }
 }
 
-/// Back-compat shim: a fake server with no `PE` pushes (most tests use this).
+/// A fake with no `PE` pushes, for the tests that leave its state alone.
 fn spawn_fake_server(prepend_hb: bool) -> (PathBuf, Arc<Mutex<Vec<String>>>) {
-    spawn_fake_server_pushes(prepend_hb, false)
+    let fake = spawn_fake(prepend_hb, false);
+    (fake.path, fake.loads)
+}
+
+/// Send one raw line and return the reply, for requests the typed driver can't
+/// make.
+fn ask(sock: &Path, line: &str) -> String {
+    let mut stream = UnixStream::connect(sock).expect("connect fake");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream.write_all(format!("{line}\n").as_bytes()).unwrap();
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).unwrap();
+    reply.trim_end().to_string()
 }
 
 /// Bind a server that, on each connection, immediately writes the given push
@@ -139,71 +185,141 @@ fn spawn_pushing_server(lines: &'static [&'static str]) -> PathBuf {
     path
 }
 
-/// Minimal P1 server command handler over the fake portal.
-fn handle(cmd: &str, portal: &mut [Option<u32>; 8]) -> String {
+/// C's `atoi`, which the emulator parses numbers with: leading digits, else 0.
+fn atoi(s: &str) -> i64 {
+    let s = s.trim_start();
+    let (sign, digits) = match s.strip_prefix('-') {
+        Some(rest) => (-1, rest),
+        None => (1, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    sign * digits[..end].parse::<i64>().unwrap_or(0)
+}
+
+/// The names `sky_resolve_pad_button` knows, spelled out here rather than taken
+/// from `PadButton` so the two can disagree.
+const PAD_NAMES: [&str; 12] = [
+    "CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "L1", "R1", "START", "SELECT", "UP", "DOWN", "LEFT",
+    "RIGHT",
+];
+
+/// `sky_ipc_handle` over the fake emulator: same verbs, same checks in the same
+/// order, same reply strings.
+fn handle(cmd: &str, emu: &mut Emu) -> String {
     let (verb, arg) = cmd.split_once(' ').unwrap_or((cmd, ""));
     match verb {
         "PING" => "PONG\n".to_string(),
+        "STATE" => {
+            emu.frames += 1;
+            format!(
+                "OK status=running frames={} progr=8/8 seg=4/4\n",
+                emu.frames
+            )
+        }
+        // `%llX` of the handle, 0 until there's a window.
+        "WINDOW" => {
+            let handle = if emu.no_window { 0 } else { WINDOW_HANDLE };
+            format!("OK handle={handle:X}\n")
+        }
         "STATUS" => {
             let mut s = String::from("OK");
-            for (i, slot) in portal.iter().enumerate() {
+            for (i, slot) in emu.slots.iter().enumerate() {
                 match slot {
-                    Some(serial) => s.push_str(&format!(" {i}:{serial:08X}")),
+                    Some(p) => s.push_str(&format!(" {i}:{:08X}", p.serial)),
                     None => s.push_str(&format!(" {i}:empty")),
                 }
             }
             s.push('\n');
             s
         }
-        "LOAD" => match portal.iter().position(Option::is_none) {
-            // first-free, exactly like the real load_skylander
-            Some(i) => {
-                let serial = arg
-                    .bytes()
-                    .fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b)));
-                portal[i] = Some(serial);
-                format!("OK slot={i}\n")
+        "LOAD" => {
+            if emu.slots.iter().all(Option::is_some) {
+                return "ERR portal_full\n".to_string();
             }
-            None => "ERR portal_full\n".to_string(),
-        },
-        "CLEAR" => match arg.trim().parse::<usize>() {
-            Ok(n) if n < 8 => {
-                if portal[n].take().is_some() {
-                    "OK\n".to_string()
-                } else {
-                    "ERR not_loaded\n".to_string()
+            // A placed figure's file is open and locked, so the same path can't
+            // be placed twice.
+            if arg.is_empty() || emu.slots.iter().flatten().any(|p| p.path == arg) {
+                return "ERR open_failed\n".to_string();
+            }
+            match emu.refuse_next_load.take() {
+                Some(LoadRefusal::OpenFailed) => return "ERR open_failed\n".to_string(),
+                Some(LoadRefusal::ReadFailed) => return "ERR read_failed\n".to_string(),
+                Some(LoadRefusal::FilledAfterCheck) => return "ERR portal_full\n".to_string(),
+                None => {}
+            }
+            let serial = arg
+                .bytes()
+                .fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b)));
+            // Like `load_skylander`: the free slot that last held this figure,
+            // else the lowest free one.
+            let free = |i: &usize| emu.slots[*i].is_none();
+            let i = (0..8)
+                .filter(free)
+                .find(|i| emu.last_id[*i] == serial)
+                .or_else(|| (0..8).find(free))
+                .expect("a free slot, checked above");
+            emu.slots[i] = Some(Placed {
+                serial,
+                path: arg.to_string(),
+            });
+            emu.last_id[i] = serial;
+            format!("OK slot={i}\n")
+        }
+        "CLEAR" => {
+            let slot = if arg.is_empty() { -1 } else { atoi(arg) };
+            match usize::try_from(slot) {
+                Ok(n) if n < 8 => {
+                    if emu.slots[n].take().is_some() {
+                        "OK\n".to_string()
+                    } else {
+                        "ERR not_loaded\n".to_string()
+                    }
                 }
-            }
-            _ => "ERR bad_slot\n".to_string(),
-        },
-        "RECONNECT" => "OK\n".to_string(),
-        // P6: the real emulator presses+holds+releases the pad; the fake just
-        // validates the wire shape ("BUTTON_PRESS <NAME> <MS>") and acks.
-        "BUTTON_PRESS" => {
-            let mut parts = arg.split_whitespace();
-            match (
-                parts.next(),
-                parts.next().and_then(|m| m.parse::<u32>().ok()),
-            ) {
-                (Some(name), Some(_ms)) if !name.is_empty() => "OK\n".to_string(),
-                _ => "ERR bad_args\n".to_string(),
+                _ => "ERR bad_slot\n".to_string(),
             }
         }
-        // P8: the real emulator publishes its CAMetalLayer's CAContextID (decimal)
-        // and the surface's native size in points; the fake replies with a fixed
-        // non-zero id + size (the launcher scales the hosted layer with it).
+        "RECONNECT" => "OK\n".to_string(),
+        // P6: "BUTTON_PRESS <NAME> <MS>"; a missing duration is 120. The real
+        // emulator holds the button that long before it answers.
+        "BUTTON_PRESS" => {
+            let (name, ms) = match arg.split_once(' ') {
+                Some((name, ms)) => (name, atoi(ms)),
+                None => (arg, 120),
+            };
+            let refusal = if !PAD_NAMES.contains(&name) {
+                "ERR unknown_button\n"
+            } else if !(1..=5000).contains(&ms) {
+                "ERR bad_duration\n"
+            } else if emu.no_pad {
+                "ERR pad_not_ready\n"
+            } else {
+                "OK\n"
+            };
+            refusal.to_string()
+        }
+        // P8: the CAMetalLayer's CAContextID (decimal) and the surface's size in
+        // points; `context=0` with no size until it's published.
+        "SURFACE" if emu.no_window => "OK context=0\n".to_string(),
         "SURFACE" => "OK context=456586159 size=1280x720\n".to_string(),
-        // P7: the real emulator re-frames its game window; the fake validates the wire
-        // shape ("WINDOW_SET <x> <y> <w> <h>", w/h >= the emulator minimum) and acks.
+        // P7: "WINDOW_SET <x> <y> <w> <h>"; the geometry is checked before the
+        // window is.
         "WINDOW_SET" => {
             let mut parts = arg.split_whitespace();
             match (
                 parts.next().and_then(|v| v.parse::<i32>().ok()),
                 parts.next().and_then(|v| v.parse::<i32>().ok()),
-                parts.next().and_then(|v| v.parse::<u32>().ok()),
-                parts.next().and_then(|v| v.parse::<u32>().ok()),
+                parts.next().and_then(|v| v.parse::<i32>().ok()),
+                parts.next().and_then(|v| v.parse::<i32>().ok()),
             ) {
-                (Some(_x), Some(_y), Some(w), Some(h)) if w >= 160 && h >= 90 => "OK\n".to_string(),
+                (Some(_x), Some(_y), Some(w), Some(h)) if w >= 160 && h >= 90 => {
+                    if emu.no_window {
+                        "ERR no_window\n".to_string()
+                    } else {
+                        "OK\n".to_string()
+                    }
+                }
                 _ => "ERR invalid_geometry\n".to_string(),
             }
         }
@@ -217,6 +333,8 @@ fn press_button_round_trips() {
     let d = IpcPortalDriver::with_path(&sock);
     d.press_button(PadButton::Cross, 120)
         .expect("BUTTON_PRESS CROSS 120 should ack OK");
+
+    let _ = std::fs::remove_file(&sock);
 }
 
 #[test]
@@ -225,6 +343,8 @@ fn window_set_round_trips() {
     let d = IpcPortalDriver::with_path(&sock);
     d.window_set(0, 24, 1280, 720)
         .expect("WINDOW_SET 0 24 1280 720 should ack OK");
+
+    let _ = std::fs::remove_file(&sock);
 }
 
 #[test]
@@ -240,6 +360,8 @@ fn surface_round_trips() {
     let gs = d.game_surface().unwrap().expect("non-zero id → Some");
     assert_eq!(gs.context_id, 456_586_159);
     assert_eq!((gs.width, gs.height), (1280, 720));
+
+    let _ = std::fs::remove_file(&sock);
 }
 
 #[test]
@@ -377,7 +499,7 @@ fn portal_events_are_skipped_before_reply() {
     // A `PE` portal-event push (P4) interleaved before a reply must be skipped by
     // the driver's roundtrip exactly like an `HB` — otherwise a live run
     // mis-parses the push as the command's answer. Push BOTH before every reply.
-    let (sock, _loads) = spawn_fake_server_pushes(true, true);
+    let sock = spawn_fake(true, true).path;
     let d = IpcPortalDriver::with_path(&sock);
 
     d.ping().expect("HB+PE pushes before PONG must be skipped");
@@ -406,7 +528,7 @@ fn watch_events_surfaces_portal_events() {
         "HB status=running frames=10 progr=8/8 seg=0/0",
         "PE cmd=activate",
         "PE cmd=status",
-        "PE cmd=query block=0",
+        "PE cmd=query",
     ];
     let sock = spawn_pushing_server(PUSHES);
     let d = IpcPortalDriver::with_path(&sock);
@@ -428,4 +550,189 @@ fn watch_events_surfaces_portal_events() {
     );
 
     let _ = std::fs::remove_file(&sock);
+}
+
+fn slot(n: u8) -> SlotIndex {
+    SlotIndex::new(n).unwrap()
+}
+
+#[test]
+fn state_reads_the_reply_not_the_heartbeat() {
+    // `HB` carries the same fields as a `STATE` reply, so only the prefix tells
+    // them apart. The fake's heartbeat says frames=1.
+    let fake = spawn_fake(true, false);
+    fake.emu.lock().unwrap().frames = 500;
+    let d = IpcPortalDriver::with_path(&fake.path);
+
+    let first = d.read_state().unwrap();
+    assert_eq!(first.status, "running");
+    assert_eq!(first.frames, 501);
+    assert_eq!((first.progr_done, first.progr_total), (8, 8));
+    assert_eq!((first.seg_done, first.seg_total), (4, 4));
+    assert!(first.is_playable());
+    // The trait method is what the server's boot wait and freeze detector poll.
+    let second = d.emu_state().unwrap().expect("IPC reports state");
+    assert_eq!(second.frames, 502);
+
+    let _ = std::fs::remove_file(&fake.path);
+}
+
+#[test]
+fn window_handle_round_trips() {
+    let fake = spawn_fake(false, false);
+    let d = IpcPortalDriver::with_path(&fake.path);
+    assert_eq!(d.window_handle().unwrap(), WINDOW_HANDLE);
+    assert_eq!(d.game_window_handle().unwrap(), Some(WINDOW_HANDLE));
+
+    let _ = std::fs::remove_file(&fake.path);
+}
+
+#[test]
+fn before_the_window_exists() {
+    let fake = spawn_fake(false, false);
+    fake.emu.lock().unwrap().no_window = true;
+    let d = IpcPortalDriver::with_path(&fake.path);
+
+    assert_eq!(d.game_window_handle().unwrap(), None);
+    assert_eq!(d.game_surface().unwrap(), None);
+    let err = d.window_set(0, 24, 1280, 720).unwrap_err().to_string();
+    assert!(err.contains("no_window"), "got: {err}");
+
+    let _ = std::fs::remove_file(&fake.path);
+}
+
+#[test]
+fn window_set_below_the_minimum_is_refused() {
+    let fake = spawn_fake(false, false);
+    let d = IpcPortalDriver::with_path(&fake.path);
+    d.window_set(0, 0, 160, 90).expect("the minimum itself");
+    for (w, h) in [(159, 90), (160, 89)] {
+        let err = d.window_set(0, 0, w, h).unwrap_err().to_string();
+        assert!(err.contains("invalid_geometry"), "{w}x{h} got: {err}");
+    }
+
+    let _ = std::fs::remove_file(&fake.path);
+}
+
+#[test]
+fn every_pad_button_is_one_the_emulator_knows() {
+    use PadButton::*;
+    let (sock, _loads) = spawn_fake_server(false);
+    let d = IpcPortalDriver::with_path(&sock);
+    for button in [
+        Cross, Circle, Square, Triangle, Start, Select, Up, Down, Left, Right, L1, R1,
+    ] {
+        d.press_button(button, 120)
+            .unwrap_or_else(|e| panic!("{button:?}: {e}"));
+    }
+
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[test]
+fn button_press_refusals() {
+    let fake = spawn_fake(false, false);
+    let d = IpcPortalDriver::with_path(&fake.path);
+    let refused = |ms| {
+        d.press_button(PadButton::Cross, ms)
+            .unwrap_err()
+            .to_string()
+    };
+
+    d.press_button(PadButton::Cross, 1).expect("shortest press");
+    d.press_button(PadButton::Cross, 5000)
+        .expect("longest press");
+    for ms in [0, 5001] {
+        let err = refused(ms);
+        assert!(err.contains("bad_duration"), "{ms} ms got: {err}");
+    }
+
+    fake.emu.lock().unwrap().no_pad = true;
+    let err = refused(120);
+    assert!(err.contains("pad_not_ready"), "got: {err}");
+
+    // `PadButton` can't name an unknown button, so this one goes raw. The name
+    // is checked first.
+    let reply = ask(&fake.path, "BUTTON_PRESS L2 0");
+    assert_eq!(reply, "ERR unknown_button");
+    let err = proto::parse_ok(&reply).unwrap_err().to_string();
+    assert!(err.contains("unknown_button"), "got: {err}");
+
+    let _ = std::fs::remove_file(&fake.path);
+}
+
+#[test]
+fn refused_load_leaves_the_portal_as_it_was() {
+    let fake = spawn_fake(false, false);
+    let d = IpcPortalDriver::with_path(&fake.path);
+    let path = PathBuf::from("/pack/Fire/Spyro.sky");
+
+    for (refusal, reason) in [
+        // `portal_full` with all eight slots free.
+        (LoadRefusal::FilledAfterCheck, "portal_full"),
+        (LoadRefusal::OpenFailed, "open_failed"),
+        (LoadRefusal::ReadFailed, "read_failed"),
+    ] {
+        fake.emu.lock().unwrap().refuse_next_load = Some(refusal);
+        let err = d.load(slot(0), &path).unwrap_err().to_string();
+        assert!(err.contains(reason), "got: {err}");
+        assert!(
+            d.read_slots()
+                .unwrap()
+                .iter()
+                .all(|s| matches!(s, SlotState::Empty))
+        );
+    }
+    d.load(slot(0), &path).expect("the refusal was one-off");
+
+    let _ = std::fs::remove_file(&fake.path);
+}
+
+#[test]
+fn a_figure_already_on_the_portal_is_refused() {
+    let fake = spawn_fake(false, false);
+    let d = IpcPortalDriver::with_path(&fake.path);
+    let path = PathBuf::from("/pack/Fire/Spyro.sky");
+    d.load(slot(0), &path).unwrap();
+
+    let err = d.load(slot(1), &path).unwrap_err().to_string();
+    assert!(err.contains("open_failed"), "got: {err}");
+    let slots = d.read_slots().unwrap();
+    assert!(
+        matches!(&slots[0], SlotState::Loaded { display_name, .. } if display_name == "Spyro"),
+        "got {:?}",
+        slots[0]
+    );
+    assert!(slots[1..].iter().all(|s| matches!(s, SlotState::Empty)));
+
+    // Clearing the slot releases the file.
+    d.clear(slot(0)).unwrap();
+    d.load(slot(1), &path).expect("free to load again");
+
+    let _ = std::fs::remove_file(&fake.path);
+}
+
+#[test]
+fn a_returning_figure_gets_its_old_slot_back() {
+    let fake = spawn_fake(false, false);
+    let d = IpcPortalDriver::with_path(&fake.path);
+    let first = PathBuf::from("/pack/Spyro.sky");
+    let second = PathBuf::from("/pack/Eruptor.sky");
+    d.load(slot(0), &first).unwrap();
+    d.load(slot(0), &second).unwrap();
+    d.clear(slot(0)).unwrap();
+    d.clear(slot(1)).unwrap();
+
+    // Slot 0 is free and lower, but the emulator puts it back in slot 1; the
+    // driver has to name the slot from the reply.
+    d.load(slot(0), &second).unwrap();
+    let slots = d.read_slots().unwrap();
+    assert!(matches!(slots[0], SlotState::Empty));
+    assert!(
+        matches!(&slots[1], SlotState::Loaded { display_name, .. } if display_name == "Eruptor"),
+        "got {:?}",
+        slots[1]
+    );
+
+    let _ = std::fs::remove_file(&fake.path);
 }

@@ -430,6 +430,21 @@ mod tests {
         let paths: Vec<&str> = portraits.iter().map(|p| p.path.as_str()).collect();
         assert_eq!(paths, named);
         assert_eq!(paths.len(), 24);
+        // Each figure gets its own sprite's image: the builder fills a
+        // sprite's pixels with its place in its set.
+        for (id, place) in [
+            ("000000-0000", 0),
+            ("000000-0402", 0),
+            ("000064-0200", 1),
+            ("000070-0000", 5),
+            ("0000d0-0000", 1),
+            ("0000d0-0402", 0),
+            ("00021e-0000", 5),
+        ] {
+            let path = format!("{PORTRAIT_DIR}/{id}.png");
+            let p = portraits.iter().find(|p| p.path == path).unwrap();
+            assert_eq!(p.texture.levels, [vec![place; 16]], "{id}");
+        }
         for p in &portraits {
             let bytes = png(p).unwrap();
             let mut reader = ::png::Decoder::new(std::io::Cursor::new(&bytes))
