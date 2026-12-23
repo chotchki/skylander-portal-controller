@@ -80,7 +80,7 @@ It prints `<path> flip=<n>`. The socket opens before the renderer, so `emulator 
 target/debug/emu-harness state
 ```
 
-It prints `status=<s> frames=<n> progr=<done>/<total> seg=<done>/<total>`, the product's `STATE`. A running game's counter moves on between your two commands, so aim well past `<n>`; paused, it holds.
+It prints `status=<s> frames=<n> progr=<done>/<total> seg=<done>/<total>`, the product's `STATE`. A running game's counter moves on between your two commands, so aim well past `<n>`; paused, it holds. `frames=0` right after a boot means no renderer yet, and `pause-at` answers `no_renderer` until there is one.
 
 **7. End.** Ctrl-D (or Ctrl-C) in the first shell. It prints `ended (Graceful); the real RPCS3 folders: <n> entries, unchanged`. The session's dir under `HARNESS_OUT_DIR` (`<title id>-<time>-<pid>-<n>/`) holds `identity.txt`, the shot, `RPCS3.log` and `real-folders.txt`.
 
