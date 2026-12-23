@@ -17,6 +17,14 @@ the Mac session that did the 16.1.1 spike does not resume. Strategy + rationale:
 > `rpcs3-patches/README.md` (and the `vendor/rpcs3` gitlink it mirrors). It has moved
 > three times since this doc was written: `c11979d` -> `09d602fd5` -> `accfecd2d`
 > (2026-09-20). Build the gitlink, not a SHA quoted in prose.
+>
+> **Moved again 2026-12-22, to `717274790b`** (the `c11979d` above is where it stood
+> then). The toolchain versions below are old too: for the current pin take
+> `QT_VER`, `QT_DATE`, `LLVM_VER` and `VULKAN_VER` from the Windows job's env in
+> [`rpcs3-patched.yml`](../../.github/workflows/rpcs3-patched.yml) (Qt 6.12.1, LLVM
+> 23.1.6, Vulkan 1.4.341.1 at this pin). The HTPC recipe hasn't been run at this
+> pin, and how the bump went is in
+> [`rpcs3-patches/README.md`](../../rpcs3-patches/README.md#rebase-onto-a-newer-upstream-commit-bumping-the-pin).
 
 ## State as of this handoff
 

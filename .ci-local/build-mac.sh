@@ -317,6 +317,6 @@ fi
 if [ "$build_rc" -ne 0 ]; then
   echo "==> note: build reported rc=$build_rc — almost certainly the macdeployqt"
   echo "    codesign post-step on a brew dylib. The binary is present and ad-hoc"
-  echo "    signed; fine for local dev/test. Distribution signing is a TODO."
+  echo "    signed; fine for local dev/test. The release signs its own in CI."
 fi
 echo "==> done: $BIN"
