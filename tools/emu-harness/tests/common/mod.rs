@@ -16,7 +16,10 @@ use skylander_emu_harness::home::{self, HarnessHome, InitOptions, RealRpcs3};
 use skylander_emu_harness::session::BootOptions;
 
 /// Listens on the socket the harness gave it, as P1's listener does, and stays.
-pub const SERVE: &str = r#"exec nc -lkU "$SKYLANDER_IPC_PATH""#;
+/// Without the test's stdin: `nc` sends what it reads there to its client, and
+/// dies of SIGPIPE when that was a readiness probe, already gone (a git hook's
+/// stdin holds the refs being pushed).
+pub const SERVE: &str = r#"exec nc -lkU "$SKYLANDER_IPC_PATH" < /dev/null"#;
 
 /// The strings a stand-in is told from a stock RPCS3 by, as a comment in it.
 pub const MARKERS: &str = "# SKYLANDER_IPC_PATH SKYLANDER_SURFACE_2X SKYLANDER_HARNESS \

@@ -5,8 +5,9 @@
 
 mod common;
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -109,6 +110,35 @@ fn a_boot_runs_the_emulator_in_the_home_hidden_and_ends_clean() {
     }
     let report = std::fs::read_to_string(out.join("real-folders.txt")).unwrap();
     assert!(report.ends_with("entries, unchanged\n"), "{report}");
+}
+
+/// The pre-push hook runs these tests with the refs being pushed on stdin.
+#[test]
+fn the_stand_in_outlives_its_probes_whatever_is_on_stdin() {
+    let tmp = tempfile::tempdir().unwrap();
+    for n in 0..5 {
+        let socket = tmp.path().join(format!("{n}.sock"));
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", SERVE])
+            .env("SKYLANDER_IPC_PATH", &socket)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The handle is dropped here, so the line is followed by EOF.
+        let wrote = child.stdin.take().unwrap().write_all(b"a line\n");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while UnixStream::connect(&socket).is_err() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let exited = child.try_wait().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(exited.is_none(), "probe {n} ended it: {exited:?}");
+        assert!(socket.exists(), "it never listened");
+        // It may close its stdin before the line is written.
+        assert!(wrote.is_ok() || wrote.is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe));
+    }
 }
 
 #[test]
