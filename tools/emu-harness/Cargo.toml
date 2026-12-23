@@ -10,11 +10,22 @@ license.workspace = true
 # the workspace's default-members. It's Unix code; on Windows the lib is empty,
 # hence every dependency sits under cfg(unix).
 
+[[bin]]
+name = "emu-harness"
+path = "src/main.rs"
+
 [target.'cfg(unix)'.dependencies]
 anyhow = { workspace = true }
+# PARAM.SFO, which says which game the dump a home is given holds.
+skylander-disc-formats = { path = "../../crates/disc-formats" }
+sha2 = { workspace = true }
+# The CLI's signal handlers: an interrupted `boot` still ends its session.
+libc = "0.2"
 # The push-line predicates of P1's line protocol. The harness's own verbs live
 # here and not there: the shipped crate never names a verb a shipped emulator refuses.
 skylander-rpcs3-control = { path = "../../crates/rpcs3-control" }
 
 [target.'cfg(unix)'.dev-dependencies]
 tempfile = "3"
+# Its PARAM.SFO builder: a test's dump is made in code.
+skylander-disc-formats = { path = "../../crates/disc-formats", features = ["test-fixtures"] }

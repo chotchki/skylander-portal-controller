@@ -15,10 +15,12 @@ use std::thread;
 use std::time::Duration;
 
 use skylander_emu_harness::client::Client;
+use skylander_emu_harness::control::Control;
 use skylander_emu_harness::verbs::{Refusal, Reply, ReplyError, Verb};
 use skylander_rpcs3_control::ipc::IpcPortalDriver;
 
-const SHOT: &[u8] = b"made-up screenshot bytes\n";
+/// Ends as a PNG does, which is what says a shot is whole.
+const SHOT: &[u8] = b"made-up screenshot bytes\n\0\0\0\0IEND\xae\x42\x60\x82";
 const STATE_BYTES: &[u8] = b"made-up savestate bytes\n";
 const CAPTURE: &[u8] = b"made-up capture bytes\n";
 
@@ -50,6 +52,10 @@ struct Emu {
     shot_pending: bool,
     /// Off: no present ever takes a screenshot request.
     presents: bool,
+    /// How many `RECONNECT`s came.
+    reconnects: u32,
+    /// On: `SAVESTATE` answers `OK` and the emulator turns it down in its log.
+    turns_saves_down: bool,
     /// The emulator's data folder.
     dir: PathBuf,
 }
@@ -130,6 +136,9 @@ impl Emu {
             "SAVESTATE" => {
                 if self.status == Status::Stopped {
                     "ERR not_running".into()
+                } else if self.turns_saves_down {
+                    self.write("logs", "RPCS3.log", b"E SYS: Failed to savestate: made up\n");
+                    "OK".into()
                 } else {
                     self.write(
                         "savestates/FAKE00000",
@@ -166,6 +175,10 @@ impl Emu {
                 self.frames
             );
         }
+        if cmd == "RECONNECT" {
+            self.reconnects += 1;
+            return "OK".into();
+        }
         match self.gate.then(|| self.harness(cmd, arg)).flatten() {
             Some(reply) => reply,
             None => "ERR unknown_cmd".into(),
@@ -192,6 +205,8 @@ impl Fake {
             capture_asked: false,
             shot_pending: false,
             presents: true,
+            reconnects: 0,
+            turns_saves_down: false,
             dir: dir.path().to_path_buf(),
         }));
         let socket = dir.path().join("ipc.sock");
@@ -223,6 +238,14 @@ impl Fake {
 
     fn written(&self, path: &str) -> Vec<u8> {
         std::fs::read(self.dir.path().join(path)).unwrap()
+    }
+
+    fn control(&self) -> Control {
+        Control::new(
+            &self.socket,
+            self.dir.path(),
+            &self.dir.path().join("logs/RPCS3.log"),
+        )
     }
 
     /// The product's own driver, on the same socket.
@@ -458,4 +481,53 @@ fn a_connection_that_only_pushes_fails() {
     let client = Client::new(&socket).with_timeout(Duration::from_millis(300));
     let error = format!("{:#}", client.send(Verb::Resume).unwrap_err());
     assert!(error.contains("only pushes"), "{error}");
+}
+
+const STEP: Duration = Duration::from_secs(5);
+
+#[test]
+fn the_pause_step_lands_on_its_flip_or_says_it_went_by() {
+    let fake = Fake::start(true);
+    let control = fake.control();
+    assert_eq!(control.pause_at(105, STEP).unwrap().frames, 105);
+    // At a pause: the next target goes in, then the run is resumed.
+    assert_eq!(control.pause_at(108, STEP).unwrap().frames, 108);
+
+    let fake = Fake::start(true);
+    let jumping = Arc::clone(&fake.emu);
+    thread::spawn(move || {
+        while jumping.lock().unwrap().pause_at == 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        jumping.lock().unwrap().frames = 200;
+    });
+    let err = fake.control().pause_at(103, STEP).unwrap_err().to_string();
+    assert!(err.contains("went by"), "{err}");
+}
+
+#[test]
+fn the_shot_and_the_state_steps_copy_what_the_emulator_wrote() {
+    let fake = Fake::start(true);
+    let out = tempfile::tempdir().unwrap();
+    let control = fake.control();
+    let shot = control.screenshot(out.path(), STEP).unwrap();
+    assert_eq!(shot.flip, 100);
+    assert_eq!(shot.path, out.path().canonicalize().unwrap().join("FAKE00000_screenshot_1.png"));
+    assert_eq!(std::fs::read(&shot.path).unwrap(), SHOT);
+
+    let saved = control.savestate(out.path(), STEP).unwrap();
+    assert_eq!(std::fs::read(&saved.path).unwrap(), STATE_BYTES);
+    assert_eq!(saved.rebooted.frames, 2);
+    assert_eq!(fake.emu.lock().unwrap().reconnects, 1);
+}
+
+#[test]
+fn a_savestate_the_emulator_turns_down_says_so_at_once() {
+    let fake = Fake::start(true);
+    fake.set(|e| e.turns_saves_down = true);
+    let out = tempfile::tempdir().unwrap();
+    let start = std::time::Instant::now();
+    let err = fake.control().savestate(out.path(), STEP).unwrap_err().to_string();
+    assert!(err.contains("turned the savestate down"), "{err}");
+    assert!(start.elapsed() < STEP, "waited out the stall instead");
 }
