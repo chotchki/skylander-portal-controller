@@ -531,14 +531,17 @@ fn a_fatal_error_ends_the_emulator_and_leaves_nothing() {
     );
     assert!(!run.status.success());
     assert!(said.contains("the emulator exited"), "it stalled instead");
-    // H3 writes both, on stderr without its name.
-    let on_stderr = |l: &str| l.starts_with("RPCS3: Verification failed");
-    assert!(said.lines().any(on_stderr), "nothing on stderr");
     let log = std::fs::read(live.home.log()).unwrap();
-    assert!(
-        String::from_utf8_lossy(&log).contains("Harness: fatal error, exiting"),
-        "H3 didn't take it"
-    );
+    let log = String::from_utf8_lossy(&log);
+    // Whatever killed it, H3 has it in both places. It isn't always the state:
+    // a refused CoreMIDI client got there first once (openspec AZ.123).
+    let why = log
+        .lines()
+        .find_map(|l| l.split_once("Harness: fatal error, exiting: "))
+        .expect("H3 didn't take it")
+        .1;
+    let on_stderr = format!("RPCS3: {why}");
+    assert!(said.lines().any(|l| l == on_stderr), "not on stderr: {why}");
     // Whoever outlived it has lost its parent. Another lane may have started the
     // same binary by now; that one still has its own.
     let left = Command::new("/usr/bin/pgrep")
