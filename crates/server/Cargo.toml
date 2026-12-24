@@ -167,6 +167,8 @@ tokio = { workspace = true, features = ["test-util"] }
 # (e.g. dev_log handler) to drive a router without spinning up a server.
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# A real WebSocket client, the version axum already builds, to answer the pings.
+tokio-tungstenite = "0.24"
 # (egui_glow + glow promoted to runtime deps above for the production
 # vortex shader; spike uses the same crates.)
 

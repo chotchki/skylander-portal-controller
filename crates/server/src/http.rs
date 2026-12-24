@@ -1,6 +1,7 @@
 //! HTTP + WebSocket routes.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -2088,6 +2089,18 @@ async fn link_cut() {
     std::future::pending().await
 }
 
+/// How often a socket is pinged. A browser answers a protocol ping by itself,
+/// so the phone needs no code for it. Long enough for a phone on weak Wi-Fi to
+/// get a resent packet through before the next one, and no cost on a LAN with
+/// two sockets.
+pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Pings in a row that nothing came back for before the socket counts as
+/// closed: 30 to 40 s of silence. One lost packet or a late answer never does
+/// it. Erring short costs little, since a ghost's figures stay on the portal
+/// and its token takes the seat back.
+pub(crate) const MAX_UNANSWERED_PINGS: u32 = 3;
+
 /// Generic over the socket so the tests can act between two handshake
 /// messages; production only ever passes axum's `WebSocket`.
 async fn handle_ws<S>(socket: S, state: Arc<AppState>, query: WsQuery)
@@ -2240,6 +2253,27 @@ where
         }
     }
 
+    // A phone that goes away without closing (battery, out of range) sends
+    // nothing back, and no send here fails for minutes. Kept apart from the
+    // writer, which may be stuck sending to that very phone.
+    let unanswered = AtomicU32::new(0);
+    let ping_due = tokio::sync::Notify::new();
+    let heartbeat = async {
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
+        // A stalled runtime must not make up for lost ticks in a burst, which
+        // would count pings no phone had time to answer.
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if unanswered.load(Ordering::Relaxed) >= MAX_UNANSWERED_PINGS {
+                break;
+            }
+            unanswered.fetch_add(1, Ordering::Relaxed);
+            ping_due.notify_one();
+        }
+    };
+
     // Writer — forward broadcast events to the socket. No server-side
     // filtering: each client gets every event, and client-side JS filters
     // session-targeted variants (`ProfileChanged`, `TakenOver`) by
@@ -2247,7 +2281,16 @@ where
     // overhead is negligible.
     let writer = async {
         loop {
-            let delivered = match rx.recv().await {
+            let received = tokio::select! {
+                evt = rx.recv() => evt,
+                () = ping_due.notified() => {
+                    if sender.send(Message::Ping(Vec::new())).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let delivered = match received {
                 Ok(evt) => send_event(&mut sender, &evt).await,
                 // Events are gone for good, so say where things stand instead.
                 // What is still queued follows and repeats or predates that,
@@ -2268,12 +2311,13 @@ where
     };
 
     // Reader — no inbound commands yet (REST covers those); just watch
-    // for close.
+    // for close, and hear the pongs. Anything at all means the phone is there.
     let reader = async {
         while let Some(Ok(msg)) = receiver.next().await {
             if matches!(msg, Message::Close(_)) {
                 break;
             }
+            unanswered.store(0, Ordering::Relaxed);
         }
     };
 
@@ -2282,6 +2326,11 @@ where
     let replaced = tokio::select! {
         () = writer => false,
         () = reader => false,
+        // Gone quiet: the same end as a closed socket.
+        () = heartbeat => {
+            info!(session_id = sid.0, "phone stopped answering pings");
+            false
+        }
         () = link_cut() => false,
         () = connection.replaced() => true,
     };
@@ -3477,6 +3526,8 @@ mod ws_handshake_tests {
         waker: Option<std::task::Waker>,
         /// The code of the close frame the server sent.
         closed_with: Option<u16>,
+        /// Protocol pings the server sent.
+        pings: u32,
     }
 
     impl Stream for FakeSocket {
@@ -3510,6 +3561,7 @@ mod ws_handshake_tests {
                 Message::Close(Some(frame)) => {
                     self.link.lock().expect("link").closed_with = Some(frame.code);
                 }
+                Message::Ping(_) => self.link.lock().expect("link").pings += 1,
                 _ => {}
             }
             Ok(())
@@ -5477,6 +5529,261 @@ mod ws_handshake_tests {
                 !rest.iter().any(|e| matches!(e, Event::ResumePrompt { .. })),
                 "by token: {by_token}: {rest:?}"
             );
+        }
+    }
+
+    /// The clock of a heartbeat test: paused, and read from the moment the
+    /// phone's socket settled. It stands [`Clock::LATE`] past each whole
+    /// second, since a timer rounded up to the next millisecond would
+    /// otherwise wait out a whole step. Under 5 ms, past which `Delay` moves
+    /// the ticks after a late one.
+    struct Clock(tokio::time::Instant);
+
+    impl Clock {
+        const LATE: Duration = Duration::from_millis(3);
+
+        async fn start() -> Self {
+            let clock = Self(tokio::time::Instant::now());
+            tokio::time::advance(Self::LATE).await;
+            clock
+        }
+
+        /// Runs the clock on to `secs` after the start a second at a time, so
+        /// each tick fires when it is due and every task has its turn.
+        async fn at(&self, secs: u64) {
+            let due = self.0 + Duration::from_secs(secs) + Self::LATE;
+            loop {
+                for _ in 0..32 {
+                    tokio::task::yield_now().await;
+                }
+                let left = due.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                tokio::time::advance(left.min(Duration::from_secs(1))).await;
+            }
+        }
+    }
+
+    /// A phone with `profile` unlocked (the database is made before the clock
+    /// stops) on a socket that says nothing unless the test does.
+    async fn quiet_seat(state: &Arc<AppState>, profile: bool) -> (Seat, Clock) {
+        let pid = match profile {
+            true => Some(
+                state
+                    .profiles
+                    .create("Ash", "1234", "#ff0000")
+                    .await
+                    .expect("profile"),
+            ),
+            false => None,
+        };
+        tokio::time::pause();
+        let mut kid = seat(state, None).await;
+        state
+            .sessions
+            .set_profile(SessionId(kid.sid), pid.clone())
+            .await;
+        kid.profile = pid;
+        wait_until(|| async { state.events.receiver_count() > 0 }).await;
+        let clock = Clock::start().await;
+        (kid, clock)
+    }
+
+    fn pings(phone: &Phone) -> u32 {
+        phone.link.lock().expect("link").pings
+    }
+
+    fn pong(phone: &Phone) {
+        phone
+            ._to_server
+            .send(Message::Pong(Vec::new()))
+            .expect("socket open");
+    }
+
+    /// The numbers, held as the phone lives them.
+    #[test]
+    fn a_quiet_phone_is_given_half_a_minute() {
+        assert_eq!(PING_INTERVAL, Duration::from_secs(10));
+        assert_eq!(MAX_UNANSWERED_PINGS, 3);
+    }
+
+    /// Three pings go unanswered, each with its whole interval, and then the
+    /// socket is closed like any other: ghost if it holds a profile, gone if
+    /// not.
+    #[tokio::test]
+    async fn a_socket_that_answers_nothing_is_ghosted_after_three_pings() {
+        for profile in [true, false] {
+            for stuck in [false, true] {
+                let state = app_state().await;
+                let (mut kid, clock) = quiet_seat(&state, profile).await;
+                if stuck {
+                    // Mid-send, so no ping can even leave.
+                    kid.phone.stall(&state).await;
+                }
+
+                clock.at(39).await;
+                assert_eq!(pings(&kid.phone), if stuck { 0 } else { 3 });
+                assert!(!kid.phone.task.is_finished(), "gone early: {stuck}");
+                assert!(!is_ghost(&state, kid.sid).await);
+
+                clock.at(41).await;
+                ended(&mut kid.phone.task).await;
+                assert_eq!(state.events.receiver_count(), 0);
+                if profile {
+                    assert_eq!(seated(&state).await, [kid.sid]);
+                    assert!(is_ghost(&state, kid.sid).await, "stuck: {stuck}");
+                } else {
+                    assert!(seated(&state).await.is_empty(), "stuck: {stuck}");
+                }
+                // The next round's database.
+                tokio::time::resume();
+            }
+        }
+    }
+
+    /// Pings are protocol frames: a phone sees no event, however long it
+    /// listens.
+    #[tokio::test]
+    async fn a_ping_is_not_an_event() {
+        let state = app_state().await;
+        let (mut kid, clock) = quiet_seat(&state, false).await;
+        while kid.phone.from_server.try_recv().is_ok() {}
+        for round in 1..=5 {
+            clock.at(round * 10).await;
+            assert_eq!(pings(&kid.phone), round as u32);
+            pong(&kid.phone);
+        }
+        assert!(kid.phone.from_server.try_recv().is_err());
+    }
+
+    /// Weak Wi-Fi, or a browser slow to wake: two pings lost and the third
+    /// answered just before the next, over and over, keeps the seat.
+    #[tokio::test]
+    async fn an_answer_late_but_in_time_keeps_the_seat() {
+        let state = app_state().await;
+        let (mut kid, clock) = quiet_seat(&state, true).await;
+        for round in 0..4 {
+            // Pings at +10, +20 and +30 of the round; the answer at +39.
+            clock.at(round * 30 + 39).await;
+            assert!(!kid.phone.task.is_finished(), "round {round}");
+            assert!(!is_ghost(&state, kid.sid).await, "round {round}");
+            pong(&kid.phone);
+            clock.at(round * 30 + 39).await;
+        }
+        assert_eq!(pings(&kid.phone), 12);
+
+        // And then no more.
+        clock.at(3 * 30 + 39 + 41).await;
+        ended(&mut kid.phone.task).await;
+        assert!(is_ghost(&state, kid.sid).await);
+    }
+
+    /// The kid's phone died in a pocket and a third one joins: the quiet seat is
+    /// already a ghost, so its figures leave the portal.
+    #[tokio::test]
+    async fn a_third_phone_clears_the_figures_of_one_that_went_quiet() {
+        let mut state = app_state().await;
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        let (mut gone, clock) = quiet_seat(&state, true).await;
+        state.portal.lock().await[0] = SlotState::Loaded {
+            figure_id: None,
+            display_name: "Eruptor".into(),
+            placed_by: gone.profile.clone(),
+        };
+        clock.at(41).await;
+        ended(&mut gone.phone.task).await;
+        tokio::time::resume();
+
+        let _sibling = seat(&state, None).await;
+        let _third = seat(&state, None).await;
+
+        assert!(!seated(&state).await.contains(&gone.sid));
+        assert!(matches!(
+            jobs.try_recv(),
+            Ok(crate::state::DriverJob::ClearSlot { slot }) if slot.as_u8() == 0
+        ));
+    }
+
+    /// A ghosted phone that wakes gets its seat, its profile and no PIN.
+    #[tokio::test]
+    async fn a_phone_ghosted_for_quiet_comes_back_to_its_seat() {
+        let state = app_state().await;
+        let (mut kid, clock) = quiet_seat(&state, true).await;
+        clock.at(41).await;
+        ended(&mut kid.phone.task).await;
+        tokio::time::resume();
+
+        let mut back = Phone::come_back(&state, Some(&kid.token), kid.profile.as_deref());
+        let all = back.handshake().await;
+
+        assert_eq!(welcome(&all), (kid.sid, kid.token.clone()));
+        assert_eq!(profile_in(&all), kid.profile);
+        assert!(!is_ghost(&state, kid.sid).await);
+    }
+
+    /// Over a real socket, where the pongs are the client library's own, as a
+    /// browser's are: one that reads keeps its seat, one that stops reading
+    /// (the phone that is gone) loses it.
+    #[tokio::test]
+    async fn a_real_client_that_reads_answers_and_one_that_does_not_is_dropped() {
+        for reads in [true, false] {
+            let state = app_state().await;
+            let app = router(state.clone(), Default::default());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+                .await
+                .expect("connect");
+            // Welcome, portal, profile.
+            for _ in 0..3 {
+                futures_util::StreamExt::next(&mut client)
+                    .await
+                    .expect("open")
+                    .expect("frame");
+            }
+            wait_until(|| async { state.events.receiver_count() > 0 }).await;
+            tokio::time::pause();
+
+            let heard = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let count = heard.clone();
+            let _phone = if reads {
+                tokio::spawn(async move {
+                    while let Some(Ok(frame)) = futures_util::StreamExt::next(&mut client).await {
+                        if frame.is_ping() {
+                            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                })
+            } else {
+                // Held open, never read.
+                tokio::spawn(async move {
+                    let _client = client;
+                    std::future::pending::<()>().await
+                })
+            };
+
+            // Kept busy so the clock moves only by hand, with turns enough
+            // for the sockets to carry each ping and its answer.
+            for _second in 0..90 {
+                tokio::time::advance(Duration::from_secs(1)).await;
+                for _ in 0..400 {
+                    tokio::task::yield_now().await;
+                }
+            }
+
+            let seats = state.sessions.all_ids().await.len();
+            if reads {
+                assert!(heard.load(std::sync::atomic::Ordering::SeqCst) >= 6);
+                assert_eq!(seats, 1, "a phone that answers was dropped");
+            } else {
+                assert_eq!(seats, 0, "a phone that is gone kept its seat");
+            }
+            tokio::time::resume();
         }
     }
 
