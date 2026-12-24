@@ -324,8 +324,9 @@ jobs:
           tools/check-macos-bundle.sh "$APP" || { echo "::error::rpcs3.app needs something outside itself (FAULT lines above)"; exit 1; }
           # build-mac.sh only WARNS on launch failure — hard-gate a DOA artifact.
           # KMP_DUPLICATE_LIB_OK works around the dual-libomp abort (UnixRpcsProcess
-          # ::spawn sets it at runtime too). --version exits before GUI/Vulkan init,
-          # so this says nothing about a game (no Vulkan driver is bundled, AY.100).
+          # ::spawn sets it at runtime too). --version does ask Vulkan for its devices
+          # and exits 0 with none, so passing says nothing about a game: the bundle
+          # check above is what holds the Vulkan driver (AY.100).
           sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "/opt/homebrew") (subpath "/usr/local"))' \
             /usr/bin/env KMP_DUPLICATE_LIB_OK=TRUE "$APP/Contents/MacOS/rpcs3" --headless --version \
             || { echo "::error::rpcs3 --version failed without Homebrew"; exit 1; }
