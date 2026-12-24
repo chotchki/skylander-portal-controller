@@ -165,10 +165,15 @@ pub fn log_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// The folder every working copy is under. Not created here.
+pub fn working_root() -> Result<PathBuf> {
+    Ok(resolve_runtime_dir()?.join("working"))
+}
+
 /// Directory holding per-profile working copies of `.sky` files. Shaped as
 /// `<runtime_root>/working/<profile_id>/`. PLAN 3.11.1. Lazy-creates.
 pub fn working_copy_dir(profile_id: &str) -> Result<PathBuf> {
-    let dir = resolve_runtime_dir()?.join("working").join(profile_id);
+    let dir = working_root()?.join(profile_id);
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("create working-copy dir {}", dir.display()))?;
     Ok(dir)

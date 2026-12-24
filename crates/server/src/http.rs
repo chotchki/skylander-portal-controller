@@ -753,7 +753,7 @@ async fn reset_slot(
     };
 
     // Refused before the slot is touched.
-    if let Err(e) = crate::working_copies::fresh_source(&state.library, &figure) {
+    if let Err(e) = crate::working_copies::reset_source(&state.library, &profile_id, &figure) {
         return no_copy(e);
     }
 
@@ -5464,6 +5464,38 @@ mod shared_id_tests {
         let edited = std::fs::read(room.working_copy()).unwrap();
         // The header block (the serial is what tells the two apart) is untouched.
         assert!(edited[..16] == room.second[..16], "STATS forked the first");
+    }
+
+    /// What STATS saved is what the phone reads back, demo or not: a demo's
+    /// files are in a folder of their own.
+    #[tokio::test]
+    async fn stats_reads_the_file_it_edits() {
+        for demo in [false, true] {
+            let mut room = Room::empty("stats_read").await;
+            let state = Arc::get_mut(&mut room.state).expect("the state is the room's alone");
+            let library = Arc::get_mut(&mut state.library).expect("the library is the room's");
+            library.blanks = &[Category::Figure];
+            library.demo = demo;
+            let figure = library.figures[0].clone();
+            let stats = format!("/api/profiles/{}/figures/{ID}/stats", room.profile);
+            assert_eq!(
+                room.send("GET", &stats, "").await.0,
+                StatusCode::NOT_FOUND,
+                "demo {demo}"
+            );
+            let edit = format!("/api/profiles/{}/figures/{ID}/edit", room.profile);
+            let (status, _) = room.send("POST", &edit, r#"{"level":5,"gold":777}"#).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "demo {demo}");
+            let (status, said) = room.send("GET", &stats, "").await;
+            assert_eq!(status, StatusCode::OK, "demo {demo}");
+            let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+            assert_eq!(said["gold"], 777, "demo {demo}");
+            let file =
+                crate::working_copies::copy_path(&room.state.library, &room.profile, &figure)
+                    .unwrap();
+            assert_eq!(file == room.working_copy(), !demo);
+            std::fs::remove_file(file).unwrap();
+        }
     }
 
     #[tokio::test]

@@ -56,6 +56,10 @@ pub struct Library {
     /// The kinds a new file is made for when the pack holds no file
     /// ([`crate::working_copies::blank_kinds`]).
     pub blanks: &'static [Category],
+    /// The mock driver's library. It makes kinds no game has been seen to
+    /// take, so what it makes is kept apart from the profiles' own files
+    /// ([`crate::working_copies::copy_path`]).
+    pub demo: bool,
 }
 
 /// Every toy of the catalogue, in name order: the order the pack's index had,
@@ -86,17 +90,17 @@ fn catalogue() -> Result<Vec<Figure>> {
 /// The catalogue, marked with what the pack at `pack_root` holds. An empty
 /// path is no pack.
 pub fn load(pack_root: &Path, driver: DriverKind) -> Result<Library> {
-    let blanks = blank_kinds(driver);
-    let mut figures = catalogue()?;
-    let mut pack = Pack::default();
+    let mut library = Library {
+        figures: catalogue()?,
+        pack: Pack::default(),
+        blanks: blank_kinds(driver),
+        demo: driver == DriverKind::Mock,
+    };
     if pack_root.as_os_str().is_empty() {
         info!("no firmware pack configured: every figure's first file has to be made");
-        return Ok(Library {
-            figures,
-            pack,
-            blanks,
-        });
+        return Ok(library);
     }
+    let Library { figures, pack, .. } = &mut library;
 
     // The name of the file that holds each id: of two, the last in name order.
     let mut held_names = HashMap::new();
@@ -104,14 +108,14 @@ pub fn load(pack_root: &Path, driver: DriverKind) -> Result<Library> {
         held_names.insert(f.id.clone(), f.canonical_name);
         pack.files.insert(f.id, f.sky_path);
     }
-    for f in &mut figures {
+    for f in figures.iter_mut() {
         f.in_pack = pack.files.contains_key(&f.id);
     }
 
     let unknown = pack
         .files
         .keys()
-        .filter(|id| figure_by_id(&figures, id).is_none())
+        .filter(|id| figure_by_id(figures, id).is_none())
         .count();
     if unknown > 0 {
         warn!(
@@ -136,11 +140,7 @@ pub fn load(pack_root: &Path, driver: DriverKind) -> Result<Library> {
         of = figures.len(),
         "read the firmware pack"
     );
-    Ok(Library {
-        figures,
-        pack,
-        blanks,
-    })
+    Ok(library)
 }
 
 #[cfg(test)]

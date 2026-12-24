@@ -10,6 +10,10 @@
 //! configured pack holds the figure; else a new, never-played one, for a kind
 //! a game is known to take ([`blank_kinds`]); else there is none and the phone
 //! is told why.
+//!
+//! The mock driver makes every kind, so what IT makes is kept in
+//! `working/_demo/<profile_id>/`: a real emulator never sees those files, and
+//! they never stand in front of a pack's.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -26,6 +30,9 @@ use crate::paths;
 /// The folder a session with no profile unlocked plays from. No profile's id
 /// (a ULID) can be it.
 pub const LOCKED_HOLDER: &str = "_locked";
+
+/// The folder demo mode's made files are in, a folder a holder.
+const DEMO: &str = "_demo";
 
 /// The kinds a game has been seen to take a made figure of. OpenSpec BA.4 and
 /// BA.12 add one in the commit that measured it; none has been yet.
@@ -104,15 +111,41 @@ pub fn unavailable(figure: &Figure) -> String {
         Category::Other => "figures of this sort",
     };
     format!(
-        "{} can't be placed yet: new {kind} haven't been tested in a game, and this \
-         computer has no saved copy of this one.",
+        "{} can't be placed yet: new {kind} haven't been tested in a game, and you \
+         have no saved copy of this one.",
         figure.canonical_name
     )
 }
 
+/// The sentence RESET is refused with: the figure has a file, and nothing to
+/// start it over from.
+fn cannot_start_over(figure: &Figure) -> String {
+    format!(
+        "{} can't be started over: this computer has no new copy of it. Nothing was changed.",
+        figure.canonical_name
+    )
+}
+
+/// `holder`'s file for the figure, whether or not it is there yet. A demo's
+/// made file is its own; a file from before, or the pack's, is the profile's.
+pub fn copy_path(library: &Library, holder: &str, figure: &Figure) -> Result<PathBuf> {
+    let working = paths::working_root()?;
+    let name = format!("{}.sky", figure.id.0);
+    let own = working.join(holder).join(&name);
+    if library.demo && library.pack.file(&figure.id).is_none() && !is_there(&own)? {
+        return Ok(working.join(DEMO).join(holder).join(name));
+    }
+    Ok(own)
+}
+
+/// An error here isn't a missing file, and must not be written over.
+fn is_there(path: &Path) -> Result<bool> {
+    path.try_exists().context("look for the working copy")
+}
+
 /// The ids `holder` already has a file for.
 pub fn held_ids(holder: &str) -> Result<HashSet<String>> {
-    let dir = paths::resolve_runtime_dir()?.join("working").join(holder);
+    let dir = paths::working_root()?.join(holder);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
@@ -134,9 +167,8 @@ pub fn resolve_load_path(
     holder: &str,
     figure: &Figure,
 ) -> Result<(PathBuf, FirstCopy), NoCopy> {
-    let working = paths::working_copy_path(holder, &figure.id.0)?;
-    // An error here isn't a missing file, and must not be written over.
-    if working.try_exists().context("look for the working copy")? {
+    let working = copy_path(library, holder, figure)?;
+    if is_there(&working)? {
         debug!(
             profile = %holder,
             figure = %figure.id.0,
@@ -148,6 +180,25 @@ pub fn resolve_load_path(
     Ok((working, from))
 }
 
+/// Where RESET would start the figure's file over from, or the refusal. A demo
+/// doesn't replace a profile's own file with one it made.
+pub fn reset_source(
+    library: &Library,
+    holder: &str,
+    figure: &Figure,
+) -> Result<(PathBuf, FirstCopy), NoCopy> {
+    let working = copy_path(library, holder, figure)?;
+    let held = is_there(&working)?;
+    let demos = paths::working_root()?.join(DEMO);
+    match fresh_source(library, figure) {
+        Ok(FirstCopy::Made) if held && library.demo && !working.starts_with(demos) => {
+            Err(NoCopy::Unavailable(cannot_start_over(figure)))
+        }
+        Err(NoCopy::Unavailable(_)) if held => Err(NoCopy::Unavailable(cannot_start_over(figure))),
+        from => Ok((working, from?)),
+    }
+}
+
 /// Start the working copy over, destroying its progress: from the pack while
 /// it holds the figure, else a new one. Used by the reset-to-fresh flow
 /// (PLAN 3.11.3); the caller confirms with the user. A figure with nothing to
@@ -157,7 +208,7 @@ pub fn reset_to_fresh(
     holder: &str,
     figure: &Figure,
 ) -> Result<(PathBuf, FirstCopy), NoCopy> {
-    let working = paths::working_copy_path(holder, &figure.id.0)?;
+    let (working, _) = reset_source(library, holder, figure)?;
     let from = start_copy(library, holder, figure, &working)?;
     Ok((working, from))
 }
@@ -236,7 +287,7 @@ mod tests {
         }
     }
 
-    /// A library of one figure, its pack file holding `body` when there is one.
+    /// A real emulator's library of one figure, its pack file holding `body` when there is one.
     fn library(
         tmp: &TempDir,
         id: &str,
@@ -259,9 +310,8 @@ mod tests {
         blank_figure(14, variant, BlankSerial::emulator_creator(14, variant))
     }
 
-    // These tests rely on `paths::working_copy_path` returning a path under
-    // `./dev-data/working/...` (dev mode). Each uses a holder of its own, gone
-    // when the test ends.
+    // These tests write under `./dev-data/working/...` (dev mode). Each uses a
+    // holder of its own, gone when the test ends.
 
     struct Holder(&'static str);
 
@@ -274,6 +324,8 @@ mod tests {
 
         fn remove(&self) {
             let _ = std::fs::remove_dir_all(paths::working_copy_dir(self.0).unwrap());
+            let demos = paths::working_root().unwrap().join(DEMO);
+            let _ = std::fs::remove_dir_all(demos.join(self.0));
         }
     }
 
@@ -408,11 +460,76 @@ mod tests {
         let holder = Holder::new("test_first_reset_kept");
         let wc = paths::working_copy_path(holder.0, "reset_kept").unwrap();
         std::fs::write(&wc, b"progress").unwrap();
+        let Err(NoCopy::Unavailable(why)) = reset_to_fresh(&lib, holder.0, &fig) else {
+            panic!("not refused");
+        };
+        // It has a saved copy and can be placed: the other sentence is wrong.
+        assert!(why.starts_with("Gill Grunt can't be started over"), "{why}");
+        assert_eq!(std::fs::read(&wc).unwrap(), b"progress");
+    }
+
+    /// Demo mode shares the runtime folder with the real emulator: a file it
+    /// made of an unmeasured kind must not turn up on a game's portal later,
+    /// nor stand in front of the pack's file.
+    #[test]
+    fn what_the_mock_made_never_reaches_a_real_emulator() {
+        let tmp = TempDir::new().unwrap();
+        let holder = Holder::new("test_first_demo");
+        let (mut demo, fig) = library(&tmp, "demo", None, blank_kinds(DriverKind::Mock));
+        demo.demo = true;
+        let (made, from) = resolve_load_path(&demo, holder.0, &fig).unwrap();
+        assert_eq!(from, FirstCopy::Made);
+        // Demo mode finds it again.
+        assert_eq!(
+            resolve_load_path(&demo, holder.0, &fig).unwrap(),
+            (made, FirstCopy::Kept)
+        );
+
+        let (real, fig) = library(&tmp, "demo", None, blank_kinds(DriverKind::Ipc));
         assert!(matches!(
-            reset_to_fresh(&lib, holder.0, &fig),
+            resolve_load_path(&real, holder.0, &fig),
             Err(NoCopy::Unavailable(_))
         ));
-        assert_eq!(std::fs::read(&wc).unwrap(), b"progress");
+        assert!(held_ids(holder.0).unwrap().is_empty());
+
+        let (packed, fig) = library(&tmp, "demo", Some(b"pack"), blank_kinds(DriverKind::Ipc));
+        let (path, from) = resolve_load_path(&packed, holder.0, &fig).unwrap();
+        assert_eq!(from, FirstCopy::FromPack);
+        assert_eq!(std::fs::read(path).unwrap(), b"pack");
+    }
+
+    /// Demo mode on an install that has been played: the profile's file is the
+    /// one used, and RESET doesn't put a made one in its place.
+    #[test]
+    fn a_demo_leaves_a_played_file_to_the_game() {
+        let tmp = TempDir::new().unwrap();
+        let holder = Holder::new("test_first_demo_played");
+        let (mut demo, fig) = library(&tmp, "played", None, EVERY_KIND);
+        demo.demo = true;
+        let own = paths::working_copy_path(holder.0, "played").unwrap();
+        std::fs::write(&own, b"progress").unwrap();
+        assert_eq!(
+            resolve_load_path(&demo, holder.0, &fig).unwrap(),
+            (own.clone(), FirstCopy::Kept)
+        );
+        assert!(matches!(
+            reset_to_fresh(&demo, holder.0, &fig),
+            Err(NoCopy::Unavailable(_))
+        ));
+        assert_eq!(std::fs::read(&own).unwrap(), b"progress");
+    }
+
+    #[test]
+    fn a_demo_starts_its_own_file_over() {
+        let tmp = TempDir::new().unwrap();
+        let holder = Holder::new("test_first_demo_reset");
+        let (mut demo, fig) = library(&tmp, "demo_reset", None, EVERY_KIND);
+        demo.demo = true;
+        let (path, _) = resolve_load_path(&demo, holder.0, &fig).unwrap();
+        std::fs::write(&path, b"edited").unwrap();
+        let again = reset_to_fresh(&demo, holder.0, &fig).unwrap();
+        assert_eq!(again, (path.clone(), FirstCopy::Made));
+        assert_eq!(std::fs::read(&path).unwrap(), new_blank());
     }
 
     #[test]
