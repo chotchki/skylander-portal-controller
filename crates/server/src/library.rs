@@ -457,6 +457,31 @@ mod tests {
         }
     }
 
+    /// With both toys' files in the pack, the id opens the later name and
+    /// its own file.
+    #[test]
+    fn a_pack_with_both_of_a_pair_keeps_the_toy_with_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Skylanders Swapforce").join("Water");
+        std::fs::create_dir_all(&folder).unwrap();
+        let variant = TagVariant::new(0x2805);
+        for (serial, name) in ["Anchors Away Gill Grunt", "Tidal Wave Gill Grunt"]
+            .iter()
+            .enumerate()
+        {
+            let file = blank_figure(14, variant, BlankSerial([serial as u8; 4]));
+            std::fs::write(folder.join(format!("{name}.sky")), file).unwrap();
+        }
+        let library = load(dir.path(), DriverKind::Mock).unwrap();
+        let id = FigureId::new("00000e-0805");
+        let opens = figure_by_id(&library.figures, &id).unwrap();
+        assert_eq!(opens.canonical_name, "Tidal Wave Gill Grunt");
+        assert_eq!(
+            library.pack.file(&id),
+            Some(folder.join("Tidal Wave Gill Grunt.sky").as_path())
+        );
+    }
+
     /// Run by hand against a real pack; only its names and ids are read.
     #[test]
     #[ignore = "requires SKYLANDER_PACK_ROOT env var pointing at a firmware pack"]
