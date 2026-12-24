@@ -283,6 +283,7 @@ fn main() -> Result<()> {
                 let driver_for_poller = driver.clone();
                 let driver_tx = spawn_driver_worker(
                     driver,
+                    driver_kind,
                     portal_for_task.clone(),
                     events_for_task.clone(),
                     profile_store.clone(),

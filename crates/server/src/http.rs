@@ -4145,6 +4145,7 @@ mod ws_handshake_tests {
             );
             let worker = crate::state::spawn_driver_worker(
                 Arc::new(driver),
+                crate::config::DriverKind::Ipc,
                 state.portal.clone(),
                 state.events.clone(),
                 state.profiles.clone(),
@@ -4596,9 +4597,6 @@ mod ws_handshake_tests {
         ));
     }
 
-    // On Windows the mock takes the real-spawn arm (see the BootDirect test
-    // in `state`).
-    #[cfg(not(windows))]
     #[tokio::test]
     async fn a_game_launched_from_the_crash_screen_is_on_the_tv() {
         let mut state = app_state().await;
@@ -4606,6 +4604,7 @@ mod ws_handshake_tests {
         let inner = Arc::get_mut(&mut state).expect("sole owner");
         inner.driver_tx = crate::state::spawn_driver_worker(
             Arc::new(skylander_rpcs3_control::MockPortalDriver::new()),
+            crate::config::DriverKind::Mock,
             inner.portal.clone(),
             inner.events.clone(),
             inner.profiles.clone(),
