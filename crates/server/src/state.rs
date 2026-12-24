@@ -55,7 +55,7 @@ pub struct AppState {
     pub rpcs3_exe: PathBuf,
     /// RPCS3's data/config root (installed firmware + `config/games.yml` + the
     /// per-game `config/custom_configs/`). May live apart from `rpcs3_exe` under
-    /// the Phase-16 bundled-binary model. Used to read `games.yml` at startup and
+    /// the Phase-16 bundled-binary model. Holds the `games.yml` each look reads, and is
     /// passed to RPCS3 launches as `RPCS3_CONFIG_DIR` — including the on-demand
     /// settings GUI (PLAN 16.9.3), which persists per-game Custom Configurations
     /// here for the `--no-gui` boots to consume.
