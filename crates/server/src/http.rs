@@ -22,6 +22,8 @@ use tracing::{debug, info, warn};
 use skylander_core::InstalledGame;
 
 use crate::firmware::{self, Firmware};
+use crate::holder::{Holder, ProfileId};
+use crate::phone_words::{self, Failed};
 use crate::profiles::{LockoutCheck, MAX_PROFILES, PublicProfile, RegistrationOutcome, SessionId};
 use crate::rpcs3_config::{ConfigLayout, FOLDER_MISSING_AT_LAUNCH};
 use crate::state::{AppState, Booter, DriverJob};
@@ -391,13 +393,13 @@ async fn list_figures(
 
     // A figure with no file to start one from is listed with the reason,
     // unless this holder already has its file.
-    let holder = profile_id
-        .as_deref()
-        .unwrap_or(crate::working_copies::LOCKED_HOLDER);
-    let held = crate::working_copies::held_ids(holder).unwrap_or_else(|e| {
-        warn!("held_ids({holder}): {e:#}");
-        Default::default()
-    });
+    let held = match Holder::of(profile_id.as_deref()) {
+        Some(holder) => crate::working_copies::held_ids(&holder).unwrap_or_else(|e| {
+            warn!("held_ids({holder}): {e:#}");
+            Default::default()
+        }),
+        None => Default::default(),
+    };
 
     // Filter to figures compatible with the running game. When no game
     // is running (current_game is None) we return everything — that's
@@ -617,8 +619,8 @@ fn is_valid_ps3_serial(s: &str) -> bool {
     if s.len() != 9 {
         return false;
     }
-    let prefix = &s[..4];
-    if !matches!(prefix, "BLUS" | "BLES" | "BCUS" | "BCES") {
+    // `get`: a slice panics when byte 4 falls inside a character.
+    if !matches!(s.get(..4), Some("BLUS" | "BLES" | "BCUS" | "BCES")) {
         return false;
     }
     s[4..].chars().all(|c| c.is_ascii_digit())
@@ -665,12 +667,16 @@ async fn load_slot(
     // The file the driver gets is always a working copy (PLAN 3.11.2), so
     // progress persists and the game never writes to the pack. A session with
     // no profile unlocked plays from a folder of its own.
-    let holder = placed_by
-        .as_deref()
-        .unwrap_or(crate::working_copies::LOCKED_HOLDER);
-    let path = match crate::working_copies::resolve_load_path(&state.library, holder, &figure) {
+    let Some(holder) = Holder::of(placed_by.as_deref()) else {
+        warn!(profile = ?placed_by, "load refused: the session holds no profile id");
+        return refused(StatusCode::FORBIDDEN, NOT_YOUR_PROFILE);
+    };
+    let path = match crate::working_copies::resolve_load_path(&state.library, &holder, &figure) {
         Ok((path, _)) => path,
-        Err(e) => return no_copy(e),
+        Err(e) => {
+            let figure = figure.canonical_name.clone();
+            return no_copy(e, Failed::SetUp { figure });
+        }
     };
 
     // Bump figure_usage.last_used_at. Best-effort — we don't fail the load
@@ -753,9 +759,17 @@ async fn reset_slot(
         return (StatusCode::FORBIDDEN, "unlock a profile first").into_response();
     };
 
+    let Some(holder) = ProfileId::parse(&profile_id).map(Holder::Profile) else {
+        warn!(profile = ?profile_id, "reset refused: the session holds no profile id");
+        return refused(StatusCode::FORBIDDEN, NOT_YOUR_PROFILE);
+    };
+
     // Refused before the slot is touched.
-    if let Err(e) = crate::working_copies::reset_source(&state.library, &profile_id, &figure) {
-        return no_copy(e);
+    let doing = Failed::Reset {
+        figure: figure.canonical_name.clone(),
+    };
+    if let Err(e) = crate::working_copies::reset_source(&state.library, &holder, &figure) {
+        return no_copy(e, doing);
     }
 
     // Back pressure: reject if the slot is already mid-transition.
@@ -777,7 +791,7 @@ async fn reset_slot(
 
     // Start the working copy over. If this fails the driver never gets
     // called: the slot goes back as it was and the phone gets a toast.
-    let path = match crate::working_copies::reset_to_fresh(&state.library, &profile_id, &figure) {
+    let path = match crate::working_copies::reset_to_fresh(&state.library, &holder, &figure) {
         Ok((path, _)) => path,
         Err(e) => {
             state.portal.lock().await[slot.as_usize()] = before.clone();
@@ -785,10 +799,11 @@ async fn reset_slot(
                 slot,
                 state: before,
             });
-            let _ = state.events.send(skylander_core::Event::Error {
-                message: "Reset failed.".into(),
-            });
-            return no_copy(e);
+            // Every phone saw the slot go to loading and back.
+            if let crate::working_copies::NoCopy::Failed(why) = &e {
+                phone_words::toast(&state.events, &doing, why);
+            }
+            return no_copy(e, doing);
         }
     };
 
@@ -805,20 +820,43 @@ async fn reset_slot(
     (StatusCode::ACCEPTED, "queued").into_response()
 }
 
+/// What a phone is told when it names a profile it hasn't unlocked.
+const NOT_YOUR_PROFILE: &str = "Unlock that profile on this phone first.";
+
+/// The folder a route that names a profile may act on: the calling session's
+/// own unlocked profile and no other. A name that is no id is refused before
+/// the session is asked.
+#[cfg(feature = "sky-stats")]
+// The error is the reply itself, sent at once.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn own_profile(
+    state: &AppState,
+    session: SessionId,
+    named: &str,
+) -> Result<Holder, Response> {
+    let Some(id) = ProfileId::parse(named) else {
+        warn!(profile = ?named, "refused: not a profile id");
+        return Err(refused(StatusCode::BAD_REQUEST, NOT_YOUR_PROFILE));
+    };
+    if state.sessions.profile_of(session).await.as_deref() != Some(id.as_str()) {
+        warn!(
+            profile = id.as_str(),
+            "refused: not the caller's unlocked profile"
+        );
+        return Err(refused(StatusCode::FORBIDDEN, NOT_YOUR_PROFILE));
+    }
+    Ok(Holder::Profile(id))
+}
+
 /// The reply for a figure with no file: its sentence, for the phone to show,
 /// or for a failure nothing that names a path.
-pub(crate) fn no_copy(why: crate::working_copies::NoCopy) -> Response {
+pub(crate) fn no_copy(why: crate::working_copies::NoCopy, doing: Failed) -> Response {
     match why {
         crate::working_copies::NoCopy::Unavailable(message) => {
             refused(StatusCode::CONFLICT, message)
         }
         crate::working_copies::NoCopy::Failed(e) => {
-            warn!("working copy: {e:#}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "couldn't set up this figure",
-            )
-                .into_response()
+            phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &doing, &e)
         }
     }
 }
@@ -1901,12 +1939,7 @@ async fn open_rpcs3_settings(
     let proc = match launched {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => {
-            warn!("open RPCS3 settings: launch failed: {e}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("couldn't launch RPCS3: {e}"),
-            )
-                .into_response();
+            return phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &Failed::Settings, &e);
         }
         Err(e) => {
             warn!("open RPCS3 settings: launch task panicked: {e}");
@@ -2206,11 +2239,7 @@ where
             }
             RegistrationOutcome::RejectedByCooldown { retry_after } => {
                 let secs = retry_after.as_secs_f32().ceil() as u64;
-                let evt = Event::Error {
-                    message: format!(
-                        "Portal is full and a takeover just happened. Try again in {secs}s."
-                    ),
-                };
+                let evt = phone_words::cooling_down(secs);
                 if let Ok(j) = serde_json::to_string(&evt) {
                     let _ = sender.send(Message::Text(j)).await;
                 }
@@ -2399,13 +2428,22 @@ where
 
 // ============================================================ profile routes
 
+/// A profile route's own refusal (a PIN, name or colour it won't take) is a
+/// sentence of ours and the phone's to show; anything else is the database's.
+fn profiles_failed(e: &anyhow::Error) -> Response {
+    match e.downcast_ref::<crate::profiles::Invalid>() {
+        Some(invalid) => refused(StatusCode::BAD_REQUEST, invalid.0),
+        None => phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &Failed::Profiles, e),
+    }
+}
+
 async fn list_profiles(State(state): State<Arc<AppState>>) -> Response {
     match state.profiles.list().await {
         Ok(rows) => {
             let public: Vec<PublicProfile> = rows.iter().map(PublicProfile::from).collect();
             axum::Json(public).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2439,7 +2477,7 @@ async fn create_profile(
                 .into_response();
         }
         Ok(_) => {}
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     }
 
     match state
@@ -2456,7 +2494,7 @@ async fn create_profile(
             })),
         )
             .into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2479,7 +2517,7 @@ async fn delete_profile(
     match state.profiles.delete(&id).await {
         Ok(true) => (StatusCode::OK, "deleted").into_response(),
         Ok(false) => (StatusCode::NOT_FOUND, "no such profile").into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2512,7 +2550,7 @@ async fn unlock_profile(
 
     let ok = match state.profiles.verify_pin(&id, &body.pin).await {
         Ok(v) => v,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     };
 
     if !ok {
@@ -2535,7 +2573,7 @@ async fn unlock_profile(
     let row = match state.profiles.get(&id).await {
         Ok(Some(r)) => r,
         Ok(None) => return (StatusCode::NOT_FOUND, "no such profile").into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     };
 
     // Bind the unlocked profile to this specific WS session. Other phones
@@ -2638,7 +2676,7 @@ async fn clear_resume(
         Ok(()) => (StatusCode::OK, "cleared").into_response(),
         Err(e) => {
             warn!("clear_portal_layout({id}): {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+            profiles_failed(&e)
         }
     }
 }
@@ -2668,7 +2706,7 @@ async fn reset_pin(
     };
     match state.profiles.reset_pin(&id, &body.new_pin).await {
         Ok(()) => (StatusCode::OK, "updated").into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2701,7 +2739,7 @@ async fn set_kaos_enabled(
     match state.profiles.set_kaos_enabled(&id, body.enabled).await {
         Ok(true) => {}
         Ok(false) => return (StatusCode::NOT_FOUND, "unknown profile").into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     };
     // Rebroadcast the updated profile to every session currently
     // holding it unlocked so the kebab toggle reflects the new
@@ -6460,6 +6498,10 @@ mod shared_id_tests {
         }
     }
 
+    fn held(profile: &str) -> Holder {
+        Holder::of(Some(profile)).expect("a profile id")
+    }
+
     fn file(dir: &Path, name: &str, serial: u32) -> PathBuf {
         let path = dir.join(name);
         let variant = TagVariant::new(0x2805);
@@ -6485,8 +6527,8 @@ mod shared_id_tests {
     impl Room {
         async fn new(profile: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let profile = format!("test_shared_id_{profile}");
-            crate::working_copies::remove_all_of(&profile);
+            let profile = crate::holder::test_id(&format!("test_shared_id_{profile}"));
+            crate::working_copies::remove_all_of(&held(&profile));
             let a = file(dir.path(), "a.sky", 1);
             let b = file(dir.path(), "b.sky", 2);
             let first = std::fs::read(&a).unwrap();
@@ -6560,7 +6602,7 @@ mod shared_id_tests {
         }
 
         fn working_copy(&self) -> PathBuf {
-            crate::paths::working_copy_path(&self.profile, ID).unwrap()
+            crate::paths::working_copy_path(&held(&self.profile), ID).unwrap()
         }
 
         fn is_second(&self, bytes: &[u8], what: &str) {
@@ -6571,7 +6613,7 @@ mod shared_id_tests {
 
     impl Drop for Room {
         fn drop(&mut self) {
-            crate::working_copies::remove_all_of(&self.profile);
+            crate::working_copies::remove_all_of(&held(&self.profile));
         }
     }
 
@@ -6639,9 +6681,12 @@ mod shared_id_tests {
             assert_eq!(status, StatusCode::OK, "demo {demo}");
             let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
             assert_eq!(said["gold"], 777, "demo {demo}");
-            let file =
-                crate::working_copies::copy_path(&room.state.library, &room.profile, &figure)
-                    .unwrap();
+            let file = crate::working_copies::copy_path(
+                &room.state.library,
+                &held(&room.profile),
+                &figure,
+            )
+            .unwrap();
             assert_eq!(file == room.working_copy(), !demo);
             std::fs::remove_file(file).unwrap();
         }
@@ -6724,7 +6769,7 @@ mod shared_id_tests {
         else {
             panic!("no second seat");
         };
-        let locked_copy = crate::paths::working_copy_path("_locked", ID).unwrap();
+        let locked_copy = crate::paths::working_copy_path(&Holder::Locked, ID).unwrap();
         let _ = std::fs::remove_file(&locked_copy);
 
         room.send("POST", "/api/portal/slot/1/load", BODY).await;
@@ -6839,3 +6884,7 @@ mod shared_id_tests {
         assert!(room.jobs.try_recv().is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "path_rule_tests.rs"]
+mod path_rule_tests;
