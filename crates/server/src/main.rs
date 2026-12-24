@@ -57,7 +57,7 @@ fn main() -> Result<()> {
     // wizard) is written down, and a release build says so in a window.
     let default_log_dir = paths::log_dir()
         .unwrap_or_else(|_| std::env::temp_dir().join("skylander-portal-controller-logs"));
-    let (cfg, _log_guard) = startup::load_logged(
+    let (mut cfg, _log_guard) = startup::load_logged(
         paths::config_json_path().ok().as_deref(),
         &default_log_dir,
         || config::load(gl.software, reconfigure),
@@ -108,7 +108,12 @@ fn main() -> Result<()> {
 
     // --- Pick bind address. ---
     let ip = first_non_loopback_ipv4().unwrap_or(Ipv4Addr::LOCALHOST);
-    let bind = SocketAddr::from((ip, cfg.bind_port));
+    // Bound here, ahead of everything that names the port: under `BIND_PORT=0`
+    // only the bound socket knows it. A failure is reported on the server
+    // thread, where the launcher can show it.
+    let (bind, listener) = skylander_server::listen::listen(SocketAddr::from((ip, cfg.bind_port)));
+    // From here on nothing can read the port that was asked for.
+    cfg.bind_port = bind.port();
     let key_hex = hex::encode(&cfg.hmac_key);
 
     // --- Phone-facing URL ---
@@ -221,7 +226,8 @@ fn main() -> Result<()> {
             // calls this and then returns — the tokio thread exits but
             // egui keeps running and renders the message.
             let report_fatal = |scope: &str, err: &dyn std::fmt::Display| {
-                tracing::error!("{scope}: {err}");
+                // The e2e harness ends its wait on this prefix.
+                tracing::error!("fatal server error: {scope}: {err}");
                 if let Ok(mut st) = status_for_errors.lock() {
                     st.screen = state::LauncherScreen::ServerError {
                         message: format!("{scope}: {err}"),
@@ -345,7 +351,7 @@ fn main() -> Result<()> {
                 // in use, permission denied on a privileged port). Don't
                 // panic — flip the launcher to ServerError so the user
                 // sees the actual reason instead of a closed window.
-                let listener = match tokio::net::TcpListener::bind(bind_addr).await {
+                let listener = match listener.and_then(tokio::net::TcpListener::from_std) {
                     Ok(l) => l,
                     Err(e) => {
                         report_fatal(&format!("bind {bind_addr}"), &e);
