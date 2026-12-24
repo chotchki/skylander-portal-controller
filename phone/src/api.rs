@@ -611,6 +611,8 @@ pub async fn set_render_2x(on: bool) -> Result<(), String> {
     do_fetch(&url, "POST", Some(&body)).await.map(|_| ())
 }
 
+/// `force` is the crash screen's: it answers the crash and never stops a game
+/// that is running.
 pub async fn post_quit(force: bool) -> Result<(), String> {
     let url = if force {
         format!("{}/api/quit?force=true", origin())
@@ -634,9 +636,7 @@ pub async fn post_quit_for_switch() -> Result<(), String> {
 
 /// Phone's SHUT DOWN menu action. Flips the TV launcher into the
 /// Farewell screen; the egui side runs its ~3s countdown and then
-/// closes the viewport (PLAN 4.15.11). NOT the same as `post_quit` —
-/// shutdown closes the LAUNCHER, quit closes the GAME. Callers that
-/// want both should `post_quit(true).await` first.
+/// closes the viewport (PLAN 4.15.11). The server stops any game itself.
 pub async fn post_shutdown() -> Result<(), String> {
     let url = format!("{}/api/shutdown", origin());
     do_fetch(&url, "POST", None).await.map(|_| ())
