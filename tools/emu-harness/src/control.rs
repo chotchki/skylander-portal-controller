@@ -30,7 +30,7 @@ pub const SAVE_TRIES: u32 = 10;
 /// How long a wait lets `starting` stand still, whatever its stall. RPCS3
 /// compiles its shader interpreter there before the first frame, and `STATE`
 /// shows none of it: seconds when macOS still has the last boot's shaders, 106 s
-/// and more when another RPCS3 build has emptied that cache.
+/// and more when it has dropped them (openspec AZ.125).
 const STARTING: Duration = Duration::from_secs(900);
 
 /// RPCS3 names a shot to the second and creates it exclusively, so a second one
