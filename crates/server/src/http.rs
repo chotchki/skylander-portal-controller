@@ -4406,6 +4406,27 @@ mod ws_handshake_tests {
         answer(job.expect("a restart"), Ok(()));
     }
 
+    /// A phone whose list is older than the drive's return taps a game: that
+    /// launch is the first look, and the keys are there before its boot.
+    #[tokio::test]
+    async fn a_launch_that_is_first_to_see_the_folder_back_writes_the_keys_first() {
+        let drive = tempfile::tempdir().unwrap();
+        let folder = drive.path().join("rpcs3");
+        let mut state = app_state().await;
+        set_up_with(&mut state, &folder);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        state.rpcs3_folder().start();
+
+        an_rpcs3_folder(drive.path());
+        let launching = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&launching).await });
+        let job = next_job(&mut jobs).await;
+        assert!(keys_in(&folder), "booting without the keys");
+        answer(job, Ok(()));
+        assert_eq!(launch.await.unwrap(), StatusCode::ACCEPTED);
+    }
+
     /// The whole evening: there, gone, back, gone again mid-game.
     #[tokio::test]
     async fn an_evening_of_a_drive_pulled_and_plugged_in() {
