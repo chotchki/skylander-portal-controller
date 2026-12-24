@@ -1,0 +1,26 @@
+[package]
+name = "skylander-catalogue"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Dev tool (openspec BA.8): builds `data/catalogue.json` from a pack through the
+# indexer, and reports how it differs from the emulator's own figure table. The
+# product links nothing of it, so it stays out of the default-members.
+
+[[bin]]
+name = "skylander-catalogue"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+skylander-core = { path = "../../crates/core" }
+skylander-indexer = { path = "../../crates/indexer" }
+# The two id words' offsets.
+skylander-sky-parser = { path = "../../crates/sky-parser" }
+
+[dev-dependencies]
+tempfile = "3"

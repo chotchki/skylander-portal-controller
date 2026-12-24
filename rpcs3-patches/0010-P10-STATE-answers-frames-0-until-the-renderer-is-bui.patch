@@ -1,0 +1,48 @@
+From 326a261df716f0cad79fb402562ce3469c116d49 Mon Sep 17 00:00:00 2001
+From: Christopher Hotchkiss <chris@hotchkiss.io>
+Date: Wed, 23 Dec 2026 13:50:30 -0800
+Subject: [PATCH 10/11] P10: STATE answers frames=0 until the renderer is built
+
+g_fxo flags the renderer present before it constructs it, over memory filled
+with 0xCC, so STATE and the heartbeat could answer frames=14757395258967641292
+while the status was still `ready`. Read the counter from `starting` on only.
+Same wire format.
+
+A fix to P1's own sky_state_line: FOLD IT INTO P1 at the next rebase.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ rpcs3/Emu/Io/Skylander.cpp | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/rpcs3/Emu/Io/Skylander.cpp b/rpcs3/Emu/Io/Skylander.cpp
+index 5a4927980..6889996be 100644
+--- a/rpcs3/Emu/Io/Skylander.cpp
++++ b/rpcs3/Emu/Io/Skylander.cpp
+@@ -455,15 +455,21 @@ namespace
+ 	// ready-to-use := status==running && progr complete && frames advancing.
+ 	std::string sky_state_line(const char* prefix)
+ 	{
++		// g_fxo flags the renderer present before constructing it, and it is built while the
++		// status is still `ready`: read it only from `starting` on.
++		const system_state status = Emu.GetStatus();
++		const bool renderer_built = status == system_state::starting || status == system_state::running ||
++			status == system_state::paused || status == system_state::frozen;
++
+ 		u64 frames = 0;
+-		if (rsx::thread* r = rsx::get_current_renderer())
++		if (rsx::thread* r = renderer_built ? rsx::get_current_renderer() : nullptr)
+ 			frames = r->display_ctrl().get_flip_index();
+ 
+ 		const u32 pdone = g_progr_pdone, ptotal = g_progr_ptotal;
+ 		const u32 fdone = g_progr_fdone, ftotal = g_progr_ftotal;
+ 
+ 		std::string s = prefix;
+-		s += " status=" + sky_state_name(Emu.GetStatus());
++		s += " status=" + sky_state_name(status);
+ 		s += " frames=" + std::to_string(frames);
+ 		s += " progr=" + std::to_string(pdone) + "/" + std::to_string(ptotal);
+ 		s += " seg=" + std::to_string(fdone) + "/" + std::to_string(ftotal);
+-- 
+2.54.0 (Apple Git-157)
+

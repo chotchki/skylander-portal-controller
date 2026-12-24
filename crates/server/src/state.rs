@@ -2817,6 +2817,101 @@ mod tests {
         }
     }
 
+    /// What `STATE` answers, set by the test. Frames advance only while `running`.
+    struct ScriptedState {
+        status: std::sync::Mutex<&'static str>,
+        frames: std::sync::atomic::AtomicU64,
+    }
+
+    impl PortalDriver for ScriptedState {
+        fn open_dialog(&self) -> Result<()> {
+            Ok(())
+        }
+        fn read_slots(&self) -> Result<[SlotState; SLOT_COUNT]> {
+            Ok(std::array::from_fn(|_| SlotState::Empty))
+        }
+        fn load(&self, _: SlotIndex, _: &std::path::Path) -> Result<String> {
+            anyhow::bail!("not scripted")
+        }
+        fn clear(&self, _: SlotIndex) -> Result<()> {
+            Ok(())
+        }
+        fn emu_state(&self) -> Result<Option<skylander_rpcs3_control::ipc::proto::EmuState>> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let status = *self.status.lock().unwrap();
+            let step = u64::from(status == "running");
+            Ok(Some(skylander_rpcs3_control::ipc::proto::EmuState {
+                status: status.into(),
+                frames: self.frames.fetch_add(step, SeqCst) + step,
+                progr_done: 8,
+                progr_total: 8,
+                seg_done: 0,
+                seg_total: 0,
+            }))
+        }
+    }
+
+    /// RPCS3 freezes a game on a fatal error and the process lives on: `STATE`'s
+    /// `frozen` (P11) is what starts the recovery, a `paused` game is left alone.
+    #[tokio::test]
+    async fn a_frozen_game_is_recovered_and_a_paused_one_is_not() {
+        let driver = Arc::new(ScriptedState {
+            status: std::sync::Mutex::new("running"),
+            frames: 0.into(),
+        });
+        let (events, mut erx) = broadcast::channel::<Event>(32);
+        let (driver_tx, mut jobs) = mpsc::channel::<DriverJob>(8);
+        let status = Arc::new(std::sync::Mutex::new(LauncherStatus {
+            rpcs3_running: true,
+            ..Default::default()
+        }));
+        let rpcs3 = Arc::new(Mutex::new(RpcsLifecycle {
+            current: Some(GameLaunched {
+                serial: GameSerial::new("BLUS30968"),
+                display_name: "Skylanders Giants".into(),
+            }),
+            current_eboot: Some(PathBuf::from("EBOOT.BIN")),
+            ..Default::default()
+        }));
+        let tick = std::time::Duration::from_millis(10);
+        spawn_state_poller(driver.clone(), status.clone(), tick);
+        spawn_crash_watchdog(
+            rpcs3,
+            Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            events,
+            status.clone(),
+            driver_tx,
+            Arc::new(Vec::new()),
+            tick,
+        );
+
+        let stall = std::time::Duration::from_secs(5);
+        tokio::time::timeout(stall, async {
+            while !status.lock().unwrap().game_playable {
+                tokio::time::sleep(tick).await;
+            }
+        })
+        .await
+        .expect("never playable");
+
+        *driver.status.lock().unwrap() = "paused";
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(erx.try_recv().is_err(), "a paused game was recovered");
+
+        // Under the 8 s frame-stall wait: only the status can start this.
+        *driver.status.lock().unwrap() = "frozen";
+        tokio::time::timeout(stall, async {
+            while !matches!(erx.recv().await, Ok(Event::GameRecovering { .. })) {}
+        })
+        .await
+        .expect("no recovery for a frozen game");
+        let job = tokio::time::timeout(stall, jobs.recv()).await.unwrap();
+        assert!(
+            matches!(job, Some(DriverJob::BootDirect { .. })),
+            "no restart"
+        );
+    }
+
     /// SHUT DOWN arrives while a restart is queued (`before` false), or the
     /// emulator dies inside the goodbye (`before` true). Every restart fails.
     async fn give_up_on_the_goodbye(before: bool) {
