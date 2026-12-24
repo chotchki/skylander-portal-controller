@@ -4817,7 +4817,9 @@ mod ws_handshake_tests {
     }
 
     /// The same through a real socket: it is the server's own hang-up handling
-    /// that drops the handler.
+    /// that drops the handler. The request is unsigned, which only a dev build
+    /// takes.
+    #[cfg(feature = "dev-tools")]
     #[tokio::test]
     async fn a_phone_that_hangs_up_mid_boot_leaves_loading_up() {
         use tokio::io::AsyncWriteExt;
