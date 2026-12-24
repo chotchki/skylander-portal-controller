@@ -75,7 +75,7 @@ fn main() -> Result<()> {
     );
 
     // --- The figure list, and what the pack holds of it. ---
-    let mut library = library::load(&cfg.firmware_pack_root)?;
+    let mut library = library::load(&cfg.firmware_pack_root, cfg.driver_kind)?;
 
     // PLAN 9.7 playtest 2026-05-04 — decorate Vehicle figures with their
     // hand-curated Land/Sky/Sea terrain from `data/vehicle_terrain.json`.

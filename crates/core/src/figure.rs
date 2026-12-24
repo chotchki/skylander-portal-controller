@@ -325,6 +325,7 @@ impl Figure {
             element: self.element,
             category: self.category,
             vehicle_terrain: self.vehicle_terrain,
+            unavailable: None,
         }
     }
 }
@@ -342,6 +343,9 @@ pub struct PublicFigure {
     pub category: Category,
     #[serde(default)]
     pub vehicle_terrain: Option<VehicleTerrain>,
+    /// Set when this figure can't be placed: a sentence saying why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 /// Game the user can launch. MVP-scope: Phase 2 just lists games; Phase 3

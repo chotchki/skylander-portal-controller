@@ -587,6 +587,7 @@ impl AppState {
                 current_game,
                 &portal,
                 &self.library.figures,
+                self.library.blanks,
                 &pid,
                 &mut rng,
             );
@@ -646,12 +647,12 @@ impl AppState {
         };
         let new_path =
             match crate::working_copies::resolve_load_path(&self.library, profile_id, new_figure) {
-                Ok(p) => p,
+                Ok((p, _)) => p,
                 Err(e) => {
                     warn!(
                         profile_id,
                         new_figure_id = %swap.new_figure_id.as_str(),
-                        "kaos swap: resolve working copy failed: {e}"
+                        "kaos swap: resolve working copy failed: {e:?}"
                     );
                     return;
                 }
@@ -1199,12 +1200,12 @@ pub(crate) async fn restore_portal_figures(
             continue;
         };
         let path = match crate::working_copies::resolve_load_path(library, profile_id, figure) {
-            Ok(p) => p,
+            Ok((p, _)) => p,
             Err(e) => {
                 warn!(
                     profile_id,
                     figure = figure_id.as_str(),
-                    "restore: resolve working copy failed: {e}"
+                    "restore: resolve working copy failed: {e:?}"
                 );
                 continue;
             }

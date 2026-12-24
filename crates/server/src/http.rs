@@ -388,6 +388,16 @@ async fn list_figures(
             .and_then(|g| skylander_core::game_of_origin_from_serial(&g.serial))
     };
 
+    // A figure with no file to start one from is listed with the reason,
+    // unless this holder already has its file.
+    let holder = profile_id
+        .as_deref()
+        .unwrap_or(crate::working_copies::LOCKED_HOLDER);
+    let held = crate::working_copies::held_ids(holder).unwrap_or_else(|e| {
+        warn!("held_ids({holder}): {e:#}");
+        Default::default()
+    });
+
     // Filter to figures compatible with the running game. When no game
     // is running (current_game is None) we return everything — that's
     // the "browse my collection" view from the join screen. Once a
@@ -407,7 +417,13 @@ async fn list_figures(
         })
         .map(|f| {
             let last_used = usage.get(f.id.as_str()).cloned();
-            (last_used, f.to_public())
+            let mut public = f.to_public();
+            if crate::working_copies::fresh_source(&state.library, f).is_err()
+                && !held.contains(f.id.as_str())
+            {
+                public.unavailable = Some(crate::working_copies::unavailable(f));
+            }
+            (last_used, public)
         })
         .collect();
 
@@ -645,27 +661,15 @@ async fn load_slot(
     // can still operate the portal while other phones do their own thing.
     let placed_by = state.sessions.profile_of(sid).await;
 
-    // Resolve the actual file path we'll hand to the driver. With a profile
-    // unlocked, route through the per-profile working copy (PLAN 3.11.2)
-    // so progress persists across loads. Without a profile (no session
-    // unlocked yet), fall back to the pack's fresh file — read-only use.
-    let path = match &placed_by {
-        Some(profile_id) => {
-            match crate::working_copies::resolve_load_path(&state.library, profile_id, &figure) {
-                Ok(p) => p,
-                Err(e) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("working-copy resolve failed: {e}"),
-                    )
-                        .into_response();
-                }
-            }
-        }
-        None => match state.library.pack.file(&figure.id) {
-            Some(file) => file.to_path_buf(),
-            None => return (StatusCode::NOT_FOUND, "no file for this figure").into_response(),
-        },
+    // The file the driver gets is always a working copy (PLAN 3.11.2), so
+    // progress persists and the game never writes to the pack. A session with
+    // no profile unlocked plays from a folder of its own.
+    let holder = placed_by
+        .as_deref()
+        .unwrap_or(crate::working_copies::LOCKED_HOLDER);
+    let path = match crate::working_copies::resolve_load_path(&state.library, holder, &figure) {
+        Ok((path, _)) => path,
+        Err(e) => return no_copy(e),
     };
 
     // Bump figure_usage.last_used_at. Best-effort — we don't fail the load
@@ -748,32 +752,42 @@ async fn reset_slot(
         return (StatusCode::FORBIDDEN, "unlock a profile first").into_response();
     };
 
+    // Refused before the slot is touched.
+    if let Err(e) = crate::working_copies::fresh_source(&state.library, &figure) {
+        return no_copy(e);
+    }
+
     // Back pressure: reject if the slot is already mid-transition.
     let loading = SlotState::Loading {
         figure_id: Some(figure.id.clone()),
         placed_by: Some(profile_id.clone()),
     };
-    {
+    let before = {
         let mut p = state.portal.lock().await;
         if matches!(p[slot.as_usize()], SlotState::Loading { .. }) {
             return (StatusCode::TOO_MANY_REQUESTS, "slot busy").into_response();
         }
-        p[slot.as_usize()] = loading.clone();
-    }
+        std::mem::replace(&mut p[slot.as_usize()], loading.clone())
+    };
     let _ = state.events.send(skylander_core::Event::SlotChanged {
         slot,
         state: loading,
     });
 
-    // Overwrite the working copy with fresh pack bytes. If this fails the
-    // driver never gets called; surface the error to the phone as a toast.
+    // Start the working copy over. If this fails the driver never gets
+    // called: the slot goes back as it was and the phone gets a toast.
     let path = match crate::working_copies::reset_to_fresh(&state.library, &profile_id, &figure) {
-        Ok(p) => p,
+        Ok((path, _)) => path,
         Err(e) => {
-            let _ = state.events.send(skylander_core::Event::Error {
-                message: format!("Reset failed: {e}"),
+            state.portal.lock().await[slot.as_usize()] = before.clone();
+            let _ = state.events.send(skylander_core::Event::SlotChanged {
+                slot,
+                state: before,
             });
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            let _ = state.events.send(skylander_core::Event::Error {
+                message: "Reset failed.".into(),
+            });
+            return no_copy(e);
         }
     };
 
@@ -788,6 +802,26 @@ async fn reset_slot(
         return (StatusCode::SERVICE_UNAVAILABLE, "driver channel closed").into_response();
     }
     (StatusCode::ACCEPTED, "queued").into_response()
+}
+
+/// The reply for a figure with no file: its sentence, for the phone to show,
+/// or for a failure nothing that names a path.
+pub(crate) fn no_copy(why: crate::working_copies::NoCopy) -> Response {
+    match why {
+        crate::working_copies::NoCopy::Unavailable(message) => (
+            StatusCode::CONFLICT,
+            axum::Json(serde_json::json!({ "message": message })),
+        )
+            .into_response(),
+        crate::working_copies::NoCopy::Failed(e) => {
+            warn!("working copy: {e:#}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "couldn't set up this figure",
+            )
+                .into_response()
+        }
+    }
 }
 
 async fn clear_slot(
@@ -2951,6 +2985,7 @@ async fn fire_kaos_swap_testhook(
         current_game,
         &portal,
         &state.library.figures,
+        state.library.blanks,
         &body.profile_id,
         &mut rng,
     ) {
@@ -5476,5 +5511,150 @@ mod shared_id_tests {
         let (name, bytes) = room.loaded();
         assert_eq!(name, "Tidal Wave Gill Grunt");
         room.is_second(&bytes, "kaos");
+    }
+
+    /// Every job waiting for the driver, each load's file checked: none may
+    /// sit in the pack. A new kind of job has to be judged here.
+    fn loads_outside(jobs: &mut mpsc::Receiver<DriverJob>, pack: &Path) -> Vec<PathBuf> {
+        let mut loads = Vec::new();
+        while let Ok(job) = jobs.try_recv() {
+            match job {
+                DriverJob::LoadFigure { path, .. } => {
+                    assert!(!path.starts_with(pack), "the driver got the pack's file");
+                    loads.push(path);
+                }
+                DriverJob::ClearSlot { .. }
+                | DriverJob::RefreshPortal
+                | DriverJob::WindowSet { .. } => {}
+                DriverJob::BootDirect { eboot_path, .. } => {
+                    assert!(!eboot_path.starts_with(pack));
+                }
+            }
+        }
+        loads
+    }
+
+    #[tokio::test]
+    async fn no_load_hands_the_driver_a_pack_file() {
+        let mut room = Room::new("no_pack_path").await;
+        let slot = SlotIndex::new(0).unwrap();
+        let crate::profiles::RegistrationOutcome::Admitted(locked) =
+            room.state.sessions.register().await
+        else {
+            panic!("no second seat");
+        };
+        let locked_copy = crate::paths::working_copy_path("_locked", ID).unwrap();
+        let _ = std::fs::remove_file(&locked_copy);
+
+        room.send("POST", "/api/portal/slot/1/load", BODY).await;
+        room.send("POST", "/api/portal/slot/2/reset", BODY).await;
+        let held = [(slot, FigureId::new(ID), Some(room.profile.clone()))];
+        crate::state::restore_portal_figures(
+            &room.state.portal,
+            &room.state.events,
+            &room.state.driver_tx,
+            &room.state.library,
+            &held,
+        )
+        .await;
+        let swap = crate::kaos::KaosSwap {
+            slot,
+            old_figure_id: FigureId::new("000009-0000"),
+            new_figure_id: FigureId::new(ID),
+        };
+        room.state
+            .execute_kaos_swap(&swap, &room.profile, "ha")
+            .await;
+        let mine = loads_outside(&mut room.jobs, room._dir.path());
+        assert_eq!(mine, vec![room.working_copy(); 4]);
+
+        // With no profile unlocked, a folder of its own.
+        room.session = locked;
+        let (status, _) = room.send("POST", "/api/portal/slot/3/load", BODY).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let theirs = loads_outside(&mut room.jobs, room._dir.path());
+        assert_eq!(theirs, vec![locked_copy.clone()]);
+        assert_eq!(std::fs::read(&locked_copy).unwrap(), room.second);
+        let _ = std::fs::remove_file(&locked_copy);
+    }
+
+    impl Room {
+        /// The same room with no pack and no kind it makes.
+        async fn empty(profile: &str) -> Self {
+            let mut room = Self::new(profile).await;
+            let library = Arc::new(Library::of(vec![(
+                toy("Tidal Wave Gill Grunt", GameOfOrigin::TrapTeam),
+                None,
+            )]));
+            let state = Arc::get_mut(&mut room.state).expect("the state is the room's alone");
+            state.library = library;
+            room
+        }
+
+        /// The list's one figure.
+        async fn listed(&self) -> serde_json::Value {
+            let (status, said) = self.send("GET", "/api/figures", "").await;
+            assert_eq!(status, StatusCode::OK);
+            let list: Vec<serde_json::Value> = serde_json::from_slice(&said).unwrap();
+            list.into_iter().next().unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_figure_with_nothing_to_start_from_is_refused() {
+        let mut room = Room::empty("refused").await;
+        let edit = format!("/api/profiles/{}/figures/{ID}/edit", room.profile);
+        let reset = format!("/api/profiles/{}/figures/{ID}/reset", room.profile);
+        for (uri, body) in [
+            ("/api/portal/slot/1/load", BODY),
+            ("/api/portal/slot/1/reset", BODY),
+            (&edit, r#"{"level":5,"gold":7}"#),
+            (&reset, ""),
+        ] {
+            let (status, said) = room.send("POST", uri, body).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{uri}");
+            let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+            assert_eq!(
+                said["message"],
+                crate::working_copies::unavailable(&room.state.library.figures[0]),
+                "{uri}"
+            );
+        }
+        assert!(room.jobs.try_recv().is_err(), "the driver was asked");
+        assert!(matches!(
+            room.state.portal.lock().await[0],
+            SlotState::Empty
+        ));
+        assert!(!room.working_copy().exists());
+    }
+
+    #[tokio::test]
+    async fn the_list_says_which_figures_cannot_be_placed() {
+        let room = Room::empty("listed").await;
+        assert_eq!(
+            room.listed().await["unavailable"],
+            crate::working_copies::unavailable(&room.state.library.figures[0])
+        );
+        // The profile that already has a file can still place it.
+        std::fs::write(room.working_copy(), &room.second).unwrap();
+        assert!(room.listed().await.get("unavailable").is_none());
+        let (status, _) = room.send("POST", "/api/portal/slot/1/load", BODY).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn a_reset_that_fails_leaves_the_slot_as_it_was() {
+        let mut room = Room::new("reset_fails").await;
+        // The pack file is there at start and gone by the reset.
+        std::fs::remove_dir_all(room._dir.path()).unwrap();
+        let (status, said) = room.send("POST", "/api/portal/slot/1/reset", BODY).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let said = String::from_utf8(said).unwrap();
+        assert!(!said.contains(".sky"), "{said}");
+        assert!(matches!(
+            room.state.portal.lock().await[0],
+            SlotState::Empty
+        ));
+        assert!(room.jobs.try_recv().is_err());
     }
 }

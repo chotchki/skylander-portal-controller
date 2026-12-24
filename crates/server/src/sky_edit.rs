@@ -96,17 +96,10 @@ pub async fn edit_figure(
             .into_response();
     }
 
-    // 5. Resolve working copy path (forks from pack on first edit).
+    // 5. Resolve working copy path (made on first edit).
     let path = match working_copies::resolve_load_path(&state.library, &profile_id, &figure) {
-        Ok(p) => p,
-        Err(e) => {
-            warn!(error = ?e, profile = %profile_id, figure = %figure_id, "working copy resolve failed");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "working copy resolve failed",
-            )
-                .into_response();
-        }
+        Ok((p, _)) => p,
+        Err(e) => return crate::http::no_copy(e),
     };
 
     // 6. Read encrypted bytes.
@@ -181,8 +174,7 @@ pub async fn edit_figure(
 ///
 /// Same validation chain as [`edit_figure`] except for the level/gold
 /// range check (no body to validate). On success calls
-/// `working_copies::reset_to_fresh` which overwrites the working copy
-/// with the pack master, then broadcasts `FigureUpdated { level: 1,
+/// `working_copies::reset_to_fresh` which starts the working copy over, then broadcasts `FigureUpdated { level: 1,
 /// gold: 0 }` so any figure-detail screen showing the figure refreshes
 /// its stats strip back to the pack-defaults state.
 pub async fn reset_figure(
@@ -226,19 +218,13 @@ pub async fn reset_figure(
     }
 
     if let Err(e) = working_copies::reset_to_fresh(&state.library, &profile_id, &figure) {
-        warn!(
-            error = ?e,
-            profile = %profile_id,
-            figure = %figure_id,
-            "reset_to_fresh failed"
-        );
-        return (StatusCode::INTERNAL_SERVER_ERROR, "reset failed").into_response();
+        return crate::http::no_copy(e);
     }
 
     info!(
         profile = %profile_id,
         figure = %figure_id,
-        "reset working copy to pack-fresh"
+        "reset working copy"
     );
 
     let _ = state.events.send(Event::FigureUpdated {

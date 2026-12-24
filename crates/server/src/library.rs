@@ -12,7 +12,9 @@ use serde::Deserialize;
 use skylander_core::{Category, Element, Figure, FigureId, GameOfOrigin, TagVariant};
 use tracing::{info, warn};
 
+use crate::config::DriverKind;
 use crate::state::figure_by_id;
+use crate::working_copies::blank_kinds;
 
 const CATALOGUE: &str = include_str!("../../../data/catalogue.json");
 
@@ -51,6 +53,9 @@ pub struct Library {
     /// share an id.
     pub figures: Vec<Figure>,
     pub pack: Pack,
+    /// The kinds a new file is made for when the pack holds no file
+    /// ([`crate::working_copies::blank_kinds`]).
+    pub blanks: &'static [Category],
 }
 
 /// Every toy of the catalogue, in name order: the order the pack's index had,
@@ -80,12 +85,17 @@ fn catalogue() -> Result<Vec<Figure>> {
 
 /// The catalogue, marked with what the pack at `pack_root` holds. An empty
 /// path is no pack.
-pub fn load(pack_root: &Path) -> Result<Library> {
+pub fn load(pack_root: &Path, driver: DriverKind) -> Result<Library> {
+    let blanks = blank_kinds(driver);
     let mut figures = catalogue()?;
     let mut pack = Pack::default();
     if pack_root.as_os_str().is_empty() {
         info!("no firmware pack configured: every figure's first file has to be made");
-        return Ok(Library { figures, pack });
+        return Ok(Library {
+            figures,
+            pack,
+            blanks,
+        });
     }
 
     // The name of the file that holds each id: of two, the last in name order.
@@ -126,7 +136,11 @@ pub fn load(pack_root: &Path) -> Result<Library> {
         of = figures.len(),
         "read the firmware pack"
     );
-    Ok(Library { figures, pack })
+    Ok(Library {
+        figures,
+        pack,
+        blanks,
+    })
 }
 
 #[cfg(test)]
@@ -285,7 +299,7 @@ mod tests {
 
     #[test]
     fn with_no_pack_the_list_is_what_a_full_pack_gave() {
-        let library = load(Path::new("")).unwrap();
+        let library = load(Path::new(""), DriverKind::Mock).unwrap();
         assert_eq!(rows(&library.figures), inventory_as_listed());
         assert!(library.figures.iter().all(|f| !f.in_pack));
     }
@@ -293,7 +307,7 @@ mod tests {
     #[test]
     fn a_full_pack_changes_only_what_it_holds() {
         let pack = full_pack();
-        let library = load(pack.path()).unwrap();
+        let library = load(pack.path(), DriverKind::Mock).unwrap();
         assert_eq!(rows(&library.figures), inventory_as_listed());
         for f in &library.figures {
             assert!(f.in_pack, "{}", f.canonical_name);
@@ -345,7 +359,7 @@ mod tests {
     fn each_game_lists_the_figures_it_did() {
         let pack = full_pack();
         let before = index_as_listed(pack.path());
-        let after = load(Path::new("")).unwrap().figures;
+        let after = load(Path::new(""), DriverKind::Mock).unwrap().figures;
         for game in GAMES {
             let of = |list: &[Figure]| {
                 let mut rows = rows(list);
@@ -391,7 +405,7 @@ mod tests {
     fn kaos_picks_as_it_did() {
         let pack = full_pack();
         let before = index_as_listed(pack.path());
-        let after = load(Path::new("")).unwrap().figures;
+        let after = load(Path::new(""), DriverKind::Mock).unwrap().figures;
         let mut portal: [SlotState; SLOT_COUNT] = std::array::from_fn(|_| SlotState::Empty);
         portal[0] = SlotState::Loaded {
             figure_id: Some(FigureId::new("000000-0000")),
@@ -401,7 +415,8 @@ mod tests {
         for game in GAMES {
             for seed in 0..50 {
                 let pick = |list: &[Figure]| {
-                    crate::kaos::select_swap(game, &portal, list, "alice", &mut Seeded(seed))
+                    let kinds = blank_kinds(DriverKind::Mock);
+                    crate::kaos::select_swap(game, &portal, list, kinds, "alice", &mut Seeded(seed))
                 };
                 let (was, is) = (pick(&before), pick(&after));
                 assert!(was.is_some());
@@ -412,7 +427,7 @@ mod tests {
 
     #[test]
     fn a_shared_id_opens_what_the_catalogue_says() {
-        let library = load(Path::new("")).unwrap();
+        let library = load(Path::new(""), DriverKind::Mock).unwrap();
         let mut shared = 0;
         for e in repo_json("data/catalogue.json").as_array().unwrap() {
             if e["opens_id"] == true {
@@ -435,7 +450,7 @@ mod tests {
             let variant = TagVariant::new(0x2805);
             let file = blank_figure(14, variant, BlankSerial([0; 4]));
             std::fs::write(folder.join(format!("{name}.sky")), file).unwrap();
-            let library = load(dir.path()).unwrap();
+            let library = load(dir.path(), DriverKind::Mock).unwrap();
             let opens = figure_by_id(&library.figures, &FigureId::new("00000e-0805")).unwrap();
             assert_eq!(opens.canonical_name, name);
             assert!(opens.in_pack);
@@ -449,7 +464,7 @@ mod tests {
         let pack = std::env::var_os("SKYLANDER_PACK_ROOT").expect("SKYLANDER_PACK_ROOT");
         let pack = Path::new(&pack);
         let before = rows(&index_as_listed(pack));
-        let library = load(pack).unwrap();
+        let library = load(pack, DriverKind::Ipc).unwrap();
         let after = rows(&library.figures);
         let held = library.figures.iter().filter(|f| f.in_pack).count();
         eprintln!(
