@@ -16,13 +16,14 @@ use skylander_core::{
 };
 use skylander_rpcs3_control::{PortalDriver, RpcsProcess};
 use tokio::sync::{Mutex, broadcast, mpsc};
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use skylander_core::InstalledGame;
 
 use crate::config::DriverKind;
 use crate::holder::{Holder, ProfileId};
 use crate::library::Library;
+use crate::phone_words::{Failed, toast};
 use crate::profiles::{ProfileStore, SessionRegistry};
 
 pub struct AppState {
@@ -990,6 +991,26 @@ pub enum DriverJob {
     },
 }
 
+impl DriverJob {
+    /// What a phone is told this job was, should it fail.
+    fn doing(&self) -> Failed {
+        match self {
+            Self::LoadFigure {
+                slot,
+                canonical_name,
+                ..
+            } => Failed::Load {
+                figure: canonical_name.clone(),
+                slot: *slot,
+            },
+            Self::ClearSlot { slot } => Failed::Clear { slot: *slot },
+            Self::RefreshPortal => Failed::Refresh,
+            Self::BootDirect { .. } => Failed::Start,
+            Self::WindowSet { .. } => Failed::Window,
+        }
+    }
+}
+
 /// Frame-stall freeze detector (PLAN 16.7.1). The patched RPCS3's 1 Hz heartbeat
 /// (and `STATE`) expose the RSX flip index (`EmuState.frames`), which advances
 /// ~60/s while a game renders — the heartbeat was built to carry it precisely
@@ -1760,6 +1781,7 @@ pub fn spawn_driver_worker(
         }
 
         while let Some(job) = rx.recv().await {
+            let doing = job.doing();
             let mutation = matches!(
                 &job,
                 DriverJob::LoadFigure { .. } | DriverJob::ClearSlot { .. }
@@ -1778,10 +1800,7 @@ pub fn spawn_driver_worker(
             )
             .await
             {
-                error!("driver job error: {e}");
-                let _ = events.send(Event::Error {
-                    message: e.to_string(),
-                });
+                toast(&events, &doing, &e);
             }
             if mutation {
                 // Best-effort layout persistence: write the current portal
@@ -1866,8 +1885,11 @@ async fn handle_job(
                     .await;
                 }
                 Err(e) => {
-                    restore_after_failure(driver, portal, events, slot, &e.to_string(), figures)
-                        .await;
+                    let doing = Failed::Load {
+                        figure: canonical_name,
+                        slot,
+                    };
+                    restore_after_failure(driver, portal, events, slot, &doing, &e, figures).await;
                 }
             }
         }
@@ -1885,8 +1907,8 @@ async fn handle_job(
                     set_and_broadcast(portal, events, slot, SlotState::Empty).await;
                 }
                 Err(e) => {
-                    restore_after_failure(driver, portal, events, slot, &e.to_string(), figures)
-                        .await;
+                    let doing = Failed::Clear { slot };
+                    restore_after_failure(driver, portal, events, slot, &doing, &e, figures).await;
                 }
             }
         }
@@ -2208,12 +2230,11 @@ async fn restore_after_failure(
     portal: &Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: &broadcast::Sender<Event>,
     slot: SlotIndex,
-    message: &str,
+    doing: &Failed,
+    error: &anyhow::Error,
     figures: &[Figure],
 ) {
-    let _ = events.send(Event::Error {
-        message: message.to_string(),
-    });
+    toast(events, doing, error);
 
     let d = driver.clone();
     let snapshot = tokio::task::spawn_blocking(move || d.read_slots()).await;

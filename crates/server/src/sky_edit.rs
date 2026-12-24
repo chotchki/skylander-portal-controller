@@ -15,6 +15,7 @@
 
 use std::sync::Arc;
 
+use crate::phone_words::Failed;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -110,7 +111,10 @@ pub async fn edit_figure(
     // 5. Resolve working copy path (made on first edit).
     let path = match working_copies::resolve_load_path(&state.library, &holder, &figure) {
         Ok((p, _)) => p,
-        Err(e) => return crate::http::no_copy(e),
+        Err(e) => {
+            let figure = figure.canonical_name.clone();
+            return crate::http::no_copy(e, Failed::SetUp { figure });
+        }
     };
 
     // 6. Read encrypted bytes.
@@ -235,7 +239,8 @@ pub async fn reset_figure(
     }
 
     if let Err(e) = working_copies::reset_to_fresh(&state.library, &holder, &figure) {
-        return crate::http::no_copy(e);
+        let figure = figure.canonical_name.clone();
+        return crate::http::no_copy(e, Failed::Reset { figure });
     }
 
     info!(

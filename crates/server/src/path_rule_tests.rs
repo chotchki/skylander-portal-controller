@@ -443,3 +443,215 @@ async fn a_static_path_stays_in_the_bundle() {
         assert!(!leaked, "{uri} served a file from outside the bundle");
     }
 }
+
+// ---- The other half: no path is ever sent to a phone --------------------
+
+/// Fails everything it is asked, with the text a real driver's failure has:
+/// the outermost layer names the files it was at.
+struct Failing {
+    root: PathBuf,
+}
+
+impl Failing {
+    fn at(&self, path: &Path) -> anyhow::Error {
+        let pipe = self.root.join("rpcs3-skylander.sock");
+        anyhow::anyhow!("the system cannot find {}", pipe.display()).context(format!(
+            "copy {} → {}",
+            path.display(),
+            pipe.display()
+        ))
+    }
+}
+
+impl skylander_rpcs3_control::PortalDriver for Failing {
+    fn open_dialog(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn read_slots(&self) -> anyhow::Result<[SlotState; SLOT_COUNT]> {
+        Err(self.at(&self.root.join("slots.sky")))
+    }
+    fn load(&self, _: SlotIndex, path: &Path) -> anyhow::Result<String> {
+        Err(self.at(path))
+    }
+    fn clear(&self, _: SlotIndex) -> anyhow::Result<()> {
+        Err(self.at(&self.root.join("cleared.sky")))
+    }
+}
+
+/// Text a phone was sent: a sentence, and nothing of where anything is.
+fn names_no_path(room: &Room, said: &str) {
+    let root = room.tmp.path().to_str().unwrap();
+    for named in [root, "/", "\\", ".sky", ".sock"] {
+        assert!(!said.contains(named), "{named:?} sent to a phone: {said}");
+    }
+}
+
+/// The room with the real driver worker over a driver that fails.
+async fn failing_room() -> (Room, broadcast::Receiver<Event>) {
+    let mut room = Room::new().await;
+    let driver = Arc::new(Failing {
+        root: room.tmp.path().to_path_buf(),
+    });
+    let state = Arc::get_mut(&mut room.state).expect("the state is the room's alone");
+    // Subscribed after the worker's first read, which tells the phones nothing.
+    state.driver_tx = crate::state::spawn_driver_worker(
+        driver,
+        crate::config::DriverKind::Mock,
+        state.portal.clone(),
+        state.events.clone(),
+        state.profiles.clone(),
+        state.sessions.clone(),
+        state.library.clone(),
+        state.rpcs3.clone(),
+        PathBuf::new(),
+        PathBuf::new(),
+        state.launcher_status.clone(),
+    );
+    let events = state.events.subscribe();
+    (room, events)
+}
+
+/// The toasts sent until the first one, or a failure after five seconds.
+async fn next_toast(events: &mut broadcast::Receiver<Event>) -> String {
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("no toast")
+            .expect("channel");
+        if let Event::Error { message } = event {
+            return message;
+        }
+    }
+}
+
+const LOAD_BODY: &str = r#"{"figure_id":"00000e-0805"}"#;
+
+#[tokio::test]
+async fn a_load_that_fails_on_a_file_tells_the_phone_no_path() {
+    let (room, mut events) = failing_room().await;
+    let (status, _) = room
+        .send("POST", "/api/portal/slot/1/load", &[], LOAD_BODY)
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let said = next_toast(&mut events).await;
+    names_no_path(&room, &said);
+    assert!(
+        said.contains("Gill Grunt") && said.contains("slot 1"),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+async fn a_clear_and_a_refresh_that_fail_tell_the_phone_no_path() {
+    let (room, mut events) = failing_room().await;
+    let (status, _) = room.send("POST", "/api/portal/slot/2/clear", &[], "").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let said = next_toast(&mut events).await;
+    names_no_path(&room, &said);
+    assert!(said.contains("slot 2"), "{said}");
+
+    let (status, _) = room.send("POST", "/api/portal/refresh", &[], "").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    names_no_path(&room, &next_toast(&mut events).await);
+
+    let job = DriverJob::WindowSet {
+        x: 0,
+        y: 0,
+        w: 1,
+        h: 1,
+    };
+    room.state.driver_tx.send(job).await.unwrap();
+    names_no_path(&room, &next_toast(&mut events).await);
+}
+
+/// The pack's file is there at start and gone by the reset.
+#[tokio::test]
+async fn a_reset_that_fails_on_a_file_tells_the_phone_no_path() {
+    let room = Room::new().await;
+    let mut events = room.state.events.subscribe();
+    std::fs::remove_file(room._pack.path().join("gill.sky")).unwrap();
+    let (status, said) = room
+        .send("POST", "/api/portal/slot/1/reset", &[], LOAD_BODY)
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    names_no_path(&room, &said);
+    let toast = next_toast(&mut events).await;
+    names_no_path(&room, &toast);
+    assert!(toast.contains("Gill Grunt"), "{toast}");
+
+    let uri = format!("/api/profiles/{}/figures/{ID}/reset", room.mine);
+    let (status, said) = room.send("POST", &uri, &[], "").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    names_no_path(&room, &said);
+}
+
+/// Every other failure a route reports: the reply is the server's sentence,
+/// whatever the error said.
+#[tokio::test]
+async fn a_failed_route_replies_with_a_sentence_not_the_error() {
+    let room = Room::new().await;
+    let copy = room.working().join(&room.mine);
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::write(copy.join(format!("{ID}.sky")), b"short").unwrap();
+    let uri = format!("/api/profiles/{}/figures/{ID}/stats", room.mine);
+    let (status, said) = room.send("GET", &uri, &[], "").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    a_sentence(&room, &said);
+
+    room.state.profiles.pool.close().await;
+    let id = &room.mine;
+    let create = r##"{"display_name":"a","pin":"1111","color":"#ff0000"}"##;
+    for (method, uri, body) in [
+        ("GET", "/api/profiles".to_string(), ""),
+        ("POST", "/api/profiles".to_string(), create),
+        ("DELETE", format!("/api/profiles/{id}"), "{}"),
+        (
+            "POST",
+            format!("/api/profiles/{id}/unlock"),
+            r#"{"pin":"1111"}"#,
+        ),
+        (
+            "POST",
+            format!("/api/profiles/{id}/reset_pin"),
+            r#"{"new_pin":"2222"}"#,
+        ),
+        ("POST", format!("/api/profiles/{id}/clear_resume"), ""),
+        (
+            "POST",
+            format!("/api/profiles/{id}/kaos"),
+            r#"{"enabled":true}"#,
+        ),
+    ] {
+        let (status, said) = room.send(method, &uri, &[], body).await;
+        assert!(!status.is_success(), "{method} {uri}: {status}");
+        a_sentence(&room, &said);
+    }
+}
+
+/// The one shape the phone shows: `{"message": …}`, short enough for a toast.
+fn a_sentence(room: &Room, said: &str) {
+    names_no_path(room, said);
+    let json: serde_json::Value = serde_json::from_str(said).expect(said);
+    let message = json["message"].as_str().expect(said);
+    assert!(message.chars().count() <= 200, "{message}");
+    assert!(
+        !message.contains("pool") && !message.contains("sqlite"),
+        "{message}"
+    );
+}
+
+/// The settings screen's launch error names the emulator it looked for. There
+/// is none here, so nothing is started.
+#[tokio::test]
+async fn a_settings_screen_that_cant_start_tells_the_phone_no_path() {
+    let mut room = Room::new().await;
+    let root = room.tmp.path().to_path_buf();
+    let state = Arc::get_mut(&mut room.state).expect("the state is the room's alone");
+    state.driver_kind = crate::config::DriverKind::Ipc;
+    state.rpcs3_exe = root.join("no-emulator-here").join("rpcs3.exe");
+    state.config_dir = root.clone();
+    let (status, body) = room.send("POST", "/api/rpcs3/settings", &[], "{}").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    a_sentence(&room, &body);
+    assert!(body.contains("emulator's settings"), "{body}");
+}

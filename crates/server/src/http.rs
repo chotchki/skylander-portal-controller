@@ -22,6 +22,7 @@ use skylander_core::InstalledGame;
 
 use crate::firmware::{self, Firmware};
 use crate::holder::{Holder, ProfileId};
+use crate::phone_words::{self, Failed};
 use crate::profiles::{LockoutCheck, MAX_PROFILES, PublicProfile, RegistrationOutcome, SessionId};
 use crate::rpcs3_config::{ConfigLayout, FOLDER_MISSING_AT_LAUNCH};
 use crate::state::{AppState, Booter, DriverJob};
@@ -671,7 +672,10 @@ async fn load_slot(
     };
     let path = match crate::working_copies::resolve_load_path(&state.library, &holder, &figure) {
         Ok((path, _)) => path,
-        Err(e) => return no_copy(e),
+        Err(e) => {
+            let figure = figure.canonical_name.clone();
+            return no_copy(e, Failed::SetUp { figure });
+        }
     };
 
     // Bump figure_usage.last_used_at. Best-effort — we don't fail the load
@@ -760,8 +764,11 @@ async fn reset_slot(
     };
 
     // Refused before the slot is touched.
+    let doing = Failed::Reset {
+        figure: figure.canonical_name.clone(),
+    };
     if let Err(e) = crate::working_copies::reset_source(&state.library, &holder, &figure) {
-        return no_copy(e);
+        return no_copy(e, doing);
     }
 
     // Back pressure: reject if the slot is already mid-transition.
@@ -791,10 +798,11 @@ async fn reset_slot(
                 slot,
                 state: before,
             });
-            let _ = state.events.send(skylander_core::Event::Error {
-                message: "Reset failed.".into(),
-            });
-            return no_copy(e);
+            // Every phone saw the slot go to loading and back.
+            if let crate::working_copies::NoCopy::Failed(why) = &e {
+                phone_words::toast(&state.events, &doing, why);
+            }
+            return no_copy(e, doing);
         }
     };
 
@@ -841,18 +849,13 @@ pub(crate) async fn own_profile(
 
 /// The reply for a figure with no file: its sentence, for the phone to show,
 /// or for a failure nothing that names a path.
-pub(crate) fn no_copy(why: crate::working_copies::NoCopy) -> Response {
+pub(crate) fn no_copy(why: crate::working_copies::NoCopy, doing: Failed) -> Response {
     match why {
         crate::working_copies::NoCopy::Unavailable(message) => {
             refused(StatusCode::CONFLICT, message)
         }
         crate::working_copies::NoCopy::Failed(e) => {
-            warn!("working copy: {e:#}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "couldn't set up this figure",
-            )
-                .into_response()
+            phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &doing, &e)
         }
     }
 }
@@ -1907,12 +1910,7 @@ async fn open_rpcs3_settings(
     let proc = match launched {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => {
-            warn!("open RPCS3 settings: launch failed: {e}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("couldn't launch RPCS3: {e}"),
-            )
-                .into_response();
+            return phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &Failed::Settings, &e);
         }
         Err(e) => {
             warn!("open RPCS3 settings: launch task panicked: {e}");
@@ -2196,11 +2194,7 @@ where
             }
             RegistrationOutcome::RejectedByCooldown { retry_after } => {
                 let secs = retry_after.as_secs_f32().ceil() as u64;
-                let evt = Event::Error {
-                    message: format!(
-                        "Portal is full and a takeover just happened. Try again in {secs}s."
-                    ),
-                };
+                let evt = phone_words::cooling_down(secs);
                 if let Ok(j) = serde_json::to_string(&evt) {
                     let _ = sender.send(Message::Text(j)).await;
                 }
@@ -2353,13 +2347,22 @@ where
 
 // ============================================================ profile routes
 
+/// A profile route's own refusal (a PIN, name or colour it won't take) is a
+/// sentence of ours and the phone's to show; anything else is the database's.
+fn profiles_failed(e: &anyhow::Error) -> Response {
+    match e.downcast_ref::<crate::profiles::Invalid>() {
+        Some(invalid) => refused(StatusCode::BAD_REQUEST, invalid.0),
+        None => phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &Failed::Profiles, e),
+    }
+}
+
 async fn list_profiles(State(state): State<Arc<AppState>>) -> Response {
     match state.profiles.list().await {
         Ok(rows) => {
             let public: Vec<PublicProfile> = rows.iter().map(PublicProfile::from).collect();
             axum::Json(public).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2393,7 +2396,7 @@ async fn create_profile(
                 .into_response();
         }
         Ok(_) => {}
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     }
 
     match state
@@ -2410,7 +2413,7 @@ async fn create_profile(
             })),
         )
             .into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2433,7 +2436,7 @@ async fn delete_profile(
     match state.profiles.delete(&id).await {
         Ok(true) => (StatusCode::OK, "deleted").into_response(),
         Ok(false) => (StatusCode::NOT_FOUND, "no such profile").into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2466,7 +2469,7 @@ async fn unlock_profile(
 
     let ok = match state.profiles.verify_pin(&id, &body.pin).await {
         Ok(v) => v,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     };
 
     if !ok {
@@ -2489,7 +2492,7 @@ async fn unlock_profile(
     let row = match state.profiles.get(&id).await {
         Ok(Some(r)) => r,
         Ok(None) => return (StatusCode::NOT_FOUND, "no such profile").into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     };
 
     // Bind the unlocked profile to this specific WS session. Other phones
@@ -2592,7 +2595,7 @@ async fn clear_resume(
         Ok(()) => (StatusCode::OK, "cleared").into_response(),
         Err(e) => {
             warn!("clear_portal_layout({id}): {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+            profiles_failed(&e)
         }
     }
 }
@@ -2622,7 +2625,7 @@ async fn reset_pin(
     };
     match state.profiles.reset_pin(&id, &body.new_pin).await {
         Ok(()) => (StatusCode::OK, "updated").into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2655,7 +2658,7 @@ async fn set_kaos_enabled(
     match state.profiles.set_kaos_enabled(&id, body.enabled).await {
         Ok(true) => {}
         Ok(false) => return (StatusCode::NOT_FOUND, "unknown profile").into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     };
     // Rebroadcast the updated profile to every session currently
     // holding it unlocked so the kebab toggle reflects the new

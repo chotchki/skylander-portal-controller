@@ -108,7 +108,11 @@ pub async fn get_figure_stats(
     // The file placing and STATS' edit use.
     let path = match working_copies::copy_path(&state.library, &holder, figure) {
         Ok(p) => p,
-        Err(e) => return crate::http::no_copy(e.into()),
+        Err(e) => {
+            let figure = figure.canonical_name.clone();
+            let doing = crate::phone_words::Failed::SetUp { figure };
+            return crate::http::no_copy(e.into(), doing);
+        }
     };
 
     debug!(path = %path.display(), "reading working copy for stats");
@@ -130,8 +134,10 @@ pub async fn get_figure_stats(
     match parse(&bytes) {
         Ok(stats) => axum::Json(PublicSkyStats::from(stats)).into_response(),
         Err(e) => {
-            warn!(path = %path.display(), error = %e, "sky parse failed");
-            (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response()
+            warn!(path = %path.display(), "sky parse failed");
+            let figure = figure.canonical_name.clone();
+            let doing = crate::phone_words::Failed::ReadSave { figure };
+            crate::phone_words::reply(StatusCode::UNPROCESSABLE_ENTITY, &doing, &e)
         }
     }
 }

@@ -20,6 +20,7 @@ pub mod logging;
 pub mod mdns;
 pub mod palette;
 pub mod paths;
+mod phone_words;
 pub mod profiles;
 pub mod round_qr;
 pub mod rpcs3_config;
