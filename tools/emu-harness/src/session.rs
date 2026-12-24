@@ -536,6 +536,8 @@ struct Watchdog {
 /// busy machine a hundred of them took half as long again as the ten seconds
 /// they stood for (openspec AY.104). The clock is in whole seconds, so the
 /// SIGKILL comes after `$1` to `$1 + 1` seconds, plus the one poll running then.
+/// The clock counts a Mac's sleep too: a group caught by one gets its SIGKILL on
+/// waking, which only ends it sooner.
 const WATCHDOG: &str = r#"trap '' INT TERM HUP QUIT
 read -r pid || exit 0
 born=$(ps -o lstart= -p "$pid")
