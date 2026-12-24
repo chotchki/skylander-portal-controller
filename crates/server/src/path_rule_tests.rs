@@ -443,6 +443,8 @@ async fn a_picture_comes_only_from_the_picture_folders() {
         "/etc/passwd",
         "sha:../../../../../",
         "BLUS../..",
+        // Nine bytes, the fourth and fifth one character.
+        "BLU\u{e9}0000",
     ] {
         let name = encoded(name);
         for uri in [
@@ -655,6 +657,28 @@ async fn a_failed_route_replies_with_a_sentence_not_the_error() {
         let (status, said) = room.send(method, &uri, &[], body).await;
         assert!(!status.is_success(), "{method} {uri}: {status}");
         a_sentence(&room, &said);
+    }
+}
+
+/// A value the server won't take is the typist's to mend, so the reply says
+/// what is wrong with it.
+#[tokio::test]
+async fn a_refused_pin_name_or_colour_says_why() {
+    let room = Room::new().await;
+    let create = |name: &str, pin: &str, color: &str| {
+        serde_json::json!({ "display_name": name, "pin": pin, "color": color }).to_string()
+    };
+    let reset_pin = format!("/api/profiles/{}/reset_pin", room.mine);
+    for (uri, body, why) in [
+        ("/api/profiles", create("a", "12", "#ff0000"), "4 digits"),
+        ("/api/profiles", create("", "1111", "#ff0000"), "1-32"),
+        ("/api/profiles", create("a", "1111", "red"), "#aabbcc"),
+        (&reset_pin, r#"{"new_pin":"12"}"#.to_string(), "4 digits"),
+    ] {
+        let (status, said) = room.send("POST", uri, &[], &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {said}");
+        a_sentence(&room, &said);
+        assert!(said.contains(why), "{uri}: {said}");
     }
 }
 

@@ -618,8 +618,8 @@ fn is_valid_ps3_serial(s: &str) -> bool {
     if s.len() != 9 {
         return false;
     }
-    let prefix = &s[..4];
-    if !matches!(prefix, "BLUS" | "BLES" | "BCUS" | "BCES") {
+    // `get`: a slice panics when byte 4 falls inside a character.
+    if !matches!(s.get(..4), Some("BLUS" | "BLES" | "BCUS" | "BCES")) {
         return false;
     }
     s[4..].chars().all(|c| c.is_ascii_digit())

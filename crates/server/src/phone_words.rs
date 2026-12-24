@@ -131,6 +131,20 @@ mod tests {
         }
     }
 
+    /// The sentence leaves the cause out, so the log has to have all of it.
+    #[test]
+    fn the_log_gets_the_whole_error() {
+        let error = anyhow::anyhow!("no space left").context("copy a.sky \u{2192} b.sky");
+        let doing = Failed::Reset {
+            figure: "Gill Grunt".into(),
+        };
+        let (said, log) = crate::test_log::logged(|| say(&doing, &error));
+        assert_eq!(said, "Couldn't reset Gill Grunt. Try again.");
+        for part in ["a.sky", "b.sky", "no space left", "Gill Grunt"] {
+            assert!(log.contains(part), "{part:?} isn't in the log: {log}");
+        }
+    }
+
     /// A toast built anywhere else could carry an error's own text.
     #[test]
     fn every_toast_is_built_here() {
