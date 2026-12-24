@@ -232,12 +232,12 @@ fn welcome_text(system: System) -> &'static str {
     match system {
         System::Mac => {
             "This app uses the RPCS3 folder already on this Mac. A Skylanders firmware \
-             pack is optional - you can start empty and use in-game creation \
-             (Imaginators)."
+             pack is optional - without one, figures never played here can't be \
+             placed yet."
         }
         System::Windows => {
             "We need your RPCS3 install path. A Skylanders firmware pack is optional - \
-             you can start empty and use in-game creation (Imaginators)."
+             without one, figures never played here can't be placed yet."
         }
     }
 }
@@ -1126,8 +1126,8 @@ pub fn run_wizard_blocking(
         ui.add_space(24.0);
         body(
             ui,
-            "Pick the folder with your .sky files. You can leave this blank to start \
-             empty and re-run setup any time to add one.",
+            "Pick the folder with your .sky files. You can leave this blank and re-run \
+             setup any time to add one.",
         );
         ui.add_space(16.0);
         ui.horizontal(|ui| {
@@ -1149,7 +1149,10 @@ pub fn run_wizard_blocking(
         });
         ui.add_space(12.0);
         if s.pack_skipped() {
-            status_info(ui, "Skipping the pack - library starts empty.");
+            status_info(
+                ui,
+                "Skipping the pack - only figures already played here can be placed.",
+            );
         } else {
             match s.pack_valid() {
                 Ok(()) => status_ok(ui, ".sky files found."),
