@@ -1296,6 +1296,7 @@ pub(crate) async fn restore_portal_figures(
 ///
 /// A quit and a shutdown don't fire it: each owns the [`BootSlot`] (or has
 /// closed it) while it kills.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_crash_watchdog(
     rpcs3: Arc<Mutex<RpcsLifecycle>>,
     portal: Arc<Mutex<[SlotState; SLOT_COUNT]>>,
