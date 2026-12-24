@@ -91,6 +91,8 @@ All three are files in the lane's folder, checked at the moment they matter:
 
 Both waits also happen by themselves while `LANES_PLAY_PATTERN` matches a running process. A step or a build already running ends first: nothing is stopped mid-compile.
 
+The gate also waits while the Mac is on battery (`pmset -g batt`). Locked and on battery it idle-sleeps after a minute, a suite then runs in bursts between sleeps and fails on its own timeouts: on 2026-12-24 that held two finished branches overnight, one after 29 of 53 e2e tests with none failed. `LANES_ON_BATTERY=1` runs a gate anyway. A lane's own builds and a landing's hook do NOT wait for power; a landing whose push dies puts the branch back, and the lane is held.
+
 By hand, after a `HOLD` or a `NOGATE`, the same three scripts the driver calls: the gate as `gate.sh <worktree> <lane's folder>/gate-<n> [steps]` (the steps as separate words here, unquoted: only the driver takes them as one quoted argument), a review prompt from the review script (its usage line lists six arguments and an optional seventh; `LANES_REVIEW=full` in its environment puts the full review's prompt in front, the narrow one otherwise) fed to `agent.sh <slug>-review lane-reviewer opus <effort> <prompt file>`, and the landing as `land.sh <tip> <worktree>` from the main checkout.
 
 ## The session's own commits
@@ -103,11 +105,13 @@ The main checkout stays usable while lanes run, with these cautions:
 
 To keep a lane from landing during that push, put `YIELD` in its folder (its second gate then waits) and take it out after. A lane whose review changed nothing has no second gate to hold: read its `DRIVE.txt` first.
 
+A gated emulator build is the one thing a landing can destroy. A push that changes a path [`rpcs3-patched.yml`](../../.github/workflows/rpcs3-patched.yml) watches (`rpcs3-patches/`, the `vendor/rpcs3` pin, the workflow itself) starts that workflow, and its new run cancels the build in flight. [`land.sh`](../../tools/lanes/land.sh) asks GitHub first: a landing that changes one of those paths waits while a dispatched run of that workflow is unfinished, and any other landing goes ahead. The session's own push has no such guard, so it looks before it pushes one of those paths.
+
 ## The gate
 
 - `lint`: `cargo fmt` for the workspace and the phone, clippy for the workspace, clippy again for the server and the e2e crate with `test-hooks` on, `cargo check` and clippy on the release feature set ([why](ci.md#the-release-feature-set)), those three clippy lines again for Windows ([the Windows check](#the-windows-check)), `openspec validate --all --strict`.
 - `ws`: `cargo test --workspace`, then `cargo test` in `phone/` (the phone crate is outside the workspace; its unit tests build for the host).
-- `e2e`: the phone built at `BUILD_TOKEN=e2e-test`, then the product's mock suites one test at a time. The `ios_` suites (a Simulator) and the `live_` suites (a real RPCS3 on the HTPC) are left out by name.
+- `e2e`: the phone built at `BUILD_TOKEN=e2e-test`, then the product's mock suites one test at a time. The `ios_` suites (a Simulator) and the `live_` suites (a real RPCS3 on the HTPC) are left out by name. One gate's e2e runs at a time: the step takes a lock (`e2e.lock` under the lanes root, by `shlock`, which takes over a dead holder's once the file is a few seconds old) and then waits out any suite a lane is running by hand, which holds no lock.
 
 Every launcher the e2e starts is hidden (`SKYLANDER_TEST_HIDDEN=1`, see the [e2e README](../../crates/e2e-tests/README.md)), so a gate can run while the Mac is in use. The tour suite rewrites the tracked screenshots under `docs/assets/screens/`; the gate puts them back.
 

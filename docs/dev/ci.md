@@ -14,7 +14,7 @@ What runs in `.github/workflows/`, why, and on which runners.
 | `e2e-ios-sim` | `ci.yml` | `macos-14` | iOS-Simulator-driven e2e (PLAN 10.4) | label-gated (`run-ios-sim`) + manual dispatch |
 | `build-windows-release` | `release.yml` | `windows-latest` | `cargo build --release` + zip | tag push + manual dispatch |
 | `build-macos-release` | [`release.yml`](../../.github/workflows/release.yml) | `macos-15` | `cargo test --workspace`, `cargo build --release`, tar.gz, then the signed dmg; [`check-macos-bundle.sh`](../../tools/check-macos-bundle.sh) stops it when the emulator inside needs anything outside the bundle | tag push + manual dispatch |
-| `build-macos` | [`rpcs3-patched.yml`](../../.github/workflows/rpcs3-patched.yml) | `macos-15` | the patched emulator: the bundle check's self-test, the build, the same check, `--version` with Homebrew denied, then the tarball | manual dispatch with `full_build` |
+| `build-macos` | [`rpcs3-patched.yml`](../../.github/workflows/rpcs3-patched.yml) | `macos-15` | the patched emulator: the bundle check's self-test, the build (which installs `molten-vk` and copies its driver into the bundle), the same check (a Vulkan loader with no driver fails it), `--version` with Homebrew denied, then the tarball | manual dispatch with `full_build` |
 
 The bundle check's self-test needs a Mac, and the two Mac lanes of [`ci.yml`](../../.github/workflows/ci.yml) are off (`if: false`), so no push runs it in CI. The pre-push hook on a Mac does.
 

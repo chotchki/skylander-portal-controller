@@ -437,9 +437,12 @@ fn probe(spec: &LaunchSpec, wait: Duration) -> Result<Option<String>> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if cfg!(target_os = "macos") {
-        // As every launch sets it (RPCS3's two OpenMP runtimes).
+    #[cfg(target_os = "macos")]
+    {
+        // As every launch sets them: RPCS3's two OpenMP runtimes, and one Vulkan
+        // driver (`--version` opens it too).
         cmd.env("KMP_DUPLICATE_LIB_OK", "TRUE");
+        skylander_rpcs3_control::process_unix::keep_to_bundled_vulkan(&mut cmd, &spec.exe);
     }
     for (key, value) in &spec.env {
         match value {
@@ -916,6 +919,33 @@ mod tests {
         assert!(check_socket_lengths(Path::new(&"a".repeat(91))).is_ok());
         let err = check_socket_lengths(Path::new(&"a".repeat(92))).unwrap_err();
         assert!(err.to_string().contains("shorter TMPDIR"), "{err}");
+    }
+
+    /// The driver manifest is what turns the key on, as in a launch.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_probe_keeps_to_the_bundles_vulkan_driver() {
+        let tmp = tempfile::tempdir().unwrap();
+        let contents = tmp.path().join("x.app/Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        let exe = contents.join("MacOS/stand-in");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\necho \"only=${VK_LOADER_SEARCH_ONLY_IN_BUNDLE-unset}\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let spec = LaunchSpec {
+            exe,
+            ipc_path: tmp.path().join("p1.sock"),
+            ..LaunchSpec::default()
+        };
+        let seen = || probe(&spec, Duration::from_secs(20)).unwrap();
+        assert_eq!(seen().as_deref(), Some("only=unset"));
+        let icd = contents.join("Resources/vulkan/icd.d");
+        std::fs::create_dir_all(&icd).unwrap();
+        std::fs::write(icd.join("MoltenVK_icd.json"), "{}").unwrap();
+        assert_eq!(seen().as_deref(), Some("only=1"));
     }
 
     /// A `--version` that never exits, as one stuck behind a box would.
