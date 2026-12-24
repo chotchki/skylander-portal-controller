@@ -1186,7 +1186,10 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
         return refused(StatusCode::CONFLICT, FOLDER_MISSING_AT_LAUNCH);
     }
     let Some(game) = state.games.find(&body.serial) else {
-        return refused(StatusCode::NOT_FOUND, "That game isn't in the list any more.");
+        return refused(
+            StatusCode::NOT_FOUND,
+            "That game isn't in the list any more.",
+        );
     };
     if let Some(refusal) = firmware_refusal(&state) {
         return refusal;
@@ -4355,8 +4358,7 @@ mod ws_handshake_tests {
         .expect("the supervisor stalled")
     }
 
-    const FOLDER_GONE: &str =
-        "Skylanders: Giants stopped responding. The RPCS3 folder is missing.";
+    const FOLDER_GONE: &str = "Skylanders: Giants stopped responding. The RPCS3 folder is missing.";
 
     async fn playing_and_hung(state: &AppState) {
         playing_giants(state).await;
@@ -4460,9 +4462,10 @@ mod ws_handshake_tests {
         let mut all = late.handshake().await.to_vec();
         all.extend(late.until_sentinel(&state).await);
         assert_eq!(phone_folder_missing(&all), [true]);
-        assert!(all.iter().any(
-            |e| matches!(e, Event::GameCrashed { message } if message == FOLDER_GONE)
-        ));
+        assert!(
+            all.iter()
+                .any(|e| matches!(e, Event::GameCrashed { message } if message == FOLDER_GONE))
+        );
     }
 
     async fn shutdown(state: &Arc<AppState>) {

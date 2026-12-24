@@ -46,7 +46,11 @@ impl GameShelf {
     }
 
     pub fn find(&self, serial: &GameSerial) -> Option<InstalledGame> {
-        self.held().games.iter().find(|g| &g.serial == serial).cloned()
+        self.held()
+            .games
+            .iter()
+            .find(|g| &g.serial == serial)
+            .cloned()
     }
 
     pub fn dir_of(&self, serial: &GameSerial) -> Option<PathBuf> {
@@ -94,7 +98,10 @@ impl Rpcs3Folder {
             }
             shelf.keys_due = true;
         }
-        self.look();
+        if self.look() {
+            warn!(dir = %self.dir.display(), "the RPCS3 folder is missing: nothing is written there");
+            return;
+        }
         let found = self.games.list().len();
         if found == 0 {
             warn!(

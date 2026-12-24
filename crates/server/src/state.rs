@@ -10,9 +10,7 @@ use anyhow::Result;
 // failed the v1.4.2 release).
 #[cfg(windows)]
 use anyhow::Context;
-use skylander_core::{
-    Event, Figure, FigureId, GameLaunched, SLOT_COUNT, SlotIndex, SlotState,
-};
+use skylander_core::{Event, Figure, FigureId, GameLaunched, SLOT_COUNT, SlotIndex, SlotState};
 use skylander_rpcs3_control::{PortalDriver, RpcsProcess};
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tracing::{error, info, warn};

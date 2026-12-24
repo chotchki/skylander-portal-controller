@@ -126,8 +126,7 @@ fn write_net_config(config_dir: &Path, layout: ConfigLayout) -> Result<()> {
         let nested = config_dir.join("config");
         match std::fs::create_dir(&nested) {
             Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
-                return Err(e)
-                    .with_context(|| format!("create config dir {}", nested.display()));
+                return Err(e).with_context(|| format!("create config dir {}", nested.display()));
             }
             _ => {}
         }
