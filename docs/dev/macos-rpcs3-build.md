@@ -232,22 +232,21 @@ Link warnings: `object file (…libLLVM…) was built for newer 'macOS' version
 
 ## What's proven vs pending (on this Mac)
 
-**What [`build-mac.sh`](../../.ci-local/build-mac.sh) builds at today's pin
-(`717274790b`) boots no game**: it dies with `SIGTRAP` in SPU LLVM code before the
-first frame. Upstream's [#20231](https://github.com/RPCS3/rpcs3/pull/20231)
-(`cd6dc03ea`) made the ARM64 frame pass put a trap behind two calls that do return.
+**At today's pin (`717274790b`) the build boots Giants because of P9** (the
+[patch series](../../rpcs3-patches/README.md)). Without it every boot dies with
+`SIGTRAP` in SPU LLVM code before the first frame: upstream's
+[#20231](https://github.com/RPCS3/rpcs3/pull/20231) (`cd6dc03ea`) made the ARM64
+frame pass put a trap behind two calls that do return.
 
-**With a one-line patch it boots** (2026-12-23, M3 Max, SPU block size `Safe`):
-Giants to playable from an empty cache and a warm one, 60.0 fps over a warm minute,
-ten minutes twice with no crash (no pad input, so not gameplay). The patch isn't in
-the series yet, that's chotchki's call: AY.90 in the
-[pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md) has the choice
-and where the working build is.
-
-Proven at `717274790b` (2026-12-22):
-- ✅ Patched RPCS3 **builds** (`.ci-local/build-mac.sh` → exit 0).
-- ✅ It **runs** (`--headless --version` exit 0) and the bundle has no Homebrew
-  reference.
+Proven at `717274790b` with P1 to P11 (2026-12-23, M3 Max, MoltenVK; numbers in
+AY.5 and AY.90 of the
+[pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md)):
+- ✅ Patched RPCS3 **builds** (`.ci-local/build-mac.sh` → exit 0), the bundle
+  passes its check, and `--headless --version` runs with Homebrew out of reach.
+- ✅ Giants **boots to playable** from an empty cache and a warm one, ~60 fps
+  warm, `Safe`, `Mega` and `Giga` block sizes, ten minutes with no crash.
+- ✅ `live_launch` and `live_ipc` pass, `LOAD` and `CLEAR` reach the game, P8
+  publishes a surface.
 - ✅ Controller half (`ipc_loopback` green, against a fake emulator).
 
 Proven at older pins only, on an M3 Max:
@@ -266,11 +265,12 @@ libraries put in reach it died at 18 s on a Metal assertion in the default shade
 mode (AY.90).
 
 Pending:
-- ⏳ At today's pin: the same checks on the build the product ships, once AY.90's
-  patch is in the series (AY.5), and a launcher hosting its P8 surface. The P1
-  listener only starts in the `usb_device_skylander` ctor, i.e. after a
-  Skylanders game boots and opens the USB peripheral, so it takes a game and
-  firmware.
+- ⏳ A launcher hosting the P8 surface at today's pin (the surface was published
+  with nobody attached).
+- ⏳ Gameplay: no run gave the game input, and upstream's
+  [#20216](https://github.com/RPCS3/rpcs3/issues/20216) (a crash right after
+  loading into play) isn't ruled out.
+- ⏳ A game boot with no Homebrew: the runs used Homebrew's MoltenVK (AY.100).
 - ⏳ A game boot without `KMP_DUPLICATE_LIB_OK` (gotcha 6).
 - ⏳ The signed `.dmg` end to end on a CLEAN Mac (install, wizard, Giants): no run
   is recorded (U.7 in [`PLAN_ARCHIVE.md`](../../PLAN_ARCHIVE.md) is unticked).
@@ -330,10 +330,7 @@ the Mac showed a normal RPCS3 window beside the launcher.)
 
 ## Remaining follow-ons
 
-1. **Live check at today's pin** (PLAN AY.5):
-   [`live_launch.rs`](../../crates/rpcs3-control/tests/live_launch.rs) and
-   [`live_ipc.rs`](../../crates/rpcs3-control/tests/live_ipc.rs).
-2. **Distribution polish:** the build targets macOS 14.4 while the launcher's
+1. **Distribution polish:** the build targets macOS 14.4 while the launcher's
    `Info.plist` says 11.0, the `KMP_DUPLICATE_LIB_OK` workaround can go if a game
    boots without it, and the `.app` could be stapled itself (a TODO in
    [`build-macos-app.sh`](../../tools/build-macos-app.sh)).
