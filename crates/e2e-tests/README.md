@@ -24,9 +24,10 @@ macOS — the mock-driver path is fully cross-platform (PLAN 10.3).
    ```
    cd phone && BUILD_TOKEN=e2e-test trunk build
    ```
-4. Provide a **firmware pack** with `.sky` files. The harness needs a
-   real pack so the SPA renders one card per indexed figure.
-   Resolution order in `TestServer::spawn`:
+4. No figure pack: a mock server lists the built-in catalogue and makes
+   each figure's file itself. To run the mock suite over a pack of your own,
+   point `$SKYLANDER_E2E_PACK_ROOT` at it.
+   The `live_*` tests drive a real emulator and do need one. Resolution order:
    1. `$SKYLANDER_PACK_ROOT` (explicit override).
    2. `<repo>/dev-data/firmware-pack/` (standard contributor layout).
    3. `C:\Users\chris\workspace\Skylanders Characters Pack for RPCS3`
@@ -186,10 +187,6 @@ Practical caveats:
   same machine. GPU compositing, font hinting, and subpixel rendering
   vary between Windows/macOS and across Chrome versions. Capture a
   fresh baseline if you change machines.
-- The tour requires the dev firmware-pack root (`SKYLANDER_PACK_ROOT`
-  or the standard dev path in CLAUDE.md) so it can launch Giants and
-  populate the toy box with real figure metadata; an empty pack
-  produces blank cards.
 - Animations settle for 550 ms before each capture (`settle()` in the
   test). If a step introduces a longer transition, bump that constant
   rather than racing it.
