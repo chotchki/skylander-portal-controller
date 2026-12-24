@@ -5,7 +5,10 @@
 //! wire, not the C++.
 //!
 //! The fake's clock is `STATE`: each one asked while running is one more flip,
-//! in which its guest reads pads 0 and 1 once each.
+//! in which its guest reads pads 0 and 1 once each. The real binary's timing of
+//! those reads isn't as even (seen live, openspec AZ.8), and the fake keeps the
+//! part a client can trip over: a flip the run pauses on has no read, then or
+//! later, and the flip after it has two.
 //! What it writes for a screenshot, a capture or a savestate is made-up, or the
 //! picture a test hands it.
 
@@ -61,8 +64,8 @@ pub const PAD_MAX_ENTRIES: usize = 1 << 16;
 #[derive(Default)]
 pub struct Port {
     pub schedule: BTreeMap<u64, Ds3Pad>,
-    /// By `flip % 4096`: the flip and what its one read got.
-    pub history: BTreeMap<u64, (u64, Ds3Pad)>,
+    /// By `flip % 4096`: the flip, what its first read got and how many it had.
+    pub history: BTreeMap<u64, (u64, Ds3Pad, u32)>,
     last_flip: Option<u64>,
 }
 
@@ -70,6 +73,8 @@ pub struct Port {
 pub enum Status {
     Running,
     Paused,
+    /// A thread of the guest died: P11 reports it, and nothing runs again.
+    Frozen,
     Stopped,
 }
 
@@ -94,6 +99,12 @@ pub struct Emu {
     pub reconnects: u32,
     /// On: `SAVESTATE` answers `OK` and the emulator turns it down in its log.
     pub turns_saves_down: bool,
+    /// As `turns_saves_down`, until the counter gets here.
+    pub unsavable_before: u64,
+    /// On: a state's reboot dies in the guest before its first frame.
+    pub restore_freezes: bool,
+    /// The last pause came on a flip whose reads hadn't happened.
+    read_owed: bool,
     /// The emulator's data folder.
     pub dir: PathBuf,
     pub pads: [Port; 2],
@@ -135,13 +146,26 @@ impl Emu {
         if self.booting > 0 {
             self.booting -= 1;
             self.renderer = self.booting == 0;
-            if self.renderer && self.start_paused {
+            if self.renderer && self.restore_freezes {
+                self.status = Status::Frozen;
+            } else if self.renderer && self.start_paused {
                 self.status = Status::Paused;
                 self.frames = 2;
             }
             return;
         }
         self.frames += 1;
+        if self.pause_at != 0 && self.frames >= self.pause_at {
+            if self.frames == self.pause_at {
+                self.status = Status::Paused;
+            }
+            self.pause_at = 0;
+        }
+        if self.status == Status::Paused {
+            self.read_owed = true;
+            return;
+        }
+        let reads = 1 + u32::from(std::mem::take(&mut self.read_owed));
         for port in &mut self.pads {
             // With no entry at or before this flip it's the host's input: nobody
             // is at the fake's.
@@ -151,14 +175,8 @@ impl Emu {
                 .next_back()
                 .map_or(Ds3Pad::REST, |(_, pad)| *pad);
             port.history
-                .insert(self.frames % PAD_HISTORY, (self.frames, pad));
+                .insert(self.frames % PAD_HISTORY, (self.frames, pad, reads));
             port.last_flip = Some(self.frames);
-        }
-        if self.pause_at != 0 && self.frames >= self.pause_at {
-            if self.frames == self.pause_at {
-                self.status = Status::Paused;
-            }
-            self.pause_at = 0;
         }
     }
 
@@ -257,13 +275,13 @@ impl Emu {
             None => port.last_flip,
         };
         let flip = flip.ok_or("no_read")?;
-        let (_, pad) = port
+        let (_, pad, reads) = port
             .history
             .get(&(flip % PAD_HISTORY))
-            .filter(|(at, _)| *at == flip)
+            .filter(|(at, ..)| *at == flip)
             .ok_or("no_read")?;
         Ok(format!(
-            "OK flip={flip} reads=1 differ=0 d1={:02x} d2={:02x} lx={} ly={} rx={} ry={}",
+            "OK flip={flip} reads={reads} differ=0 d1={:02x} d2={:02x} lx={} ly={} rx={} ry={}",
             pad.digital1, pad.digital2, pad.left.x, pad.left.y, pad.right.x, pad.right.y
         ))
     }
@@ -281,7 +299,11 @@ impl Emu {
                 }
             },
             "RESUME" => {
-                if self.status != Status::Paused {
+                // H1 asks for the status RPCS3 shows its window, which calls a
+                // frozen run paused: OK, and nothing resumes.
+                if self.status == Status::Frozen {
+                    "OK".into()
+                } else if self.status != Status::Paused {
                     "ERR not_paused".into()
                 } else {
                     self.status = Status::Running;
@@ -304,6 +326,10 @@ impl Emu {
                     "ERR busy".into()
                 } else if !self.presents {
                     "ERR timeout".into()
+                } else if self.frames == 0 {
+                    // The present that took it was RPCS3's own compile screen:
+                    // no game frame, so no file, and H1 answers OK all the same.
+                    "OK flip=0".into()
                 } else {
                     self.shots += 1;
                     let name = format!("FAKE00000_screenshot_{}.png", self.shots);
@@ -315,12 +341,15 @@ impl Emu {
             "SAVESTATE" => {
                 if self.status == Status::Stopped {
                     "ERR not_running".into()
-                } else if self.turns_saves_down {
-                    self.write(
-                        "logs",
-                        "RPCS3.log",
-                        b"E SYS: Failed to savestate: made up\n",
-                    );
+                } else if self.turns_saves_down || self.frames < self.unsavable_before {
+                    let dir = self.dir.join("logs");
+                    std::fs::create_dir_all(&dir).unwrap();
+                    OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(dir.join("RPCS3.log"))
+                        .and_then(|mut f| f.write_all(b"E SYS: Failed to savestate: made up\n"))
+                        .unwrap();
                     "OK".into()
                 } else {
                     self.saves += 1;
@@ -329,6 +358,12 @@ impl Emu {
                     // The reboot from the state holds at Start Paused's 2 flips.
                     self.status = Status::Paused;
                     self.frames = 2;
+                    if self.restore_freezes {
+                        self.status = Status::Running;
+                        self.frames = 0;
+                        self.booting = 2;
+                    }
+                    self.read_owed = false;
                     self.pause_at = 0;
                     self.capture_asked = false;
                     // A new emulation session drops the schedules and the reads.
@@ -396,6 +431,7 @@ impl Emu {
             let status = match self.status {
                 Status::Running => "running",
                 Status::Paused => "paused",
+                Status::Frozen => "frozen",
                 Status::Stopped => "stopped",
             };
             return format!(
@@ -458,6 +494,9 @@ impl Fake {
             presents: true,
             reconnects: 0,
             turns_saves_down: false,
+            unsavable_before: 0,
+            restore_freezes: false,
+            read_owed: false,
             dir: data.unwrap_or(dir.path()).to_path_buf(),
             pads: Default::default(),
             received: Vec::new(),

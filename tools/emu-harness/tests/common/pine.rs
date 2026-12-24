@@ -140,7 +140,8 @@ fn answer(body: &[u8], emu: &mut Emu, trace: &Trace) -> Vec<u8> {
                 at += 4;
                 let status: u32 = match emu.status {
                     Status::Running => 0,
-                    Status::Paused => 1,
+                    // RPCS3 calls a frozen run paused here.
+                    Status::Paused | Status::Frozen => 1,
                     Status::Stopped => 2,
                 };
                 out.extend_from_slice(&status.to_le_bytes());

@@ -77,7 +77,8 @@ impl BootOptions {
             savestate: None,
             gate_off: false,
             hash_contents: false,
-            // A cold home compiles the game's modules before the portal opens.
+            // Seen to open in 3 to 4 s, a cold home included: the game's modules
+            // compile after it.
             ready_timeout: Duration::from_secs(900),
             stall: Duration::from_secs(180),
             cancel: None,
@@ -496,10 +497,11 @@ fn probe(spec: &LaunchSpec, wait: Duration) -> Result<Option<String>> {
             err.trim()
         );
     }
+    // The binary prints `Debugger: 0` ahead of it.
     Ok(out
         .lines()
         .map(str::trim)
-        .find(|l| !l.is_empty())
+        .find(|l| l.starts_with("RPCS3 "))
         .map(str::to_owned))
 }
 

@@ -320,9 +320,9 @@ fn a_loaded_script_reads_back_frame_by_frame_and_clears() {
     let first = holds(0, 0, (10, 20), (30, 40));
     let left = holds(0x80, 0, (128, 128), (128, 128));
     let pressed = holds(0x08, 0x40, (128, 128), (128, 128));
-    // Flip 102 came before the script: the host's input.
+    // Flip 101 came before the script: the host's input.
     for (flip, port0, port1) in [
-        (102, Ds3Pad::REST, Ds3Pad::REST),
+        (101, Ds3Pad::REST, Ds3Pad::REST),
         (103, first, Ds3Pad::REST),
         (104, first, Ds3Pad::REST),
         (105, first, pressed),
@@ -332,6 +332,13 @@ fn a_loaded_script_reads_back_frame_by_frame_and_clears() {
         assert_eq!(read(&client, 0, flip).pad, port0, "port 0 at {flip}");
         assert_eq!(read(&client, 1, flip).pad, port1, "port 1 at {flip}");
     }
+    // The guest never read the flip the run paused on, and read the next twice.
+    let paused_on = client.send(Verb::PadState {
+        port: 0,
+        flip: Some(102),
+    });
+    assert_eq!(refusal(paused_on), Refusal::NoRead);
+    assert_eq!(read(&client, 0, 103).reads, 2);
     let last = client
         .send(Verb::PadState {
             port: 0,
@@ -569,7 +576,7 @@ fn the_shot_and_the_state_steps_copy_what_the_emulator_wrote() {
 
     let saved = control.savestate(out.path(), STEP).unwrap();
     assert_eq!(std::fs::read(&saved.path).unwrap(), STATE_BYTES);
-    assert_eq!(saved.rebooted.frames, 2);
+    assert_eq!((saved.rebooted.frames, saved.refused), (2, 0));
     assert_eq!(fake.emu.lock().unwrap().reconnects, 1);
 }
 
@@ -584,8 +591,77 @@ fn a_savestate_the_emulator_turns_down_says_so_at_once() {
         .savestate(out.path(), STEP)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("turned the savestate down"), "{err}");
+    assert!(
+        err.contains("turned the savestate down 10 times, last at frame"),
+        "{err}"
+    );
+    assert!(err.contains("Failed to savestate: made up"), "{err}");
     assert!(start.elapsed() < STEP, "waited out the stall instead");
+}
+
+/// Asked again at the same pause RPCS3 turns it down again, so each try is a
+/// flip further on (seen live, openspec AZ.110).
+#[test]
+fn a_savestate_turned_down_at_a_pause_is_asked_for_again_a_flip_on() {
+    let fake = Fake::start(true);
+    let control = fake.control();
+    assert_eq!(control.pause_at(105, STEP).unwrap().frames, 105);
+    fake.set(|e| {
+        e.unsavable_before = 107;
+        e.received.clear();
+    });
+    let out = tempfile::tempdir().unwrap();
+    let saved = control.savestate(out.path(), STEP).unwrap();
+    assert_eq!((saved.saved_at.frames, saved.refused), (107, 2));
+    assert_eq!(std::fs::read(&saved.path).unwrap(), STATE_BYTES);
+    fake.set(|e| {
+        assert_eq!(
+            e.received,
+            [
+                "SAVESTATE",
+                "PAUSE_AT 106",
+                "RESUME",
+                "SAVESTATE",
+                "PAUSE_AT 107",
+                "RESUME",
+                "SAVESTATE",
+            ]
+        );
+    });
+}
+
+/// Seen live now and then: the state is good, and that one load of it dies in
+/// RPCS3's own code.
+#[test]
+fn a_reboot_that_freezes_is_reported_with_the_states_path() {
+    let fake = Fake::start(true);
+    fake.set(|e| e.restore_freezes = true);
+    let out = tempfile::tempdir().unwrap();
+    let control = fake.control();
+    let start = std::time::Instant::now();
+    let err = format!("{:#}", control.savestate(out.path(), STEP).unwrap_err());
+    assert!(err.contains("the state is written ("), "{err}");
+    assert!(err.contains("RPCS3 reports frozen at frame 0"), "{err}");
+    assert!(start.elapsed() < STEP, "waited out the stall instead");
+    let err = format!("{:#}", control.savestate(out.path(), STEP).unwrap_err());
+    assert!(err.contains("nothing to save"), "{err}");
+}
+
+/// While the modules compile RPCS3 takes the request with its own progress
+/// screen, answers `OK flip=0` and writes nothing.
+#[test]
+fn a_shot_before_the_first_frame_is_refused_and_not_waited_for() {
+    let fake = Fake::start(true);
+    fake.set(|e| e.frames = 0);
+    let out = tempfile::tempdir().unwrap();
+    let start = std::time::Instant::now();
+    let err = fake
+        .control()
+        .screenshot(out.path(), STEP)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("before the game's first frame"), "{err}");
+    assert!(start.elapsed() < STEP, "waited for a file");
 }
 
 // The CLI's pad commands, from the binary to this fake.
