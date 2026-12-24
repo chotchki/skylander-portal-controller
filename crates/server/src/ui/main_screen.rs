@@ -15,6 +15,7 @@ use std::f32::consts::TAU;
 
 use super::LauncherApp;
 use super::launch_phase::LaunchPhase;
+use crate::config::System;
 use crate::state::{LauncherStatus, SessionPip};
 use crate::{fonts, palette};
 
@@ -266,7 +267,7 @@ impl LauncherApp {
             if let Some(folder) = status_snapshot.missing_rpcs3_folder.as_deref() {
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(folder_missing_notice(folder))
+                    egui::RichText::new(folder_missing_notice(System::HOST, folder))
                         .size(palette::SUBHEAD)
                         .strong()
                         .color(with_alpha(
@@ -343,11 +344,16 @@ impl LauncherApp {
     }
 }
 
-/// The TV's line for an RPCS3 folder that isn't there. The restart is needed:
-/// the games are read once, at start.
-fn folder_missing_notice(folder: &std::path::Path) -> String {
+/// The TV's line for an RPCS3 folder that isn't there. A Mac's folder is
+/// RPCS3's own default, so there it may never have been made: the advice is
+/// setup's. The restart is needed: the games are read once, at start.
+fn folder_missing_notice(system: System, folder: &std::path::Path) -> String {
+    let fix = match system {
+        System::Mac => "Put it back, or install RPCS3 and open it once.",
+        System::Windows => "Plug its drive in or put it back.",
+    };
     format!(
-        "RPCS3 folder not found: {}\nReconnect it, then restart this app.",
+        "RPCS3 folder not found: {}\n{fix} Then restart this app.",
         folder.display()
     )
 }
@@ -1038,8 +1044,14 @@ mod tests {
 
     #[test]
     fn the_tvs_line_names_the_missing_folder() {
-        let line = folder_missing_notice(std::path::Path::new("/Volumes/GAMES/rpcs3"));
-        assert!(line.contains("/Volumes/GAMES/rpcs3"), "{line}");
+        for system in [System::Mac, System::Windows] {
+            let line = folder_missing_notice(system, std::path::Path::new("/Volumes/GAMES/rpcs3"));
+            assert!(line.contains("/Volumes/GAMES/rpcs3"), "{line}");
+            assert!(line.ends_with("Then restart this app."), "{line}");
+        }
+        // A Mac that never had RPCS3 has nothing to plug in or put back.
+        let mac = folder_missing_notice(System::Mac, std::path::Path::new("/x"));
+        assert!(mac.contains("install RPCS3 and open it once"), "{mac}");
     }
 
     #[test]

@@ -183,6 +183,20 @@ impl BootSlot {
         self.held().game.clone()
     }
 
+    /// Why [`Self::claim`] failed, for a phone to show when there is no
+    /// [`Self::booting`] game to name.
+    pub fn busy_with(&self) -> &'static str {
+        let held = self.held();
+        match held.by {
+            _ if held.closed => "The app on the TV is shutting down.",
+            Some(Booter::Launch | Booter::Recovery) => "A game is already starting.",
+            Some(Booter::Quit) => "The last game is still closing. Try again in a moment.",
+            Some(Booter::Settings) => "RPCS3's settings are opening on the TV's computer.",
+            // Let go since the claim failed.
+            None => "The TV was busy. Try again.",
+        }
+    }
+
     /// The launcher is going: no more claims, and a holder gives up what it is
     /// doing.
     pub fn close(&self) {

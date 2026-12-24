@@ -497,6 +497,11 @@ fn server_reason(body: &str) -> Option<String> {
     }
 }
 
+/// What a caller of any other route shows after its own "Couldn't …: ".
+fn refusal(status: u16, body: &str) -> String {
+    server_reason(body).unwrap_or_else(|| format!("HTTP {status}"))
+}
+
 /// What `/api/launch`'s reply means.
 fn launch_outcome(status: u16, body: &str) -> Result<(), LaunchRefused> {
     if (200..=299).contains(&status) {
@@ -689,7 +694,7 @@ pub async fn post_open_rpcs3_settings() -> Result<(), String> {
 async fn do_fetch(url: &str, method: &str, body: Option<&str>) -> Result<String, String> {
     match fetch_status(url, method, body).await? {
         (200..=299, text) => Ok(text),
-        (status, _) => Err(format!("HTTP {status}")),
+        (status, text) => Err(refusal(status, &text)),
     }
 }
 
@@ -784,6 +789,16 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn every_route_keeps_a_sentence_it_was_sent() {
+        let folder = r#"{"message":"The RPCS3 folder is missing."}"#;
+        assert_eq!(refusal(409, folder), "The RPCS3 folder is missing.");
+        assert_eq!(
+            refusal(409, "stop the running game before opening RPCS3 settings"),
+            "HTTP 409"
+        );
     }
 
     #[test]

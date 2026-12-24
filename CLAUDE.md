@@ -56,7 +56,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 - **Known dev RPCS3 install:** `C:\emuluators\rpcs3` (note the typo; it's the real path).
 - **Known dev firmware pack:** `C:\Users\chris\workspace\Skylanders Characters Pack for RPCS3`.
 - **The RPCS3 folder is never created by the app.** While it is missing (looked for at start, when a phone asks for the games and before a launch or the settings screen; nothing polls) the TV names it, phones are told only that it's missing and a launch is refused. The games are read once, at start, so a folder that comes back needs a restart. Demo mode needs no folder.
-- **A refused launch is `{"message": …}`**, a sentence the phone shows as it is (the one exception: a 409 naming the game already starting). Never a path or a file name in it; those go to the log.
+- **A refused launch is `{"message": …}`**, a sentence the phone shows as it is (a 409 naming the game already starting is the exception; a bad signature or an unreadable body stays plain text). Any other route may answer the same way and its toast then carries the sentence. Never a path or a file name in it; those go to the log.
 - **Phone never sees file paths or filenames** — only stable figure IDs.
 
 ## Profiles & PINs

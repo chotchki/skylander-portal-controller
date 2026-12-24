@@ -1175,7 +1175,7 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     let Some(claim) = guard.boot.claim(Booter::Launch) else {
         return match guard.boot.booting() {
             Some(game) => starting(game),
-            None => refused(StatusCode::CONFLICT, "A game is already starting."),
+            None => refused(StatusCode::CONFLICT, guard.boot.busy_with()),
         };
     };
     claim.boots(GameLaunched {
@@ -1285,7 +1285,7 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
                 return refused(
                     StatusCode::NOT_FOUND,
                     format!(
-                        "{}'s game files are missing. Check the game in RPCS3 on the TV's computer.",
+                        "The game files for {} are missing. Check it in RPCS3 on the TV's computer.",
                         game.display_name
                     ),
                 );
@@ -1785,6 +1785,7 @@ async fn shutdown_launcher(State(state): State<Arc<AppState>>, Signed(_body): Si
 ///   No auto-stop.
 /// - **202** (no-op) if the settings GUI is already open.
 /// - **409** on the mock driver (no real RPCS3 to configure).
+/// - **409** while the RPCS3 folder is missing: the emulator would make it.
 async fn open_rpcs3_settings(
     State(state): State<Arc<AppState>>,
     Signed(_body): Signed,
@@ -1797,7 +1798,6 @@ async fn open_rpcs3_settings(
             .into_response();
     }
 
-    // The settings window would make the folder it is pointed at.
     if state.look_for_rpcs3_folder() {
         return refused(StatusCode::CONFLICT, FOLDER_MISSING_AT_LAUNCH);
     }
@@ -1959,8 +1959,9 @@ where
 }
 
 /// What every phone shares beyond the portal: the game, the settings screen on
-/// the TV, a missing RPCS3 folder, a crash or recovery still showing. A phone that reconnects or falls
-/// behind has no other way to learn what it missed of these.
+/// the TV, a missing RPCS3 folder, a crash or recovery still showing. A phone
+/// that reconnects or falls behind has no other way to learn what it missed of
+/// these.
 async fn send_room_state<S>(sender: &mut S, state: &Arc<AppState>) -> bool
 where
     S: Sink<Message> + Unpin,
@@ -5383,6 +5384,50 @@ mod launch_firmware_tests {
         assert!(!gone.exists());
     }
 
+    /// A server started without the folder read no library, so it has no game to
+    /// find: the folder is the reason, not the game.
+    #[tokio::test]
+    async fn a_folder_missing_since_the_start_is_the_reason_not_the_game() {
+        let mut t = setup(DriverKind::Ipc).await;
+        let s = Arc::get_mut(&mut t.state).expect("not shared");
+        s.config_dir = t.dir.path().join("gone");
+        s.games.clear();
+        s.games_yml.clear();
+        let (status, body) = launch(&t.state).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(reason(&body), FOLDER_MISSING_AT_LAUNCH);
+    }
+
+    /// The phone shows these as they are, so each has to be true of what is
+    /// holding the TV.
+    #[tokio::test]
+    async fn a_launch_with_no_game_to_name_says_what_the_tv_is_doing() {
+        let t = setup(DriverKind::Mock).await;
+        let slot = t.state.rpcs3.lock().await.boot.clone();
+        for (who, says) in [
+            (Booter::Launch, "A game is already starting."),
+            (Booter::Recovery, "A game is already starting."),
+            (
+                Booter::Quit,
+                "The last game is still closing. Try again in a moment.",
+            ),
+            (
+                Booter::Settings,
+                "RPCS3's settings are opening on the TV's computer.",
+            ),
+        ] {
+            let _held = slot.claim(who).expect("free");
+            let (status, body) = launch(&t.state).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{who:?}");
+            assert_eq!(reason(&body), says, "{who:?}");
+        }
+        slot.close();
+        let (status, body) = launch(&t.state).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(reason(&body), "The app on the TV is shutting down.");
+        assert_eq!(t.boots.load(Ordering::SeqCst), 0);
+    }
+
     #[tokio::test]
     async fn a_game_with_no_boot_file_is_refused_without_naming_its_folder() {
         let t = setup(DriverKind::Ipc).await;
@@ -5392,7 +5437,7 @@ mod launch_firmware_tests {
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(
             reason(&body),
-            "Skylanders Giants's game files are missing. Check the game in RPCS3 on the TV's computer."
+            "The game files for Skylanders Giants are missing. Check it in RPCS3 on the TV's computer."
         );
     }
 
