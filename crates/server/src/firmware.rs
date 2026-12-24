@@ -397,7 +397,12 @@ mod tests {
             emulator_data_dir(System::Windows, Path::new("picked")),
             PathBuf::from("picked")
         );
+        // A Mac's emulator ignores the picked folder. Windows CI has no HOME to
+        // find the emulator's own under, and there the picked one is all there is.
         let mac = emulator_data_dir(System::Mac, Path::new("picked"));
-        assert_eq!(mac, crate::paths::mac_rpcs3_dir().unwrap());
+        match crate::paths::mac_rpcs3_dir() {
+            Some(own) => assert_eq!(mac, own),
+            None => assert_eq!(mac, PathBuf::from("picked")),
+        }
     }
 }
