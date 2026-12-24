@@ -1,6 +1,6 @@
 # skylander-sky-parser
 
-Read-only parser for Skylanders `.sky` firmware dumps. A `.sky` file is a
+Reads, edits and builds Skylanders `.sky` figure files. A `.sky` file is a
 1024-byte dump of the NFC chip on the back of a Skylander toy (Mifare Classic
 1K: 64 × 16-byte blocks). RPCS3 reads/writes this file when emulating the
 Portal of Power.
@@ -17,21 +17,20 @@ mirrored from the Runes project:
 Credits for the reverse-engineering work are preserved in the spec's footer
 (Brandon Wilson, Mandar1jn, Winner Nombre, Texthead, Maff).
 
-## Plaintext, no AES
+## Encryption
 
-Real physical tags encrypt the per-figure data with AES-128 keyed off the
-block contents + figure identity. **RPCS3 writes `.sky` files without that
-encryption layer** — the bytes on disk are the decrypted payload directly.
-This crate therefore contains **no AES code at all**. If you need to ingest a
-dump pulled from a physical tag, decrypt it externally first.
+Blocks 0-7 and every sector trailer are plaintext, the data blocks are
+AES-128-ECB under a per-block key derived from blocks 0 and 1. RPCS3 serves a
+file's bytes as they are, so the file on disk carries that layer and
+[`parse`](src/lib.rs) decrypts it.
 
 ## Scope
 
-**Read-only, always.** This crate will never:
+No file I/O: the caller reads and writes. Two things make new bytes:
 
-- write back to a `.sky` file,
-- regenerate CRC checksums,
-- move firmware files on disk (see `CLAUDE.md` — firmware pack stays put).
+- the STATS edit (gold and XP, with the data-area checksums it touches),
+- `blank_figure`, a new toy's file to the recipe of the emulator's figure
+  creator. No game has been measured loading one.
 
 ## Status
 

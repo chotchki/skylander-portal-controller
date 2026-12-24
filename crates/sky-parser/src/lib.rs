@@ -1,4 +1,4 @@
-//! Read-only parser for Skylanders `.sky` firmware dumps.
+//! Reads, edits and builds Skylanders `.sky` figure files.
 //!
 //! A `.sky` file is a 1024-byte dump of the NFC chip on the back of a physical
 //! Skylander figure: 64 blocks of 16 bytes each (the Mifare Classic 1K layout
@@ -22,7 +22,14 @@
 //!
 //! # Scope
 //!
-//! Read-only. We never write, never regenerate CRCs, never move files around.
+//! No file I/O: bytes come in and bytes go out, the caller reads and writes files.
+//! Two things make new bytes:
+//!
+//! * an edit of gold and XP ([`set_gold`], [`set_xp`], then
+//!   [`encrypt_figure_preserving_unwritten`]), which regenerates the data-area
+//!   checksums it touches (the STATS screen);
+//! * [`blank_figure`], a new toy's file from nothing, to the recipe of the
+//!   emulator's own figure creator.
 //!
 //! # What is parsed
 //!
@@ -54,6 +61,7 @@
 
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
+use skylander_core::TagVariant;
 use thiserror::Error;
 
 /// `.sky` dumps are always exactly 1024 bytes — 64 × 16.
@@ -80,6 +88,60 @@ pub const OFFSET_FIGURE_ID: usize = 0x10;
 pub const OFFSET_VARIANT: usize = 0x1C;
 /// Header CRC16 — uint16 LE at 0x1E; covers bytes 0x00..0x1E.
 pub const OFFSET_HEADER_CRC: usize = 0x1E;
+
+// ---------------------------------------------------------------------------
+// Blank figures
+// ---------------------------------------------------------------------------
+
+/// Bytes per sector: four blocks, the last one the trailer.
+const SECTOR_LEN: usize = 4 * BLOCK_LEN;
+/// Where a sector's access bytes sit, from the start of the sector.
+const ACCESS_OFFSET: usize = 3 * BLOCK_LEN + 6;
+/// Access bytes of sector 0, then of sectors 1 to 15, as the creator writes them.
+const ACCESS_SECTOR_0: [u8; 4] = [0x0F, 0x0F, 0x0F, 0x69];
+const ACCESS_DATA_SECTOR: [u8; 4] = [0x7F, 0x0F, 0x08, 0x69];
+
+/// The four bytes at [`OFFSET_SERIAL`] of a new figure's file.
+///
+/// Has no default: whether two figures may share a serial is not yet measured
+/// (OpenSpec BA.6), so every caller names where its serial comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlankSerial(pub [u8; 4]);
+
+impl BlankSerial {
+    /// The emulator creator's serial: `(toy_id | variant) + 1` in two bytes, the
+    /// other two zero. NOT unique: different toys can share one, and every file
+    /// made for one toy and variant gets the same.
+    pub fn emulator_creator(toy_id: u16, variant: TagVariant) -> Self {
+        let [lo, hi] = (toy_id | variant.0).wrapping_add(1).to_le_bytes();
+        BlankSerial([lo, hi, 0, 0])
+    }
+}
+
+/// A new toy's `.sky` file: sector access bytes, serial, toy id, variant and
+/// header checksum, every other byte zero, as the create button of the
+/// emulator's `skylander_dialog.cpp` writes it. Nothing in it is encrypted: the
+/// data areas are never-written and the game fills them at its first save.
+///
+/// `variant` is the raw word, year code and all, NOT the masked one in a
+/// figure's id. No game has been measured loading one of these.
+pub fn blank_figure(toy_id: u16, variant: TagVariant, serial: BlankSerial) -> [u8; SKY_FILE_LEN] {
+    let mut out = [0u8; SKY_FILE_LEN];
+    for (sector, bytes) in out.as_chunks_mut::<SECTOR_LEN>().0.iter_mut().enumerate() {
+        let access = if sector == 0 {
+            ACCESS_SECTOR_0
+        } else {
+            ACCESS_DATA_SECTOR
+        };
+        bytes[ACCESS_OFFSET..ACCESS_OFFSET + 4].copy_from_slice(&access);
+    }
+    out[OFFSET_SERIAL..OFFSET_SERIAL + 4].copy_from_slice(&serial.0);
+    out[OFFSET_FIGURE_ID..OFFSET_FIGURE_ID + 2].copy_from_slice(&toy_id.to_le_bytes());
+    out[OFFSET_VARIANT..OFFSET_VARIANT + 2].copy_from_slice(&variant.0.to_le_bytes());
+    let crc = crc16_ccitt_false(&out[..OFFSET_HEADER_CRC]);
+    out[OFFSET_HEADER_CRC..OFFSET_HEADER_CRC + 2].copy_from_slice(&crc.to_le_bytes());
+    out
+}
 
 // ---------------------------------------------------------------------------
 // AES-128-ECB + MD5 per-block decrypt (see module-level encryption docs).
@@ -1059,7 +1121,7 @@ pub fn parse(bytes: &[u8]) -> Result<SkyFigureStats, ParseError> {
     // Default-initialised; only filled for Standard.
     let mut stats = SkyFigureStats {
         figure_id: skylander_core::ToyTypeId::new(figure_id),
-        variant: skylander_core::TagVariant::new(variant_raw),
+        variant: TagVariant::new(variant_raw),
         variant_decoded,
         serial,
         trading_card_id,
