@@ -162,9 +162,16 @@ pub(crate) fn FigureDetail(
             _ => false,
         })
     });
-    let stats_editable = Signal::derive(move || editable_category && !on_portal.get());
+    // Nothing to start this figure's file from: no PLACE, and nothing that
+    // would need the file.
+    let unavailable = figure.unavailable.clone();
+    let has_file_source = unavailable.is_none();
+    let stats_editable =
+        Signal::derive(move || has_file_source && editable_category && !on_portal.get());
     let stats_tooltip = move || {
-        if !editable_category {
+        if !has_file_source {
+            "This figure can't be placed yet".to_string()
+        } else if !editable_category {
             format!("Editing not supported for {:?}", figure.category)
         } else if on_portal.get() {
             "Remove from portal before editing".to_string()
@@ -278,6 +285,10 @@ pub(crate) fn FigureDetail(
         }
     };
 
+    // The element's name stands in for a portrait that didn't load.
+    let no_portrait = RwSignal::new(false);
+    let element_fallback = element.map(|_| element_label.clone());
+
     view! {
         <div class=viewport_class>
             // Error banner
@@ -303,6 +314,7 @@ pub(crate) fn FigureDetail(
                         let hero_id = fig_id.clone();
                         let hero_initial = initial.clone();
                         let hero_src = format!("/api/figures/{}/image?size=hero", hero_id);
+                        let fallback = element_fallback.clone();
                         match element {
                             Some(el) => view! {
                                 <FigureHero element=el state=hero_state>
@@ -313,7 +325,13 @@ pub(crate) fn FigureDetail(
                                         alt=""
                                         loading="eager"
                                         decoding="async"
+                                        on:error=move |_| no_portrait.set(true)
                                     />
+                                    <Show when=move || no_portrait.get() fallback=|| ()>
+                                        <span class="element-fallback absolute inset-x-0 bottom-4 text-center font-display text-sm tracking-wide text-gold-bright">
+                                            {fallback.clone()}
+                                        </span>
+                                    </Show>
                                 </FigureHero>
                             }.into_any(),
                             None => view! {
@@ -419,17 +437,24 @@ pub(crate) fn FigureDetail(
                         </div>
                     }.into_any(),
                 }}
+                {unavailable.clone().map(|reason| view! {
+                    <p class="detail-unavailable m-0 px-4 py-2 text-center text-sm leading-snug text-gold-bright">
+                        {reason}
+                    </p>
+                })}
                 </div>  // end .detail-content-card
 
                 <div class="detail-spacer"></div>
 
-                <button
-                    class="detail-btn-primary"
-                    on:click=on_place
-                    disabled=move || state.get() == DetailState::Loading
-                >
-                    "PLACE ON PORTAL"
-                </button>
+                {has_file_source.then(|| view! {
+                    <button
+                        class="detail-btn-primary"
+                        on:click=on_place
+                        disabled=move || state.get() == DetailState::Loading
+                    >
+                        "PLACE ON PORTAL"
+                    </button>
+                })}
                 <button
                     class="detail-btn-secondary"
                     on:click=on_back

@@ -37,6 +37,16 @@ use crate::state::{
 };
 use crate::ui::LauncherApp;
 
+/// The driver whose list of figure kinds this run makes new files for. A test
+/// can have a mock server answer as a real emulator's would.
+fn kinds_as(driver: config::DriverKind) -> config::DriverKind {
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("SKYLANDER_TEST_REAL_KINDS").is_some() {
+        return config::DriverKind::Ipc;
+    }
+    driver
+}
+
 fn main() -> Result<()> {
     // Decide the OpenGL backend BEFORE anything else — `config::load()` can
     // pop the wizard window and the server binds a port; both must happen on
@@ -75,7 +85,7 @@ fn main() -> Result<()> {
     );
 
     // --- The figure list, and what the pack holds of it. ---
-    let mut library = library::load(&cfg.firmware_pack_root, cfg.driver_kind)?;
+    let mut library = library::load(&cfg.firmware_pack_root, kinds_as(cfg.driver_kind))?;
 
     // PLAN 9.7 playtest 2026-05-04 — decorate Vehicle figures with their
     // hand-curated Land/Sky/Sea terrain from `data/vehicle_terrain.json`.

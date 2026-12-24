@@ -655,8 +655,17 @@ pub async fn post_open_rpcs3_settings() -> Result<(), String> {
 async fn do_fetch(url: &str, method: &str, body: Option<&str>) -> Result<String, String> {
     match fetch_status(url, method, body).await? {
         (200..=299, text) => Ok(text),
-        (status, _) => Err(format!("HTTP {status}")),
+        (status, text) => Err(refusal(status, &text)),
     }
+}
+
+/// What a failed reply says: the server's sentence when it sent one, else the
+/// status.
+fn refusal(status: u16, body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("message")?.as_str().map(str::to_string))
+        .unwrap_or_else(|| format!("HTTP {status}"))
 }
 
 /// The reply's status and body, for a caller that reads a refusal's.
@@ -713,3 +722,19 @@ fn js_err(v: JsValue) -> String {
 
 // `dyn_into` is from wasm_bindgen's JsCast trait.
 use wasm_bindgen::JsCast;
+
+#[cfg(test)]
+mod tests {
+    use super::refusal;
+
+    #[test]
+    fn a_refusal_is_the_servers_sentence_and_otherwise_the_status() {
+        assert_eq!(
+            refusal(409, r#"{"message":"Spyro can't be placed yet."}"#),
+            "Spyro can't be placed yet."
+        );
+        // Callers tell a busy slot from a failure by the number.
+        assert_eq!(refusal(429, "slot busy"), "HTTP 429");
+        assert_eq!(refusal(409, r#"{"serial":"BLUS30968"}"#), "HTTP 409");
+    }
+}
