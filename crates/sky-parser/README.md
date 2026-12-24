@@ -29,8 +29,8 @@ file's bytes as they are, so the file on disk carries that layer and
 No file I/O: the caller reads and writes. Two things make new bytes:
 
 - the STATS edit (gold and XP, with the data-area checksums it touches),
-- `blank_figure`, a new toy's file to the recipe of the emulator's figure
-  creator. No game has been measured loading one.
+- [`blank_figure`](src/lib.rs), a new toy's file to the recipe of the
+  emulator's figure creator. No game has been measured loading one.
 
 ## Status
 

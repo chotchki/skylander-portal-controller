@@ -294,8 +294,9 @@ it) in [`release.yml`](../.github/workflows/release.yml). NO `v*` tag in between
 HTPC, then a prerelease before a release. On `717274790b` these are OpenSpec
 AY.5 to AY.8 and AY.10.
 
-**13. Report how the new figure table differs from the catalogue.** From the
-repo root, with a pack, and read what moved since the last pin's report:
+**13. Report how the new figure table differs from
+[the catalogue](../data/catalogue.json).** From the repo root, with a pack, and
+read what moved since the last pin's report:
 `cargo run -p skylander-catalogue -- --pack <pack> --table <scratch clone>/rpcs3/rpcs3qt/skylander_dialog.cpp`.
 
 ## Traps
