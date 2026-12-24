@@ -143,23 +143,39 @@ pub enum Booter {
     Recovery,
 }
 
-/// Which game is booting has one owner: [`Self::claim`] fails while another
+/// One owner at a time of what is running: [`Self::claim`] fails while another
 /// [`BootClaim`] is alive.
 #[derive(Debug, Default, Clone)]
-pub struct BootSlot(Arc<std::sync::Mutex<Option<Booter>>>);
+pub struct BootSlot(Arc<std::sync::Mutex<Held>>);
+
+#[derive(Debug, Default)]
+struct Held {
+    by: Option<Booter>,
+    /// The game the holder is bringing up.
+    game: Option<GameLaunched>,
+}
 
 impl BootSlot {
     pub fn claim(&self, who: Booter) -> Option<BootClaim> {
-        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if held.is_some() {
+        let mut held = self.held();
+        if held.by.is_some() {
             return None;
         }
-        *held = Some(who);
+        held.by = Some(who);
         Some(BootClaim(self.clone()))
     }
 
     pub fn held_by(&self) -> Option<Booter> {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.held().by
+    }
+
+    /// The game on its way up, for whoever is refused because of it.
+    pub fn booting(&self) -> Option<GameLaunched> {
+        self.held().game.clone()
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -168,9 +184,45 @@ impl BootSlot {
 #[derive(Debug)]
 pub struct BootClaim(BootSlot);
 
+impl BootClaim {
+    pub fn boots(&self, game: GameLaunched) {
+        self.0.held().game = Some(game);
+    }
+}
+
 impl Drop for BootClaim {
     fn drop(&mut self) {
-        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.0.held() = Held::default();
+    }
+}
+
+/// Lets a test hold the mock's boot while phones act, and then fail it.
+#[cfg(feature = "test-hooks")]
+pub mod boot_gate {
+    use tokio::sync::watch;
+
+    #[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
+    #[serde(default)]
+    pub struct Gate {
+        pub hold: bool,
+        /// The boots let through from here on fail.
+        pub fail: bool,
+        /// How many boots have arrived.
+        pub boots: u32,
+    }
+
+    pub static GATE: std::sync::LazyLock<watch::Sender<Gate>> =
+        std::sync::LazyLock::new(|| watch::Sender::new(Gate::default()));
+
+    pub(super) async fn pass() -> anyhow::Result<()> {
+        GATE.send_modify(|g| g.boots += 1);
+        let fail = GATE
+            .subscribe()
+            .wait_for(|g| !g.hold)
+            .await
+            .is_ok_and(|g| g.fail);
+        anyhow::ensure!(!fail, "a test failed this boot");
+        Ok(())
     }
 }
 
@@ -1222,6 +1274,9 @@ pub fn spawn_crash_watchdog(
             // Capture recovery context and detach the (dead or hung) process so
             // a second tick can't double-fire while we recover.
             let game = guard.current.take();
+            if let Some(game) = &game {
+                claim.boots(game.clone());
+            }
             let eboot = guard.current_eboot.take();
             let proc = guard.process.take();
             drop(guard);
@@ -1836,7 +1891,11 @@ async fn handle_job(
                          not the non-Windows mock arm"
                     );
                     let _ = &serial;
-                    Ok(None)
+                    #[cfg(feature = "test-hooks")]
+                    let gate = boot_gate::pass().await;
+                    #[cfg(not(feature = "test-hooks"))]
+                    let gate: Result<()> = Ok(());
+                    gate.map(|()| None)
                 };
                 r
             };
@@ -1886,6 +1945,8 @@ async fn handle_job(
                     {
                         st.no_game();
                     }
+                    // Not only the phone that asked was waiting for it.
+                    let _ = events.send(Event::GameChanged { current: None });
                     Err(e)
                 }
             };
@@ -2334,7 +2395,7 @@ mod tests {
         let driver: Arc<dyn PortalDriver> = Arc::new(
             skylander_rpcs3_control::IpcPortalDriver::with_path("/nonexistent/ipc.sock"),
         );
-        let (events, _erx) = broadcast::channel::<Event>(8);
+        let (events, mut erx) = broadcast::channel::<Event>(8);
         let status = Arc::new(std::sync::Mutex::new(LauncherStatus {
             rpcs3_running: true,
             current_game: Some("Skylanders Giants".into()),
@@ -2364,6 +2425,11 @@ mod tests {
         .await
         .expect("a failed boot is answered on its channel");
         assert!(matches!(done_rx.await, Ok(Err(_))));
+        // The asking phone may be gone; others showed it starting.
+        assert!(matches!(
+            erx.try_recv(),
+            Ok(Event::GameChanged { current: None })
+        ));
 
         let st = status.lock().unwrap();
         assert_eq!(st.current_game, None);

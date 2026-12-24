@@ -170,10 +170,15 @@
   /* Launching state — tapped card. */
   .game-card.launching {
     @apply pointer-events-none;
+  }
+  /* `.starting`: another phone's launch, so the card stays tappable. */
+  .game-card.launching,
+  .game-card.starting {
     border-color: var(--color-gold);
     box-shadow: 0 0 32px rgba(245, 198, 52, 0.4);
   }
-  .game-card.launching .game-name {
+  .game-card.launching .game-name,
+  .game-card.starting .game-name {
     animation: gp-name-pulse 1.2s ease-in-out infinite;
   }
 

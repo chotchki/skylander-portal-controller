@@ -321,6 +321,7 @@ pub fn router(state: Arc<AppState>, _phone_dist: std::path::PathBuf) -> Router {
             .route("/api/_test/set_game", post(set_game_state))
             .route("/api/_test/game_trouble", post(set_game_trouble))
             .route("/api/_test/screen", get(screen_testhook))
+            .route("/api/_test/boot_gate", get(boot_gate).post(set_boot_gate))
             .route("/api/_test/phone_link", post(set_phone_link))
             .route("/api/_test/inject_profile", post(inject_profile))
             .route("/api/_test/unlock_session", post(unlock_session_testhook))
@@ -1047,6 +1048,7 @@ struct LaunchBody {
 /// instant `launch_game` returns (Chris flagged 2026-04-19).
 struct LoadingGuard<'a> {
     status: &'a Arc<std::sync::Mutex<crate::state::LauncherStatus>>,
+    events: &'a tokio::sync::broadcast::Sender<Event>,
     clear_on_drop: bool,
 }
 
@@ -1054,9 +1056,13 @@ impl<'a> LoadingGuard<'a> {
     /// New guard armed to clear on drop. Use after writing
     /// `loading_game = Some(...)` so that any early-return error path
     /// implicitly scrubs the surface.
-    fn armed(status: &'a Arc<std::sync::Mutex<crate::state::LauncherStatus>>) -> Self {
+    fn armed(
+        status: &'a Arc<std::sync::Mutex<crate::state::LauncherStatus>>,
+        events: &'a tokio::sync::broadcast::Sender<Event>,
+    ) -> Self {
         Self {
             status,
+            events,
             clear_on_drop: true,
         }
     }
@@ -1077,7 +1083,15 @@ impl Drop for LoadingGuard<'_> {
         if let Ok(mut st) = self.status.lock() {
             st.loading_game = None;
         }
+        // For a phone that was told this game was starting.
+        let _ = self.events.send(Event::GameChanged { current: None });
     }
+}
+
+/// Refused because a game is on its way up (or just got there): the body names
+/// it, so the phone can say so instead of calling its own tap a failure.
+fn starting(game: GameLaunched) -> Response {
+    (StatusCode::CONFLICT, axum::Json(game)).into_response()
 }
 
 async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Signed) -> Response {
@@ -1097,12 +1111,8 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     // running yet" — it's the normal pre-launch state. We only refuse
     // if a game is *already* running (caller must /api/quit first).
     let mut guard = state.rpcs3.lock().await;
-    if guard.current.is_some() {
-        return (
-            StatusCode::CONFLICT,
-            "another game is already running; quit it first",
-        )
-            .into_response();
+    if let Some(running) = guard.current.clone() {
+        return starting(running);
     }
     // PLAN 16.9.3: refuse to boot while the settings GUI is open — a second
     // RPCS3 instance would collide on the singleton lockfile + IPC socket.
@@ -1115,8 +1125,15 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     }
     // A restart in progress keeps the game it took; so does another launch.
     let Some(claim) = guard.boot.claim(Booter::Launch) else {
-        return (StatusCode::CONFLICT, "a game is already starting").into_response();
+        return match guard.boot.booting() {
+            Some(game) => starting(game),
+            None => (StatusCode::CONFLICT, "a game is already starting").into_response(),
+        };
     };
+    claim.boots(GameLaunched {
+        serial: game.serial.clone(),
+        display_name: game.display_name.clone(),
+    });
     drop(guard);
 
     info!(
@@ -1143,7 +1160,7 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
         // the whole of it, and a launch that fails leaves the QR.
         st.end_crash();
     }
-    let mut loading_guard = LoadingGuard::armed(&state.launcher_status);
+    let mut loading_guard = LoadingGuard::armed(&state.launcher_status, &state.events);
 
     // PLAN 10.8.4: serial-validation lives in the BootDirect path now.
     // The games.yml lookup below either resolves to a real EBOOT or
@@ -1405,6 +1422,20 @@ struct PhoneLinkBody {
 #[cfg(feature = "test-hooks")]
 async fn set_phone_link(axum::Json(body): axum::Json<PhoneLinkBody>) -> Response {
     PHONE_LINK.send_replace(body.up);
+    (StatusCode::ACCEPTED, "set").into_response()
+}
+
+#[cfg(feature = "test-hooks")]
+async fn boot_gate() -> Response {
+    axum::Json(*crate::state::boot_gate::GATE.borrow()).into_response()
+}
+
+#[cfg(feature = "test-hooks")]
+async fn set_boot_gate(axum::Json(body): axum::Json<crate::state::boot_gate::Gate>) -> Response {
+    crate::state::boot_gate::GATE.send_modify(|g| {
+        g.hold = body.hold;
+        g.fail = body.fail;
+    });
     (StatusCode::ACCEPTED, "set").into_response()
 }
 
@@ -3138,9 +3169,10 @@ mod loading_guard_tests {
 
     #[test]
     fn armed_guard_clears_loading_game_on_drop() {
+        let events = tokio::sync::broadcast::channel(1).0;
         let status = status_with_loading();
         {
-            let _g = LoadingGuard::armed(&status);
+            let _g = LoadingGuard::armed(&status, &events);
         }
         assert!(
             status.lock().unwrap().loading_game.is_none(),
@@ -3150,13 +3182,14 @@ mod loading_guard_tests {
 
     #[test]
     fn disarmed_guard_preserves_loading_game() {
+        let events = tokio::sync::broadcast::channel(1).0;
         // The success-path contract: the launcher dispatcher owns
         // clearing loading_game on the in-game transition, NOT this
         // handler. Without disarm, the QR card flashes back the
         // instant `launch_game` returns.
         let status = status_with_loading();
         {
-            let mut g = LoadingGuard::armed(&status);
+            let mut g = LoadingGuard::armed(&status, &events);
             g.disarm();
         }
         assert_eq!(
@@ -3168,11 +3201,12 @@ mod loading_guard_tests {
 
     #[test]
     fn arming_does_not_touch_loading_game_until_drop() {
+        let events = tokio::sync::broadcast::channel(1).0;
         // The handler writes `loading_game = Some(...)` BEFORE arming
         // the guard. Arming itself must not mutate the status — only
         // the eventual drop does.
         let status = status_with_loading();
-        let _g = LoadingGuard::armed(&status);
+        let _g = LoadingGuard::armed(&status, &events);
         assert_eq!(
             status.lock().unwrap().loading_game.as_deref(),
             Some("Spyro's Adventure"),
@@ -3992,6 +4026,7 @@ mod ws_handshake_tests {
 
         let first = next_job(&mut jobs).await;
         assert_launch_refused(&state, &mut jobs, "a restart is queued").await;
+        assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS30968"));
         assert_eq!(quit(&state, true).await, StatusCode::CONFLICT);
         answer(first, Err(anyhow::anyhow!("no")));
         // The supervisor hasn't run since: it is between two tries.
@@ -4075,6 +4110,61 @@ mod ws_handshake_tests {
 
         drop(job);
         assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
+    }
+
+    /// The game a refused launch is told is starting.
+    async fn told_starting(state: &Arc<AppState>) -> Option<String> {
+        let body = Signed(r#"{"serial":"BLUS30968"}"#.into());
+        let response = launch_game(State(state.clone()), body).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .expect("body");
+        serde_json::from_slice::<GameLaunched>(&body)
+            .ok()
+            .map(|g| g.serial.as_str().to_string())
+    }
+
+    #[tokio::test]
+    async fn a_launch_refused_for_a_game_on_its_way_up_names_it() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let inner = Arc::get_mut(&mut state).expect("sole owner");
+        inner.games.push(InstalledGame {
+            serial: GameSerial::new("BLUS31076"),
+            display_name: "Skylanders Swap Force".into(),
+        });
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        inner.driver_tx = driver_tx;
+
+        let first = state.clone();
+        let _launch = tokio::spawn(async move {
+            let body = Signed(r#"{"serial":"BLUS31076"}"#.into());
+            launch_game(State(first), body).await
+        });
+        let _job = next_job(&mut jobs).await;
+        assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS31076"));
+
+        // Up, before this phone heard.
+        state.rpcs3.lock().await.current = Some(giants());
+        assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS30968"));
+    }
+
+    /// Another phone may be showing this game as starting.
+    #[tokio::test]
+    async fn a_launch_that_fails_before_its_boot_is_queued_tells_the_phones() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        // Looks the game up, and finds no library.
+        Arc::get_mut(&mut state).expect("sole owner").driver_kind = crate::config::DriverKind::Ipc;
+        let mut events = state.events.subscribe();
+
+        assert_eq!(launch_giants(&state).await, StatusCode::NOT_FOUND);
+
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::GameChanged { current: None })
+        ));
     }
 
     // On Windows the mock takes the real-spawn arm (see the BootDirect test
