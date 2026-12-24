@@ -192,6 +192,7 @@ pub fn App() -> impl IntoView {
     let rpcs3_settings_open = RwSignal::new(false);
     // The game another phone is booting, for the picker to mark.
     let starting = RwSignal::new(None::<String>);
+    let folder_missing = RwSignal::new(false);
     let reset_target = RwSignal::new(None::<ResetTarget>);
     let menu_open = RwSignal::new(false);
     // Konami-gate trigger shared between the kebab menu's MANAGE PROFILES action
@@ -255,6 +256,7 @@ pub fn App() -> impl IntoView {
         figure_updates_rev,
         rpcs3_settings_open,
         starting,
+        folder_missing,
     );
 
     // Watch `conn` for transitions into Connected (i.e. WS onopen after
@@ -379,7 +381,7 @@ pub fn App() -> impl IntoView {
                     <div class={screen_cls("screen-game-picker")}>
                         <Suspense fallback=|| view! { <div class="empty-msg">"Loading games…"</div> }>
                             {move || games.get().map(|gs| view! {
-                                <GamePicker games=gs.take() toasts starting />
+                                <GamePicker games=gs.take() toasts starting folder_missing />
                             })}
                         </Suspense>
                     </div>

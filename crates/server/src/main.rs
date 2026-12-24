@@ -164,6 +164,11 @@ fn main() -> Result<()> {
             // Drives the launcher's z-order strategy (PLAN 16.6.2.2): IPC = overlay
             // above the game, never desktop-topmost; UIA = legacy topmost-fighting.
             driver_is_ipc: matches!(cfg.driver_kind, crate::config::DriverKind::Ipc),
+            // There from the TV's first frame.
+            missing_rpcs3_folder: skylander_server::rpcs3_config::missing_rpcs3_folder(
+                cfg.driver_kind,
+                &cfg.config_dir,
+            ),
             ..Default::default()
         },
     ));

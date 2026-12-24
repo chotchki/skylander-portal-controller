@@ -23,6 +23,11 @@
 //! on Windows, `<config_dir>/config.yml` everywhere else. The Net writer and the
 //! recorder's save-state swap both go through it.
 //!
+//! **Never the folder.** A missing `config_dir` (a drive not plugged in, an
+//! install that moved) gets nothing written at or under it: making it would
+//! leave a folder holding one small config file where an install used to be.
+//! [`missing_rpcs3_folder`] is what the TV and the phones are told from.
+//!
 //! **How.** [`ensure_rpcs3_net_config`] reads the file, sets exactly the three
 //! keys (creating the `Net:` block if absent), preserves every other key
 //! verbatim, and writes back only if something changed (idempotent — a second
@@ -107,7 +112,23 @@ pub fn ensure_net_config_for(driver: DriverKind, config_dir: &Path) -> Result<()
     ensure_rpcs3_net_config(config_dir)
 }
 
+/// The RPCS3 folder this run is set up with, when it isn't there. The mock
+/// driver (demo mode) needs none, so none is ever missing under it.
+pub fn missing_rpcs3_folder(driver: DriverKind, config_dir: &Path) -> Option<PathBuf> {
+    (driver != DriverKind::Mock && !config_dir.is_dir()).then(|| config_dir.to_path_buf())
+}
+
+/// What a phone is told when a launch is refused for it. No path.
+pub const FOLDER_MISSING_AT_LAUNCH: &str = "The RPCS3 folder is missing. Check the TV's computer.";
+
 fn ensure_net_config_in(config_dir: &Path, layout: ConfigLayout) -> Result<()> {
+    if !config_dir.is_dir() {
+        tracing::warn!(
+            dir = %config_dir.display(),
+            "the RPCS3 folder is missing: nothing is written there"
+        );
+        return Ok(());
+    }
     let path = emulator_config_yml(config_dir, layout);
     // The emulator's move of a root file fails if `config/` isn't there, and it
     // then runs on defaults. An empty folder is enough.
@@ -134,7 +155,7 @@ fn ensure_net_config_in(config_dir: &Path, layout: ConfigLayout) -> Result<()> {
         return Ok(());
     }
 
-    // A fresh install may not have created the config dir yet.
+    // A Windows install that has not run yet has no `config/`.
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("create config dir {}", parent.display()))?;
@@ -489,16 +510,19 @@ mod tests {
         }
     }
 
+    /// A drive that isn't plugged in, or an install that moved: a folder
+    /// made here would be an RPCS3 folder holding one small config file.
     #[test]
-    fn a_config_dir_that_does_not_exist_yet_is_created() {
+    fn a_missing_rpcs3_folder_is_never_created() {
         for layout in [ConfigLayout::Windows, ConfigLayout::Unix] {
             let d = config_dir(None, None);
-            let dir = d.path().join("rpcs3");
+            let dir = d.path().join("drive").join("rpcs3");
             ensure_net_config_in(&dir, layout).unwrap();
-            assert!(connected(
-                std::fs::read_to_string(emulator_config_yml(&dir, layout)).ok()
-            ));
+            assert!(!d.path().join("drive").exists(), "{layout:?}");
         }
+        let d = config_dir(None, None);
+        ensure_net_config_for(DriverKind::Ipc, &d.path().join("rpcs3")).unwrap();
+        assert!(!d.path().join("rpcs3").exists());
     }
 
     /// The public entry points use the layout of the OS they were built for.

@@ -57,6 +57,18 @@ impl TestServer {
         Self::spawn_mock(extra_env, false, ANY_PORT)
     }
 
+    /// A hidden server on the real-emulator driver, set up with `folder` as its
+    /// RPCS3 folder, for the tests of a folder that isn't there. No emulator
+    /// runs: `RPCS3_EXE` is a source file, and the control socket is one in the
+    /// server's temp dir, so it can't reach an emulator someone is playing.
+    pub fn spawn_on_rpcs3_folder(folder: &Path) -> Result<Self> {
+        let lines = format!(
+            "SKYLANDER_PORTAL_DRIVER=ipc\nRPCS3_CONFIG_DIR={}\n",
+            folder.display()
+        );
+        Self::spawn_mock(&lines, true, ANY_PORT)
+    }
+
     fn spawn_mock(extra_env: &str, hidden: bool, port: u16) -> Result<Self> {
         let repo = repo_root()?;
         let firmware = resolve_firmware_pack(&repo)?;
@@ -415,6 +427,7 @@ fn launch_mock_server(repo: &Path, tmp: &Path, hidden: bool) -> Result<(Served, 
         // trunk build`. Documented in
         // `crates/e2e-tests/README.md`.
         .env("BUILD_TOKEN", "e2e-test")
+        .env("SKYLANDER_IPC_PATH", tmp.join("no-emulator.sock"))
         .envs(hidden.then_some(("SKYLANDER_TEST_HIDDEN", "1")))
         .args([
             "run",

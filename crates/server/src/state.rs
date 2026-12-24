@@ -253,6 +253,29 @@ pub mod boot_gate {
     }
 }
 
+impl AppState {
+    /// Looks for the RPCS3 folder again, and tells the TV and the phones when
+    /// the answer changed. `true` while it is missing. Called when a phone
+    /// asks for the games or tries to start something; nothing polls.
+    pub fn look_for_rpcs3_folder(&self) -> bool {
+        let missing = crate::rpcs3_config::missing_rpcs3_folder(self.driver_kind, &self.config_dir);
+        let is_missing = missing.is_some();
+        // Sent under the lock, so two lookers can't deliver the older answer
+        // last.
+        if let Ok(mut st) = self.launcher_status.lock() {
+            let was_missing = st.missing_rpcs3_folder.is_some();
+            st.missing_rpcs3_folder = missing;
+            if was_missing != is_missing {
+                info!(missing = is_missing, "the RPCS3 folder changed");
+                let _ = self.events.send(Event::Rpcs3FolderChanged {
+                    missing: is_missing,
+                });
+            }
+        }
+        is_missing
+    }
+}
+
 /// UI-polled snapshot of the launcher's status indicators (PLAN 4.15.4).
 /// This is a *derived* view of `RpcsLifecycle` + broadcast events, written
 /// from the handler threads and read by the eframe main thread. Kept as a
@@ -373,6 +396,10 @@ pub struct LauncherStatus {
     /// that wasn't listening: `GameRecovering` while the supervisor restarts,
     /// `GameCrashed` once it gave up, `None` after [`Self::end_crash`].
     pub game_trouble: Option<Event>,
+    /// The RPCS3 folder the app is set up with, while it isn't there
+    /// ([`AppState::look_for_rpcs3_folder`]). The TV names it; phones are only
+    /// told that it is missing.
+    pub missing_rpcs3_folder: Option<PathBuf>,
     /// `true` when the game has been **playable** but its frame counter
     /// (`EmuState.frames`, the RSX flip index) has stalled while RPCS3 still
     /// reports `running` for `FREEZE_AFTER` — i.e. the game hung (PLAN 16.7.1).

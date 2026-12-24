@@ -228,6 +228,9 @@ pub enum Event {
     /// the TV for per-game config (PLAN 16.9.3). While open, the portal is
     /// unavailable; the phone shows a "configuring on the TV…" overlay and
     /// dismisses it on `open: false`.
+    Rpcs3FolderChanged {
+        missing: bool,
+    },
     Rpcs3SettingsChanged {
         #[serde(default)]
         open: bool,

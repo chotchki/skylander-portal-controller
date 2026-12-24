@@ -466,10 +466,51 @@ pub async fn fetch_version_check() -> VersionCheck {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub enum LaunchRefused {
     /// Someone else's game is on its way up, or just got there.
     Starting(crate::model::GameLaunched),
+    /// The server's own sentence, to show as it is.
+    Reason(String),
+    /// No sentence came with it: what went wrong, for "Launch failed: …".
     Failed(String),
+}
+
+/// A toast holds a sentence or two, not whatever a reply carries.
+const REASON_MAX_CHARS: usize = 200;
+
+/// The sentence in a `{"message": …}` refusal. Anything else (no body, plain
+/// text, an error page from something in between) has none.
+fn server_reason(body: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Refusal {
+        message: String,
+    }
+    let message = serde_json::from_str::<Refusal>(body).ok()?.message;
+    let message = message.trim();
+    if message.is_empty() {
+        return None;
+    }
+    match message.char_indices().nth(REASON_MAX_CHARS) {
+        Some((end, _)) => Some(format!("{}\u{2026}", &message[..end])),
+        None => Some(message.to_string()),
+    }
+}
+
+/// What `/api/launch`'s reply means.
+fn launch_outcome(status: u16, body: &str) -> Result<(), LaunchRefused> {
+    if (200..=299).contains(&status) {
+        return Ok(());
+    }
+    if status == 409 {
+        if let Ok(game) = serde_json::from_str(body) {
+            return Err(LaunchRefused::Starting(game));
+        }
+    }
+    Err(match server_reason(body) {
+        Some(reason) => LaunchRefused::Reason(reason),
+        None => LaunchRefused::Failed(format!("HTTP {status}")),
+    })
 }
 
 pub async fn post_launch(serial: &str) -> Result<(), LaunchRefused> {
@@ -478,14 +519,7 @@ pub async fn post_launch(serial: &str) -> Result<(), LaunchRefused> {
     let (status, text) = fetch_status(&url, "POST", Some(&body))
         .await
         .map_err(LaunchRefused::Failed)?;
-    match status {
-        200..=299 => Ok(()),
-        409 => Err(match serde_json::from_str(&text) {
-            Ok(game) => LaunchRefused::Starting(game),
-            Err(_) => LaunchRefused::Failed(format!("HTTP {status}")),
-        }),
-        _ => Err(LaunchRefused::Failed(format!("HTTP {status}"))),
-    }
+    launch_outcome(status, &text)
 }
 
 pub async fn fetch_profiles() -> Vec<PublicProfile> {
@@ -713,3 +747,65 @@ fn js_err(v: JsValue) -> String {
 
 // `dyn_into` is from wasm_bindgen's JsCast trait.
 use wasm_bindgen::JsCast;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(status: u16, body: &str) -> LaunchRefused {
+        launch_outcome(status, body).expect_err("refused")
+    }
+
+    #[test]
+    fn a_refusal_with_a_sentence_is_shown_as_it_is() {
+        for status in [404, 409, 500] {
+            assert_eq!(
+                refused(status, r#"{"message":"The RPCS3 folder is missing."}"#),
+                LaunchRefused::Reason("The RPCS3 folder is missing.".into())
+            );
+        }
+        assert_eq!(launch_outcome(202, "launched"), Ok(()));
+    }
+
+    #[test]
+    fn anything_else_keeps_the_status_wording() {
+        for body in [
+            "",
+            "unknown serial",
+            "<html><body><h1>502 Bad Gateway</h1></body></html>",
+            r#"{"message":""}"#,
+            r#"{"message":"  \n "}"#,
+            r#"{"message":7}"#,
+            r#"{"error":"no"}"#,
+        ] {
+            assert_eq!(
+                refused(502, body),
+                LaunchRefused::Failed("HTTP 502".into()),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_409_that_names_a_game_is_that_game_starting() {
+        let body = r#"{"serial":"BLUS30968","display_name":"Skylanders: Giants"}"#;
+        assert!(
+            matches!(refused(409, body), LaunchRefused::Starting(g) if g.serial == "BLUS30968")
+        );
+        // Only a 409 says that.
+        assert_eq!(refused(500, body), LaunchRefused::Failed("HTTP 500".into()));
+    }
+
+    #[test]
+    fn a_long_sentence_is_cut_on_a_character() {
+        let body = |n: usize| format!(r#"{{"message":"{}"}}"#, "\u{e9}".repeat(n));
+        assert_eq!(
+            refused(500, &body(REASON_MAX_CHARS)),
+            LaunchRefused::Reason("\u{e9}".repeat(REASON_MAX_CHARS))
+        );
+        assert_eq!(
+            refused(500, &body(5000)),
+            LaunchRefused::Reason(format!("{}\u{2026}", "\u{e9}".repeat(REASON_MAX_CHARS)))
+        );
+    }
+}
