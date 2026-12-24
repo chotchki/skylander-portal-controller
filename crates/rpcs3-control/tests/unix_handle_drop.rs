@@ -68,7 +68,14 @@ fn a_dropped_handle_stops_the_emulator_and_what_it_started() {
     std::fs::write(&sock, "").unwrap();
     let process = launch(&exe);
     let (leader, child) = (written(&exe, "pid"), written(&exe, "child"));
+    let start = Instant::now();
     drop(process);
+    // Not by waiting out a stand-in that wasn't reached.
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "the drop took {:?}",
+        start.elapsed()
+    );
     gone(leader, "the stand-in");
     gone(child, "its child");
     assert!(!sock.exists(), "the socket file outlived the child");

@@ -368,6 +368,9 @@ impl Drop for UnixRpcsProcess {
             if matches!(self.child.try_wait(), Ok(None)) {
                 // SAFETY: the group this handle's own unreaped child leads.
                 unsafe { libc::kill(-(group as libc::pid_t), libc::SIGKILL) };
+                // By its pid too: the wait below must not hang on a child the
+                // group's signal didn't reach.
+                let _ = self.child.kill();
                 let _ = self.child.wait();
                 self.cleanup_socket();
             }
