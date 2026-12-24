@@ -663,7 +663,8 @@ mod tests {
                 (
                     bundled.clone(),
                     DriverKind::Ipc,
-                    crate::paths::mac_rpcs3_dir().unwrap()
+                    // Windows CI has no HOME, and there the loader leaves it empty.
+                    crate::paths::mac_rpcs3_dir().unwrap_or_default()
                 )
             );
         }
