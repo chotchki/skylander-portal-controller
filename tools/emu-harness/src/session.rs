@@ -963,7 +963,8 @@ mod tests {
         let exe = contents.join("MacOS/stand-in");
         std::fs::write(
             &exe,
-            "#!/bin/sh\necho \"only=${VK_LOADER_SEARCH_ONLY_IN_BUNDLE-unset}\"\n",
+            // As the real binary prints it: the probe keeps only the `RPCS3 ` line.
+            "#!/bin/sh\necho \"Debugger: 0\"\necho \"RPCS3 only=${VK_LOADER_SEARCH_ONLY_IN_BUNDLE-unset}\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -973,11 +974,11 @@ mod tests {
             ..LaunchSpec::default()
         };
         let seen = || probe(&spec, Duration::from_secs(20)).unwrap();
-        assert_eq!(seen().as_deref(), Some("only=unset"));
+        assert_eq!(seen().as_deref(), Some("RPCS3 only=unset"));
         let icd = contents.join("Resources/vulkan/icd.d");
         std::fs::create_dir_all(&icd).unwrap();
         std::fs::write(icd.join("MoltenVK_icd.json"), "{}").unwrap();
-        assert_eq!(seen().as_deref(), Some("only=1"));
+        assert_eq!(seen().as_deref(), Some("RPCS3 only=1"));
     }
 
     /// A `--version` that never exits, as one stuck behind a box would.
