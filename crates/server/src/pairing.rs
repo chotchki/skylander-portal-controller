@@ -2,9 +2,9 @@
 //! made and checked from the install's saved key with no table. No I/O.
 //!
 //! The pairing code is the key itself, hex, the `k` of the join address. The
-//! cookie's MAC key and the cookie name's tag are each derived from it under a
-//! label of their own, so neither gives away the code or stands in for the
-//! other.
+//! cookie's MAC key, the cookie name's tag and the manifest token are each
+//! derived from it under a label of their own, so none gives away the code or
+//! stands in for another.
 
 use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
@@ -16,6 +16,7 @@ const MAX_AGE_SECS: u64 = 400 * 24 * 60 * 60;
 
 const COOKIE_MAC_LABEL: &[u8] = b"skylander-portal/pairing/cookie-mac";
 const COOKIE_NAME_LABEL: &[u8] = b"skylander-portal/pairing/cookie-name";
+const MANIFEST_LABEL: &[u8] = b"skylander-portal/pairing/manifest-token";
 
 const ID_HEX: usize = 32;
 const MAC_HEX: usize = 64;
@@ -68,6 +69,18 @@ impl<'a> Pairing<'a> {
             return false;
         }
         hex::decode(given).is_ok_and(|given| given.ct_eq(self.key).into())
+    }
+
+    /// What a paired browser's page carries in its manifest link, and the
+    /// manifest wants before it gives out the code (OpenSpec BC.5). The same
+    /// for every phone of an install.
+    pub(crate) fn manifest_token(&self) -> String {
+        hex::encode(self.derive(MANIFEST_LABEL))
+    }
+
+    pub(crate) fn token_matches(&self, given: &str) -> bool {
+        let token = self.manifest_token();
+        given.as_bytes().ct_eq(token.as_bytes()).into()
     }
 
     /// Tagged per install: a browser scopes cookies by host and not by port, so
@@ -265,6 +278,7 @@ mod tests {
             ("code", hex::encode(KEY)),
             ("MAC key", hex::encode(pairing.derive(COOKIE_MAC_LABEL))),
             ("name", hex::encode(pairing.derive(COOKIE_NAME_LABEL))),
+            ("manifest token", pairing.manifest_token()),
         ];
         for (i, (a, x)) in all.iter().enumerate() {
             for (b, y) in &all[i + 1..] {
@@ -272,6 +286,23 @@ mod tests {
                 // The name's tag is a prefix of its value.
                 assert_ne!(x[..8], y[..8], "{a} and {b}");
             }
+        }
+    }
+
+    #[test]
+    fn the_manifest_token_is_this_installs_and_nothing_near_it() {
+        let pairing = Pairing::new(&KEY);
+        let token = pairing.manifest_token();
+        assert!(pairing.token_matches(&token));
+        for bad in [
+            "",
+            &token[..63],
+            &format!("{token}0"),
+            &changed(&token, 63),
+            &Pairing::new(&OTHER).manifest_token(),
+            &hex::encode(KEY),
+        ] {
+            assert!(!pairing.token_matches(bad), "{bad:?}");
         }
     }
 

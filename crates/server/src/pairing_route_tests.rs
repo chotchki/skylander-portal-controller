@@ -511,3 +511,111 @@ async fn no_get_changes_the_portal_a_profile_or_a_file() {
     assert_eq!(room.everything().await, before);
     assert!(room.jobs.try_recv().is_err());
 }
+
+// ---- The code only for a paired phone (BC.5) -------------------------------
+
+const PLAIN_LINK: &str = r#"<link rel="manifest" href="/manifest.webmanifest">"#;
+
+async fn start_url(state: &Arc<AppState>, uri: &str, headers: &[(&str, &str)]) -> String {
+    let answer = ask(state, "GET", uri, headers).await;
+    assert_eq!(answer.status, StatusCode::OK, "{uri}: {}", answer.body);
+    assert_eq!(answer.header(header::CACHE_CONTROL), Some("no-store"));
+    let manifest: serde_json::Value = serde_json::from_str(&answer.body).expect(uri);
+    manifest["start_url"].as_str().expect("start_url").into()
+}
+
+/// The token the page a browser gets carries, if it carries one.
+async fn page_token(state: &Arc<AppState>, uri: &str, headers: &[(&str, &str)]) -> Option<String> {
+    let answer = ask(state, "GET", uri, headers).await;
+    assert_eq!(answer.status, StatusCode::OK, "{uri}");
+    assert_eq!(answer.header(header::CACHE_CONTROL), Some("no-store"));
+    let linked = answer
+        .body
+        .split_once(r#"href="/manifest.webmanifest?t="#)
+        .map(|(_, rest)| rest.split('"').next().expect("a token").to_string());
+    assert_eq!(answer.body.contains(PLAIN_LINK), linked.is_none(), "{uri}");
+    linked
+}
+
+#[tokio::test]
+async fn the_manifest_gives_the_code_only_for_the_token() {
+    let state = app_state().await;
+    let token = Pairing::new(&state.hmac_key).manifest_token();
+    let other = Pairing::new(&[9; 32]).manifest_token();
+    let code = hex::encode(&state.hmac_key);
+    let cookie = test_cookie(&state.hmac_key, DeviceId::random());
+    for query in [
+        String::new(),
+        "?t=".into(),
+        "?t".into(),
+        format!("?t={other}"),
+        format!("?t={code}"),
+        format!("?k={token}"),
+    ] {
+        let uri = format!("/manifest.webmanifest{query}");
+        // A cookie alone is not the token.
+        for headers in [&[][..], &[("cookie", cookie.as_str())][..]] {
+            assert_eq!(start_url(&state, &uri, headers).await, "/", "{query}");
+        }
+    }
+    for query in [format!("?t={token}"), format!("?t=junk&t={token}")] {
+        let uri = format!("/manifest.webmanifest{query}");
+        assert_eq!(
+            start_url(&state, &uri, &[]).await,
+            format!("/?k={code}"),
+            "{query}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_a_paired_browsers_page_has_the_token() {
+    let state = app_state().await;
+    let token = Pairing::new(&state.hmac_key).manifest_token();
+    let cookie = test_cookie(&state.hmac_key, DeviceId::random());
+    let other = test_cookie(&[9; 32], DeviceId::random());
+    for uri in ["/", "/index.html", "/some/page"] {
+        assert_eq!(page_token(&state, uri, &[]).await, None, "{uri}");
+        let headers = [("cookie", other.as_str())];
+        assert_eq!(page_token(&state, uri, &headers).await, None, "{uri}");
+        let headers = [("cookie", cookie.as_str())];
+        let got = page_token(&state, uri, &headers).await;
+        assert_eq!(got.as_ref(), Some(&token), "{uri}");
+    }
+}
+
+/// The rewrite looks for the link and the start address as they are written, so
+/// a change to either file fails here instead of quietly stopping it.
+#[test]
+fn the_page_and_the_manifests_hold_the_text_that_is_rewritten() {
+    assert_eq!(MANIFEST_LINK, PLAIN_LINK);
+    let source = include_str!("../../../phone/index.html");
+    assert_eq!(source.matches(MANIFEST_LINK).count(), 1, "the source page");
+    let (built, _) = crate::embedded_assets::lookup("index.html").expect("phone/dist is built");
+    let built = String::from_utf8(built).expect("utf-8");
+    assert_eq!(built.matches(MANIFEST_LINK).count(), 1, "the built page");
+    for manifest in [
+        include_str!("../../../phone/assets/manifest.webmanifest"),
+        include_str!("../../../phone/assets/manifest-dev.webmanifest"),
+    ] {
+        assert_eq!(manifest.matches(r#""start_url": "/""#).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn the_invite_picture_is_for_paired_phones() {
+    let mut state = app_state().await;
+    Arc::get_mut(&mut state).expect("sole owner").join_qr_png = Arc::new(b"picture".to_vec());
+    let unpaired = ask(&state, "GET", "/api/join-qr.png", &[]).await;
+    assert_eq!(unpaired.status, StatusCode::UNAUTHORIZED);
+    assert!(!unpaired.body.contains("picture"));
+
+    let cookie = test_cookie(&state.hmac_key, DeviceId::random());
+    let paired = ask(&state, "GET", "/api/join-qr.png", &[("cookie", &cookie)]).await;
+    assert_eq!(paired.status, StatusCode::OK);
+    assert_eq!(paired.body, "picture");
+    assert_eq!(
+        paired.header(header::CACHE_CONTROL),
+        Some("private, max-age=3600")
+    );
+}

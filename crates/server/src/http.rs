@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade};
-use axum::extract::{Extension, Path as AxumPath, Query, State};
+use axum::extract::{Extension, Path as AxumPath, Query, RawQuery, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -282,6 +282,24 @@ fn device_of(state: &AppState, headers: &axum::http::HeaderMap) -> Option<Device
     Pairing::new(&state.hmac_key).device(cookies)
 }
 
+/// The page's manifest link as `phone/index.html` writes it.
+const MANIFEST_LINK: &str = r#"<link rel="manifest" href="/manifest.webmanifest">"#;
+
+/// The page with `token` in its manifest link, which is what a paired browser
+/// is sent. A page without the link goes out as it is: a home-screen icon made
+/// from it would not pair itself.
+fn with_manifest_token(page: Vec<u8>, token: &str) -> Vec<u8> {
+    let page = match String::from_utf8(page) {
+        Ok(page) => page,
+        Err(e) => return e.into_bytes(),
+    };
+    if !page.contains(MANIFEST_LINK) {
+        warn!("the page has no manifest link to put the token in");
+    }
+    let linked = format!(r#"<link rel="manifest" href="/manifest.webmanifest?t={token}">"#);
+    page.replacen(MANIFEST_LINK, &linked, 1).into_bytes()
+}
+
 /// Everything that matched no route: the phone's page and its files. A `GET` of
 /// the join address pairs the browser (OpenSpec BC.1) and sends it on to the
 /// same address without the code, and every load of the page by a paired browser
@@ -318,7 +336,10 @@ async fn page(State(state): State<Arc<AppState>>, req: axum::extract::Request) -
     }
 
     match crate::embedded_assets::page_or_asset(path) {
-        Ok(bytes) => {
+        Ok(mut bytes) => {
+            if device.is_some() {
+                bytes = with_manifest_token(bytes, &pairing.manifest_token());
+            }
             let mut response = crate::embedded_assets::page_response(bytes);
             if get && let Some(id) = device {
                 add_cookie(&mut response, &pairing.set_cookie(id));
@@ -539,7 +560,7 @@ async fn join_qr(State(state): State<Arc<AppState>>) -> Response {
             // restarts, so ~1h cache is plenty. Phones re-fetch after
             // a server restart because the WS Welcome event's boot_id
             // mismatch flips them through the reconnect flow anyway.
-            (header::CACHE_CONTROL, "public, max-age=3600"),
+            (header::CACHE_CONTROL, "private, max-age=3600"),
         ],
         (*state.join_qr_png).clone(),
     )
@@ -2718,7 +2739,7 @@ async fn serve_icon(AxumPath(filename): AxumPath<String>) -> Response {
     crate::embedded_assets::serve(&key)
 }
 
-async fn serve_manifest(State(state): State<Arc<AppState>>) -> Response {
+async fn serve_manifest(State(state): State<Arc<AppState>>, RawQuery(query): RawQuery) -> Response {
     // Same gate as the icon swap — see `dev_swapped` doc comment for why
     // this uses `debug_assertions` and not the `dev-tools` feature.
     let filename = if cfg!(debug_assertions) {
@@ -2727,13 +2748,10 @@ async fn serve_manifest(State(state): State<Arc<AppState>>) -> Response {
         "manifest.webmanifest"
     };
 
-    // Inject the current HMAC key into `start_url` so pinned home-screen
-    // shortcuts include it (iOS uses the manifest's start_url for the
-    // PWA launch URL, not whatever was in the address bar at pin time,
-    // and it strips fragments + query params from the raw URL). Without
-    // this, pinning loses the key and the app lands in the
-    // PairingRequired overlay on every PWA launch until the user
-    // re-scans the QR. Chris flagged 2026-04-24.
+    // A home-screen app is launched at the manifest's `start_url` (iOS takes
+    // that over the address bar, query and fragment) and has a cookie jar of
+    // its own, so the address has to hold the pairing code. Only the page sent
+    // to a paired browser knows the token that asks for it (OpenSpec BC.5).
     let (bytes, _) = match crate::embedded_assets::lookup(filename) {
         Some(b) => b,
         None => {
@@ -2754,21 +2772,30 @@ async fn serve_manifest(State(state): State<Arc<AppState>>) -> Response {
                 .into_response();
         }
     };
-    let key_hex = hex::encode(&state.hmac_key);
-    // Replace the `/` start_url with `/?k=<hex>`. Tolerates either
-    // `"start_url": "/"` (what ships today) or a pre-injected variant.
-    let rewritten = raw.replace(
-        r#""start_url": "/""#,
-        &format!(r#""start_url": "/?k={key_hex}""#),
-    );
+    let pairing = Pairing::new(&state.hmac_key);
+    let proven = query
+        .unwrap_or_default()
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("t="))
+        .any(|token| pairing.token_matches(token));
+    let body = if proven {
+        let code = hex::encode(&state.hmac_key);
+        raw.replace(
+            r#""start_url": "/""#,
+            &format!(r#""start_url": "/?k={code}""#),
+        )
+    } else {
+        raw
+    };
 
     (
         StatusCode::OK,
-        [(
-            axum::http::header::CONTENT_TYPE,
-            "application/manifest+json",
-        )],
-        rewritten,
+        [
+            (header::CONTENT_TYPE, "application/manifest+json"),
+            // It can hold the code.
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        body,
     )
         .into_response()
 }
