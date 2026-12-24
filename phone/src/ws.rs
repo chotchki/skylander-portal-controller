@@ -110,6 +110,7 @@ pub fn connect(
     // "configuring on the TV…" overlay shows while RPCS3's settings GUI is open.
     rpcs3_settings_open: RwSignal<bool>,
     starting: RwSignal<Option<String>>,
+    folder_missing: RwSignal<bool>,
 ) {
     let pending: PendingTimer = Rc::new(Cell::new(None));
 
@@ -140,6 +141,7 @@ pub fn connect(
                         figure_updates_rev,
                         rpcs3_settings_open,
                         starting,
+                        folder_missing,
                         pending.clone(),
                         0,
                     );
@@ -164,6 +166,7 @@ pub fn connect(
         figure_updates_rev,
         rpcs3_settings_open,
         starting,
+        folder_missing,
         pending,
         0,
     );
@@ -198,6 +201,7 @@ fn spawn_connect(
     figure_updates_rev: RwSignal<u32>,
     rpcs3_settings_open: RwSignal<bool>,
     starting: RwSignal<Option<String>>,
+    folder_missing: RwSignal<bool>,
     pending: PendingTimer,
     attempt: u32,
 ) {
@@ -240,6 +244,7 @@ fn spawn_connect(
                 figure_updates_rev,
                 rpcs3_settings_open,
                 starting,
+                folder_missing,
                 pending,
                 attempt,
             );
@@ -379,6 +384,9 @@ fn spawn_connect(
                             recovering: true,
                         }));
                     }
+                    Ok(Event::Rpcs3FolderChanged { missing }) => {
+                        folder_missing.set(missing);
+                    }
                     Ok(Event::Rpcs3SettingsChanged { open }) => {
                         // RPCS3's settings GUI opened/closed on the TV (PLAN
                         // 16.9.3). While open the portal is unavailable; the
@@ -501,6 +509,7 @@ fn spawn_connect(
                 figure_updates_rev,
                 rpcs3_settings_open,
                 starting,
+                folder_missing,
                 pending.clone(),
                 next_attempt(attempt, welcomed.get()),
             );
@@ -538,6 +547,7 @@ fn schedule_reconnect(
     figure_updates_rev: RwSignal<u32>,
     rpcs3_settings_open: RwSignal<bool>,
     starting: RwSignal<Option<String>>,
+    folder_missing: RwSignal<bool>,
     pending: PendingTimer,
     attempt: u32,
 ) {
@@ -562,6 +572,7 @@ fn schedule_reconnect(
             figure_updates_rev,
             rpcs3_settings_open,
             starting,
+            folder_missing,
             pending_for_cb,
             attempt,
         );

@@ -192,6 +192,7 @@ pub fn App() -> impl IntoView {
     let rpcs3_settings_open = RwSignal::new(false);
     // The game another phone is booting, for the picker to mark.
     let starting = RwSignal::new(None::<String>);
+    let folder_missing = RwSignal::new(false);
     let reset_target = RwSignal::new(None::<ResetTarget>);
     let menu_open = RwSignal::new(false);
     // Konami-gate trigger shared between the kebab menu's MANAGE PROFILES action
@@ -232,8 +233,12 @@ pub fn App() -> impl IntoView {
     // current game doesn't support. Tracking `current_game` inside
     // the LocalResource fetcher kicks a refresh on every transition.
     // Chris flagged 2026-04-25 ("still seeing sensei in Trap Team").
+    // And on a change of profile: which figures can be placed depends on the
+    // files it already has. A memo, since every reconnect repeats the profile.
+    let profile_id = Memo::new(move |_| unlocked_profile.get().map(|p| p.id));
     let figures = LocalResource::new(move || {
         let _ = current_game.get();
+        let _ = profile_id.get();
         api::fetch_figures()
     });
     let games = LocalResource::new(fetch_games);
@@ -255,6 +260,7 @@ pub fn App() -> impl IntoView {
         figure_updates_rev,
         rpcs3_settings_open,
         starting,
+        folder_missing,
     );
 
     // Watch `conn` for transitions into Connected (i.e. WS onopen after
@@ -379,7 +385,7 @@ pub fn App() -> impl IntoView {
                     <div class={screen_cls("screen-game-picker")}>
                         <Suspense fallback=|| view! { <div class="empty-msg">"Loading games…"</div> }>
                             {move || games.get().map(|gs| view! {
-                                <GamePicker games=gs.take() toasts starting />
+                                <GamePicker games=gs.take() toasts starting folder_missing />
                             })}
                         </Suspense>
                     </div>

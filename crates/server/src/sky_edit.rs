@@ -50,7 +50,7 @@ pub async fn edit_figure(
     let figure_id_key = FigureId(figure_id.clone());
 
     // 1. Look up figure in catalog.
-    let figure = match state.figures.iter().find(|f| f.id == figure_id_key) {
+    let figure = match state.lookup_figure(&figure_id_key) {
         Some(f) => f.clone(),
         None => {
             return (StatusCode::NOT_FOUND, "figure not in catalog").into_response();
@@ -96,17 +96,10 @@ pub async fn edit_figure(
             .into_response();
     }
 
-    // 5. Resolve working copy path (forks from pack on first edit).
-    let path = match working_copies::resolve_load_path(&profile_id, &figure) {
-        Ok(p) => p,
-        Err(e) => {
-            warn!(error = ?e, profile = %profile_id, figure = %figure_id, "working copy resolve failed");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "working copy resolve failed",
-            )
-                .into_response();
-        }
+    // 5. Resolve working copy path (made on first edit).
+    let path = match working_copies::resolve_load_path(&state.library, &profile_id, &figure) {
+        Ok((p, _)) => p,
+        Err(e) => return crate::http::no_copy(e),
     };
 
     // 6. Read encrypted bytes.
@@ -181,8 +174,7 @@ pub async fn edit_figure(
 ///
 /// Same validation chain as [`edit_figure`] except for the level/gold
 /// range check (no body to validate). On success calls
-/// `working_copies::reset_to_fresh` which overwrites the working copy
-/// with the pack master, then broadcasts `FigureUpdated { level: 1,
+/// `working_copies::reset_to_fresh` which starts the working copy over, then broadcasts `FigureUpdated { level: 1,
 /// gold: 0 }` so any figure-detail screen showing the figure refreshes
 /// its stats strip back to the pack-defaults state.
 pub async fn reset_figure(
@@ -191,7 +183,7 @@ pub async fn reset_figure(
 ) -> Response {
     let figure_id_key = FigureId(figure_id.clone());
 
-    let figure = match state.figures.iter().find(|f| f.id == figure_id_key) {
+    let figure = match state.lookup_figure(&figure_id_key) {
         Some(f) => f.clone(),
         None => {
             return (StatusCode::NOT_FOUND, "figure not in catalog").into_response();
@@ -225,20 +217,14 @@ pub async fn reset_figure(
         }
     }
 
-    if let Err(e) = working_copies::reset_to_fresh(&profile_id, &figure) {
-        warn!(
-            error = ?e,
-            profile = %profile_id,
-            figure = %figure_id,
-            "reset_to_fresh failed"
-        );
-        return (StatusCode::INTERNAL_SERVER_ERROR, "reset failed").into_response();
+    if let Err(e) = working_copies::reset_to_fresh(&state.library, &profile_id, &figure) {
+        return crate::http::no_copy(e);
     }
 
     info!(
         profile = %profile_id,
         figure = %figure_id,
-        "reset working copy to pack-fresh"
+        "reset working copy"
     );
 
     let _ = state.events.send(Event::FigureUpdated {

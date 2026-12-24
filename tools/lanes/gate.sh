@@ -3,7 +3,8 @@
 # The lane gate as one unattended script, so no agent sits on it (chotchki, 2026-11-13).
 # Runs in <worktree>. Steps, all by default, or only those named:
 #   lint (fmt for the workspace and the phone, clippy for the workspace and for the server
-#         with test-hooks, check and clippy on the release feature set, openspec)
+#         with test-hooks, check and clippy on the release feature set, the same three
+#         clippy lines again for Windows through win-clippy.sh, openspec)
 #   ws   (cargo test --workspace, then the phone crate's own unit tests on the host: it is
 #         outside the workspace)
 #   e2e  (the phone built at BUILD_TOKEN=e2e-test, then the product's mock e2e suites, one
@@ -46,6 +47,12 @@ for st in $steps; do case $st in
         run clippy-hooks nice -n 10 cargo clippy -p skylander-server -p skylander-e2e-tests --all-targets --features skylander-server/test-hooks -- -D warnings
         run check-release nice -n 10 cargo check -p skylander-server --no-default-features --features sky-stats,mock-driver-runtime
         run clippy-release nice -n 10 cargo clippy -p skylander-server --no-default-features --features sky-stats,mock-driver-runtime -- -D warnings
+        # Windows, type-checked and linted from the Mac: a check, never a run (CI's Windows job is the run).
+        if $HERE/win-clippy.sh --have; then
+          run win-clippy-ws nice -n 10 $HERE/win-clippy.sh --workspace --all-targets
+          run win-clippy-hooks nice -n 10 $HERE/win-clippy.sh -p skylander-server -p skylander-e2e-tests --all-targets --features skylander-server/test-hooks
+          run win-clippy-release nice -n 10 $HERE/win-clippy.sh -p skylander-server --no-default-features --features sky-stats,mock-driver-runtime
+        else echo "win-clippy SKIPPED: $($HERE/win-clippy.sh --why)" >> $S; fi
         run openspec openspec validate --all --strict ;;
   ws)   run workspace nice -n 10 cargo test --workspace
         run phone-tests zsh -c 'cd phone && nice -n 10 cargo test' ;;

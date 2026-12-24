@@ -1027,7 +1027,7 @@ async fn a_boot_that_fails_is_the_asking_phones_error_and_frees_the_other() {
         toasts(&p1, ".toast-error")
             .await
             .iter()
-            .any(|t| t.contains("Launch failed: HTTP 500"))
+            .any(|t| t.contains("Skylanders: Giants didn't start. Try again."))
     })
     .await
     .expect("the failure never reached the phone that asked");

@@ -153,6 +153,19 @@ mod tests {
     }
 
     #[test]
+    fn event_rpcs3_folder_changed_roundtrip() {
+        for missing in [true, false] {
+            let evt = Event::Rpcs3FolderChanged { missing };
+            let j = serde_json::to_string(&evt).unwrap();
+            assert!(j.contains(r#""kind":"rpcs3_folder_changed""#));
+            match serde_json::from_str(&j).unwrap() {
+                Event::Rpcs3FolderChanged { missing: m } => assert_eq!(m, missing),
+                _ => panic!("not a rpcs3_folder_changed event"),
+            }
+        }
+    }
+
+    #[test]
     fn event_snapshot_roundtrip() {
         let snap = Event::PortalSnapshot {
             slots: std::array::from_fn(|i| {
@@ -182,8 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn figure_to_public_drops_paths() {
-        use std::path::PathBuf;
+    fn figure_to_public_is_only_the_toys_facts() {
         let f = Figure {
             id: FigureId::new("abc"),
             canonical_name: "Eruptor".into(),
@@ -193,12 +205,30 @@ mod tests {
             element: Some(Element::Fire),
             category: Category::Figure,
             vehicle_terrain: None,
-            sky_path: PathBuf::from("C:/pack/fire/Eruptor.sky"),
-            element_icon_path: Some(PathBuf::from("C:/pack/fire/FireSymbolSkylanders.png")),
-            tag_identity: None,
+            toy_id: 9,
+            variant: TagVariant::new(0x3000),
+            in_pack: true,
         };
-        let j = serde_json::to_string(&f.to_public()).unwrap();
-        assert!(!j.contains("C:/pack"));
-        assert!(!j.contains("sky_path"));
+        let public = serde_json::to_value(f.to_public()).unwrap();
+        let mut keys: Vec<&str> = public
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "canonical_name",
+                "category",
+                "element",
+                "game",
+                "id",
+                "variant_group",
+                "variant_tag",
+                "vehicle_terrain",
+            ]
+        );
     }
 }

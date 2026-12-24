@@ -58,19 +58,6 @@ fn indexes_the_real_pack() {
     for f in &figures {
         assert!(!f.sky_path.to_string_lossy().contains("/Sidekicks/"));
     }
-
-    // Every element-tagged figure should have its icon resolved (not 100%
-    // guaranteed but overwhelming majority).
-    let with_element = figures.iter().filter(|f| f.element.is_some()).count();
-    let with_icon = figures
-        .iter()
-        .filter(|f| f.element.is_some() && f.element_icon_path.is_some())
-        .count();
-    eprintln!("element-typed: {with_element}, with icon: {with_icon}");
-    assert!(
-        with_icon as f64 / with_element as f64 > 0.9,
-        "most element-typed figures should have a resolved icon"
-    );
 }
 
 fn game_name(g: GameOfOrigin) -> &'static str {

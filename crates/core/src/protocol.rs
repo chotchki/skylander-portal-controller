@@ -126,6 +126,10 @@ pub enum Event {
     /// phones show a "configuring on the TV…" overlay and dismiss it on the
     /// matching `open: false`. Broadcast to all sessions.
     Rpcs3SettingsChanged { open: bool },
+    /// Whether the RPCS3 folder the server is set up with is missing (a drive
+    /// not plugged in, an install that moved). Standing state: sent on connect
+    /// and on a resync, and broadcast when it changes. Never the path.
+    Rpcs3FolderChanged { missing: bool },
     /// Kaos mid-game swap (PLAN 8.2b.4). The server timer picked a
     /// compatible replacement for one of `profile_id`'s currently-placed
     /// figures and just executed a clear+load pair on `slot`. Phones

@@ -11,6 +11,8 @@ pub(crate) fn GamePicker(
     toasts: RwSignal<Vec<ToastMsg>>,
     /// The serial another phone's pick is booting, as far as this one was told.
     starting: RwSignal<Option<String>>,
+    /// The server can't find the RPCS3 folder it was set up with.
+    folder_missing: RwSignal<bool>,
 ) -> impl IntoView {
     let launching = RwSignal::new(None::<String>);
     let is_empty = games.is_empty();
@@ -20,7 +22,12 @@ pub(crate) fn GamePicker(
                 "PICK A GAME"
             </DisplayHeading>
             <div class="gp-subtitle">"choose your adventure"</div>
-            <Show when=move || is_empty fallback=|| ()>
+            <Show when=move || folder_missing.get() fallback=|| ()>
+                <div class="empty-msg">
+                    "The RPCS3 folder is missing. Check the TV's computer."
+                </div>
+            </Show>
+            <Show when=move || is_empty && !folder_missing.get() fallback=|| ()>
                 <div class="empty-msg">
                     "No Skylanders games found in RPCS3. Add them to the emulator first."
                 </div>
@@ -60,6 +67,10 @@ pub(crate) fn GamePicker(
                                 leptos::task::spawn_local(async move {
                                     match post_launch(&s).await {
                                         Ok(()) => push_toast_level(toasts, &format!("Launched {n}"), ToastLevel::Success),
+                                        Err(LaunchRefused::Reason(why)) => {
+                                            push_toast(toasts, &why);
+                                            launching.try_set(None);
+                                        }
                                         Err(LaunchRefused::Failed(e)) => {
                                             push_toast(toasts, &format!("Launch failed: {e}"));
                                             launching.try_set(None);

@@ -37,14 +37,28 @@ impl TestServer {
     /// A mock-driver server whose launcher stays off the desktop: unfocused,
     /// see-through and input-deaf (`SKYLANDER_TEST_HIDDEN`, the server's
     /// `test_hidden` module), so the suite can run on a Mac someone is using.
+    ///
+    /// It has no figure pack unless `SKYLANDER_E2E_PACK_ROOT` names one.
     pub fn spawn() -> Result<Self> {
-        Self::spawn_mock("", true, ANY_PORT)
+        Self::spawn_mock("", true, ANY_PORT, default_mock_pack(), &[])
+    }
+
+    /// A mock server with the pack at `pack`, making new figures only of the
+    /// kinds a real emulator would be given.
+    pub fn spawn_with_pack_and_real_kinds(pack: &Path) -> Result<Self> {
+        Self::spawn_mock(
+            "",
+            true,
+            ANY_PORT,
+            Some(pack.to_path_buf()),
+            &[("SKYLANDER_TEST_REAL_KINDS", "1")],
+        )
     }
 
     /// [`spawn`](Self::spawn) on a port of the caller's choosing, for the
     /// tests of a server that can't have it.
     pub fn spawn_on_port(port: u16) -> Result<Self> {
-        Self::spawn_mock("", true, port)
+        Self::spawn_mock("", true, port, default_mock_pack(), &[])
     }
 
     /// Like [`spawn`] but appends `extra_env` to the generated `.env.dev`
@@ -54,12 +68,29 @@ impl TestServer {
     ///
     /// The launcher is visible here: the recorder films it.
     pub fn spawn_with_env_lines(extra_env: &str) -> Result<Self> {
-        Self::spawn_mock(extra_env, false, ANY_PORT)
+        Self::spawn_mock(extra_env, false, ANY_PORT, default_mock_pack(), &[])
     }
 
-    fn spawn_mock(extra_env: &str, hidden: bool, port: u16) -> Result<Self> {
+    /// A hidden server on the real-emulator driver, set up with `folder` as its
+    /// RPCS3 folder, for the tests of a folder that isn't there. No emulator
+    /// runs: `RPCS3_EXE` is a source file, and the control socket is one in the
+    /// server's temp dir, so it can't reach an emulator someone is playing.
+    pub fn spawn_on_rpcs3_folder(folder: &Path) -> Result<Self> {
+        let lines = format!(
+            "SKYLANDER_PORTAL_DRIVER=ipc\nRPCS3_CONFIG_DIR={}\n",
+            folder.display()
+        );
+        Self::spawn_mock(&lines, true, ANY_PORT, default_mock_pack(), &[])
+    }
+
+    fn spawn_mock(
+        extra_env: &str,
+        hidden: bool,
+        port: u16,
+        pack: Option<PathBuf>,
+        server_env: &[(&str, &str)],
+    ) -> Result<Self> {
         let repo = repo_root()?;
-        let firmware = resolve_firmware_pack(&repo)?;
 
         let phone_dist = repo.join("phone").join("dist");
         if !phone_dist.join("index.html").is_file() {
@@ -74,13 +105,14 @@ impl TestServer {
         let mut env = format!(
             "RPCS3_EXE={rpcs3}\nFIRMWARE_PACK_ROOT={pack}\nBIND_PORT={port}\nSKYLANDER_PORTAL_DRIVER=mock\nPHONE_DIST={phone}\n",
             rpcs3 = repo.join("crates/e2e-tests/src/lib.rs").display(), // any real file — mock doesn't launch
-            pack = firmware.display(),
+            pack = pack.unwrap_or_default().display(),
             phone = phone_dist.display(),
         );
         env.push_str(extra_env);
         std::fs::write(tmp.path().join(".env.dev"), env)?;
 
-        let (Served { url, join_url }, guard) = launch_mock_server(&repo, tmp.path(), hidden)?;
+        let (Served { url, join_url }, guard) =
+            launch_mock_server(&repo, tmp.path(), hidden, server_env)?;
 
         let (chromedriver_url, chromedriver_guard) = spawn_chromedriver()?;
 
@@ -152,7 +184,7 @@ impl TestServer {
         let repo = repo_root()?;
         let mut deadline = None;
         let (served, guard) = loop {
-            match launch_mock_server(&repo, self._tmpdir.path(), hidden) {
+            match launch_mock_server(&repo, self._tmpdir.path(), hidden, &[]) {
                 Ok(started) => break started,
                 Err(e) if is_bind_failure(&e) => {
                     // Counted from the first failure: the launch before it is
@@ -397,7 +429,12 @@ impl TestServer {
 
 /// `cargo run` the mock-driver server in `tmp` (which holds its `.env.dev`)
 /// and wait for its URL.
-fn launch_mock_server(repo: &Path, tmp: &Path, hidden: bool) -> Result<(Served, ChildGuard)> {
+fn launch_mock_server(
+    repo: &Path,
+    tmp: &Path,
+    hidden: bool,
+    server_env: &[(&str, &str)],
+) -> Result<(Served, ChildGuard)> {
     // Build once up front so subsequent spawns are fast; re-invoking
     // cargo run also rebuilds incrementally if source changed.
     let mut cmd = Command::new("cargo");
@@ -415,7 +452,9 @@ fn launch_mock_server(repo: &Path, tmp: &Path, hidden: bool) -> Result<(Served, 
         // trunk build`. Documented in
         // `crates/e2e-tests/README.md`.
         .env("BUILD_TOKEN", "e2e-test")
+        .env("SKYLANDER_IPC_PATH", tmp.join("no-emulator.sock"))
         .envs(hidden.then_some(("SKYLANDER_TEST_HIDDEN", "1")))
+        .envs(server_env.iter().copied())
         .args([
             "run",
             "--manifest-path",
@@ -765,7 +804,12 @@ fn chrome_major_version(version_line: &str) -> Option<u32> {
         .ok()
 }
 
-/// Resolve the firmware pack to feed the spawned server. The phone SPA
+/// The mock server's pack: none, so the suite needs no figure dumps.
+fn default_mock_pack() -> Option<PathBuf> {
+    std::env::var_os("SKYLANDER_E2E_PACK_ROOT").map(PathBuf::from)
+}
+
+/// Resolve the firmware pack to feed a server that drives a real emulator. The phone SPA
 /// renders one `.card` per indexed figure, so the e2e suite needs a
 /// real pack — `tools/inventory` has no `.sky` files and the bundled
 /// fixtures don't cover enough surface area.
