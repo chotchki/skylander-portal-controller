@@ -2093,8 +2093,9 @@ pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Pings in a row that nothing came back for before the socket counts as
 /// closed: 30 to 40 s of silence. One lost packet or a late answer never does
-/// it. Erring short costs little, since a ghost's figures stay on the portal
-/// and its token takes the seat back.
+/// it. Erring short costs little while nobody else joins: a ghost's figures
+/// stay on the portal and its token takes the seat back. A third phone that
+/// evicts it clears them.
 pub(crate) const MAX_UNANSWERED_PINGS: u32 = 3;
 
 /// Generic over the socket so the tests can act between two handshake
@@ -5001,7 +5002,9 @@ mod ws_handshake_tests {
         assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS30968"));
     }
 
-    /// The boot goes on without the phone that asked for it.
+    /// The boot goes on without the phone that asked for it. If it then fails,
+    /// the worker tells the phones: a second word from the launch could come
+    /// after another phone's launch and take that one's glow off.
     #[tokio::test]
     async fn a_phone_that_leaves_mid_boot_does_not_say_the_game_is_over() {
         let mut state = app_state().await;
@@ -5012,11 +5015,41 @@ mod ws_handshake_tests {
 
         let asking = state.clone();
         let launch = tokio::spawn(async move { launch_giants(&asking).await });
-        let _job = next_job(&mut jobs).await;
+        let job = next_job(&mut jobs).await;
         launch.abort();
         assert!(launch.await.expect_err("aborted").is_cancelled());
-
         assert!(events.try_recv().is_err());
+
+        answer(job, Err(anyhow::anyhow!("never playable")));
+        request_work_done(&state).await;
+        assert_eq!(loading_game(&state), None);
+        assert!(events.try_recv().is_err(), "the launch said it too");
+    }
+
+    /// Claimed but not queued, the driver being busy: past the claim the phone
+    /// gets its boot all the same.
+    #[tokio::test]
+    async fn a_request_dropped_while_its_boot_waits_for_the_queue_still_boots() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(1);
+        let busy = crate::state::DriverJob::ClearSlot {
+            slot: SlotIndex::from_display(1).expect("slot"),
+        };
+        driver_tx.try_send(busy).expect("room for one");
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+
+        let asking = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&asking).await });
+        settle(|| loading_game(&state).is_some()).await;
+        launch.abort();
+        assert!(launch.await.expect_err("aborted").is_cancelled());
+        assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
+
+        next_job(&mut jobs).await;
+        answer(next_job(&mut jobs).await, Ok(()));
+        request_work_done(&state).await;
+        assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
     }
 
     /// Another phone may be showing this game as starting.
@@ -5679,6 +5712,21 @@ mod ws_handshake_tests {
         clock.at(3 * 30 + 39 + 41).await;
         ended(&mut kid.phone.task).await;
         assert!(is_ghost(&state, kid.sid).await);
+    }
+
+    /// The TV's computer slept, or its runtime stalled: the missed ticks don't
+    /// come all at once, so the phone still gets its three pings.
+    #[tokio::test]
+    async fn a_stalled_server_does_not_drop_a_phone_it_never_asked() {
+        let state = app_state().await;
+        let (kid, clock) = quiet_seat(&state, true).await;
+        tokio::time::advance(Duration::from_secs(120)).await;
+        clock.at(121).await;
+        assert_eq!(pings(&kid.phone), 1);
+        assert!(!kid.phone.task.is_finished());
+        pong(&kid.phone);
+        clock.at(155).await;
+        assert!(!is_ghost(&state, kid.sid).await);
     }
 
     /// The kid's phone died in a pocket and a third one joins: the quiet seat is
