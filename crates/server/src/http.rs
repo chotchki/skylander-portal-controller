@@ -1130,6 +1130,18 @@ fn firmware_refusal(state: &AppState) -> Option<Response> {
     }
 }
 
+/// Runs `work` to its end whatever happens to the request awaiting it. A phone
+/// that locks or loses Wi-Fi drops its request and the handler with it; what
+/// has been claimed and put on the TV must not go with them.
+async fn outlive_request(work: impl Future<Output = Response> + Send + 'static) -> Response {
+    match tokio::spawn(work).await {
+        Ok(response) => response,
+        // A panic goes on as it did in the request. Nothing cancels the task
+        // while a request is here to see it.
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
+}
+
 async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Signed) -> Response {
     let body: LaunchBody = match serde_json::from_slice(&body_bytes) {
         Ok(b) => b,
@@ -1184,6 +1196,18 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     });
     drop(guard);
 
+    // No await between the claim and here, so a dropped request has either
+    // claimed nothing or leaves the launch running.
+    outlive_request(boot_claimed(state, body, game, claim)).await
+}
+
+/// The launch from its claim on: LOADING, the boot, and what follows it.
+async fn boot_claimed(
+    state: Arc<AppState>,
+    body: LaunchBody,
+    game: InstalledGame,
+    claim: crate::state::BootClaim,
+) -> Response {
     info!(
         serial = %body.serial,
         display_name = %game.display_name,
@@ -1604,8 +1628,7 @@ async fn quit_game(
     // kill RPCS3 underneath the cover. Without this gap RPCS3 dies
     // before the launcher's next frame and the still-rendered
     // transparent in-game panel briefly reveals the desktop.
-    // Held to the end: a crash while this runs is not restarted.
-    let _claim = {
+    let claim = {
         let guard = state.rpcs3.lock().await;
         let claim = guard.boot.claim(Booter::Quit);
         if guard.current.is_none() {
@@ -1645,11 +1668,22 @@ async fn quit_game(
         }
     };
 
+    // As in a launch: claimed, so it finishes without the request.
+    outlive_request(end_game(state, q.switch, claim)).await
+}
+
+/// The quit from its claim on. `_claim` is held to the end: a crash while this
+/// runs is not restarted.
+async fn end_game(
+    state: Arc<AppState>,
+    switch: bool,
+    _claim: crate::state::BootClaim,
+) -> Response {
     // Phase 1: arm cover. switching=true takes precedence over
     // cover_active in back-face selection (gives SWITCHING badge for
     // ?switch=true, RETURNING badge otherwise).
     if let Ok(mut st) = state.launcher_status.lock() {
-        if q.switch {
+        if switch {
             st.switching = true;
         } else {
             st.cover_active = true;
@@ -4667,6 +4701,212 @@ mod ws_handshake_tests {
 
         drop(job);
         assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
+    }
+
+    /// Runs the runtime until `done`. Under a paused clock a timeout never
+    /// fires while the loop keeps the runtime busy, so the cap is wall time.
+    async fn settle(mut done: impl FnMut() -> bool) {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < STALL, "condition never held");
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Nothing the request started is still running: each holds the state.
+    async fn request_work_done(state: &Arc<AppState>) {
+        settle(|| Arc::strong_count(state) == 1).await;
+    }
+
+    fn loading_game(state: &AppState) -> Option<String> {
+        state
+            .launcher_status
+            .lock()
+            .expect("status")
+            .loading_game
+            .clone()
+    }
+
+    /// A phone that locks or loses Wi-Fi mid-boot drops its request. The boot
+    /// goes on, so LOADING does too, and ends as the boot does.
+    #[tokio::test]
+    async fn a_request_dropped_mid_boot_leaves_loading_up() {
+        for boots in [true, false] {
+            let mut state = app_state().await;
+            with_giants(&mut state);
+            let (driver_tx, mut jobs) = mpsc::channel(4);
+            Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+            let mut events = state.events.subscribe();
+
+            let asking = state.clone();
+            let launch = tokio::spawn(async move { launch_giants(&asking).await });
+            let job = next_job(&mut jobs).await;
+            tokio::time::pause();
+            launch.abort();
+            assert!(launch.await.expect_err("aborted").is_cancelled());
+
+            assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
+            assert!(events.try_recv().is_err(), "a phone was told something");
+            // A second kid, during the boot nobody is waiting for.
+            assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS30968"));
+            assert_eq!(state.rpcs3.lock().await.boot.held_by(), Some(Booter::Launch));
+
+            let result = match boots {
+                true => Ok(()),
+                false => Err(anyhow::anyhow!("no")),
+            };
+            answer(job, result);
+            request_work_done(&state).await;
+            assert_eq!(loading_game(&state).is_some(), boots, "boots: {boots}");
+            assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
+            // The next round opens a database, which a paused clock times out.
+            tokio::time::resume();
+        }
+    }
+
+    /// The same through a real socket: it is the server's own hang-up handling
+    /// that drops the handler.
+    #[tokio::test]
+    async fn a_phone_that_hangs_up_mid_boot_leaves_loading_up() {
+        use tokio::io::AsyncWriteExt;
+
+        /// Says when the request it rode on is dropped.
+        struct Gone(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = dropped.clone();
+        let app = router(state.clone(), Default::default()).layer(axum::middleware::from_fn(
+            move |req, next: axum::middleware::Next| {
+                let gone = Gone(flag.clone());
+                async move {
+                    let _gone = gone;
+                    next.run(req).await
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let body = r#"{"serial":"BLUS30968"}"#;
+        let request = format!(
+            "POST /api/launch HTTP/1.1\r\nHost: tv\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut phone = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connect");
+        phone.write_all(request.as_bytes()).await.expect("send");
+        let _job = next_job(&mut jobs).await;
+        drop(phone);
+        settle(|| dropped.load(std::sync::atomic::Ordering::SeqCst)).await;
+
+        assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
+    }
+
+    /// Dropped before anything was claimed, a request leaves nothing behind.
+    #[tokio::test]
+    async fn a_request_dropped_before_its_claim_does_nothing() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        tokio::time::pause();
+
+        let lifecycle = state.rpcs3.clone();
+        let held = lifecycle.lock().await;
+        let asking = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&asking).await });
+        // Up to the lock it can't have.
+        tokio::task::yield_now().await;
+        launch.abort();
+        assert!(launch.await.expect_err("aborted").is_cancelled());
+        drop(held);
+        request_work_done(&state).await;
+
+        // The clock runs only when nothing else can, so this is every chance.
+        let queued = tokio::time::timeout(Duration::from_secs(60), jobs.recv()).await;
+        assert!(queued.is_err(), "a boot was queued");
+        assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
+        assert_eq!(loading_game(&state), None);
+
+        playing_giants(&state).await;
+        let held = lifecycle.lock().await;
+        let asking = state.clone();
+        let quit = tokio::spawn(async move { menu_quit(&asking, false).await });
+        tokio::task::yield_now().await;
+        quit.abort();
+        assert!(quit.await.expect_err("aborted").is_cancelled());
+        drop(held);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        request_work_done(&state).await;
+        assert!(state.rpcs3.lock().await.current.is_some(), "quit all the same");
+        assert!(!state.launcher_status.lock().expect("status").cover_active);
+    }
+
+    /// The menu's quit, `switch` for SWITCH GAMES.
+    async fn menu_quit(state: &Arc<AppState>, switch: bool) -> StatusCode {
+        let query = Query(QuitQuery {
+            force: false,
+            switch,
+        });
+        quit_game(State(state.clone()), query, Signed(Default::default()))
+            .await
+            .status()
+    }
+
+    /// Dropped inside the quit's wait for the cover: the quit finishes.
+    #[tokio::test]
+    async fn a_request_dropped_mid_quit_still_ends_the_game() {
+        for switch in [false, true] {
+            let state = app_state().await;
+            playing_giants(&state).await;
+            state.rpcs3.lock().await.process = Some(skylander_rpcs3_control::RpcsProcess::mock());
+            let mut events = state.events.subscribe();
+            tokio::time::pause();
+
+            let asking = state.clone();
+            let quit = tokio::spawn(async move { menu_quit(&asking, switch).await });
+            settle(|| {
+                let st = state.launcher_status.lock().expect("status");
+                st.cover_active || st.switching
+            })
+            .await;
+            tokio::time::advance(Duration::from_millis(500)).await;
+            quit.abort();
+            assert!(quit.await.expect_err("aborted").is_cancelled());
+            tokio::time::advance(Duration::from_secs(2)).await;
+            request_work_done(&state).await;
+
+            let life = state.rpcs3.lock().await;
+            assert!(life.current.is_none(), "switch: {switch}: still running");
+            assert!(life.process.is_none());
+            assert_eq!(life.boot.held_by(), None);
+            drop(life);
+            {
+                let st = state.launcher_status.lock().expect("status");
+                assert!(!st.cover_active && !st.rpcs3_running);
+                assert!(st.current_game.is_none());
+                assert_eq!(st.switching, switch);
+            }
+            let mut said = Vec::new();
+            while let Ok(evt) = events.try_recv() {
+                said.push(evt);
+            }
+            assert_eq!(phone_game(&said), Some(None), "{said:?}");
+            tokio::time::resume();
+        }
     }
 
     /// The game a refused launch is told is starting.

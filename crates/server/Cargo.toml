@@ -161,6 +161,8 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
 
 [dev-dependencies]
 tempfile = "3"
+# The paused clock the timer tests drive.
+tokio = { workspace = true, features = ["test-util"] }
 # `util` brings `ServiceExt::oneshot`, used by axum-handler unit tests
 # (e.g. dev_log handler) to drive a router without spinning up a server.
 tower = { version = "0.5", features = ["util"] }
