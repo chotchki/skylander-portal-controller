@@ -16,7 +16,7 @@ The invariant in [`openspec/config.yaml`](../../openspec/config.yaml) binds it: 
 
 | Piece | Where | What it is |
 |---|---|---|
-| Patch series | [`rpcs3-patches/harness/`](../../rpcs3-patches/harness/) | H1 (capture and control verbs), H2 (frame-locked pads), H3 (no dialogs), on top of P1-P8 |
+| Patch series | [`rpcs3-patches/harness/`](../../rpcs3-patches/harness/) | H1 (capture and control verbs), H2 (frame-locked pads), H3 (no dialogs), on top of the product's series (P1-P11) |
 | Gate | `SKYLANDER_HARNESS=1` | in the emulator's environment. Without it every H1/H2 verb answers `ERR unknown_cmd` and H3's branches are upstream's code |
 | Build | [`build.sh`](../../rpcs3-patches/harness/build.sh) | a second emulator binary, built in a clone outside the repo |
 | Crate | [`tools/emu-harness/`](../../tools/emu-harness/) | `skylander-emu-harness`: codec, client, pad and session scripts, PINE, FLIP, the launch, the fakes |
