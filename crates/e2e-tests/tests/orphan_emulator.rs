@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 use skylander_e2e_tests::TestServer;
 
 /// Writes its own pid and a child's beside itself, then waits on the child.
-const HOLDS: &str = "sleep 300 & echo $! > \"$0.child\"\necho $$ > \"$0.pid\"\nwait\n";
+const HOLDS: &str =
+    "( trap - INT QUIT; exec sleep 300 ) & echo $! > \"$0.child\"\necho $$ > \"$0.pid\"\nwait\n";
 /// [`HOLDS`], ignoring the signals a launcher passes on.
 const DEAF: &str =
     "trap '' INT TERM HUP QUIT\nsleep 300 & echo $! > \"$0.child\"\necho $$ > \"$0.pid\"\nwait\n";
@@ -253,6 +254,23 @@ async fn the_next_start_ends_what_a_killed_launcher_left() {
     signal("KILL", rig.launcher);
     rig.launcher_goes("SIGKILL");
     rig.next_start_ends_it("SIGKILL");
+}
+
+/// It isn't refused (its port is its own), and the emulator isn't its to end.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "spawns full server (cargo build)"]
+async fn a_second_launcher_on_the_same_data_leaves_the_firsts_emulator() {
+    let rig = rig(HOLDS).await;
+    // Serving, so it has looked for leftovers already.
+    let second = rig.server.second_launcher().expect("a second launcher");
+    assert_ne!(second.url, rig.server.url);
+    assert!(
+        alive(rig.leader) && alive(rig.child),
+        "the second launcher ended the first one's emulator"
+    );
+    // And the record is still there for whoever starts after the first dies.
+    let records = rig.server.dev_data_dir().join("emulators");
+    assert!(records.join(format!("{}.emulator", rig.leader)).is_file());
 }
 
 /// A signal is passed on once with no SIGKILL behind it.

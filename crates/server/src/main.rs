@@ -47,7 +47,23 @@ fn kinds_as(driver: config::DriverKind) -> config::DriverKind {
     driver
 }
 
+/// A panic inside the event loop can't unwind out of AppKit's callback: it
+/// aborts, and no drop or exit hook runs. The panic hook still does, so the
+/// emulator is ended from there. Every panic on this thread ends the launcher;
+/// one anywhere else doesn't, and is left alone.
+fn end_emulator_if_this_thread_panics() {
+    let main = std::thread::current().id();
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == main {
+            skylander_rpcs3_control::end_launched();
+        }
+        report(info);
+    }));
+}
+
 fn main() -> Result<()> {
+    end_emulator_if_this_thread_panics();
     // Decide the OpenGL backend BEFORE anything else — `config::load()` can
     // pop the wizard window and the server binds a port; both must happen on
     // the right GL stack. On a GPU-less box (winget validation VM, headless
@@ -83,6 +99,13 @@ fn main() -> Result<()> {
         driver = ?cfg.driver_kind,
         "starting server",
     );
+
+    // What a launcher of this runtime root left running when it was killed,
+    // ended before this one can launch another.
+    let records = paths::emulator_records_dir().ok();
+    if let Some(dir) = &records {
+        skylander_rpcs3_control::end_leftovers(dir);
+    }
 
     // --- The figure list, and what the pack holds of it. ---
     let mut library = library::load(&cfg.firmware_pack_root, kinds_as(cfg.driver_kind))?;
@@ -186,7 +209,10 @@ fn main() -> Result<()> {
         // writes the process env yet (the tokio runtime + RPCS3 spawn come later).
         unsafe { std::env::set_var("SKYLANDER_SURFACE_2X", "1") };
     }
-    let rpcs3_lifecycle = Arc::new(tokio::sync::Mutex::new(RpcsLifecycle::default()));
+    let rpcs3_lifecycle = Arc::new(tokio::sync::Mutex::new(RpcsLifecycle {
+        records,
+        ..Default::default()
+    }));
     let rpcs3_for_task = rpcs3_lifecycle.clone();
     let portal_for_task = portal.clone();
     let events_for_task = events_tx.clone();

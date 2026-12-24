@@ -115,6 +115,10 @@ pub mod process_mock;
 /// the `RpcsProcess::Unix` variant (PLAN 16.11) — `SKYLANDER_PORTAL_DRIVER=ipc`
 /// drives the patched binary here. The compiled non-Windows *default* stays the
 /// mock (IPC is opt-in); see docs/dev/macos-rpcs3-build.md.
+/// The record of a launched emulator, for the next start (openspec AX.121).
+#[cfg(unix)]
+mod leftover;
+
 #[cfg(unix)]
 pub mod process_unix;
 #[cfg(unix)]
@@ -276,6 +280,20 @@ impl RpcsProcess {
         Self::Mock(MockRpcsProcess::new())
     }
 
+    /// Writes the emulator down in `dir`, so that [`end_leftovers`] can end it
+    /// if this launcher dies with no chance to (openspec AX.121). The record
+    /// goes when the emulator does. Only the product's Unix launch is written
+    /// down: Windows' Job Object ends the emulator however the launcher dies.
+    pub fn record_in(&mut self, dir: &Path) {
+        match self {
+            #[cfg(unix)]
+            Self::Unix(p) => p.record_in(dir),
+            _ => {
+                let _ = dir;
+            }
+        }
+    }
+
     pub fn pid(&self) -> u32 {
         match self {
             #[cfg(windows)]
@@ -354,6 +372,26 @@ impl RpcsProcess {
             Self::Mock(p) => p.wait_for_exit_or_force(timeout),
         }
     }
+}
+
+/// SIGKILLs the group of every emulator this process's product launches hold,
+/// for a process about to die with nothing dropped. Takes no lock, so a panic
+/// hook may call it. Unix only; Windows' Job Object does this itself.
+pub fn end_launched() {
+    #[cfg(unix)]
+    process_unix::kill_held_groups();
+}
+
+/// Ends the emulators recorded in `dir` ([`RpcsProcess::record_in`]) by a
+/// launcher that is no longer running. A process is signalled only when its pid,
+/// its start time and its executable all match the record and it leads its own
+/// group; a launcher still running keeps its emulator. macOS only: elsewhere it
+/// does nothing.
+pub fn end_leftovers(dir: &Path) {
+    #[cfg(unix)]
+    leftover::end_leftovers(dir);
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// One RPCS3 launch spelled out in full, for `RpcsProcess::launch_spec`.

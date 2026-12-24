@@ -164,6 +164,12 @@ pub fn config_json_path() -> Result<PathBuf> {
     Ok(runtime_dir_unchecked()?.join("config.json"))
 }
 
+/// Where the emulators running are written down (openspec AX.121). Under the
+/// runtime root, so a dev build and a release never see each other's.
+pub fn emulator_records_dir() -> Result<PathBuf> {
+    Ok(runtime_dir_unchecked()?.join("emulators"))
+}
+
 /// Path to the SQLite DB. Creates the parent directory.
 pub fn db_path() -> Result<PathBuf> {
     Ok(resolve_runtime_dir()?.join("db.sqlite"))

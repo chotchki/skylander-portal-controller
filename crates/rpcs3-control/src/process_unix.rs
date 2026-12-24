@@ -23,8 +23,11 @@
 //! Job Object does: the product's launch leads a process group, and a handle
 //! that goes while the group may still hold something SIGKILLs it. A group of
 //! its own also takes the emulator out of a terminal's reach, so this process
-//! passes SIGINT, SIGTERM, SIGHUP and SIGQUIT on to it. Nothing covers a
-//! server killed outright or one that exits without unwinding.
+//! passes SIGINT, SIGTERM, SIGHUP and SIGQUIT on to it. An `exit()` that drops
+//! nothing (Cmd-Q, a logout's quit) kills the groups from an `atexit` hook.
+//! Nothing runs in a process that is SIGKILLed or aborts: for that each launch
+//! is written down and the next start ends it
+//! ([`crate::RpcsProcess::record_in`], openspec AX.121).
 //!
 //! The launcher sets `SKYLANDER_IPC_PATH` on the child so the emulator's
 //! listener and our [`crate::IpcPortalDriver`] rendezvous on the same socket
@@ -38,7 +41,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Once;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::ShutdownPath;
@@ -54,8 +57,8 @@ pub enum Readiness {
 /// How long [`end_group`] waits for the group it killed to go.
 const GROUP_WAIT: Duration = Duration::from_secs(5);
 
-/// The groups of the product's live launches, for the signal handler: a
-/// handler can read atomics and no more. One emulator runs at a time, and a
+/// The groups of the product's live launches, for the signal handler and the
+/// exit hook: a handler can read atomics and no more. One emulator runs at a time, and a
 /// launch past the last slot just isn't forwarded to.
 static FORWARD: [AtomicI32; 8] = [const { AtomicI32::new(0) }; 8];
 const FORWARDED: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
@@ -106,10 +109,37 @@ extern "C" fn forward(sig: libc::c_int) {
     }
 }
 
-/// Leaves a signal alone that something else handles or that is ignored.
-fn install_forwarding() {
+/// Set once this process is on its way out through `exit()`.
+static EXITING: AtomicBool = AtomicBool::new(false);
+
+/// SIGKILLs the groups held. Reads atomics and signals and nothing else: its
+/// callers may hold any of the launcher's locks.
+pub(crate) fn kill_held_groups() {
+    for slot in &FORWARD {
+        let pgid = slot.load(Ordering::SeqCst);
+        if pgid > 1 {
+            // SAFETY: kill(2) takes no memory.
+            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        }
+    }
+}
+
+/// `exit()` drops nothing. The launch and this each write before they read the
+/// other's: one of the two sees a group launched meanwhile.
+extern "C" fn end_at_exit() {
+    EXITING.store(true, Ordering::SeqCst);
+    kill_held_groups();
+}
+
+/// Sets up the exit hook and the signal forwarding, once. A signal is left
+/// alone that something else handles or that is ignored.
+fn install_hooks() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        // SAFETY: atexit(3) takes a function that lives as long as the process.
+        if unsafe { libc::atexit(end_at_exit) } != 0 {
+            tracing::warn!("no exit hook: a quit may leave the emulator running");
+        }
         for sig in FORWARDED {
             // SAFETY: a zeroed sigaction is a valid one to be written over, and
             // `forward` does only async-signal-safe things.
@@ -130,7 +160,7 @@ fn install_forwarding() {
 }
 
 fn forward_to(pgid: u32) {
-    install_forwarding();
+    install_hooks();
     let Ok(pgid) = i32::try_from(pgid) else {
         return;
     };
@@ -139,8 +169,13 @@ fn forward_to(pgid: u32) {
             .compare_exchange(0, pgid, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
-            return;
+            break;
         }
+    }
+    // Launched by a thread still running while another exits.
+    if EXITING.load(Ordering::SeqCst) {
+        // SAFETY: the group of the child just spawned.
+        unsafe { libc::kill(-pgid, libc::SIGKILL) };
     }
 }
 
@@ -161,6 +196,8 @@ pub struct UnixRpcsProcess {
     /// The group this handle ends, `None` once ended and for a
     /// [`Self::launch_spec`] launch, whose caller ends its own.
     group: Option<u32>,
+    /// What [`Self::record_in`] wrote, removed with the group.
+    record: Option<PathBuf>,
 }
 
 /// A bundle with a Vulkan driver of its own uses that one alone. The loader reads
@@ -244,6 +281,7 @@ impl UnixRpcsProcess {
             child,
             socket_path: spec.ipc_path.clone(),
             group: None,
+            record: None,
         })
     }
 
@@ -286,7 +324,21 @@ impl UnixRpcsProcess {
             child,
             socket_path: socket_path.to_path_buf(),
             group: Some(group),
+            record: None,
         })
+    }
+
+    /// See [`crate::RpcsProcess::record_in`]. A launch that can't be written
+    /// down goes on: only a launcher killed outright would leave it behind.
+    pub fn record_in(&mut self, dir: &Path) {
+        let Some(group) = self.group else { return };
+        match crate::leftover::write(dir, group) {
+            Ok(file) => self.record = Some(file),
+            Err(e) => tracing::warn!(
+                pid = group,
+                "couldn't write the emulator down, so a killed launcher leaves it running: {e}"
+            ),
+        }
     }
 
     /// The child PID.
@@ -325,6 +377,10 @@ impl UnixRpcsProcess {
         if let Some(group) = self.group.take() {
             stop_forwarding_to(group);
             end_group(group);
+            // Last, so a launcher killed during the line above has left it.
+            if let Some(file) = self.record.take() {
+                let _ = std::fs::remove_file(file);
+            }
         }
     }
 

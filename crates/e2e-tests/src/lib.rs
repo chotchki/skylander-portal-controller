@@ -114,6 +114,26 @@ impl TestServer {
         self._tmpdir.path().join("no-emulator.sock")
     }
 
+    /// Another launcher over the same `.env.dev` and `dev-data/`, on a port of
+    /// its own, as a second start of one install is. Dropping what it returns
+    /// kills it.
+    pub fn second_launcher(&self) -> Result<SecondLauncher> {
+        let hidden = self
+            .restart_hidden
+            .context("second_launcher is for the mock server only")?;
+        let server_env: Vec<(&str, &str)> = self
+            .server_env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let (served, guard) =
+            launch_mock_server(&repo_root()?, self._tmpdir.path(), hidden, &server_env)?;
+        Ok(SecondLauncher {
+            url: served.url,
+            _child: guard,
+        })
+    }
+
     fn spawn_mock(
         extra_env: &str,
         hidden: bool,
@@ -467,6 +487,12 @@ impl TestServer {
     pub fn spawn_ipc_cold() -> Result<Self> {
         Self::spawn_ipc_inner(None)
     }
+}
+
+/// See [`TestServer::second_launcher`].
+pub struct SecondLauncher {
+    pub url: String,
+    _child: ChildGuard,
 }
 
 /// `cargo run` the mock-driver server in `tmp` (which holds its `.env.dev`)
