@@ -500,10 +500,32 @@ fn a_fatal_error_ends_the_emulator_and_leaves_nothing() {
     let Some(live) = Live::take() else { return };
     let state = live.out.join("made-up.SAVESTAT.zst");
     std::fs::write(&state, b"not a savestate").unwrap();
+    // Whatever kills it, H3 has to take it. It isn't always the state: a refused
+    // CoreMIDI client got there first in 4 runs of 16 (openspec AZ.123). That one,
+    // known by its line, is said and the state booted again.
+    const TRIES: u32 = 6;
+    for n in 1..=TRIES {
+        let (said, log) = dies_booting(&live, &state);
+        let aborted = log.contains("RPCS3 has abnormally terminated");
+        if log.contains("SYS: Booting savestate from command line") && !aborted {
+            return;
+        }
+        assert!(
+            said.contains("MidiInCore::initialize: error creating OS-X MIDI client"),
+            "it never came to the state, and MIDI isn't why"
+        );
+        println!("KNOWN FAILURE (AZ.123), boot {n} of {TRIES}: MIDI got there first");
+    }
+    panic!("none of {TRIES} boots came to the state");
+}
+
+/// Boots `state`, which has to end in a fatal error H3 took with nothing left
+/// running. The emulator's stderr and its log.
+fn dies_booting(live: &Live, state: &Path) -> (String, String) {
     let started = Instant::now();
     let mut child = Command::new(env!("CARGO_BIN_EXE_emu-harness"))
         .args(["boot", "--savestate"])
-        .arg(&state)
+        .arg(state)
         .args(["--stall-secs", "60"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -533,8 +555,7 @@ fn a_fatal_error_ends_the_emulator_and_leaves_nothing() {
     assert!(said.contains("the emulator exited"), "it stalled instead");
     let log = std::fs::read(live.home.log()).unwrap();
     let log = String::from_utf8_lossy(&log);
-    // Whatever killed it, H3 has it in both places. It isn't always the state:
-    // a refused CoreMIDI client got there first once (openspec AZ.123).
+    // H3 says it in both places.
     let why = log
         .lines()
         .find_map(|l| l.split_once("Harness: fatal error, exiting: "))
@@ -549,6 +570,7 @@ fn a_fatal_error_ends_the_emulator_and_leaves_nothing() {
         .output()
         .unwrap();
     assert!(left.stdout.is_empty(), "an emulator process stayed");
+    (said, log.into_owned())
 }
 
 /// The gate test, last by its name. Without the variable H3 is off too, so a

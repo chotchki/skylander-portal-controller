@@ -506,6 +506,38 @@ fn an_emulator_seen_to_have_died_has_its_child_ended_there_and_then() {
     session.end().unwrap();
 }
 
+/// Seen live (openspec AZ.123): the emulator died a moment after its socket
+/// opened, and a wait took it for one that was still starting.
+#[test]
+fn a_wait_on_an_emulator_that_has_exited_ends_there_and_then() {
+    let world = World::new();
+    let exe = world.stand_in("rpcs3", SERVE);
+    let mut session = boot(&world.home, &world.real, &world.options(exe)).unwrap();
+    let pid = world.emulator_pid();
+    // SAFETY: the stand-in this test's session started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    let stall = Duration::from_secs(20);
+    let start = Instant::now();
+    let err = session.control().wait_rendering(stall).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("the emulator exited"),
+        "{err:#}"
+    );
+    // Seen, and left for the session to reap; reaped, it still reads as gone.
+    let err = session.check_alive().unwrap_err();
+    assert!(
+        format!("{err:#}").contains("the emulator exited"),
+        "{err:#}"
+    );
+    let err = session.control().wait_rendering(stall).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("the emulator exited"),
+        "{err:#}"
+    );
+    assert!(start.elapsed() < stall, "waited out the stall instead");
+    assert_eq!(session.end().unwrap().shutdown, ShutdownPath::AlreadyExited);
+}
+
 /// Both ways a boot fails: the emulator exits, or never opens its socket.
 #[test]
 fn a_failed_boot_leaves_nothing_the_emulator_started() {

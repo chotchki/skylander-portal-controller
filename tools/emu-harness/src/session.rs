@@ -742,6 +742,7 @@ impl Session {
     fn new_control(&self) -> Control {
         let mut control = Control::new(&self.socket, &self.home.config_dir(), &self.home.log());
         control.cancel_on(self.cancel);
+        control.watch(self.emulator.pid());
         control
     }
 

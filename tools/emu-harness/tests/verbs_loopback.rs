@@ -5,7 +5,7 @@
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -14,6 +14,7 @@ use std::time::Duration;
 use common::fake::*;
 use common::{World, put};
 use skylander_emu_harness::client::Client;
+use skylander_emu_harness::control::Control;
 use skylander_emu_harness::home::{HomeLock, SESSION};
 use skylander_emu_harness::pad::{Ds3Pad, InputScript, Stick};
 use skylander_emu_harness::verbs::{PadRead, Refusal, Reply, ReplyError, Verb};
@@ -642,8 +643,45 @@ fn a_starting_emulator_is_given_longer_than_the_stall() {
     assert!(start.elapsed() > 2 * stall, "it never outlasted the stall");
     // Only there: a paused run that shows no frame is given up on.
     fake.set(|e| (e.status, e.frames) = (Status::Paused, 0));
-    let err = fake.control().wait_rendering(stall).unwrap_err();
+    let err = gives_up(fake.control(), stall);
     assert!(format!("{err:#}").contains("nothing moved for 200ms"));
+}
+
+/// How `wait_rendering` fails, itself failing when it hasn't by [`STEP`].
+fn gives_up(control: Control, stall: Duration) -> anyhow::Error {
+    let (done, waited) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = done.send(control.wait_rendering(stall));
+    });
+    let waited = waited.recv_timeout(STEP);
+    waited.expect("still waiting").unwrap_err()
+}
+
+/// RPCS3 can die while it still reads `starting` (openspec AZ.123's abort is at
+/// its start). Then nothing answers, and the longer wait isn't for that.
+#[test]
+fn an_emulator_that_dies_while_starting_is_given_up_on_at_the_stall() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("ipc.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let gone = socket.clone();
+    let emulator = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        (&stream)
+            .write_all(b"OK status=starting frames=0 progr=0/0 seg=0/0\n")
+            .unwrap();
+        std::fs::remove_file(gone).unwrap();
+        line
+    });
+    let control = Control::new(&socket, dir.path(), &dir.path().join("RPCS3.log"));
+    let err = gives_up(control, Duration::from_millis(200));
+    assert!(
+        format!("{err:#}").contains("STATE hasn't answered for 200ms"),
+        "{err:#}"
+    );
+    assert_eq!(emulator.join().unwrap(), "STATE\n");
 }
 
 /// Seen live now and then: the state is good, and that one load of it dies in
