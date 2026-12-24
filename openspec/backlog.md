@@ -37,6 +37,11 @@ The old plan file at `bcc1bce0` (its last state is the closing section of [`PLAN
 - **Delete the local `.p12` export** (was 14.3.3), a personal chore.
 - V.8 (live-validate v1.10.0 on real hardware) is NOT carried: AY replaces the pin v1.10.0 shipped, and AY.7 is that validation on the new one. v1.10.0 stays a prerelease, its tag never deleted.
 
+## Phone
+
+- **Take the old-key trade out of the page a release after cookie pairing ships** (BC). The page looks once for a key an earlier version stored and trades it for the cookie ([`pairing.rs`](../phone/src/pairing.rs)); after a release every phone in use has done that or has a home-screen start address that pairs it.
+- **A certificate of its own for an owner with a domain** (BC's non-goal). A certificate a phone trusts needs a public name; an owner who has one could be handed one by hand. Not looked at.
+
 ## Launcher
 
 - **The emulator inherits the launcher's stdin** (was AZ.100, found at AZ.91, 2026-12-22). `UnixRpcsProcess::spawn` in [`process_unix.rs`](../crates/rpcs3-control/src/process_unix.rs) and the Windows launches in [`process.rs`](../crates/rpcs3-control/src/process.rs) set none; the dev harness's `launch_spec` gives a null one. No case found where it hurts: at pin `717274790b` RPCS3 reads stdin only under `--decrypt` (no launch passes it) and Finder and the Dock hand `/dev/null`. Unknown: what Steam hands the launcher (it wasn't running to look), on either OS. Promote when a launch path hands the launcher a stdin something else holds, or a pin bump reads stdin in a no-GUI boot; the test is a stand-in that reports what its stdin held.

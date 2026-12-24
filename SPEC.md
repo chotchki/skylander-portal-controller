@@ -203,6 +203,7 @@ Research Considerations:
 ### Security Phasing
 51. The spec proposes HMAC-signing commands with a key embedded in the QR. Do you want this enforced from day 1, or is it okay to ship phase 1 with unsigned commands on the trusted LAN and layer signing in before public release?
 - I'd start without signing but more from a step by step implementation approach. Once communication is figured out, that will be an immediate next step so its just treated as a communications common feature.
+- Note 2026-12-24 (OpenSpec BC): signing shipped and is now GONE. A phone is paired by a cookie the join address sets and nothing is signed; the why is in the change's [design](openspec/changes/bc-pairing-cookie/design.md).
 
 ### Steam / Shell Behavior
 52. Once distributed to others, will they also run Steam Big Picture as shell, or is that just your personal setup? (Affects whether we bake Big-Picture assumptions into the app or keep it vanilla-desktop-friendly.)

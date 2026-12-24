@@ -5,6 +5,8 @@ triaged into a severity bucket. Within a bucket, order is "closest to
 the main flow first". `[x]` = shipped, `[~]` = in progress, `[-]` =
 won't-do / defer, `[ ]` = pending.
 
+Note 2026-12-24: the items below that talk about an HMAC key or signature are history, requests aren't signed any more (OpenSpec BC).
+
 ## Latest run, need triage
 
 - [x] **Startup feels dead during RPCS3 boot (~10s).** Calm starfield

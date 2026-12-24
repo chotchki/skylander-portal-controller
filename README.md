@@ -66,7 +66,7 @@ Every time the app starts with the real emulator (demo mode changes nothing) it 
 
 ### Then the phones
 
-1. Scan the QR code on the TV with a phone on the same Wi-Fi.
+1. Scan the QR code on the TV with a phone on the same Wi-Fi. That pairs it (a cookie), and it stays paired until that browser's data is cleared. A browser that refuses cookies can't pair.
 2. Make a profile (up to 4, each with a 4-digit PIN), pick a game and tap figures onto the portal. Two phones can play at once.
 
 ### Demo mode

@@ -121,8 +121,10 @@ endpoints from the same Mac, use the en0 IP.
 - Same Wi-Fi network as the Mac.
 - Scan the QR shown in the launcher window, or open the `serving on`
   URL directly in Mobile Safari.
-- The `?k=<hex>` query param is the HMAC key — phone PWA bookmarks
-  preserve it (PLAN 4.18.1a fragment-vs-query decision).
+- The `?k=<hex>` query param is the pairing code: the server trades it for
+  a cookie and redirects to `/` (OpenSpec BC). The `serving on` IP form
+  without a code shows the pairing screen. A home-screen app keeps the code
+  in its start address (PLAN 4.18.1a fragment-vs-query decision).
 
 ## Connect from the iOS Simulator
 

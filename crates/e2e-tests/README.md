@@ -110,6 +110,17 @@ Mac someone is using. A build without `test-hooks` never reads the key,
 and the recorder's `spawn_with_env_lines` leaves the launcher visible,
 because it films it. Check with `lsappinfo front` before and after a run.
 
+### Pairing
+
+Every server route but the version one wants the pairing cookie and no build skips that, so the harness pairs the way a phone does: it opens the join address the server logged. No test hook hands out the code, the cookie or a key. A test never sends a request of its own with a bare `reqwest` client (it gets a `401`):
+
+- the harness's own calls: the REST helpers in [`lib.rs`](src/lib.rs), `post_test_hook`, or `paired_client(&server.url)` for a route with no helper;
+- a call that acts as a phone on screen: `phone.http()`, which carries that browser's cookie (read over WebDriver);
+- a socket: `connect_socket(&server.url)`;
+- a browser: `Phone::new(&server.phone_url().await?, …)` is paired, `Phone::new(&server.url, …)` isn't.
+
+The join address uses the `.local` name, which this Mac won't look up for Chrome for Testing, so the harness answers it itself (`--host-resolver-rules`) with the address the server says it serves on. NEVER print the code, a cookie or a key: the harness hides them in the server lines it echoes.
+
 ### Single-test runs
 
 ```

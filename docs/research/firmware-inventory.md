@@ -69,7 +69,7 @@ each being filed twice; the base Top/Bottom pair is **not** counted as a repose
 **Algorithm:** SHA-256 of `"<game>|<element-or-empty>|<relative-path>"`, hex-encoded,
 **truncated to 16 hex chars (64 bits)**.
 
-Why SHA-256:
+Why SHA-256 (written before signing shipped; OpenSpec BC removed it on 2026-12-24):
 
 - It's in the `sha2` crate which we'll already pull in for HMAC signing in
   Phase 1.5; no extra dependency surface.
