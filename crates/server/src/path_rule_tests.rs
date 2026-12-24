@@ -1,0 +1,445 @@
+//! Nothing a phone sends is used as a path (CLAUDE.md, Security): every route
+//! that takes a string and ends at the disk, sent strings that aren't the
+//! thing they stand for.
+//!
+//! Each room has a runtime folder of its own inside a temp folder, and the
+//! whole temp folder is compared before and after, so a write anywhere near
+//! the root fails the test, outside it too.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use axum::body::Body;
+use axum::http::Request;
+use skylander_core::{Category, Element, Figure, FigureId, GameOfOrigin, TagVariant};
+use skylander_sky_parser::{BlankSerial, blank_figure};
+use tokio::sync::mpsc;
+use tower::ServiceExt;
+
+use super::*;
+use crate::library::Library;
+use crate::profiles::RegistrationOutcome;
+use crate::state::DriverJob;
+
+const ID: &str = "00000e-0805";
+
+/// What every entry under a folder holds; a folder holds nothing.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(next) = left.pop() {
+        for entry in std::fs::read_dir(&next).expect("read the temp folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                left.push(path.clone());
+                out.insert(path, None);
+            } else {
+                let bytes = std::fs::read(&path).expect("read a file");
+                out.insert(path, Some(bytes));
+            }
+        }
+    }
+    out
+}
+
+/// Every byte but the alphanumerics as `%XX`, so a segment arrives as sent.
+fn encoded(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+struct Room {
+    state: Arc<AppState>,
+    jobs: mpsc::Receiver<DriverJob>,
+    session: SessionId,
+    /// The session's own profile, and another real one.
+    mine: String,
+    theirs: String,
+    tmp: tempfile::TempDir,
+    _pack: tempfile::TempDir,
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        crate::paths::TEST_RUNTIME_DIR.with(|d| *d.borrow_mut() = None);
+    }
+}
+
+impl Room {
+    async fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = tmp.path().join("runtime");
+        std::fs::create_dir_all(runtime.join("working")).unwrap();
+        crate::paths::TEST_RUNTIME_DIR.with(|d| *d.borrow_mut() = Some(runtime));
+
+        let pack = tempfile::tempdir().unwrap();
+        let file = pack.path().join("gill.sky");
+        let variant = TagVariant::new(0x2805);
+        std::fs::write(&file, blank_figure(14, variant, BlankSerial([1, 0, 0, 0]))).unwrap();
+        let figure = Figure {
+            id: FigureId::new(ID),
+            canonical_name: "Gill Grunt".into(),
+            variant_group: "Gill Grunt".into(),
+            variant_tag: "base".into(),
+            game: GameOfOrigin::SpyrosAdventure,
+            element: Some(Element::Water),
+            category: Category::Figure,
+            vehicle_terrain: None,
+            toy_id: 14,
+            variant,
+            in_pack: true,
+        };
+        let library = Arc::new(Library::of(vec![(figure, Some(file))]));
+
+        let (driver_tx, jobs) = mpsc::channel(8);
+        let mut state = Arc::into_inner(super::ws_handshake_tests::app_state().await).unwrap();
+        state.library = library;
+        state.driver_tx = driver_tx;
+        let mine = state
+            .profiles
+            .create("Mine", "1111", "#ff0000")
+            .await
+            .unwrap();
+        let theirs = state
+            .profiles
+            .create("Theirs", "2222", "#00ff00")
+            .await
+            .unwrap();
+        let state = Arc::new(state);
+        let RegistrationOutcome::Admitted(session) = state.sessions.register().await else {
+            panic!("no seat");
+        };
+        state
+            .sessions
+            .set_profile(session, Some(mine.clone()))
+            .await;
+        let room = Self {
+            state,
+            jobs,
+            session,
+            mine,
+            theirs,
+            tmp,
+            _pack: pack,
+        };
+        // The other profile has played the figure.
+        let theirs = room.working().join(&room.theirs);
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::copy(
+            room._pack.path().join("gill.sky"),
+            theirs.join(format!("{ID}.sky")),
+        )
+        .unwrap();
+        room
+    }
+
+    fn working(&self) -> PathBuf {
+        self.tmp.path().join("runtime").join("working")
+    }
+
+    async fn unlock(&self, profile: &str) {
+        self.state
+            .sessions
+            .set_profile(self.session, Some(profile.to_string()))
+            .await;
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (StatusCode, String) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("x-session-id", self.session.0.to_string());
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = router(self.state.clone(), PathBuf::new())
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Strings that aren't the session's profile: not ids at all, and one
+    /// that is another profile's.
+    fn not_mine(&self) -> Vec<String> {
+        let absolute = self.tmp.path().join("abs_target");
+        vec![
+            "../x".into(),
+            "../../x".into(),
+            "..".into(),
+            ".".into(),
+            absolute.to_str().unwrap().into(),
+            String::new(),
+            "a\0b".into(),
+            "A".repeat(300),
+            "_locked".into(),
+            "_demo".into(),
+            self.theirs.clone(),
+        ]
+    }
+}
+
+/// STATS, its edit and RESET, each as `(method, last segment, body)`.
+const FIGURE_ROUTES: [(&str, &str, &str); 3] = [
+    ("GET", "stats", ""),
+    ("POST", "edit", r#"{"level":5,"gold":7}"#),
+    ("POST", "reset", ""),
+];
+
+/// Every id in `ids`, sent to one route: refused, and the disk as it was.
+async fn refused_everywhere(room: &Room, route: usize, ids: &[String]) {
+    let (method, last, body) = FIGURE_ROUTES[route];
+    for id in ids {
+        let uri = format!("/api/profiles/{}/figures/{ID}/{last}", encoded(id));
+        let before = tree(room.tmp.path());
+        let (status, said) = room.send(method, &uri, &[], body).await;
+        assert!(
+            status.is_client_error(),
+            "{method} {last} with {id:?}: {status} {said}"
+        );
+        assert_eq!(before, tree(room.tmp.path()), "{method} {last} with {id:?}");
+    }
+}
+
+#[tokio::test]
+async fn stats_reads_only_the_sessions_own_profile() {
+    let room = Room::new().await;
+    refused_everywhere(&room, 0, &room.not_mine()).await;
+}
+
+#[tokio::test]
+async fn an_edit_writes_only_the_sessions_own_profile() {
+    let room = Room::new().await;
+    refused_everywhere(&room, 1, &room.not_mine()).await;
+}
+
+#[tokio::test]
+async fn a_figure_reset_writes_only_the_sessions_own_profile() {
+    let room = Room::new().await;
+    refused_everywhere(&room, 2, &room.not_mine()).await;
+}
+
+#[tokio::test]
+async fn the_sessions_own_profile_is_served() {
+    let room = Room::new().await;
+    for route in [1, 2, 0] {
+        let (method, last, body) = FIGURE_ROUTES[route];
+        let uri = format!("/api/profiles/{}/figures/{ID}/{last}", room.mine);
+        let (status, said) = room.send(method, &uri, &[], body).await;
+        assert!(status.is_success(), "{method} {last}: {status} {said}");
+    }
+    assert!(
+        room.working()
+            .join(&room.mine)
+            .join(format!("{ID}.sky"))
+            .is_file()
+    );
+}
+
+/// A session that is locked has no profile to act for.
+#[tokio::test]
+async fn a_locked_session_reaches_no_profiles_files() {
+    let room = Room::new().await;
+    room.state.sessions.set_profile(room.session, None).await;
+    let ids = [room.mine.clone(), room.theirs.clone(), "_locked".into()];
+    for route in 0..3 {
+        refused_everywhere(&room, route, &ids).await;
+    }
+}
+
+/// The second layer: even a session that somehow holds a string that is no id
+/// gets nowhere near the disk with it.
+#[tokio::test]
+async fn a_session_holding_no_profile_id_writes_nothing() {
+    let mut room = Room::new().await;
+    let not_ids: Vec<String> = room
+        .not_mine()
+        .into_iter()
+        .filter(|id| *id != room.theirs)
+        .collect();
+    for id in &not_ids {
+        room.unlock(id).await;
+        for (method, last, body) in FIGURE_ROUTES {
+            let uri = format!("/api/profiles/{}/figures/{ID}/{last}", encoded(id));
+            let before = tree(room.tmp.path());
+            let (status, said) = room.send(method, &uri, &[], body).await;
+            assert!(!status.is_success(), "{last} with {id:?}: {status} {said}");
+            assert_eq!(before, tree(room.tmp.path()), "{last} with {id:?}");
+        }
+        for verb in ["load", "reset"] {
+            let uri = format!("/api/portal/slot/1/{verb}");
+            let body = format!(r#"{{"figure_id":"{ID}"}}"#);
+            let before = tree(room.tmp.path());
+            let (status, said) = room.send("POST", &uri, &[], &body).await;
+            assert!(!status.is_success(), "{verb} with {id:?}: {status} {said}");
+            assert_eq!(before, tree(room.tmp.path()), "{verb} with {id:?}");
+        }
+        assert!(
+            room.jobs.try_recv().is_err(),
+            "the driver was asked: {id:?}"
+        );
+    }
+}
+
+/// STATS' two writes are signed like every other command. A dev build lets an
+/// unsigned request through, so what is checked is that the signature is
+/// looked at.
+#[tokio::test]
+async fn a_wrong_signature_writes_nothing() {
+    let room = Room::new().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .to_string();
+    let headers = [
+        ("x-skyportal-timestamp", now.as_str()),
+        ("x-skyportal-sig", "00"),
+    ];
+    for (method, last, body) in [FIGURE_ROUTES[1], FIGURE_ROUTES[2]] {
+        let uri = format!("/api/profiles/{}/figures/{ID}/{last}", room.mine);
+        let before = tree(room.tmp.path());
+        let (status, said) = room.send(method, &uri, &headers, body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{last}: {said}");
+        assert_eq!(before, tree(room.tmp.path()), "{last}");
+    }
+}
+
+/// What the phone sends for those two: the signature over the path as it is
+/// and the body as it is, an empty one for RESET.
+#[tokio::test]
+async fn a_signed_edit_and_reset_are_taken() {
+    let room = Room::new().await;
+    for (method, last, body) in [FIGURE_ROUTES[1], FIGURE_ROUTES[2]] {
+        let uri = format!("/api/profiles/{}/figures/{ID}/{last}", room.mine);
+        let now = now_unix_ms();
+        let sig = hex::encode(compute_hmac(
+            &room.state.hmac_key,
+            now,
+            method,
+            &uri,
+            body.as_bytes(),
+        ));
+        let now = now.to_string();
+        let headers = [
+            ("x-skyportal-timestamp", now.as_str()),
+            ("x-skyportal-sig", sig.as_str()),
+        ];
+        let (status, said) = room.send(method, &uri, &headers, body).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{last}: {said}");
+    }
+}
+
+/// A game's serial from the wire is looked up in the games found at start.
+#[tokio::test]
+async fn a_serial_that_isnt_a_game_is_nothing() {
+    let room = Room::new().await;
+    for serial in ["../x", "/etc/passwd", "", "BLUS30968/.."] {
+        let before = tree(room.tmp.path());
+        let body = serde_json::json!({ "serial": serial }).to_string();
+        let (status, said) = room.send("POST", "/api/launch", &[], &body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{serial:?}: {said}");
+        assert_eq!(before, tree(room.tmp.path()), "{serial:?}");
+    }
+}
+
+/// Figure ids from the wire are looked up, never joined.
+#[tokio::test]
+async fn a_figure_id_that_isnt_one_is_nothing() {
+    let mut room = Room::new().await;
+    for id in [
+        "../x",
+        "..\\x",
+        "/etc/passwd",
+        "",
+        "00000e-0805/../x",
+        "a\0b",
+    ] {
+        let before = tree(room.tmp.path());
+        let body = serde_json::json!({ "figure_id": id }).to_string();
+        for uri in ["/api/portal/slot/1/load", "/api/portal/slot/1/reset"] {
+            let (status, said) = room.send("POST", uri, &[], &body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {id:?}: {said}");
+        }
+        for (method, last, body) in FIGURE_ROUTES {
+            let uri = format!("/api/profiles/{}/figures/{}/{last}", room.mine, encoded(id));
+            let (status, said) = room.send(method, &uri, &[], body).await;
+            assert!(!status.is_success(), "{last} {id:?}: {status} {said}");
+        }
+        assert_eq!(before, tree(room.tmp.path()), "{id:?}");
+        assert!(
+            room.jobs.try_recv().is_err(),
+            "the driver was asked: {id:?}"
+        );
+    }
+}
+
+/// The picture routes join a name from the URL to the data folder.
+#[tokio::test]
+async fn a_picture_comes_only_from_the_picture_folders() {
+    let mut room = Room::new().await;
+    let data = room.tmp.path().join("data");
+    std::fs::create_dir_all(data.join("images")).unwrap();
+    std::fs::create_dir_all(data.join("games")).unwrap();
+    // What a climbing name would reach.
+    for planted in ["thumb.png", "hero.png"] {
+        std::fs::write(data.join(planted), b"planted").unwrap();
+    }
+    std::fs::write(room.tmp.path().join("x.png"), b"planted").unwrap();
+    let state = Arc::get_mut(&mut room.state).expect("the state is the room's alone");
+    state.data_root = data;
+    for name in [
+        "..",
+        "../x",
+        "../../x",
+        "/etc/passwd",
+        "sha:../../../../../",
+        "BLUS../..",
+    ] {
+        let name = encoded(name);
+        for uri in [
+            format!("/api/figures/{name}/image"),
+            format!("/api/games/{name}/image"),
+        ] {
+            let (status, said) = room.send("GET", &uri, &[], "").await;
+            assert!(status.is_client_error(), "{uri}: {status}");
+            assert!(!said.contains("planted"), "{uri}");
+        }
+    }
+}
+
+/// The static files: a debug build reads them off the disk on each request.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_static_path_stays_in_the_bundle() {
+    let room = Room::new().await;
+    // A symlink, which the embedding crate would follow out of the bundle.
+    let real = std::fs::read("/etc/localtime").expect("a symlink every unix has");
+    let up = "../".repeat(24);
+    for uri in [
+        format!("/{up}etc/localtime"),
+        format!("/icons/{}", encoded(&format!("{up}etc/localtime"))),
+    ] {
+        let (_, said) = room.send("GET", &uri, &[], "").await;
+        let leaked = said == String::from_utf8_lossy(&real);
+        assert!(!leaked, "{uri} served a file from outside the bundle");
+    }
+}

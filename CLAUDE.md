@@ -94,6 +94,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 - Trusted LAN only, HTTP.
 - Phase 1: unsigned commands. Phase 1.5 (immediately after protocol stabilizes): HMAC signing, key embedded in QR.
 - Strict input validation. No filesystem paths ever leave the server. Canonical figure names only (no user-entered names).
+- **No string from the wire is joined to a path.** A working copy's folder is a [`Holder`](crates/server/src/holder.rs), whose only string is a parsed `ProfileId` (the ULID the server mints), and [`working_copies`](crates/server/src/working_copies.rs) takes nothing else; figure ids and serials from a request are only looked up. The routes that name a profile and touch its files (STATS, its edit, RESET) act for the calling session's own unlocked profile ([`own_profile`](crates/server/src/http.rs)); the two that write are signed. A new route that reaches the disk gets a row in [`path_rule_tests.rs`](crates/server/src/path_rule_tests.rs).
 
 ## Aesthetic
 

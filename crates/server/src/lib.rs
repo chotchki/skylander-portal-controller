@@ -11,6 +11,7 @@ pub mod firewall;
 pub mod firmware;
 pub mod fonts;
 pub mod gl_fallback;
+pub mod holder;
 pub mod http;
 pub mod kaos;
 pub mod library;

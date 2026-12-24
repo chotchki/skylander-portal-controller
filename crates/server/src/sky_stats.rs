@@ -16,6 +16,7 @@ use skylander_core::FigureId;
 use skylander_sky_parser::{FigureKind, HatId, SkyFigureStats, SkyGeneration, VariantInfo, parse};
 use tracing::{debug, warn};
 
+use crate::http::{CurrentSession, own_profile};
 use crate::state::AppState;
 use crate::working_copies;
 
@@ -90,26 +91,22 @@ impl From<SkyFigureStats> for PublicSkyStats {
     }
 }
 
-/// Whether an id from the URL can be a file or folder name: untrusted ids must
-/// never escape the `working/` root.
-fn is_plain(id: &str) -> bool {
-    !id.is_empty() && !id.contains(['/', '\\', '.'])
-}
-
-/// GET /api/profiles/:profile_id/figures/:figure_id/stats
+/// GET /api/profiles/:profile_id/figures/:figure_id/stats, for the calling
+/// session's own unlocked profile.
 pub async fn get_figure_stats(
     State(state): State<Arc<AppState>>,
     AxumPath((profile_id, figure_id)): AxumPath<(String, String)>,
+    CurrentSession(sid): CurrentSession,
 ) -> Response {
-    if !is_plain(&profile_id) || !is_plain(&figure_id) {
-        warn!(%profile_id, %figure_id, "rejecting stats lookup: illegal characters");
-        return (StatusCode::BAD_REQUEST, "id contains illegal characters").into_response();
-    }
+    let holder = match own_profile(&state, sid, &profile_id).await {
+        Ok(h) => h,
+        Err(refusal) => return refusal,
+    };
     let Some(figure) = state.lookup_figure(&FigureId(figure_id)) else {
         return (StatusCode::NOT_FOUND, "figure not in catalog").into_response();
     };
     // The file placing and STATS' edit use.
-    let path = match working_copies::copy_path(&state.library, &profile_id, figure) {
+    let path = match working_copies::copy_path(&state.library, &holder, figure) {
         Ok(p) => p,
         Err(e) => return crate::http::no_copy(e.into()),
     };
@@ -136,19 +133,5 @@ pub async fn get_figure_stats(
             warn!(path = %path.display(), error = %e, "sky parse failed");
             (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response()
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_plain_ids_name_a_file() {
-        for id in ["", "../etc", "b/c", "a\\b", "a.b"] {
-            assert!(!is_plain(id), "{id:?}");
-        }
-        assert!(is_plain("01JABCDEFG"));
-        assert!(is_plain("00000e-0805"));
     }
 }

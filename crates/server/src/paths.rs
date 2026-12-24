@@ -11,6 +11,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
+#[cfg(test)]
+use crate::holder::Holder;
+
 /// Directory holding the launcher's shipped assets (`data/`, `phone-dist/`,
 /// `rpcs3/`) — normally the exe's own folder. The software-GL fallback
 /// re-execs a copy of the exe from the `mesa/` subdir (PLAN 19), so that child
@@ -101,10 +104,22 @@ pub fn resolve_runtime_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's own runtime folder, for its thread only (a `#[tokio::test]`
+    /// runs its handlers on it).
+    pub(crate) static TEST_RUNTIME_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Resolve the base runtime-state directory *without* creating it. Used by
 /// the first-launch wizard so we can test for config presence before
 /// side-effecting the filesystem.
 pub fn runtime_dir_unchecked() -> Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = TEST_RUNTIME_DIR.with(|d| d.borrow().clone()) {
+        return Ok(dir);
+    }
     #[cfg(feature = "dev-tools")]
     {
         Ok(PathBuf::from("dev-data"))
@@ -170,21 +185,21 @@ pub fn working_root() -> Result<PathBuf> {
     Ok(resolve_runtime_dir()?.join("working"))
 }
 
-/// Directory holding per-profile working copies of `.sky` files. Shaped as
-/// `<runtime_root>/working/<profile_id>/`. PLAN 3.11.1. Lazy-creates.
-pub fn working_copy_dir(profile_id: &str) -> Result<PathBuf> {
-    let dir = working_root()?.join(profile_id);
+/// A holder's folder of working copies, `<runtime_root>/working/<holder>/`,
+/// made if missing. PLAN 3.11.1.
+#[cfg(test)]
+pub(crate) fn working_copy_dir(holder: &Holder) -> Result<PathBuf> {
+    let dir = working_root()?.join(holder.dir_name());
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("create working-copy dir {}", dir.display()))?;
     Ok(dir)
 }
 
-/// Path to a specific figure's working copy under a profile:
-/// `<runtime_root>/working/<profile_id>/<figure_id>.sky`. Does NOT create
-/// the file — callers decide whether to fork from the pack or expect it to
-/// exist.
-pub fn working_copy_path(profile_id: &str, figure_id: &str) -> Result<PathBuf> {
-    Ok(working_copy_dir(profile_id)?.join(format!("{figure_id}.sky")))
+/// A figure's working copy under a holder. The product's one is
+/// [`crate::working_copies::copy_path`].
+#[cfg(test)]
+pub(crate) fn working_copy_path(holder: &Holder, figure_id: &str) -> Result<PathBuf> {
+    Ok(working_copy_dir(holder)?.join(format!("{figure_id}.sky")))
 }
 
 #[cfg(test)]
@@ -193,17 +208,18 @@ mod tests {
 
     #[test]
     fn working_copy_path_shape() {
-        let p = working_copy_path("alice", "deadbeef").unwrap();
+        let p = working_copy_path(&Holder::Locked, "deadbeef").unwrap();
         let s = p.to_string_lossy().replace('\\', "/");
         assert!(
-            s.ends_with("/working/alice/deadbeef.sky"),
+            s.ends_with("/working/_locked/deadbeef.sky"),
             "unexpected: {s}"
         );
     }
 
     #[test]
     fn working_copy_dir_is_created() {
-        let d = working_copy_dir("bob").unwrap();
+        let id = crate::holder::test_id("bob");
+        let d = working_copy_dir(&Holder::of(Some(&id)).unwrap()).unwrap();
         assert!(d.is_dir(), "dir was not created: {}", d.display());
     }
 

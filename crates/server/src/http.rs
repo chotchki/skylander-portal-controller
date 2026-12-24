@@ -21,6 +21,7 @@ use tracing::{debug, info, warn};
 use skylander_core::InstalledGame;
 
 use crate::firmware::{self, Firmware};
+use crate::holder::{Holder, ProfileId};
 use crate::profiles::{LockoutCheck, MAX_PROFILES, PublicProfile, RegistrationOutcome, SessionId};
 use crate::rpcs3_config::{ConfigLayout, FOLDER_MISSING_AT_LAUNCH};
 use crate::state::{AppState, Booter, DriverJob};
@@ -390,13 +391,13 @@ async fn list_figures(
 
     // A figure with no file to start one from is listed with the reason,
     // unless this holder already has its file.
-    let holder = profile_id
-        .as_deref()
-        .unwrap_or(crate::working_copies::LOCKED_HOLDER);
-    let held = crate::working_copies::held_ids(holder).unwrap_or_else(|e| {
-        warn!("held_ids({holder}): {e:#}");
-        Default::default()
-    });
+    let held = match Holder::of(profile_id.as_deref()) {
+        Some(holder) => crate::working_copies::held_ids(&holder).unwrap_or_else(|e| {
+            warn!("held_ids({holder}): {e:#}");
+            Default::default()
+        }),
+        None => Default::default(),
+    };
 
     // Filter to figures compatible with the running game. When no game
     // is running (current_game is None) we return everything — that's
@@ -664,10 +665,11 @@ async fn load_slot(
     // The file the driver gets is always a working copy (PLAN 3.11.2), so
     // progress persists and the game never writes to the pack. A session with
     // no profile unlocked plays from a folder of its own.
-    let holder = placed_by
-        .as_deref()
-        .unwrap_or(crate::working_copies::LOCKED_HOLDER);
-    let path = match crate::working_copies::resolve_load_path(&state.library, holder, &figure) {
+    let Some(holder) = Holder::of(placed_by.as_deref()) else {
+        warn!(profile = ?placed_by, "load refused: the session holds no profile id");
+        return refused(StatusCode::FORBIDDEN, NOT_YOUR_PROFILE);
+    };
+    let path = match crate::working_copies::resolve_load_path(&state.library, &holder, &figure) {
         Ok((path, _)) => path,
         Err(e) => return no_copy(e),
     };
@@ -752,8 +754,13 @@ async fn reset_slot(
         return (StatusCode::FORBIDDEN, "unlock a profile first").into_response();
     };
 
+    let Some(holder) = ProfileId::parse(&profile_id).map(Holder::Profile) else {
+        warn!(profile = ?profile_id, "reset refused: the session holds no profile id");
+        return refused(StatusCode::FORBIDDEN, NOT_YOUR_PROFILE);
+    };
+
     // Refused before the slot is touched.
-    if let Err(e) = crate::working_copies::reset_source(&state.library, &profile_id, &figure) {
+    if let Err(e) = crate::working_copies::reset_source(&state.library, &holder, &figure) {
         return no_copy(e);
     }
 
@@ -776,7 +783,7 @@ async fn reset_slot(
 
     // Start the working copy over. If this fails the driver never gets
     // called: the slot goes back as it was and the phone gets a toast.
-    let path = match crate::working_copies::reset_to_fresh(&state.library, &profile_id, &figure) {
+    let path = match crate::working_copies::reset_to_fresh(&state.library, &holder, &figure) {
         Ok((path, _)) => path,
         Err(e) => {
             state.portal.lock().await[slot.as_usize()] = before.clone();
@@ -802,6 +809,34 @@ async fn reset_slot(
         return (StatusCode::SERVICE_UNAVAILABLE, "driver channel closed").into_response();
     }
     (StatusCode::ACCEPTED, "queued").into_response()
+}
+
+/// What a phone is told when it names a profile it hasn't unlocked.
+const NOT_YOUR_PROFILE: &str = "Unlock that profile on this phone first.";
+
+/// The folder a route that names a profile may act on: the calling session's
+/// own unlocked profile and no other. A name that is no id is refused before
+/// the session is asked.
+#[cfg(feature = "sky-stats")]
+// The error is the reply itself, sent at once.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn own_profile(
+    state: &AppState,
+    session: SessionId,
+    named: &str,
+) -> Result<Holder, Response> {
+    let Some(id) = ProfileId::parse(named) else {
+        warn!(profile = ?named, "refused: not a profile id");
+        return Err(refused(StatusCode::BAD_REQUEST, NOT_YOUR_PROFILE));
+    };
+    if state.sessions.profile_of(session).await.as_deref() != Some(id.as_str()) {
+        warn!(
+            profile = id.as_str(),
+            "refused: not the caller's unlocked profile"
+        );
+        return Err(refused(StatusCode::FORBIDDEN, NOT_YOUR_PROFILE));
+    }
+    Ok(Holder::Profile(id))
 }
 
 /// The reply for a figure with no file: its sentence, for the phone to show,
@@ -5605,6 +5640,10 @@ mod shared_id_tests {
         }
     }
 
+    fn held(profile: &str) -> Holder {
+        Holder::of(Some(profile)).expect("a profile id")
+    }
+
     fn file(dir: &Path, name: &str, serial: u32) -> PathBuf {
         let path = dir.join(name);
         let variant = TagVariant::new(0x2805);
@@ -5630,8 +5669,8 @@ mod shared_id_tests {
     impl Room {
         async fn new(profile: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let profile = format!("test_shared_id_{profile}");
-            crate::working_copies::remove_all_of(&profile);
+            let profile = crate::holder::test_id(&format!("test_shared_id_{profile}"));
+            crate::working_copies::remove_all_of(&held(&profile));
             let a = file(dir.path(), "a.sky", 1);
             let b = file(dir.path(), "b.sky", 2);
             let first = std::fs::read(&a).unwrap();
@@ -5705,7 +5744,7 @@ mod shared_id_tests {
         }
 
         fn working_copy(&self) -> PathBuf {
-            crate::paths::working_copy_path(&self.profile, ID).unwrap()
+            crate::paths::working_copy_path(&held(&self.profile), ID).unwrap()
         }
 
         fn is_second(&self, bytes: &[u8], what: &str) {
@@ -5716,7 +5755,7 @@ mod shared_id_tests {
 
     impl Drop for Room {
         fn drop(&mut self) {
-            crate::working_copies::remove_all_of(&self.profile);
+            crate::working_copies::remove_all_of(&held(&self.profile));
         }
     }
 
@@ -5784,9 +5823,12 @@ mod shared_id_tests {
             assert_eq!(status, StatusCode::OK, "demo {demo}");
             let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
             assert_eq!(said["gold"], 777, "demo {demo}");
-            let file =
-                crate::working_copies::copy_path(&room.state.library, &room.profile, &figure)
-                    .unwrap();
+            let file = crate::working_copies::copy_path(
+                &room.state.library,
+                &held(&room.profile),
+                &figure,
+            )
+            .unwrap();
             assert_eq!(file == room.working_copy(), !demo);
             std::fs::remove_file(file).unwrap();
         }
@@ -5869,7 +5911,7 @@ mod shared_id_tests {
         else {
             panic!("no second seat");
         };
-        let locked_copy = crate::paths::working_copy_path("_locked", ID).unwrap();
+        let locked_copy = crate::paths::working_copy_path(&Holder::Locked, ID).unwrap();
         let _ = std::fs::remove_file(&locked_copy);
 
         room.send("POST", "/api/portal/slot/1/load", BODY).await;
@@ -5984,3 +6026,7 @@ mod shared_id_tests {
         assert!(room.jobs.try_recv().is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "path_rule_tests.rs"]
+mod path_rule_tests;

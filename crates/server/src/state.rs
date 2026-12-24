@@ -21,6 +21,7 @@ use tracing::{error, info, warn};
 use skylander_core::InstalledGame;
 
 use crate::config::DriverKind;
+use crate::holder::{Holder, ProfileId};
 use crate::library::Library;
 use crate::profiles::{ProfileStore, SessionRegistry};
 
@@ -698,8 +699,12 @@ impl AppState {
             );
             return;
         };
+        let Some(holder) = ProfileId::parse(profile_id).map(Holder::Profile) else {
+            warn!(?profile_id, "kaos swap: no profile id — aborting");
+            return;
+        };
         let new_path =
-            match crate::working_copies::resolve_load_path(&self.library, profile_id, new_figure) {
+            match crate::working_copies::resolve_load_path(&self.library, &holder, new_figure) {
                 Ok((p, _)) => p,
                 Err(e) => {
                     warn!(
@@ -1252,7 +1257,11 @@ pub(crate) async fn restore_portal_figures(
             );
             continue;
         };
-        let path = match crate::working_copies::resolve_load_path(library, profile_id, figure) {
+        let Some(holder) = ProfileId::parse(profile_id).map(Holder::Profile) else {
+            warn!(?profile_id, "restore: no profile id; skipping");
+            continue;
+        };
+        let path = match crate::working_copies::resolve_load_path(library, &holder, figure) {
             Ok((p, _)) => p,
             Err(e) => {
                 warn!(
@@ -2428,7 +2437,8 @@ mod tests {
         let (events, _erx) = broadcast::channel::<Event>(32);
         let (tx, mut rx) = mpsc::channel::<DriverJob>(32);
 
-        let prof = "restore_test_profile";
+        let prof = crate::holder::test_id("restore_test_profile");
+        let prof = prof.as_str();
         let to_restore = vec![
             // (a) restorable: known figure + owner.
             (
@@ -2851,8 +2861,9 @@ mod tests {
     /// restarted, found in the library the supervisor was handed.
     #[tokio::test]
     async fn a_recovered_game_gets_its_figures_back() {
-        const HOLDER: &str = "test_recovered_figures";
-        crate::working_copies::remove_all_of(HOLDER);
+        let owner = crate::holder::test_id("test_recovered_figures");
+        let holder = Holder::of(Some(&owner)).unwrap();
+        crate::working_copies::remove_all_of(&holder);
         let tmp = tempfile::TempDir::new().unwrap();
         let pack = tmp.path().join("pack.sky");
         std::fs::write(&pack, b"fresh-pack").unwrap();
@@ -2861,7 +2872,7 @@ mod tests {
         slots[2] = SlotState::Loaded {
             figure_id: Some(FigureId::new("known")),
             display_name: "Restore Knownburst".into(),
-            placed_by: Some(HOLDER.into()),
+            placed_by: Some(owner.clone()),
         };
         let (events, _erx) = broadcast::channel::<Event>(32);
         let (driver_tx, mut jobs) = mpsc::channel::<DriverJob>(8);
@@ -2886,7 +2897,7 @@ mod tests {
         );
         answer_restart(&mut jobs, Ok(())).await;
         let job = tokio::time::timeout(std::time::Duration::from_secs(5), jobs.recv()).await;
-        crate::working_copies::remove_all_of(HOLDER);
+        crate::working_copies::remove_all_of(&holder);
         let Ok(Some(DriverJob::LoadFigure {
             slot, figure_id, ..
         })) = job
