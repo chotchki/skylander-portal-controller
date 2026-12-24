@@ -176,7 +176,6 @@ pub fn router(state: Arc<AppState>, _phone_dist: std::path::PathBuf) -> Router {
             .route("/api/_test/phone_link", post(set_phone_link))
             .route("/api/_test/inject_profile", post(inject_profile))
             .route("/api/_test/unlock_session", post(unlock_session_testhook))
-            .route("/api/_test/hmac_key", get(hmac_key_testhook))
             .route(
                 "/api/_test/clear_eviction_cooldown",
                 post(clear_eviction_cooldown_testhook),
@@ -2939,19 +2938,6 @@ async fn set_session_profile_testhook(
         }),
     });
     (StatusCode::OK, "bound").into_response()
-}
-
-#[cfg(feature = "test-hooks")]
-async fn hmac_key_testhook(State(state): State<Arc<AppState>>) -> Response {
-    // The e2e harness's way to the pairing code, until it opens the join
-    // address from the log as a phone does (OpenSpec BC.7). Behind the gate
-    // like every `/api/` route. Only compiled when `test-hooks` is on.
-    let hex = hex::encode(&state.hmac_key);
-    (
-        StatusCode::OK,
-        axum::Json(serde_json::json!({ "hmac_key": hex })),
-    )
-        .into_response()
 }
 
 #[cfg(feature = "test-hooks")]
