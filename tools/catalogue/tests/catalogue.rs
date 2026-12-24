@@ -46,6 +46,9 @@ fn every_committed_entry_is_complete_and_the_file_is_sorted() {
                 "a file's name, not a toy's: {e:?}"
             );
         }
+        // Where the indexer puts a path it can't classify.
+        assert_ne!(e.category, Category::Other, "{e:?}");
+        assert_ne!(e.game, GameOfOrigin::CrossGame, "{e:?}");
         let elemental = matches!(
             e.category,
             Category::Figure | Category::Trap | Category::Vehicle | Category::CreationCrystal

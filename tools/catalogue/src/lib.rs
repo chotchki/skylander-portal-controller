@@ -31,7 +31,9 @@ pub struct Entry {
     pub variant_group: String,
     pub variant_tag: String,
     /// Present only where two entries share `id`: whether this is the one the
-    /// id opens in the server's index today (the last in name order).
+    /// id opens in the server's `figure_index` today (the last in name order).
+    /// That is what placing a figure uses; STATS, RESET and the crash restore
+    /// search the list and open the other one (OpenSpec BA.22).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opens_id: Option<bool>,
 }
