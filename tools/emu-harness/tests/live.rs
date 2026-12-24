@@ -536,8 +536,10 @@ fn a_fatal_error_ends_the_emulator_and_leaves_nothing() {
         String::from_utf8_lossy(&log).contains("Harness: fatal error, exiting"),
         "H3 didn't take it"
     );
+    // Whoever outlived it has lost its parent. Another lane may have started the
+    // same binary by now; that one still has its own.
     let left = Command::new("/usr/bin/pgrep")
-        .args(["-f", live.exe.to_str().unwrap()])
+        .args(["-P", "1", "-f", live.exe.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(left.stdout.is_empty(), "an emulator process stayed");
