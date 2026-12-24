@@ -116,6 +116,9 @@ pub struct PublicFigure {
     pub category: Category,
     #[serde(default)]
     pub vehicle_terrain: Option<VehicleTerrain>,
+    /// Set when this figure can't be placed: the server's sentence saying why.
+    #[serde(default)]
+    pub unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

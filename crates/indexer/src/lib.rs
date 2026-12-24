@@ -1,21 +1,19 @@
 //! Firmware pack indexer.
 //!
-//! Walks the Skylanders firmware pack and produces a typed `Vec<Figure>`.
+//! Walks the Skylanders firmware pack and produces a typed `Vec<PackFigure>`.
 //! Ported from the Phase 1c spike (`tools/inventory`) with the classification
 //! rules preserved; changes vs. spike:
 //!  - `"vehicle"` and `"trap"` are first-class categories (not bucketed as other/item).
-//!  - Element-icon paths are captured per figure when present in the pack.
 //!  - Output uses the typed enums from `skylander-core`.
 //!
 //! Stable IDs are SHA-256 of `"<game>|<element>|<relative_path>"` truncated
 //! to 16 hex chars (same scheme as the spike).
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use sha2::{Digest, Sha256};
-use skylander_core::{Category, Element, Figure, FigureId, GameOfOrigin};
+use skylander_core::{Category, Element, FigureId, GameOfOrigin, TagIdentity};
 use walkdir::WalkDir;
 
 /// Accepted Skylander figure-dump extensions (lowercase, with the dot). The
@@ -43,12 +41,29 @@ fn strip_dump_ext(name: &str) -> &str {
     name
 }
 
+/// One figure file of a pack, as the folders and its header say.
+#[derive(Debug, Clone)]
+pub struct PackFigure {
+    pub id: FigureId,
+    /// From the filename, with punctuation/casing fixed.
+    pub canonical_name: String,
+    pub variant_group: String,
+    pub variant_tag: String,
+    pub game: GameOfOrigin,
+    pub element: Option<Element>,
+    pub category: Category,
+    pub sky_path: PathBuf,
+    /// Block 0's identity; `None` when the file can't be parsed, and `id` is
+    /// then the SHA fallback.
+    pub tag_identity: Option<TagIdentity>,
+}
+
 /// Scan a firmware pack root directory and return every figure-dump entry
 /// (`.sky` / `.dump` / `.dmp` / `.bin`), typed.
-pub fn scan(pack_root: &Path) -> Result<Vec<Figure>> {
-    let (sky_files, element_icons) = walk(pack_root)?;
+pub fn scan(pack_root: &Path) -> Result<Vec<PackFigure>> {
+    let sky_files = walk(pack_root)?;
 
-    let mut out: Vec<Figure> = Vec::with_capacity(sky_files.len());
+    let mut out: Vec<PackFigure> = Vec::with_capacity(sky_files.len());
     for sky in sky_files {
         let rel_str = sky.rel.replace('\\', "/");
         let segs: Vec<&str> = rel_str.split('/').collect();
@@ -58,11 +73,6 @@ pub fn scan(pack_root: &Path) -> Result<Vec<Figure>> {
         let stem = strip_dump_ext(&file_name).to_string();
         let stem_clean = stem.strip_suffix(".key").unwrap_or(&stem).to_string();
         let (variant_group, variant_tag) = derive_group_and_tag(&segs, &stem_clean, category);
-
-        let element_icon_path = element.and_then(|el| {
-            let key = element_icon_key(&segs, el);
-            element_icons.get(&key).cloned()
-        });
 
         // Parse tag block 0 to populate `tag_identity` (PLAN 6.6.1d), the
         // source of the canonical `FigureId` below. Block 0 is plaintext
@@ -89,7 +99,7 @@ pub fn scan(pack_root: &Path) -> Result<Vec<Figure>> {
             }
         };
 
-        out.push(Figure {
+        out.push(PackFigure {
             id,
             canonical_name: display_name(&stem_clean),
             variant_group,
@@ -97,13 +107,7 @@ pub fn scan(pack_root: &Path) -> Result<Vec<Figure>> {
             game,
             element,
             category,
-            // Decorated by the server post-scan from
-            // `<data_root>/vehicle_terrain.json` (PLAN 9.7 playtest).
-            // Indexer stays pure-firmware-pack — terrain is hand-curated
-            // metadata, not derivable from the .sky file alone.
-            vehicle_terrain: None,
             sky_path: sky.abs,
-            element_icon_path,
             tag_identity,
         });
     }
@@ -145,9 +149,8 @@ struct SkyFile {
     file_name: String,
 }
 
-fn walk(pack_root: &Path) -> Result<(Vec<SkyFile>, HashMap<String, PathBuf>)> {
+fn walk(pack_root: &Path) -> Result<Vec<SkyFile>> {
     let mut sky_files = Vec::new();
-    let mut element_icons: HashMap<String, PathBuf> = HashMap::new();
 
     for dent in WalkDir::new(pack_root).into_iter().filter_map(Result::ok) {
         if !dent.file_type().is_file() {
@@ -163,24 +166,6 @@ fn walk(pack_root: &Path) -> Result<(Vec<SkyFile>, HashMap<String, PathBuf>)> {
         let file_name = dent.file_name().to_string_lossy().to_string();
         let lower = file_name.to_lowercase();
 
-        if lower.ends_with("symbolskylanders.png") {
-            // Capture element icon; keyed by parent directory.
-            let segs: Vec<&str> = rel_slash.split('/').collect();
-            if segs.len() >= 2 {
-                let parent = segs[..segs.len() - 1].join("/");
-                element_icons.insert(parent, abs.clone());
-            }
-            continue;
-        }
-        if lower == "desktop.ini"
-            || lower == "poster.png"
-            || lower == "poster.jpg"
-            || lower == "poster.jpeg"
-            || lower.ends_with(".txt")
-            || lower == "skylanders-giants-logo.png"
-        {
-            continue;
-        }
         if !is_dump_file(&lower) {
             continue;
         }
@@ -196,24 +181,7 @@ fn walk(pack_root: &Path) -> Result<(Vec<SkyFile>, HashMap<String, PathBuf>)> {
         });
     }
 
-    Ok((sky_files, element_icons))
-}
-
-// Key a `.sky` file's element-icon lookup to the directory most likely to hold
-// the symbol PNG: the file's immediate element directory (e.g.
-// "Skylanders Spyros Adventure/Fire" for both base figures and Alternate-types).
-fn element_icon_key(segs: &[&str], _el: Element) -> String {
-    let mut end = segs.len().saturating_sub(1); // exclude the filename
-    // Drop "Alternate types" from the path when present.
-    while end > 0 && segs[end - 1] == "Alternate types" {
-        end -= 1;
-    }
-    // Drop "Vehicle" subfolder.
-    while end > 0 && segs[end - 1] == "Vehicle" {
-        end -= 1;
-    }
-    // Drop the filename.
-    segs[..end].join("/")
+    Ok(sky_files)
 }
 
 // ---------------- classify ----------------

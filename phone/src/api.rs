@@ -823,4 +823,24 @@ mod tests {
             LaunchRefused::Reason(format!("{}\u{2026}", "\u{e9}".repeat(REASON_MAX_CHARS)))
         );
     }
+
+    /// The server holds a figure's refusal to this length
+    /// (`every_refusal_fits_the_phones_toast`).
+    #[test]
+    fn a_sentence_of_two_hundred_characters_is_shown_whole() {
+        let sentence = "a".repeat(200);
+        let body = json!({ "message": sentence }).to_string();
+        assert_eq!(refusal(409, &body), sentence);
+    }
+
+    #[test]
+    fn a_refusal_is_the_servers_sentence_and_otherwise_the_status() {
+        assert_eq!(
+            refusal(409, r#"{"message":"Spyro can't be placed yet."}"#),
+            "Spyro can't be placed yet."
+        );
+        // Callers tell a busy slot from a failure by the number.
+        assert_eq!(refusal(429, "slot busy"), "HTTP 429");
+        assert_eq!(refusal(409, r#"{"serial":"BLUS30968"}"#), "HTTP 409");
+    }
 }

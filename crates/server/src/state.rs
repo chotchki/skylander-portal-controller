@@ -21,12 +21,12 @@ use tracing::{error, info, warn};
 use skylander_core::InstalledGame;
 
 use crate::config::DriverKind;
+use crate::library::Library;
 use crate::profiles::{ProfileStore, SessionRegistry};
 
 pub struct AppState {
-    pub figures: Vec<Figure>,
-    /// Map figure_id → index into `figures` for quick lookup.
-    pub figure_index: HashMap<FigureId, usize>,
+    /// The figures offered and which the pack holds.
+    pub library: Arc<Library>,
     /// Which portal driver is active. Read by the `/api/launch` handler
     /// to skip the games.yml → EBOOT.BIN resolution under the mock
     /// driver (BootDirect's mock branch ignores `eboot_path` entirely,
@@ -542,7 +542,7 @@ impl AppState {
 
 impl AppState {
     pub fn lookup_figure(&self, id: &FigureId) -> Option<&Figure> {
-        self.figure_index.get(id).and_then(|i| self.figures.get(*i))
+        figure_by_id(&self.library.figures, id)
     }
 
     /// Sweep ghosted sessions whose `ghosted_at` exceeded the configured
@@ -636,8 +636,14 @@ impl AppState {
                 .current_game_of_origin()
                 .await
                 .unwrap_or(skylander_core::GameOfOrigin::Imaginators);
-            let swap =
-                crate::kaos::select_swap(current_game, &portal, &self.figures, &pid, &mut rng);
+            let swap = crate::kaos::select_swap(
+                current_game,
+                &portal,
+                &self.library.figures,
+                self.library.blanks,
+                &pid,
+                &mut rng,
+            );
             let next = match swap {
                 Some(s) => {
                     let taunt = crate::kaos::random_swap_taunt(&mut rng);
@@ -692,17 +698,18 @@ impl AppState {
             );
             return;
         };
-        let new_path = match crate::working_copies::resolve_load_path(profile_id, new_figure) {
-            Ok(p) => p,
-            Err(e) => {
-                warn!(
-                    profile_id,
-                    new_figure_id = %swap.new_figure_id.as_str(),
-                    "kaos swap: resolve working copy failed: {e}"
-                );
-                return;
-            }
-        };
+        let new_path =
+            match crate::working_copies::resolve_load_path(&self.library, profile_id, new_figure) {
+                Ok((p, _)) => p,
+                Err(e) => {
+                    warn!(
+                        profile_id,
+                        new_figure_id = %swap.new_figure_id.as_str(),
+                        "kaos swap: resolve working copy failed: {e:?}"
+                    );
+                    return;
+                }
+            };
         // Flip portal state immediately so phones animate the slot
         // transitioning rather than waiting on the async clear+load
         // round-trip.
@@ -856,6 +863,15 @@ impl AppState {
             st.session_profiles = pips;
         }
     }
+}
+
+/// The figure an id stands for, the one way the server finds a figure by id
+/// (placing, STATS, RESET, the crash restore, Kaos and images all come here).
+/// Seven pairs of toys share an id (the variant's mask drops the year); the
+/// last of a pair in list order is the one, so a working copy made before
+/// still means the toy it was made from.
+pub fn figure_by_id<'a>(figures: &'a [Figure], id: &FigureId) -> Option<&'a Figure> {
+    figures.iter().rev().find(|f| &f.id == id)
 }
 
 /// Extract the first grapheme of a display name and uppercase it for use
@@ -1212,11 +1228,11 @@ fn placed_figures_to_restore(
 ///
 /// The driver worker serialises the loads after the restart's `BootDirect`, so
 /// they land on a booted emulator.
-async fn restore_portal_figures(
+pub(crate) async fn restore_portal_figures(
     portal: &Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: &broadcast::Sender<Event>,
     driver_tx: &mpsc::Sender<DriverJob>,
-    figures: &[Figure],
+    library: &Library,
     to_restore: &[(SlotIndex, FigureId, Option<String>)],
 ) {
     let mut requeued = 0usize;
@@ -1229,20 +1245,20 @@ async fn restore_portal_figures(
             );
             continue;
         };
-        let Some(figure) = figures.iter().find(|f| &f.id == figure_id) else {
+        let Some(figure) = figure_by_id(&library.figures, figure_id) else {
             warn!(
                 figure = figure_id.as_str(),
                 "restore: figure no longer in library; skipping"
             );
             continue;
         };
-        let path = match crate::working_copies::resolve_load_path(profile_id, figure) {
-            Ok(p) => p,
+        let path = match crate::working_copies::resolve_load_path(library, profile_id, figure) {
+            Ok((p, _)) => p,
             Err(e) => {
                 warn!(
                     profile_id,
                     figure = figure_id.as_str(),
-                    "restore: resolve working copy failed: {e}"
+                    "restore: resolve working copy failed: {e:?}"
                 );
                 continue;
             }
@@ -1304,7 +1320,7 @@ pub fn spawn_crash_watchdog(
     events: broadcast::Sender<Event>,
     launcher_status: Arc<std::sync::Mutex<LauncherStatus>>,
     driver_tx: mpsc::Sender<DriverJob>,
-    figures: Arc<Vec<Figure>>,
+    library: Arc<Library>,
     interval: std::time::Duration,
 ) {
     /// Cap on consecutive restart attempts within a single recovery before we
@@ -1472,7 +1488,7 @@ pub fn spawn_crash_watchdog(
                 // Re-place the figures that were on the portal, then hold the
                 // cover until the STATE poller re-latches `game_playable` so the
                 // reveal lands on a rendering game rather than flashing the QR.
-                restore_portal_figures(&portal, &events, &driver_tx, &figures, &to_restore).await;
+                restore_portal_figures(&portal, &events, &driver_tx, &library, &to_restore).await;
                 let reveal_deadline = tokio::time::Instant::now() + REVEAL_TIMEOUT;
                 loop {
                     let playable = launcher_status
@@ -1718,7 +1734,7 @@ pub fn spawn_driver_worker(
     events: broadcast::Sender<Event>,
     profiles: crate::profiles::ProfileStore,
     sessions: Arc<crate::profiles::SessionRegistry>,
-    figures: Arc<Vec<Figure>>,
+    library: Arc<Library>,
     rpcs3: Arc<Mutex<RpcsLifecycle>>,
     rpcs3_exe: PathBuf,
     config_dir: PathBuf,
@@ -1729,7 +1745,8 @@ pub fn spawn_driver_worker(
     tokio::spawn(async move {
         // Initial snapshot — best effort; a subsequent RefreshPortal will retry
         // if this fails (e.g. dialog not open yet).
-        if let Err(e) = refresh(&driver, &portal, &events, &figures).await {
+        let figures = &library.figures;
+        if let Err(e) = refresh(&driver, &portal, &events, figures).await {
             info!("initial portal refresh failed (expected if dialog isn't open yet): {e}");
         }
 
@@ -1744,7 +1761,7 @@ pub fn spawn_driver_worker(
                 driver_kind,
                 &portal,
                 &events,
-                &figures,
+                figures,
                 &rpcs3,
                 &rpcs3_exe,
                 &config_dir,
@@ -2403,11 +2420,8 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let pack = tmp.path().join("restore_known.sky");
         std::fs::write(&pack, b"fresh-pack").unwrap();
-        let known = Figure {
-            sky_path: pack,
-            ..fig("restore_known_id", "Restore Knownburst")
-        };
-        let figures = vec![known.clone()];
+        let known = fig("restore_known_id", "Restore Knownburst");
+        let library = Library::of(vec![(known.clone(), Some(pack))]);
 
         let portal: Arc<Mutex<[SlotState; SLOT_COUNT]>> =
             Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty)));
@@ -2432,7 +2446,7 @@ mod tests {
             ),
         ];
 
-        restore_portal_figures(&portal, &events, &tx, &figures, &to_restore).await;
+        restore_portal_figures(&portal, &events, &tx, &library, &to_restore).await;
         drop(tx); // close the channel so the drain terminates.
 
         let mut jobs = Vec::new();
@@ -2550,6 +2564,49 @@ mod tests {
             Some("BLUS30617")
         );
         assert_eq!(life.boot.held_by(), None);
+    }
+
+    /// A figure the worker finds on the portal, at its start or on a later
+    /// job's read, is named from the library it was handed.
+    #[tokio::test]
+    async fn the_worker_names_a_figure_it_finds_from_the_library() {
+        let driver = Arc::new(skylander_rpcs3_control::MockPortalDriver::new());
+        let slot = SlotIndex::new(0).unwrap();
+        driver
+            .load(slot, Path::new("Restore Knownburst.sky"))
+            .expect("mock load");
+        let library = Library::of(vec![(fig("known", "Restore Knownburst"), None)]);
+        let (events, mut erx) = broadcast::channel::<Event>(8);
+        let jobs = spawn_driver_worker(
+            driver,
+            DriverKind::Mock,
+            Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            events,
+            crate::profiles::ProfileStore::open_in_memory()
+                .await
+                .expect("profiles"),
+            Default::default(),
+            Arc::new(library),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        for read in ["the first read", "a refresh"] {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(5), erx.recv())
+                .await
+                .expect(read)
+                .expect("channel");
+            let Event::PortalSnapshot { slots } = event else {
+                panic!("{read}: not a snapshot: {event:?}");
+            };
+            assert!(
+                matches!(&slots[0], SlotState::Loaded { figure_id: Some(id), .. } if id.0 == "known"),
+                "{read}: {:?}",
+                slots[0]
+            );
+            jobs.send(DriverJob::RefreshPortal).await.expect("worker");
+        }
     }
 
     #[test]
@@ -2687,7 +2744,7 @@ mod tests {
             events,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
             std::time::Duration::from_millis(10),
         );
         let stall = std::time::Duration::from_secs(10);
@@ -2731,7 +2788,7 @@ mod tests {
             events,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
             std::time::Duration::from_millis(10),
         );
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -2775,7 +2832,7 @@ mod tests {
             events,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
             std::time::Duration::from_millis(10),
         );
         (rpcs3, status, jobs, erx)
@@ -2788,6 +2845,55 @@ mod tests {
             panic!("no restart");
         };
         let _ = done.send(result);
+    }
+
+    /// The figures a hung game had on the portal are placed again once it has
+    /// restarted, found in the library the supervisor was handed.
+    #[tokio::test]
+    async fn a_recovered_game_gets_its_figures_back() {
+        const HOLDER: &str = "test_recovered_figures";
+        crate::working_copies::remove_all_of(HOLDER);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let pack = tmp.path().join("pack.sky");
+        std::fs::write(&pack, b"fresh-pack").unwrap();
+        let library = Library::of(vec![(fig("known", "Restore Knownburst"), Some(pack))]);
+        let mut slots = std::array::from_fn(|_| SlotState::Empty);
+        slots[2] = SlotState::Loaded {
+            figure_id: Some(FigureId::new("known")),
+            display_name: "Restore Knownburst".into(),
+            placed_by: Some(HOLDER.into()),
+        };
+        let (events, _erx) = broadcast::channel::<Event>(32);
+        let (driver_tx, mut jobs) = mpsc::channel::<DriverJob>(8);
+        spawn_crash_watchdog(
+            Arc::new(Mutex::new(RpcsLifecycle {
+                current: Some(GameLaunched {
+                    serial: GameSerial::new("BLUS30968"),
+                    display_name: "Skylanders Giants".into(),
+                }),
+                current_eboot: Some(PathBuf::from("EBOOT.BIN")),
+                ..Default::default()
+            })),
+            Arc::new(Mutex::new(slots)),
+            events,
+            Arc::new(std::sync::Mutex::new(LauncherStatus {
+                frozen: true,
+                ..Default::default()
+            })),
+            driver_tx,
+            Arc::new(library),
+            std::time::Duration::from_millis(10),
+        );
+        answer_restart(&mut jobs, Ok(())).await;
+        let job = tokio::time::timeout(std::time::Duration::from_secs(5), jobs.recv()).await;
+        crate::working_copies::remove_all_of(HOLDER);
+        let Ok(Some(DriverJob::LoadFigure {
+            slot, figure_id, ..
+        })) = job
+        else {
+            panic!("the figure wasn't placed again: {job:?}");
+        };
+        assert_eq!((slot.as_usize(), figure_id.as_str()), (2, "known"));
     }
 
     /// A launch looks under the lifecycle lock: while one is looking, the
@@ -2935,7 +3041,7 @@ mod tests {
             events,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
             tick,
         );
 
@@ -3045,9 +3151,9 @@ mod tests {
             element: Some(Element::Fire),
             category: Category::Figure,
             vehicle_terrain: None,
-            sky_path: PathBuf::from("/dev/null"),
-            element_icon_path: None,
-            tag_identity: None,
+            toy_id: 0,
+            variant: skylander_core::TagVariant::new(0),
+            in_pack: false,
         }
     }
 

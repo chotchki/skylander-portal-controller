@@ -233,8 +233,12 @@ pub fn App() -> impl IntoView {
     // current game doesn't support. Tracking `current_game` inside
     // the LocalResource fetcher kicks a refresh on every transition.
     // Chris flagged 2026-04-25 ("still seeing sensei in Trap Team").
+    // And on a change of profile: which figures can be placed depends on the
+    // files it already has. A memo, since every reconnect repeats the profile.
+    let profile_id = Memo::new(move |_| unlocked_profile.get().map(|p| p.id));
     let figures = LocalResource::new(move || {
         let _ = current_game.get();
+        let _ = profile_id.get();
         api::fetch_figures()
     });
     let games = LocalResource::new(fetch_games);

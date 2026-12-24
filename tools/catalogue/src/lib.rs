@@ -31,9 +31,7 @@ pub struct Entry {
     pub variant_group: String,
     pub variant_tag: String,
     /// Present only where two entries share `id`: whether this is the one the
-    /// id opens in the server's `figure_index` today (the last in name order).
-    /// That is what placing a figure uses; STATS, RESET and the crash restore
-    /// search the list and open the other one (OpenSpec BA.22).
+    /// id opens (the last in name order), on every route of the server's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opens_id: Option<bool>,
 }
@@ -128,7 +126,7 @@ fn game_rank(game: GameOfOrigin) -> u8 {
 /// set of id words the pack files more than once.
 pub fn build(sightings: &[Sighting]) -> (Vec<Entry>, Vec<String>) {
     let mut toys: BTreeMap<(u16, u16), Vec<&Sighting>> = BTreeMap::new();
-    // The id's opener, as a map filled in index order leaves it.
+    // The id's opener: the last in the index's order.
     let mut opener: BTreeMap<String, (u16, u16)> = BTreeMap::new();
     for s in sightings {
         toys.entry((s.toy_id, s.variant)).or_default().push(s);
