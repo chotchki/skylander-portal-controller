@@ -466,10 +466,26 @@ pub async fn fetch_version_check() -> VersionCheck {
     }
 }
 
-pub async fn post_launch(serial: &str) -> Result<(), String> {
+pub enum LaunchRefused {
+    /// Someone else's game is on its way up, or just got there.
+    Starting(crate::model::GameLaunched),
+    Failed(String),
+}
+
+pub async fn post_launch(serial: &str) -> Result<(), LaunchRefused> {
     let url = format!("{}/api/launch", origin());
     let body = json!({ "serial": serial }).to_string();
-    do_fetch(&url, "POST", Some(&body)).await.map(|_| ())
+    let (status, text) = fetch_status(&url, "POST", Some(&body))
+        .await
+        .map_err(LaunchRefused::Failed)?;
+    match status {
+        200..=299 => Ok(()),
+        409 => Err(match serde_json::from_str(&text) {
+            Ok(game) => LaunchRefused::Starting(game),
+            Err(_) => LaunchRefused::Failed(format!("HTTP {status}")),
+        }),
+        _ => Err(LaunchRefused::Failed(format!("HTTP {status}"))),
+    }
 }
 
 pub async fn fetch_profiles() -> Vec<PublicProfile> {
@@ -595,6 +611,8 @@ pub async fn set_render_2x(on: bool) -> Result<(), String> {
     do_fetch(&url, "POST", Some(&body)).await.map(|_| ())
 }
 
+/// `force` is the crash screen's: it answers the crash and never stops a game
+/// that is running.
 pub async fn post_quit(force: bool) -> Result<(), String> {
     let url = if force {
         format!("{}/api/quit?force=true", origin())
@@ -618,9 +636,7 @@ pub async fn post_quit_for_switch() -> Result<(), String> {
 
 /// Phone's SHUT DOWN menu action. Flips the TV launcher into the
 /// Farewell screen; the egui side runs its ~3s countdown and then
-/// closes the viewport (PLAN 4.15.11). NOT the same as `post_quit` —
-/// shutdown closes the LAUNCHER, quit closes the GAME. Callers that
-/// want both should `post_quit(true).await` first.
+/// closes the viewport (PLAN 4.15.11). The server stops any game itself.
 pub async fn post_shutdown() -> Result<(), String> {
     let url = format!("{}/api/shutdown", origin());
     do_fetch(&url, "POST", None).await.map(|_| ())
@@ -637,6 +653,18 @@ pub async fn post_open_rpcs3_settings() -> Result<(), String> {
 }
 
 async fn do_fetch(url: &str, method: &str, body: Option<&str>) -> Result<String, String> {
+    match fetch_status(url, method, body).await? {
+        (200..=299, text) => Ok(text),
+        (status, _) => Err(format!("HTTP {status}")),
+    }
+}
+
+/// The reply's status and body, for a caller that reads a refusal's.
+async fn fetch_status(
+    url: &str,
+    method: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
     let opts = RequestInit::new();
     opts.set_method(method);
     if let Some(b) = body {
@@ -672,13 +700,11 @@ async fn do_fetch(url: &str, method: &str, body: Option<&str>) -> Result<String,
         .await
         .map_err(js_err)?;
     let resp: Response = resp_val.dyn_into().map_err(js_err)?;
-    if !resp.ok() && resp.status() != 202 {
-        return Err(format!("HTTP {}", resp.status()));
-    }
+    let status = resp.status();
     let text = JsFuture::from(resp.text().map_err(js_err)?)
         .await
         .map_err(js_err)?;
-    Ok(text.as_string().unwrap_or_default())
+    Ok((status, text.as_string().unwrap_or_default()))
 }
 
 fn js_err(v: JsValue) -> String {

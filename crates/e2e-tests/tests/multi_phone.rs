@@ -14,8 +14,9 @@ use fantoccini::Locator;
 use serde_json::json;
 
 use skylander_e2e_tests::{
-    Phone, TestServer, clear_eviction_cooldown, inject_load_outcomes, inject_profile,
-    launch_giants, set_phone_link, set_session_profile, unlock_default_profile, unlock_session,
+    Phone, TestServer, boots, clear_eviction_cooldown, inject_load_outcomes, inject_profile,
+    launch_giants, set_boot_gate, set_phone_link, set_session_profile, unlock_default_profile,
+    unlock_session,
 };
 
 /// Covers the phone's backoff, which tops out at 8 s between tries.
@@ -853,4 +854,218 @@ async fn socket_count(phone: &Phone) -> u64 {
         .unwrap()
         .as_u64()
         .unwrap()
+}
+
+// ---- AX.120 two phones picking a game at once ----------------------------
+
+const GIANTS: &str = ".game-card--giants";
+const TRAP: &str = ".game-card--trap";
+
+/// Two signed-in phones on the game picker, and the next boot held.
+async fn two_on_the_picker(server: &TestServer) -> (Phone, Phone) {
+    unlock_default_profile(&server.url).await.unwrap();
+    let p1 = new_phone(server).await;
+    wait_for_session_id(&p1).await;
+    unlock_default_profile(&server.url).await.unwrap();
+    let p2 = new_phone(server).await;
+    wait_for_session_id(&p2).await;
+    for p in [&p1, &p2] {
+        p.wait_for(Locator::Css(GIANTS), BACK)
+            .await
+            .expect("picker");
+    }
+    set_boot_gate(&server.url, true, false).await.unwrap();
+    (p1, p2)
+}
+
+/// Notes what the phone's next `/api/launch` is answered, and with a status
+/// given answers it that instead of the server.
+async fn watch_launch(phone: &Phone, answer: Option<u16>) {
+    let script = "const [answer] = arguments; const real = window.fetch; \
+        window.__launch = null; \
+        window.fetch = (req, ...rest) => { \
+            if (!req.url.includes('/api/launch')) return real.call(window, req, ...rest); \
+            const reply = answer ? Promise.resolve(new Response('', { status: answer })) \
+                : real.call(window, req, ...rest); \
+            return reply.then(r => { window.__launch = r.status; return r; }); \
+        };";
+    phone
+        .client
+        .execute(script, vec![json!(answer)])
+        .await
+        .expect("watch /api/launch");
+}
+
+async fn launch_reply(phone: &Phone) -> Option<u64> {
+    phone
+        .client
+        .execute("return window.__launch;", vec![])
+        .await
+        .ok()
+        .and_then(|v| v.as_u64())
+}
+
+async fn tap_card(phone: &Phone, card: &str) {
+    let el = phone.wait_for(Locator::Css(card), BACK).await.expect(card);
+    el.click().await.expect("tap");
+}
+
+async fn toasts(phone: &Phone, css: &str) -> Vec<String> {
+    let script = "return [...document.querySelectorAll(arguments[0])].map(e => e.textContent);";
+    let found = phone
+        .client
+        .execute(script, vec![json!(css)])
+        .await
+        .expect("toasts");
+    serde_json::from_value(found).expect("strings")
+}
+
+async fn wait_for_boots(server: &TestServer, phone: &Phone, n: u64) {
+    phone
+        .wait_until(BACK, || async {
+            boots(&server.url).await.is_ok_and(|b| b == n)
+        })
+        .await
+        .expect("the boot never arrived");
+}
+
+async fn wait_for_reply(phone: &Phone) -> u64 {
+    phone
+        .wait_until(BACK, || async { launch_reply(phone).await.is_some() })
+        .await
+        .expect("the launch was never answered");
+    // Time for the phone to say something about it.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    launch_reply(phone).await.expect("reply")
+}
+
+const NONE: Vec<String> = Vec::new();
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn two_phones_picking_a_game_at_once_boot_it_once() {
+    let server = TestServer::spawn().expect("spawn");
+    let (p1, p2) = two_on_the_picker(&server).await;
+    watch_launch(&p1, None).await;
+    watch_launch(&p2, None).await;
+
+    tokio::join!(tap_card(&p1, GIANTS), tap_card(&p2, GIANTS));
+    // One boot is held, so the only answer there can be is the refusal.
+    p1.wait_until(BACK, || async {
+        launch_reply(&p1).await.is_some() || launch_reply(&p2).await.is_some()
+    })
+    .await
+    .expect("neither was answered");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let replies = (launch_reply(&p1).await, launch_reply(&p2).await);
+    assert!(
+        matches!(replies, (Some(409), None) | (None, Some(409))),
+        "{replies:?}"
+    );
+    for p in [&p1, &p2] {
+        assert_eq!(toasts(p, ".toast-error").await, NONE);
+        assert_eq!(toasts(p, ".toast-info").await, NONE, "the same game");
+    }
+    let refused = if replies.0.is_some() { &p1 } else { &p2 };
+    refused
+        .wait_for(Locator::Css(".game-card--giants.starting"), BACK)
+        .await
+        .expect("the refused phone shows nothing loading");
+
+    set_boot_gate(&server.url, false, false).await.unwrap();
+    for p in [&p1, &p2] {
+        p.wait_for_portal(BACK).await.expect("portal");
+        assert_eq!(toasts(p, ".toast-error").await, NONE);
+    }
+    assert_eq!(boots(&server.url).await.unwrap(), 1);
+
+    p1.close().await.unwrap();
+    p2.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn a_second_phone_picking_another_game_learns_which_is_starting() {
+    let server = TestServer::spawn().expect("spawn");
+    let (p1, p2) = two_on_the_picker(&server).await;
+    tap_card(&p1, GIANTS).await;
+    wait_for_boots(&server, &p1, 1).await;
+
+    watch_launch(&p2, None).await;
+    tap_card(&p2, TRAP).await;
+    assert_eq!(wait_for_reply(&p2).await, 409);
+    assert_eq!(toasts(&p2, ".toast-error").await, NONE);
+    let told = toasts(&p2, ".toast-info .toast-msg").await;
+    assert_eq!(told, vec!["Skylanders: Giants is starting".to_string()]);
+    p2.wait_for(Locator::Css(".game-card--giants.starting"), BACK)
+        .await
+        .expect("Giants isn't marked");
+
+    set_boot_gate(&server.url, false, false).await.unwrap();
+    for p in [&p1, &p2] {
+        p.wait_for_portal(BACK).await.expect("portal");
+    }
+    assert_eq!(boots(&server.url).await.unwrap(), 1);
+
+    p1.close().await.unwrap();
+    p2.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn a_boot_that_fails_is_the_asking_phones_error_and_frees_the_other() {
+    let server = TestServer::spawn().expect("spawn");
+    let (p1, p2) = two_on_the_picker(&server).await;
+    tap_card(&p1, GIANTS).await;
+    wait_for_boots(&server, &p1, 1).await;
+    watch_launch(&p2, None).await;
+    tap_card(&p2, GIANTS).await;
+    assert_eq!(wait_for_reply(&p2).await, 409);
+
+    set_boot_gate(&server.url, false, true).await.unwrap();
+    p1.wait_until(BACK, || async {
+        toasts(&p1, ".toast-error")
+            .await
+            .iter()
+            .any(|t| t.contains("Launch failed: HTTP 500"))
+    })
+    .await
+    .expect("the failure never reached the phone that asked");
+    p2.wait_until(BACK, || async {
+        p2.client
+            .find_all(Locator::Css(".game-card.starting"))
+            .await
+            .is_ok_and(|c| c.is_empty())
+    })
+    .await
+    .expect("the other phone still shows it loading");
+    assert_eq!(toasts(&p2, ".toast-error").await, NONE);
+
+    set_boot_gate(&server.url, false, false).await.unwrap();
+    tap_card(&p2, GIANTS).await;
+    for p in [&p1, &p2] {
+        p.wait_for_portal(BACK).await.expect("portal");
+    }
+
+    p1.close().await.unwrap();
+    p2.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn a_refusal_that_is_no_game_starting_is_still_an_error() {
+    let server = TestServer::spawn().expect("spawn");
+    let (p1, p2) = two_on_the_picker(&server).await;
+    set_boot_gate(&server.url, false, false).await.unwrap();
+    watch_launch(&p1, Some(409)).await;
+    tap_card(&p1, GIANTS).await;
+    assert_eq!(wait_for_reply(&p1).await, 409);
+    assert!(
+        toasts(&p1, ".toast-error .toast-msg")
+            .await
+            .contains(&"Launch failed: HTTP 409".to_string())
+    );
+
+    p1.close().await.unwrap();
+    p2.close().await.unwrap();
 }

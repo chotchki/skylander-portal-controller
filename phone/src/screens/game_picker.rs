@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use crate::api::post_launch;
+use crate::api::{post_launch, LaunchRefused};
 use crate::components::{DisplayHeading, HeadingSize};
 use crate::model::InstalledGame;
 use crate::{push_toast, push_toast_level, ToastLevel, ToastMsg};
@@ -9,6 +9,8 @@ use crate::{push_toast, push_toast_level, ToastLevel, ToastMsg};
 pub(crate) fn GamePicker(
     games: Vec<InstalledGame>,
     toasts: RwSignal<Vec<ToastMsg>>,
+    /// The serial another phone's pick is booting, as far as this one was told.
+    starting: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let launching = RwSignal::new(None::<String>);
     let is_empty = games.is_empty();
@@ -36,7 +38,11 @@ pub(crate) fn GamePicker(
                         <button
                             class=move || {
                                 let base = format!("game-card game-card--{slug}");
-                                if launching.get().as_deref() == Some(&serial_for_class) {
+                                if starting.get().as_deref() == Some(&serial_for_class) {
+                                    // Glows like a launch, and still takes a
+                                    // tap: nothing here waits on it.
+                                    format!("{base} starting")
+                                } else if launching.get().as_deref() == Some(&serial_for_class) {
                                     format!("{base} launching")
                                 } else if launching.get().is_some() {
                                     format!("{base} dimmed")
@@ -50,12 +56,28 @@ pub(crate) fn GamePicker(
                                 let s = serial.clone();
                                 let n = display_name.clone();
                                 launching.set(Some(s.clone()));
+                                starting.set(None);
                                 leptos::task::spawn_local(async move {
-                                    if let Err(e) = post_launch(&s).await {
-                                        push_toast(toasts, &format!("Launch failed: {e}"));
-                                        launching.set(None);
-                                    } else {
-                                        push_toast_level(toasts, &format!("Launched {n}"), ToastLevel::Success);
+                                    match post_launch(&s).await {
+                                        Ok(()) => push_toast_level(toasts, &format!("Launched {n}"), ToastLevel::Success),
+                                        Err(LaunchRefused::Failed(e)) => {
+                                            push_toast(toasts, &format!("Launch failed: {e}"));
+                                            launching.try_set(None);
+                                        }
+                                        // Not this phone's failure: it follows
+                                        // that boot to the portal. The picker
+                                        // may be gone already.
+                                        Err(LaunchRefused::Starting(game)) => {
+                                            if game.serial != s {
+                                                push_toast_level(
+                                                    toasts,
+                                                    &format!("{} is starting", game.display_name),
+                                                    ToastLevel::Info,
+                                                );
+                                            }
+                                            launching.try_set(None);
+                                            starting.set(Some(game.serial));
+                                        }
                                     }
                                 });
                             }

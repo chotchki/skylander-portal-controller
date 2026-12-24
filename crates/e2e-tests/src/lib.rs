@@ -1147,6 +1147,24 @@ pub async fn launcher_screen(base: &str) -> Result<String> {
     Ok(resp.error_for_status()?.text().await?)
 }
 
+/// Holds the mock's boots (`hold`), or lets them through, failing them with
+/// `fail`.
+pub async fn set_boot_gate(base: &str, hold: bool, fail: bool) -> Result<()> {
+    post_test_hook(
+        base,
+        "boot_gate",
+        serde_json::json!({ "hold": hold, "fail": fail }),
+    )
+    .await
+}
+
+/// How many boots have reached the gate.
+pub async fn boots(base: &str) -> Result<u64> {
+    let resp = reqwest::get(format!("{base}/api/_test/boot_gate")).await?;
+    let body: serde_json::Value = resp.error_for_status()?.json().await?;
+    body["boots"].as_u64().context("no boot count")
+}
+
 async fn post_test_hook(base: &str, hook: &str, body: serde_json::Value) -> Result<()> {
     let resp = reqwest::Client::new()
         .post(format!("{base}/api/_test/{hook}"))

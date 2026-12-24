@@ -133,7 +133,7 @@ pub struct RpcsLifecycle {
     /// lockfile + IPC socket). A one-shot watcher clears it when the user closes
     /// the settings window.
     pub config_gui: Option<RpcsProcess>,
-    /// Who owns the boot in progress, if anyone does.
+    /// Who is changing what runs, if anyone is.
     pub boot: BootSlot,
 }
 
@@ -144,25 +144,53 @@ pub enum Booter {
     /// The crash supervisor's restarts, from the crash until they succeed or
     /// it gives up.
     Recovery,
+    /// A phone's quit, so a crash inside it is not restarted.
+    Quit,
+    /// The settings screen while it opens. `config_gui` speaks for it after.
+    Settings,
 }
 
-/// Which game is booting has one owner: [`Self::claim`] fails while another
-/// [`BootClaim`] is alive.
+/// One owner at a time of what is running: whoever starts or stops an emulator
+/// holds a [`BootClaim`] while it does, and [`Self::claim`] fails while another
+/// is alive, or once [`Self::close`]d.
 #[derive(Debug, Default, Clone)]
-pub struct BootSlot(Arc<std::sync::Mutex<Option<Booter>>>);
+pub struct BootSlot(Arc<std::sync::Mutex<Held>>);
+
+#[derive(Debug, Default)]
+struct Held {
+    by: Option<Booter>,
+    /// The game the holder is bringing up.
+    game: Option<GameLaunched>,
+    closed: bool,
+}
 
 impl BootSlot {
     pub fn claim(&self, who: Booter) -> Option<BootClaim> {
-        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if held.is_some() {
+        let mut held = self.held();
+        if held.by.is_some() || held.closed {
             return None;
         }
-        *held = Some(who);
+        held.by = Some(who);
         Some(BootClaim(self.clone()))
     }
 
     pub fn held_by(&self) -> Option<Booter> {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.held().by
+    }
+
+    /// The game on its way up, for whoever is refused because of it.
+    pub fn booting(&self) -> Option<GameLaunched> {
+        self.held().game.clone()
+    }
+
+    /// The launcher is going: no more claims, and a holder gives up what it is
+    /// doing.
+    pub fn close(&self) {
+        self.held().closed = true;
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -171,9 +199,57 @@ impl BootSlot {
 #[derive(Debug)]
 pub struct BootClaim(BootSlot);
 
+impl BootClaim {
+    pub fn boots(&self, game: GameLaunched) {
+        self.0.held().game = Some(game);
+    }
+
+    pub fn closed(&self) -> bool {
+        self.0.held().closed
+    }
+
+    fn held_by(&self) -> Option<Booter> {
+        self.0.held_by()
+    }
+}
+
 impl Drop for BootClaim {
     fn drop(&mut self) {
-        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut held = self.0.held();
+        held.by = None;
+        held.game = None;
+    }
+}
+
+/// Lets a test hold the mock's boot while phones act, and then fail it.
+#[cfg(feature = "test-hooks")]
+pub mod boot_gate {
+    use tokio::sync::watch;
+
+    #[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
+    #[serde(default)]
+    pub struct Gate {
+        pub hold: bool,
+        /// The boots let through from here on fail.
+        pub fail: bool,
+        /// How many boots have arrived.
+        pub boots: u32,
+    }
+
+    pub static GATE: std::sync::LazyLock<watch::Sender<Gate>> =
+        std::sync::LazyLock::new(|| watch::Sender::new(Gate::default()));
+
+    // Windows runs the mock down the real-spawn arm, which has no gate.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(super) async fn pass() -> anyhow::Result<()> {
+        GATE.send_modify(|g| g.boots += 1);
+        let fail = GATE
+            .subscribe()
+            .wait_for(|g| !g.hold)
+            .await
+            .is_ok_and(|g| g.fail);
+        anyhow::ensure!(!fail, "a test failed this boot");
+        Ok(())
     }
 }
 
@@ -1167,9 +1243,8 @@ async fn restore_portal_figures(
 /// phone overlay. If every restart attempt (up to `MAX_RESPAWNS`) fails it gives
 /// up: flips the launcher to `Crashed` and emits the terminal `GameCrashed`.
 ///
-/// Clean shutdowns don't fire it: `/api/quit?force=true` and `/api/shutdown`
-/// drain `guard.process` before killing, and a graceful quit stops the game
-/// without the process dying under us.
+/// A quit and a shutdown don't fire it: each owns the [`BootSlot`] (or has
+/// closed it) while it kills.
 pub fn spawn_crash_watchdog(
     rpcs3: Arc<Mutex<RpcsLifecycle>>,
     portal: Arc<Mutex<[SlotState; SLOT_COUNT]>>,
@@ -1225,6 +1300,9 @@ pub fn spawn_crash_watchdog(
             // Capture recovery context and detach the (dead or hung) process so
             // a second tick can't double-fire while we recover.
             let game = guard.current.take();
+            if let Some(game) = &game {
+                claim.boots(game.clone());
+            }
             let eboot = guard.current_eboot.take();
             let proc = guard.process.take();
             drop(guard);
@@ -1306,6 +1384,9 @@ pub fn spawn_crash_watchdog(
                 // Let OS cleanup (handle release, child teardown, socket
                 // re-bind) settle before the new launch.
                 tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                if claim.closed() {
+                    break false;
+                }
                 let (done_tx, done_rx) = tokio::sync::oneshot::channel();
                 let job = DriverJob::BootDirect {
                     eboot_path: eboot.clone(),
@@ -1357,11 +1438,69 @@ pub fn spawn_crash_watchdog(
                 {
                     st.loading_game = None;
                 }
-            } else {
+            } else if !claim.closed() {
                 give_up(&rpcs3, &launcher_status, &events, claim, message).await;
             }
         }
     });
+}
+
+fn shutting_down() -> anyhow::Error {
+    anyhow::anyhow!("the launcher is shutting down")
+}
+
+/// Ends every emulator the launcher started, for good: closes the [`BootSlot`],
+/// waits for its holder to let go (a boot kills its own), then kills what the
+/// lifecycle holds. A second call returns once the first's kills are done.
+pub async fn end_emulators(
+    rpcs3: &Mutex<RpcsLifecycle>,
+    launcher_status: &std::sync::Mutex<LauncherStatus>,
+) {
+    /// Past this the launcher goes anyway.
+    const HOLDER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+    const KILL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    let slot = rpcs3.lock().await.boot.clone();
+    slot.close();
+    let deadline = tokio::time::Instant::now() + HOLDER_WAIT;
+    while slot.held_by().is_some() {
+        if tokio::time::Instant::now() >= deadline {
+            warn!(holder = ?slot.held_by(), "shutdown: not waiting any longer");
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    // Held across the kills, so a second caller waits for them.
+    let mut guard = rpcs3.lock().await;
+    guard.current = None;
+    guard.current_eboot = None;
+    // PLAN 16.6.1.3: WM_CLOSE the IPC game-window handle (no "RPCS3 " main
+    // window exists under no-GUI); falls back to legacy lookup / force.
+    let hwnd = launcher_status
+        .lock()
+        .ok()
+        .and_then(|st| st.game_window_handle);
+    // The settings screen has a main window, and the handle is the last game's.
+    let processes = [
+        (guard.process.take(), hwnd),
+        (guard.config_gui.take(), None),
+    ];
+    for (proc, hwnd) in processes {
+        let Some(mut proc) = proc else { continue };
+        let result =
+            tokio::task::spawn_blocking(move || proc.shutdown_graceful_to_hwnd(hwnd, KILL_TIMEOUT))
+                .await;
+        match result {
+            Ok(Ok(path)) => info!(?path, "shutdown: RPCS3 exited"),
+            Ok(Err(e)) => warn!("shutdown: RPCS3 shutdown errored: {e}"),
+            Err(e) => warn!("shutdown: RPCS3 shutdown task panicked: {e}"),
+        }
+    }
+    if let Ok(mut st) = launcher_status.lock() {
+        st.rpcs3_running = false;
+        st.current_game = None;
+    }
 }
 
 /// The end of a recovery that failed. One step to a launch or a quit, which
@@ -1669,15 +1808,16 @@ async fn handle_job(
             // Keyed on the driver advertising an IPC socket — the mock returns
             // `None` and falls to the no-spawn arm, so /api/launch still
             // round-trips and mock-driver tests don't need a real RPCS3.
-            let result: Result<Option<RpcsProcess>> = if let Some(ipc_path) =
-                driver.ipc_socket_path()
-            {
+            let result: Result<Option<RpcsProcess>> = if claim.closed() {
+                Err(shutting_down())
+            } else if let Some(ipc_path) = driver.ipc_socket_path() {
                 let d = driver.clone();
                 let exe_owned = rpcs3_exe.to_path_buf();
                 let config_dir_owned = config_dir.to_path_buf();
                 let eboot_owned = eboot_path.clone();
                 let display_name_for_blocking = display_name.clone();
                 let status_for_blocking = launcher_status.clone();
+                let claim_for_blocking = claim.clone();
                 let _ = &expected_name;
                 tokio::task::spawn_blocking(move || -> Result<Option<RpcsProcess>> {
                     // PLAN 16.6.1 / 16.11 — patched RPCS3: launch --no-gui with the
@@ -1716,23 +1856,34 @@ async fn handle_job(
                         Some(&config_dir_owned),
                     )?;
                     let deadline = std::time::Instant::now() + timeout;
-                    loop {
+                    let up = loop {
+                        if claim_for_blocking.closed() {
+                            break Err(shutting_down());
+                        }
                         if !proc.is_alive() {
-                            return Err(anyhow::anyhow!("patched RPCS3 exited during no-GUI boot"));
+                            break Err(anyhow::anyhow!("patched RPCS3 exited during no-GUI boot"));
                         }
                         // Transient IPC errors (socket not up yet, mid-boot) just
                         // don't match here, so the loop retries until the deadline.
                         if let Ok(Some(state)) = d.emu_state()
                             && state.is_playable()
                         {
-                            break;
+                            break Ok(());
                         }
                         if std::time::Instant::now() >= deadline {
-                            return Err(anyhow::anyhow!(
+                            break Err(anyhow::anyhow!(
                                 "patched RPCS3 never reached a playable state within {timeout:?}"
                             ));
                         }
                         std::thread::sleep(std::time::Duration::from_millis(250));
+                    };
+                    if let Err(e) = up {
+                        // Dropping the handle leaves a Unix child running. On
+                        // Windows the Job Object ends it.
+                        #[cfg(unix)]
+                        let _ = proc
+                            .shutdown_graceful_to_hwnd(None, std::time::Duration::from_secs(2));
+                        return Err(e);
                     }
                     // PLAN 15.12.4 — a save-state resume leaves the guest's USB portal
                     // handles stale (RPCS3 rebuilds the LDD registry empty), so the game
@@ -1839,7 +1990,11 @@ async fn handle_job(
                          not the non-Windows mock arm"
                     );
                     let _ = &serial;
-                    Ok(None)
+                    #[cfg(feature = "test-hooks")]
+                    let gate = boot_gate::pass().await;
+                    #[cfg(not(feature = "test-hooks"))]
+                    let gate: Result<()> = Ok(());
+                    gate.map(|()| None)
                 };
                 r
             };
@@ -1888,6 +2043,11 @@ async fn handle_job(
                         && let Ok(mut st) = launcher_status.lock()
                     {
                         st.no_game();
+                    }
+                    // Not only the phone that asked was waiting for it. After a
+                    // failed restart another may follow: the supervisor tells.
+                    if claim.held_by() == Some(Booter::Launch) {
+                        let _ = events.send(Event::GameChanged { current: None });
                     }
                     Err(e)
                 }
@@ -2230,10 +2390,6 @@ mod tests {
         let _ = std::fs::remove_file(path); // clean up the dev-data working copy.
     }
 
-    fn any_claim() -> Arc<BootClaim> {
-        Arc::new(BootSlot::default().claim(Booter::Launch).expect("free"))
-    }
-
     // ---- BootDirect mock reveal (PLAN U.1) ----------------------------------
     //
     // Regression guard: on the non-Windows mock path BootDirect spawns no real
@@ -2334,10 +2490,36 @@ mod tests {
     /// fail. Stood in for here by a status already marked when the launch fails.
     #[tokio::test]
     async fn a_boot_that_fails_late_leaves_no_game_on_the_tv() {
+        let (status, mut heard) = failed_boot(Booter::Launch).await;
+        // The asking phone may be gone; others showed it starting.
+        assert!(matches!(
+            heard.try_recv(),
+            Ok(Event::GameChanged { current: None })
+        ));
+
+        let st = status.lock().unwrap();
+        assert_eq!(st.current_game, None);
+        assert!(!st.rpcs3_running && !st.game_playable);
+    }
+
+    /// Another try follows it. A phone told the game is over drops its portal
+    /// and its search under the RECONNECTING overlay.
+    #[tokio::test]
+    async fn a_failed_restart_try_says_nothing_to_the_phones() {
+        let (_status, mut heard) = failed_boot(Booter::Recovery).await;
+        assert!(heard.try_recv().is_err());
+    }
+
+    async fn failed_boot(
+        who: Booter,
+    ) -> (
+        Arc<std::sync::Mutex<LauncherStatus>>,
+        broadcast::Receiver<Event>,
+    ) {
         let driver: Arc<dyn PortalDriver> = Arc::new(
             skylander_rpcs3_control::IpcPortalDriver::with_path("/nonexistent/ipc.sock"),
         );
-        let (events, _erx) = broadcast::channel::<Event>(8);
+        let (events, erx) = broadcast::channel::<Event>(8);
         let status = Arc::new(std::sync::Mutex::new(LauncherStatus {
             rpcs3_running: true,
             current_game: Some("Skylanders Giants".into()),
@@ -2352,7 +2534,7 @@ mod tests {
                 display_name: "Skylanders Giants".into(),
                 serial: "BLUS30968".into(),
                 timeout: std::time::Duration::from_millis(1),
-                claim: any_claim(),
+                claim: Arc::new(BootSlot::default().claim(who).expect("free")),
                 done,
             },
             &driver,
@@ -2367,10 +2549,7 @@ mod tests {
         .await
         .expect("a failed boot is answered on its channel");
         assert!(matches!(done_rx.await, Ok(Err(_))));
-
-        let st = status.lock().unwrap();
-        assert_eq!(st.current_game, None);
-        assert!(!st.rpcs3_running && !st.game_playable);
+        (status, erx)
     }
 
     /// What the supervisor broadcasts is also what it leaves for a phone that

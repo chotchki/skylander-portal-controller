@@ -387,6 +387,7 @@ html.skin-kaos {
   .status-dot.connecting,
   .bezel-float,
   .game-card.launching .game-name,
+  .game-card.starting .game-name,
   .takeover-hexgrid,
   .takeover-sparks,
   .detail-loading .detail-meta::after,
