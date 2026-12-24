@@ -13,7 +13,9 @@ use axum::response::{IntoResponse, Response};
 use chrono::NaiveDateTime;
 use serde::Serialize;
 use skylander_core::FigureId;
-use skylander_sky_parser::{FigureKind, HatId, SkyFigureStats, SkyGeneration, VariantInfo, parse};
+use skylander_sky_parser::{
+    FigureKind, HatId, SkyFigureStats, SkyGeneration, VariantInfo, XpSlots, parse,
+};
 use tracing::{debug, warn};
 
 use crate::http::{CurrentSession, own_profile};
@@ -56,8 +58,10 @@ pub struct PublicSkyStats {
     pub checksums_valid: bool,
 }
 
-impl From<SkyFigureStats> for PublicSkyStats {
-    fn from(s: SkyFigureStats) -> Self {
+impl PublicSkyStats {
+    /// `slots` is the figure's, from the list: the rule STATS wrote by.
+    fn new(s: SkyFigureStats, slots: XpSlots) -> Self {
+        let level = s.level(slots);
         Self {
             figure_id: s.figure_id.get(),
             variant: s.variant.get(),
@@ -68,7 +72,7 @@ impl From<SkyFigureStats> for PublicSkyStats {
             error_byte: s.error_byte,
             figure_kind: s.figure_kind,
             source_game_gen: s.source_game_gen,
-            level: s.level,
+            level,
             xp_2011: s.xp_2011,
             xp_2012: s.xp_2012,
             xp_2013: s.xp_2013,
@@ -132,7 +136,10 @@ pub async fn get_figure_stats(
     };
 
     match parse(&bytes) {
-        Ok(stats) => axum::Json(PublicSkyStats::from(stats)).into_response(),
+        Ok(stats) => {
+            let slots = XpSlots::of(figure.game, figure.category);
+            axum::Json(PublicSkyStats::new(stats, slots)).into_response()
+        }
         Err(e) => {
             warn!(path = %path.display(), "sky parse failed");
             let figure = figure.canonical_name.clone();

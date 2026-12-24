@@ -422,9 +422,9 @@ Pinned during the May 2026 playtest push: kids were stuck grinding hours of game
 ### Per-generation level cap
 
 - **Q:** Why does a Giants-era figure max out at level 10 in the UI, when the Giants *game* allowed level 15?
-- **A:** The parser at `crates/sky-parser/src/lib.rs:797-806` computes a figure's displayed level from a generation-specific XP pool, NOT from the spec's literal "sum of all experience values" rule. SSA / Giants figures count only `xp_2011` (cap = 33 000 = level 10); SwapForce counts `xp_2011 + xp_2012` (cap = 15); Trap Team / SuperChargers / Imaginators sum all three (cap = 20). Confirmed empirically against the user's 151-dump pack — a Giants-era Tree Rex with `xp_2013 = 101 000` reads as level 10 because Giants-era figures ignore xp_2013 when computing displayed level.
+- **A:** The app computes a figure's level from the XP slots its game counts, NOT from the format reference's literal "sum of all experience values" rule. SSA / Giants figures count only `xp_2011` (cap = 33 000 = level 10); SwapForce counts `xp_2011 + xp_2012` (cap = 15); Trap Team / SuperChargers / Imaginators sum all three (cap = 20). The figure's game is the one the list files it under, for the write and the read alike (`XpSlots::of`). Corrected 2026-12-23 (OpenSpec BA.20): the read used to go by the tag's year code, through a table one game off, so 192 of the 361 editable toys read lower than what was saved. Whether these caps are what the games themselves do is unmeasured (BA.51).
 
-  The phone stepper clamps to `max_level_for(generation)` so what the user sets is what the figure will *display* once read back. Going higher would write XP bytes that the parser then ignores — a confusing UX where "I set level 15 but it says level 10."
+  The phone stepper clamps to the figure's game's cap, so what the user sets is what the figure will *display* once read back.
 
 ### Edit semantics (what gets written / wiped)
 

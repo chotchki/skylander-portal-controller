@@ -509,9 +509,9 @@ pub(crate) fn FigureDetail(
     }
 }
 
-/// Per-figure level cap derived from game-of-origin. Mirrors
-/// `skylander_sky_parser::max_level_for(SkyGeneration)` server-side. Earlier
-/// generations cap lower because the parser only reads earlier-era XP slots
+/// Per-figure level cap by game-of-origin, a second copy of the server's
+/// `skylander_sky_parser::max_level_for`: change both. Earlier generations
+/// cap lower because the app counts only the earlier-era XP slots
 /// for those figures (a Giants figure's "level" is computed from xp_2011
 /// alone — see `docs/research/sky-format/SkylanderFormat.md` "Write path notes").
 fn max_level_for_game(g: GameOfOrigin) -> u8 {
@@ -519,8 +519,8 @@ fn max_level_for_game(g: GameOfOrigin) -> u8 {
         GameOfOrigin::SpyrosAdventure | GameOfOrigin::Giants => 10,
         GameOfOrigin::SwapForce => 15,
         GameOfOrigin::TrapTeam | GameOfOrigin::Superchargers | GameOfOrigin::Imaginators => 20,
-        // CrossGame — permissive (matches server-side game_to_generation,
-        // which maps it to SkyGeneration::Unknown → max 20).
+        // CrossGame — permissive (the server maps it to
+        // SkyGeneration::Unknown → max 20).
         GameOfOrigin::CrossGame => 20,
     }
 }

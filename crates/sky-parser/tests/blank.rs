@@ -4,7 +4,7 @@
 
 use skylander_core::{TagVariant, ToyTypeId};
 use skylander_sky_parser::{
-    BlankSerial, FigureKind, SkyFigureStats, SkyGeneration, blank_figure, decrypt_figure,
+    BlankSerial, FigureKind, SkyFigureStats, SkyGeneration, XpSlots, blank_figure, decrypt_figure,
     distribute_xp, encrypt_figure_preserving_unwritten, parse, set_gold, set_xp, xp_for_level,
 };
 
@@ -126,7 +126,7 @@ fn assert_new_toy(stats: &SkyFigureStats, toy: u16, variant: u16, what: &str) {
         }
     }
     if stats.figure_kind == FigureKind::Standard {
-        assert_eq!((stats.level, stats.gold), (1, 0), "{what}");
+        assert_eq!((stats.level(XpSlots::All), stats.gold), (1, 0), "{what}");
     }
 }
 
@@ -161,8 +161,7 @@ fn edit(file: &[u8; 1024], level: u8, gold: u16, game: SkyGeneration) -> [u8; 10
 #[test]
 fn an_edit_of_level_and_gold_on_a_blank_round_trips() {
     use SkyGeneration::{Giants, SuperChargers, SwapForce, TrapTeam};
-    // (toy id, raw variant, level, gold, the figure's game). `parse` counts XP
-    // by the variant's year code, so each level is one its year code can hold.
+    // (toy id, raw variant, level, gold, the figure's game).
     let cases = [
         (16, 0x0000, 5, 300, Giants),
         (112, 0x0000, 10, 65_000, Giants),
@@ -176,7 +175,7 @@ fn an_edit_of_level_and_gold_on_a_blank_round_trips() {
         let blank = build(toy, variant);
         let edited = edit(&blank, level, gold, game);
         let stats = parse(&edited).expect(&what);
-        assert_eq!((stats.level, stats.gold), (level, gold), "{what}");
+        assert_eq!((stats.level(game), stats.gold), (level, gold), "{what}");
         assert!(stats.checksums_valid, "{what}");
         // The header and the trailers are the blank's still.
         assert_eq!(edited[..0x80], blank[..0x80], "{what}: sectors 0 and 1");
@@ -189,6 +188,10 @@ fn an_edit_of_level_and_gold_on_a_blank_round_trips() {
         }
         // A second edit, into the other mirrors.
         let again = parse(&edit(&edited, 2, 7, game)).expect(&what);
-        assert_eq!((again.level, again.gold), (2, 7), "{what}: second edit");
+        assert_eq!(
+            (again.level(game), again.gold),
+            (2, 7),
+            "{what}: second edit"
+        );
     }
 }

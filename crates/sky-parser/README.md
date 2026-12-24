@@ -46,7 +46,8 @@ No file I/O: the caller reads and writes. Two things make new bytes:
   spec) via the area-sequence algorithm (block `0x08/0x24` offset 0x09 for the
   first data region, block `0x11/0x2D` offset 0x02 for the second):
   - `xp_2011` / `xp_2012` / `xp_2013`
-  - derived character `level` via the spec's experience table
+  - character `level` via the spec's experience table, over the slots the
+    caller names (`XpSlots`): the tag alone can't say which game's figure it is
   - `gold`, `playtime_secs`, `nickname` (UTF-16 LE)
   - `hero_points`, `trinket`
   - hat history `[2011, 2012, 2013, 2015]` + resolved current hat via the
