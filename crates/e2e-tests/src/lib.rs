@@ -13,8 +13,9 @@
 //! of the helpers here, which use the first. A bare `reqwest::Client` gets a
 //! `401`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -526,6 +527,36 @@ fn register(url: &str, join_url: &str) {
         .insert(url.to_string(), Arc::new(known));
 }
 
+/// The join address's `.local` name and where the server says it serves: what
+/// the LAN's mDNS answers a phone. A Mac refuses that lookup to some programs
+/// (Chrome for Testing under chromedriver gets `ERR_NAME_NOT_RESOLVED`), so the
+/// harness answers it for its own browsers and client. The address opened is the
+/// logged one, so the cookie belongs to the host a phone's would.
+fn lan_name(base: &str, join_url: &str) -> Option<(String, SocketAddr)> {
+    let authority = |url: &str| {
+        let rest = url.strip_prefix("http://")?;
+        Some(rest.split(['/', '?', '#']).next()?.to_string())
+    };
+    let joined = authority(join_url)?;
+    let host = joined.rsplit_once(':')?.0;
+    host.ends_with(".local")
+        .then(|| Some((host.to_string(), authority(base)?.parse().ok()?)))?
+}
+
+/// Chrome's argument for every [`lan_name`] the harness has started.
+fn resolver_rules() -> Option<String> {
+    let servers = SERVERS.lock().expect("registry");
+    let rules: BTreeSet<String> = servers
+        .iter()
+        .filter_map(|(base, known)| lan_name(base, &known.join_url))
+        .map(|(host, at)| format!("MAP {host} {}", at.ip()))
+        .collect();
+    (!rules.is_empty()).then(|| {
+        let rules: Vec<String> = rules.into_iter().collect();
+        format!("--host-resolver-rules={}", rules.join(", "))
+    })
+}
+
 /// The harness's own HTTP client for the server at `base` (a
 /// [`TestServer::url`]): it opens the join address once and sends the cookie it
 /// was given on every request. It has no socket and so no seat; a call that
@@ -566,16 +597,19 @@ async fn harness_pairing(base: &str) -> Result<(reqwest::Client, String)> {
         .with_context(|| format!("no server of this harness at {base}"))?;
     let cookie = known
         .cookie
-        .get_or_try_init(|| pair(&known.join_url))
+        .get_or_try_init(|| pair(base, &known.join_url))
         .await?;
     Ok((client_with(cookie)?, cookie.clone()))
 }
 
 /// What a browser does with the join address: gets it, and keeps the cookie the
 /// redirect sets. No error holds the address.
-async fn pair(join_url: &str) -> Result<String> {
-    let reply = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+async fn pair(base: &str, join_url: &str) -> Result<String> {
+    let mut client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if let Some((host, at)) = lan_name(base, join_url) {
+        client = client.resolve(&host, at);
+    }
+    let reply = client
         .build()?
         .get(join_url)
         .send()
@@ -1073,9 +1107,14 @@ impl Phone {
     /// navigate to `server_url` and wait for the SPA to mount, so a caller's
     /// own deadlines time the app and not its boot.
     pub async fn new(server_url: &str, chromedriver_url: &str) -> Result<Self> {
-        let caps = serde_json::from_str::<serde_json::Value>(
-            r#"{"goog:chromeOptions": {"args": ["--headless=new", "--no-sandbox", "--disable-gpu", "--window-size=420,900"]}}"#,
-        )?;
+        let mut args = vec![
+            "--headless=new".to_string(),
+            "--no-sandbox".to_string(),
+            "--disable-gpu".to_string(),
+            "--window-size=420,900".to_string(),
+        ];
+        args.extend(resolver_rules());
+        let caps = serde_json::json!({"goog:chromeOptions": {"args": args}});
         let client = ClientBuilder::native()
             .capabilities(caps.as_object().unwrap().clone())
             .connect(chromedriver_url)
@@ -1108,12 +1147,15 @@ impl Phone {
         w: u32,
         h: u32,
     ) -> Result<Self> {
-        let args = format!(
-            r#"["--no-sandbox", "--disable-gpu", "--window-position={x},{y}", "--window-size={w},{h}", "--disable-infobars"]"#
-        );
-        let caps = serde_json::from_str::<serde_json::Value>(&format!(
-            r#"{{"goog:chromeOptions": {{"args": {args}}}}}"#
-        ))?;
+        let mut args = vec![
+            "--no-sandbox".to_string(),
+            "--disable-gpu".to_string(),
+            format!("--window-position={x},{y}"),
+            format!("--window-size={w},{h}"),
+            "--disable-infobars".to_string(),
+        ];
+        args.extend(resolver_rules());
+        let caps = serde_json::json!({"goog:chromeOptions": {"args": args}});
         let client = ClientBuilder::native()
             .capabilities(caps.as_object().unwrap().clone())
             .connect(chromedriver_url)
@@ -1148,15 +1190,17 @@ impl Phone {
         w: u32,
         h: u32,
     ) -> Result<Self> {
+        let mut args = vec![
+            "--no-sandbox".to_string(),
+            "--disable-gpu".to_string(),
+            format!("--app={server_url}"),
+            format!("--window-position={x},{y}"),
+            format!("--window-size={w},{h}"),
+        ];
+        args.extend(resolver_rules());
         let caps = serde_json::json!({
             "goog:chromeOptions": {
-                "args": [
-                    "--no-sandbox",
-                    "--disable-gpu",
-                    format!("--app={server_url}"),
-                    format!("--window-position={x},{y}"),
-                    format!("--window-size={w},{h}"),
-                ],
+                "args": args,
                 "excludeSwitches": ["enable-automation"],
             }
         });
@@ -2007,6 +2051,16 @@ mod tests {
         let served = wait_for_url(&rx, CAP).unwrap();
         assert_eq!(served.url, "http://192.168.1.2:5123");
         assert_eq!(served.join_url, "http://mac.local:5123/?k=ab");
+    }
+
+    #[test]
+    fn the_join_name_is_answered_with_where_the_server_serves() {
+        let base = "http://192.168.1.2:5123";
+        let found = lan_name(base, "http://mac.local:5123/?k=ab").expect("a .local name");
+        assert_eq!(found.0, "mac.local");
+        assert_eq!(found.1, "192.168.1.2:5123".parse().unwrap());
+        // The raw-address form of the join URL needs no answer.
+        assert_eq!(lan_name(base, "http://192.168.1.2:5123/?k=ab"), None);
     }
 
     #[test]
