@@ -14,6 +14,9 @@ use skylander_sky_parser::{BlankSerial, blank_figure};
 
 const SPROCKET_TOY: u16 = 111;
 const SPROCKET_ID: &str = "00006f-0000";
+/// Not in the pack.
+const FRIGHT_RIDER_TOY: u16 = 115;
+const FRIGHT_RIDER_ID: &str = "000073-0000";
 
 /// A pack of one made figure. Its serial is one the server wouldn't pick, so
 /// a copy of this file can't be mistaken for a new one.
@@ -144,6 +147,63 @@ async fn a_pack_figure_is_placed_and_one_with_no_file_says_why() {
         std::fs::read(&working).unwrap() == dumped,
         "the working copy isn't the pack's file"
     );
+    phone.close().await.unwrap();
+}
+
+/// A played figure with nothing to start it over from: RESET is refused, and
+/// the toast is the server's sentence and not a status.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn a_refused_reset_shows_the_servers_sentence() {
+    let pack = tempfile::tempdir().unwrap();
+    pack_with_sprocket(pack.path());
+    let server = TestServer::spawn_with_pack_and_real_kinds(pack.path()).expect("spawn");
+    let profile = unlock_default_profile(&server.url).await.unwrap();
+    let played = blank_figure(
+        FRIGHT_RIDER_TOY,
+        TagVariant::new(0),
+        BlankSerial([0xa1, 0xb2, 0xc3, 0xd4]),
+    );
+    let working = server.dev_data_dir().join("working").join(&profile);
+    std::fs::create_dir_all(&working).unwrap();
+    let working = working.join(format!("{FRIGHT_RIDER_ID}.sky"));
+    std::fs::write(&working, played).unwrap();
+    launch_giants(&server.url).await.unwrap();
+    let phone = Phone::new(&server.phone_url().await.unwrap(), &server.chromedriver_url)
+        .await
+        .unwrap();
+    phone
+        .wait_for_portal(Duration::from_secs(10))
+        .await
+        .unwrap();
+
+    open_figure(&phone, "Fright Rider").await;
+    let reset = ".detail-action-btn[aria-label=\"Reset to pack-fresh\"]:not(:disabled)";
+    phone
+        .wait_for(Locator::Css(reset), Duration::from_secs(5))
+        .await
+        .expect("RESET is offered for a figure with a file");
+    assert!(phone.js_click(reset).await.unwrap());
+    let hold = ".reset-btn-danger";
+    phone
+        .wait_for(Locator::Css(hold), Duration::from_secs(5))
+        .await
+        .unwrap();
+    // Pressed and never let go: the button fires by itself.
+    let press = "document.querySelector(arguments[0])
+        .dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));";
+    phone
+        .client
+        .execute(press, vec![json!(hold)])
+        .await
+        .unwrap();
+
+    let said = shown(&phone, ".toast-error .toast-msg").await;
+    assert!(
+        said.starts_with("Reset failed: Fright Rider can't be started over"),
+        "{said}"
+    );
+    assert!(std::fs::read(&working).unwrap() == played);
     phone.close().await.unwrap();
 }
 

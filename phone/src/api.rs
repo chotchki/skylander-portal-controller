@@ -824,6 +824,15 @@ mod tests {
         );
     }
 
+    /// The server holds a figure's refusal to this length
+    /// (`every_refusal_fits_the_phones_toast`).
+    #[test]
+    fn a_sentence_of_two_hundred_characters_is_shown_whole() {
+        let sentence = "a".repeat(200);
+        let body = json!({ "message": sentence }).to_string();
+        assert_eq!(refusal(409, &body), sentence);
+    }
+
     #[test]
     fn a_refusal_is_the_servers_sentence_and_otherwise_the_status() {
         assert_eq!(

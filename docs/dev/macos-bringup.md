@@ -85,7 +85,7 @@ Expected log lines on a clean boot (among others):
 
 ```
 INFO starting server rpcs3=/tmp/nonexistent-rpcs3-mock-mode pack=… port=8765 driver=Mock
-INFO indexed pack figures count=504
+INFO total library figures count=496
 INFO phone URL http://<your-localhostname>.local:8765/?k=…
 INFO Mock RPCS3 lifecycle ready
 WARN read games.yml failed: …

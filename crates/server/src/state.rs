@@ -2566,10 +2566,10 @@ mod tests {
         assert_eq!(life.boot.held_by(), None);
     }
 
-    /// A figure already on the portal when the worker starts is named from the
-    /// library the worker was handed.
+    /// A figure the worker finds on the portal, at its start or on a later
+    /// job's read, is named from the library it was handed.
     #[tokio::test]
-    async fn the_workers_first_read_names_figures_from_the_library() {
+    async fn the_worker_names_a_figure_it_finds_from_the_library() {
         let driver = Arc::new(skylander_rpcs3_control::MockPortalDriver::new());
         let slot = SlotIndex::new(0).unwrap();
         driver
@@ -2577,7 +2577,7 @@ mod tests {
             .expect("mock load");
         let library = Library::of(vec![(fig("known", "Restore Knownburst"), None)]);
         let (events, mut erx) = broadcast::channel::<Event>(8);
-        let _tx = spawn_driver_worker(
+        let jobs = spawn_driver_worker(
             driver,
             DriverKind::Mock,
             Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
@@ -2592,18 +2592,21 @@ mod tests {
             Default::default(),
             Default::default(),
         );
-        let event = tokio::time::timeout(std::time::Duration::from_secs(5), erx.recv())
-            .await
-            .expect("no snapshot")
-            .expect("channel");
-        let Event::PortalSnapshot { slots } = event else {
-            panic!("not a snapshot: {event:?}");
-        };
-        assert!(
-            matches!(&slots[0], SlotState::Loaded { figure_id: Some(id), .. } if id.0 == "known"),
-            "{:?}",
-            slots[0]
-        );
+        for read in ["the first read", "a refresh"] {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(5), erx.recv())
+                .await
+                .expect(read)
+                .expect("channel");
+            let Event::PortalSnapshot { slots } = event else {
+                panic!("{read}: not a snapshot: {event:?}");
+            };
+            assert!(
+                matches!(&slots[0], SlotState::Loaded { figure_id: Some(id), .. } if id.0 == "known"),
+                "{read}: {:?}",
+                slots[0]
+            );
+            jobs.send(DriverJob::RefreshPortal).await.expect("worker");
+        }
     }
 
     #[test]
@@ -2842,6 +2845,55 @@ mod tests {
             panic!("no restart");
         };
         let _ = done.send(result);
+    }
+
+    /// The figures a hung game had on the portal are placed again once it has
+    /// restarted, found in the library the supervisor was handed.
+    #[tokio::test]
+    async fn a_recovered_game_gets_its_figures_back() {
+        const HOLDER: &str = "test_recovered_figures";
+        crate::working_copies::remove_all_of(HOLDER);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let pack = tmp.path().join("pack.sky");
+        std::fs::write(&pack, b"fresh-pack").unwrap();
+        let library = Library::of(vec![(fig("known", "Restore Knownburst"), Some(pack))]);
+        let mut slots = std::array::from_fn(|_| SlotState::Empty);
+        slots[2] = SlotState::Loaded {
+            figure_id: Some(FigureId::new("known")),
+            display_name: "Restore Knownburst".into(),
+            placed_by: Some(HOLDER.into()),
+        };
+        let (events, _erx) = broadcast::channel::<Event>(32);
+        let (driver_tx, mut jobs) = mpsc::channel::<DriverJob>(8);
+        spawn_crash_watchdog(
+            Arc::new(Mutex::new(RpcsLifecycle {
+                current: Some(GameLaunched {
+                    serial: GameSerial::new("BLUS30968"),
+                    display_name: "Skylanders Giants".into(),
+                }),
+                current_eboot: Some(PathBuf::from("EBOOT.BIN")),
+                ..Default::default()
+            })),
+            Arc::new(Mutex::new(slots)),
+            events,
+            Arc::new(std::sync::Mutex::new(LauncherStatus {
+                frozen: true,
+                ..Default::default()
+            })),
+            driver_tx,
+            Arc::new(library),
+            std::time::Duration::from_millis(10),
+        );
+        answer_restart(&mut jobs, Ok(())).await;
+        let job = tokio::time::timeout(std::time::Duration::from_secs(5), jobs.recv()).await;
+        crate::working_copies::remove_all_of(HOLDER);
+        let Ok(Some(DriverJob::LoadFigure {
+            slot, figure_id, ..
+        })) = job
+        else {
+            panic!("the figure wasn't placed again: {job:?}");
+        };
+        assert_eq!((slot.as_usize(), figure_id.as_str()), (2, "known"));
     }
 
     /// A launch looks under the lifecycle lock: while one is looking, the

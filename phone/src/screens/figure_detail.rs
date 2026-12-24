@@ -308,9 +308,9 @@ pub(crate) fn FigureDetail(
                 <div class="detail-hero-wrap">
                     {
                         // Hero portrait + initial fallback. Initial sits
-                        // behind the img so a missing scrape (rare —
-                        // server falls back to the element icon) still
-                        // shows something readable inside the bezel.
+                        // behind the img so a missing scrape still shows
+                        // something readable inside the bezel, with the
+                        // element's name below it.
                         let hero_id = fig_id.clone();
                         let hero_initial = initial.clone();
                         let hero_src = format!("/api/figures/{}/image?size=hero", hero_id);
