@@ -30,7 +30,7 @@ The invariant in [`openspec/config.yaml`](../../openspec/config.yaml) binds it: 
 
 Commands run from the repo root. Every path the harness writes has to be outside every git work tree.
 
-**1. A harness emulator.** Use a build that exists or make one. The one on record as of 2026-12-22 is AZ.61's, `~/workspace/guacamole-research/az-61-no-dialog/install/rpcs3.app` (check it first: [which binary is current](#which-binary-is-current)), and step 2's `HARNESS_EXE` is its `Contents/MacOS/rpcs3`. To build one instead:
+**1. A harness emulator.** Use a build that exists or make one. The one on record as of 2026-12-23 is AY.90's, `~/workspace/guacamole-research/ay-94-carry-fix/harness/rpcs3.app` (check it first: [which binary is current](#which-binary-is-current)), and step 2's `HARNESS_EXE` is its `Contents/MacOS/rpcs3`. To build one instead:
 
 ```bash
 HARNESS_EXE=$HOME/emu-harness/install/rpcs3.app/Contents/MacOS/rpcs3 \
@@ -212,7 +212,7 @@ harness sha256=<hex> version="<--version>" series=p1,p8,harness,h3 base=<upstrea
 
 `series` comes from strings in the binary, `base` and `series-commit` from `harness-build.txt` beside the `.app`. The line ends `(no harness-build.txt beside the binary)` or `(the binary doesn't match its harness-build.txt)` when the record is missing or stale. A binary is current when its record's `upstream pin` is the `vendor/rpcs3` gitlink (`git ls-tree HEAD vendor/rpcs3`) and its patch hashes are what `shasum -a 256 rpcs3-patches/0*.patch rpcs3-patches/harness/0*.patch` prints. The harness does NOT check either for you.
 
-On 2026-12-22 AZ.61's build matches both (binary SHA-256 `cb4d83dd2e72…`). AZ.40's older one (`11809085ed94…`, still on disk) has no H3 and is refused.
+On 2026-12-23 AY.90's build matches both: the product series of eleven plus H1 to H3, binary SHA-256 `d137a6b4a42b…`, record beside it in `harness-build.txt` (repo commit `2186f80e4e70…`, source tree `c4fd43e69034…`). It has not been booted. AZ.61's (`cb4d83dd2e72…`) was built from eight product patches, so it is no longer current (and it dies at boot, AY.90). AZ.40's older one (`11809085ed94…`) has no H3 and is refused.
 
 ## Hazards
 
