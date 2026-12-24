@@ -588,6 +588,7 @@ async fn only_a_paired_browsers_page_has_the_token() {
 /// a change to either file fails here instead of quietly stopping it.
 #[test]
 fn the_page_and_the_manifests_hold_the_text_that_is_rewritten() {
+    use crate::embedded_assets::MANIFEST_LINK;
     assert_eq!(MANIFEST_LINK, PLAIN_LINK);
     let source = include_str!("../../../phone/index.html");
     assert_eq!(source.matches(MANIFEST_LINK).count(), 1, "the source page");

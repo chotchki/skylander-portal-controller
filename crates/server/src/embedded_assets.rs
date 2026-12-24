@@ -91,19 +91,44 @@ pub fn serve(path: &str) -> Response {
     }
 }
 
+/// The page's manifest link as `phone/index.html` writes it.
+pub(crate) const MANIFEST_LINK: &str = r#"<link rel="manifest" href="/manifest.webmanifest">"#;
+
+/// The page with `token` in its manifest link, which is what a paired browser
+/// is sent. A page without the link goes out as it is: a home-screen icon made
+/// from it would not pair itself.
+fn with_manifest_token(page: Vec<u8>, token: &str) -> Vec<u8> {
+    let page = match String::from_utf8(page) {
+        Ok(page) => page,
+        Err(e) => return e.into_bytes(),
+    };
+    if !page.contains(MANIFEST_LINK) {
+        tracing::warn!("the page has no manifest link to put the token in");
+    }
+    let linked = format!(r#"<link rel="manifest" href="/manifest.webmanifest?t={token}">"#);
+    page.replacen(MANIFEST_LINK, &linked, 1).into_bytes()
+}
+
 /// What a path outside the routes gets: the bytes of the page, or a file of the
 /// bundle as it is. The page is `index.html`, asked for as `/`, by name or by
-/// any path the bundle lacks, which the phone's own router then renders.
-/// `Err` is ready to send.
+/// any path the bundle lacks, which the phone's own router then renders. A
+/// `token` goes into its manifest link. `Err` is ready to send.
+///
+/// The one way to the page, in every build: what differs between a debug and a
+/// release build is only where [`lookup`] gets the bytes, below the rewrite
+/// (OpenSpec BC.31).
 // The error is the reply itself, sent at once.
 #[allow(clippy::result_large_err)]
-pub fn page_or_asset(path: &str) -> Result<Vec<u8>, Response> {
+pub fn page_or_asset(path: &str, token: Option<&str>) -> Result<Vec<u8>, Response> {
     let trimmed = path.trim_start_matches('/');
     if !trimmed.is_empty() && trimmed != "index.html" && lookup(trimmed).is_some() {
         return Err(serve(trimmed));
     }
     match lookup("index.html") {
-        Some((bytes, _)) => Ok(bytes),
+        Some((bytes, _)) => Ok(match token {
+            Some(token) => with_manifest_token(bytes, token),
+            None => bytes,
+        }),
         None => Err((StatusCode::NOT_FOUND, "phone bundle not embedded").into_response()),
     }
 }
@@ -125,6 +150,37 @@ pub fn page_response(bytes: Vec<u8>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A release build serves the embedded copy and a debug build the one on
+    /// disk, and no test runs a release build. So the difference has to stay
+    /// inside the embedding crate: one read of the bundle, one way to the page
+    /// with the rewrite in it, and no code here that asks which build it is.
+    #[test]
+    fn a_release_and_a_debug_build_rewrite_the_page_in_one_function() {
+        let code = |source: &'static str| {
+            let code = source.split("#[cfg(test)]").next().expect("a first part");
+            code.lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let here = code(include_str!("embedded_assets.rs"));
+        for which_build in ["cfg(", "cfg!(", "cfg_attr("] {
+            assert!(!here.contains(which_build), "{which_build}");
+        }
+        assert_eq!(here.matches("PhoneBundle::get(").count(), 1);
+        assert_eq!(here.matches("lookup(\"index.html\")").count(), 1);
+        assert_eq!(
+            here.matches("with_manifest_token(").count(),
+            2,
+            "its own and one call"
+        );
+
+        let routes = include_str!("http.rs");
+        assert_eq!(routes.matches("page_or_asset(").count(), 1);
+        assert_eq!(routes.matches("PhoneBundle").count(), 0);
+        assert_eq!(routes.matches("lookup(\"index.html\")").count(), 0);
+    }
 
     #[test]
     fn a_bundle_key_stays_in_the_folder() {
