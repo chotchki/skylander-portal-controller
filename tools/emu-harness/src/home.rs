@@ -528,9 +528,10 @@ impl HomeLock {
             .open(&path)
             .with_context(|| format!("opening {}", path.display()))?;
         // A child some other thread is spawning holds a copy of a descriptor
-        // for the instant before its exec, so a lock just let go can read as
-        // held.
-        let deadline = Instant::now() + Duration::from_millis(500);
+        // until its exec, so a lock just let go can read as held. An instant on
+        // an idle machine, more than half a second on a loaded one (openspec
+        // AZ.116); a real holder is told after this long instead.
+        let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match file.try_lock() {
                 Ok(()) => break,
@@ -612,6 +613,21 @@ pub(crate) mod tests {
         fn refusal(&self, at: &Path) -> String {
             format!("{:#}", self.init(at).unwrap_err())
         }
+    }
+
+    /// What a child that hasn't reached its exec does to a lock just let go,
+    /// for longer than it does on an idle machine.
+    #[test]
+    fn a_lock_let_go_a_second_late_is_still_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let held = HomeLock::acquire(&root, "first").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(held);
+        });
+        HomeLock::acquire(&root, "second").unwrap();
+        release.join().unwrap();
     }
 
     /// A home built under `root`, for another module's test.

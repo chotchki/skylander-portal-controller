@@ -348,6 +348,14 @@ own Vulkan driver, `VK_LOADER_SEARCH_ONLY_IN_BUNDLE=1` set
 the IPC `STATE` liveness signal (status=running + frames advancing + compile
 complete), then drives load/clear over the socket.
 
+The emulator leads a process group of its own, and dropping its handle (a launch
+that fails or times out, a replaced process) SIGKILLs that group, as the Job
+Object does on Windows. A terminal's Ctrl-C no longer reaches it directly: the
+server passes SIGINT, SIGTERM, SIGHUP and SIGQUIT on. The launcher window
+closing and SHUT DOWN end it too (`end_emulators`, openspec AX.101). A server
+killed outright (SIGKILL), or one that dies some other way without unwinding,
+still leaves it running (openspec AX.121).
+
 ## The game window on macOS
 
 **The game draws inside the launcher window**, there's no second window.

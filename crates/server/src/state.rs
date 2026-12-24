@@ -2004,8 +2004,9 @@ async fn handle_job(
                         std::thread::sleep(std::time::Duration::from_millis(250));
                     };
                     if let Err(e) = up {
-                        // Dropping the handle leaves a Unix child running. On
-                        // Windows the Job Object ends it. (`cfg!` and not an
+                        // Dropping the handle would SIGKILL a Unix child and its
+                        // group (BB.8); this asks it to stop first. On Windows
+                        // the Job Object ends it. (`cfg!` and not an
                         // attribute: with the call compiled out, Windows clippy
                         // reads the block as a bare `?`.)
                         if cfg!(unix) {
