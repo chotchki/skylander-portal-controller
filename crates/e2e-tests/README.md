@@ -24,17 +24,30 @@ macOS — the mock-driver path is fully cross-platform (PLAN 10.3).
    ```
    cd phone && BUILD_TOKEN=e2e-test trunk build
    ```
-4. Provide a **firmware pack** with `.sky` files. The harness needs a
-   real pack so the SPA renders one card per indexed figure.
-   Resolution order in `TestServer::spawn`:
+4. No figure pack: a mock server lists the built-in catalogue and makes
+   each figure's file itself. To run the mock suite over a pack of your own,
+   point `$SKYLANDER_E2E_PACK_ROOT` at it.
+   The `live_*` tests drive a real emulator and do need one. Resolution order:
    1. `$SKYLANDER_PACK_ROOT` (explicit override).
    2. `<repo>/dev-data/firmware-pack/` (standard contributor layout).
    3. `C:\Users\chris\workspace\Skylanders Characters Pack for RPCS3`
       (Chris's HTPC; kept for back-compat).
 
-The harness spawns its own chromedriver on a free port per
-`TestServer` and kills it on drop — no need to run `chromedriver`
-manually.
+The harness spawns its own chromedriver per `TestServer` and kills it on
+drop — no need to run `chromedriver` manually.
+
+## Ports
+
+The harness never picks a port. It writes `BIND_PORT=0`, the server binds
+whatever the system gives it (on the LAN address it serves from) and prints
+it in the `serving on` line, and chromedriver does the same with `--port=0`.
+A port picked ahead on `127.0.0.1` could be free there and held on the LAN
+address (another suite's server, or a root daemon's outgoing connection),
+and the bind then failed. `restart_server` is the one place a port is asked
+for by number, the one the server had, so it tries again for 10 s if that is
+held. A server that can't start logs `fatal server error: …` and stays up
+with the error on its launcher; the harness fails on that line at once, with
+the server's reason. [`tests/ports.rs`](tests/ports.rs) provokes both.
 
 ## Version-mismatch gotcha
 
@@ -174,10 +187,6 @@ Practical caveats:
   same machine. GPU compositing, font hinting, and subpixel rendering
   vary between Windows/macOS and across Chrome versions. Capture a
   fresh baseline if you change machines.
-- The tour requires the dev firmware-pack root (`SKYLANDER_PACK_ROOT`
-  or the standard dev path in CLAUDE.md) so it can launch Giants and
-  populate the toy box with real figure metadata; an empty pack
-  produces blank cards.
 - Animations settle for 550 ms before each capture (`settle()` in the
   test). If a step introduces a longer transition, bump that constant
   rather than racing it.

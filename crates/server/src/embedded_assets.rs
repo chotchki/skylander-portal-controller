@@ -34,9 +34,20 @@ pub struct PhoneBundle;
 /// content-type. `None` for paths not in the bundle. The lookup is
 /// case-sensitive — the bundle ships lowercase paths.
 pub fn lookup(path: &str) -> Option<(Vec<u8>, &'static str)> {
+    // A debug build reads the folder off the disk, where the embedding crate
+    // follows a symlink out of it.
+    if !is_bundle_key(path) {
+        return None;
+    }
     let asset = PhoneBundle::get(path)?;
     let content_type = guess_content_type(path);
     Some((asset.data.into_owned(), content_type))
+}
+
+/// Whether a path from a URL names something inside the bundle's folder: no
+/// climbing out, and none of what makes a Windows path start somewhere else.
+fn is_bundle_key(path: &str) -> bool {
+    !path.contains(['\\', ':']) && path.split('/').all(|part| part != "..")
 }
 
 /// Map a filename extension to a Content-Type the browser will
@@ -119,4 +130,27 @@ pub async fn fallback_handler(req: axum::extract::Request) -> Response {
         .status(StatusCode::NOT_FOUND)
         .body(Body::from("phone bundle not embedded"))
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bundle_key_stays_in_the_folder() {
+        for key in [
+            "..",
+            "../x",
+            "a/../x",
+            "a/..",
+            "a\\..\\x",
+            "C:/x",
+            "\\\\host\\x",
+        ] {
+            assert!(!is_bundle_key(key), "{key}");
+        }
+        for key in ["index.html", "icons/icon-180.png", "a..b.js"] {
+            assert!(is_bundle_key(key), "{key}");
+        }
+    }
 }

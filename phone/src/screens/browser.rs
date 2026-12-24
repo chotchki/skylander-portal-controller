@@ -4,7 +4,7 @@ use wasm_bindgen::JsCast;
 use crate::components::{BezelSize, BezelState, BoxState, GoldBezel, ToyBoxInterior, ToyBoxLid};
 use crate::model::{Category, Element, GameOfOrigin, PublicFigure, Slot, SlotState, SLOT_COUNT};
 use crate::screens::FigureDetail;
-use crate::{event_target_value, ToastMsg};
+use crate::{element_slug, event_target_value, ToastMsg};
 
 /// A cluster of figures that share a `variant_group` — e.g. every Spyro
 /// repose, every Creation Crystal in the pack. Rendered as a single card in
@@ -200,6 +200,13 @@ pub(crate) fn Browser(
                                     let current_id = Signal::derive(move || current.get().id);
                                     let current_name = Signal::derive(move || current.get().canonical_name);
                                     let current_variant_tag = Signal::derive(move || current.get().variant_tag);
+                                    // The element's name stands in for a
+                                    // portrait that didn't load; keyed by id
+                                    // because the card cycles variants.
+                                    let no_portrait = RwSignal::new(None::<String>);
+                                    let element_name = group_element
+                                        .map(|e| element_slug(Some(e)).to_uppercase());
+
                                     let initial = Signal::derive(move || {
                                         current.get()
                                             .canonical_name
@@ -284,7 +291,16 @@ pub(crate) fn Browser(
                                                         alt=""
                                                         loading="lazy"
                                                         decoding="async"
+                                                        on:error=move |_| no_portrait.set(Some(current_id.get_untracked()))
                                                     />
+                                                    <Show
+                                                        when=move || no_portrait.get() == Some(current_id.get())
+                                                        fallback=|| ()
+                                                    >
+                                                        <span class="element-fallback absolute inset-x-0 bottom-2 text-center font-display text-[0.5rem] tracking-wide text-gold-bright">
+                                                            {element_name.clone()}
+                                                        </span>
+                                                    </Show>
                                                 </GoldBezel>
                                             </div>
                                             // Group name above the variant tag; stays
@@ -542,6 +558,7 @@ mod tests {
             element: None,
             category: Category::Figure,
             vehicle_terrain: None,
+            unavailable: None,
         }
     }
 

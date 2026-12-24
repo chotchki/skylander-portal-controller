@@ -14,7 +14,8 @@
 #      lint lane (added 2026-06-11: a clippy-only regression in an example
 #      slipped past check+test+fmt and was only caught by CI — after a release
 #      tag had already been cut. Worth the extra ~30 s).
-#   4. cargo test --workspace — typically <60 s on warm cargo cache,
+#   4. cargo check + clippy -D warnings on the release feature set (BB.1).
+#   5. cargo test --workspace — typically <60 s on warm cargo cache,
 #      slower on cold.
 
 set -euo pipefail
@@ -37,6 +38,15 @@ cargo check --workspace
 
 step "cargo clippy --workspace --all-targets -- -D warnings"
 cargo clippy --workspace --all-targets -- -D warnings
+
+# The feature set release.yml builds with, on both systems. Every line above builds with
+# `dev-tools`, which compiles the first-launch wizard and the release config loader OUT,
+# so a release tag used to be their first compile (openspec BB.1). Type-check only.
+step "cargo check (release features)"
+cargo check -p skylander-server --no-default-features --features sky-stats,mock-driver-runtime
+
+step "cargo clippy (release features) -- -D warnings"
+cargo clippy -p skylander-server --no-default-features --features sky-stats,mock-driver-runtime -- -D warnings
 
 step "cargo test --workspace"
 cargo test --workspace

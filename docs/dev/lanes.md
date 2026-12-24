@@ -12,6 +12,7 @@ The framework ran five weeks of work on the 2.0 branch before it was ever in git
 | [`agent.sh`](../../tools/lanes/agent.sh) | One headless run: `claude -p` with a model, an effort and (usually) an agent definition, its prompt on stdin. Writes the prompt, the result, the report and a cost line into the lane's folder. |
 | [`drive.sh`](../../tools/lanes/drive.sh) | One lane end to end: the lane's run, the gate, a review, the gate again if the review moved the tip, the orchestrator's run. Ends in `LANDED`, `HELD` or `FAILED`. |
 | [`gate.sh`](../../tools/lanes/gate.sh) | The checks, as steps: `lint`, `ws`, `e2e`. One summary line a step, then `PASS` or `FAIL`. |
+| [`win-clippy.sh`](../../tools/lanes/win-clippy.sh), [`win-fakecc`](../../tools/lanes/win-fakecc) | Clippy for the Windows build, from the Mac. The gate's `lint` runs it for the three feature sets; a lane can run it in its own worktree. A type-check, never a run: [the Windows check](#the-windows-check). |
 | [`land.sh`](../../tools/lanes/land.sh) | Fast-forwards the working branch in the main checkout, pushes it through the pre-push hook with SSH keepalives, checks the remote. A push that doesn't arrive puts the branch back and prints the hook's failing step. Builds nothing. |
 | [`standing.txt`](../../tools/lanes/standing.txt) | The rules every lane and review reads first. Each dated line is something that went wrong once. |
 | [`orchestrate.txt`](../../tools/lanes/orchestrate.txt), [`review-narrow.txt`](../../tools/lanes/review-narrow.txt), [`review-full.txt`](../../tools/lanes/review-full.txt) | The prompts the driver puts in front of the reports. |
@@ -34,7 +35,7 @@ The env file sets seven things, each overridable from the environment before a s
 ## What has to be there
 
 - The `claude` CLI, logged in, with the `sonnet`, `opus` and `fable` models (the lane, the review and the orchestrator).
-- The toolchain the hook needs: `cargo` with rustfmt and clippy, the `wasm32-unknown-unknown` target and `trunk` for the phone, `openspec`, `python3`, `zsh`. The e2e step adds Chrome, a matching chromedriver and a figure pack (the [e2e README](../../crates/e2e-tests/README.md) has all three).
+- The toolchain the hook needs: `cargo` with rustfmt and clippy, the `wasm32-unknown-unknown` target and `trunk` for the phone, `openspec`, `python3`, `zsh`. The e2e step adds Chrome, a matching chromedriver and a figure pack (the [e2e README](../../crates/e2e-tests/README.md) has all three). The lint step's Windows lines want a rustup home of their own and are skipped, visibly, without it ([the Windows check](#the-windows-check)).
 - The hook switched on in the main checkout: `git config core.hooksPath .githooks`. Landing means pushing through it.
 - A lane worktree. The Mac has three (`lane-a`, `lane-b`, `lane-c` under `~/workspace/guac-lanes/`); a new one is `git worktree add --detach ~/workspace/guac-lanes/lane-d main` (detached, since `main` is already checked out in the main checkout; launching puts a branch on it). A worktree is free when `git -C <it> status --short` is empty, no driver listed by `pgrep -fl lanes/drive` names it and the last lane there has landed or been dealt with (one stopped by `HOLD`, `NOGATE` or `HELD` keeps its worktree until someone has reviewed it). The gate builds the phone bundle in a worktree that has none, since the server embeds it and nothing compiles without one.
 
@@ -90,6 +91,8 @@ All three are files in the lane's folder, checked at the moment they matter:
 
 Both waits also happen by themselves while `LANES_PLAY_PATTERN` matches a running process. A step or a build already running ends first: nothing is stopped mid-compile.
 
+The gate also waits while the Mac is on battery (`pmset -g batt`). Locked and on battery it idle-sleeps after a minute, a suite then runs in bursts between sleeps and fails on its own timeouts: on 2026-12-24 that held two finished branches overnight, one after 29 of 53 e2e tests with none failed. `LANES_ON_BATTERY=1` runs a gate anyway. A lane's own builds and a landing's hook do NOT wait for power; a landing whose push dies puts the branch back, and the lane is held.
+
 By hand, after a `HOLD` or a `NOGATE`, the same three scripts the driver calls: the gate as `gate.sh <worktree> <lane's folder>/gate-<n> [steps]` (the steps as separate words here, unquoted: only the driver takes them as one quoted argument), a review prompt from the review script (its usage line lists six arguments and an optional seventh; `LANES_REVIEW=full` in its environment puts the full review's prompt in front, the narrow one otherwise) fed to `agent.sh <slug>-review lane-reviewer opus <effort> <prompt file>`, and the landing as `land.sh <tip> <worktree>` from the main checkout.
 
 ## The session's own commits
@@ -102,13 +105,34 @@ The main checkout stays usable while lanes run, with these cautions:
 
 To keep a lane from landing during that push, put `YIELD` in its folder (its second gate then waits) and take it out after. A lane whose review changed nothing has no second gate to hold: read its `DRIVE.txt` first.
 
+A gated emulator build is the one thing a landing can destroy. A push that changes a path [`rpcs3-patched.yml`](../../.github/workflows/rpcs3-patched.yml) watches (`rpcs3-patches/`, the `vendor/rpcs3` pin, the workflow itself) starts that workflow, and its new run cancels the build in flight. [`land.sh`](../../tools/lanes/land.sh) asks GitHub first: a landing that changes one of those paths waits while a dispatched run of that workflow is unfinished, and any other landing goes ahead. The session's own push has no such guard, so it looks before it pushes one of those paths.
+
 ## The gate
 
-- `lint`: `cargo fmt` for the workspace and the phone, clippy for the workspace, clippy again for the server and the e2e crate with `test-hooks` on, `openspec validate --all --strict`.
+- `lint`: `cargo fmt` for the workspace and the phone, clippy for the workspace, clippy again for the server and the e2e crate with `test-hooks` on, `cargo check` and clippy on the release feature set ([why](ci.md#the-release-feature-set)), those three clippy lines again for Windows ([the Windows check](#the-windows-check)), `openspec validate --all --strict`.
 - `ws`: `cargo test --workspace`, then `cargo test` in `phone/` (the phone crate is outside the workspace; its unit tests build for the host).
-- `e2e`: the phone built at `BUILD_TOKEN=e2e-test`, then the product's mock suites one test at a time. The `ios_` suites (a Simulator) and the `live_` suites (a real RPCS3 on the HTPC) are left out by name.
+- `e2e`: the phone built at `BUILD_TOKEN=e2e-test`, then the product's mock suites one test at a time. The `ios_` suites (a Simulator) and the `live_` suites (a real RPCS3 on the HTPC) are left out by name. One gate's e2e runs at a time: the step takes a lock (`e2e.lock` under the lanes root, by `shlock`, which takes over a dead holder's once the file is a few seconds old) and then waits out any suite a lane is running by hand, which holds no lock.
 
 Every launcher the e2e starts is hidden (`SKYLANDER_TEST_HIDDEN=1`, see the [e2e README](../../crates/e2e-tests/README.md)), so a gate can run while the Mac is in use. The tour suite rewrites the tracked screenshots under `docs/assets/screens/`; the gate puts them back.
+
+## The Windows check
+
+The gate lints the Windows build from the Mac. It is a type-check, NOT a run: no Windows test executes here, and CI's Windows job stays the only place one does.
+
+It exists because two landings on 2026-12-23 passed every Mac gate and failed that job. `9adcc364` failed on one clippy line only Windows compiles (a block whose single statement sat under `#[cfg(unix)]`, which Windows reads as a bare `?`). On that commit the gate's Mac lines all pass and its three `win-clippy-*` lines fail, on the same line CI named; on the commit that mended it they pass. The other failure, two tests that needed `HOME`, is a run and this check can't see it.
+
+How it works, in [`win-clippy.sh`](../../tools/lanes/win-clippy.sh): `cargo clippy --target x86_64-pc-windows-msvc -- -D warnings` under a rustup home of its own, so the Rust install the Mac uses for everything else never gains a target. No C is compiled. A build script that asks for a Windows compiler, archiver or linker gets [`win-fakecc`](../../tools/lanes/win-fakecc), which writes an empty file where the output was asked for; clippy never links, so that is enough for this workspace. A dependency whose build script RUNS what it compiled would break it.
+
+The rustup home is `LANES_WIN_RUSTUP` in [`lanes.env`](../../tools/lanes/lanes.env) (`~/workspace/guac-lanes/rustup-win`, about 600 MB). Made once, and again whenever the Mac's `rustc` version moves (the script looks for the toolchain of the version `rustc -vV` prints):
+
+```sh
+RUSTUP_HOME=~/workspace/guac-lanes/rustup-win rustup toolchain install "$(rustc -vV | awk '/^release:/{print $2}')" \
+  --profile minimal --component clippy --target x86_64-pc-windows-msvc --no-self-update
+```
+
+Without it the gate writes `win-clippy SKIPPED` and the reason into its summary and goes on, so read the summary before trusting a `PASS` for Windows. The first run in a worktree builds the Windows side of every dependency (a few minutes at four jobs); after that each line takes seconds.
+
+By hand, from any worktree: `<main checkout>/tools/lanes/win-clippy.sh --workspace --all-targets`. The pre-push hook does not run it.
 
 ## The permission mode, and what bounds it
 

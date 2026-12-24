@@ -14,7 +14,9 @@
 //!  - Shared state lives inside `Arc<AppState>` and an `AtomicUsize` client
 //!    counter that both sides read.
 
-use skylander_server::{config, gl_fallback, http, logging, profiles, state, test_hidden, ui};
+use skylander_server::{
+    config, gl_fallback, http, library, paths, profiles, startup, state, test_hidden, ui,
+};
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -35,15 +37,24 @@ use crate::state::{
 };
 use crate::ui::LauncherApp;
 
+/// The driver whose list of figure kinds this run makes new files for. A test
+/// can have a mock server answer as a real emulator's would.
+fn kinds_as(driver: config::DriverKind) -> config::DriverKind {
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("SKYLANDER_TEST_REAL_KINDS").is_some() {
+        return config::DriverKind::Ipc;
+    }
+    driver
+}
+
 fn main() -> Result<()> {
     // Decide the OpenGL backend BEFORE anything else — `config::load()` can
     // pop the wizard window and the server binds a port; both must happen on
     // the right GL stack. On a GPU-less box (winget validation VM, headless
     // RDP) this RE-EXECS into the bundled Mesa software renderer (and the
     // parent then exits), so the window actually appears instead of failing
-    // silently. PLAN 19. Runs before `logging::init` (which needs
-    // `cfg.log_dir`), so its decision is logged just below once the
-    // subscriber is up; if it re-execs, this call never returns.
+    // silently. PLAN 19. Runs before the log opens, so its decision is logged
+    // just below; if it re-execs, this call never returns.
     let gl = gl_fallback::bootstrap();
 
     // `--reconfigure` re-runs the first-launch wizard even when config.json
@@ -52,8 +63,17 @@ fn main() -> Result<()> {
     // gap on the shipped Mac/Windows app where there's no terminal in reach
     // (A.8.10).
     let reconfigure = std::env::args().any(|a| a == "--reconfigure");
-    let cfg = config::load(gl.software, reconfigure).context("load config")?;
-    let _log_guard = logging::init(&cfg.log_dir)?;
+    // The log opens first, so a config that can't load (or a cancelled
+    // wizard) is written down, and a release build says so in a window.
+    let default_log_dir = paths::log_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("skylander-portal-controller-logs"));
+    let (mut cfg, _log_guard) = startup::load_logged(
+        paths::config_json_path().ok().as_deref(),
+        &default_log_dir,
+        || config::load(gl.software, reconfigure),
+        startup::show_failure,
+    )
+    .context("load config")?;
 
     info!(gl = %gl.detail, software = gl.software, "graphics backend selected");
     info!(
@@ -64,33 +84,20 @@ fn main() -> Result<()> {
         "starting server",
     );
 
-    // --- Index the firmware pack. ---
-    // PLAN 6.5.4 made the pack optional: a pack with zero hits is an empty
-    // library, which the phone already handles (empty-state copy).
-    let figures: Vec<Figure> = if cfg.firmware_pack_root.as_os_str().is_empty() {
-        info!("no firmware pack configured — starting with an empty library");
-        Vec::new()
-    } else {
-        skylander_indexer::scan(&cfg.firmware_pack_root).context("scan firmware pack")?
-    };
-    info!(count = figures.len(), "indexed pack figures");
+    // --- The figure list, and what the pack holds of it. ---
+    let mut library = library::load(&cfg.firmware_pack_root, kinds_as(cfg.driver_kind))?;
 
     // PLAN 9.7 playtest 2026-05-04 — decorate Vehicle figures with their
     // hand-curated Land/Sky/Sea terrain from `data/vehicle_terrain.json`.
-    // The terrain isn't derivable from the .sky file or the wiki scrape
+    // The terrain isn't derivable from a figure's file or the wiki scrape
     // alone (wiki coverage is patchy: 1/8 vehicles in `data/figures.json`
     // had `terrain` populated). Substring match with longest-key-first
     // so "gold rusher" beats "rusher" for the figure literally named
     // "Power Blue Gold Rusher". Missing/malformed file → log + leave
     // everything `None`; the badge just doesn't render. Non-fatal.
-    let figures = decorate_vehicle_terrain(figures, &cfg.data_root);
-    info!(count = figures.len(), "total library figures");
-
-    let figure_index: HashMap<_, _> = figures
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (f.id.clone(), i))
-        .collect();
+    library.figures = decorate_vehicle_terrain(library.figures, &cfg.data_root);
+    info!(count = library.figures.len(), "total library figures");
+    let library = Arc::new(library);
 
     // Game catalogue now comes from `driver.list_installed_games()` —
     // constructed inside the tokio task (COM apartment constraint) and
@@ -98,7 +105,12 @@ fn main() -> Result<()> {
 
     // --- Pick bind address. ---
     let ip = first_non_loopback_ipv4().unwrap_or(Ipv4Addr::LOCALHOST);
-    let bind = SocketAddr::from((ip, cfg.bind_port));
+    // Bound here, ahead of everything that names the port: under `BIND_PORT=0`
+    // only the bound socket knows it. A failure is reported on the server
+    // thread, where the launcher can show it.
+    let (bind, listener) = skylander_server::listen::listen(SocketAddr::from((ip, cfg.bind_port)));
+    // From here on nothing can read the port that was asked for.
+    cfg.bind_port = bind.port();
     let key_hex = hex::encode(&cfg.hmac_key);
 
     // --- Phone-facing URL ---
@@ -145,12 +157,7 @@ fn main() -> Result<()> {
     let (events_tx, _) = broadcast::channel::<skylander_core::Event>(64);
     let connected_clients = Arc::new(AtomicUsize::new(0));
     let launcher_status = Arc::new(std::sync::Mutex::new(
-        skylander_server::state::LauncherStatus {
-            // Drives the launcher's z-order strategy (PLAN 16.6.2.2): IPC = overlay
-            // above the game, never desktop-topmost; UIA = legacy topmost-fighting.
-            driver_is_ipc: matches!(cfg.driver_kind, crate::config::DriverKind::Ipc),
-            ..Default::default()
-        },
+        skylander_server::state::LauncherStatus::at_start(cfg.driver_kind, &cfg.config_dir),
     ));
 
     // --- Start the Axum server + driver worker on a dedicated thread. ---
@@ -185,8 +192,7 @@ fn main() -> Result<()> {
     let events_for_task = events_tx.clone();
     let clients_for_task = connected_clients.clone();
     let status_for_task = launcher_status.clone();
-    let figures_for_task = figures.clone();
-    let figure_index_for_task = figure_index.clone();
+    let library_for_task = library.clone();
     let join_qr_png_for_task = join_qr_png.clone();
 
     let status_for_errors = launcher_status.clone();
@@ -196,8 +202,10 @@ fn main() -> Result<()> {
     // needs the sender to dispatch the macOS Desktop-mode game-window fit
     // (`DriverJob::WindowSet`). Ship the sender back across the thread boundary
     // once it exists; the main thread blocks on `recv` below before `run_native`.
-    let (driver_tx_back_tx, driver_tx_back_rx) =
-        std::sync::mpsc::sync_channel::<tokio::sync::mpsc::Sender<crate::state::DriverJob>>(1);
+    let (driver_tx_back_tx, driver_tx_back_rx) = std::sync::mpsc::sync_channel::<(
+        tokio::sync::mpsc::Sender<crate::state::DriverJob>,
+        tokio::runtime::Handle,
+    )>(1);
     let _server_thread = std::thread::Builder::new()
         .name("tokio".into())
         .spawn(move || {
@@ -211,7 +219,8 @@ fn main() -> Result<()> {
             // calls this and then returns — the tokio thread exits but
             // egui keeps running and renders the message.
             let report_fatal = |scope: &str, err: &dyn std::fmt::Display| {
-                tracing::error!("{scope}: {err}");
+                // The e2e harness ends its wait on this prefix.
+                tracing::error!("fatal server error: {scope}: {err}");
                 if let Ok(mut st) = status_for_errors.lock() {
                     st.screen = state::LauncherScreen::ServerError {
                         message: format!("{scope}: {err}"),
@@ -227,12 +236,11 @@ fn main() -> Result<()> {
                 // fatal) + DNS 8.8.8.8. Surgical: sets just those three keys and
                 // preserves every other RPCS3 setting; idempotent. Runs once at
                 // startup, well before the first phone-triggered launch reads the
-                // config. Real-emulator drivers only — Mock launches nothing.
+                // config. Real-emulator drivers only — demo writes nothing.
                 // Non-fatal: a write failure just leaves the prior config (the
                 // pre-fix behaviour), so log and carry on rather than block boot.
-                if !matches!(driver_kind, crate::config::DriverKind::Mock)
-                    && let Err(e) =
-                        skylander_server::rpcs3_config::ensure_rpcs3_net_config(&config_dir)
+                if let Err(e) =
+                    skylander_server::rpcs3_config::ensure_net_config_for(driver_kind, &config_dir)
                 {
                     tracing::warn!("ensure RPCS3 Net config failed (non-fatal): {e}");
                 }
@@ -260,17 +268,17 @@ fn main() -> Result<()> {
                     }
                 };
                 let sessions = Arc::new(crate::profiles::SessionRegistry::default());
-                let figures_for_driver: Arc<Vec<Figure>> = Arc::new(figures_for_task.clone());
                 // Clone the driver handle for the IPC STATE poller — the worker
                 // takes `driver` by value below.
                 let driver_for_poller = driver.clone();
                 let driver_tx = spawn_driver_worker(
                     driver,
+                    driver_kind,
                     portal_for_task.clone(),
                     events_for_task.clone(),
                     profile_store.clone(),
                     sessions.clone(),
-                    figures_for_driver.clone(),
+                    library_for_task.clone(),
                     rpcs3_for_task.clone(),
                     rpcs3_exe.clone(),
                     config_dir.clone(),
@@ -279,7 +287,8 @@ fn main() -> Result<()> {
                 // PLAN B.2 — hand the worker's sender to the main-thread launcher
                 // UI so it can dispatch the macOS game-window fit. Best-effort: if
                 // the receiver is already gone (UI never came up) this just drops.
-                let _ = driver_tx_back_tx.send(driver_tx.clone());
+                let _ =
+                    driver_tx_back_tx.send((driver_tx.clone(), tokio::runtime::Handle::current()));
                 // Unified crash/freeze supervisor (PLAN 16.7). Polls the
                 // lifecycle handle every 500ms; on a dead process (crash) or a
                 // raised `frozen` flag (the IPC STATE poller's freeze detector)
@@ -296,7 +305,7 @@ fn main() -> Result<()> {
                     events_for_task.clone(),
                     status_for_task.clone(),
                     driver_tx.clone(),
-                    figures_for_driver,
+                    library_for_task.clone(),
                     std::time::Duration::from_millis(500),
                 );
                 // Playable-signal source depends on the driver. IPC (PLAN 16.6.3.1):
@@ -336,7 +345,7 @@ fn main() -> Result<()> {
                 // in use, permission denied on a privileged port). Don't
                 // panic — flip the launcher to ServerError so the user
                 // sees the actual reason instead of a closed window.
-                let listener = match tokio::net::TcpListener::bind(bind_addr).await {
+                let listener = match listener.and_then(tokio::net::TcpListener::from_std) {
                     Ok(l) => l,
                     Err(e) => {
                         report_fatal(&format!("bind {bind_addr}"), &e);
@@ -374,10 +383,20 @@ fn main() -> Result<()> {
                     // which may differ from the exe's location for a patched binary.
                     let install_dir = Some(config_dir.clone());
                     match install_dir {
-                        Some(dir) => match skylander_rpcs3_control::games_yml::read_games_yml(&dir)
-                        {
+                        Some(dir) => match skylander_rpcs3_control::games_yml::read_games_yml(
+                            &dir,
+                            skylander_rpcs3_control::ConfigLayout::HOST,
+                        ) {
                             Ok(map) => {
-                                info!(entries = map.len(), "loaded RPCS3 games.yml");
+                                let path = skylander_rpcs3_control::games_yml::games_yml_path(
+                                    &dir,
+                                    skylander_rpcs3_control::ConfigLayout::HOST,
+                                );
+                                info!(
+                                    entries = map.len(),
+                                    path = %path.display(),
+                                    "loaded RPCS3 games.yml"
+                                );
                                 map
                             }
                             Err(e) => {
@@ -418,8 +437,7 @@ fn main() -> Result<()> {
                 };
 
                 let state = Arc::new(AppState {
-                    figures: figures_for_task,
-                    figure_index: figure_index_for_task,
+                    library: library_for_task,
                     driver_kind,
                     driver_tx,
                     portal: portal_for_task,
@@ -429,6 +447,10 @@ fn main() -> Result<()> {
                     games,
                     games_yml,
                     rpcs3_exe,
+                    emulator_dir: skylander_server::firmware::emulator_data_dir(
+                        skylander_server::config::System::HOST,
+                        &config_dir,
+                    ),
                     config_dir,
                     data_root,
                     phone_dist: phone_dist.clone(),
@@ -587,11 +609,14 @@ fn main() -> Result<()> {
     // routed to the ServerError surface), `recv` errors — fall back to a closed
     // dummy channel so the UI still comes up and shows the error (any `try_send`
     // on it just fails, which is fine: there's no game window to fit anyway).
-    let ui_driver_tx = driver_tx_back_rx.recv().unwrap_or_else(|_| {
-        let (tx, _rx) = tokio::sync::mpsc::channel::<crate::state::DriverJob>(1);
-        tx
-    });
-    eframe::run_native(
+    let (ui_driver_tx, server_runtime) = match driver_tx_back_rx.recv() {
+        Ok((tx, runtime)) => (tx, Some(runtime)),
+        Err(_) => {
+            let (tx, _rx) = tokio::sync::mpsc::channel::<crate::state::DriverJob>(1);
+            (tx, None)
+        }
+    };
+    let window = eframe::run_native(
         "skylander-portal-controller",
         native_options,
         Box::new(move |cc| {
@@ -609,8 +634,16 @@ fn main() -> Result<()> {
                 ui_driver_tx,
             )))
         }),
-    )
-    .map_err(|e| anyhow::anyhow!("eframe error: {e}"))
+    );
+    // Every way the window closes, SHUT DOWN or not: on macOS our exit ends no
+    // child of ours.
+    if let Some(runtime) = server_runtime {
+        runtime.block_on(crate::state::end_emulators(
+            &rpcs3_lifecycle,
+            &launcher_status,
+        ));
+    }
+    window.map_err(|e| anyhow::anyhow!("eframe error: {e}"))
 }
 
 #[cfg(feature = "test-hooks")]

@@ -12,7 +12,10 @@
 //! compile, shutdown not reaching the farewell render, etc. (Chris
 //! 2026-04-19, "this sequence should really be in an e2e test").
 
+use std::sync::Mutex;
 use std::time::Instant;
+
+use skylander_core::Event;
 
 use crate::state::{LauncherScreen, LauncherStatus};
 
@@ -123,6 +126,39 @@ pub(super) fn detect_returning_from_game(was_in_game: bool, status: &LauncherSta
         && !status.cover_active
         && matches!(status.screen, LauncherScreen::Main);
     was_in_game && !want_in_game_now && matches!(status.screen, LauncherScreen::Main)
+}
+
+/// The frame where the game went away: `true` starts the return animation.
+pub(super) fn returned_from_game(
+    status: &Mutex<LauncherStatus>,
+    was_in_game: bool,
+    seen: &LauncherStatus,
+) -> bool {
+    let returned = detect_returning_from_game(was_in_game, seen);
+    // Defensive: if a fast quit sequence skipped `retire_loading` (e.g. game
+    // launched + quit before the close animation completed), clear it here so
+    // the launcher doesn't return to Main with a stale LOADING badge pinned
+    // over the QR (Chris 2026-05-04). Not while a restart is bringing the
+    // game back: the LOADING up then is the supervisor's.
+    if returned
+        && let Ok(mut st) = status.lock()
+        && !matches!(st.game_trouble, Some(Event::GameRecovering { .. }))
+    {
+        st.loading_game = None;
+    }
+    returned
+}
+
+/// The iris is fully open over the live game. The launch handler leaves
+/// `loading_game` set so the badge lasts through compile; it ends here.
+pub(super) fn retire_loading(status: &Mutex<LauncherStatus>) {
+    // The frame's copy of the status may be older than a crash: ask again.
+    if let Ok(mut st) = status.lock()
+        && st.rpcs3_running
+        && st.current_game.is_some()
+    {
+        st.loading_game = None;
+    }
 }
 
 #[cfg(test)]
@@ -468,5 +504,91 @@ mod tests {
         // animate a fake "return".
         let status = status_main_covering();
         assert!(!detect_returning_from_game(false, &status));
+    }
+
+    /// The supervisor's own steps, its restarts answered by hand, with the
+    /// frames the draw loop would run between them.
+    #[tokio::test]
+    async fn the_tv_keeps_loading_through_a_restart() {
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        use skylander_core::{GameLaunched, GameSerial, SlotState};
+        use tokio::sync::{broadcast, mpsc};
+
+        use crate::state::{DriverJob, RpcsLifecycle};
+
+        const GIANTS: &str = "Skylanders Giants";
+        let status = Arc::new(Mutex::new(status_main(true, true)));
+        status.lock().unwrap().current_game = Some(GIANTS.into());
+        // A frame that was drawn over the live game.
+        let in_game = status.lock().unwrap().clone();
+        status.lock().unwrap().frozen = true;
+        let (driver_tx, mut jobs) = mpsc::channel::<DriverJob>(4);
+        crate::state::spawn_crash_watchdog(
+            Arc::new(tokio::sync::Mutex::new(RpcsLifecycle {
+                current: Some(GameLaunched {
+                    serial: GameSerial::new("BLUS30968"),
+                    display_name: GIANTS.into(),
+                }),
+                current_eboot: Some(PathBuf::from("EBOOT.BIN")),
+                ..Default::default()
+            })),
+            Arc::new(tokio::sync::Mutex::new(std::array::from_fn(|_| {
+                SlotState::Empty
+            }))),
+            broadcast::channel(32).0,
+            status.clone(),
+            driver_tx,
+            Default::default(),
+            Duration::from_millis(10),
+        );
+        let loading = || status.lock().unwrap().loading_game.clone();
+
+        let mut was_in_game = true;
+        for restart in 0..2 {
+            let job = tokio::time::timeout(Duration::from_secs(10), jobs.recv())
+                .await
+                .expect("no restart");
+            let Some(DriverJob::BootDirect { done, .. }) = job else {
+                panic!("no restart");
+            };
+            // The first frame after the game went is the return.
+            let seen = status.lock().unwrap().clone();
+            let returned = returned_from_game(&status, was_in_game, &seen);
+            assert_eq!(returned, restart == 0);
+            was_in_game = false;
+            assert_eq!(loading().as_deref(), Some(GIANTS), "restart {restart}");
+
+            // A frame that had read the status before the crash, and finishes
+            // after the supervisor wrote.
+            assert!(in_game.current_game.is_some());
+            retire_loading(&status);
+            assert_eq!(loading().as_deref(), Some(GIANTS), "a late frame");
+            let _ = done.send(Err(anyhow::anyhow!("no")));
+        }
+    }
+
+    /// A game quit before the reveal leaves no LOADING behind.
+    #[test]
+    fn a_game_over_the_frame_after_it_was_in_play_leaves_no_loading() {
+        let mut over = status_main(false, false);
+        over.current_game = None;
+        over.loading_game = Some("Skylanders Giants".into());
+        let status = Mutex::new(over.clone());
+
+        assert!(returned_from_game(&status, true, &over));
+        assert_eq!(status.lock().unwrap().loading_game, None);
+    }
+
+    /// Over the live game, the badge is done.
+    #[test]
+    fn the_reveal_ends_loading() {
+        let mut up = status_main(true, true);
+        up.loading_game = Some("Skylanders Giants".into());
+        let status = Mutex::new(up);
+
+        retire_loading(&status);
+        assert_eq!(status.lock().unwrap().loading_game, None);
     }
 }

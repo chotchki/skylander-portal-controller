@@ -96,6 +96,23 @@ const HMAC_STORAGE_KEY: &str = "hmac_key";
 /// on `Some → None` (lock) and on a server-restart `boot_id` change.
 const RECLAIM_PROFILE_KEY: &str = "reclaim_profile_id";
 
+/// localStorage key of the last `Welcome`'s session token. One per browser,
+/// so a second tab takes the first one's seat instead of a second seat.
+const SEAT_TOKEN_KEY: &str = "seat_token";
+
+pub fn remember_seat_token(token: &str) {
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = storage.set_item(SEAT_TOKEN_KEY, token);
+    }
+}
+
+pub fn cached_seat_token() -> Option<String> {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(SEAT_TOKEN_KEY).ok().flatten())
+        .filter(|s| !s.is_empty())
+}
+
 /// Persist `profile_id` so the next WS reconnect can pass it as the
 /// `?reclaim=` hint. Best-effort: a missing localStorage (private mode,
 /// disabled storage, …) silently no-ops — without the hint we just
@@ -449,10 +466,65 @@ pub async fn fetch_version_check() -> VersionCheck {
     }
 }
 
-pub async fn post_launch(serial: &str) -> Result<(), String> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum LaunchRefused {
+    /// Someone else's game is on its way up, or just got there.
+    Starting(crate::model::GameLaunched),
+    /// The server's own sentence, to show as it is.
+    Reason(String),
+    /// No sentence came with it: what went wrong, for "Launch failed: …".
+    Failed(String),
+}
+
+/// A toast holds a sentence or two, not whatever a reply carries.
+const REASON_MAX_CHARS: usize = 200;
+
+/// The sentence in a `{"message": …}` refusal. Anything else (no body, plain
+/// text, an error page from something in between) has none.
+fn server_reason(body: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Refusal {
+        message: String,
+    }
+    let message = serde_json::from_str::<Refusal>(body).ok()?.message;
+    let message = message.trim();
+    if message.is_empty() {
+        return None;
+    }
+    match message.char_indices().nth(REASON_MAX_CHARS) {
+        Some((end, _)) => Some(format!("{}\u{2026}", &message[..end])),
+        None => Some(message.to_string()),
+    }
+}
+
+/// What a caller of any other route shows after its own "Couldn't …: ".
+fn refusal(status: u16, body: &str) -> String {
+    server_reason(body).unwrap_or_else(|| format!("HTTP {status}"))
+}
+
+/// What `/api/launch`'s reply means.
+fn launch_outcome(status: u16, body: &str) -> Result<(), LaunchRefused> {
+    if (200..=299).contains(&status) {
+        return Ok(());
+    }
+    if status == 409 {
+        if let Ok(game) = serde_json::from_str(body) {
+            return Err(LaunchRefused::Starting(game));
+        }
+    }
+    Err(match server_reason(body) {
+        Some(reason) => LaunchRefused::Reason(reason),
+        None => LaunchRefused::Failed(format!("HTTP {status}")),
+    })
+}
+
+pub async fn post_launch(serial: &str) -> Result<(), LaunchRefused> {
     let url = format!("{}/api/launch", origin());
     let body = json!({ "serial": serial }).to_string();
-    do_fetch(&url, "POST", Some(&body)).await.map(|_| ())
+    let (status, text) = fetch_status(&url, "POST", Some(&body))
+        .await
+        .map_err(LaunchRefused::Failed)?;
+    launch_outcome(status, &text)
 }
 
 pub async fn fetch_profiles() -> Vec<PublicProfile> {
@@ -578,6 +650,8 @@ pub async fn set_render_2x(on: bool) -> Result<(), String> {
     do_fetch(&url, "POST", Some(&body)).await.map(|_| ())
 }
 
+/// `force` is the crash screen's: it answers the crash and never stops a game
+/// that is running.
 pub async fn post_quit(force: bool) -> Result<(), String> {
     let url = if force {
         format!("{}/api/quit?force=true", origin())
@@ -601,9 +675,7 @@ pub async fn post_quit_for_switch() -> Result<(), String> {
 
 /// Phone's SHUT DOWN menu action. Flips the TV launcher into the
 /// Farewell screen; the egui side runs its ~3s countdown and then
-/// closes the viewport (PLAN 4.15.11). NOT the same as `post_quit` —
-/// shutdown closes the LAUNCHER, quit closes the GAME. Callers that
-/// want both should `post_quit(true).await` first.
+/// closes the viewport (PLAN 4.15.11). The server stops any game itself.
 pub async fn post_shutdown() -> Result<(), String> {
     let url = format!("{}/api/shutdown", origin());
     do_fetch(&url, "POST", None).await.map(|_| ())
@@ -620,6 +692,18 @@ pub async fn post_open_rpcs3_settings() -> Result<(), String> {
 }
 
 async fn do_fetch(url: &str, method: &str, body: Option<&str>) -> Result<String, String> {
+    match fetch_status(url, method, body).await? {
+        (200..=299, text) => Ok(text),
+        (status, text) => Err(refusal(status, &text)),
+    }
+}
+
+/// The reply's status and body, for a caller that reads a refusal's.
+async fn fetch_status(
+    url: &str,
+    method: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
     let opts = RequestInit::new();
     opts.set_method(method);
     if let Some(b) = body {
@@ -655,13 +739,11 @@ async fn do_fetch(url: &str, method: &str, body: Option<&str>) -> Result<String,
         .await
         .map_err(js_err)?;
     let resp: Response = resp_val.dyn_into().map_err(js_err)?;
-    if !resp.ok() && resp.status() != 202 {
-        return Err(format!("HTTP {}", resp.status()));
-    }
+    let status = resp.status();
     let text = JsFuture::from(resp.text().map_err(js_err)?)
         .await
         .map_err(js_err)?;
-    Ok(text.as_string().unwrap_or_default())
+    Ok((status, text.as_string().unwrap_or_default()))
 }
 
 fn js_err(v: JsValue) -> String {
@@ -670,3 +752,95 @@ fn js_err(v: JsValue) -> String {
 
 // `dyn_into` is from wasm_bindgen's JsCast trait.
 use wasm_bindgen::JsCast;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(status: u16, body: &str) -> LaunchRefused {
+        launch_outcome(status, body).expect_err("refused")
+    }
+
+    #[test]
+    fn a_refusal_with_a_sentence_is_shown_as_it_is() {
+        for status in [404, 409, 500] {
+            assert_eq!(
+                refused(status, r#"{"message":"The RPCS3 folder is missing."}"#),
+                LaunchRefused::Reason("The RPCS3 folder is missing.".into())
+            );
+        }
+        assert_eq!(launch_outcome(202, "launched"), Ok(()));
+    }
+
+    #[test]
+    fn anything_else_keeps_the_status_wording() {
+        for body in [
+            "",
+            "unknown serial",
+            "<html><body><h1>502 Bad Gateway</h1></body></html>",
+            r#"{"message":""}"#,
+            r#"{"message":"  \n "}"#,
+            r#"{"message":7}"#,
+            r#"{"error":"no"}"#,
+        ] {
+            assert_eq!(
+                refused(502, body),
+                LaunchRefused::Failed("HTTP 502".into()),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_route_keeps_a_sentence_it_was_sent() {
+        let folder = r#"{"message":"The RPCS3 folder is missing."}"#;
+        assert_eq!(refusal(409, folder), "The RPCS3 folder is missing.");
+        assert_eq!(
+            refusal(409, "stop the running game before opening RPCS3 settings"),
+            "HTTP 409"
+        );
+    }
+
+    #[test]
+    fn a_409_that_names_a_game_is_that_game_starting() {
+        let body = r#"{"serial":"BLUS30968","display_name":"Skylanders: Giants"}"#;
+        assert!(
+            matches!(refused(409, body), LaunchRefused::Starting(g) if g.serial == "BLUS30968")
+        );
+        // Only a 409 says that.
+        assert_eq!(refused(500, body), LaunchRefused::Failed("HTTP 500".into()));
+    }
+
+    #[test]
+    fn a_long_sentence_is_cut_on_a_character() {
+        let body = |n: usize| format!(r#"{{"message":"{}"}}"#, "\u{e9}".repeat(n));
+        assert_eq!(
+            refused(500, &body(REASON_MAX_CHARS)),
+            LaunchRefused::Reason("\u{e9}".repeat(REASON_MAX_CHARS))
+        );
+        assert_eq!(
+            refused(500, &body(5000)),
+            LaunchRefused::Reason(format!("{}\u{2026}", "\u{e9}".repeat(REASON_MAX_CHARS)))
+        );
+    }
+
+    /// The server holds a figure's refusal to this length
+    /// (`every_refusal_fits_the_phones_toast`).
+    #[test]
+    fn a_sentence_of_two_hundred_characters_is_shown_whole() {
+        let sentence = "a".repeat(200);
+        let body = json!({ "message": sentence }).to_string();
+        assert_eq!(refusal(409, &body), sentence);
+    }
+
+    #[test]
+    fn a_refusal_is_the_servers_sentence_and_otherwise_the_status() {
+        assert_eq!(
+            refusal(409, r#"{"message":"Spyro can't be placed yet."}"#),
+            "Spyro can't be placed yet."
+        );
+        // Callers tell a busy slot from a failure by the number.
+        assert_eq!(refusal(429, "slot busy"), "HTTP 429");
+        assert_eq!(refusal(409, r#"{"serial":"BLUS30968"}"#), "HTTP 409");
+    }
+}

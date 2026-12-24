@@ -163,6 +163,29 @@ pub struct UnixRpcsProcess {
     group: Option<u32>,
 }
 
+/// A bundle with a Vulkan driver of its own uses that one alone. The loader reads
+/// the bundle's manifests first and then Homebrew's too, so on a Mac with Homebrew
+/// it loads two MoltenVKs, and with them the same Objective-C classes twice
+/// (OpenSpec AY.100). Only with a manifest there: a bundle without one has to find
+/// the system's driver. The loader finds its layers the same way, so a Homebrew
+/// validation layer isn't seen either. For whoever starts the binary without
+/// [`UnixRpcsProcess`]: the harness's `--version` probe.
+#[cfg(target_os = "macos")]
+pub fn keep_to_bundled_vulkan(cmd: &mut Command, exe: &Path) {
+    let Some(contents) = exe.parent().and_then(Path::parent) else {
+        return;
+    };
+    let has_manifest =
+        std::fs::read_dir(contents.join("Resources/vulkan/icd.d")).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "json"))
+        });
+    if has_manifest {
+        cmd.env("VK_LOADER_SEARCH_ONLY_IN_BUNDLE", "1");
+    }
+}
+
 impl UnixRpcsProcess {
     /// Launch the **patched** RPCS3 in **no-GUI** mode (PLAN 16.6.1 / 16.11):
     /// `--no-gui <EBOOT.BIN>` direct boot, the Skylander IPC socket at
@@ -189,8 +212,9 @@ impl UnixRpcsProcess {
     /// Launch with the argv and env changes in `spec` and none of the
     /// product's own (no `SKYLANDER_BORDERLESS`, no `RPCS3_CONFIG_DIR`).
     /// `SKYLANDER_IPC_PATH` comes from `spec.ipc_path`; macOS gets
-    /// `KMP_DUPLICATE_LIB_OK` as every launch does. `spec.env` is applied last,
-    /// so it can override either. The child's stdin is `/dev/null`: the harness
+    /// `KMP_DUPLICATE_LIB_OK`, and `VK_LOADER_SEARCH_ONLY_IN_BUNDLE` for a bundle
+    /// with a Vulkan driver, as every launch does. `spec.env` is applied last,
+    /// so it can override any of them. The child's stdin is `/dev/null`: the harness
     /// CLI holds its session on its own stdin, and a reader that shared it would
     /// take the lines and the Ctrl-D (openspec AZ.91). The socket file goes when
     /// a shutdown or wait call sees the exit. Unlike [`Self::launch_no_gui`]'s,
@@ -204,6 +228,8 @@ impl UnixRpcsProcess {
         lead_a_group(&mut cmd);
         #[cfg(target_os = "macos")]
         cmd.env("KMP_DUPLICATE_LIB_OK", "TRUE");
+        #[cfg(target_os = "macos")]
+        keep_to_bundled_vulkan(&mut cmd, &spec.exe);
         for (key, value) in &spec.env {
             match value {
                 Some(v) => cmd.env(key, v),
@@ -248,6 +274,8 @@ impl UnixRpcsProcess {
         #[cfg(target_os = "macos")]
         cmd.env("KMP_DUPLICATE_LIB_OK", "TRUE");
         lead_a_group(&mut cmd);
+        #[cfg(target_os = "macos")]
+        keep_to_bundled_vulkan(&mut cmd, exe);
         let child = cmd
             .spawn()
             .map_err(|e| anyhow::anyhow!("spawn RPCS3 at {}: {e}", exe.display()))?;
@@ -602,6 +630,61 @@ printf 'kmp=%s\n' "${KMP_DUPLICATE_LIB_OK-unset}"
         let mut p = crate::RpcsProcess::launch_spec(&spec).expect("spawn the stand-in");
         wait_or_stall(&mut p, &out);
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "other.sock|FALSE");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Both launches, a bundle with a driver manifest and bundles without one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bundled_vulkan_driver_is_the_only_one_searched_for() {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert!(std::env::var_os("VK_LOADER_SEARCH_ONLY_IN_BUNDLE").is_none());
+        let dir = std::env::temp_dir().join(format!("skytest-vk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (name, file, want) in [
+            ("driver", Some("MoltenVK_icd.json"), "1"),
+            ("empty", None, "unset"),
+            ("other", Some("readme.txt"), "unset"),
+        ] {
+            let contents = dir.join(name).join("x.app/Contents");
+            std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+            let icd = contents.join("Resources/vulkan/icd.d");
+            std::fs::create_dir_all(&icd).unwrap();
+            if let Some(file) = file {
+                std::fs::write(icd.join(file), "{}").unwrap();
+            }
+            let exe = contents.join("MacOS/stand-in");
+            let out = contents.join("MacOS/stand-in.seen");
+            std::fs::write(
+                &exe,
+                "#!/bin/sh\nprintf '%s' \"${VK_LOADER_SEARCH_ONLY_IN_BUNDLE-unset}\" > \"$0.seen\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let sock = dir.join(name).join("p1.sock");
+
+            let mut product =
+                crate::RpcsProcess::launch_no_gui(&exe, Path::new("EBOOT.BIN"), &sock, None)
+                    .expect("spawn the stand-in");
+            wait_or_stall(&mut product, &out);
+            assert_eq!(
+                std::fs::read_to_string(&out).unwrap(),
+                want,
+                "{name}, no-GUI"
+            );
+
+            std::fs::remove_file(&out).unwrap();
+            let spec = crate::LaunchSpec {
+                exe: exe.clone(),
+                args: vec![],
+                ipc_path: sock,
+                env: vec![],
+            };
+            let mut harness = crate::RpcsProcess::launch_spec(&spec).expect("spawn the stand-in");
+            wait_or_stall(&mut harness, &out);
+            assert_eq!(std::fs::read_to_string(&out).unwrap(), want, "{name}, spec");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

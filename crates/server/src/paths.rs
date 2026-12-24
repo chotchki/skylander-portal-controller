@@ -11,6 +11,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
+#[cfg(test)]
+use crate::holder::Holder;
+
 /// Directory holding the launcher's shipped assets (`data/`, `phone-dist/`,
 /// `rpcs3/`) — normally the exe's own folder. The software-GL fallback
 /// re-execs a copy of the exe from the `mesa/` subdir (PLAN 19), so that child
@@ -28,6 +31,16 @@ pub fn app_asset_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The one folder a Mac's RPCS3 keeps its data in: firmware, `games.yml`,
+/// `config.yml`, saves. It reads `HOME` and nothing else moves it
+/// (`fs::get_config_dir`, `Utilities/File.cpp` at pin `717274790b`; a
+/// `portable` folder beside the app is the exception, not handled). `None`
+/// without a `HOME`.
+pub fn mac_rpcs3_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support/rpcs3"))
+}
+
 /// Path to the bundled, *patched* RPCS3 control binary shipped inside the app
 /// (the IPC production path — NEVER user-prompted; the wizard only asks for the
 /// user's existing RPCS3 *data dir*). macOS analogue of the Windows
@@ -42,8 +55,8 @@ pub fn app_asset_dir() -> PathBuf {
 /// value, so a `.app` relocation is picked up rather than left stale (mirrors
 /// Windows' `migrate_install_paths`). Both call sites MUST route through this one
 /// fn. No existence check on the fallback — callers test `.exists()` to decide
-/// IPC-vs-Mock.
-#[cfg(target_os = "macos")]
+/// IPC-vs-Mock. Pure, so it compiles everywhere and the Mac rules are tested
+/// on Windows too.
 pub fn bundled_rpcs3_exe() -> PathBuf {
     bundled_rpcs3_exe_in(&app_asset_dir())
 }
@@ -52,7 +65,6 @@ pub fn bundled_rpcs3_exe() -> PathBuf {
 /// spelling finds nothing and the app quietly runs the mock. `tools/build-macos-app.sh`
 /// nests the emulator as `RPCS3.app`; the build and its tarball call it `rpcs3.app`,
 /// which is what a flat extract has.
-#[cfg(target_os = "macos")]
 fn bundled_rpcs3_exe_in(exe_parent: &std::path::Path) -> PathBuf {
     const BIN: &str = "Contents/MacOS/rpcs3";
     exe_parent
@@ -92,10 +104,22 @@ pub fn resolve_runtime_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's own runtime folder, for its thread only (a `#[tokio::test]`
+    /// runs its handlers on it).
+    pub(crate) static TEST_RUNTIME_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Resolve the base runtime-state directory *without* creating it. Used by
 /// the first-launch wizard so we can test for config presence before
 /// side-effecting the filesystem.
 pub fn runtime_dir_unchecked() -> Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = TEST_RUNTIME_DIR.with(|d| d.borrow().clone()) {
+        return Ok(dir);
+    }
     #[cfg(feature = "dev-tools")]
     {
         Ok(PathBuf::from("dev-data"))
@@ -156,21 +180,26 @@ pub fn log_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Directory holding per-profile working copies of `.sky` files. Shaped as
-/// `<runtime_root>/working/<profile_id>/`. PLAN 3.11.1. Lazy-creates.
-pub fn working_copy_dir(profile_id: &str) -> Result<PathBuf> {
-    let dir = resolve_runtime_dir()?.join("working").join(profile_id);
+/// The folder every working copy is under. Not created here.
+pub fn working_root() -> Result<PathBuf> {
+    Ok(resolve_runtime_dir()?.join("working"))
+}
+
+/// A holder's folder of working copies, `<runtime_root>/working/<holder>/`,
+/// made if missing. PLAN 3.11.1.
+#[cfg(test)]
+pub(crate) fn working_copy_dir(holder: &Holder) -> Result<PathBuf> {
+    let dir = working_root()?.join(holder.dir_name());
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("create working-copy dir {}", dir.display()))?;
     Ok(dir)
 }
 
-/// Path to a specific figure's working copy under a profile:
-/// `<runtime_root>/working/<profile_id>/<figure_id>.sky`. Does NOT create
-/// the file — callers decide whether to fork from the pack or expect it to
-/// exist.
-pub fn working_copy_path(profile_id: &str, figure_id: &str) -> Result<PathBuf> {
-    Ok(working_copy_dir(profile_id)?.join(format!("{figure_id}.sky")))
+/// A figure's working copy under a holder. The product's one is
+/// [`crate::working_copies::copy_path`].
+#[cfg(test)]
+pub(crate) fn working_copy_path(holder: &Holder, figure_id: &str) -> Result<PathBuf> {
+    Ok(working_copy_dir(holder)?.join(format!("{figure_id}.sky")))
 }
 
 #[cfg(test)]
@@ -179,17 +208,18 @@ mod tests {
 
     #[test]
     fn working_copy_path_shape() {
-        let p = working_copy_path("alice", "deadbeef").unwrap();
+        let p = working_copy_path(&Holder::Locked, "deadbeef").unwrap();
         let s = p.to_string_lossy().replace('\\', "/");
         assert!(
-            s.ends_with("/working/alice/deadbeef.sky"),
+            s.ends_with("/working/_locked/deadbeef.sky"),
             "unexpected: {s}"
         );
     }
 
     #[test]
     fn working_copy_dir_is_created() {
-        let d = working_copy_dir("bob").unwrap();
+        let id = crate::holder::test_id("bob");
+        let d = working_copy_dir(&Holder::of(Some(&id)).unwrap()).unwrap();
         assert!(d.is_dir(), "dir was not created: {}", d.display());
     }
 

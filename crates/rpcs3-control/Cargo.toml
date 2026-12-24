@@ -50,6 +50,9 @@ mock = []
 #   cargo build -p skylander-rpcs3-control --examples --features uia-examples
 uia-examples = []
 
+[dev-dependencies]
+tempfile = "3"
+
 [[example]]
 name = "boot_game"
 required-features = ["uia-examples"]

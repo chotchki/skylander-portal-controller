@@ -116,6 +116,9 @@ pub struct PublicFigure {
     pub category: Category,
     #[serde(default)]
     pub vehicle_terrain: Option<VehicleTerrain>,
+    /// Set when this figure can't be placed: the server's sentence saying why.
+    #[serde(default)]
+    pub unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +167,10 @@ pub enum Event {
     Welcome {
         session_id: u64,
         boot_id: u64,
+        /// This session's secret, sent back as `/ws?token=` to get the seat
+        /// again on a new socket. Empty from a server that has none.
+        #[serde(default)]
+        token: String,
     },
     /// This session was forcibly evicted by a 3rd connection (FIFO). Phone
     /// shows the Kaos takeover screen with a "kick back" button. The
@@ -219,6 +226,11 @@ pub enum Event {
     GameRecovering {
         #[serde(default)]
         message: String,
+    },
+    /// Whether the server's RPCS3 folder is missing. Standing state, so it can
+    /// come twice; the server never sends the path.
+    Rpcs3FolderChanged {
+        missing: bool,
     },
     /// RPCS3's settings GUI opened (`open: true`) or closed (`open: false`) on
     /// the TV for per-game config (PLAN 16.9.3). While open, the portal is

@@ -31,7 +31,7 @@ The docs are behind the product as well: the README says the Mac build is source
 - **The emulator is stopped when its handle goes**, on a Mac as on Windows.
 - **The install docs describe the product as it ships**, both systems, firmware and games steps included.
 
-Not in this change: fewer steps. A data folder of the app's own, firmware installed from a file the user picks and games found by scanning a folder are the next change, and they turn on a decision of chotchki's (the [backlog](../../backlog.md) has the sketch). The Windows half of the network-keys bug is AY.83 and the Mac bundle's library paths are AY.92, both found the same day.
+Not in this change: fewer steps. A data folder of the app's own, firmware installed from a file the user picks and games found by scanning a folder are the next change, and they turn on a decision of chotchki's (the [backlog](../../backlog.md) has the sketch). The Windows half of the network-keys bug is AY.83 and the Mac bundle's library paths are AY.99, both found the same day.
 
 ## Capabilities
 

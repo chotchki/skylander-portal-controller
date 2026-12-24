@@ -65,9 +65,29 @@ sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "/opt/homeb
   path/to/rpcs3.app/Contents/MacOS/rpcs3 --headless --version
 ```
 
-**Not covered: the Vulkan driver.** The bundle has the loader and no MoltenVK, so a
-game still needs Homebrew's `molten-vk` (AY.100). The check can't see that, the
-loader opens the driver by hand.
+### The Vulkan driver
+
+A driver is opened by hand, so no load command names it and `macdeployqt` never
+copies one: every bundle before 2026-12-23 had the loader and no MoltenVK, and ran
+only where Homebrew had it. With no driver RPCS3 falls back to its `Null` renderer
+and a game sits in `starting` with `frames=0` and no error in its log (seen on the
+harness build, AY.100).
+
+- [`relocate-mac-bundle.sh`](../../.ci-local/relocate-mac-bundle.sh) copies
+  `libMoltenVK.dylib` from the `molten-vk` keg (`MOLTENVK_PREFIX` overrides it)
+  into `Contents/Frameworks`, and its manifest into
+  `Contents/Resources/vulkan/icd.d` naming the library relative to the manifest,
+  as upstream's `.ci/deploy-mac.sh` does.
+- The check fails a bundle with a loader and no manifest, and a manifest whose
+  `library_path` isn't a relative path to a Mach-O inside the bundle.
+- The loader reads the bundle's manifests first and THEN the system's, Homebrew's
+  among them, so on a Mac with `molten-vk` it loaded both MoltenVKs (and the
+  Objective-C runtime warns about the same classes twice). The product's launch
+  sets `VK_LOADER_SEARCH_ONLY_IN_BUNDLE=1` for a bundle that has a manifest
+  ([`process_unix.rs`](../../crates/rpcs3-control/src/process_unix.rs)). A run of
+  the binary by hand doesn't get it.
+- The bundle carries no licence text for MoltenVK (Apache-2.0), nor for any other
+  library in it (AY.120).
 
 ## Building another tree
 
@@ -113,7 +133,8 @@ covers).
 - **FFmpeg is a prebuilt** that `cmake` downloads at configure time
   (`RPCS3/ffmpeg-core`, static libs + headers, `libavcodec` 62).
 - **Vulkan is MoltenVK** (`USE_SYSTEM_MVK=ON`, loader
-  `$(brew --prefix)/lib/libvulkan.dylib` 1.4.370). Upstream also added
+  `$(brew --prefix)/lib/libvulkan.dylib` 1.4.370). The bundle carries both
+  ([the Vulkan driver](#the-vulkan-driver)). Upstream also added
   KosmicKrisp for arm64 Macs, which this script doesn't build.
 - **Deployment target** stays 14.4 here, upstream's own Mac script says 15.0.
 
@@ -232,17 +253,21 @@ Link warnings: `object file (…libLLVM…) was built for newer 'macOS' version
 
 ## What's proven vs pending (on this Mac)
 
-**No game boots on this Mac at today's pin** (`717274790b`): tried 2026-12-23,
-the emulator dies with `SIGTRAP` in SPU LLVM code before the first frame. The
-likely cause is upstream [#20231](https://github.com/RPCS3/rpcs3/pull/20231),
-read from the crash reports, not yet proven by a fixed build (AY.90 in the
-[pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md), AY.5 is
-the check).
+**At today's pin (`717274790b`) the build boots Giants because of P9** (the
+[patch series](../../rpcs3-patches/README.md)). Without it every boot dies with
+`SIGTRAP` in SPU LLVM code before the first frame: upstream's
+[#20231](https://github.com/RPCS3/rpcs3/pull/20231) (`cd6dc03ea`) made the ARM64
+frame pass put a trap behind two calls that do return.
 
-Proven at `717274790b` (2026-12-22):
-- ✅ Patched RPCS3 **builds** (`.ci-local/build-mac.sh` → exit 0).
-- ✅ It **runs** (`--headless --version` exit 0) and the bundle has no Homebrew
-  reference.
+Proven at `717274790b` with P1 to P11 (2026-12-23, M3 Max, MoltenVK; numbers in
+AY.5 and AY.90 of the
+[pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md)):
+- ✅ Patched RPCS3 **builds** (`.ci-local/build-mac.sh` → exit 0), the bundle
+  passes its check, and `--headless --version` runs with Homebrew out of reach.
+- ✅ Giants **boots to playable** from an empty cache and a warm one, ~60 fps
+  warm, `Safe`, `Mega` and `Giga` block sizes, ten minutes with no crash.
+- ✅ `live_launch` and `live_ipc` pass, `LOAD` and `CLEAR` reach the game, P8
+  publishes a surface.
 - ✅ Controller half (`ipc_loopback` green, against a fake emulator).
 
 Proven at older pins only, on an M3 Max:
@@ -261,12 +286,13 @@ libraries put in reach it died at 18 s on a Metal assertion in the default shade
 mode (AY.90).
 
 Pending:
-- ⏳ At today's pin: Giants to playable, the `STATE` frame counter and the frame
-  rate (AY.90, then AY.5). In the seconds before the crash a socket probe got the
-  IPC listener, `LOAD`/`CLEAR` and a published P8 surface. The P1
-  listener only starts in the `usb_device_skylander` ctor, i.e. after a
-  Skylanders game boots and opens the USB peripheral, so it takes a game and
-  firmware.
+- ⏳ A launcher hosting the P8 surface at today's pin (the surface was published
+  with nobody attached).
+- ⏳ Gameplay: no run gave the game input, and upstream's
+  [#20216](https://github.com/RPCS3/rpcs3/issues/20216) (a crash right after
+  loading into play) isn't ruled out.
+- ✅ Giants boots to playable with `/opt/homebrew` and `/usr/local` denied, on the
+  bundle's own MoltenVK (AY.100).
 - ⏳ A game boot without `KMP_DUPLICATE_LIB_OK` (gotcha 6).
 - ⏳ The signed `.dmg` end to end on a CLEAN Mac (install, wizard, Giants): no run
   is recorded (U.7 in [`PLAN_ARCHIVE.md`](../../PLAN_ARCHIVE.md) is unticked).
@@ -279,10 +305,12 @@ over AF_UNIX, as on Windows ([`config.rs`](../../crates/server/src/config.rs));
 `mock` is the demo override. Dev builds read that key from `.env.dev` only, one
 exported in the shell is ignored.
 
-The shipped app carries the emulator and picks at every launch, whatever
-`config.json` says: IPC when `Contents/Resources/rpcs3/RPCS3.app` is there, the
-mock when it isn't, and the environment variable `SKYLANDER_PORTAL_DRIVER=mock`
-forces the mock. (Before v1.9.19, 2026-06, the Mac defaulted to the mock and
+The shipped app carries the emulator and picks at every launch: the mock when
+demo mode was chosen in setup (`demo_chosen` in `config.json`) or the environment
+variable `SKYLANDER_PORTAL_DRIVER=mock` is set, else IPC when
+`Contents/Resources/rpcs3/RPCS3.app` is there, else the mock. The `driver_kind` in
+`config.json` doesn't count, and nor does a saved `config_dir` under IPC: the
+emulator's one folder (below) is used. (Before v1.9.19, 2026-06, the Mac defaulted to the mock and
 shipped no emulator.)
 
 In `.env.dev`:
@@ -308,7 +336,8 @@ key, and left unset it looks beside the executable, where there's no
 Then `cargo run -p skylander-server`. On `/api/launch` the server runs
 `rpcs3 --no-gui <EBOOT.BIN>` with `SKYLANDER_IPC_PATH`,
 `SKYLANDER_BORDERLESS=1`, `RPCS3_CONFIG_DIR` (with a trailing separator, which
-only Windows needs) and `KMP_DUPLICATE_LIB_OK=TRUE` set
+only Windows needs), `KMP_DUPLICATE_LIB_OK=TRUE` and, for a bundle that holds its
+own Vulkan driver, `VK_LOADER_SEARCH_ONLY_IN_BUNDLE=1` set
 ([`process_unix.rs`](../../crates/rpcs3-control/src/process_unix.rs)), waits on
 the IPC `STATE` liveness signal (status=running + frames advancing + compile
 complete), then drives load/clear over the socket.
@@ -316,9 +345,10 @@ complete), then drives load/clear over the socket.
 The emulator leads a process group of its own, and dropping its handle (a launch
 that fails or times out, a replaced process) SIGKILLs that group, as the Job
 Object does on Windows. A terminal's Ctrl-C no longer reaches it directly: the
-server passes SIGINT, SIGTERM, SIGHUP and SIGQUIT on. A server killed outright
-(SIGKILL) or one that exits without unwinding (the launcher window closing)
-still leaves it running (openspec BB.31).
+server passes SIGINT, SIGTERM, SIGHUP and SIGQUIT on. The launcher window
+closing and SHUT DOWN end it too (`end_emulators`, openspec AX.101). A server
+killed outright (SIGKILL), or one that dies some other way without unwinding,
+still leaves it running (openspec AX.121).
 
 ## The game window on macOS
 
@@ -333,10 +363,7 @@ the Mac showed a normal RPCS3 window beside the launcher.)
 
 ## Remaining follow-ons
 
-1. **Live check at today's pin** (PLAN AY.5):
-   [`live_launch.rs`](../../crates/rpcs3-control/tests/live_launch.rs) and
-   [`live_ipc.rs`](../../crates/rpcs3-control/tests/live_ipc.rs).
-2. **Distribution polish:** the build targets macOS 14.4 while the launcher's
+1. **Distribution polish:** the build targets macOS 14.4 while the launcher's
    `Info.plist` says 11.0, the `KMP_DUPLICATE_LIB_OK` workaround can go if a game
    boots without it, and the `.app` could be stapled itself (a TODO in
    [`build-macos-app.sh`](../../tools/build-macos-app.sh)).

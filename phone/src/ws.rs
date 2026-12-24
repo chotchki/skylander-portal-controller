@@ -1,17 +1,17 @@
 //! WebSocket client. Connects on mount, auto-reconnects with backoff,
 //! deserialises incoming `Event`s and updates the portal signal.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use leptos::prelude::*;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
-use web_sys::{MessageEvent, WebSocket};
+use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
 use crate::api::{
-    cached_reclaim_profile, forget_unlocked_profile, observe_boot_id, remember_unlocked_profile,
-    set_session_id,
+    cached_reclaim_profile, cached_seat_token, forget_unlocked_profile, observe_boot_id,
+    remember_seat_token, remember_unlocked_profile, set_session_id,
 };
 use crate::model::{ConnState, Event, GameLaunched, Slot, SlotState, UnlockedProfile, SLOT_COUNT};
 use crate::{
@@ -23,6 +23,51 @@ use crate::{
 /// the in-flight wait and reconnect immediately. Single-threaded WASM so
 /// `Rc<Cell<_>>` is fine; never crosses a thread.
 type PendingTimer = Rc<Cell<Option<i32>>>;
+
+thread_local! {
+    /// The page's one socket.
+    static SOCKET: RefCell<Option<WebSocket>> = const { RefCell::new(None) };
+}
+
+/// Makes `ws` the page's socket and shuts the one before it. TRY AGAIN can come
+/// while a try is still in flight, and both would present the same seat token:
+/// the server gives the seat to the later one and tells the earlier it was
+/// taken over, which this page must not hear about itself.
+fn replace_socket(ws: &WebSocket) {
+    let Some(old) = SOCKET.with(|s| s.borrow_mut().replace(ws.clone())) else {
+        return;
+    };
+    old.set_onopen(None);
+    old.set_onmessage(None);
+    old.set_onclose(None);
+    old.set_onerror(None);
+    let _ = old.close();
+}
+
+/// The server's close code for a socket whose session another socket took
+/// (another tab of this browser, or a copy of its token).
+const CLOSE_REPLACED: u16 = 4001;
+
+/// Reconnecting with the same token would take the seat straight back, and the
+/// two would trade it forever. KICK BACK IN is how this page returns.
+fn reconnects_after(close_code: u16) -> bool {
+    close_code != CLOSE_REPLACED
+}
+
+/// `/ws`'s query: the seat token gets this phone's own session back, the
+/// profile id a ghost of it when the token no longer does. Both are
+/// URL-encoded by the caller.
+fn ws_query(token: Option<&str>, profile: Option<&str>) -> String {
+    let parts: Vec<String> = [("reclaim", profile), ("token", token)]
+        .into_iter()
+        .filter_map(|(key, value)| value.map(|v| format!("{key}={v}")))
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
+}
 
 /// How long to wait before try number `attempt`: 500 ms doubling, 8 s at most.
 /// A drop starts at try 1.
@@ -64,6 +109,8 @@ pub fn connect(
     // PLAN 16.9.3 — set true/false on `Event::Rpcs3SettingsChanged` so the
     // "configuring on the TV…" overlay shows while RPCS3's settings GUI is open.
     rpcs3_settings_open: RwSignal<bool>,
+    starting: RwSignal<Option<String>>,
+    folder_missing: RwSignal<bool>,
 ) {
     let pending: PendingTimer = Rc::new(Cell::new(None));
 
@@ -93,6 +140,8 @@ pub fn connect(
                         kaos_swap,
                         figure_updates_rev,
                         rpcs3_settings_open,
+                        starting,
+                        folder_missing,
                         pending.clone(),
                         0,
                     );
@@ -116,6 +165,8 @@ pub fn connect(
         kaos_swap,
         figure_updates_rev,
         rpcs3_settings_open,
+        starting,
+        folder_missing,
         pending,
         0,
     );
@@ -149,6 +200,8 @@ fn spawn_connect(
     // callback fires before the working copy hits disk.
     figure_updates_rev: RwSignal<u32>,
     rpcs3_settings_open: RwSignal<bool>,
+    starting: RwSignal<Option<String>>,
+    folder_missing: RwSignal<bool>,
     pending: PendingTimer,
     attempt: u32,
 ) {
@@ -159,21 +212,19 @@ fn spawn_connect(
     } else {
         "ws://"
     };
-    // Reclaim hint (PLAN 8.1.3 phone-side) — if we previously unlocked
-    // a profile, pass it on the WS query string so the server can
-    // adopt our ghost session if one's still parked. No hint = normal
-    // register() on the server. URL-encode defensively even though
-    // profile ids are ULIDs today (alphanumeric); future id formats
-    // shouldn't break the handshake.
-    let url = match cached_reclaim_profile() {
-        Some(pid) => {
-            let encoded = js_sys::encode_uri_component(&pid);
-            format!("{scheme}{host}/ws?reclaim={encoded}")
-        }
-        None => format!("{scheme}{host}/ws"),
-    };
+    // What we kept from before (PLAN 8.1.3 phone-side). URL-encode defensively
+    // even though both are alphanumeric today; a future format shouldn't break
+    // the handshake.
+    let encoded = |v: String| String::from(js_sys::encode_uri_component(&v));
+    let profile = cached_reclaim_profile().map(encoded);
+    let token = cached_seat_token().map(encoded);
+    let url = format!(
+        "{scheme}{host}/ws{}",
+        ws_query(token.as_deref(), profile.as_deref())
+    );
 
-    dev_log!("[ws] spawn_connect attempt={attempt} url={url}");
+    // Not the URL: it holds the seat token.
+    dev_log!("[ws] spawn_connect attempt={attempt}");
     conn.set(ConnState::Connecting);
     let ws = match WebSocket::new(&url) {
         Ok(w) => w,
@@ -192,12 +243,15 @@ fn spawn_connect(
                 kaos_swap,
                 figure_updates_rev,
                 rpcs3_settings_open,
+                starting,
+                folder_missing,
                 pending,
                 attempt,
             );
             return;
         }
     };
+    replace_socket(&ws);
 
     // onopen — successful connection clears the attempt counter so the
     // next disconnect's overlay starts fresh (TRY AGAIN won't be premature).
@@ -232,7 +286,11 @@ fn spawn_connect(
                     Ok(Event::Welcome {
                         session_id,
                         boot_id,
+                        token,
                     }) => {
+                        // Ahead of the reload below, which then comes back to
+                        // this very session.
+                        remember_seat_token(&token);
                         // Server restart detection: if the boot id changed
                         // from a known prior, reload the page so any cached
                         // UI state (unlocked profile, current screen, etc.)
@@ -300,6 +358,9 @@ fn spawn_connect(
                         if current.is_some() {
                             game_crash.set(None);
                         }
+                        // Whatever was starting has started, or failed: the
+                        // server says `None` for that too.
+                        starting.set(None);
                         // Only on a change: a set rebuilds the figure
                         // browser, and every reconnect repeats the game.
                         if current_game.get_untracked() != current {
@@ -322,6 +383,9 @@ fn spawn_connect(
                             message,
                             recovering: true,
                         }));
+                    }
+                    Ok(Event::Rpcs3FolderChanged { missing }) => {
+                        folder_missing.set(missing);
                     }
                     Ok(Event::Rpcs3SettingsChanged { open }) => {
                         // RPCS3's settings GUI opened/closed on the TV (PLAN
@@ -418,7 +482,12 @@ fn spawn_connect(
         let resume_offer = resume_offer;
         let game_crash = game_crash;
         let pending = pending;
-        let on_close = Closure::<dyn FnMut()>::new(move || {
+        let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |e: CloseEvent| {
+            if !reconnects_after(e.code()) {
+                dev_log!("[ws] onclose — replaced, staying closed");
+                conn.set(ConnState::Disconnected);
+                return;
+            }
             let prev = reconnect_attempts.get_untracked();
             dev_log!("[ws] onclose — attempts {prev}→{}", prev + 1);
             conn.set(ConnState::Disconnected);
@@ -439,6 +508,8 @@ fn spawn_connect(
                 kaos_swap,
                 figure_updates_rev,
                 rpcs3_settings_open,
+                starting,
+                folder_missing,
                 pending.clone(),
                 next_attempt(attempt, welcomed.get()),
             );
@@ -475,6 +546,8 @@ fn schedule_reconnect(
     // callback fires before the working copy hits disk.
     figure_updates_rev: RwSignal<u32>,
     rpcs3_settings_open: RwSignal<bool>,
+    starting: RwSignal<Option<String>>,
+    folder_missing: RwSignal<bool>,
     pending: PendingTimer,
     attempt: u32,
 ) {
@@ -498,6 +571,8 @@ fn schedule_reconnect(
             kaos_swap,
             figure_updates_rev,
             rpcs3_settings_open,
+            starting,
+            folder_missing,
             pending_for_cb,
             attempt,
         );
@@ -527,6 +602,23 @@ mod tests {
                 retry_delay_ms(attempt)
             })
             .collect()
+    }
+
+    #[test]
+    fn only_a_replaced_socket_stays_closed() {
+        assert!(!reconnects_after(4001));
+        // A normal close, a dropped link and a server going away.
+        for code in [1000, 1001, 1005, 1006, 1012] {
+            assert!(reconnects_after(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn the_query_carries_what_the_phone_kept() {
+        assert_eq!(ws_query(None, None), "");
+        assert_eq!(ws_query(Some("t"), None), "?token=t");
+        assert_eq!(ws_query(None, Some("p")), "?reclaim=p");
+        assert_eq!(ws_query(Some("t"), Some("p")), "?reclaim=p&token=t");
     }
 
     #[test]

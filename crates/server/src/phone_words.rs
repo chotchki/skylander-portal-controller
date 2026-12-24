@@ -1,0 +1,179 @@
+//! What a phone is told when something inside the server fails.
+//!
+//! An error's text names whatever it tripped on (files, folders, the
+//! emulator's socket), and a phone is never to see those. [`say`] is the one
+//! way from an error to a phone: the log gets the error, the phone gets a
+//! sentence made from [`Failed`], which holds only names and slot numbers.
+//! `every_toast_is_built_here` keeps `Event::Error` from being built anywhere
+//! else.
+
+use std::fmt::Display;
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use skylander_core::{Event, SlotIndex};
+use tokio::sync::broadcast;
+use tracing::error;
+
+/// What the server was doing when it failed.
+#[derive(Debug, Clone)]
+pub(crate) enum Failed {
+    Load { figure: String, slot: SlotIndex },
+    Clear { slot: SlotIndex },
+    Refresh,
+    Window,
+    Start,
+    SetUp { figure: String },
+    Reset { figure: String },
+    ReadSave { figure: String },
+    Profiles,
+    Settings,
+}
+
+impl Failed {
+    /// Never takes the error, so no part of one can end up in it.
+    fn sentence(&self) -> String {
+        match self {
+            Self::Load { figure, slot } => format!(
+                "Couldn't put {figure} on the portal (slot {}). Try again.",
+                slot.display()
+            ),
+            Self::Clear { slot } => format!(
+                "Couldn't take the figure off slot {}. Try again.",
+                slot.display()
+            ),
+            Self::Refresh => "Couldn't check the portal. Try again.".into(),
+            Self::Window => "Couldn't move the game's window on the TV.".into(),
+            Self::Start => "Couldn't start the game. Try again.".into(),
+            Self::SetUp { figure } => format!("Couldn't set up {figure}. Try again."),
+            Self::Reset { figure } => format!("Couldn't reset {figure}. Try again."),
+            Self::ReadSave { figure } => format!("Couldn't read {figure}'s save."),
+            Self::Profiles => "Couldn't do that with the profiles. Try again.".into(),
+            Self::Settings => "Couldn't open the emulator's settings on the TV.".into(),
+        }
+    }
+}
+
+/// Log `error` whole, paths and all, and return what a phone may read.
+pub(crate) fn say(doing: &Failed, error: &dyn Display) -> String {
+    error!(?doing, "{error:#}");
+    doing.sentence()
+}
+
+/// Put a failure on every phone as a toast.
+pub(crate) fn toast(events: &broadcast::Sender<Event>, doing: &Failed, error: &dyn Display) {
+    let _ = events.send(Event::Error {
+        message: say(doing, error),
+    });
+}
+
+/// Answer the phone that asked, as `{"message": …}`.
+pub(crate) fn reply(status: StatusCode, doing: &Failed, error: &dyn Display) -> Response {
+    let body = serde_json::json!({ "message": say(doing, error) });
+    (status, axum::Json(body)).into_response()
+}
+
+/// The toast for a connection the takeover cooldown turns away. No error is
+/// behind it; it is here because every toast is.
+pub(crate) fn cooling_down(secs: u64) -> Event {
+    Event::Error {
+        message: format!("Portal is full and a takeover just happened. Try again in {secs}s."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The phone cuts a refusal at 200 characters.
+    #[test]
+    fn every_sentence_fits_and_names_no_path() {
+        let catalogue: serde_json::Value =
+            serde_json::from_str(include_str!("../../../data/catalogue.json")).unwrap();
+        let mut names = Vec::new();
+        collect_names(&catalogue, &mut names);
+        assert!(names.len() > 400, "{}", names.len());
+        let slot = SlotIndex::from_display(8).unwrap();
+        for figure in names {
+            for doing in [
+                Failed::Load {
+                    figure: figure.clone(),
+                    slot,
+                },
+                Failed::SetUp {
+                    figure: figure.clone(),
+                },
+                Failed::Reset {
+                    figure: figure.clone(),
+                },
+                Failed::ReadSave {
+                    figure: figure.clone(),
+                },
+            ] {
+                let said = doing.sentence();
+                assert!(said.contains(&figure), "{said}");
+                assert!(said.chars().count() <= 200, "{said}");
+                assert!(!said.contains(['/', '\\']), "{said}");
+            }
+        }
+    }
+
+    fn collect_names(value: &serde_json::Value, into: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(name) = map.get("name").and_then(|n| n.as_str()) {
+                    into.push(name.to_string());
+                }
+                map.values().for_each(|v| collect_names(v, into));
+            }
+            serde_json::Value::Array(all) => all.iter().for_each(|v| collect_names(v, into)),
+            _ => {}
+        }
+    }
+
+    /// The sentence leaves the cause out, so the log has to have all of it.
+    #[test]
+    fn the_log_gets_the_whole_error() {
+        let error = anyhow::anyhow!("no space left").context("copy a.sky \u{2192} b.sky");
+        let doing = Failed::Reset {
+            figure: "Gill Grunt".into(),
+        };
+        let (said, log) = crate::test_log::logged(|| say(&doing, &error));
+        assert_eq!(said, "Couldn't reset Gill Grunt. Try again.");
+        for part in ["a.sky", "b.sky", "no space left", "Gill Grunt"] {
+            assert!(log.contains(part), "{part:?} isn't in the log: {log}");
+        }
+    }
+
+    /// A toast built anywhere else could carry an error's own text.
+    #[test]
+    fn every_toast_is_built_here() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut dirs = vec![src];
+        let mut read = 0;
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "phone_words.rs"
+                {
+                    continue;
+                }
+                read += 1;
+                let text = std::fs::read_to_string(&path).unwrap().replace('\r', "");
+                // The unit tests at the foot of a file build what they like.
+                let product = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+                for (n, line) in product.lines().enumerate() {
+                    let built =
+                        line.contains("Event::Error {") && !line.contains("Event::Error { .. }");
+                    assert!(!built, "{name}:{}: use phone_words", n + 1);
+                }
+            }
+        }
+        assert!(read > 20, "read {read} files");
+    }
+}

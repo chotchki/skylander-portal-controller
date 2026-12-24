@@ -6,6 +6,7 @@
 //! kills the child. [`Phone`] wraps a fantoccini WebDriver client with
 //! convenience selectors.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -21,6 +22,8 @@ use tempfile::TempDir;
 /// killed when this drops.
 pub struct TestServer {
     pub url: String,
+    /// The URL the launcher puts in its QR, as the server logged it.
+    pub join_url: String,
     pub chromedriver_url: String,
     _child: ChildGuard,
     _chromedriver: ChildGuard,
@@ -34,8 +37,28 @@ impl TestServer {
     /// A mock-driver server whose launcher stays off the desktop: unfocused,
     /// see-through and input-deaf (`SKYLANDER_TEST_HIDDEN`, the server's
     /// `test_hidden` module), so the suite can run on a Mac someone is using.
+    ///
+    /// It has no figure pack unless `SKYLANDER_E2E_PACK_ROOT` names one.
     pub fn spawn() -> Result<Self> {
-        Self::spawn_mock("", true)
+        Self::spawn_mock("", true, ANY_PORT, default_mock_pack(), &[])
+    }
+
+    /// A mock server with the pack at `pack`, making new figures only of the
+    /// kinds a real emulator would be given.
+    pub fn spawn_with_pack_and_real_kinds(pack: &Path) -> Result<Self> {
+        Self::spawn_mock(
+            "",
+            true,
+            ANY_PORT,
+            Some(pack.to_path_buf()),
+            &[("SKYLANDER_TEST_REAL_KINDS", "1")],
+        )
+    }
+
+    /// [`spawn`](Self::spawn) on a port of the caller's choosing, for the
+    /// tests of a server that can't have it.
+    pub fn spawn_on_port(port: u16) -> Result<Self> {
+        Self::spawn_mock("", true, port, default_mock_pack(), &[])
     }
 
     /// Like [`spawn`] but appends `extra_env` to the generated `.env.dev`
@@ -45,12 +68,29 @@ impl TestServer {
     ///
     /// The launcher is visible here: the recorder films it.
     pub fn spawn_with_env_lines(extra_env: &str) -> Result<Self> {
-        Self::spawn_mock(extra_env, false)
+        Self::spawn_mock(extra_env, false, ANY_PORT, default_mock_pack(), &[])
     }
 
-    fn spawn_mock(extra_env: &str, hidden: bool) -> Result<Self> {
+    /// A hidden server on the real-emulator driver, set up with `folder` as its
+    /// RPCS3 folder, for the tests of a folder that isn't there. No emulator
+    /// runs: `RPCS3_EXE` is a source file, and the control socket is one in the
+    /// server's temp dir, so it can't reach an emulator someone is playing.
+    pub fn spawn_on_rpcs3_folder(folder: &Path) -> Result<Self> {
+        let lines = format!(
+            "SKYLANDER_PORTAL_DRIVER=ipc\nRPCS3_CONFIG_DIR={}\n",
+            folder.display()
+        );
+        Self::spawn_mock(&lines, true, ANY_PORT, default_mock_pack(), &[])
+    }
+
+    fn spawn_mock(
+        extra_env: &str,
+        hidden: bool,
+        port: u16,
+        pack: Option<PathBuf>,
+        server_env: &[(&str, &str)],
+    ) -> Result<Self> {
         let repo = repo_root()?;
-        let firmware = resolve_firmware_pack(&repo)?;
 
         let phone_dist = repo.join("phone").join("dist");
         if !phone_dist.join("index.html").is_file() {
@@ -62,23 +102,23 @@ impl TestServer {
 
         let tmp = tempfile::tempdir().context("create temp dir")?;
         link_repo_images(tmp.path(), &repo);
-        let port = pick_free_port()?;
         let mut env = format!(
             "RPCS3_EXE={rpcs3}\nFIRMWARE_PACK_ROOT={pack}\nBIND_PORT={port}\nSKYLANDER_PORTAL_DRIVER=mock\nPHONE_DIST={phone}\n",
             rpcs3 = repo.join("crates/e2e-tests/src/lib.rs").display(), // any real file — mock doesn't launch
-            pack = firmware.display(),
-            port = port,
+            pack = pack.unwrap_or_default().display(),
             phone = phone_dist.display(),
         );
         env.push_str(extra_env);
         std::fs::write(tmp.path().join(".env.dev"), env)?;
 
-        let (url, guard) = launch_mock_server(&repo, tmp.path(), hidden)?;
+        let (Served { url, join_url }, guard) =
+            launch_mock_server(&repo, tmp.path(), hidden, server_env)?;
 
         let (chromedriver_url, chromedriver_guard) = spawn_chromedriver()?;
 
         Ok(Self {
             url,
+            join_url,
             chromedriver_url,
             _child: guard,
             _chromedriver: chromedriver_guard,
@@ -121,12 +161,46 @@ impl TestServer {
     /// and the portal empty. Open phones keep the old page, so open a new
     /// [`Phone`] afterwards.
     pub fn restart_server(&mut self) -> Result<()> {
+        self.restart_server_with(|| {})
+    }
+
+    /// [`restart_server`](Self::restart_server), calling `taken` each time the
+    /// new server finds the port held, before the next try.
+    ///
+    /// The port is the one the first server chose, so it goes unheld between
+    /// the kill and the new bind. Whatever takes it there has to let go within
+    /// [`REBIND_FOR`], or the restart fails with the server's bind error.
+    pub fn restart_server_with(&mut self, mut taken: impl FnMut()) -> Result<()> {
         let hidden = self
             .restart_hidden
             .context("restart_server is for the mock server only")?;
         self.kill_server();
-        let (url, guard) = launch_mock_server(&repo_root()?, self._tmpdir.path(), hidden)?;
-        self.url = url;
+
+        let env_file = self._tmpdir.path().join(".env.dev");
+        let port = port_of(&self.url)?;
+        let env = std::fs::read_to_string(&env_file)?;
+        std::fs::write(&env_file, with_port(&env, port))?;
+
+        let repo = repo_root()?;
+        let mut deadline = None;
+        let (served, guard) = loop {
+            match launch_mock_server(&repo, self._tmpdir.path(), hidden, &[]) {
+                Ok(started) => break started,
+                Err(e) if is_bind_failure(&e) => {
+                    // Counted from the first failure: the launch before it is
+                    // cargo's time, not the port's.
+                    let end = *deadline.get_or_insert_with(|| Instant::now() + REBIND_FOR);
+                    if Instant::now() >= end {
+                        return Err(e);
+                    }
+                    taken();
+                    thread::sleep(Duration::from_millis(200));
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        self.url = served.url;
+        self.join_url = served.join_url;
         self._child = guard;
         Ok(())
     }
@@ -172,14 +246,12 @@ impl TestServer {
 
         let tmp = tempfile::tempdir().context("create temp dir")?;
         link_repo_images(tmp.path(), &repo);
-        let port = pick_free_port()?;
         // Omit SKYLANDER_PORTAL_DRIVER so config's default (`Uia`) wins —
         // setting it to anything else would downgrade back to the mock.
         let env = format!(
-            "RPCS3_EXE={rpcs3}\nFIRMWARE_PACK_ROOT={pack}\nBIND_PORT={port}\nPHONE_DIST={phone}\n",
+            "RPCS3_EXE={rpcs3}\nFIRMWARE_PACK_ROOT={pack}\nBIND_PORT={ANY_PORT}\nPHONE_DIST={phone}\n",
             rpcs3 = rpcs3_exe.display(),
             pack = firmware.display(),
-            port = port,
             phone = phone_dist.display(),
         );
         std::fs::write(tmp.path().join(".env.dev"), env)?;
@@ -213,16 +285,17 @@ impl TestServer {
         let stderr = child.stderr.take().unwrap();
 
         let (tx, rx) = mpsc::channel::<String>();
-        spawn_reader("stdout", stdout, tx.clone());
-        spawn_reader("stderr", stderr, tx);
+        spawn_reader(Some("stdout"), stdout, tx.clone());
+        spawn_reader(Some("stderr"), stderr, tx);
 
-        let url = wait_for_url(&rx, Duration::from_secs(120))?;
         let guard = ChildGuard::new(child);
+        let Served { url, join_url } = wait_for_url(&rx, Duration::from_secs(120))?;
 
         let (chromedriver_url, chromedriver_guard) = spawn_chromedriver()?;
 
         Ok(Self {
             url,
+            join_url,
             chromedriver_url,
             _child: guard,
             _chromedriver: chromedriver_guard,
@@ -276,7 +349,6 @@ impl TestServer {
 
         let tmp = tempfile::tempdir().context("create temp dir")?;
         link_repo_images(tmp.path(), &repo);
-        let port = pick_free_port()?;
         // Savestate boot is opt-in: present → boot that state; absent → cold boot.
         let savestate_line = match &savestate {
             Some(ss) => format!("SKYLANDER_BOOT_SAVESTATE={ss}\n"),
@@ -286,11 +358,10 @@ impl TestServer {
             // WINDOW_MODE=desktop so the launcher is windowed and 20.4 fits the
             // RPCS3 game window to it — both visible in the capture (TV mode would
             // fullscreen the launcher over RPCS3, hiding the in-game portal).
-            "RPCS3_EXE={rpcs3}\nRPCS3_CONFIG_DIR={cfg}\nFIRMWARE_PACK_ROOT={pack}\nBIND_PORT={port}\nSKYLANDER_PORTAL_DRIVER=ipc\n{ss}WINDOW_MODE=desktop\nPHONE_DIST={phone}\n",
+            "RPCS3_EXE={rpcs3}\nRPCS3_CONFIG_DIR={cfg}\nFIRMWARE_PACK_ROOT={pack}\nBIND_PORT={ANY_PORT}\nSKYLANDER_PORTAL_DRIVER=ipc\n{ss}WINDOW_MODE=desktop\nPHONE_DIST={phone}\n",
             rpcs3 = rpcs3_exe.display(),
             cfg = config_dir,
             pack = firmware.display(),
-            port = port,
             ss = savestate_line,
             phone = phone_dist.display(),
         );
@@ -322,15 +393,16 @@ impl TestServer {
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let (tx, rx) = mpsc::channel::<String>();
-        spawn_reader("stdout", stdout, tx.clone());
-        spawn_reader("stderr", stderr, tx);
+        spawn_reader(Some("stdout"), stdout, tx.clone());
+        spawn_reader(Some("stderr"), stderr, tx);
 
-        let url = wait_for_url(&rx, Duration::from_secs(120))?;
         let guard = ChildGuard::new(child);
+        let Served { url, join_url } = wait_for_url(&rx, Duration::from_secs(120))?;
         let (chromedriver_url, chromedriver_guard) = spawn_chromedriver()?;
 
         Ok(Self {
             url,
+            join_url,
             chromedriver_url,
             _child: guard,
             _chromedriver: chromedriver_guard,
@@ -357,7 +429,12 @@ impl TestServer {
 
 /// `cargo run` the mock-driver server in `tmp` (which holds its `.env.dev`)
 /// and wait for its URL.
-fn launch_mock_server(repo: &Path, tmp: &Path, hidden: bool) -> Result<(String, ChildGuard)> {
+fn launch_mock_server(
+    repo: &Path,
+    tmp: &Path,
+    hidden: bool,
+    server_env: &[(&str, &str)],
+) -> Result<(Served, ChildGuard)> {
     // Build once up front so subsequent spawns are fast; re-invoking
     // cargo run also rebuilds incrementally if source changed.
     let mut cmd = Command::new("cargo");
@@ -375,7 +452,9 @@ fn launch_mock_server(repo: &Path, tmp: &Path, hidden: bool) -> Result<(String, 
         // trunk build`. Documented in
         // `crates/e2e-tests/README.md`.
         .env("BUILD_TOKEN", "e2e-test")
+        .env("SKYLANDER_IPC_PATH", tmp.join("no-emulator.sock"))
         .envs(hidden.then_some(("SKYLANDER_TEST_HIDDEN", "1")))
+        .envs(server_env.iter().copied())
         .args([
             "run",
             "--manifest-path",
@@ -403,13 +482,13 @@ fn launch_mock_server(repo: &Path, tmp: &Path, hidden: bool) -> Result<(String, 
 
     // Read both streams in parallel; scrape URL from either.
     let (tx, rx) = mpsc::channel::<String>();
-    spawn_reader("stdout", stdout, tx.clone());
-    spawn_reader("stderr", stderr, tx);
+    spawn_reader(Some("stdout"), stdout, tx.clone());
+    spawn_reader(Some("stderr"), stderr, tx);
 
     let guard = ChildGuard::new(child);
-    let url = wait_for_url(&rx, Duration::from_secs(120))?;
+    let served = wait_for_url(&rx, Duration::from_secs(120))?;
 
-    Ok((url, guard))
+    Ok((served, guard))
 }
 
 async fn fetch_hmac_key_hex(base: &str) -> anyhow::Result<String> {
@@ -428,10 +507,6 @@ async fn fetch_hmac_key_hex(base: &str) -> anyhow::Result<String> {
     Ok(body.hmac_key)
 }
 
-/// Spawn a dedicated chromedriver on a free port and wait for it to accept
-/// connections. Returns the base URL and an owning guard that kills the
-/// process on drop.
-///
 /// Symlink the repo's scraped figure portraits into a temp server's data_root so
 /// the phone's `/api/figures/:id/image?size=…` requests resolve in the recorder
 /// and e2e harness (#26). The server's `data_root` defaults to `./data` relative
@@ -455,19 +530,35 @@ fn link_repo_images(tmp_path: &std::path::Path, repo: &std::path::Path) {
     let _ = std::os::unix::fs::symlink(&repo_images, &link);
 }
 
-/// Resolution order for the chromedriver binary:
-///   1. `$CHROMEDRIVER` env var (explicit override).
-///   2. `chromedriver` on PATH.
-///   3. The winget install location
-///      (`%LOCALAPPDATA%/Microsoft/WinGet/Packages/Chromium.ChromeDriver_*/chromedriver-win64/chromedriver.exe`).
+/// A chromedriver of the caller's own, on a port it chose. Returns its base
+/// URL and an owning guard that kills it, and its Chromes, on drop.
 fn spawn_chromedriver() -> Result<(String, ChildGuard)> {
-    let port = pick_free_port()?;
-    let bin = locate_chromedriver()?;
-    let mut cmd = Command::new(&bin);
-    cmd.arg(format!("--port={port}"))
-        .arg("--silent")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    spawn_chromedriver_at(&locate_chromedriver()?)
+}
+
+fn spawn_chromedriver_at(bin: &Path) -> Result<(String, ChildGuard)> {
+    // It binds the port it chose on 127.0.0.1 and then on ::1, and exits if
+    // the second is taken, so a start gets more than one try.
+    let mut tries = 1;
+    loop {
+        match start_chromedriver(bin) {
+            Err(e) if tries < 3 => {
+                eprintln!("chromedriver start {tries} failed: {e:#}");
+                tries += 1;
+            }
+            done => return done,
+        }
+    }
+}
+
+/// `--port=0`: chromedriver chooses and holds its own port, then prints it.
+/// Given a taken one it exits, while a connect to that port still succeeds.
+fn start_chromedriver(bin: &Path) -> Result<(String, ChildGuard)> {
+    let mut cmd = Command::new(bin);
+    // No `--silent`: it swallows the line with the port.
+    cmd.arg("--port=0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     // PLAN 10.3.6: spawn into our own process group so killing the
     // chromedriver guard takes down its forked Chromes too. Without
     // this a panicked test leaves dozens of `Google Chrome Helper`
@@ -478,70 +569,150 @@ fn spawn_chromedriver() -> Result<(String, ChildGuard)> {
         cmd.process_group(0);
     }
 
-    let child = cmd.spawn().with_context(|| {
+    let mut child = cmd.spawn().with_context(|| {
         format!(
             "spawn chromedriver from {} (install via `winget install --id=Chromium.ChromeDriver` \
              or grab a matching build from https://googlechromelabs.github.io/chrome-for-testing/)",
             bin.display()
         )
     })?;
+    let (tx, rx) = mpsc::channel::<String>();
+    spawn_reader(None, child.stdout.take().unwrap(), tx.clone());
+    spawn_reader(None, child.stderr.take().unwrap(), tx);
     let guard = ChildGuard::new(child);
 
-    let url = format!("http://127.0.0.1:{port}");
-    let addr = format!("127.0.0.1:{port}");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_millis(200))
-            .is_ok()
-        {
-            // Port accepts connections — chromedriver is up. The first
-            // fantoccini handshake will surface any deeper issues.
-            return Ok((url, guard));
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    Err(anyhow!(
-        "chromedriver at {url} didn't become ready within 10s"
-    ))
+    let port = wait_for_driver_port(&rx, Duration::from_secs(10))?;
+    Ok((format!("http://127.0.0.1:{port}"), guard))
 }
 
+/// Forward a child's lines to `tx`, echoing them under `tag` if it has one.
+/// Reads to the end either way, so the child never blocks on a full pipe.
 fn spawn_reader(
-    tag: &'static str,
+    tag: Option<&'static str>,
     stream: impl std::io::Read + Send + 'static,
     tx: mpsc::Sender<String>,
 ) {
     thread::spawn(move || {
         let reader = BufReader::new(stream);
         for line in reader.lines().map_while(Result::ok) {
-            eprintln!("[{tag}] {line}");
+            if let Some(tag) = tag {
+                eprintln!("[{tag}] {line}");
+            }
             let _ = tx.send(line);
         }
     });
 }
 
-fn wait_for_url(rx: &mpsc::Receiver<String>, timeout: Duration) -> Result<String> {
+/// What a started server said about where it is.
+#[derive(Debug)]
+struct Served {
+    url: String,
+    join_url: String,
+}
+
+/// The server's prefix on an error it can't serve after. It stays alive with
+/// the error on its launcher, so nothing but this line says it has failed.
+const FATAL: &str = "fatal server error: ";
+
+fn wait_for_url(rx: &mpsc::Receiver<String>, timeout: Duration) -> Result<Served> {
+    let mut join_url = String::new();
+    wait_for_line(rx, timeout, "server", |line| {
+        if let Some(idx) = line.find(FATAL) {
+            return Some(Err(anyhow!("server failed to start: {}", &line[idx..])));
+        }
+        let word_after = |label: &str| {
+            let tail = &line[line.find(label)? + label.len()..];
+            tail.split_whitespace().next().map(str::to_string)
+        };
+        if let Some(url) = word_after("phone URL ") {
+            join_url = url;
+        }
+        let url = word_after("serving on ")?;
+        Some(Ok(Served {
+            url,
+            join_url: std::mem::take(&mut join_url),
+        }))
+    })
+}
+
+fn wait_for_driver_port(rx: &mpsc::Receiver<String>, timeout: Duration) -> Result<u16> {
+    wait_for_line(rx, timeout, "chromedriver", |line| {
+        let tail = line.split_once("was started successfully on port ")?.1;
+        let port = tail.trim().trim_end_matches('.');
+        Some(
+            port.parse()
+                .with_context(|| format!("chromedriver's port in {line:?}")),
+        )
+    })
+}
+
+/// Read a child's lines until `found` has an answer. A child that exits first
+/// ends the wait at once, with its last lines in the error.
+fn wait_for_line<T>(
+    rx: &mpsc::Receiver<String>,
+    timeout: Duration,
+    who: &str,
+    mut found: impl FnMut(&str) -> Option<Result<T>>,
+) -> Result<T> {
     let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(remaining) {
+    let mut last = VecDeque::new();
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(line) => {
-                if let Some(idx) = line.find("serving on http") {
-                    let tail = &line[idx + "serving on ".len()..];
-                    let url = tail.split_whitespace().next().unwrap_or(tail).trim();
-                    return Ok(url.to_string());
+                if let Some(answer) = found(&line) {
+                    return answer;
+                }
+                last.push_back(line);
+                if last.len() > 20 {
+                    last.pop_front();
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => break,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                bail!("server exited before logging a URL");
+            Err(e) => {
+                let what = match e {
+                    mpsc::RecvTimeoutError::Timeout => format!("wasn't ready within {timeout:?}"),
+                    mpsc::RecvTimeoutError::Disconnected => "exited before it was ready".into(),
+                };
+                bail!(
+                    "{who} {what}; it last said:\n{}",
+                    Vec::from(last).join("\n")
+                );
             }
         }
     }
-    Err(anyhow!(
-        "server didn't print 'serving on http://…' within {timeout:?}"
-    ))
 }
 
+/// Asks the server to have the system pick its port, so the harness never
+/// hands it one that something else holds.
+const ANY_PORT: u16 = 0;
+
+/// How long a restart keeps trying for its old port.
+const REBIND_FOR: Duration = Duration::from_secs(10);
+
+fn is_bind_failure(e: &anyhow::Error) -> bool {
+    e.to_string().contains(&format!("{FATAL}bind "))
+}
+
+fn port_of(url: &str) -> Result<u16> {
+    url.rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+        .with_context(|| format!("no port in {url}"))
+}
+
+/// `env` with its `BIND_PORT` line set to `port`.
+fn with_port(env: &str, port: u16) -> String {
+    env.lines()
+        .map(|line| match line.starts_with("BIND_PORT=") {
+            true => format!("BIND_PORT={port}\n"),
+            false => format!("{line}\n"),
+        })
+        .collect()
+}
+
+/// Resolution order for the chromedriver binary:
+///   1. `$CHROMEDRIVER` env var (explicit override).
+///   2. `chromedriver` on PATH.
+///   3. The winget install location
+///      (`%LOCALAPPDATA%/Microsoft/WinGet/Packages/Chromium.ChromeDriver_*/chromedriver-win64/chromedriver.exe`).
 fn locate_chromedriver() -> Result<PathBuf> {
     if let Ok(s) = std::env::var("CHROMEDRIVER") {
         let p = PathBuf::from(s);
@@ -633,12 +804,12 @@ fn chrome_major_version(version_line: &str) -> Option<u32> {
         .ok()
 }
 
-fn pick_free_port() -> Result<u16> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
+/// The mock server's pack: none, so the suite needs no figure dumps.
+fn default_mock_pack() -> Option<PathBuf> {
+    std::env::var_os("SKYLANDER_E2E_PACK_ROOT").map(PathBuf::from)
 }
 
-/// Resolve the firmware pack to feed the spawned server. The phone SPA
+/// Resolve the firmware pack to feed a server that drives a real emulator. The phone SPA
 /// renders one `.card` per indexed figure, so the e2e suite needs a
 /// real pack — `tools/inventory` has no `.sky` files and the bundled
 /// fixtures don't cover enough surface area.
@@ -1018,6 +1189,24 @@ pub async fn set_game_trouble(base: &str, trouble: Option<serde_json::Value>) ->
 pub async fn launcher_screen(base: &str) -> Result<String> {
     let resp = reqwest::get(format!("{base}/api/_test/screen")).await?;
     Ok(resp.error_for_status()?.text().await?)
+}
+
+/// Holds the mock's boots (`hold`), or lets them through, failing them with
+/// `fail`.
+pub async fn set_boot_gate(base: &str, hold: bool, fail: bool) -> Result<()> {
+    post_test_hook(
+        base,
+        "boot_gate",
+        serde_json::json!({ "hold": hold, "fail": fail }),
+    )
+    .await
+}
+
+/// How many boots have reached the gate.
+pub async fn boots(base: &str) -> Result<u64> {
+    let resp = reqwest::get(format!("{base}/api/_test/boot_gate")).await?;
+    let body: serde_json::Value = resp.error_for_status()?.json().await?;
+    body["boots"].as_u64().context("no boot count")
 }
 
 async fn post_test_hook(base: &str, hook: &str, body: serde_json::Value) -> Result<()> {
@@ -1630,5 +1819,110 @@ mod chrome_version_tests {
         );
         assert_eq!(chrome_major_version(""), None);
         assert_eq!(chrome_major_version("Google Chrome"), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A child that printed `lines` and, with `exited`, closed its pipes.
+    fn child(
+        lines: &[&str],
+        exited: bool,
+    ) -> (mpsc::Receiver<String>, Option<mpsc::Sender<String>>) {
+        let (tx, rx) = mpsc::channel();
+        for line in lines {
+            tx.send(line.to_string()).unwrap();
+        }
+        (rx, (!exited).then_some(tx))
+    }
+
+    /// Long enough that a wait which runs to it is plainly not "at once".
+    const CAP: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn the_server_says_where_it_is() {
+        let (rx, _open) = child(
+            &[
+                "INFO phone URL http://mac.local:5123/?k=ab",
+                "INFO serving on http://192.168.1.2:5123",
+            ],
+            false,
+        );
+        let served = wait_for_url(&rx, CAP).unwrap();
+        assert_eq!(served.url, "http://192.168.1.2:5123");
+        assert_eq!(served.join_url, "http://mac.local:5123/?k=ab");
+    }
+
+    #[test]
+    fn a_server_that_cannot_start_ends_the_wait_at_its_own_line() {
+        // Still running, as the real one is: its launcher shows the error.
+        let (rx, _open) = child(
+            &["ERROR fatal server error: bind 192.168.1.2:5123: Address already in use"],
+            false,
+        );
+        let start = Instant::now();
+        let e = wait_for_url(&rx, CAP).unwrap_err();
+        assert!(start.elapsed() < CAP, "waited {:?}", start.elapsed());
+        assert!(e.to_string().contains("bind 192.168.1.2:5123"), "{e}");
+        assert!(is_bind_failure(&e), "{e}");
+    }
+
+    #[test]
+    fn another_fatal_error_is_not_a_taken_port() {
+        let (rx, _open) = child(&["ERROR fatal server error: open profile store: no"], false);
+        assert!(!is_bind_failure(&wait_for_url(&rx, CAP).unwrap_err()));
+    }
+
+    #[test]
+    fn a_child_that_exits_is_reported_with_what_it_last_said() {
+        let (rx, _open) = child(&["Error: load config"], true);
+        let e = wait_for_url(&rx, CAP).unwrap_err().to_string();
+        assert!(e.contains("exited") && e.contains("load config"), "{e}");
+    }
+
+    #[test]
+    fn chromedriver_says_which_port_it_took() {
+        let (rx, _open) = child(
+            &[
+                "Starting ChromeDriver 160.0 on port 0",
+                "ChromeDriver was started successfully on port 63104.",
+            ],
+            false,
+        );
+        assert_eq!(wait_for_driver_port(&rx, CAP).unwrap(), 63104);
+    }
+
+    /// A stand-in driver that fails its first start the way the real one
+    /// does when `::1` has its port, and reports a port on the second.
+    #[cfg(unix)]
+    #[test]
+    fn chromedriver_chooses_its_port_and_gets_another_try() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("chromedriver");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n\
+             [ \"$*\" = --port=0 ] || { echo \"asked for $*\"; exit 2; }\n\
+             if [ ! -e \"$0.tried\" ]; then\n\
+             : > \"$0.tried\"; echo 'IPv6 port not available. Exiting...'; exit 1\n\
+             fi\n\
+             echo 'ChromeDriver was started successfully on port 4321.'\n\
+             exec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (url, _running) = spawn_chromedriver_at(&bin).unwrap();
+        assert_eq!(url, "http://127.0.0.1:4321");
+    }
+
+    #[test]
+    fn a_restart_asks_for_the_port_it_had() {
+        let env = "A=1\nBIND_PORT=0\nB=2\n";
+        assert_eq!(with_port(env, 5123), "A=1\nBIND_PORT=5123\nB=2\n");
+        assert_eq!(port_of("http://192.168.1.2:5123").unwrap(), 5123);
     }
 }

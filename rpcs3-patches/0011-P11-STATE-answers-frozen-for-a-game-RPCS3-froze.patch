@@ -1,0 +1,36 @@
+From abb8c94caf86fdfe871d2ac228f9247f67ffb779 Mon Sep 17 00:00:00 2001
+From: Christopher Hotchkiss <chris@hotchkiss.io>
+Date: Wed, 23 Dec 2026 16:01:33 -0800
+Subject: [PATCH 11/11] P11: STATE answers frozen for a game RPCS3 froze
+
+sky_state_line asked for the status with Emu.GetStatus(), whose default turns
+`frozen` into `paused` (upstream since 7ea0a6d64). A game frozen on a fatal
+error read as paused over STATE and the heartbeat, and the controller's crash
+recovery never started. Say `frozen` when the raw status is frozen and answer
+every other status as before (`stopping` still reads `stopped`).
+
+A fix to P1's own sky_state_line: FOLD IT INTO P1 at the next rebase.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ rpcs3/Emu/Io/Skylander.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/rpcs3/Emu/Io/Skylander.cpp b/rpcs3/Emu/Io/Skylander.cpp
+index 6889996be..9a00cc2a5 100644
+--- a/rpcs3/Emu/Io/Skylander.cpp
++++ b/rpcs3/Emu/Io/Skylander.cpp
+@@ -457,7 +457,9 @@ namespace
+ 	{
+ 		// g_fxo flags the renderer present before constructing it, and it is built while the
+ 		// status is still `ready`: read it only from `starting` on.
+-		const system_state status = Emu.GetStatus();
++		// GetStatus() reports a game RPCS3 froze on a fatal error as `paused`, and the controller's
++		// recovery starts on `frozen`: that one status is taken raw, every other reads as before.
++		const system_state status = Emu.GetStatus(false) == system_state::frozen ? system_state::frozen : Emu.GetStatus();
+ 		const bool renderer_built = status == system_state::starting || status == system_state::running ||
+ 			status == system_state::paused || status == system_state::frozen;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

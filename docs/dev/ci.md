@@ -7,14 +7,14 @@ What runs in `.github/workflows/`, why, and on which runners.
 | Lane | Workflow | Runner | What it covers | Triggers |
 |---|---|---|---|---|
 | `fmt` | `ci.yml` | `ubuntu-latest` | `cargo fmt --check` (workspace + phone) | every PR + main |
-| `clippy-build-test` (windows) | `ci.yml` | `windows-latest` | `cargo clippy -- -D warnings`, `cargo build --workspace --all-features`, `cargo test --workspace` | every PR + main |
+| `clippy-build-test` (windows) | `ci.yml` | `windows-latest` | `cargo clippy -- -D warnings`, `cargo build --workspace --all-features`, `cargo check` on the release feature set, `cargo test --workspace` | every PR + main |
 | `clippy-build-test` (macos) | `ci.yml` | `macos-14` | same as Windows; cross-OS coverage of the workspace under Apple Silicon | every PR + main |
 | `phone-wasm` | [`ci.yml`](../../.github/workflows/ci.yml) | `ubuntu-latest` | `trunk build --release` for the phone SPA, then its unit tests on the host (`cargo test` in `phone/`, since 2026-12-23) | every PR + main |
 | `e2e-mock-macos` | `ci.yml` | `macos-14` | mock-driver chromedriver e2e tests (currently `tests/smoke.rs` only — see 10.3.6) | every PR + main |
 | `e2e-ios-sim` | `ci.yml` | `macos-14` | iOS-Simulator-driven e2e (PLAN 10.4) | label-gated (`run-ios-sim`) + manual dispatch |
 | `build-windows-release` | `release.yml` | `windows-latest` | `cargo build --release` + zip | tag push + manual dispatch |
 | `build-macos-release` | [`release.yml`](../../.github/workflows/release.yml) | `macos-15` | `cargo test --workspace`, `cargo build --release`, tar.gz, then the signed dmg; [`check-macos-bundle.sh`](../../tools/check-macos-bundle.sh) stops it when the emulator inside needs anything outside the bundle | tag push + manual dispatch |
-| `build-macos` | [`rpcs3-patched.yml`](../../.github/workflows/rpcs3-patched.yml) | `macos-15` | the patched emulator: the bundle check's self-test, the build, the same check, `--version` with Homebrew denied, then the tarball | manual dispatch with `full_build` |
+| `build-macos` | [`rpcs3-patched.yml`](../../.github/workflows/rpcs3-patched.yml) | `macos-15` | the patched emulator: the bundle check's self-test, the build (which installs `molten-vk` and copies its driver into the bundle), the same check (a Vulkan loader with no driver fails it), `--version` with Homebrew denied, then the tarball | manual dispatch with `full_build` |
 
 The bundle check's self-test needs a Mac, and the two Mac lanes of [`ci.yml`](../../.github/workflows/ci.yml) are off (`if: false`), so no push runs it in CI. The pre-push hook on a Mac does.
 
@@ -48,9 +48,20 @@ Skipped by default on `push` to `main` (the assumption is reviewers add the labe
 
 PRs whose diff touches `phone/`, `crates/e2e-tests/`, or `crates/server/src/http.rs` are flagged in the bot reminder (TBD — for now, reviewer judgement).
 
+## The release feature set
+
+`release.yml` builds both systems with `--no-default-features --features sky-stats,mock-driver-runtime`. Everything else builds with the default `dev-tools`, which compiles the first-launch wizard and the release config loader out. The hook and the lanes' gate (`lint`) therefore run both of these, and the Windows CI job runs the check:
+
+```sh
+cargo check  -p skylander-server --no-default-features --features sky-stats,mock-driver-runtime
+cargo clippy -p skylander-server --no-default-features --features sky-stats,mock-driver-runtime -- -D warnings
+```
+
+Type-check only, dev profile. Clippy stays out of the CI job until it has been seen clean on Windows. If `release.yml`'s feature list changes, these change with it.
+
 ## Pre-push hook (opt-in)
 
-`.githooks/pre-push` runs `cargo check --workspace` + `cargo test --workspace` + the phone crate's `cargo test` locally before push, catching everything the `clippy-build-test` lane would catch on either OS. Opt-in:
+`.githooks/pre-push` runs `cargo fmt --check` (workspace + phone), `cargo check --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, the release feature set's check and clippy, `cargo test --workspace` and the phone crate's `cargo test` locally before push. It compiles for the host only, so code behind a `cfg(windows)` is first compiled by the Windows lane. Opt-in:
 
 ```sh
 git config core.hooksPath .githooks

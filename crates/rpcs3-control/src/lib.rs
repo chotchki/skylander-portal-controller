@@ -98,6 +98,8 @@ pub use uia::UiaPortalDriver;
 pub mod hide;
 
 pub mod games_yml;
+mod layout;
+pub use layout::ConfigLayout;
 
 // IPC portal driver (PLAN 16.5). Cross-platform (std UnixStream on unix,
 // uds_windows on Windows) — the production control path for the patched-RPCS3 +

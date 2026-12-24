@@ -16,7 +16,7 @@ path = "src/main.rs"
 skylander-core = { path = "../core" }
 skylander-indexer = { path = "../indexer" }
 skylander-rpcs3-control = { path = "../rpcs3-control" }
-skylander-sky-parser = { path = "../sky-parser", optional = true }
+skylander-sky-parser = { path = "../sky-parser" }
 
 anyhow = { workspace = true }
 tokio = { workspace = true }
@@ -32,7 +32,6 @@ serde_json = { workspace = true }
 axum = { version = "0.7", features = ["ws"] }
 async-trait = "0.1"
 tower = "0.5"
-tower-http = { version = "0.6", features = ["fs", "trace", "set-header"] }
 futures-util = "0.3"
 eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui = "0.29"
@@ -69,7 +68,6 @@ argon2 = "0.5"
 rand_core = { version = "0.6", features = ["std"] }
 ulid = "1"
 chrono = { version = "0.4", features = ["serde"] }
-uuid = { version = "1", features = ["v4", "serde"] }
 
 # HMAC command signing (3.13): random key at startup, key embedded in QR
 # fragment, phone signs every mutating request.
@@ -163,10 +161,14 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
 
 [dev-dependencies]
 tempfile = "3"
+# The paused clock the timer tests drive.
+tokio = { workspace = true, features = ["test-util"] }
 # `util` brings `ServiceExt::oneshot`, used by axum-handler unit tests
 # (e.g. dev_log handler) to drive a router without spinning up a server.
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# A real WebSocket client, the version axum already builds, to answer the pings.
+tokio-tungstenite = "0.24"
 # (egui_glow + glow promoted to runtime deps above for the production
 # vortex shader; spike uses the same crates.)
 
@@ -203,4 +205,4 @@ test-hooks = ["dev-tools"]
 # Parses `.sky` working copies and exposes a per-figure stats endpoint at
 # `GET /api/profiles/:profile_id/figures/:figure_id/stats`. Gated while
 # the parser's decrypt path matures — see `crates/sky-parser/README.md`.
-sky-stats = ["dep:skylander-sky-parser"]
+sky-stats = []

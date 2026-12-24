@@ -284,12 +284,13 @@ pub enum GameOfOrigin {
     CrossGame,
 }
 
-/// Server-side figure record. Holds filesystem details — **never** serialize
-/// this directly to the phone; convert to `PublicFigure`.
+/// Server-side figure record: a toy, and what the server knows about where its
+/// file comes from. Holds no path. **Never** serialize this to the phone;
+/// convert to `PublicFigure`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Figure {
     pub id: FigureId,
-    /// Display name shown to users (from the filename, with punctuation/casing fixed).
+    /// Display name shown to users.
     pub canonical_name: String,
     /// Groups reposes together. For reposes this is the base figure name;
     /// for base figures it's the same as `canonical_name`.
@@ -301,22 +302,16 @@ pub struct Figure {
     pub element: Option<Element>,
     pub category: Category,
     /// Land/Sky/Sea classification for SuperChargers vehicles. Populated by
-    /// the indexer from `data/vehicle_terrain.json` when the figure name
+    /// the server from `data/vehicle_terrain.json` when the figure name
     /// matches an entry there; `None` for non-vehicles. PLAN 9.7 playtest.
     #[serde(default)]
     pub vehicle_terrain: Option<VehicleTerrain>,
-    /// Absolute path on disk. **Server-private.**
-    pub sky_path: PathBuf,
-    /// Path to the element-symbol PNG, if present in the pack. **Server-private.**
-    pub element_icon_path: Option<PathBuf>,
-    /// Canonical tag-level identity (PLAN 6.6.1c). Populated by the indexer
-    /// from a parse of `sky_path`'s block 0. `None` only for the rare
-    /// parse-failure case — the indexer falls back to a SHA-prefixed
-    /// [`FigureId`] in that path and logs a warning. Consumers that want
-    /// a `TagIdentity → FigureId` reverse map should read this directly
-    /// rather than re-parsing `sky_path`.
-    #[serde(default)]
-    pub tag_identity: Option<TagIdentity>,
+    /// The tag's toy id, and its raw variant word (year code and all): what a
+    /// new file for this toy has to hold.
+    pub toy_id: u16,
+    pub variant: TagVariant,
+    /// Whether the configured pack holds a file for this id.
+    pub in_pack: bool,
 }
 
 impl Figure {
@@ -330,6 +325,7 @@ impl Figure {
             element: self.element,
             category: self.category,
             vehicle_terrain: self.vehicle_terrain,
+            unavailable: None,
         }
     }
 }
@@ -347,6 +343,9 @@ pub struct PublicFigure {
     pub category: Category,
     #[serde(default)]
     pub vehicle_terrain: Option<VehicleTerrain>,
+    /// Set when this figure can't be placed: a sentence saying why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 /// Game the user can launch. MVP-scope: Phase 2 just lists games; Phase 3

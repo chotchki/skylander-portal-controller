@@ -30,7 +30,7 @@ On first run the app does a tiny one-time config flow from the HTPC keyboard:
 
 After that, every subsequent launch goes straight to the QR code. First-launch state is kept on disk, so you do this once per HTPC.
 
-**Re-running setup.** To change your RPCS3 path or firmware pack later, launch the app with `--reconfigure` — it re-runs the first-launch wizard over your existing config (non-destructive: it only rewrites `config.json` from the paths you pick; your profiles, working copies, and db are untouched). On Steam, add `--reconfigure` to the non-Steam game's launch options for a one-off, then remove it. Without the flag the only way to re-trigger setup was hand-deleting `config.json`.
+**Re-running setup.** To change your RPCS3 path or firmware pack later, launch the app with `--reconfigure` — it re-runs the first-launch wizard starting from your existing config. What you change on the pages is saved; the pairing key, the port and the 2x render setting are kept, so paired phones keep working. It only rewrites `config.json` (your profiles, working copies and db are untouched). On Steam, add `--reconfigure` to the non-Steam game's launch options for a one-off, then remove it. Without the flag the only way to re-trigger setup was hand-deleting `config.json`.
 
 ## Steam Big Picture integration
 

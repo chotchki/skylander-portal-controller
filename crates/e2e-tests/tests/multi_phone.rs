@@ -14,9 +14,13 @@ use fantoccini::Locator;
 use serde_json::json;
 
 use skylander_e2e_tests::{
-    Phone, TestServer, clear_eviction_cooldown, inject_load_outcomes, inject_profile,
-    launch_giants, set_session_profile, unlock_default_profile, unlock_session,
+    Phone, TestServer, boots, clear_eviction_cooldown, inject_load_outcomes, inject_profile,
+    launch_giants, set_boot_gate, set_phone_link, set_session_profile, unlock_default_profile,
+    unlock_session,
 };
+
+/// Covers the phone's backoff, which tops out at 8 s between tries.
+const BACK: Duration = Duration::from_secs(30);
 
 /// Helper: open a fresh Phone against the given server.
 async fn new_phone(server: &TestServer) -> Phone {
@@ -571,5 +575,497 @@ async fn disconnect_ghosts_session_keeps_slots() {
         );
     }
 
+    p2.close().await.unwrap();
+}
+
+// ---- AX.92: a phone coming back gets its own seat ------------------------
+
+/// Two signed-in phones; the second stops hearing its socket without closing
+/// it (a phone that slept or changed networks) and reconnects. It gets its own
+/// seat back with no PIN, and the first, the oldest, is left alone.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn a_phone_that_went_silent_comes_back_to_its_own_seat() {
+    let server = TestServer::spawn().expect("spawn");
+    let ash = inject_profile(&server.url, "Ash", "1111", "#ff0000")
+        .await
+        .unwrap();
+    let sam = inject_profile(&server.url, "Sam", "2222", "#00ff00")
+        .await
+        .unwrap();
+    launch_giants(&server.url).await.unwrap();
+
+    let sibling = new_phone(&server).await;
+    let sibling_seat = wait_for_session_id(&sibling).await;
+    set_session_profile(&server.url, sibling_seat, &ash)
+        .await
+        .unwrap();
+    let sleeper = new_phone(&server).await;
+    let seat = wait_for_session_id(&sleeper).await;
+    set_session_profile(&server.url, seat, &sam).await.unwrap();
+    for phone in [&sibling, &sleeper] {
+        phone.wait_for_portal(BACK).await.unwrap();
+    }
+
+    // Only a socket the page opens from here on can be got hold of, so have it
+    // open one.
+    sleeper
+        .client
+        .execute(
+            "window.__sockets = [];
+             window.WebSocket = class extends WebSocket {
+                 constructor(url) { super(url); window.__sockets.push(this); }
+             };",
+            vec![],
+        )
+        .await
+        .unwrap();
+    set_phone_link(&server.url, false).await.unwrap();
+    sleeper
+        .wait_for(Locator::Css(".status-dot[aria-label=disconnected]"), BACK)
+        .await
+        .expect("the phone never noticed the drop");
+    set_phone_link(&server.url, true).await.unwrap();
+    for phone in [&sleeper, &sibling] {
+        phone
+            .wait_for(Locator::Css(".status-dot[aria-label=connected]"), BACK)
+            .await
+            .unwrap();
+    }
+    assert_eq!(wait_for_session_id(&sleeper).await, seat);
+
+    // The page is told its socket closed and the server is not, then or when
+    // the page shuts it.
+    let before = socket_count(&sleeper).await;
+    sleeper
+        .client
+        .execute(
+            "const s = window.__sockets.at(-1);
+             const closed = s.onclose;
+             s.onopen = s.onmessage = s.onclose = s.onerror = null;
+             s.close = () => {};
+             closed.call(s, new CloseEvent('close', { code: 1006 }));",
+            vec![],
+        )
+        .await
+        .unwrap();
+    sleeper
+        .wait_until(BACK, || async {
+            socket_count(&sleeper).await > before
+                && sleeper
+                    .client
+                    .find(Locator::Css(".status-dot[aria-label=connected]"))
+                    .await
+                    .is_ok()
+        })
+        .await
+        .expect("never reconnected");
+    // Long enough for an eviction or a lock to show.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    assert_eq!(wait_for_session_id(&sleeper).await, seat);
+    assert!(
+        sleeper
+            .client
+            .find(Locator::Css(".portal-p4"))
+            .await
+            .is_ok(),
+        "asked to sign in again"
+    );
+    assert!(
+        sibling
+            .client
+            .find(Locator::Css(".takeover-void"))
+            .await
+            .is_err(),
+        "the sibling was taken over"
+    );
+
+    sibling.close().await.unwrap();
+    sleeper.close().await.unwrap();
+}
+
+/// A second tab of the same browser takes the first one's seat, not a second
+/// one. The first says so and stays closed, or the two would trade the seat.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn a_second_tab_takes_the_seat_and_the_first_stays_out() {
+    let server = TestServer::spawn().expect("spawn");
+    unlock_default_profile(&server.url).await.unwrap();
+    launch_giants(&server.url).await.unwrap();
+    let phone = new_phone(&server).await;
+    let seat = wait_for_session_id(&phone).await;
+    phone.wait_for_portal(BACK).await.unwrap();
+    phone
+        .client
+        .execute(
+            "window.__sockets = [];
+             window.WebSocket = class extends WebSocket {
+                 constructor(url) { super(url); window.__sockets.push(this); }
+             };",
+            vec![],
+        )
+        .await
+        .unwrap();
+
+    let first_tab = phone.client.window().await.unwrap();
+    let second_tab = phone.client.new_window(true).await.unwrap().handle;
+    phone
+        .client
+        .switch_to_window(second_tab.clone())
+        .await
+        .unwrap();
+    phone
+        .client
+        .goto(&server.phone_url().await.unwrap())
+        .await
+        .unwrap();
+    phone.wait_for_portal(BACK).await.expect("no PIN asked");
+    assert_eq!(wait_for_session_id(&phone).await, seat);
+
+    phone.client.switch_to_window(first_tab).await.unwrap();
+    phone
+        .wait_for(Locator::Css(".takeover-void"), BACK)
+        .await
+        .expect("the first tab never heard");
+    // Past the first rungs of the backoff.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(socket_count(&phone).await, 0, "the first tab reconnected");
+    phone.client.switch_to_window(second_tab).await.unwrap();
+    assert!(
+        phone
+            .client
+            .find(Locator::Css(".takeover-void"))
+            .await
+            .is_err(),
+        "the seat went back"
+    );
+
+    phone.close().await.unwrap();
+}
+
+/// TRY AGAIN tapped while a try is still in flight, as on a phone whose Wi-Fi
+/// is slow to wake. Both sockets carry the same token, and the page must not
+/// take its own seat from itself and show Kaos.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn try_again_during_a_try_is_not_a_takeover() {
+    let server = TestServer::spawn().expect("spawn");
+    unlock_default_profile(&server.url).await.unwrap();
+    launch_giants(&server.url).await.unwrap();
+    let phone = new_phone(&server).await;
+    let seat = wait_for_session_id(&phone).await;
+    phone.wait_for_portal(BACK).await.unwrap();
+
+    set_phone_link(&server.url, false).await.unwrap();
+    let try_again = Locator::Css(".conn-lost-retry-btn");
+    phone.wait_for(try_again, BACK).await.expect("TRY AGAIN");
+    // From here a socket reaches the server only when the test lets it.
+    phone
+        .client
+        .execute(
+            "const Real = window.WebSocket;
+             window.__sockets = [];
+             window.WebSocket = class {
+                 constructor(url) { this.url = url; window.__sockets.push(this); }
+                 close() { this.shut = true; this.real?.close(); }
+                 connect() {
+                     if (this.shut) return;
+                     this.real = new Real(this.url);
+                     for (const on of ['onopen', 'onmessage', 'onclose', 'onerror'])
+                         this.real[on] = e => this[on]?.(e);
+                 }
+             };",
+            vec![],
+        )
+        .await
+        .unwrap();
+    let tries = |n| {
+        let phone = &phone;
+        async move {
+            phone
+                .wait_until(BACK, || async { socket_count(phone).await == n })
+                .await
+                .unwrap_or_else(|e| panic!("never made try {n}: {e}"));
+        }
+    };
+    tries(1).await;
+    phone
+        .client
+        .find(try_again)
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    tries(2).await;
+
+    set_phone_link(&server.url, true).await.unwrap();
+    // In order, the second once the first has been answered.
+    phone
+        .client
+        .execute_async(
+            "const done = arguments[0];
+             const [first, second] = window.__sockets;
+             first.connect();
+             if (!first.real) { second.connect(); return done(); }
+             first.real.addEventListener('message', () => {
+                 second.connect(); done();
+             }, { once: true });",
+            vec![],
+        )
+        .await
+        .unwrap();
+    phone
+        .wait_for(Locator::Css(".status-dot[aria-label=connected]"), BACK)
+        .await
+        .expect("never reconnected");
+    // Long enough for a takeover, or its close, to show.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    assert!(
+        phone
+            .client
+            .find(Locator::Css(".takeover-void"))
+            .await
+            .is_err(),
+        "the page took its own seat over"
+    );
+    phone
+        .client
+        .find(Locator::Css(".status-dot[aria-label=connected]"))
+        .await
+        .expect("the earlier try's close reads as the page's own");
+    phone
+        .client
+        .find(Locator::Css(".portal-p4"))
+        .await
+        .expect("asked to sign in again");
+    assert_eq!(wait_for_session_id(&phone).await, seat);
+
+    phone.close().await.unwrap();
+}
+
+async fn socket_count(phone: &Phone) -> u64 {
+    phone
+        .client
+        .execute("return window.__sockets.length;", vec![])
+        .await
+        .unwrap()
+        .as_u64()
+        .unwrap()
+}
+
+// ---- AX.120 two phones picking a game at once ----------------------------
+
+const GIANTS: &str = ".game-card--giants";
+const TRAP: &str = ".game-card--trap";
+
+/// Two signed-in phones on the game picker, and the next boot held.
+async fn two_on_the_picker(server: &TestServer) -> (Phone, Phone) {
+    unlock_default_profile(&server.url).await.unwrap();
+    let p1 = new_phone(server).await;
+    wait_for_session_id(&p1).await;
+    unlock_default_profile(&server.url).await.unwrap();
+    let p2 = new_phone(server).await;
+    wait_for_session_id(&p2).await;
+    for p in [&p1, &p2] {
+        p.wait_for(Locator::Css(GIANTS), BACK)
+            .await
+            .expect("picker");
+    }
+    set_boot_gate(&server.url, true, false).await.unwrap();
+    (p1, p2)
+}
+
+/// Notes what the phone's next `/api/launch` is answered, and with a status
+/// given answers it that instead of the server.
+async fn watch_launch(phone: &Phone, answer: Option<u16>) {
+    let script = "const [answer] = arguments; const real = window.fetch; \
+        window.__launch = null; \
+        window.fetch = (req, ...rest) => { \
+            if (!req.url.includes('/api/launch')) return real.call(window, req, ...rest); \
+            const reply = answer ? Promise.resolve(new Response('', { status: answer })) \
+                : real.call(window, req, ...rest); \
+            return reply.then(r => { window.__launch = r.status; return r; }); \
+        };";
+    phone
+        .client
+        .execute(script, vec![json!(answer)])
+        .await
+        .expect("watch /api/launch");
+}
+
+async fn launch_reply(phone: &Phone) -> Option<u64> {
+    phone
+        .client
+        .execute("return window.__launch;", vec![])
+        .await
+        .ok()
+        .and_then(|v| v.as_u64())
+}
+
+async fn tap_card(phone: &Phone, card: &str) {
+    let el = phone.wait_for(Locator::Css(card), BACK).await.expect(card);
+    el.click().await.expect("tap");
+}
+
+async fn toasts(phone: &Phone, css: &str) -> Vec<String> {
+    let script = "return [...document.querySelectorAll(arguments[0])].map(e => e.textContent);";
+    let found = phone
+        .client
+        .execute(script, vec![json!(css)])
+        .await
+        .expect("toasts");
+    serde_json::from_value(found).expect("strings")
+}
+
+async fn wait_for_boots(server: &TestServer, phone: &Phone, n: u64) {
+    phone
+        .wait_until(BACK, || async {
+            boots(&server.url).await.is_ok_and(|b| b == n)
+        })
+        .await
+        .expect("the boot never arrived");
+}
+
+async fn wait_for_reply(phone: &Phone) -> u64 {
+    phone
+        .wait_until(BACK, || async { launch_reply(phone).await.is_some() })
+        .await
+        .expect("the launch was never answered");
+    // Time for the phone to say something about it.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    launch_reply(phone).await.expect("reply")
+}
+
+const NONE: Vec<String> = Vec::new();
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn two_phones_picking_a_game_at_once_boot_it_once() {
+    let server = TestServer::spawn().expect("spawn");
+    let (p1, p2) = two_on_the_picker(&server).await;
+    watch_launch(&p1, None).await;
+    watch_launch(&p2, None).await;
+
+    tokio::join!(tap_card(&p1, GIANTS), tap_card(&p2, GIANTS));
+    // One boot is held, so the only answer there can be is the refusal.
+    p1.wait_until(BACK, || async {
+        launch_reply(&p1).await.is_some() || launch_reply(&p2).await.is_some()
+    })
+    .await
+    .expect("neither was answered");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let replies = (launch_reply(&p1).await, launch_reply(&p2).await);
+    assert!(
+        matches!(replies, (Some(409), None) | (None, Some(409))),
+        "{replies:?}"
+    );
+    for p in [&p1, &p2] {
+        assert_eq!(toasts(p, ".toast-error").await, NONE);
+        assert_eq!(toasts(p, ".toast-info").await, NONE, "the same game");
+    }
+    let refused = if replies.0.is_some() { &p1 } else { &p2 };
+    refused
+        .wait_for(Locator::Css(".game-card--giants.starting"), BACK)
+        .await
+        .expect("the refused phone shows nothing loading");
+
+    set_boot_gate(&server.url, false, false).await.unwrap();
+    for p in [&p1, &p2] {
+        p.wait_for_portal(BACK).await.expect("portal");
+        assert_eq!(toasts(p, ".toast-error").await, NONE);
+    }
+    assert_eq!(boots(&server.url).await.unwrap(), 1);
+
+    p1.close().await.unwrap();
+    p2.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn a_second_phone_picking_another_game_learns_which_is_starting() {
+    let server = TestServer::spawn().expect("spawn");
+    let (p1, p2) = two_on_the_picker(&server).await;
+    tap_card(&p1, GIANTS).await;
+    wait_for_boots(&server, &p1, 1).await;
+
+    watch_launch(&p2, None).await;
+    tap_card(&p2, TRAP).await;
+    assert_eq!(wait_for_reply(&p2).await, 409);
+    assert_eq!(toasts(&p2, ".toast-error").await, NONE);
+    let told = toasts(&p2, ".toast-info .toast-msg").await;
+    assert_eq!(told, vec!["Skylanders: Giants is starting".to_string()]);
+    p2.wait_for(Locator::Css(".game-card--giants.starting"), BACK)
+        .await
+        .expect("Giants isn't marked");
+
+    set_boot_gate(&server.url, false, false).await.unwrap();
+    for p in [&p1, &p2] {
+        p.wait_for_portal(BACK).await.expect("portal");
+    }
+    assert_eq!(boots(&server.url).await.unwrap(), 1);
+
+    p1.close().await.unwrap();
+    p2.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn a_boot_that_fails_is_the_asking_phones_error_and_frees_the_other() {
+    let server = TestServer::spawn().expect("spawn");
+    let (p1, p2) = two_on_the_picker(&server).await;
+    tap_card(&p1, GIANTS).await;
+    wait_for_boots(&server, &p1, 1).await;
+    watch_launch(&p2, None).await;
+    tap_card(&p2, GIANTS).await;
+    assert_eq!(wait_for_reply(&p2).await, 409);
+
+    set_boot_gate(&server.url, false, true).await.unwrap();
+    p1.wait_until(BACK, || async {
+        toasts(&p1, ".toast-error")
+            .await
+            .iter()
+            .any(|t| t.contains("Skylanders: Giants didn't start. Try again."))
+    })
+    .await
+    .expect("the failure never reached the phone that asked");
+    p2.wait_until(BACK, || async {
+        p2.client
+            .find_all(Locator::Css(".game-card.starting"))
+            .await
+            .is_ok_and(|c| c.is_empty())
+    })
+    .await
+    .expect("the other phone still shows it loading");
+    assert_eq!(toasts(&p2, ".toast-error").await, NONE);
+
+    set_boot_gate(&server.url, false, false).await.unwrap();
+    tap_card(&p2, GIANTS).await;
+    for p in [&p1, &p2] {
+        p.wait_for_portal(BACK).await.expect("portal");
+    }
+
+    p1.close().await.unwrap();
+    p2.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn a_refusal_that_is_no_game_starting_is_still_an_error() {
+    let server = TestServer::spawn().expect("spawn");
+    let (p1, p2) = two_on_the_picker(&server).await;
+    set_boot_gate(&server.url, false, false).await.unwrap();
+    watch_launch(&p1, Some(409)).await;
+    tap_card(&p1, GIANTS).await;
+    assert_eq!(wait_for_reply(&p1).await, 409);
+    assert!(
+        toasts(&p1, ".toast-error .toast-msg")
+            .await
+            .contains(&"Launch failed: HTTP 409".to_string())
+    );
+
+    p1.close().await.unwrap();
     p2.close().await.unwrap();
 }

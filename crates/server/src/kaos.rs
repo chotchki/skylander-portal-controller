@@ -13,8 +13,11 @@ use std::time::Duration;
 
 use rand_core::RngCore;
 use skylander_core::{
-    Event, Figure, FigureId, GameOfOrigin, SLOT_COUNT, SlotIndex, SlotState, compat::is_compatible,
+    Category, Event, Figure, FigureId, GameOfOrigin, SLOT_COUNT, SlotIndex, SlotState,
+    compat::is_compatible,
 };
+
+use crate::state::figure_by_id;
 
 /// One chosen swap: pull `old_figure_id` out of `slot` and push
 /// `new_figure_id` in its place. Emitted by [`select_swap`] and fed
@@ -49,6 +52,7 @@ pub fn select_swap<R: RngCore>(
     current_game: GameOfOrigin,
     portal: &[SlotState; SLOT_COUNT],
     figures: &[Figure],
+    blanks: &[Category],
     profile_id: &str,
     rng: &mut R,
 ) -> Option<KaosSwap> {
@@ -92,6 +96,15 @@ pub fn select_swap<R: RngCore>(
     let pool: Vec<&Figure> = figures
         .iter()
         .filter(|f| {
+            // A pair's other toy isn't offered: the swap loads by id, so it
+            // would place the one the filters below never saw.
+            if !figure_by_id(figures, &f.id).is_some_and(|open| std::ptr::eq(open, *f)) {
+                return false;
+            }
+            // Nor one with no file to start from: the swap would fail.
+            if !f.in_pack && !blanks.contains(&f.category) {
+                return false;
+            }
             if f.id == old_fid {
                 return false;
             }
@@ -180,8 +193,7 @@ pub fn build_taunt_event(swap: &KaosSwap, taunt: &str, profile_id: &str) -> Even
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skylander_core::{Category, Element, Figure, FigureId, GameOfOrigin, SlotIndex, SlotState};
-    use std::path::PathBuf;
+    use skylander_core::{Element, Figure, FigureId, GameOfOrigin, SlotIndex, SlotState};
 
     fn fig(id: &str, game: GameOfOrigin, category: Category) -> Figure {
         Figure {
@@ -193,9 +205,9 @@ mod tests {
             element: Some(Element::Fire),
             category,
             vehicle_terrain: None,
-            sky_path: PathBuf::from(format!("/fake/{id}.sky")),
-            element_icon_path: None,
-            tag_identity: None,
+            toy_id: 0,
+            variant: skylander_core::TagVariant::new(0),
+            in_pack: true,
         }
     }
 
@@ -264,6 +276,7 @@ mod tests {
             GameOfOrigin::Imaginators,
             &portal,
             &figures,
+            &[],
             "alice",
             &mut rng,
         );
@@ -286,6 +299,7 @@ mod tests {
             GameOfOrigin::SpyrosAdventure,
             &portal,
             &figures,
+            &[],
             "alice",
             &mut rng,
         );
@@ -309,6 +323,7 @@ mod tests {
             GameOfOrigin::Superchargers,
             &portal,
             &figures,
+            &[],
             "alice",
             &mut rng,
         )
@@ -336,6 +351,7 @@ mod tests {
             GameOfOrigin::Imaginators,
             &portal,
             &figures,
+            &[],
             "alice",
             &mut rng,
         )
@@ -369,6 +385,7 @@ mod tests {
                 GameOfOrigin::Imaginators,
                 &portal,
                 &figures,
+                &[],
                 "alice",
                 &mut rng,
             )
@@ -401,6 +418,7 @@ mod tests {
             GameOfOrigin::Imaginators,
             &portal,
             &figures,
+            &[],
             "alice",
             &mut rng,
         );
@@ -425,8 +443,15 @@ mod tests {
             ),
         ];
         let mut rng = seeded_rng();
-        let swap = select_swap(GameOfOrigin::Giants, &portal, &figures, "alice", &mut rng)
-            .expect("wham-shell is available");
+        let swap = select_swap(
+            GameOfOrigin::Giants,
+            &portal,
+            &figures,
+            &[],
+            "alice",
+            &mut rng,
+        )
+        .expect("wham-shell is available");
         // Only wham-shell is eligible: eruptor is on the portal (even
         // though bob placed it), spyro is the swap target.
         assert_eq!(swap.new_figure_id, FigureId::new("wham-shell"));
@@ -500,5 +525,56 @@ mod tests {
             seen.len() >= 2,
             "100 picks should have rotated through >=2 taunts",
         );
+    }
+
+    // Two toys can share an id, and the id opens the later one. A pool holding
+    // the earlier would pass the game filter for a toy that is never placed.
+    #[test]
+    fn a_shared_id_is_judged_by_the_toy_it_opens() {
+        let portal = {
+            let mut p: [SlotState; SLOT_COUNT] = std::array::from_fn(|_| SlotState::Empty);
+            p[0] = SlotState::Loaded {
+                figure_id: Some(FigureId::new("old")),
+                display_name: "old".into(),
+                placed_by: Some("alice".into()),
+            };
+            p
+        };
+        let figures = vec![
+            fig("pair", GameOfOrigin::SwapForce, Category::Figure),
+            fig("pair", GameOfOrigin::TrapTeam, Category::Figure),
+        ];
+        let mut rng = rand_core::OsRng;
+        let pick = |game, rng: &mut rand_core::OsRng| {
+            select_swap(game, &portal, &figures, &[], "alice", rng)
+        };
+        assert!(pick(GameOfOrigin::SwapForce, &mut rng).is_none());
+        assert!(pick(GameOfOrigin::TrapTeam, &mut rng).is_some());
+    }
+
+    #[test]
+    fn a_figure_with_no_file_to_start_from_is_not_offered() {
+        let mut portal: [SlotState; SLOT_COUNT] = std::array::from_fn(|_| SlotState::Empty);
+        portal[0] = SlotState::Loaded {
+            figure_id: Some(FigureId::new("old")),
+            display_name: "old".into(),
+            placed_by: Some("alice".into()),
+        };
+        let figures = vec![Figure {
+            in_pack: false,
+            ..fig("new", GameOfOrigin::Giants, Category::Figure)
+        }];
+        let pick = |kinds: &[Category]| {
+            select_swap(
+                GameOfOrigin::Giants,
+                &portal,
+                &figures,
+                kinds,
+                "alice",
+                &mut rand_core::OsRng,
+            )
+        };
+        assert!(pick(&[]).is_none());
+        assert!(pick(&[Category::Figure]).is_some());
     }
 }

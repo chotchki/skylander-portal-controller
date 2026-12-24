@@ -55,7 +55,16 @@ pub enum Event {
     /// the phone should reset its in-memory UI state (which profile
     /// is unlocked, current screen, etc.) since the server has no
     /// record of any of it.
-    Welcome { session_id: u64, boot_id: u64 },
+    ///
+    /// `token` is this session's secret. The phone sends it back as
+    /// `/ws?token=` to take the session's place on a new socket. Only
+    /// ever written to the session's own socket, never broadcast.
+    Welcome {
+        session_id: u64,
+        boot_id: u64,
+        #[serde(default)]
+        token: String,
+    },
     /// Full snapshot of all 8 slots. Sent on connect and after `RefreshPortal`.
     PortalSnapshot { slots: [SlotState; SLOT_COUNT] },
     /// One slot changed state.
@@ -117,6 +126,10 @@ pub enum Event {
     /// phones show a "configuring on the TV…" overlay and dismiss it on the
     /// matching `open: false`. Broadcast to all sessions.
     Rpcs3SettingsChanged { open: bool },
+    /// Whether the RPCS3 folder the server is set up with is missing (a drive
+    /// not plugged in, an install that moved). Standing state: sent on connect
+    /// and on a resync, and broadcast when it changes. Never the path.
+    Rpcs3FolderChanged { missing: bool },
     /// Kaos mid-game swap (PLAN 8.2b.4). The server timer picked a
     /// compatible replacement for one of `profile_id`'s currently-placed
     /// figures and just executed a clear+load pair on `slot`. Phones

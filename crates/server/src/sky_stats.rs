@@ -1,17 +1,10 @@
 //! Per-figure `.sky` stats endpoint. Feature-gated behind `sky-stats` so
 //! release builds can opt out while the parser's decrypt path matures.
 //!
-//! Path layout mirrors PLAN 3.11's working-copy convention:
-//!
-//! * dev builds (`dev-tools`): `./dev-data/working/<profile_id>/<figure_id>.sky`
-//! * release: `%APPDATA%/skylander-portal-controller/working/<profile_id>/<figure_id>.sky`
-//!
-//! 3.11 hasn't landed the copy-on-first-use machinery yet; until it does,
-//! this endpoint 404s on figures the user hasn't loaded through the portal
-//! with that profile. That's fine — the endpoint is dark until the phone UI
-//! wires it up in Phase 5.
+//! Reads the file placing the figure would use
+//! ([`working_copies::copy_path`]); 404 for a figure this profile has no file
+//! for yet.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, State};
@@ -19,10 +12,13 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::NaiveDateTime;
 use serde::Serialize;
+use skylander_core::FigureId;
 use skylander_sky_parser::{FigureKind, HatId, SkyFigureStats, SkyGeneration, VariantInfo, parse};
 use tracing::{debug, warn};
 
+use crate::http::{CurrentSession, own_profile};
 use crate::state::AppState;
+use crate::working_copies;
 
 /// Public JSON shape — same as [`SkyFigureStats`] minus `raw_blocks`, which
 /// exists for debug tooling only and would bloat every response with 1 KiB of
@@ -95,50 +91,27 @@ impl From<SkyFigureStats> for PublicSkyStats {
     }
 }
 
-/// Resolve the working-copy root — matches PLAN 3.11's path contract so when
-/// that phase lands, no call sites need to move. A release build without
-/// `APPDATA` set returns an error rather than falling back to CWD (we never
-/// want to touch unexpected locations).
-pub fn working_root() -> std::io::Result<PathBuf> {
-    #[cfg(feature = "dev-tools")]
-    {
-        Ok(PathBuf::from("dev-data").join("working"))
-    }
-    #[cfg(not(feature = "dev-tools"))]
-    {
-        let base = std::env::var_os("APPDATA")
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "APPDATA not set"))?;
-        Ok(PathBuf::from(base)
-            .join("skylander-portal-controller")
-            .join("working"))
-    }
-}
-
-/// Compose the working-copy path for a `(profile_id, figure_id)` pair.
-/// Inputs are validated to not contain path separators — untrusted ids must
-/// never escape the `working/` root.
-pub fn working_copy_path(profile_id: &str, figure_id: &str) -> Result<PathBuf, &'static str> {
-    if profile_id.is_empty()
-        || figure_id.is_empty()
-        || profile_id.contains(['/', '\\', '.'])
-        || figure_id.contains(['/', '\\', '.'])
-    {
-        return Err("id contains illegal characters");
-    }
-    let root = working_root().map_err(|_| "cannot resolve working root")?;
-    Ok(root.join(profile_id).join(format!("{figure_id}.sky")))
-}
-
-/// GET /api/profiles/:profile_id/figures/:figure_id/stats
+/// GET /api/profiles/:profile_id/figures/:figure_id/stats, for the calling
+/// session's own unlocked profile.
 pub async fn get_figure_stats(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     AxumPath((profile_id, figure_id)): AxumPath<(String, String)>,
+    CurrentSession(sid): CurrentSession,
 ) -> Response {
-    let path = match working_copy_path(&profile_id, &figure_id) {
+    let holder = match own_profile(&state, sid, &profile_id).await {
+        Ok(h) => h,
+        Err(refusal) => return refusal,
+    };
+    let Some(figure) = state.lookup_figure(&FigureId(figure_id)) else {
+        return (StatusCode::NOT_FOUND, "figure not in catalog").into_response();
+    };
+    // The file placing and STATS' edit use.
+    let path = match working_copies::copy_path(&state.library, &holder, figure) {
         Ok(p) => p,
-        Err(msg) => {
-            warn!(%profile_id, %figure_id, "rejecting stats lookup: {msg}");
-            return (StatusCode::BAD_REQUEST, msg).into_response();
+        Err(e) => {
+            let figure = figure.canonical_name.clone();
+            let doing = crate::phone_words::Failed::SetUp { figure };
+            return crate::http::no_copy(e.into(), doing);
         }
     };
 
@@ -161,30 +134,10 @@ pub async fn get_figure_stats(
     match parse(&bytes) {
         Ok(stats) => axum::Json(PublicSkyStats::from(stats)).into_response(),
         Err(e) => {
-            warn!(path = %path.display(), error = %e, "sky parse failed");
-            (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response()
+            warn!(path = %path.display(), "sky parse failed");
+            let figure = figure.canonical_name.clone();
+            let doing = crate::phone_words::Failed::ReadSave { figure };
+            crate::phone_words::reply(StatusCode::UNPROCESSABLE_ENTITY, &doing, &e)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn path_rejects_separators() {
-        assert!(working_copy_path("../etc", "x").is_err());
-        assert!(working_copy_path("a", "b/c").is_err());
-        assert!(working_copy_path("a\\b", "c").is_err());
-        assert!(working_copy_path("", "c").is_err());
-        assert!(working_copy_path("a", "").is_err());
-    }
-
-    #[test]
-    fn path_accepts_plain_ids() {
-        let p = working_copy_path("01JABCDEFG", "deadbeefcafef00d").unwrap();
-        let s = p.to_string_lossy();
-        assert!(s.contains("working"));
-        assert!(s.ends_with("deadbeefcafef00d.sky"));
     }
 }

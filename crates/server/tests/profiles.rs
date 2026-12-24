@@ -633,3 +633,29 @@ async fn ghost_counts_toward_max_sessions_and_can_be_force_evicted() {
         other => panic!("expected AdmittedByEvicting, got {other:?}"),
     }
 }
+
+/// The old socket hears of a takeover even if it wasn't listening yet, and its
+/// end then leaves the session alone.
+#[tokio::test]
+async fn a_replaced_connection_is_told_and_cannot_release() {
+    use futures_util::FutureExt;
+
+    let reg = SessionRegistry::default();
+    let RegistrationOutcome::Admitted(sid) = reg.register().await else {
+        panic!("a free seat");
+    };
+    let session = reg.get(sid).await.expect("session");
+    let old = session.connection;
+    assert!(old.replaced().now_or_never().is_none());
+
+    let (taken, _, new) = reg.take_over(&session.token).await.expect("token");
+    assert_eq!(taken, sid);
+    assert!(old.replaced().now_or_never().is_some());
+    assert!(new.replaced().now_or_never().is_none());
+
+    // No profile: a release by the holder drops the session.
+    reg.release(sid, &old, std::time::Instant::now()).await;
+    assert!(reg.get(sid).await.is_some());
+    reg.release(sid, &new, std::time::Instant::now()).await;
+    assert!(reg.get(sid).await.is_none());
+}

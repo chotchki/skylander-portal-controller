@@ -31,7 +31,7 @@ mod sequencer;
 mod server_error;
 
 use launch_phase::{LaunchPhase, ScreenIntro};
-use sequencer::{CloseTimers, detect_returning_from_game};
+use sequencer::{CloseTimers, retire_loading, returned_from_game};
 
 pub struct LauncherApp {
     clients: Arc<AtomicUsize>,
@@ -890,17 +890,8 @@ impl eframe::App for LauncherApp {
         // computation switches to `ReturnFromGame` for the next
         // ~INTRO_TRANSITION_S, replaying the iris reveal + badge
         // spin-in without the brand intro.
-        if detect_returning_from_game(self.was_in_game, &status_snapshot) {
+        if returned_from_game(&self.status, self.was_in_game, &status_snapshot) {
             self.returning_from_game_at = Some(now);
-            // Defensive: if a fast quit sequence skipped the in-game
-            // render's `loading_game = None` clear (e.g. game
-            // launched + quit before the close animation completed),
-            // belt-and-suspenders clear it here so the launcher
-            // doesn't return to Main with a stale LOADING badge
-            // pinned over the QR (Chris 2026-05-04).
-            if let Ok(mut st) = self.status.lock() {
-                st.loading_game = None;
-            }
         }
 
         let returning_elapsed_s = self
@@ -1043,14 +1034,7 @@ impl eframe::App for LauncherApp {
                 std::time::Duration::from_millis(250)
             };
             ctx.request_repaint_after(in_game_repaint);
-            // Loading is over — the launch handler intentionally
-            // left `loading_game` set so the LOADING badge persisted
-            // through compile; clear it now that the iris is fully
-            // open over the live game so the next launcher boot
-            // starts clean.
-            if let Ok(mut st) = self.status.lock() {
-                st.loading_game = None;
-            }
+            retire_loading(&self.status);
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
