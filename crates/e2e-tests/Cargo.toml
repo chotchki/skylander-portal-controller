@@ -23,6 +23,12 @@ hex = "0.4"
 tokio-tungstenite = "0.24"
 futures-util = "0.3"
 
+[dev-dependencies]
+# Builds the tiny figure pack a test runs against.
+skylander-core = { path = "../core" }
+skylander-rpcs3-control = { path = "../rpcs3-control" }
+skylander-sky-parser = { path = "../sky-parser" }
+
 # iOS-Simulator-driven tests (PLAN 10.4) link the external `ios-inspect`
 # crate (github.com/chotchki/ios-inspect — de-vendored from tools/ in
 # PLAN 21) as a library, so the harness gets type-safe access to boot /

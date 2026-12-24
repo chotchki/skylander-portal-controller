@@ -1,0 +1,21 @@
+#!/bin/zsh
+# Stands in for the Windows compiler, archiver and linker under win-clippy.sh: it compiles
+# nothing and writes an empty file where an output was asked for, in either spelling (cc's -o,
+# cl's /Fo, lib's and link's /OUT:). Asked to preprocess (-E, which a build script uses to probe
+# the compiler), it hands the file to the Mac's clang with the Windows target and says nothing
+# when that fails.
+out=
+for ((i=1;i<=$#;i++)); do a=${@[i]}
+  case $a in
+    -o|/o) out=${@[i+1]} ;;
+    /Fo*|-Fo*) out=${a#?Fo} ;;
+    /OUT:*|-OUT:*|/out:*|-out:*) out=${a#?????} ;;
+  esac
+done
+if [ "${@[(I)-E]}" -gt 0 ]; then
+  clang=/opt/homebrew/bin/clang; [ -x $clang ] || clang=clang
+  for x in $@; do [ -f "$x" ] && $clang -E --target=x86_64-pc-windows-msvc "$x" 2>/dev/null; done
+  exit 0
+fi
+[ -n "$out" ] && { mkdir -p ${out:h}; : > $out }
+exit 0

@@ -1,6 +1,7 @@
 //! HTTP + WebSocket routes.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -21,8 +22,10 @@ use tracing::{debug, info, warn};
 use skylander_core::InstalledGame;
 
 use crate::firmware::{self, Firmware};
+use crate::holder::{Holder, ProfileId};
+use crate::phone_words::{self, Failed};
 use crate::profiles::{LockoutCheck, MAX_PROFILES, PublicProfile, RegistrationOutcome, SessionId};
-use crate::rpcs3_config::ConfigLayout;
+use crate::rpcs3_config::{ConfigLayout, FOLDER_MISSING_AT_LAUNCH};
 use crate::state::{AppState, Booter, DriverJob};
 
 /// Short git hash (+ `-dirty`) baked in by `build.rs`. Surfaced via
@@ -388,6 +391,16 @@ async fn list_figures(
             .and_then(|g| skylander_core::game_of_origin_from_serial(&g.serial))
     };
 
+    // A figure with no file to start one from is listed with the reason,
+    // unless this holder already has its file.
+    let held = match Holder::of(profile_id.as_deref()) {
+        Some(holder) => crate::working_copies::held_ids(&holder).unwrap_or_else(|e| {
+            warn!("held_ids({holder}): {e:#}");
+            Default::default()
+        }),
+        None => Default::default(),
+    };
+
     // Filter to figures compatible with the running game. When no game
     // is running (current_game is None) we return everything — that's
     // the "browse my collection" view from the join screen. Once a
@@ -398,6 +411,7 @@ async fn list_figures(
     // key, so newer-game figures still showed up under the supported
     // ones in earlier games — which the phone presented as playable.
     let mut figs: Vec<(Option<String>, PublicFigure)> = state
+        .library
         .figures
         .iter()
         .filter(|f| match current_game {
@@ -406,7 +420,13 @@ async fn list_figures(
         })
         .map(|f| {
             let last_used = usage.get(f.id.as_str()).cloned();
-            (last_used, f.to_public())
+            let mut public = f.to_public();
+            if crate::working_copies::fresh_source(&state.library, f).is_err()
+                && !held.contains(f.id.as_str())
+            {
+                public.unavailable = Some(crate::working_copies::unavailable(f));
+            }
+            (last_used, public)
         })
         .collect();
 
@@ -436,9 +456,8 @@ struct ImageQuery {
 /// GET /api/figures/:id/image?size=thumb|hero
 ///
 /// Serves the scraped wiki hero portrait from
-/// `<data_root>/images/<id>/<size>.png`. Falls back to the firmware-pack's
-/// element-symbol PNG when the scrape didn't land a match. Returns 404 only
-/// if neither exists.
+/// `<data_root>/images/<id>/<size>.png`, or 404: the phone draws the figure's
+/// element and name itself. Nothing is read from a pack.
 async fn figure_image(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
@@ -474,22 +493,13 @@ async fn figure_image(
     // `thumb.png` is on disk: serve the thumb. The hero slot is a gitignored
     // ~320px download that the scraper skips on fresh checkouts (thumb is the
     // committed 128×128 and covers the `.detail-hero-image` 128×128 render
-    // size fine). Without this fallback every figure's detail view fell
-    // through to the element-icon, even though 488 figures have real
-    // thumbnails on disk.
+    // size fine). Without this every figure's detail view had no portrait,
+    // though 488 figures have real thumbnails on disk.
     if size == "hero" {
         let thumb = state.data_root.join("images").join(&id).join("thumb.png");
         if let Ok(bytes) = tokio::fs::read(&thumb).await {
             return image_response(bytes);
         }
-    }
-
-    // Fallback: element icon from the firmware pack.
-    if let Some(fig) = state.lookup_figure(&FigureId::new(&id))
-        && let Some(icon_path) = &fig.element_icon_path
-        && let Ok(bytes) = tokio::fs::read(icon_path).await
-    {
-        return image_response(bytes);
     }
 
     (StatusCode::NOT_FOUND, "no image available").into_response()
@@ -609,8 +619,8 @@ fn is_valid_ps3_serial(s: &str) -> bool {
     if s.len() != 9 {
         return false;
     }
-    let prefix = &s[..4];
-    if !matches!(prefix, "BLUS" | "BLES" | "BCUS" | "BCES") {
+    // `get`: a slice panics when byte 4 falls inside a character.
+    if !matches!(s.get(..4), Some("BLUS" | "BLES" | "BCUS" | "BCES")) {
         return false;
     }
     s[4..].chars().all(|c| c.is_ascii_digit())
@@ -654,22 +664,19 @@ async fn load_slot(
     // can still operate the portal while other phones do their own thing.
     let placed_by = state.sessions.profile_of(sid).await;
 
-    // Resolve the actual file path we'll hand to the driver. With a profile
-    // unlocked, route through the per-profile working copy (PLAN 3.11.2)
-    // so progress persists across loads. Without a profile (no session
-    // unlocked yet), fall back to the pack's fresh file — read-only use.
-    let path = match &placed_by {
-        Some(profile_id) => match crate::working_copies::resolve_load_path(profile_id, &figure) {
-            Ok(p) => p,
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("working-copy resolve failed: {e}"),
-                )
-                    .into_response();
-            }
-        },
-        None => figure.sky_path.clone(),
+    // The file the driver gets is always a working copy (PLAN 3.11.2), so
+    // progress persists and the game never writes to the pack. A session with
+    // no profile unlocked plays from a folder of its own.
+    let Some(holder) = Holder::of(placed_by.as_deref()) else {
+        warn!(profile = ?placed_by, "load refused: the session holds no profile id");
+        return refused(StatusCode::FORBIDDEN, NOT_YOUR_PROFILE);
+    };
+    let path = match crate::working_copies::resolve_load_path(&state.library, &holder, &figure) {
+        Ok((path, _)) => path,
+        Err(e) => {
+            let figure = figure.canonical_name.clone();
+            return no_copy(e, Failed::SetUp { figure });
+        }
     };
 
     // Bump figure_usage.last_used_at. Best-effort — we don't fail the load
@@ -752,32 +759,51 @@ async fn reset_slot(
         return (StatusCode::FORBIDDEN, "unlock a profile first").into_response();
     };
 
+    let Some(holder) = ProfileId::parse(&profile_id).map(Holder::Profile) else {
+        warn!(profile = ?profile_id, "reset refused: the session holds no profile id");
+        return refused(StatusCode::FORBIDDEN, NOT_YOUR_PROFILE);
+    };
+
+    // Refused before the slot is touched.
+    let doing = Failed::Reset {
+        figure: figure.canonical_name.clone(),
+    };
+    if let Err(e) = crate::working_copies::reset_source(&state.library, &holder, &figure) {
+        return no_copy(e, doing);
+    }
+
     // Back pressure: reject if the slot is already mid-transition.
     let loading = SlotState::Loading {
         figure_id: Some(figure.id.clone()),
         placed_by: Some(profile_id.clone()),
     };
-    {
+    let before = {
         let mut p = state.portal.lock().await;
         if matches!(p[slot.as_usize()], SlotState::Loading { .. }) {
             return (StatusCode::TOO_MANY_REQUESTS, "slot busy").into_response();
         }
-        p[slot.as_usize()] = loading.clone();
-    }
+        std::mem::replace(&mut p[slot.as_usize()], loading.clone())
+    };
     let _ = state.events.send(skylander_core::Event::SlotChanged {
         slot,
         state: loading,
     });
 
-    // Overwrite the working copy with fresh pack bytes. If this fails the
-    // driver never gets called; surface the error to the phone as a toast.
-    let path = match crate::working_copies::reset_to_fresh(&profile_id, &figure) {
-        Ok(p) => p,
+    // Start the working copy over. If this fails the driver never gets
+    // called: the slot goes back as it was and the phone gets a toast.
+    let path = match crate::working_copies::reset_to_fresh(&state.library, &holder, &figure) {
+        Ok((path, _)) => path,
         Err(e) => {
-            let _ = state.events.send(skylander_core::Event::Error {
-                message: format!("Reset failed: {e}"),
+            state.portal.lock().await[slot.as_usize()] = before.clone();
+            let _ = state.events.send(skylander_core::Event::SlotChanged {
+                slot,
+                state: before,
             });
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            // Every phone saw the slot go to loading and back.
+            if let crate::working_copies::NoCopy::Failed(why) = &e {
+                phone_words::toast(&state.events, &doing, why);
+            }
+            return no_copy(e, doing);
         }
     };
 
@@ -792,6 +818,47 @@ async fn reset_slot(
         return (StatusCode::SERVICE_UNAVAILABLE, "driver channel closed").into_response();
     }
     (StatusCode::ACCEPTED, "queued").into_response()
+}
+
+/// What a phone is told when it names a profile it hasn't unlocked.
+const NOT_YOUR_PROFILE: &str = "Unlock that profile on this phone first.";
+
+/// The folder a route that names a profile may act on: the calling session's
+/// own unlocked profile and no other. A name that is no id is refused before
+/// the session is asked.
+#[cfg(feature = "sky-stats")]
+// The error is the reply itself, sent at once.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn own_profile(
+    state: &AppState,
+    session: SessionId,
+    named: &str,
+) -> Result<Holder, Response> {
+    let Some(id) = ProfileId::parse(named) else {
+        warn!(profile = ?named, "refused: not a profile id");
+        return Err(refused(StatusCode::BAD_REQUEST, NOT_YOUR_PROFILE));
+    };
+    if state.sessions.profile_of(session).await.as_deref() != Some(id.as_str()) {
+        warn!(
+            profile = id.as_str(),
+            "refused: not the caller's unlocked profile"
+        );
+        return Err(refused(StatusCode::FORBIDDEN, NOT_YOUR_PROFILE));
+    }
+    Ok(Holder::Profile(id))
+}
+
+/// The reply for a figure with no file: its sentence, for the phone to show,
+/// or for a failure nothing that names a path.
+pub(crate) fn no_copy(why: crate::working_copies::NoCopy, doing: Failed) -> Response {
+    match why {
+        crate::working_copies::NoCopy::Unavailable(message) => {
+            refused(StatusCode::CONFLICT, message)
+        }
+        crate::working_copies::NoCopy::Failed(e) => {
+            phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &doing, &e)
+        }
+    }
 }
 
 async fn clear_slot(
@@ -863,7 +930,10 @@ impl From<&InstalledGame> for PublicGame {
 }
 
 async fn list_games(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let list: Vec<PublicGame> = state.games.iter().map(PublicGame::from).collect();
+    // A phone's ask is one of the moments the folder and its games.yml are
+    // read; a change also goes to every phone over the socket.
+    state.look_for_rpcs3_folder();
+    let list: Vec<PublicGame> = state.games.list().iter().map(PublicGame::from).collect();
     axum::Json(list)
 }
 
@@ -1099,9 +1169,16 @@ fn starting(game: GameLaunched) -> Response {
     (StatusCode::CONFLICT, axum::Json(game)).into_response()
 }
 
-/// Why a launch can't work before anything is started, as `{"message": …}`
-/// for the phone to show. A boot without firmware leaves the emulator waiting
-/// on a dialog on the TV. The mock driver has no emulator to ask for any.
+/// A refusal in the one shape the phone reads: `{"message": …}`, a sentence for
+/// a person. Never a path or a file name; those go to the log.
+fn refused(status: StatusCode, message: impl Into<String>) -> Response {
+    let body = serde_json::json!({ "message": message.into() });
+    (status, axum::Json(body)).into_response()
+}
+
+/// Why a launch can't work before anything is started. A boot without firmware
+/// leaves the emulator waiting on a dialog on the TV. The mock driver has no
+/// emulator to ask for any.
 fn firmware_refusal(state: &AppState) -> Option<Response> {
     if matches!(state.driver_kind, crate::config::DriverKind::Mock) {
         return None;
@@ -1113,13 +1190,24 @@ fn firmware_refusal(state: &AppState) -> Option<Response> {
                 dir = %state.emulator_dir.display(),
                 "launch refused: no PS3 firmware in RPCS3"
             );
-            let body = serde_json::json!({ "message": firmware::MISSING_AT_LAUNCH });
-            Some((StatusCode::CONFLICT, axum::Json(body)).into_response())
+            Some(refused(StatusCode::CONFLICT, firmware::MISSING_AT_LAUNCH))
         }
         Firmware::Unknown(why) => {
             warn!("couldn't check for PS3 firmware, the emulator decides: {why}");
             None
         }
+    }
+}
+
+/// Runs `work` to its end whatever happens to the request awaiting it. A phone
+/// that locks or loses Wi-Fi drops its request and the handler with it; what
+/// has been claimed and put on the TV must not go with them.
+async fn outlive_request(work: impl Future<Output = Response> + Send + 'static) -> Response {
+    match tokio::spawn(work).await {
+        Ok(response) => response,
+        // A panic goes on as it did in the request. Nothing cancels the task
+        // while a request is here to see it.
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
 }
 
@@ -1130,9 +1218,16 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
             return (StatusCode::BAD_REQUEST, format!("bad launch body: {e}")).into_response();
         }
     };
-    let game = match state.lookup_game(&body.serial) {
-        Some(g) => g.clone(),
-        None => return (StatusCode::NOT_FOUND, "unknown serial").into_response(),
+    // Ahead of the game: a folder that was missing at start left no games.
+    if state.look_for_rpcs3_folder() {
+        warn!(dir = %state.config_dir.display(), "launch refused: the RPCS3 folder is missing");
+        return refused(StatusCode::CONFLICT, FOLDER_MISSING_AT_LAUNCH);
+    }
+    let Some(game) = state.games.find(&body.serial) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            "That game isn't in the list any more.",
+        );
     };
     if let Some(refusal) = firmware_refusal(&state) {
         return refusal;
@@ -1149,17 +1244,16 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     // PLAN 16.9.3: refuse to boot while the settings GUI is open — a second
     // RPCS3 instance would collide on the singleton lockfile + IPC socket.
     if guard.config_gui.as_mut().is_some_and(|p| p.is_alive()) {
-        return (
+        return refused(
             StatusCode::CONFLICT,
-            "close RPCS3 settings before launching a game",
-        )
-            .into_response();
+            "Close RPCS3's settings on the TV's computer first.",
+        );
     }
     // A restart in progress keeps the game it took; so does another launch.
     let Some(claim) = guard.boot.claim(Booter::Launch) else {
         return match guard.boot.booting() {
             Some(game) => starting(game),
-            None => (StatusCode::CONFLICT, "a game is already starting").into_response(),
+            None => refused(StatusCode::CONFLICT, guard.boot.busy_with()),
         };
     };
     claim.boots(GameLaunched {
@@ -1168,6 +1262,18 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     });
     drop(guard);
 
+    // No await between the claim and here, so a dropped request has either
+    // claimed nothing or leaves the launch running.
+    outlive_request(boot_claimed(state, body, game, claim)).await
+}
+
+/// The launch from its claim on: LOADING, the boot, and what follows it.
+async fn boot_claimed(
+    state: Arc<AppState>,
+    body: LaunchBody,
+    game: InstalledGame,
+    claim: crate::state::BootClaim,
+) -> Response {
     info!(
         serial = %body.serial,
         display_name = %game.display_name,
@@ -1207,27 +1313,31 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     // egui-side animations (Chris 2026-04-24). With the mode already
     // matching what RPCS3 wants, the boot stays at one resolution and
     // the launcher's animations survive.
-    match state.profiles.get_display_mode(body.serial.as_str()).await {
-        Ok(Some(mode)) => {
-            let was_set = crate::display_mode::try_set(mode);
-            info!(
-                serial = %body.serial.as_str(),
-                ?mode,
-                was_set,
-                "pre-set display mode from saved per-game preference",
-            );
-        }
-        Ok(None) => {
-            info!(
-                serial = %body.serial.as_str(),
-                "no saved display mode — first launch, will capture after boot",
-            );
-        }
-        Err(e) => {
-            warn!(
-                serial = %body.serial.as_str(),
-                "display mode lookup failed: {e}; proceeding without pre-set",
-            );
+    // Demo boots nothing that changes the mode, so it leaves the TV's alone.
+    let demo = matches!(state.driver_kind, crate::config::DriverKind::Mock);
+    if !demo {
+        match state.profiles.get_display_mode(body.serial.as_str()).await {
+            Ok(Some(mode)) => {
+                let was_set = crate::display_mode::try_set(mode);
+                info!(
+                    serial = %body.serial.as_str(),
+                    ?mode,
+                    was_set,
+                    "pre-set display mode from saved per-game preference",
+                );
+            }
+            Ok(None) => {
+                info!(
+                    serial = %body.serial.as_str(),
+                    "no saved display mode — first launch, will capture after boot",
+                );
+            }
+            Err(e) => {
+                warn!(
+                    serial = %body.serial.as_str(),
+                    "display mode lookup failed: {e}; proceeding without pre-set",
+                );
+            }
         }
     }
 
@@ -1242,40 +1352,48 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     // `cfg(windows)` so a future Mac port with a real driver still
     // gets the lookup. (PLAN 9.7 sibling fix, surfaced 2026-05-04
     // playtest.)
-    let eboot_path = if matches!(state.driver_kind, crate::config::DriverKind::Mock) {
+    let eboot_path = if demo {
         std::path::PathBuf::new()
     } else {
-        let game_dir = match state.games_yml.get(body.serial.as_str()) {
-            Some(d) => d.clone(),
-            None => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    format!(
-                        "{} ({}) isn't in RPCS3's library. \
-                         Re-scan games in RPCS3 and try again.",
-                        game.display_name,
-                        body.serial.as_str(),
-                    ),
-                )
-                    .into_response();
-            }
+        let not_in_library = || {
+            refused(
+                StatusCode::NOT_FOUND,
+                format!(
+                    "{} isn't in RPCS3's library. Add it there, then try again.",
+                    game.display_name
+                ),
+            )
+        };
+        let Some(game_dir) = state.games.dir_of(&body.serial) else {
+            return not_in_library();
         };
         match skylander_rpcs3_control::games_yml::eboot_for(&game_dir) {
             Some(p) => p,
             None => {
-                return (
+                warn!(
+                    serial = %body.serial.as_str(),
+                    dir = %game_dir.display(),
+                    "launch refused: no EBOOT.BIN in the game's folder"
+                );
+                return refused(
                     StatusCode::NOT_FOUND,
                     format!(
-                        "EBOOT.BIN missing for {} at {} — game may be corrupted",
-                        game.display_name,
-                        game_dir.display(),
+                        "The game files for {} are missing. Check it in RPCS3 on the TV's computer.",
+                        game.display_name
                     ),
-                )
-                    .into_response();
+                );
             }
         }
     };
 
+    // The reason goes to the log: it can name files.
+    let did_not_start = |why: String| {
+        warn!(serial = %body.serial.as_str(), "launch failed: {why}");
+        refused(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{} didn't start. Try again.", game.display_name),
+        )
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
     if let Err(e) = state
         .driver_tx
@@ -1290,29 +1408,13 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
         })
         .await
     {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("queue BootDirect: {e}"),
-        )
-            .into_response();
+        return did_not_start(format!("queue BootDirect: {e}"));
     }
     loading_guard.events = None;
     match rx.await {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("direct-boot failed: {e}"),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("BootDirect ack dropped: {e}"),
-            )
-                .into_response();
-        }
+        Ok(Err(e)) => return did_not_start(format!("direct-boot failed: {e:#}")),
+        Err(e) => return did_not_start(format!("BootDirect ack dropped: {e}")),
     }
 
     // BootDirect handler already published current + current_eboot in
@@ -1321,6 +1423,9 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     // disarm the loading guard so the LOADING surface persists across
     // shader-compile (handler closes that out on the in-game transition).
     loading_guard.disarm();
+    if demo {
+        return (StatusCode::ACCEPTED, "launched").into_response();
+    }
 
     // PLAN 4.20.x — capture the display mode after the first
     // skylander hits the portal. Earlier we used `game_playable + 2s`
@@ -1588,8 +1693,7 @@ async fn quit_game(
     // kill RPCS3 underneath the cover. Without this gap RPCS3 dies
     // before the launcher's next frame and the still-rendered
     // transparent in-game panel briefly reveals the desktop.
-    // Held to the end: a crash while this runs is not restarted.
-    let _claim = {
+    let claim = {
         let guard = state.rpcs3.lock().await;
         let claim = guard.boot.claim(Booter::Quit);
         if guard.current.is_none() {
@@ -1629,11 +1733,18 @@ async fn quit_game(
         }
     };
 
+    // As in a launch: claimed, so it finishes without the request.
+    outlive_request(end_game(state, q.switch, claim)).await
+}
+
+/// The quit from its claim on. `_claim` is held to the end: a crash while this
+/// runs is not restarted.
+async fn end_game(state: Arc<AppState>, switch: bool, _claim: crate::state::BootClaim) -> Response {
     // Phase 1: arm cover. switching=true takes precedence over
     // cover_active in back-face selection (gives SWITCHING badge for
     // ?switch=true, RETURNING badge otherwise).
     if let Ok(mut st) = state.launcher_status.lock() {
-        if q.switch {
+        if switch {
             st.switching = true;
         } else {
             st.cover_active = true;
@@ -1776,6 +1887,7 @@ async fn shutdown_launcher(State(state): State<Arc<AppState>>, Signed(_body): Si
 ///   No auto-stop.
 /// - **202** (no-op) if the settings GUI is already open.
 /// - **409** on the mock driver (no real RPCS3 to configure).
+/// - **409** while the RPCS3 folder is missing: the emulator would make it.
 async fn open_rpcs3_settings(
     State(state): State<Arc<AppState>>,
     Signed(_body): Signed,
@@ -1786,6 +1898,10 @@ async fn open_rpcs3_settings(
             "RPCS3 settings aren't available on this platform",
         )
             .into_response();
+    }
+
+    if state.look_for_rpcs3_folder() {
+        return refused(StatusCode::CONFLICT, FOLDER_MISSING_AT_LAUNCH);
     }
 
     // Held until `config_gui` is stored, which is what a launch looks at.
@@ -1823,12 +1939,7 @@ async fn open_rpcs3_settings(
     let proc = match launched {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => {
-            warn!("open RPCS3 settings: launch failed: {e}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("couldn't launch RPCS3: {e}"),
-            )
-                .into_response();
+            return phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &Failed::Settings, &e);
         }
         Err(e) => {
             warn!("open RPCS3 settings: launch task panicked: {e}");
@@ -1945,21 +2056,32 @@ where
 }
 
 /// What every phone shares beyond the portal: the game, the settings screen on
-/// the TV, a crash or recovery still showing. A phone that reconnects or falls
-/// behind has no other way to learn what it missed of these.
+/// the TV, the installed games, a missing RPCS3 folder, a crash or recovery
+/// still showing. A phone that reconnects or falls behind has no other way to
+/// learn what it missed of these.
 async fn send_room_state<S>(sender: &mut S, state: &Arc<AppState>) -> bool
 where
     S: Sink<Message> + Unpin,
 {
     let current = state.rpcs3.lock().await.current.clone();
-    let (open, trouble) = state
+    let (open, missing, trouble) = state
         .launcher_status
         .lock()
-        .map(|st| (st.config_gui_open, st.game_trouble.clone()))
+        .map(|st| {
+            (
+                st.config_gui_open,
+                st.missing_rpcs3_folder.is_some(),
+                st.game_trouble.clone(),
+            )
+        })
         .unwrap_or_default();
+    let games = state.games.list();
     // The game first: on the phone a running game dismisses the crash screen.
     let mut ok = send_event(sender, &Event::GameChanged { current }).await;
     ok &= send_event(sender, &Event::Rpcs3SettingsChanged { open }).await;
+    // The list before the folder, so the line never clears over an old one.
+    ok &= send_event(sender, &Event::GamesChanged { games }).await;
+    ok &= send_event(sender, &Event::Rpcs3FolderChanged { missing }).await;
     if let Some(evt) = trouble {
         ok &= send_event(sender, &evt).await;
     }
@@ -2024,6 +2146,19 @@ async fn link_cut() {
 async fn link_cut() {
     std::future::pending().await
 }
+
+/// How often a socket is pinged. A browser answers a protocol ping by itself,
+/// so the phone needs no code for it. Long enough for a phone on weak Wi-Fi to
+/// get a resent packet through before the next one, and no cost on a LAN with
+/// two sockets.
+pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Pings in a row that nothing came back for before the socket counts as
+/// closed: 30 to 40 s of silence. One lost packet or a late answer never does
+/// it. Erring short costs little while nobody else joins: a ghost's figures
+/// stay on the portal and its token takes the seat back. A third phone that
+/// evicts it clears them.
+pub(crate) const MAX_UNANSWERED_PINGS: u32 = 3;
 
 /// Generic over the socket so the tests can act between two handshake
 /// messages; production only ever passes axum's `WebSocket`.
@@ -2104,11 +2239,7 @@ where
             }
             RegistrationOutcome::RejectedByCooldown { retry_after } => {
                 let secs = retry_after.as_secs_f32().ceil() as u64;
-                let evt = Event::Error {
-                    message: format!(
-                        "Portal is full and a takeover just happened. Try again in {secs}s."
-                    ),
-                };
+                let evt = phone_words::cooling_down(secs);
                 if let Ok(j) = serde_json::to_string(&evt) {
                     let _ = sender.send(Message::Text(j)).await;
                 }
@@ -2177,6 +2308,27 @@ where
         }
     }
 
+    // A phone that goes away without closing (battery, out of range) sends
+    // nothing back, and no send here fails for minutes. Kept apart from the
+    // writer, which may be stuck sending to that very phone.
+    let unanswered = AtomicU32::new(0);
+    let ping_due = tokio::sync::Notify::new();
+    let heartbeat = async {
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
+        // A stalled runtime must not make up for lost ticks in a burst, which
+        // would count pings no phone had time to answer.
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if unanswered.load(Ordering::Relaxed) >= MAX_UNANSWERED_PINGS {
+                break;
+            }
+            unanswered.fetch_add(1, Ordering::Relaxed);
+            ping_due.notify_one();
+        }
+    };
+
     // Writer — forward broadcast events to the socket. No server-side
     // filtering: each client gets every event, and client-side JS filters
     // session-targeted variants (`ProfileChanged`, `TakenOver`) by
@@ -2184,7 +2336,16 @@ where
     // overhead is negligible.
     let writer = async {
         loop {
-            let delivered = match rx.recv().await {
+            let received = tokio::select! {
+                evt = rx.recv() => evt,
+                () = ping_due.notified() => {
+                    if sender.send(Message::Ping(Vec::new())).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let delivered = match received {
                 Ok(evt) => send_event(&mut sender, &evt).await,
                 // Events are gone for good, so say where things stand instead.
                 // What is still queued follows and repeats or predates that,
@@ -2205,12 +2366,13 @@ where
     };
 
     // Reader — no inbound commands yet (REST covers those); just watch
-    // for close.
+    // for close, and hear the pongs. Anything at all means the phone is there.
     let reader = async {
         while let Some(Ok(msg)) = receiver.next().await {
             if matches!(msg, Message::Close(_)) {
                 break;
             }
+            unanswered.store(0, Ordering::Relaxed);
         }
     };
 
@@ -2219,6 +2381,11 @@ where
     let replaced = tokio::select! {
         () = writer => false,
         () = reader => false,
+        // Gone quiet: the same end as a closed socket.
+        () = heartbeat => {
+            info!(session_id = sid.0, "phone stopped answering pings");
+            false
+        }
         () = link_cut() => false,
         () = connection.replaced() => true,
     };
@@ -2261,13 +2428,22 @@ where
 
 // ============================================================ profile routes
 
+/// A profile route's own refusal (a PIN, name or colour it won't take) is a
+/// sentence of ours and the phone's to show; anything else is the database's.
+fn profiles_failed(e: &anyhow::Error) -> Response {
+    match e.downcast_ref::<crate::profiles::Invalid>() {
+        Some(invalid) => refused(StatusCode::BAD_REQUEST, invalid.0),
+        None => phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &Failed::Profiles, e),
+    }
+}
+
 async fn list_profiles(State(state): State<Arc<AppState>>) -> Response {
     match state.profiles.list().await {
         Ok(rows) => {
             let public: Vec<PublicProfile> = rows.iter().map(PublicProfile::from).collect();
             axum::Json(public).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2301,7 +2477,7 @@ async fn create_profile(
                 .into_response();
         }
         Ok(_) => {}
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     }
 
     match state
@@ -2318,7 +2494,7 @@ async fn create_profile(
             })),
         )
             .into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2341,7 +2517,7 @@ async fn delete_profile(
     match state.profiles.delete(&id).await {
         Ok(true) => (StatusCode::OK, "deleted").into_response(),
         Ok(false) => (StatusCode::NOT_FOUND, "no such profile").into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2374,7 +2550,7 @@ async fn unlock_profile(
 
     let ok = match state.profiles.verify_pin(&id, &body.pin).await {
         Ok(v) => v,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     };
 
     if !ok {
@@ -2397,7 +2573,7 @@ async fn unlock_profile(
     let row = match state.profiles.get(&id).await {
         Ok(Some(r)) => r,
         Ok(None) => return (StatusCode::NOT_FOUND, "no such profile").into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     };
 
     // Bind the unlocked profile to this specific WS session. Other phones
@@ -2500,7 +2676,7 @@ async fn clear_resume(
         Ok(()) => (StatusCode::OK, "cleared").into_response(),
         Err(e) => {
             warn!("clear_portal_layout({id}): {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+            profiles_failed(&e)
         }
     }
 }
@@ -2530,7 +2706,7 @@ async fn reset_pin(
     };
     match state.profiles.reset_pin(&id, &body.new_pin).await {
         Ok(()) => (StatusCode::OK, "updated").into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => profiles_failed(&e),
     }
 }
 
@@ -2563,7 +2739,7 @@ async fn set_kaos_enabled(
     match state.profiles.set_kaos_enabled(&id, body.enabled).await {
         Ok(true) => {}
         Ok(false) => return (StatusCode::NOT_FOUND, "unknown profile").into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return profiles_failed(&e),
     };
     // Rebroadcast the updated profile to every session currently
     // holding it unlocked so the kebab toggle reflects the new
@@ -2954,7 +3130,8 @@ async fn fire_kaos_swap_testhook(
     match crate::kaos::select_swap(
         current_game,
         &portal,
-        &state.figures,
+        &state.library.figures,
+        state.library.blanks,
         &body.profile_id,
         &mut rng,
     ) {
@@ -2996,6 +3173,15 @@ async fn fire_takeover_testhook(
         cooldown_remaining_secs: body.cooldown_remaining_secs,
     });
     (StatusCode::OK, "fired").into_response()
+}
+
+/// `games.yml` under `dir`, where this system's emulator reads it.
+#[cfg(test)]
+fn list_giants(dir: &std::path::Path, game: &std::path::Path) {
+    let path = skylander_rpcs3_control::games_yml::games_yml_path(dir, ConfigLayout::HOST);
+    // With no file yet the rule names the system's own.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("BLUS30968: {}\n", game.display())).unwrap();
 }
 
 #[cfg(test)]
@@ -3379,6 +3565,8 @@ mod game_image_tests {
 /// handshake needs), so none of them depends on timing.
 #[cfg(test)]
 mod ws_handshake_tests {
+    use super::list_giants;
+    use crate::rpcs3_folder::GameShelf;
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
@@ -3414,6 +3602,8 @@ mod ws_handshake_tests {
         waker: Option<std::task::Waker>,
         /// The code of the close frame the server sent.
         closed_with: Option<u16>,
+        /// Protocol pings the server sent.
+        pings: u32,
     }
 
     impl Stream for FakeSocket {
@@ -3447,6 +3637,7 @@ mod ws_handshake_tests {
                 Message::Close(Some(frame)) => {
                     self.link.lock().expect("link").closed_with = Some(frame.code);
                 }
+                Message::Ping(_) => self.link.lock().expect("link").pings += 1,
                 _ => {}
             }
             Ok(())
@@ -3574,8 +3765,7 @@ mod ws_handshake_tests {
         let (driver_tx, _) = mpsc::channel(1);
         let (events, _) = broadcast::channel(64);
         Arc::new(AppState {
-            figures: Vec::new(),
-            figure_index: Default::default(),
+            library: Default::default(),
             driver_kind: crate::config::DriverKind::Mock,
             window_mode: Default::default(),
             render_2x: false,
@@ -3584,8 +3774,7 @@ mod ws_handshake_tests {
             events,
             connected_clients: Default::default(),
             launcher_status: Default::default(),
-            games: Vec::new(),
-            games_yml: Default::default(),
+            games: Default::default(),
             rpcs3_exe: Default::default(),
             config_dir: Default::default(),
             emulator_dir: Default::default(),
@@ -3761,6 +3950,122 @@ mod ws_handshake_tests {
         assert_eq!(phone_game(&all), Some(None));
         assert_eq!(phone_settings_open(&all), Some(false));
         assert!(all.iter().any(|e| matches!(e, Event::GameCrashed { .. })));
+    }
+
+    /// The serials of the last list a phone was sent.
+    fn phone_games(events: &[Event]) -> Option<Vec<String>> {
+        last(events, |e| match e {
+            Event::GamesChanged { games } => Some(
+                games
+                    .iter()
+                    .map(|g| g.serial.as_str().to_string())
+                    .collect(),
+            ),
+            _ => None,
+        })
+    }
+
+    fn phone_folder_missing(events: &[Event]) -> Vec<bool> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Rpcs3FolderChanged { missing } => Some(*missing),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn ask_for_the_games(state: &Arc<AppState>) {
+        use tower::ServiceExt;
+        let req = axum::http::Request::get("/api/games")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = router(state.clone(), Default::default())
+            .oneshot(req)
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// Standing state: sent on connect whichever way it stands, sent again only
+    /// when a look finds it changed.
+    #[tokio::test]
+    async fn a_phone_is_told_whether_the_rpcs3_folder_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("rpcs3");
+        let mut state = app_state().await;
+        let s = Arc::get_mut(&mut state).expect("not shared yet");
+        s.driver_kind = crate::config::DriverKind::Ipc;
+        s.config_dir = folder.clone();
+
+        assert!(state.look_for_rpcs3_folder());
+        let mut phone = Phone::connect(&state, |_| {});
+        let mut all = phone.handshake().await.to_vec();
+        all.extend(phone.until_sentinel(&state).await);
+        assert_eq!(phone_folder_missing(&all), [true]);
+
+        // Nothing changed, nothing to say.
+        ask_for_the_games(&state).await;
+        assert_eq!(
+            phone_folder_missing(&phone.until_sentinel(&state).await),
+            [false; 0]
+        );
+
+        std::fs::create_dir(&folder).unwrap();
+        ask_for_the_games(&state).await;
+        assert_eq!(
+            phone_folder_missing(&phone.until_sentinel(&state).await),
+            [false]
+        );
+        assert!(
+            state
+                .launcher_status
+                .lock()
+                .unwrap()
+                .missing_rpcs3_folder
+                .is_none()
+        );
+
+        std::fs::remove_dir_all(&folder).unwrap();
+        ask_for_the_games(&state).await;
+        assert_eq!(
+            phone_folder_missing(&phone.until_sentinel(&state).await),
+            [true]
+        );
+        assert_eq!(
+            state.launcher_status.lock().unwrap().missing_rpcs3_folder,
+            Some(folder)
+        );
+    }
+
+    #[test]
+    fn the_tv_knows_of_a_missing_folder_before_any_phone_asks() {
+        use crate::config::DriverKind;
+        use crate::state::LauncherStatus;
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("rpcs3");
+        let at_start = |driver, folder| LauncherStatus::at_start(driver, folder);
+        assert_eq!(
+            at_start(DriverKind::Ipc, &gone).missing_rpcs3_folder,
+            Some(gone.clone())
+        );
+        assert_eq!(
+            at_start(DriverKind::Ipc, dir.path()).missing_rpcs3_folder,
+            None
+        );
+        assert_eq!(at_start(DriverKind::Mock, &gone).missing_rpcs3_folder, None);
+        assert!(at_start(DriverKind::Ipc, &gone).driver_is_ipc);
+        assert!(!at_start(DriverKind::Mock, &gone).driver_is_ipc);
+    }
+
+    #[tokio::test]
+    async fn demo_mode_has_no_rpcs3_folder_to_miss() {
+        let state = app_state().await;
+        assert!(!state.look_for_rpcs3_folder());
+        let mut phone = Phone::connect(&state, |_| {});
+        let mut all = phone.handshake().await.to_vec();
+        all.extend(phone.until_sentinel(&state).await);
+        assert_eq!(phone_folder_missing(&all), [false]);
     }
 
     #[tokio::test]
@@ -3992,7 +4297,8 @@ mod ws_handshake_tests {
             state.events.clone(),
             state.launcher_status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
+            state.rpcs3_folder(),
             Duration::from_millis(10),
         );
     }
@@ -4001,6 +4307,224 @@ mod ws_handshake_tests {
         open_rpcs3_settings(State(state.clone()), Signed(Default::default()))
             .await
             .status()
+    }
+
+    /// The drive goes mid-game and the emulator dies: the restart starts nothing.
+    #[tokio::test]
+    async fn a_restart_with_the_folder_gone_starts_nothing() {
+        let drive = tempfile::tempdir().unwrap();
+        let folder = drive.path().join("rpcs3");
+        std::fs::create_dir(&folder).unwrap();
+        let mut state = app_state().await;
+        let s = Arc::get_mut(&mut state).expect("not shared yet");
+        s.driver_kind = crate::config::DriverKind::Ipc;
+        s.config_dir = folder.clone();
+        playing_giants(&state).await;
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        let mut events = state.events.subscribe();
+        std::fs::remove_dir(&folder).unwrap();
+        state.launcher_status.lock().expect("status").frozen = true;
+        watch(&state, driver_tx);
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                tokio::select! {
+                    _ = next_job(&mut jobs) => panic!("a restart was started"),
+                    evt = events.recv() => {
+                        if matches!(evt, Ok(Event::GameCrashed { .. })) {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the supervisor never gave up");
+        assert!(std::fs::read_dir(drive.path()).unwrap().next().is_none());
+    }
+
+    /// An app on the real-emulator driver with its folder at `drive/rpcs3`,
+    /// holding Giants' boot file and `games.yml`, and no network keys yet.
+    fn an_rpcs3_folder(drive: &std::path::Path) -> std::path::PathBuf {
+        let folder = drive.join("rpcs3");
+        let game = folder.join("giants");
+        std::fs::create_dir_all(game.join("PS3_GAME/USRDIR")).unwrap();
+        std::fs::write(game.join("PS3_GAME/USRDIR/EBOOT.BIN"), b"stub").unwrap();
+        for file in [crate::firmware::BOOT_FILE, crate::firmware::VERSION_FILE] {
+            let file = folder.join("dev_flash").join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "release:04.8900:\n").unwrap();
+        }
+        list_giants(&folder, &game);
+        folder
+    }
+
+    /// Whether the emulator's config holds the three network keys.
+    fn keys_in(folder: &std::path::Path) -> bool {
+        let path = crate::rpcs3_config::emulator_config_yml(folder, ConfigLayout::HOST);
+        let config = std::fs::read_to_string(path).unwrap_or_default();
+        crate::rpcs3_config::NET_KEYS
+            .iter()
+            .all(|(k, v)| config.contains(&format!("{k}: {v}")))
+    }
+
+    fn set_up_with(state: &mut Arc<AppState>, folder: &std::path::Path) {
+        let s = Arc::get_mut(state).expect("not shared yet");
+        s.driver_kind = crate::config::DriverKind::Ipc;
+        s.config_dir = folder.to_path_buf();
+        s.emulator_dir = folder.to_path_buf();
+    }
+
+    /// The supervisor's next step: a restart's job, or its giving up.
+    async fn restart_or_give_up(
+        jobs: &mut mpsc::Receiver<crate::state::DriverJob>,
+        events: &mut broadcast::Receiver<Event>,
+    ) -> Result<crate::state::DriverJob, String> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                tokio::select! {
+                    job = jobs.recv() => return Ok(job.expect("queue closed")),
+                    evt = events.recv() => {
+                        if let Ok(Event::GameCrashed { message }) = evt {
+                            return Err(message);
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the supervisor stalled")
+    }
+
+    const FOLDER_GONE: &str = "Skylanders: Giants stopped responding. The RPCS3 folder is missing.";
+
+    async fn playing_and_hung(state: &AppState) {
+        playing_giants(state).await;
+        state.rpcs3.lock().await.current = Some(skylander_core::GameLaunched {
+            serial: GameSerial::new("BLUS30968"),
+            display_name: "Skylanders: Giants".into(),
+        });
+        state.launcher_status.lock().expect("status").frozen = true;
+    }
+
+    /// The drive goes between two tries: no third emulator, and no later try.
+    /// A crash after it is back restarts as ever, with the keys in place.
+    #[tokio::test]
+    async fn a_folder_that_goes_between_tries_ends_them_and_the_next_crash_restarts() {
+        let drive = tempfile::tempdir().unwrap();
+        let folder = an_rpcs3_folder(drive.path());
+        let mut state = app_state().await;
+        set_up_with(&mut state, &folder);
+        playing_and_hung(&state).await;
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        let mut events = state.events.subscribe();
+        watch(&state, driver_tx);
+
+        let first = restart_or_give_up(&mut jobs, &mut events).await;
+        std::fs::remove_dir_all(&folder).unwrap();
+        answer(first.expect("a first try"), Err(anyhow::anyhow!("no")));
+        let gave_up = restart_or_give_up(&mut jobs, &mut events).await;
+        assert_eq!(gave_up.err().as_deref(), Some(FOLDER_GONE));
+        assert!(std::fs::read_dir(drive.path()).unwrap().next().is_none());
+        {
+            let st = state.launcher_status.lock().expect("status");
+            assert!(matches!(st.screen, LauncherScreen::Crashed { .. }));
+            assert!(st.loading_game.is_none());
+            assert!(st.missing_rpcs3_folder.is_some());
+        }
+        // Twenty of its ticks: it is done with that crash.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(jobs.try_recv().is_err(), "a later try");
+        assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
+
+        an_rpcs3_folder(drive.path());
+        playing_and_hung(&state).await;
+        let job = restart_or_give_up(&mut jobs, &mut events).await;
+        assert!(keys_in(&folder), "restarting without the keys");
+        answer(job.expect("a restart"), Ok(()));
+    }
+
+    /// A phone whose list is older than the drive's return taps a game: that
+    /// launch is the first look, and the keys are there before its boot.
+    #[tokio::test]
+    async fn a_launch_that_is_first_to_see_the_folder_back_writes_the_keys_first() {
+        let drive = tempfile::tempdir().unwrap();
+        let folder = drive.path().join("rpcs3");
+        let mut state = app_state().await;
+        set_up_with(&mut state, &folder);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        state.rpcs3_folder().start();
+
+        an_rpcs3_folder(drive.path());
+        let launching = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&launching).await });
+        let job = next_job(&mut jobs).await;
+        assert!(keys_in(&folder), "booting without the keys");
+        answer(job, Ok(()));
+        assert_eq!(launch.await.unwrap(), StatusCode::ACCEPTED);
+    }
+
+    /// The whole evening: there, gone, back, gone again mid-game.
+    #[tokio::test]
+    async fn an_evening_of_a_drive_pulled_and_plugged_in() {
+        let drive = tempfile::tempdir().unwrap();
+        let folder = an_rpcs3_folder(drive.path());
+        let mut state = app_state().await;
+        set_up_with(&mut state, &folder);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx.clone();
+        state.rpcs3_folder().start();
+        assert!(keys_in(&folder));
+
+        let mut phone = Phone::connect(&state, |_| {});
+        let mut all = phone.handshake().await.to_vec();
+        all.extend(phone.until_sentinel(&state).await);
+        assert_eq!(phone_games(&all), Some(vec!["BLUS30968".to_string()]));
+
+        // Gone: a launch is refused and nothing is made.
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(launch_giants(&state).await, StatusCode::CONFLICT);
+        assert!(std::fs::read_dir(drive.path()).unwrap().next().is_none());
+        let heard = phone.until_sentinel(&state).await;
+        assert_eq!(phone_folder_missing(&heard), [true]);
+
+        // Back, a fresh copy with no keys: a phone asks, the picker lists it.
+        an_rpcs3_folder(drive.path());
+        ask_for_the_games(&state).await;
+        let heard = phone.until_sentinel(&state).await;
+        assert_eq!(phone_folder_missing(&heard), [false]);
+        assert!(keys_in(&folder));
+
+        let launching = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&launching).await });
+        let job = next_job(&mut jobs).await;
+        assert!(keys_in(&folder), "booting without the keys");
+        {
+            let mut life = state.rpcs3.lock().await;
+            life.current = Some(giants());
+            life.current_eboot = Some("EBOOT.BIN".into());
+        }
+        answer(job, Ok(()));
+        assert_eq!(launch.await.unwrap(), StatusCode::ACCEPTED);
+
+        // Gone mid-game, and the emulator dies.
+        let mut events = state.events.subscribe();
+        std::fs::remove_dir_all(&folder).unwrap();
+        playing_and_hung(&state).await;
+        watch(&state, driver_tx);
+        let gave_up = restart_or_give_up(&mut jobs, &mut events).await;
+        assert_eq!(gave_up.err().as_deref(), Some(FOLDER_GONE));
+        assert!(std::fs::read_dir(drive.path()).unwrap().next().is_none());
+        // A phone that wasn't listening is told the same.
+        let mut late = Phone::connect(&state, |_| {});
+        let mut all = late.handshake().await.to_vec();
+        all.extend(late.until_sentinel(&state).await);
+        assert_eq!(phone_folder_missing(&all), [true]);
+        assert!(
+            all.iter()
+                .any(|e| matches!(e, Event::GameCrashed { message } if message == FOLDER_GONE))
+        );
     }
 
     async fn shutdown(state: &Arc<AppState>) {
@@ -4013,7 +4537,10 @@ mod ws_handshake_tests {
         let mut state = app_state().await;
         // Past the mock's own refusal. There is no emulator to start: getting
         // as far as trying is a 500.
-        Arc::get_mut(&mut state).expect("sole owner").driver_kind = crate::config::DriverKind::Ipc;
+        let inner = Arc::get_mut(&mut state).expect("sole owner");
+        inner.driver_kind = crate::config::DriverKind::Ipc;
+        // A folder that is there, or every try is refused for it.
+        inner.config_dir = std::env::temp_dir();
         for who in [Booter::Recovery, Booter::Launch] {
             let slot = state.rpcs3.lock().await.boot.clone();
             let _held = slot.claim(who).expect("free");
@@ -4145,11 +4672,12 @@ mod ws_handshake_tests {
             );
             let worker = crate::state::spawn_driver_worker(
                 Arc::new(driver),
+                crate::config::DriverKind::Ipc,
                 state.portal.clone(),
                 state.events.clone(),
                 state.profiles.clone(),
                 state.sessions.clone(),
-                Arc::new(Vec::new()),
+                Default::default(),
                 state.rpcs3.clone(),
                 self.exe(),
                 self.dir.path().to_path_buf(),
@@ -4285,8 +4813,9 @@ mod ws_handshake_tests {
             .expect("runtime");
         runtime.block_on(async {
             let mut state = app_state().await;
-            Arc::get_mut(&mut state).expect("sole owner").driver_kind =
-                crate::config::DriverKind::Ipc;
+            let inner = Arc::get_mut(&mut state).expect("sole owner");
+            inner.driver_kind = crate::config::DriverKind::Ipc;
+            inner.config_dir = std::env::temp_dir();
             // The one blocking thread is busy, so the emulator's start waits.
             let (go, held) = std::sync::mpsc::channel::<()>();
             let busy = tokio::task::spawn_blocking(move || held.recv());
@@ -4325,10 +4854,7 @@ mod ws_handshake_tests {
     async fn a_new_launch_ends_the_old_crash_screen() {
         let mut state = app_state().await;
         let inner = Arc::get_mut(&mut state).expect("sole owner");
-        inner.games = vec![InstalledGame {
-            serial: GameSerial::new("BLUS30968"),
-            display_name: "Skylanders Giants".into(),
-        }];
+        inner.games = shelf_of_giants();
         state.launcher_status.lock().expect("status").game_trouble = Some(crashed());
 
         // The launch itself fails (no driver worker here), past the point
@@ -4341,10 +4867,33 @@ mod ws_handshake_tests {
     }
 
     fn with_giants(state: &mut Arc<AppState>) {
-        Arc::get_mut(state).expect("sole owner").games = vec![InstalledGame {
+        Arc::get_mut(state).expect("sole owner").games = shelf_of_giants();
+    }
+
+    fn shelf_of_giants() -> Arc<GameShelf> {
+        let giants = InstalledGame {
             serial: GameSerial::new("BLUS30968"),
             display_name: "Skylanders Giants".into(),
-        }];
+        };
+        Arc::new(GameShelf::new(vec![giants], Default::default()))
+    }
+
+    /// Demo mode: launches answered by the real worker over the mock driver.
+    fn on_a_mock_worker(state: &mut Arc<AppState>) {
+        let inner = Arc::get_mut(state).expect("sole owner");
+        inner.driver_tx = crate::state::spawn_driver_worker(
+            Arc::new(skylander_rpcs3_control::MockPortalDriver::new()),
+            inner.driver_kind,
+            inner.portal.clone(),
+            inner.events.clone(),
+            inner.profiles.clone(),
+            inner.sessions.clone(),
+            Default::default(),
+            inner.rpcs3.clone(),
+            Default::default(),
+            Default::default(),
+            inner.launcher_status.clone(),
+        );
     }
 
     fn show_crash(state: &AppState) {
@@ -4422,7 +4971,8 @@ mod ws_handshake_tests {
             state.events.clone(),
             state.launcher_status.clone(),
             state.driver_tx.clone(),
-            Arc::new(Vec::new()),
+            Default::default(),
+            state.rpcs3_folder(),
             Duration::from_millis(10),
         );
 
@@ -4474,7 +5024,8 @@ mod ws_handshake_tests {
             state.events.clone(),
             state.launcher_status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
+            state.rpcs3_folder(),
             Duration::from_millis(10),
         );
 
@@ -4514,6 +5065,218 @@ mod ws_handshake_tests {
         assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
     }
 
+    /// Runs the runtime until `done`. Under a paused clock a timeout never
+    /// fires while the loop keeps the runtime busy, so the cap is wall time.
+    async fn settle(mut done: impl FnMut() -> bool) {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < STALL, "condition never held");
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Nothing the request started is still running: each holds the state.
+    async fn request_work_done(state: &Arc<AppState>) {
+        settle(|| Arc::strong_count(state) == 1).await;
+    }
+
+    fn loading_game(state: &AppState) -> Option<String> {
+        state
+            .launcher_status
+            .lock()
+            .expect("status")
+            .loading_game
+            .clone()
+    }
+
+    /// A phone that locks or loses Wi-Fi mid-boot drops its request. The boot
+    /// goes on, so LOADING does too, and ends as the boot does.
+    #[tokio::test]
+    async fn a_request_dropped_mid_boot_leaves_loading_up() {
+        for boots in [true, false] {
+            let mut state = app_state().await;
+            with_giants(&mut state);
+            let (driver_tx, mut jobs) = mpsc::channel(4);
+            Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+            let mut events = state.events.subscribe();
+
+            let asking = state.clone();
+            let launch = tokio::spawn(async move { launch_giants(&asking).await });
+            let job = next_job(&mut jobs).await;
+            tokio::time::pause();
+            launch.abort();
+            assert!(launch.await.expect_err("aborted").is_cancelled());
+
+            assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
+            assert!(events.try_recv().is_err(), "a phone was told something");
+            // A second kid, during the boot nobody is waiting for.
+            assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS30968"));
+            assert_eq!(
+                state.rpcs3.lock().await.boot.held_by(),
+                Some(Booter::Launch)
+            );
+
+            let result = match boots {
+                true => Ok(()),
+                false => Err(anyhow::anyhow!("no")),
+            };
+            answer(job, result);
+            request_work_done(&state).await;
+            assert_eq!(loading_game(&state).is_some(), boots, "boots: {boots}");
+            assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
+            // The next round opens a database, which a paused clock times out.
+            tokio::time::resume();
+        }
+    }
+
+    /// The same through a real socket: it is the server's own hang-up handling
+    /// that drops the handler. The request is unsigned, which only a dev build
+    /// takes.
+    #[cfg(feature = "dev-tools")]
+    #[tokio::test]
+    async fn a_phone_that_hangs_up_mid_boot_leaves_loading_up() {
+        use tokio::io::AsyncWriteExt;
+
+        /// Says when the request it rode on is dropped.
+        struct Gone(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = dropped.clone();
+        let app = router(state.clone(), Default::default()).layer(axum::middleware::from_fn(
+            move |req, next: axum::middleware::Next| {
+                let gone = Gone(flag.clone());
+                async move {
+                    let _gone = gone;
+                    next.run(req).await
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let body = r#"{"serial":"BLUS30968"}"#;
+        let request = format!(
+            "POST /api/launch HTTP/1.1\r\nHost: tv\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut phone = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        phone.write_all(request.as_bytes()).await.expect("send");
+        let _job = next_job(&mut jobs).await;
+        drop(phone);
+        settle(|| dropped.load(std::sync::atomic::Ordering::SeqCst)).await;
+
+        assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
+    }
+
+    /// Dropped before anything was claimed, a request leaves nothing behind.
+    #[tokio::test]
+    async fn a_request_dropped_before_its_claim_does_nothing() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        tokio::time::pause();
+
+        let lifecycle = state.rpcs3.clone();
+        let held = lifecycle.lock().await;
+        let asking = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&asking).await });
+        // Up to the lock it can't have.
+        tokio::task::yield_now().await;
+        launch.abort();
+        assert!(launch.await.expect_err("aborted").is_cancelled());
+        drop(held);
+        request_work_done(&state).await;
+
+        // The clock runs only when nothing else can, so this is every chance.
+        let queued = tokio::time::timeout(Duration::from_secs(60), jobs.recv()).await;
+        assert!(queued.is_err(), "a boot was queued");
+        assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
+        assert_eq!(loading_game(&state), None);
+
+        playing_giants(&state).await;
+        let held = lifecycle.lock().await;
+        let asking = state.clone();
+        let quit = tokio::spawn(async move { menu_quit(&asking, false).await });
+        tokio::task::yield_now().await;
+        quit.abort();
+        assert!(quit.await.expect_err("aborted").is_cancelled());
+        drop(held);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        request_work_done(&state).await;
+        assert!(
+            state.rpcs3.lock().await.current.is_some(),
+            "quit all the same"
+        );
+        assert!(!state.launcher_status.lock().expect("status").cover_active);
+    }
+
+    /// The menu's quit, `switch` for SWITCH GAMES.
+    async fn menu_quit(state: &Arc<AppState>, switch: bool) -> StatusCode {
+        let query = Query(QuitQuery {
+            force: false,
+            switch,
+        });
+        quit_game(State(state.clone()), query, Signed(Default::default()))
+            .await
+            .status()
+    }
+
+    /// Dropped inside the quit's wait for the cover: the quit finishes.
+    #[tokio::test]
+    async fn a_request_dropped_mid_quit_still_ends_the_game() {
+        for switch in [false, true] {
+            let state = app_state().await;
+            playing_giants(&state).await;
+            state.rpcs3.lock().await.process = Some(skylander_rpcs3_control::RpcsProcess::mock());
+            let mut events = state.events.subscribe();
+            tokio::time::pause();
+
+            let asking = state.clone();
+            let quit = tokio::spawn(async move { menu_quit(&asking, switch).await });
+            settle(|| {
+                let st = state.launcher_status.lock().expect("status");
+                st.cover_active || st.switching
+            })
+            .await;
+            tokio::time::advance(Duration::from_millis(500)).await;
+            quit.abort();
+            assert!(quit.await.expect_err("aborted").is_cancelled());
+            tokio::time::advance(Duration::from_secs(2)).await;
+            request_work_done(&state).await;
+
+            let life = state.rpcs3.lock().await;
+            assert!(life.current.is_none(), "switch: {switch}: still running");
+            assert!(life.process.is_none());
+            assert_eq!(life.boot.held_by(), None);
+            drop(life);
+            {
+                let st = state.launcher_status.lock().expect("status");
+                assert!(!st.cover_active && !st.rpcs3_running);
+                assert!(st.current_game.is_none());
+                assert_eq!(st.switching, switch);
+            }
+            let mut said = Vec::new();
+            while let Ok(evt) = events.try_recv() {
+                said.push(evt);
+            }
+            assert_eq!(phone_game(&said), Some(None), "{said:?}");
+            tokio::time::resume();
+        }
+    }
+
     /// The game a refused launch is told is starting.
     async fn told_starting(state: &Arc<AppState>) -> Option<String> {
         let body = Signed(r#"{"serial":"BLUS30968"}"#.into());
@@ -4530,12 +5293,16 @@ mod ws_handshake_tests {
     #[tokio::test]
     async fn a_launch_refused_for_a_game_on_its_way_up_names_it() {
         let mut state = app_state().await;
-        with_giants(&mut state);
         let inner = Arc::get_mut(&mut state).expect("sole owner");
-        inner.games.push(InstalledGame {
-            serial: GameSerial::new("BLUS31076"),
-            display_name: "Skylanders Swap Force".into(),
+        let both = [
+            ("BLUS30968", "Skylanders Giants"),
+            ("BLUS31076", "Skylanders Swap Force"),
+        ]
+        .map(|(serial, name)| InstalledGame {
+            serial: GameSerial::new(serial),
+            display_name: name.into(),
         });
+        inner.games = Arc::new(GameShelf::new(both.to_vec(), Default::default()));
         let (driver_tx, mut jobs) = mpsc::channel(4);
         inner.driver_tx = driver_tx;
 
@@ -4552,7 +5319,9 @@ mod ws_handshake_tests {
         assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS30968"));
     }
 
-    /// The boot goes on without the phone that asked for it.
+    /// The boot goes on without the phone that asked for it. If it then fails,
+    /// the worker tells the phones: a second word from the launch could come
+    /// after another phone's launch and take that one's glow off.
     #[tokio::test]
     async fn a_phone_that_leaves_mid_boot_does_not_say_the_game_is_over() {
         let mut state = app_state().await;
@@ -4563,11 +5332,41 @@ mod ws_handshake_tests {
 
         let asking = state.clone();
         let launch = tokio::spawn(async move { launch_giants(&asking).await });
-        let _job = next_job(&mut jobs).await;
+        let job = next_job(&mut jobs).await;
         launch.abort();
         assert!(launch.await.expect_err("aborted").is_cancelled());
-
         assert!(events.try_recv().is_err());
+
+        answer(job, Err(anyhow::anyhow!("never playable")));
+        request_work_done(&state).await;
+        assert_eq!(loading_game(&state), None);
+        assert!(events.try_recv().is_err(), "the launch said it too");
+    }
+
+    /// Claimed but not queued, the driver being busy: past the claim the phone
+    /// gets its boot all the same.
+    #[tokio::test]
+    async fn a_request_dropped_while_its_boot_waits_for_the_queue_still_boots() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(1);
+        let busy = crate::state::DriverJob::ClearSlot {
+            slot: SlotIndex::from_display(1).expect("slot"),
+        };
+        driver_tx.try_send(busy).expect("room for one");
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+
+        let asking = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&asking).await });
+        settle(|| loading_game(&state).is_some()).await;
+        launch.abort();
+        assert!(launch.await.expect_err("aborted").is_cancelled());
+        assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
+
+        next_job(&mut jobs).await;
+        answer(next_job(&mut jobs).await, Ok(()));
+        request_work_done(&state).await;
+        assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
     }
 
     /// Another phone may be showing this game as starting.
@@ -4575,9 +5374,10 @@ mod ws_handshake_tests {
     async fn a_launch_that_fails_before_its_boot_is_queued_tells_the_phones() {
         let mut state = app_state().await;
         with_giants(&mut state);
-        // Looks the game up, and finds no library. The firmware is there, or the
+        // Lists the game, and finds no boot file. The firmware is there, or the
         // launch is refused before it claims the boot.
         let dir = tempfile::tempdir().expect("tempdir");
+        list_giants(dir.path(), &dir.path().join("nowhere"));
         for file in [crate::firmware::BOOT_FILE, crate::firmware::VERSION_FILE] {
             let file = dir.path().join("dev_flash").join(file);
             std::fs::create_dir_all(file.parent().expect("parent")).expect("folder");
@@ -4586,36 +5386,24 @@ mod ws_handshake_tests {
         let inner = Arc::get_mut(&mut state).expect("sole owner");
         inner.driver_kind = crate::config::DriverKind::Ipc;
         inner.emulator_dir = dir.path().to_path_buf();
+        inner.config_dir = dir.path().to_path_buf();
         let mut events = state.events.subscribe();
 
         assert_eq!(launch_giants(&state).await, StatusCode::NOT_FOUND);
 
+        // The launch's own look says the list changed, first.
+        assert!(matches!(events.try_recv(), Ok(Event::GamesChanged { .. })));
         assert!(matches!(
             events.try_recv(),
             Ok(Event::GameChanged { current: None })
         ));
     }
 
-    // On Windows the mock takes the real-spawn arm (see the BootDirect test
-    // in `state`).
-    #[cfg(not(windows))]
     #[tokio::test]
     async fn a_game_launched_from_the_crash_screen_is_on_the_tv() {
         let mut state = app_state().await;
         with_giants(&mut state);
-        let inner = Arc::get_mut(&mut state).expect("sole owner");
-        inner.driver_tx = crate::state::spawn_driver_worker(
-            Arc::new(skylander_rpcs3_control::MockPortalDriver::new()),
-            inner.portal.clone(),
-            inner.events.clone(),
-            inner.profiles.clone(),
-            inner.sessions.clone(),
-            Arc::new(Vec::new()),
-            inner.rpcs3.clone(),
-            Default::default(),
-            Default::default(),
-            inner.launcher_status.clone(),
-        );
+        on_a_mock_worker(&mut state);
         show_crash(&state);
 
         assert_eq!(launch_giants(&state).await, StatusCode::ACCEPTED);
@@ -4624,6 +5412,42 @@ mod ws_handshake_tests {
         assert!(matches!(st.screen, LauncherScreen::Main), "{:?}", st.screen);
         assert_eq!(st.current_game.as_deref(), Some("Skylanders Giants"));
         assert!(st.game_trouble.is_none());
+    }
+
+    /// Demo has no game that changes the TV's display mode, so a mode saved from
+    /// a real one isn't set and the desktop's isn't saved over it. Read from the
+    /// log: only Windows has a mode to change.
+    #[test]
+    fn a_demo_launch_leaves_the_display_mode_alone() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let ((), log) = crate::test_log::logged(|| {
+            rt.block_on(async {
+                let mut state = app_state().await;
+                with_giants(&mut state);
+                on_a_mock_worker(&mut state);
+                let mode = crate::display_mode::DisplayMode {
+                    width: 1280,
+                    height: 720,
+                    refresh_hz: 60,
+                };
+                let saved = state.profiles.save_display_mode("BLUS30968", mode).await;
+                saved.expect("saved");
+
+                assert_eq!(launch_giants(&state).await, StatusCode::ACCEPTED);
+                // After the worker's own first read of the portal. The capture
+                // would come 0.7 s after a launch that has a figure on.
+                state.portal.lock().await[0] = loaded();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            })
+        });
+
+        assert!(log.contains("booting game"), "nothing captured: {log}");
+        for touched in ["display_mode::", "display mode", "EnumDisplaySettings"] {
+            assert!(!log.contains(touched), "{touched}: {log}");
+        }
     }
 
     /// The TV is left on `Main` with nothing loading or covering it, which is
@@ -5063,6 +5887,276 @@ mod ws_handshake_tests {
         }
     }
 
+    /// The clock of a heartbeat test: paused, and read from the moment the
+    /// phone's socket settled. It stands [`Clock::LATE`] past each whole
+    /// second, since a timer rounded up to the next millisecond would
+    /// otherwise wait out a whole step. Under 5 ms, past which `Delay` moves
+    /// the ticks after a late one.
+    struct Clock(tokio::time::Instant);
+
+    impl Clock {
+        const LATE: Duration = Duration::from_millis(3);
+
+        async fn start() -> Self {
+            let clock = Self(tokio::time::Instant::now());
+            tokio::time::advance(Self::LATE).await;
+            clock
+        }
+
+        /// Runs the clock on to `secs` after the start a second at a time, so
+        /// each tick fires when it is due and every task has its turn.
+        async fn at(&self, secs: u64) {
+            let due = self.0 + Duration::from_secs(secs) + Self::LATE;
+            loop {
+                for _ in 0..32 {
+                    tokio::task::yield_now().await;
+                }
+                let left = due.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                tokio::time::advance(left.min(Duration::from_secs(1))).await;
+            }
+        }
+    }
+
+    /// A phone with `profile` unlocked (the database is made before the clock
+    /// stops) on a socket that says nothing unless the test does.
+    async fn quiet_seat(state: &Arc<AppState>, profile: bool) -> (Seat, Clock) {
+        let pid = match profile {
+            true => Some(
+                state
+                    .profiles
+                    .create("Ash", "1234", "#ff0000")
+                    .await
+                    .expect("profile"),
+            ),
+            false => None,
+        };
+        tokio::time::pause();
+        let mut kid = seat(state, None).await;
+        state
+            .sessions
+            .set_profile(SessionId(kid.sid), pid.clone())
+            .await;
+        kid.profile = pid;
+        wait_until(|| async { state.events.receiver_count() > 0 }).await;
+        let clock = Clock::start().await;
+        (kid, clock)
+    }
+
+    fn pings(phone: &Phone) -> u32 {
+        phone.link.lock().expect("link").pings
+    }
+
+    fn pong(phone: &Phone) {
+        phone
+            ._to_server
+            .send(Message::Pong(Vec::new()))
+            .expect("socket open");
+    }
+
+    /// The numbers, held as the phone lives them.
+    #[test]
+    fn a_quiet_phone_is_given_half_a_minute() {
+        assert_eq!(PING_INTERVAL, Duration::from_secs(10));
+        assert_eq!(MAX_UNANSWERED_PINGS, 3);
+    }
+
+    /// Three pings go unanswered, each with its whole interval, and then the
+    /// socket is closed like any other: ghost if it holds a profile, gone if
+    /// not.
+    #[tokio::test]
+    async fn a_socket_that_answers_nothing_is_ghosted_after_three_pings() {
+        for profile in [true, false] {
+            for stuck in [false, true] {
+                let state = app_state().await;
+                let (mut kid, clock) = quiet_seat(&state, profile).await;
+                if stuck {
+                    // Mid-send, so no ping can even leave.
+                    kid.phone.stall(&state).await;
+                }
+
+                clock.at(39).await;
+                assert_eq!(pings(&kid.phone), if stuck { 0 } else { 3 });
+                assert!(!kid.phone.task.is_finished(), "gone early: {stuck}");
+                assert!(!is_ghost(&state, kid.sid).await);
+
+                clock.at(41).await;
+                ended(&mut kid.phone.task).await;
+                assert_eq!(state.events.receiver_count(), 0);
+                if profile {
+                    assert_eq!(seated(&state).await, [kid.sid]);
+                    assert!(is_ghost(&state, kid.sid).await, "stuck: {stuck}");
+                } else {
+                    assert!(seated(&state).await.is_empty(), "stuck: {stuck}");
+                }
+                // The next round's database.
+                tokio::time::resume();
+            }
+        }
+    }
+
+    /// Pings are protocol frames: a phone sees no event, however long it
+    /// listens.
+    #[tokio::test]
+    async fn a_ping_is_not_an_event() {
+        let state = app_state().await;
+        let (mut kid, clock) = quiet_seat(&state, false).await;
+        while kid.phone.from_server.try_recv().is_ok() {}
+        for round in 1..=5 {
+            clock.at(round * 10).await;
+            assert_eq!(pings(&kid.phone), round as u32);
+            pong(&kid.phone);
+        }
+        assert!(kid.phone.from_server.try_recv().is_err());
+    }
+
+    /// Weak Wi-Fi, or a browser slow to wake: two pings lost and the third
+    /// answered just before the next, over and over, keeps the seat.
+    #[tokio::test]
+    async fn an_answer_late_but_in_time_keeps_the_seat() {
+        let state = app_state().await;
+        let (mut kid, clock) = quiet_seat(&state, true).await;
+        for round in 0..4 {
+            // Pings at +10, +20 and +30 of the round; the answer at +39.
+            clock.at(round * 30 + 39).await;
+            assert!(!kid.phone.task.is_finished(), "round {round}");
+            assert!(!is_ghost(&state, kid.sid).await, "round {round}");
+            pong(&kid.phone);
+            clock.at(round * 30 + 39).await;
+        }
+        assert_eq!(pings(&kid.phone), 12);
+
+        // And then no more.
+        clock.at(3 * 30 + 39 + 41).await;
+        ended(&mut kid.phone.task).await;
+        assert!(is_ghost(&state, kid.sid).await);
+    }
+
+    /// The TV's computer slept, or its runtime stalled: the missed ticks don't
+    /// come all at once, so the phone still gets its three pings.
+    #[tokio::test]
+    async fn a_stalled_server_does_not_drop_a_phone_it_never_asked() {
+        let state = app_state().await;
+        let (kid, clock) = quiet_seat(&state, true).await;
+        tokio::time::advance(Duration::from_secs(120)).await;
+        clock.at(121).await;
+        assert_eq!(pings(&kid.phone), 1);
+        assert!(!kid.phone.task.is_finished());
+        pong(&kid.phone);
+        clock.at(155).await;
+        assert!(!is_ghost(&state, kid.sid).await);
+    }
+
+    /// The kid's phone died in a pocket and a third one joins: the quiet seat is
+    /// already a ghost, so its figures leave the portal.
+    #[tokio::test]
+    async fn a_third_phone_clears_the_figures_of_one_that_went_quiet() {
+        let mut state = app_state().await;
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        let (mut gone, clock) = quiet_seat(&state, true).await;
+        state.portal.lock().await[0] = SlotState::Loaded {
+            figure_id: None,
+            display_name: "Eruptor".into(),
+            placed_by: gone.profile.clone(),
+        };
+        clock.at(41).await;
+        ended(&mut gone.phone.task).await;
+        tokio::time::resume();
+
+        let _sibling = seat(&state, None).await;
+        let _third = seat(&state, None).await;
+
+        assert!(!seated(&state).await.contains(&gone.sid));
+        assert!(matches!(
+            jobs.try_recv(),
+            Ok(crate::state::DriverJob::ClearSlot { slot }) if slot.as_u8() == 0
+        ));
+    }
+
+    /// A ghosted phone that wakes gets its seat, its profile and no PIN.
+    #[tokio::test]
+    async fn a_phone_ghosted_for_quiet_comes_back_to_its_seat() {
+        let state = app_state().await;
+        let (mut kid, clock) = quiet_seat(&state, true).await;
+        clock.at(41).await;
+        ended(&mut kid.phone.task).await;
+        tokio::time::resume();
+
+        let mut back = Phone::come_back(&state, Some(&kid.token), kid.profile.as_deref());
+        let all = back.handshake().await;
+
+        assert_eq!(welcome(&all), (kid.sid, kid.token.clone()));
+        assert_eq!(profile_in(&all), kid.profile);
+        assert!(!is_ghost(&state, kid.sid).await);
+    }
+
+    /// Over a real socket, where the pongs are the client library's own, as a
+    /// browser's are: one that reads keeps its seat, one that stops reading
+    /// (the phone that is gone) loses it.
+    #[tokio::test]
+    async fn a_real_client_that_reads_answers_and_one_that_does_not_is_dropped() {
+        for reads in [true, false] {
+            let state = app_state().await;
+            let app = router(state.clone(), Default::default());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+                .await
+                .expect("connect");
+            // Welcome, portal, profile.
+            for _ in 0..3 {
+                futures_util::StreamExt::next(&mut client)
+                    .await
+                    .expect("open")
+                    .expect("frame");
+            }
+            wait_until(|| async { state.events.receiver_count() > 0 }).await;
+            tokio::time::pause();
+
+            let heard = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let count = heard.clone();
+            let _phone = if reads {
+                tokio::spawn(async move {
+                    while let Some(Ok(frame)) = futures_util::StreamExt::next(&mut client).await {
+                        if frame.is_ping() {
+                            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                })
+            } else {
+                // Held open, never read.
+                tokio::spawn(async move {
+                    let _client = client;
+                    std::future::pending::<()>().await
+                })
+            };
+
+            // Kept busy so the clock moves only by hand, with turns enough
+            // for the sockets to carry each ping and its answer.
+            for _second in 0..90 {
+                tokio::time::advance(Duration::from_secs(1)).await;
+                for _ in 0..400 {
+                    tokio::task::yield_now().await;
+                }
+            }
+
+            let seats = state.sessions.all_ids().await.len();
+            if reads {
+                assert!(heard.load(std::sync::atomic::Ordering::SeqCst) >= 6);
+                assert_eq!(seats, 1, "a phone that answers was dropped");
+            } else {
+                assert_eq!(seats, 0, "a phone that is gone kept its seat");
+            }
+            tokio::time::resume();
+        }
+    }
+
     /// The token also picks the phone's own ghost out of two on one profile.
     #[tokio::test]
     async fn a_token_takes_its_own_ghost_not_the_oldest_on_the_profile() {
@@ -5113,6 +6207,8 @@ mod ws_handshake_tests {
 // the only thing that starts an emulator, is asked for anything.
 #[cfg(all(test, feature = "dev-tools"))]
 mod launch_firmware_tests {
+    use super::list_giants;
+    use crate::rpcs3_folder::GameShelf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::body::Body;
@@ -5157,12 +6253,16 @@ mod launch_firmware_tests {
         let s = Arc::get_mut(&mut state).expect("not shared yet");
         s.driver_kind = driver;
         s.driver_tx = tx;
-        s.games = vec![InstalledGame {
-            serial: GameSerial::new(GIANTS),
-            display_name: "Skylanders Giants".into(),
-        }];
-        s.games_yml = [(GIANTS.to_string(), game)].into();
+        s.games = Arc::new(GameShelf::new(
+            vec![InstalledGame {
+                serial: GameSerial::new(GIANTS),
+                display_name: "Skylanders Giants".into(),
+            }],
+            [(GIANTS.to_string(), game)].into(),
+        ));
+        s.config_dir = dir.path().to_path_buf();
         s.emulator_dir = dir.path().join("rpcs3");
+        list_giants(dir.path(), &dir.path().join("game"));
         Setup { dir, state, boots }
     }
 
@@ -5211,14 +6311,133 @@ mod launch_firmware_tests {
         }
     }
 
+    /// The one shape the phone reads, holding no folder or file.
+    fn reason(body: &str) -> String {
+        let json: serde_json::Value = serde_json::from_str(body).expect("JSON");
+        let message = json["message"].as_str().expect("a message").to_string();
+        for named in ["/", "\\", "EBOOT", ".yml", ".exe"] {
+            assert!(!message.contains(named), "{message}");
+        }
+        message
+    }
+
     #[tokio::test]
-    async fn installed_firmware_reaches_the_driver() {
+    async fn a_missing_rpcs3_folder_refuses_with_the_reason_and_starts_nothing() {
+        let mut t = setup(DriverKind::Ipc).await;
+        let gone = t.dir.path().join("gone");
+        Arc::get_mut(&mut t.state).expect("not shared").config_dir = gone.clone();
+
+        let (status, body) = launch(&t.state).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(reason(&body), FOLDER_MISSING_AT_LAUNCH);
+        assert_eq!(t.boots.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            t.state.launcher_status.lock().unwrap().missing_rpcs3_folder,
+            Some(gone.clone())
+        );
+
+        // The settings window would make the folder.
+        let req = Request::post("/api/rpcs3/settings")
+            .body(Body::empty())
+            .unwrap();
+        let resp = router(t.state.clone(), Default::default())
+            .oneshot(req)
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            reason(&String::from_utf8_lossy(&body)),
+            FOLDER_MISSING_AT_LAUNCH
+        );
+        assert!(!gone.exists());
+    }
+
+    /// A server started without the folder read no library, so it has no game to
+    /// find: the folder is the reason, not the game.
+    #[tokio::test]
+    async fn a_folder_missing_since_the_start_is_the_reason_not_the_game() {
+        let mut t = setup(DriverKind::Ipc).await;
+        let s = Arc::get_mut(&mut t.state).expect("not shared");
+        s.config_dir = t.dir.path().join("gone");
+        s.games = Default::default();
+        let (status, body) = launch(&t.state).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(reason(&body), FOLDER_MISSING_AT_LAUNCH);
+    }
+
+    /// The phone shows these as they are, so each has to be true of what is
+    /// holding the TV.
+    #[tokio::test]
+    async fn a_launch_with_no_game_to_name_says_what_the_tv_is_doing() {
+        let t = setup(DriverKind::Mock).await;
+        let slot = t.state.rpcs3.lock().await.boot.clone();
+        for (who, says) in [
+            (Booter::Launch, "A game is already starting."),
+            (Booter::Recovery, "A game is already starting."),
+            (
+                Booter::Quit,
+                "The last game is still closing. Try again in a moment.",
+            ),
+            (
+                Booter::Settings,
+                "RPCS3's settings are opening on the TV's computer.",
+            ),
+        ] {
+            let _held = slot.claim(who).expect("free");
+            let (status, body) = launch(&t.state).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{who:?}");
+            assert_eq!(reason(&body), says, "{who:?}");
+        }
+        slot.close();
+        let (status, body) = launch(&t.state).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(reason(&body), "The app on the TV is shutting down.");
+        assert_eq!(t.boots.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_game_with_no_boot_file_is_refused_without_naming_its_folder() {
         let t = setup(DriverKind::Ipc).await;
+        install_firmware(&t);
+        std::fs::remove_file(t.dir.path().join("game/PS3_GAME/USRDIR/EBOOT.BIN")).unwrap();
+        let (status, body) = launch(&t.state).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(
+            reason(&body),
+            "The game files for Skylanders: Giants are missing. Check it in RPCS3 on the TV's computer."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_boot_that_fails_says_so_without_the_reason_it_logged() {
+        let mut t = setup(DriverKind::Mock).await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        Arc::get_mut(&mut t.state).expect("not shared").driver_tx = tx;
+        tokio::spawn(async move {
+            while let Some(job) = rx.recv().await {
+                if let DriverJob::BootDirect { done, .. } = job {
+                    let _ = done.send(Err(anyhow::anyhow!("spawn /Users/kid/rpcs3 failed")));
+                }
+            }
+        });
+        let (status, body) = launch(&t.state).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(reason(&body), "Skylanders Giants didn't start. Try again.");
+    }
+
+    fn install_firmware(t: &Setup) {
         let flash = t.dir.path().join("rpcs3/dev_flash");
         for file in [firmware::BOOT_FILE, firmware::VERSION_FILE] {
             std::fs::create_dir_all(flash.join(file).parent().unwrap()).unwrap();
             std::fs::write(flash.join(file), "release:04.8900:\n").unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn installed_firmware_reaches_the_driver() {
+        let t = setup(DriverKind::Ipc).await;
+        install_firmware(&t);
         let (status, body) = launch(&t.state).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         assert_eq!(t.boots.load(Ordering::SeqCst), 1);
@@ -5243,3 +6462,429 @@ mod launch_firmware_tests {
         assert_eq!(t.boots.load(Ordering::SeqCst), 1);
     }
 }
+
+// One id can stand for two toys (seven pairs in the emulator's table, OpenSpec
+// BA.22): whatever a route does with that id, it does with the same one.
+#[cfg(all(test, feature = "sky-stats"))]
+mod shared_id_tests {
+    use std::path::{Path, PathBuf};
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use skylander_core::{Category, Element, Figure, FigureId, GameOfOrigin, TagVariant};
+    use skylander_sky_parser::{BlankSerial, blank_figure};
+    use tokio::sync::mpsc;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::library::Library;
+    use crate::state::DriverJob;
+
+    const ID: &str = "00000e-0805";
+
+    fn toy(name: &str, game: GameOfOrigin) -> Figure {
+        Figure {
+            id: FigureId::new(ID),
+            canonical_name: name.into(),
+            variant_group: name.into(),
+            variant_tag: "base".into(),
+            game,
+            element: Some(Element::Water),
+            category: Category::Figure,
+            vehicle_terrain: None,
+            toy_id: 14,
+            variant: TagVariant::new(0x2805),
+            in_pack: false,
+        }
+    }
+
+    fn held(profile: &str) -> Holder {
+        Holder::of(Some(profile)).expect("a profile id")
+    }
+
+    fn file(dir: &Path, name: &str, serial: u32) -> PathBuf {
+        let path = dir.join(name);
+        let variant = TagVariant::new(0x2805);
+        std::fs::write(
+            &path,
+            blank_figure(14, variant, BlankSerial(serial.to_le_bytes())),
+        )
+        .unwrap();
+        path
+    }
+
+    struct Room {
+        state: Arc<AppState>,
+        jobs: mpsc::Receiver<DriverJob>,
+        profile: String,
+        session: SessionId,
+        /// The two toys' files: `first` is the one a plain search finds.
+        first: Vec<u8>,
+        second: Vec<u8>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Room {
+        async fn new(profile: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = crate::holder::test_id(&format!("test_shared_id_{profile}"));
+            crate::working_copies::remove_all_of(&held(&profile));
+            let a = file(dir.path(), "a.sky", 1);
+            let b = file(dir.path(), "b.sky", 2);
+            let first = std::fs::read(&a).unwrap();
+            let second = std::fs::read(&b).unwrap();
+            // A pack keeps one file for an id, the later name's; the earlier
+            // toy's file stands for what a plain search would have taken.
+            let library = Arc::new(Library::of(vec![
+                (
+                    toy("Anchors Away Gill Grunt", GameOfOrigin::SwapForce),
+                    Some(a),
+                ),
+                (
+                    toy("Tidal Wave Gill Grunt", GameOfOrigin::TrapTeam),
+                    Some(b),
+                ),
+            ]));
+            let (driver_tx, jobs) = mpsc::channel(8);
+            let mut state = Arc::into_inner(super::ws_handshake_tests::app_state().await).unwrap();
+            state.library = library;
+            state.driver_tx = driver_tx;
+            let state = Arc::new(state);
+            let crate::profiles::RegistrationOutcome::Admitted(session) =
+                state.sessions.register().await
+            else {
+                panic!("no seat");
+            };
+            state
+                .sessions
+                .set_profile(session, Some(profile.clone()))
+                .await;
+            Self {
+                state,
+                jobs,
+                profile,
+                session,
+                first,
+                second,
+                _dir: dir,
+            }
+        }
+
+        async fn send(&self, method: &str, uri: &str, body: &str) -> (StatusCode, Vec<u8>) {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .header("x-session-id", self.session.0.to_string())
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let response = router(self.state.clone(), PathBuf::new())
+                .oneshot(request)
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, bytes.to_vec())
+        }
+
+        /// The load the driver was handed: its name and the file's bytes.
+        fn loaded(&mut self) -> (String, Vec<u8>) {
+            match self.jobs.try_recv().expect("a driver job") {
+                DriverJob::LoadFigure {
+                    path,
+                    canonical_name,
+                    ..
+                } => (canonical_name, std::fs::read(path).unwrap()),
+                other => panic!("not a load: {other:?}"),
+            }
+        }
+
+        fn working_copy(&self) -> PathBuf {
+            crate::paths::working_copy_path(&held(&self.profile), ID).unwrap()
+        }
+
+        fn is_second(&self, bytes: &[u8], what: &str) {
+            assert!(bytes != self.first, "{what} took the other toy's file");
+            assert!(bytes == self.second, "{what} took neither toy's file");
+        }
+    }
+
+    impl Drop for Room {
+        fn drop(&mut self) {
+            crate::working_copies::remove_all_of(&held(&self.profile));
+        }
+    }
+
+    const BODY: &str = r#"{"figure_id":"00000e-0805"}"#;
+
+    #[tokio::test]
+    async fn placing_takes_the_second() {
+        let mut room = Room::new("load").await;
+        let (status, _) = room.send("POST", "/api/portal/slot/1/load", BODY).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let (name, bytes) = room.loaded();
+        assert_eq!(name, "Tidal Wave Gill Grunt");
+        room.is_second(&bytes, "load");
+    }
+
+    #[tokio::test]
+    async fn resetting_a_slot_takes_the_second() {
+        let mut room = Room::new("slot_reset").await;
+        let (status, _) = room.send("POST", "/api/portal/slot/1/reset", BODY).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let (name, bytes) = room.loaded();
+        assert_eq!(name, "Tidal Wave Gill Grunt");
+        room.is_second(&bytes, "slot reset");
+    }
+
+    #[tokio::test]
+    async fn stats_edits_the_second() {
+        let room = Room::new("edit").await;
+        // Level 20 is over the first's cap (Swap Force, 15) and at the
+        // second's (Trap Team, 20).
+        let uri = format!("/api/profiles/{}/figures/{ID}/edit", room.profile);
+        let (status, said) = room.send("POST", &uri, r#"{"level":20,"gold":7}"#).await;
+        assert_eq!(
+            status,
+            StatusCode::ACCEPTED,
+            "{}",
+            String::from_utf8_lossy(&said)
+        );
+        let edited = std::fs::read(room.working_copy()).unwrap();
+        // The header block (the serial is what tells the two apart) is untouched.
+        assert!(edited[..16] == room.second[..16], "STATS forked the first");
+    }
+
+    /// What STATS saved is what the phone reads back, demo or not: a demo's
+    /// files are in a folder of their own.
+    #[tokio::test]
+    async fn stats_reads_the_file_it_edits() {
+        for demo in [false, true] {
+            let mut room = Room::empty("stats_read").await;
+            let state = Arc::get_mut(&mut room.state).expect("the state is the room's alone");
+            let library = Arc::get_mut(&mut state.library).expect("the library is the room's");
+            library.blanks = &[Category::Figure];
+            library.demo = demo;
+            let figure = library.figures[0].clone();
+            let stats = format!("/api/profiles/{}/figures/{ID}/stats", room.profile);
+            assert_eq!(
+                room.send("GET", &stats, "").await.0,
+                StatusCode::NOT_FOUND,
+                "demo {demo}"
+            );
+            let edit = format!("/api/profiles/{}/figures/{ID}/edit", room.profile);
+            let (status, _) = room.send("POST", &edit, r#"{"level":5,"gold":777}"#).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "demo {demo}");
+            let (status, said) = room.send("GET", &stats, "").await;
+            assert_eq!(status, StatusCode::OK, "demo {demo}");
+            let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+            assert_eq!(said["gold"], 777, "demo {demo}");
+            let file = crate::working_copies::copy_path(
+                &room.state.library,
+                &held(&room.profile),
+                &figure,
+            )
+            .unwrap();
+            assert_eq!(file == room.working_copy(), !demo);
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn resetting_a_figure_takes_the_second() {
+        let room = Room::new("reset").await;
+        let uri = format!("/api/profiles/{}/figures/{ID}/reset", room.profile);
+        let (status, _) = room.send("POST", &uri, "").await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        room.is_second(&std::fs::read(room.working_copy()).unwrap(), "reset");
+    }
+
+    #[tokio::test]
+    async fn a_crash_restore_places_the_second() {
+        let mut room = Room::new("restore").await;
+        let slot = SlotIndex::new(0).unwrap();
+        let held = [(slot, FigureId::new(ID), Some(room.profile.clone()))];
+        crate::state::restore_portal_figures(
+            &room.state.portal,
+            &room.state.events,
+            &room.state.driver_tx,
+            &room.state.library,
+            &held,
+        )
+        .await;
+        let (name, bytes) = room.loaded();
+        assert_eq!(name, "Tidal Wave Gill Grunt");
+        room.is_second(&bytes, "restore");
+    }
+
+    #[tokio::test]
+    async fn a_kaos_swap_places_the_second() {
+        let mut room = Room::new("kaos").await;
+        let swap = crate::kaos::KaosSwap {
+            slot: SlotIndex::new(0).unwrap(),
+            old_figure_id: FigureId::new("000009-0000"),
+            new_figure_id: FigureId::new(ID),
+        };
+        room.state
+            .execute_kaos_swap(&swap, &room.profile, "ha")
+            .await;
+        assert!(matches!(
+            room.jobs.try_recv(),
+            Ok(DriverJob::ClearSlot { .. })
+        ));
+        let (name, bytes) = room.loaded();
+        assert_eq!(name, "Tidal Wave Gill Grunt");
+        room.is_second(&bytes, "kaos");
+    }
+
+    /// Every job waiting for the driver, each load's file checked: none may
+    /// sit in the pack. A new kind of job has to be judged here.
+    fn loads_outside(jobs: &mut mpsc::Receiver<DriverJob>, pack: &Path) -> Vec<PathBuf> {
+        let mut loads = Vec::new();
+        while let Ok(job) = jobs.try_recv() {
+            match job {
+                DriverJob::LoadFigure { path, .. } => {
+                    assert!(!path.starts_with(pack), "the driver got the pack's file");
+                    loads.push(path);
+                }
+                DriverJob::ClearSlot { .. }
+                | DriverJob::RefreshPortal
+                | DriverJob::WindowSet { .. } => {}
+                DriverJob::BootDirect { eboot_path, .. } => {
+                    assert!(!eboot_path.starts_with(pack));
+                }
+            }
+        }
+        loads
+    }
+
+    #[tokio::test]
+    async fn no_load_hands_the_driver_a_pack_file() {
+        let mut room = Room::new("no_pack_path").await;
+        let slot = SlotIndex::new(0).unwrap();
+        let crate::profiles::RegistrationOutcome::Admitted(locked) =
+            room.state.sessions.register().await
+        else {
+            panic!("no second seat");
+        };
+        let locked_copy = crate::paths::working_copy_path(&Holder::Locked, ID).unwrap();
+        let _ = std::fs::remove_file(&locked_copy);
+
+        room.send("POST", "/api/portal/slot/1/load", BODY).await;
+        room.send("POST", "/api/portal/slot/2/reset", BODY).await;
+        let held = [(slot, FigureId::new(ID), Some(room.profile.clone()))];
+        crate::state::restore_portal_figures(
+            &room.state.portal,
+            &room.state.events,
+            &room.state.driver_tx,
+            &room.state.library,
+            &held,
+        )
+        .await;
+        let swap = crate::kaos::KaosSwap {
+            slot,
+            old_figure_id: FigureId::new("000009-0000"),
+            new_figure_id: FigureId::new(ID),
+        };
+        room.state
+            .execute_kaos_swap(&swap, &room.profile, "ha")
+            .await;
+        let mine = loads_outside(&mut room.jobs, room._dir.path());
+        assert_eq!(mine, vec![room.working_copy(); 4]);
+
+        // With no profile unlocked, a folder of its own.
+        room.session = locked;
+        let (status, _) = room.send("POST", "/api/portal/slot/3/load", BODY).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let theirs = loads_outside(&mut room.jobs, room._dir.path());
+        assert_eq!(theirs, vec![locked_copy.clone()]);
+        assert_eq!(std::fs::read(&locked_copy).unwrap(), room.second);
+        let _ = std::fs::remove_file(&locked_copy);
+    }
+
+    impl Room {
+        /// The same room with no pack and no kind it makes.
+        async fn empty(profile: &str) -> Self {
+            let mut room = Self::new(profile).await;
+            let library = Arc::new(Library::of(vec![(
+                toy("Tidal Wave Gill Grunt", GameOfOrigin::TrapTeam),
+                None,
+            )]));
+            let state = Arc::get_mut(&mut room.state).expect("the state is the room's alone");
+            state.library = library;
+            room
+        }
+
+        /// The list's one figure.
+        async fn listed(&self) -> serde_json::Value {
+            let (status, said) = self.send("GET", "/api/figures", "").await;
+            assert_eq!(status, StatusCode::OK);
+            let list: Vec<serde_json::Value> = serde_json::from_slice(&said).unwrap();
+            list.into_iter().next().unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_figure_with_nothing_to_start_from_is_refused() {
+        let mut room = Room::empty("refused").await;
+        let edit = format!("/api/profiles/{}/figures/{ID}/edit", room.profile);
+        let reset = format!("/api/profiles/{}/figures/{ID}/reset", room.profile);
+        for (uri, body) in [
+            ("/api/portal/slot/1/load", BODY),
+            ("/api/portal/slot/1/reset", BODY),
+            (&edit, r#"{"level":5,"gold":7}"#),
+            (&reset, ""),
+        ] {
+            let (status, said) = room.send("POST", uri, body).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{uri}");
+            let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+            assert_eq!(
+                said["message"],
+                crate::working_copies::unavailable(&room.state.library.figures[0]),
+                "{uri}"
+            );
+        }
+        assert!(room.jobs.try_recv().is_err(), "the driver was asked");
+        assert!(matches!(
+            room.state.portal.lock().await[0],
+            SlotState::Empty
+        ));
+        assert!(!room.working_copy().exists());
+    }
+
+    #[tokio::test]
+    async fn the_list_says_which_figures_cannot_be_placed() {
+        let room = Room::empty("listed").await;
+        assert_eq!(
+            room.listed().await["unavailable"],
+            crate::working_copies::unavailable(&room.state.library.figures[0])
+        );
+        // The profile that already has a file can still place it.
+        std::fs::write(room.working_copy(), &room.second).unwrap();
+        assert!(room.listed().await.get("unavailable").is_none());
+        let (status, _) = room.send("POST", "/api/portal/slot/1/load", BODY).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn a_reset_that_fails_leaves_the_slot_as_it_was() {
+        let mut room = Room::new("reset_fails").await;
+        // The pack file is there at start and gone by the reset.
+        std::fs::remove_dir_all(room._dir.path()).unwrap();
+        let (status, said) = room.send("POST", "/api/portal/slot/1/reset", BODY).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let said = String::from_utf8(said).unwrap();
+        assert!(!said.contains(".sky"), "{said}");
+        assert!(matches!(
+            room.state.portal.lock().await[0],
+            SlotState::Empty
+        ));
+        assert!(room.jobs.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+#[path = "path_rule_tests.rs"]
+mod path_rule_tests;

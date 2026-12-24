@@ -540,7 +540,8 @@ mod tests {
             broadcast::channel(32).0,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
+            crate::rpcs3_folder::Rpcs3Folder::none(),
             Duration::from_millis(10),
         );
         let loading = || status.lock().unwrap().loading_game.clone();

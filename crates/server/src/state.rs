@@ -1,31 +1,30 @@
 //! Shared state + driver job queue.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-// `Context` is only consumed inside the `cfg(windows)` BootDirect path
+// `Context` is only consumed inside the `cfg(windows)` UIA boot
 // below; gating the import this way keeps non-Windows clippy clean
 // (no `unused_imports`) without breaking the Windows lane (which
 // failed the v1.4.2 release).
 #[cfg(windows)]
 use anyhow::Context;
-use skylander_core::{
-    Event, Figure, FigureId, GameLaunched, GameSerial, SLOT_COUNT, SlotIndex, SlotState,
-};
+use skylander_core::{Event, Figure, FigureId, GameLaunched, SLOT_COUNT, SlotIndex, SlotState};
 use skylander_rpcs3_control::{PortalDriver, RpcsProcess};
 use tokio::sync::{Mutex, broadcast, mpsc};
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
-use skylander_core::InstalledGame;
-
+use crate::config::DriverKind;
+use crate::holder::{Holder, ProfileId};
+use crate::library::Library;
+use crate::phone_words::{Failed, toast};
 use crate::profiles::{ProfileStore, SessionRegistry};
+use crate::rpcs3_folder::{GameShelf, Rpcs3Folder};
 
 pub struct AppState {
-    pub figures: Vec<Figure>,
-    /// Map figure_id → index into `figures` for quick lookup.
-    pub figure_index: HashMap<FigureId, usize>,
+    /// The figures offered and which the pack holds.
+    pub library: Arc<Library>,
     /// Which portal driver is active. Read by the `/api/launch` handler
     /// to skip the games.yml → EBOOT.BIN resolution under the mock
     /// driver (BootDirect's mock branch ignores `eboot_path` entirely,
@@ -52,19 +51,13 @@ pub struct AppState {
     /// ~250ms frame.
     pub launcher_status: Arc<std::sync::Mutex<LauncherStatus>>,
 
-    /// Installed Skylanders games, loaded from RPCS3's games.yml at startup.
-    pub games: Vec<InstalledGame>,
-    /// Full serial → game-directory map from `<rpcs3>/config/games.yml`.
-    /// Used by `/api/launch` to resolve a picked serial to its on-disk
-    /// EBOOT.BIN path so RPCS3 can be spawned directly into that game
-    /// (PLAN 10.8.4 direct-boot flow). `games` filters this down to
-    /// known Skylanders titles for the phone picker; this map keeps the
-    /// raw paths for every game RPCS3 knows about.
-    pub games_yml: HashMap<String, PathBuf>,
+    /// The installed games and their folders, as the last look at the RPCS3
+    /// folder found them.
+    pub games: Arc<GameShelf>,
     pub rpcs3_exe: PathBuf,
     /// RPCS3's data/config root (installed firmware + `config/games.yml` + the
     /// per-game `config/custom_configs/`). May live apart from `rpcs3_exe` under
-    /// the Phase-16 bundled-binary model. Used to read `games.yml` at startup and
+    /// the Phase-16 bundled-binary model. Holds the `games.yml` each look reads, and is
     /// passed to RPCS3 launches as `RPCS3_CONFIG_DIR` — including the on-demand
     /// settings GUI (PLAN 16.9.3), which persists per-game Custom Configurations
     /// here for the `--no-gui` boots to consume.
@@ -183,6 +176,20 @@ impl BootSlot {
         self.held().game.clone()
     }
 
+    /// Why [`Self::claim`] failed, for a phone to show when there is no
+    /// [`Self::booting`] game to name.
+    pub fn busy_with(&self) -> &'static str {
+        let held = self.held();
+        match held.by {
+            _ if held.closed => "The app on the TV is shutting down.",
+            Some(Booter::Launch | Booter::Recovery) => "A game is already starting.",
+            Some(Booter::Quit) => "The last game is still closing. Try again in a moment.",
+            Some(Booter::Settings) => "RPCS3's settings are opening on the TV's computer.",
+            // Let go since the claim failed.
+            None => "The TV was busy. Try again.",
+        }
+    }
+
     /// The launcher is going: no more claims, and a holder gives up what it is
     /// doing.
     pub fn close(&self) {
@@ -239,8 +246,6 @@ pub mod boot_gate {
     pub static GATE: std::sync::LazyLock<watch::Sender<Gate>> =
         std::sync::LazyLock::new(|| watch::Sender::new(Gate::default()));
 
-    // Windows runs the mock down the real-spawn arm, which has no gate.
-    #[cfg_attr(windows, allow(dead_code))]
     pub(super) async fn pass() -> anyhow::Result<()> {
         GATE.send_modify(|g| g.boots += 1);
         let fail = GATE
@@ -250,6 +255,24 @@ pub mod boot_gate {
             .is_ok_and(|g| g.fail);
         anyhow::ensure!(!fail, "a test failed this boot");
         Ok(())
+    }
+}
+
+impl AppState {
+    pub fn rpcs3_folder(&self) -> Rpcs3Folder {
+        Rpcs3Folder {
+            driver: self.driver_kind,
+            dir: self.config_dir.clone(),
+            layout: crate::rpcs3_config::ConfigLayout::HOST,
+            games: self.games.clone(),
+            status: self.launcher_status.clone(),
+            events: self.events.clone(),
+        }
+    }
+
+    /// [`Rpcs3Folder::look`]: `true` while the folder is missing.
+    pub fn look_for_rpcs3_folder(&self) -> bool {
+        self.rpcs3_folder().look()
     }
 }
 
@@ -373,6 +396,10 @@ pub struct LauncherStatus {
     /// that wasn't listening: `GameRecovering` while the supervisor restarts,
     /// `GameCrashed` once it gave up, `None` after [`Self::end_crash`].
     pub game_trouble: Option<Event>,
+    /// The RPCS3 folder the app is set up with, while it isn't there
+    /// ([`AppState::look_for_rpcs3_folder`]). The TV names it; phones are only
+    /// told that it is missing.
+    pub missing_rpcs3_folder: Option<PathBuf>,
     /// `true` when the game has been **playable** but its frame counter
     /// (`EmuState.frames`, the RSX flip index) has stalled while RPCS3 still
     /// reports `running` for `FREEZE_AFTER` — i.e. the game hung (PLAN 16.7.1).
@@ -392,6 +419,19 @@ pub struct LauncherStatus {
 }
 
 impl LauncherStatus {
+    /// What the TV knows before anything has happened, so its first frame
+    /// is already right about a missing RPCS3 folder.
+    pub fn at_start(driver: crate::config::DriverKind, config_dir: &Path) -> Self {
+        Self {
+            // Drives the launcher's z-order strategy (PLAN 16.6.2.2): IPC =
+            // overlay above the game, never desktop-topmost; UIA = legacy
+            // topmost-fighting.
+            driver_is_ipc: matches!(driver, crate::config::DriverKind::Ipc),
+            missing_rpcs3_folder: crate::rpcs3_config::missing_rpcs3_folder(driver, config_dir),
+            ..Default::default()
+        }
+    }
+
     /// The supervisor gave up: the TV shows the crash, and a phone that
     /// connects is told of it, until [`Self::end_crash`]. `Farewell` and
     /// `ServerError` stay on the TV.
@@ -482,14 +522,8 @@ pub enum LauncherScreen {
 }
 
 impl AppState {
-    pub fn lookup_game(&self, serial: &GameSerial) -> Option<&InstalledGame> {
-        self.games.iter().find(|g| &g.serial == serial)
-    }
-}
-
-impl AppState {
     pub fn lookup_figure(&self, id: &FigureId) -> Option<&Figure> {
-        self.figure_index.get(id).and_then(|i| self.figures.get(*i))
+        figure_by_id(&self.library.figures, id)
     }
 
     /// Sweep ghosted sessions whose `ghosted_at` exceeded the configured
@@ -583,8 +617,14 @@ impl AppState {
                 .current_game_of_origin()
                 .await
                 .unwrap_or(skylander_core::GameOfOrigin::Imaginators);
-            let swap =
-                crate::kaos::select_swap(current_game, &portal, &self.figures, &pid, &mut rng);
+            let swap = crate::kaos::select_swap(
+                current_game,
+                &portal,
+                &self.library.figures,
+                self.library.blanks,
+                &pid,
+                &mut rng,
+            );
             let next = match swap {
                 Some(s) => {
                     let taunt = crate::kaos::random_swap_taunt(&mut rng);
@@ -639,17 +679,22 @@ impl AppState {
             );
             return;
         };
-        let new_path = match crate::working_copies::resolve_load_path(profile_id, new_figure) {
-            Ok(p) => p,
-            Err(e) => {
-                warn!(
-                    profile_id,
-                    new_figure_id = %swap.new_figure_id.as_str(),
-                    "kaos swap: resolve working copy failed: {e}"
-                );
-                return;
-            }
+        let Some(holder) = ProfileId::parse(profile_id).map(Holder::Profile) else {
+            warn!(?profile_id, "kaos swap: no profile id — aborting");
+            return;
         };
+        let new_path =
+            match crate::working_copies::resolve_load_path(&self.library, &holder, new_figure) {
+                Ok((p, _)) => p,
+                Err(e) => {
+                    warn!(
+                        profile_id,
+                        new_figure_id = %swap.new_figure_id.as_str(),
+                        "kaos swap: resolve working copy failed: {e:?}"
+                    );
+                    return;
+                }
+            };
         // Flip portal state immediately so phones animate the slot
         // transitioning rather than waiting on the async clear+load
         // round-trip.
@@ -805,6 +850,15 @@ impl AppState {
     }
 }
 
+/// The figure an id stands for, the one way the server finds a figure by id
+/// (placing, STATS, RESET, the crash restore, Kaos and images all come here).
+/// Seven pairs of toys share an id (the variant's mask drops the year); the
+/// last of a pair in list order is the one, so a working copy made before
+/// still means the toy it was made from.
+pub fn figure_by_id<'a>(figures: &'a [Figure], id: &FigureId) -> Option<&'a Figure> {
+    figures.iter().rev().find(|f| &f.id == id)
+}
+
 /// Extract the first grapheme of a display name and uppercase it for use
 /// as a pip initial. Returns `None` for empty strings.
 fn first_grapheme_uppercase(name: &str) -> Option<String> {
@@ -914,6 +968,26 @@ pub enum DriverJob {
         w: u32,
         h: u32,
     },
+}
+
+impl DriverJob {
+    /// What a phone is told this job was, should it fail.
+    fn doing(&self) -> Failed {
+        match self {
+            Self::LoadFigure {
+                slot,
+                canonical_name,
+                ..
+            } => Failed::Load {
+                figure: canonical_name.clone(),
+                slot: *slot,
+            },
+            Self::ClearSlot { slot } => Failed::Clear { slot: *slot },
+            Self::RefreshPortal => Failed::Refresh,
+            Self::BootDirect { .. } => Failed::Start,
+            Self::WindowSet { .. } => Failed::Window,
+        }
+    }
 }
 
 /// Frame-stall freeze detector (PLAN 16.7.1). The patched RPCS3's 1 Hz heartbeat
@@ -1159,11 +1233,11 @@ fn placed_figures_to_restore(
 ///
 /// The driver worker serialises the loads after the restart's `BootDirect`, so
 /// they land on a booted emulator.
-async fn restore_portal_figures(
+pub(crate) async fn restore_portal_figures(
     portal: &Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: &broadcast::Sender<Event>,
     driver_tx: &mpsc::Sender<DriverJob>,
-    figures: &[Figure],
+    library: &Library,
     to_restore: &[(SlotIndex, FigureId, Option<String>)],
 ) {
     let mut requeued = 0usize;
@@ -1176,20 +1250,24 @@ async fn restore_portal_figures(
             );
             continue;
         };
-        let Some(figure) = figures.iter().find(|f| &f.id == figure_id) else {
+        let Some(figure) = figure_by_id(&library.figures, figure_id) else {
             warn!(
                 figure = figure_id.as_str(),
                 "restore: figure no longer in library; skipping"
             );
             continue;
         };
-        let path = match crate::working_copies::resolve_load_path(profile_id, figure) {
-            Ok(p) => p,
+        let Some(holder) = ProfileId::parse(profile_id).map(Holder::Profile) else {
+            warn!(?profile_id, "restore: no profile id; skipping");
+            continue;
+        };
+        let path = match crate::working_copies::resolve_load_path(library, &holder, figure) {
+            Ok((p, _)) => p,
             Err(e) => {
                 warn!(
                     profile_id,
                     figure = figure_id.as_str(),
-                    "restore: resolve working copy failed: {e}"
+                    "restore: resolve working copy failed: {e:?}"
                 );
                 continue;
             }
@@ -1243,15 +1321,20 @@ async fn restore_portal_figures(
 /// phone overlay. If every restart attempt (up to `MAX_RESPAWNS`) fails it gives
 /// up: flips the launcher to `Crashed` and emits the terminal `GameCrashed`.
 ///
+/// A restart is not tried while the RPCS3 folder is missing: it gives up at
+/// once and says so.
+///
 /// A quit and a shutdown don't fire it: each owns the [`BootSlot`] (or has
 /// closed it) while it kills.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_crash_watchdog(
     rpcs3: Arc<Mutex<RpcsLifecycle>>,
     portal: Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: broadcast::Sender<Event>,
     launcher_status: Arc<std::sync::Mutex<LauncherStatus>>,
     driver_tx: mpsc::Sender<DriverJob>,
-    figures: Arc<Vec<Figure>>,
+    library: Arc<Library>,
+    folder: Rpcs3Folder,
     interval: std::time::Duration,
 ) {
     /// Cap on consecutive restart attempts within a single recovery before we
@@ -1313,7 +1396,7 @@ pub fn spawn_crash_watchdog(
             } else {
                 "stopped responding"
             };
-            let message = match &game_name {
+            let mut message = match &game_name {
                 Some(n) => format!("{n} {verb}"),
                 None => format!("RPCS3 {verb}"),
             };
@@ -1387,6 +1470,14 @@ pub fn spawn_crash_watchdog(
                 if claim.closed() {
                     break false;
                 }
+                // The launch route's question. An emulator started on a pulled
+                // drive may make the folder, so none is, and no later try:
+                // those would be polling for the drive.
+                if folder.look() {
+                    warn!("supervisor: the RPCS3 folder is missing; not restarting");
+                    message = format!("{message}. The RPCS3 folder is missing.");
+                    break false;
+                }
                 let (done_tx, done_rx) = tokio::sync::oneshot::channel();
                 let job = DriverJob::BootDirect {
                     eboot_path: eboot.clone(),
@@ -1419,7 +1510,7 @@ pub fn spawn_crash_watchdog(
                 // Re-place the figures that were on the portal, then hold the
                 // cover until the STATE poller re-latches `game_playable` so the
                 // reveal lands on a rendering game rather than flashing the QR.
-                restore_portal_figures(&portal, &events, &driver_tx, &figures, &to_restore).await;
+                restore_portal_figures(&portal, &events, &driver_tx, &library, &to_restore).await;
                 let reveal_deadline = tokio::time::Instant::now() + REVEAL_TIMEOUT;
                 loop {
                     let playable = launcher_status
@@ -1660,11 +1751,12 @@ pub fn spawn_connectivity_watchdog(
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_driver_worker(
     driver: Arc<dyn PortalDriver>,
+    driver_kind: DriverKind,
     portal: Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: broadcast::Sender<Event>,
     profiles: crate::profiles::ProfileStore,
     sessions: Arc<crate::profiles::SessionRegistry>,
-    figures: Arc<Vec<Figure>>,
+    library: Arc<Library>,
     rpcs3: Arc<Mutex<RpcsLifecycle>>,
     rpcs3_exe: PathBuf,
     config_dir: PathBuf,
@@ -1675,11 +1767,13 @@ pub fn spawn_driver_worker(
     tokio::spawn(async move {
         // Initial snapshot — best effort; a subsequent RefreshPortal will retry
         // if this fails (e.g. dialog not open yet).
-        if let Err(e) = refresh(&driver, &portal, &events, &figures).await {
+        let figures = &library.figures;
+        if let Err(e) = refresh(&driver, &portal, &events, figures).await {
             info!("initial portal refresh failed (expected if dialog isn't open yet): {e}");
         }
 
         while let Some(job) = rx.recv().await {
+            let doing = job.doing();
             let mutation = matches!(
                 &job,
                 DriverJob::LoadFigure { .. } | DriverJob::ClearSlot { .. }
@@ -1687,9 +1781,10 @@ pub fn spawn_driver_worker(
             if let Err(e) = handle_job(
                 job,
                 &driver,
+                driver_kind,
                 &portal,
                 &events,
-                &figures,
+                figures,
                 &rpcs3,
                 &rpcs3_exe,
                 &config_dir,
@@ -1697,10 +1792,7 @@ pub fn spawn_driver_worker(
             )
             .await
             {
-                error!("driver job error: {e}");
-                let _ = events.send(Event::Error {
-                    message: e.to_string(),
-                });
+                toast(&events, &doing, &e);
             }
             if mutation {
                 // Best-effort layout persistence: write the current portal
@@ -1716,10 +1808,32 @@ pub fn spawn_driver_worker(
     tx
 }
 
+/// How a launch starts the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BootArm {
+    /// The patched emulator, no GUI, waited on over IPC.
+    Ipc,
+    /// A stock emulator driven through Windows UI Automation.
+    Uia,
+    /// No emulator: demo mode's portal is in memory.
+    NoProcess,
+}
+
+/// The arm follows the driver, not the system, so demo mode starts nothing on
+/// any of them.
+fn boot_arm(driver: DriverKind) -> BootArm {
+    match driver {
+        DriverKind::Ipc => BootArm::Ipc,
+        DriverKind::Uia => BootArm::Uia,
+        DriverKind::Mock => BootArm::NoProcess,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_job(
     job: DriverJob,
     driver: &Arc<dyn PortalDriver>,
+    driver_kind: DriverKind,
     portal: &Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: &broadcast::Sender<Event>,
     figures: &[Figure],
@@ -1763,8 +1877,11 @@ async fn handle_job(
                     .await;
                 }
                 Err(e) => {
-                    restore_after_failure(driver, portal, events, slot, &e.to_string(), figures)
-                        .await;
+                    let doing = Failed::Load {
+                        figure: canonical_name,
+                        slot,
+                    };
+                    restore_after_failure(driver, portal, events, slot, &doing, &e, figures).await;
                 }
             }
         }
@@ -1782,8 +1899,8 @@ async fn handle_job(
                     set_and_broadcast(portal, events, slot, SlotState::Empty).await;
                 }
                 Err(e) => {
-                    restore_after_failure(driver, portal, events, slot, &e.to_string(), figures)
-                        .await;
+                    let doing = Failed::Clear { slot };
+                    restore_after_failure(driver, portal, events, slot, &doing, &e, figures).await;
                 }
             }
         }
@@ -1804,13 +1921,14 @@ async fn handle_job(
             // --no-gui launch + STATE-liveness wait, the enum picking the
             // platform process impl (UiaRpcsProcess / UnixRpcsProcess). The
             // legacy UIA path (FPS:-viewport scrape + Skylanders Manager dialog)
-            // is Windows-only; the mock driver (any platform) spawns nothing.
-            // Keyed on the driver advertising an IPC socket — the mock returns
-            // `None` and falls to the no-spawn arm, so /api/launch still
-            // round-trips and mock-driver tests don't need a real RPCS3.
+            // is Windows-only. Demo spawns nothing, so /api/launch still
+            // round-trips without a real RPCS3.
+            let arm = boot_arm(driver_kind);
             let result: Result<Option<RpcsProcess>> = if claim.closed() {
                 Err(shutting_down())
-            } else if let Some(ipc_path) = driver.ipc_socket_path() {
+            } else if arm == BootArm::Ipc
+                && let Some(ipc_path) = driver.ipc_socket_path()
+            {
                 let d = driver.clone();
                 let exe_owned = rpcs3_exe.to_path_buf();
                 let config_dir_owned = config_dir.to_path_buf();
@@ -1878,8 +1996,9 @@ async fn handle_job(
                         std::thread::sleep(std::time::Duration::from_millis(250));
                     };
                     if let Err(e) = up {
-                        // Dropping the handle leaves a Unix child running. On
-                        // Windows the Job Object ends it. (`cfg!` and not an
+                        // Dropping the handle would SIGKILL a Unix child and its
+                        // group (BB.8); this asks it to stop first. On Windows
+                        // the Job Object ends it. (`cfg!` and not an
                         // attribute: with the call compiled out, Windows clippy
                         // reads the block as a bare `?`.)
                         if cfg!(unix) {
@@ -1918,95 +2037,87 @@ async fn handle_job(
                 .map_err(|e| anyhow::anyhow!("BootDirect task panicked: {e}"))
                 .and_then(|r| r)
             } else {
-                // Non-IPC driver. UIA (Windows, stock RPCS3) needs the real spawn
-                // + FPS:-viewport poll + Skylanders Manager dialog; the mock
-                // driver (any platform) spawns nothing and keeps the
-                // `RpcsProcess::mock()` installed at startup.
-                #[cfg(windows)]
-                let r: Result<Option<RpcsProcess>> = {
-                    let d = driver.clone();
-                    let exe_owned = rpcs3_exe.to_path_buf();
-                    let eboot_owned = eboot_path.clone();
-                    let display_name_for_blocking = display_name.clone();
-                    // Match the viewport title on `[<SERIAL>]` (e.g. `[BLUS30968]`).
-                    // Serial brackets are deterministic; matching on display_name
-                    // fails when RPCS3's viewport title drops punctuation we put in
-                    // SKYLANDERS_SERIALS — `"Skylanders: Giants"` (catalogue) vs
-                    // `"Skylanders Giants [BLUS30968]"` (viewport).
-                    let expected_marker = format!("[{}]", serial);
-                    let status_for_blocking = launcher_status.clone();
-                    tokio::task::spawn_blocking(move || -> Result<Option<RpcsProcess>> {
-                        let mut proc = RpcsProcess::launch_with_eboot(&exe_owned, &eboot_owned)?;
-                        proc.wait_ready(std::time::Duration::from_secs(45))
-                            .context("RPCS3 main window never appeared after EBOOT spawn")?;
-                        let deadline = std::time::Instant::now() + timeout;
-                        loop {
-                            if let Some(title) = skylander_rpcs3_control::read_viewport_title()
-                                && title.contains(&expected_marker)
-                            {
-                                break;
+                match arm {
+                    BootArm::Ipc => Err(anyhow::anyhow!("the IPC driver has no socket path")),
+                    // UIA (Windows, stock RPCS3) needs the real spawn +
+                    // FPS:-viewport poll + Skylanders Manager dialog.
+                    #[cfg(windows)]
+                    BootArm::Uia => {
+                        let d = driver.clone();
+                        let exe_owned = rpcs3_exe.to_path_buf();
+                        let eboot_owned = eboot_path.clone();
+                        let display_name_for_blocking = display_name.clone();
+                        // Match the viewport title on `[<SERIAL>]` (e.g. `[BLUS30968]`).
+                        // Serial brackets are deterministic; matching on display_name
+                        // fails when RPCS3's viewport title drops punctuation we put in
+                        // SKYLANDERS_SERIALS — `"Skylanders: Giants"` (catalogue) vs
+                        // `"Skylanders Giants [BLUS30968]"` (viewport).
+                        let expected_marker = format!("[{}]", serial);
+                        let status_for_blocking = launcher_status.clone();
+                        tokio::task::spawn_blocking(move || -> Result<Option<RpcsProcess>> {
+                            let mut proc =
+                                RpcsProcess::launch_with_eboot(&exe_owned, &eboot_owned)?;
+                            proc.wait_ready(std::time::Duration::from_secs(45))
+                                .context("RPCS3 main window never appeared after EBOOT spawn")?;
+                            let deadline = std::time::Instant::now() + timeout;
+                            loop {
+                                if let Some(title) = skylander_rpcs3_control::read_viewport_title()
+                                    && title.contains(&expected_marker)
+                                {
+                                    break;
+                                }
+                                if std::time::Instant::now() >= deadline {
+                                    return Err(anyhow::anyhow!(
+                                        "FPS: viewport with serial marker {expected_marker:?} \
+                                         never appeared within {:?}",
+                                        timeout
+                                    ));
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(250));
                             }
-                            if std::time::Instant::now() >= deadline {
-                                return Err(anyhow::anyhow!(
-                                    "FPS: viewport with serial marker {expected_marker:?} \
-                                     never appeared within {:?}",
-                                    timeout
-                                ));
+                            // Flip rpcs3_running + current_game on launcher_status BEFORE
+                            // open_dialog: the launcher's per-frame
+                            // `push_rpcs3_main_to_bottom_via_win32` is gated on
+                            // `rpcs3_running && current_game.is_some()`; without that gate
+                            // first, open_dialog's UIA Invoke transiently promotes the main
+                            // window over the game viewport and leaves the menu bar on top
+                            // (HTPC bug 2026-05-04). This `std::sync::Mutex` lock is fine
+                            // from spawn_blocking — it's not the tokio Mutex.
+                            if let Ok(mut st) = status_for_blocking.lock() {
+                                st.rpcs3_running = true;
+                                st.current_game = Some(display_name_for_blocking.clone());
+                                // UIA fallback playable signal (PLAN 16.6.3.2): the loop
+                                // above only breaks once the rendering `FPS:` viewport is
+                                // up, so reveal now (the retired FPS sampler used to).
+                                st.game_playable = true;
                             }
-                            std::thread::sleep(std::time::Duration::from_millis(250));
-                        }
-                        // Flip rpcs3_running + current_game on launcher_status BEFORE
-                        // open_dialog: the launcher's per-frame
-                        // `push_rpcs3_main_to_bottom_via_win32` is gated on
-                        // `rpcs3_running && current_game.is_some()`; without that gate
-                        // first, open_dialog's UIA Invoke transiently promotes the main
-                        // window over the game viewport and leaves the menu bar on top
-                        // (HTPC bug 2026-05-04). This `std::sync::Mutex` lock is fine
-                        // from spawn_blocking — it's not the tokio Mutex.
-                        if let Ok(mut st) = status_for_blocking.lock() {
-                            st.rpcs3_running = true;
-                            st.current_game = Some(display_name_for_blocking.clone());
-                            // UIA fallback playable signal (PLAN 16.6.3.2): the loop
-                            // above only breaks once the rendering `FPS:` viewport is
-                            // up, so reveal now (the retired FPS sampler used to).
-                            st.game_playable = true;
-                        }
-                        d.open_dialog().context("open_dialog after EBOOT boot")?;
-                        Ok(Some(proc))
-                    })
-                    .await
-                    .map_err(|e| anyhow::anyhow!("BootDirect task panicked: {e}"))
-                    .and_then(|r| r)
-                };
-                #[cfg(not(windows))]
-                let r: Result<Option<RpcsProcess>> = {
-                    // Mock driver on Mac/Linux: no real RPCS3, no spawn, no poll.
-                    // The IPC driver (patched-RPCS3 on mac) never reaches this arm
-                    // — it advertises `ipc_socket_path() = Some(_)` and is handled
-                    // by the cross-platform first branch above (launch_no_gui +
-                    // is_playable poll, UnixRpcsProcess under #[cfg(unix)]). So the
-                    // only driver here is mock: returning Ok(None) drives the
-                    // `no_real_process` reveal (see the match below, PLAN U.1).
-                    debug_assert!(
-                        driver.ipc_socket_path().is_none(),
-                        "IPC boot must be handled by the ipc_socket_path() branch, \
-                         not the non-Windows mock arm"
-                    );
-                    let _ = &serial;
-                    #[cfg(feature = "test-hooks")]
-                    let gate = boot_gate::pass().await;
-                    #[cfg(not(feature = "test-hooks"))]
-                    let gate: Result<()> = Ok(());
-                    gate.map(|()| None)
-                };
-                r
+                            d.open_dialog().context("open_dialog after EBOOT boot")?;
+                            Ok(Some(proc))
+                        })
+                        .await
+                        .map_err(|e| anyhow::anyhow!("BootDirect task panicked: {e}"))
+                        .and_then(|r| r)
+                    }
+                    #[cfg(not(windows))]
+                    BootArm::Uia => Err(anyhow::anyhow!("the UIA driver only exists on Windows")),
+                    // Nothing to spawn or poll: `Ok(None)` keeps the
+                    // `RpcsProcess::mock()` installed at startup and reveals the
+                    // game below (PLAN U.1).
+                    BootArm::NoProcess => {
+                        #[cfg(feature = "test-hooks")]
+                        let gate = boot_gate::pass().await;
+                        #[cfg(not(feature = "test-hooks"))]
+                        let gate: Result<()> = Ok(());
+                        gate.map(|()| None)
+                    }
+                }
             };
 
             let outcome = match result {
                 Ok(maybe_proc) => {
-                    // No real process spawned ⇒ mock driver (non-Windows): there's
-                    // nothing to poll for playability, so reveal immediately instead of
-                    // hanging on "loading" until the stable-timer fallback. The real
+                    // No real process spawned ⇒ demo: there's nothing to poll for
+                    // playability, so reveal immediately instead of hanging on
+                    // "loading" until the stable-timer fallback. The real
                     // UIA/IPC paths return Some(proc) and set game_playable from the
                     // emulator's own readiness signal.
                     let no_real_process = maybe_proc.is_none();
@@ -2112,12 +2223,11 @@ async fn restore_after_failure(
     portal: &Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: &broadcast::Sender<Event>,
     slot: SlotIndex,
-    message: &str,
+    doing: &Failed,
+    error: &anyhow::Error,
     figures: &[Figure],
 ) {
-    let _ = events.send(Event::Error {
-        message: message.to_string(),
-    });
+    toast(events, doing, error);
 
     let d = driver.clone();
     let snapshot = tokio::task::spawn_blocking(move || d.read_slots()).await;
@@ -2199,7 +2309,7 @@ fn flip_loaded_owned_to_loading(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skylander_core::{Category, Element, GameOfOrigin};
+    use skylander_core::{Category, Element, GameOfOrigin, GameSerial};
     use std::path::PathBuf;
 
     // ---- freeze detector (PLAN 16.7.1) --------------------------------------
@@ -2333,18 +2443,16 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let pack = tmp.path().join("restore_known.sky");
         std::fs::write(&pack, b"fresh-pack").unwrap();
-        let known = Figure {
-            sky_path: pack,
-            ..fig("restore_known_id", "Restore Knownburst")
-        };
-        let figures = vec![known.clone()];
+        let known = fig("restore_known_id", "Restore Knownburst");
+        let library = Library::of(vec![(known.clone(), Some(pack))]);
 
         let portal: Arc<Mutex<[SlotState; SLOT_COUNT]>> =
             Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty)));
         let (events, _erx) = broadcast::channel::<Event>(32);
         let (tx, mut rx) = mpsc::channel::<DriverJob>(32);
 
-        let prof = "restore_test_profile";
+        let prof = crate::holder::test_id("restore_test_profile");
+        let prof = prof.as_str();
         let to_restore = vec![
             // (a) restorable: known figure + owner.
             (
@@ -2362,7 +2470,7 @@ mod tests {
             ),
         ];
 
-        restore_portal_figures(&portal, &events, &tx, &figures, &to_restore).await;
+        restore_portal_figures(&portal, &events, &tx, &library, &to_restore).await;
         drop(tx); // close the channel so the drain terminates.
 
         let mut jobs = Vec::new();
@@ -2395,23 +2503,15 @@ mod tests {
 
     // ---- BootDirect mock reveal (PLAN U.1) ----------------------------------
     //
-    // Regression guard: on the non-Windows mock path BootDirect spawns no real
-    // RPCS3, so there's no STATE poller / FPS sampler to latch playability — the
-    // handler must flip `game_playable = true` itself (the `no_real_process`
-    // arm), or the launcher hangs on "loading" until the stable-timer fallback.
-    // Windows-gated out: with the mock driver the Windows arm takes the UIA
-    // `launch_with_eboot` path (real spawn), which this fix doesn't cover and
-    // can't run in CI.
-    #[cfg(not(windows))]
+    // Regression guard: on the mock path BootDirect spawns no real RPCS3, so
+    // there's no STATE poller / FPS sampler to latch playability — the handler
+    // must flip `game_playable = true` itself (the `no_real_process` arm), or
+    // the launcher hangs on "loading" until the stable-timer fallback.
     #[tokio::test]
     async fn boot_direct_mock_reveals_game_playable() {
         use skylander_rpcs3_control::MockPortalDriver;
 
         let driver: Arc<dyn PortalDriver> = Arc::new(MockPortalDriver::new());
-        // Mock advertises no IPC socket ⇒ BootDirect takes the no-spawn arm,
-        // not the cross-platform IPC launch_no_gui path.
-        assert!(driver.ipc_socket_path().is_none());
-
         let portal: Arc<Mutex<[SlotState; SLOT_COUNT]>> =
             Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty)));
         let (events, _erx) = broadcast::channel::<Event>(32);
@@ -2443,6 +2543,7 @@ mod tests {
         let mut boot = std::pin::pin!(handle_job(
             job,
             &driver,
+            DriverKind::Mock,
             &portal,
             &events,
             &figures,
@@ -2487,6 +2588,93 @@ mod tests {
             Some("BLUS30617")
         );
         assert_eq!(life.boot.held_by(), None);
+    }
+
+    /// A figure the worker finds on the portal, at its start or on a later
+    /// job's read, is named from the library it was handed.
+    #[tokio::test]
+    async fn the_worker_names_a_figure_it_finds_from_the_library() {
+        let driver = Arc::new(skylander_rpcs3_control::MockPortalDriver::new());
+        let slot = SlotIndex::new(0).unwrap();
+        driver
+            .load(slot, Path::new("Restore Knownburst.sky"))
+            .expect("mock load");
+        let library = Library::of(vec![(fig("known", "Restore Knownburst"), None)]);
+        let (events, mut erx) = broadcast::channel::<Event>(8);
+        let jobs = spawn_driver_worker(
+            driver,
+            DriverKind::Mock,
+            Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            events,
+            crate::profiles::ProfileStore::open_in_memory()
+                .await
+                .expect("profiles"),
+            Default::default(),
+            Arc::new(library),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        for read in ["the first read", "a refresh"] {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(5), erx.recv())
+                .await
+                .expect(read)
+                .expect("channel");
+            let Event::PortalSnapshot { slots } = event else {
+                panic!("{read}: not a snapshot: {event:?}");
+            };
+            assert!(
+                matches!(&slots[0], SlotState::Loaded { figure_id: Some(id), .. } if id.0 == "known"),
+                "{read}: {:?}",
+                slots[0]
+            );
+            jobs.send(DriverJob::RefreshPortal).await.expect("worker");
+        }
+    }
+
+    #[test]
+    fn each_driver_boots_its_own_way_on_every_system() {
+        assert_eq!(boot_arm(DriverKind::Ipc), BootArm::Ipc);
+        assert_eq!(boot_arm(DriverKind::Uia), BootArm::Uia);
+        assert_eq!(boot_arm(DriverKind::Mock), BootArm::NoProcess);
+    }
+
+    /// Demo mode's config names no emulator, so a spawn on Windows would be of
+    /// an empty path and fail the launch (openspec BB.21).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn on_windows_a_demo_launch_succeeds_and_starts_no_process() {
+        let driver: Arc<dyn PortalDriver> =
+            Arc::new(skylander_rpcs3_control::MockPortalDriver::new());
+        let rpcs3: Arc<Mutex<RpcsLifecycle>> = Arc::new(Mutex::new(RpcsLifecycle::default()));
+        let (events, _erx) = broadcast::channel::<Event>(8);
+        let (done, done_rx) = tokio::sync::oneshot::channel::<Result<()>>();
+        let job = DriverJob::BootDirect {
+            eboot_path: PathBuf::new(),
+            expected_name: "Skylanders Giants".into(),
+            display_name: "Skylanders Giants".into(),
+            serial: "BLUS30968".into(),
+            timeout: std::time::Duration::from_secs(5),
+            claim: Arc::new(rpcs3.lock().await.boot.claim(Booter::Launch).expect("free")),
+            done,
+        };
+        handle_job(
+            job,
+            &driver,
+            DriverKind::Mock,
+            &Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            &events,
+            &[],
+            &rpcs3,
+            Path::new(""),
+            Path::new(""),
+            &Arc::new(std::sync::Mutex::new(LauncherStatus::default())),
+        )
+        .await
+        .expect("handled");
+        done_rx.await.expect("answered").expect("the launch works");
+        assert!(rpcs3.lock().await.process.is_none());
     }
 
     /// The Windows UIA boot marks the game as in play before its last step can
@@ -2541,6 +2729,7 @@ mod tests {
                 done,
             },
             &driver,
+            DriverKind::Ipc,
             &Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
             &events,
             &[],
@@ -2579,7 +2768,8 @@ mod tests {
             events,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
+            Rpcs3Folder::none(),
             std::time::Duration::from_millis(10),
         );
         let stall = std::time::Duration::from_secs(10);
@@ -2623,7 +2813,8 @@ mod tests {
             events,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
+            Rpcs3Folder::none(),
             std::time::Duration::from_millis(10),
         );
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -2667,7 +2858,8 @@ mod tests {
             events,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
+            Rpcs3Folder::none(),
             std::time::Duration::from_millis(10),
         );
         (rpcs3, status, jobs, erx)
@@ -2680,6 +2872,57 @@ mod tests {
             panic!("no restart");
         };
         let _ = done.send(result);
+    }
+
+    /// The figures a hung game had on the portal are placed again once it has
+    /// restarted, found in the library the supervisor was handed.
+    #[tokio::test]
+    async fn a_recovered_game_gets_its_figures_back() {
+        let owner = crate::holder::test_id("test_recovered_figures");
+        let holder = Holder::of(Some(&owner)).unwrap();
+        crate::working_copies::remove_all_of(&holder);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let pack = tmp.path().join("pack.sky");
+        std::fs::write(&pack, b"fresh-pack").unwrap();
+        let library = Library::of(vec![(fig("known", "Restore Knownburst"), Some(pack))]);
+        let mut slots = std::array::from_fn(|_| SlotState::Empty);
+        slots[2] = SlotState::Loaded {
+            figure_id: Some(FigureId::new("known")),
+            display_name: "Restore Knownburst".into(),
+            placed_by: Some(owner.clone()),
+        };
+        let (events, _erx) = broadcast::channel::<Event>(32);
+        let (driver_tx, mut jobs) = mpsc::channel::<DriverJob>(8);
+        spawn_crash_watchdog(
+            Arc::new(Mutex::new(RpcsLifecycle {
+                current: Some(GameLaunched {
+                    serial: GameSerial::new("BLUS30968"),
+                    display_name: "Skylanders Giants".into(),
+                }),
+                current_eboot: Some(PathBuf::from("EBOOT.BIN")),
+                ..Default::default()
+            })),
+            Arc::new(Mutex::new(slots)),
+            events,
+            Arc::new(std::sync::Mutex::new(LauncherStatus {
+                frozen: true,
+                ..Default::default()
+            })),
+            driver_tx,
+            Arc::new(library),
+            Rpcs3Folder::none(),
+            std::time::Duration::from_millis(10),
+        );
+        answer_restart(&mut jobs, Ok(())).await;
+        let job = tokio::time::timeout(std::time::Duration::from_secs(5), jobs.recv()).await;
+        crate::working_copies::remove_all_of(&holder);
+        let Ok(Some(DriverJob::LoadFigure {
+            slot, figure_id, ..
+        })) = job
+        else {
+            panic!("the figure wasn't placed again: {job:?}");
+        };
+        assert_eq!((slot.as_usize(), figure_id.as_str()), (2, "known"));
     }
 
     /// A launch looks under the lifecycle lock: while one is looking, the
@@ -2827,7 +3070,8 @@ mod tests {
             events,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
+            Rpcs3Folder::none(),
             tick,
         );
 
@@ -2937,9 +3181,9 @@ mod tests {
             element: Some(Element::Fire),
             category: Category::Figure,
             vehicle_terrain: None,
-            sky_path: PathBuf::from("/dev/null"),
-            element_icon_path: None,
-            tag_identity: None,
+            toy_id: 0,
+            variant: skylander_core::TagVariant::new(0),
+            in_pack: false,
         }
     }
 

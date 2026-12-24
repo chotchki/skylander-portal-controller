@@ -116,6 +116,9 @@ pub struct PublicFigure {
     pub category: Category,
     #[serde(default)]
     pub vehicle_terrain: Option<VehicleTerrain>,
+    /// Set when this figure can't be placed: the server's sentence saying why.
+    #[serde(default)]
+    pub unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,6 +226,15 @@ pub enum Event {
     GameRecovering {
         #[serde(default)]
         message: String,
+    },
+    /// Whether the server's RPCS3 folder is missing. Standing state, so it can
+    /// come twice; the server never sends the path.
+    Rpcs3FolderChanged {
+        missing: bool,
+    },
+    /// The installed games. Standing state: it replaces whatever was held.
+    GamesChanged {
+        games: Vec<InstalledGame>,
     },
     /// RPCS3's settings GUI opened (`open: true`) or closed (`open: false`) on
     /// the TV for per-game config (PLAN 16.9.3). While open, the portal is

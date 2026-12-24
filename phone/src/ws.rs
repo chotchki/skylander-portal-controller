@@ -13,7 +13,9 @@ use crate::api::{
     cached_reclaim_profile, cached_seat_token, forget_unlocked_profile, observe_boot_id,
     remember_seat_token, remember_unlocked_profile, set_session_id,
 };
-use crate::model::{ConnState, Event, GameLaunched, Slot, SlotState, UnlockedProfile, SLOT_COUNT};
+use crate::model::{
+    ConnState, Event, GameLaunched, InstalledGame, Slot, SlotState, UnlockedProfile, SLOT_COUNT,
+};
 use crate::{
     dev_log, dev_warn, push_toast, GameCrashReason, KaosSwapAnnouncement, ResumeOffer,
     TakeoverReason, ToastMsg,
@@ -110,6 +112,8 @@ pub fn connect(
     // "configuring on the TV…" overlay shows while RPCS3's settings GUI is open.
     rpcs3_settings_open: RwSignal<bool>,
     starting: RwSignal<Option<String>>,
+    folder_missing: RwSignal<bool>,
+    games: RwSignal<Option<Vec<InstalledGame>>>,
 ) {
     let pending: PendingTimer = Rc::new(Cell::new(None));
 
@@ -140,6 +144,8 @@ pub fn connect(
                         figure_updates_rev,
                         rpcs3_settings_open,
                         starting,
+                        folder_missing,
+                        games,
                         pending.clone(),
                         0,
                     );
@@ -164,6 +170,8 @@ pub fn connect(
         figure_updates_rev,
         rpcs3_settings_open,
         starting,
+        folder_missing,
+        games,
         pending,
         0,
     );
@@ -198,6 +206,8 @@ fn spawn_connect(
     figure_updates_rev: RwSignal<u32>,
     rpcs3_settings_open: RwSignal<bool>,
     starting: RwSignal<Option<String>>,
+    folder_missing: RwSignal<bool>,
+    games: RwSignal<Option<Vec<InstalledGame>>>,
     pending: PendingTimer,
     attempt: u32,
 ) {
@@ -240,6 +250,8 @@ fn spawn_connect(
                 figure_updates_rev,
                 rpcs3_settings_open,
                 starting,
+                folder_missing,
+                games,
                 pending,
                 attempt,
             );
@@ -379,6 +391,16 @@ fn spawn_connect(
                             recovering: true,
                         }));
                     }
+                    Ok(Event::Rpcs3FolderChanged { missing }) => {
+                        folder_missing.set(missing);
+                    }
+                    Ok(Event::GamesChanged { games: list }) => {
+                        // Only on a change: a set rebuilds the cards, and
+                        // every reconnect repeats the list.
+                        if games.with_untracked(|held| held.as_ref() != Some(&list)) {
+                            games.set(Some(list));
+                        }
+                    }
                     Ok(Event::Rpcs3SettingsChanged { open }) => {
                         // RPCS3's settings GUI opened/closed on the TV (PLAN
                         // 16.9.3). While open the portal is unavailable; the
@@ -501,6 +523,8 @@ fn spawn_connect(
                 figure_updates_rev,
                 rpcs3_settings_open,
                 starting,
+                folder_missing,
+                games,
                 pending.clone(),
                 next_attempt(attempt, welcomed.get()),
             );
@@ -538,6 +562,8 @@ fn schedule_reconnect(
     figure_updates_rev: RwSignal<u32>,
     rpcs3_settings_open: RwSignal<bool>,
     starting: RwSignal<Option<String>>,
+    folder_missing: RwSignal<bool>,
+    games: RwSignal<Option<Vec<InstalledGame>>>,
     pending: PendingTimer,
     attempt: u32,
 ) {
@@ -562,6 +588,8 @@ fn schedule_reconnect(
             figure_updates_rev,
             rpcs3_settings_open,
             starting,
+            folder_missing,
+            games,
             pending_for_cb,
             attempt,
         );

@@ -14,14 +14,14 @@ mod ws;
 
 use leptos::prelude::*;
 
-use crate::api::{fetch_games, fetch_version_check, VersionCheck, BUILD_TOKEN};
+use crate::api::{ask_for_games, fetch_version_check, VersionCheck, BUILD_TOKEN};
 use crate::components::{
     ConnectionLost, GameCrashScreen, Header, KaosOverlay, PairingRequired, Rpcs3SettingsOverlay,
     StaleVersion,
 };
 use crate::model::{
-    Category, ConnState, Element, GameLaunched, GameOfOrigin, PublicProfile, Slot, SlotState,
-    UnlockedProfile, SLOT_COUNT,
+    Category, ConnState, Element, GameLaunched, GameOfOrigin, InstalledGame, PublicProfile, Slot,
+    SlotState, UnlockedProfile, SLOT_COUNT,
 };
 use crate::screens::*;
 
@@ -192,6 +192,7 @@ pub fn App() -> impl IntoView {
     let rpcs3_settings_open = RwSignal::new(false);
     // The game another phone is booting, for the picker to mark.
     let starting = RwSignal::new(None::<String>);
+    let folder_missing = RwSignal::new(false);
     let reset_target = RwSignal::new(None::<ResetTarget>);
     let menu_open = RwSignal::new(false);
     // Konami-gate trigger shared between the kebab menu's MANAGE PROFILES action
@@ -232,11 +233,16 @@ pub fn App() -> impl IntoView {
     // current game doesn't support. Tracking `current_game` inside
     // the LocalResource fetcher kicks a refresh on every transition.
     // Chris flagged 2026-04-25 ("still seeing sensei in Trap Team").
+    // And on a change of profile: which figures can be placed depends on the
+    // files it already has. A memo, since every reconnect repeats the profile.
+    let profile_id = Memo::new(move |_| unlocked_profile.get().map(|p| p.id));
     let figures = LocalResource::new(move || {
         let _ = current_game.get();
+        let _ = profile_id.get();
         api::fetch_figures()
     });
-    let games = LocalResource::new(fetch_games);
+    // `None` until the socket has said.
+    let games = RwSignal::new(None::<Vec<InstalledGame>>);
 
     // The current game comes down the socket with the rest of the state. A
     // REST read beside it could land after a newer event and undo it.
@@ -255,6 +261,8 @@ pub fn App() -> impl IntoView {
         figure_updates_rev,
         rpcs3_settings_open,
         starting,
+        folder_missing,
+        games,
     );
 
     // Watch `conn` for transitions into Connected (i.e. WS onopen after
@@ -269,6 +277,10 @@ pub fn App() -> impl IntoView {
             let was = prev.replace(now);
             if matches!(now, ConnState::Connected) && !matches!(was, ConnState::Connected) {
                 run_version_check();
+                // A phone that was asleep may have missed a drive going in.
+                if current_game.get_untracked().is_none() {
+                    leptos::task::spawn_local(ask_for_games());
+                }
             }
         });
     }
@@ -377,11 +389,7 @@ pub fn App() -> impl IntoView {
                 when=move || current_game.get().is_some()
                 fallback=move || view! {
                     <div class={screen_cls("screen-game-picker")}>
-                        <Suspense fallback=|| view! { <div class="empty-msg">"Loading games…"</div> }>
-                            {move || games.get().map(|gs| view! {
-                                <GamePicker games=gs.take() toasts starting />
-                            })}
-                        </Suspense>
+                        <GamePicker games toasts starting folder_missing />
                     </div>
                 }
             >

@@ -15,6 +15,7 @@ use std::f32::consts::TAU;
 
 use super::LauncherApp;
 use super::launch_phase::LaunchPhase;
+use crate::config::System;
 use crate::state::{LauncherStatus, SessionPip};
 use crate::{fonts, palette};
 
@@ -121,6 +122,7 @@ impl LauncherApp {
             const GAP_BADGE_LABEL: f32 = 24.0;
             const GAP_LABEL_BTNS: f32 = 24.0;
             const BTN_ROW_H: f32 = 60.0;
+            const NOTICE_H: f32 = 76.0;
             const MIN_TOP: f32 = 24.0;
             const TV_OVERSCAN_FRAC: f32 = 0.06; // ~6% ≈ typical TV title-safe inset
             let avail = ui.available_height();
@@ -129,7 +131,11 @@ impl LauncherApp {
             } else {
                 panel_rect.height() * TV_OVERSCAN_FRAC
             };
-            let below_badge = GAP_BADGE_LABEL + LABEL_H + GAP_LABEL_BTNS + BTN_ROW_H;
+            let notice_h = match status_snapshot.missing_rpcs3_folder {
+                Some(_) => NOTICE_H,
+                None => 0.0,
+            };
+            let below_badge = GAP_BADGE_LABEL + LABEL_H + notice_h + GAP_LABEL_BTNS + BTN_ROW_H;
             let centered_top = (avail - CARD_SIZE) * 0.5;
             let max_top = avail - bottom_safe - CARD_SIZE - below_badge;
             ui.add_space(centered_top.min(max_top).max(MIN_TOP));
@@ -256,6 +262,21 @@ impl LauncherApp {
                 );
             }
 
+            // Said on the TV only: this line names the folder, and phones are
+            // never sent a path.
+            if let Some(folder) = status_snapshot.missing_rpcs3_folder.as_deref() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(folder_missing_notice(System::HOST, folder))
+                        .size(palette::SUBHEAD)
+                        .strong()
+                        .color(with_alpha(
+                            palette::GOLD_BRIGHT,
+                            launch_phase.badge_text_alpha(),
+                        )),
+                );
+            }
+
             // Action buttons — shown only on the QR front face (PLAN 16.10.6) and
             // NOT while a game is live. On the back faces (Starting / Loading /
             // Switching / Returning / MaxPlayers) the spinning badge owns the
@@ -321,6 +342,20 @@ impl LauncherApp {
             }
         });
     }
+}
+
+/// The TV's line for an RPCS3 folder that isn't there. A Mac's folder is
+/// RPCS3's own default, so there it may never have been made: the advice is
+/// setup's. Nothing watches for the folder, so a phone is asked to look.
+fn folder_missing_notice(system: System, folder: &std::path::Path) -> String {
+    let fix = match system {
+        System::Mac => "Put it back, or install RPCS3 and open it once.",
+        System::Windows => "Plug its drive in or put it back.",
+    };
+    format!(
+        "RPCS3 folder not found: {}\n{fix} Then tap LOOK AGAIN on a phone.",
+        folder.display()
+    )
 }
 
 /// Which face the centre card is showing right now. The flip
@@ -1006,6 +1041,18 @@ pub(super) fn pixels_to_egui_texture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tvs_line_names_the_missing_folder() {
+        for system in [System::Mac, System::Windows] {
+            let line = folder_missing_notice(system, std::path::Path::new("/Volumes/GAMES/rpcs3"));
+            assert!(line.contains("/Volumes/GAMES/rpcs3"), "{line}");
+            assert!(line.ends_with("Then tap LOOK AGAIN on a phone."), "{line}");
+        }
+        // A Mac that never had RPCS3 has nothing to plug in or put back.
+        let mac = folder_missing_notice(System::Mac, std::path::Path::new("/x"));
+        assert!(mac.contains("install RPCS3 and open it once"), "{mac}");
+    }
 
     #[test]
     fn hex_color_six_char() {

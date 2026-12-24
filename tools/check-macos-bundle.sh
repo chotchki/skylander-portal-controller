@@ -10,6 +10,10 @@
 #   dependency   a library named by a path outside the bundle, /usr/lib and /System
 #   install-id   a library whose own id is such a path (whatever links it copies it)
 #   unresolved   an @rpath, @loader_path or @executable_path library that isn't there
+#   vulkan       a Vulkan loader with no driver manifest in Contents/Resources/vulkan/icd.d,
+#                or a manifest whose library_path isn't a relative path to a Mach-O in the
+#                bundle. A driver is opened by hand, so no load command names it, and the
+#                loader would find Homebrew's on the Mac that built it (OpenSpec AY.100).
 # rc 0 clean, 1 faults, 2 couldn't check (no .app, no main executable, no otool,
 # a file it can't read).
 #
@@ -20,7 +24,7 @@
 # dyld also tries the libraries in between, so this is the stricter of the two.
 # An .app inside the bundle is checked as a bundle of its own. What a program
 # opens by hand (Vulkan drivers, plugins found by scanning) isn't in any load
-# command and isn't seen here.
+# command and isn't seen here, Vulkan drivers aside (the `vulkan` fault).
 set -euo pipefail
 
 [ $# = 1 ] && [ -d "$1" ] || { echo "usage: $0 path/to/Some.app" >&2; exit 2; }
@@ -121,6 +125,35 @@ while IFS= read -r -d '' f; do
     esac
   done <<<"$commands"
 done < <(find "$APP" -mindepth 1 -name '*.app' -prune -o -type f -print0)
+
+# The loader reads the bundle's manifests first, then system folders: a bundle that
+# relies on the latter only works where Homebrew put a driver.
+icd="$APP/Contents/Resources/vulkan/icd.d"
+manifests=()
+for m in "$icd"/*.json; do [ -e "$m" ] || [ -L "$m" ] || continue; manifests+=("$m"); done
+loader=0
+for l in "$APP"/Contents/Frameworks/libvulkan.dylib "$APP"/Contents/Frameworks/libvulkan.[0-9]*.dylib; do
+  if [ -e "$l" ]; then loader=1; f="$l"; fi
+done
+if [ $loader = 1 ] && [ ${#manifests[@]} = 0 ]; then
+  fault vulkan "a loader and no driver manifest in Contents/Resources/vulkan/icd.d"
+fi
+for f in ${manifests[@]+"${manifests[@]}"}; do
+  if ! bundled "$f"; then fault vulkan "manifest missing or outside the bundle"; continue; fi
+  [ -r "$f" ] || { echo "error: can't read $f" >&2; exit 2; }
+  lib="$(plutil -extract ICD.library_path raw -o - "$f" 2>/dev/null)" \
+    || { fault vulkan "no ICD.library_path (or not JSON)"; continue; }
+  case "$lib" in
+    /*) fault vulkan "library_path is absolute: $lib" ;;
+    */*)
+      if ! bundled "$(dirname "$f")/$lib"; then
+        fault vulkan "library_path names nothing in the bundle: $lib"
+      elif ! is_macho "$(dirname "$f")/$lib"; then
+        fault vulkan "library_path isn't a Mach-O: $lib"
+      fi ;;
+    *) fault vulkan "library_path is a bare name, looked for on the system: $lib" ;;
+  esac
+done
 
 echo "$(basename "$APP"): $files Mach-O files, $faults fault(s)"
 rc=0

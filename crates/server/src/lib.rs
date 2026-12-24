@@ -11,16 +11,20 @@ pub mod firewall;
 pub mod firmware;
 pub mod fonts;
 pub mod gl_fallback;
+pub mod holder;
 pub mod http;
 pub mod kaos;
+pub mod library;
 pub mod listen;
 pub mod logging;
 pub mod mdns;
 pub mod palette;
 pub mod paths;
+mod phone_words;
 pub mod profiles;
 pub mod round_qr;
 pub mod rpcs3_config;
+pub mod rpcs3_folder;
 #[cfg(feature = "sky-stats")]
 pub mod sky_edit;
 #[cfg(feature = "sky-stats")]
@@ -28,6 +32,8 @@ pub mod sky_stats;
 pub mod startup;
 pub mod state;
 pub mod test_hidden;
+#[cfg(test)]
+mod test_log;
 pub mod ui;
 pub mod vortex;
 pub mod wizard;

@@ -926,9 +926,21 @@ pub fn verify_hash(pin: &str, hash: &str) -> bool {
 
 // ---- Validators -----------------------------------------------------------
 
+/// A value a profile can't have. The text is for whoever typed it.
+#[derive(Debug)]
+pub struct Invalid(pub &'static str);
+
+impl std::fmt::Display for Invalid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Invalid {}
+
 fn validate_pin(pin: &str) -> Result<()> {
     if pin.len() != 4 || !pin.chars().all(|c| c.is_ascii_digit()) {
-        anyhow::bail!("PIN must be exactly 4 digits");
+        return Err(Invalid("PIN must be exactly 4 digits").into());
     }
     Ok(())
 }
@@ -936,7 +948,7 @@ fn validate_pin(pin: &str) -> Result<()> {
 fn validate_name(name: &str) -> Result<()> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.len() > 32 {
-        anyhow::bail!("name must be 1-32 chars");
+        return Err(Invalid("name must be 1-32 chars").into());
     }
     Ok(())
 }
@@ -946,7 +958,7 @@ fn validate_color(color: &str) -> Result<()> {
         && (color.len() == 7 || color.len() == 4)
         && color[1..].chars().all(|c| c.is_ascii_hexdigit()))
     {
-        anyhow::bail!("color must be a hex string like #aabbcc");
+        return Err(Invalid("color must be a hex string like #aabbcc").into());
     }
     Ok(())
 }

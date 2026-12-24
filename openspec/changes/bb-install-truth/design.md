@@ -30,7 +30,7 @@ What the emulator does with that folder, read from its source at the pin (`Utili
 
 2. **Demo is a saved choice, and it outranks the bundle.** The loader's rule on a Mac becomes: demo if the config says demo, else the bundled emulator if there is one, else demo. The rule that an old mock-only config moves to the real emulator stays for configs written before the bundle existed, told apart by a marker the wizard writes from now on. The network-keys write follows the driver that results, so demo writes nothing.
 
-3. **On a Mac the wizard reports the folder instead of asking for it.** One folder is possible, so a path field is a way to be wrong. The page shows that folder, the games recognised in it and the firmware version, each as found or missing with what to do. The saved config keeps the field for Windows and for a config already written.
+3. **On a Mac the wizard reports the folder instead of asking for it.** One folder is possible, so a path field is a way to be wrong. The page shows that folder, the games recognised in it and the firmware version, each as found or missing with what to do. The saved config keeps the field for Windows; a Mac's loader doesn't read a folder saved there (BB.40).
 
 4. **Firmware is a check in two places.** Setup shows it. The launch route tests it before starting the emulator and answers with a reason, because a boot without firmware ends in a dialog nobody at the TV can dismiss. The check is two file tests under the config folder, the same file the emulator's own boot tests.
 
@@ -51,7 +51,7 @@ What the emulator does with that folder, read from its source at the pin (`Utili
 
 ## Migration Plan
 
-None. Saved configs load as before. A Mac config from an old demo run loads as the real emulator exactly as it does today, and choosing demo again in `--reconfigure` now sticks.
+None. Saved configs load as before, with one exception (BB.40): on a Mac a real emulator runs on its one data folder whatever `config_dir` was saved, the file left as it is, and one log line names both when they differ. A Mac config from an old demo run loads as the real emulator exactly as it does today, and choosing demo again in `--reconfigure` now sticks.
 
 ## Open Questions
 
