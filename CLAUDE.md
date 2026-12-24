@@ -181,7 +181,8 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   pulled from `rpcs3-patched-macos-arm64`) and **defaults to IPC** — the
   wizard persists `Ipc`, so a fresh install drives the real emulator
   (v1.9.19 to v1.10.0 only beside the right Homebrew packages: OpenSpec
-  AY.99, and AY.100 for the Vulkan driver, still open).
+  AY.99, and AY.100 for the Vulkan driver. Both are mended in the build scripts;
+  no published emulator has them until AY.101).
   Demo mode (in-memory portal: demo, family-member play, iOS-Sim e2e, no
   firmware) is the wizard's demo page, saved as `demo_chosen` in
   `config.json` so it outranks the bundled emulator until setup is run
