@@ -16,6 +16,8 @@ use skylander_core::{
     Event, Figure, FigureId, GameOfOrigin, SLOT_COUNT, SlotIndex, SlotState, compat::is_compatible,
 };
 
+use crate::state::figure_by_id;
+
 /// One chosen swap: pull `old_figure_id` out of `slot` and push
 /// `new_figure_id` in its place. Emitted by [`select_swap`] and fed
 /// into the execute path in `state.rs` (8.2b.4).
@@ -92,6 +94,11 @@ pub fn select_swap<R: RngCore>(
     let pool: Vec<&Figure> = figures
         .iter()
         .filter(|f| {
+            // A pair's other toy isn't offered: the swap loads by id, so it
+            // would place the one the filters below never saw.
+            if !figure_by_id(figures, &f.id).is_some_and(|open| std::ptr::eq(open, *f)) {
+                return false;
+            }
             if f.id == old_fid {
                 return false;
             }
@@ -500,5 +507,29 @@ mod tests {
             seen.len() >= 2,
             "100 picks should have rotated through >=2 taunts",
         );
+    }
+
+    // Two toys can share an id, and the id opens the later one. A pool holding
+    // the earlier would pass the game filter for a toy that is never placed.
+    #[test]
+    fn a_shared_id_is_judged_by_the_toy_it_opens() {
+        let portal = {
+            let mut p: [SlotState; SLOT_COUNT] = std::array::from_fn(|_| SlotState::Empty);
+            p[0] = SlotState::Loaded {
+                figure_id: Some(FigureId::new("old")),
+                display_name: "old".into(),
+                placed_by: Some("alice".into()),
+            };
+            p
+        };
+        let figures = vec![
+            fig("pair", GameOfOrigin::SwapForce, Category::Figure),
+            fig("pair", GameOfOrigin::TrapTeam, Category::Figure),
+        ];
+        let mut rng = rand_core::OsRng;
+        let pick =
+            |game, rng: &mut rand_core::OsRng| select_swap(game, &portal, &figures, "alice", rng);
+        assert!(pick(GameOfOrigin::SwapForce, &mut rng).is_none());
+        assert!(pick(GameOfOrigin::TrapTeam, &mut rng).is_some());
     }
 }

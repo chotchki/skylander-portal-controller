@@ -3575,7 +3575,6 @@ mod ws_handshake_tests {
         let (events, _) = broadcast::channel(64);
         Arc::new(AppState {
             figures: Vec::new(),
-            figure_index: Default::default(),
             driver_kind: crate::config::DriverKind::Mock,
             window_mode: Default::default(),
             render_2x: false,
@@ -5241,5 +5240,254 @@ mod launch_firmware_tests {
         let (status, body) = launch(&t.state).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         assert_eq!(t.boots.load(Ordering::SeqCst), 1);
+    }
+}
+
+// One id can stand for two toys (seven pairs in the emulator's table, OpenSpec
+// BA.22): whatever a route does with that id, it does with the same one.
+#[cfg(all(test, feature = "sky-stats"))]
+mod shared_id_tests {
+    use std::path::{Path, PathBuf};
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use skylander_core::{Category, Element, Figure, FigureId, GameOfOrigin, TagVariant};
+    use skylander_sky_parser::{BlankSerial, blank_figure};
+    use tokio::sync::mpsc;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::state::DriverJob;
+
+    const ID: &str = "00000e-0805";
+
+    fn toy(name: &str, game: GameOfOrigin, sky: PathBuf, icon: PathBuf) -> Figure {
+        Figure {
+            id: FigureId::new(ID),
+            canonical_name: name.into(),
+            variant_group: name.into(),
+            variant_tag: "base".into(),
+            game,
+            element: Some(Element::Water),
+            category: Category::Figure,
+            vehicle_terrain: None,
+            sky_path: sky,
+            element_icon_path: Some(icon),
+            tag_identity: None,
+        }
+    }
+
+    fn file(dir: &Path, name: &str, serial: u32) -> PathBuf {
+        let path = dir.join(name);
+        let variant = TagVariant::new(0x2805);
+        std::fs::write(
+            &path,
+            blank_figure(14, variant, BlankSerial(serial.to_le_bytes())),
+        )
+        .unwrap();
+        path
+    }
+
+    struct Room {
+        state: Arc<AppState>,
+        jobs: mpsc::Receiver<DriverJob>,
+        profile: String,
+        session: SessionId,
+        /// The two toys' files: `first` is the one a plain search finds.
+        first: Vec<u8>,
+        second: Vec<u8>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Room {
+        async fn new(profile: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let profile = format!("test_shared_id_{profile}");
+            let _ = std::fs::remove_dir_all(crate::paths::working_copy_dir(&profile).unwrap());
+            let a = file(dir.path(), "a.sky", 1);
+            let b = file(dir.path(), "b.sky", 2);
+            let (icon_a, icon_b) = (dir.path().join("a.png"), dir.path().join("b.png"));
+            std::fs::write(&icon_a, b"first icon").unwrap();
+            std::fs::write(&icon_b, b"second icon").unwrap();
+            let first = std::fs::read(&a).unwrap();
+            let second = std::fs::read(&b).unwrap();
+            let figures = vec![
+                toy(
+                    "Anchors Away Gill Grunt",
+                    GameOfOrigin::SwapForce,
+                    a,
+                    icon_a,
+                ),
+                toy("Tidal Wave Gill Grunt", GameOfOrigin::TrapTeam, b, icon_b),
+            ];
+            let (driver_tx, jobs) = mpsc::channel(8);
+            let mut state = Arc::into_inner(super::ws_handshake_tests::app_state().await).unwrap();
+            state.figures = figures;
+            state.driver_tx = driver_tx;
+            let state = Arc::new(state);
+            let crate::profiles::RegistrationOutcome::Admitted(session) =
+                state.sessions.register().await
+            else {
+                panic!("no seat");
+            };
+            state
+                .sessions
+                .set_profile(session, Some(profile.clone()))
+                .await;
+            Self {
+                state,
+                jobs,
+                profile,
+                session,
+                first,
+                second,
+                _dir: dir,
+            }
+        }
+
+        async fn send(&self, method: &str, uri: &str, body: &str) -> (StatusCode, Vec<u8>) {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .header("x-session-id", self.session.0.to_string())
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let response = router(self.state.clone(), PathBuf::new())
+                .oneshot(request)
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, bytes.to_vec())
+        }
+
+        /// The load the driver was handed: its name and the file's bytes.
+        fn loaded(&mut self) -> (String, Vec<u8>) {
+            match self.jobs.try_recv().expect("a driver job") {
+                DriverJob::LoadFigure {
+                    path,
+                    canonical_name,
+                    ..
+                } => (canonical_name, std::fs::read(path).unwrap()),
+                other => panic!("not a load: {other:?}"),
+            }
+        }
+
+        fn working_copy(&self) -> PathBuf {
+            crate::paths::working_copy_path(&self.profile, ID).unwrap()
+        }
+
+        fn is_second(&self, bytes: &[u8], what: &str) {
+            assert!(bytes != self.first, "{what} took the other toy's file");
+            assert!(bytes == self.second, "{what} took neither toy's file");
+        }
+    }
+
+    impl Drop for Room {
+        fn drop(&mut self) {
+            if let Ok(dir) = crate::paths::working_copy_dir(&self.profile) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    const BODY: &str = r#"{"figure_id":"00000e-0805"}"#;
+
+    #[tokio::test]
+    async fn placing_takes_the_second() {
+        let mut room = Room::new("load").await;
+        let (status, _) = room.send("POST", "/api/portal/slot/1/load", BODY).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let (name, bytes) = room.loaded();
+        assert_eq!(name, "Tidal Wave Gill Grunt");
+        room.is_second(&bytes, "load");
+    }
+
+    #[tokio::test]
+    async fn resetting_a_slot_takes_the_second() {
+        let mut room = Room::new("slot_reset").await;
+        let (status, _) = room.send("POST", "/api/portal/slot/1/reset", BODY).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let (name, bytes) = room.loaded();
+        assert_eq!(name, "Tidal Wave Gill Grunt");
+        room.is_second(&bytes, "slot reset");
+    }
+
+    #[tokio::test]
+    async fn stats_edits_the_second() {
+        let room = Room::new("edit").await;
+        // Level 20 is over the first's cap (Swap Force, 15) and at the
+        // second's (Trap Team, 20).
+        let uri = format!("/api/profiles/{}/figures/{ID}/edit", room.profile);
+        let (status, said) = room.send("POST", &uri, r#"{"level":20,"gold":7}"#).await;
+        assert_eq!(
+            status,
+            StatusCode::ACCEPTED,
+            "{}",
+            String::from_utf8_lossy(&said)
+        );
+        let edited = std::fs::read(room.working_copy()).unwrap();
+        // The header block (the serial is what tells the two apart) is untouched.
+        assert!(edited[..16] == room.second[..16], "STATS forked the first");
+    }
+
+    #[tokio::test]
+    async fn resetting_a_figure_takes_the_second() {
+        let room = Room::new("reset").await;
+        let uri = format!("/api/profiles/{}/figures/{ID}/reset", room.profile);
+        let (status, _) = room.send("POST", &uri, "").await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        room.is_second(&std::fs::read(room.working_copy()).unwrap(), "reset");
+    }
+
+    #[tokio::test]
+    async fn a_crash_restore_places_the_second() {
+        let mut room = Room::new("restore").await;
+        let slot = SlotIndex::new(0).unwrap();
+        let held = [(slot, FigureId::new(ID), Some(room.profile.clone()))];
+        crate::state::restore_portal_figures(
+            &room.state.portal,
+            &room.state.events,
+            &room.state.driver_tx,
+            &room.state.figures,
+            &held,
+        )
+        .await;
+        let (name, bytes) = room.loaded();
+        assert_eq!(name, "Tidal Wave Gill Grunt");
+        room.is_second(&bytes, "restore");
+    }
+
+    #[tokio::test]
+    async fn a_kaos_swap_places_the_second() {
+        let mut room = Room::new("kaos").await;
+        let swap = crate::kaos::KaosSwap {
+            slot: SlotIndex::new(0).unwrap(),
+            old_figure_id: FigureId::new("000009-0000"),
+            new_figure_id: FigureId::new(ID),
+        };
+        room.state
+            .execute_kaos_swap(&swap, &room.profile, "ha")
+            .await;
+        assert!(matches!(
+            room.jobs.try_recv(),
+            Ok(DriverJob::ClearSlot { .. })
+        ));
+        let (name, bytes) = room.loaded();
+        assert_eq!(name, "Tidal Wave Gill Grunt");
+        room.is_second(&bytes, "kaos");
+    }
+
+    #[tokio::test]
+    async fn the_element_icon_is_the_seconds() {
+        let room = Room::new("image").await;
+        let (status, bytes) = room
+            .send("GET", &format!("/api/figures/{ID}/image"), "")
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, b"second icon");
     }
 }

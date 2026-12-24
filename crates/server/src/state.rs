@@ -23,9 +23,9 @@ use skylander_core::InstalledGame;
 use crate::profiles::{ProfileStore, SessionRegistry};
 
 pub struct AppState {
+    /// Looked up by id through [`figure_by_id`] and nothing else: two toys can
+    /// share an id.
     pub figures: Vec<Figure>,
-    /// Map figure_id → index into `figures` for quick lookup.
-    pub figure_index: HashMap<FigureId, usize>,
     /// Which portal driver is active. Read by the `/api/launch` handler
     /// to skip the games.yml → EBOOT.BIN resolution under the mock
     /// driver (BootDirect's mock branch ignores `eboot_path` entirely,
@@ -489,7 +489,7 @@ impl AppState {
 
 impl AppState {
     pub fn lookup_figure(&self, id: &FigureId) -> Option<&Figure> {
-        self.figure_index.get(id).and_then(|i| self.figures.get(*i))
+        figure_by_id(&self.figures, id)
     }
 
     /// Sweep ghosted sessions whose `ghosted_at` exceeded the configured
@@ -803,6 +803,15 @@ impl AppState {
             st.session_profiles = pips;
         }
     }
+}
+
+/// The figure an id stands for, the one way the server finds a figure by id
+/// (placing, STATS, RESET, the crash restore, Kaos and images all come here).
+/// Seven pairs of toys share an id (the variant's mask drops the year); the
+/// last of a pair in list order is the one, so a working copy made before
+/// still means the toy it was made from.
+pub fn figure_by_id<'a>(figures: &'a [Figure], id: &FigureId) -> Option<&'a Figure> {
+    figures.iter().rev().find(|f| &f.id == id)
 }
 
 /// Extract the first grapheme of a display name and uppercase it for use
@@ -1159,7 +1168,7 @@ fn placed_figures_to_restore(
 ///
 /// The driver worker serialises the loads after the restart's `BootDirect`, so
 /// they land on a booted emulator.
-async fn restore_portal_figures(
+pub(crate) async fn restore_portal_figures(
     portal: &Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: &broadcast::Sender<Event>,
     driver_tx: &mpsc::Sender<DriverJob>,
@@ -1176,7 +1185,7 @@ async fn restore_portal_figures(
             );
             continue;
         };
-        let Some(figure) = figures.iter().find(|f| &f.id == figure_id) else {
+        let Some(figure) = figure_by_id(figures, figure_id) else {
             warn!(
                 figure = figure_id.as_str(),
                 "restore: figure no longer in library; skipping"

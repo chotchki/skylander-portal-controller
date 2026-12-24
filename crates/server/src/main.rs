@@ -96,12 +96,6 @@ fn main() -> Result<()> {
     let figures = decorate_vehicle_terrain(figures, &cfg.data_root);
     info!(count = figures.len(), "total library figures");
 
-    let figure_index: HashMap<_, _> = figures
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (f.id.clone(), i))
-        .collect();
-
     // Game catalogue now comes from `driver.list_installed_games()` —
     // constructed inside the tokio task (COM apartment constraint) and
     // populated into AppState there.
@@ -201,7 +195,6 @@ fn main() -> Result<()> {
     let clients_for_task = connected_clients.clone();
     let status_for_task = launcher_status.clone();
     let figures_for_task = figures.clone();
-    let figure_index_for_task = figure_index.clone();
     let join_qr_png_for_task = join_qr_png.clone();
 
     let status_for_errors = launcher_status.clone();
@@ -437,7 +430,6 @@ fn main() -> Result<()> {
 
                 let state = Arc::new(AppState {
                     figures: figures_for_task,
-                    figure_index: figure_index_for_task,
                     driver_kind,
                     driver_tx,
                     portal: portal_for_task,
