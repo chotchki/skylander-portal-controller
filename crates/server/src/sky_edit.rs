@@ -30,7 +30,7 @@ use skylander_sky_parser::{
 };
 use tracing::{info, warn};
 
-use crate::http::{CurrentSession, Signed, own_profile};
+use crate::http::{CurrentSession, Signed, own_profile, refused};
 use crate::state::AppState;
 use crate::working_copies;
 
@@ -141,11 +141,10 @@ pub async fn edit_figure(
     // The two Kaos Traps are listed as Kaos, not as traps, and a trap's data
     // area holds its villain where a character holds XP and gold.
     if parse(&raw).is_ok_and(|stats| stats.figure_kind != FigureKind::Standard) {
-        return (
+        return refused(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "a trap has no level or gold to edit",
-        )
-            .into_response();
+            "A trap has no level or gold to change.",
+        );
     }
     // Keep the original ciphertext around so encrypt can preserve truly-
     // unwritten blocks (PLAN 11.11.1 — RPCS3 rejects edited figures if those

@@ -1169,7 +1169,7 @@ fn starting(game: GameLaunched) -> Response {
 
 /// A refusal in the one shape the phone reads: `{"message": …}`, a sentence for
 /// a person. Never a path or a file name; those go to the log.
-fn refused(status: StatusCode, message: impl Into<String>) -> Response {
+pub(crate) fn refused(status: StatusCode, message: impl Into<String>) -> Response {
     let body = serde_json::json!({ "message": message.into() });
     (status, axum::Json(body)).into_response()
 }
@@ -6705,6 +6705,9 @@ mod stats_readback_tests {
                 "{}: {said}",
                 trap.id.0
             );
+            // The one shape the edit sheet shows; plain text reads "HTTP 422".
+            let said: serde_json::Value = serde_json::from_str(&said).expect("a sentence");
+            assert_eq!(said["message"], "A trap has no level or gold to change.");
             let path = crate::working_copies::copy_path(&room.state.library, &holder(&room), &trap)
                 .unwrap();
             let serial =
