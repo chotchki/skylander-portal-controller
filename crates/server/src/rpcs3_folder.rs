@@ -357,12 +357,12 @@ mod tests {
             drive.told();
 
             let path = games_yml_path(&drive.folder.dir, layout);
-            std::fs::write(path, format!("{GIANTS}: /moved/giants\n")).unwrap();
+            std::fs::write(path, format!("{GIANTS}: moved/giants\n")).unwrap();
             drive.folder.look();
             assert!(drive.told().is_empty());
             assert_eq!(
                 drive.folder.games.dir_of(&GameSerial::new(GIANTS)),
-                Some(drive.folder.dir.join("/moved/giants")),
+                Some(drive.folder.dir.join("moved/giants")),
                 "{layout:?}"
             );
         }
