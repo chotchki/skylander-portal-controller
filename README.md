@@ -26,7 +26,7 @@ One binary on the PC does two jobs: an Axum web server (serves the phone SPA + t
 
 You bring your own RPCS3 (<https://rpcs3.net>), your own PS3 firmware, your own games and your own `.sky` figure dumps. This ships NO game or firmware content (that's piracy — dump your own). What it DOES ship is a patched copy of RPCS3, since stock RPCS3 doesn't support the level of control we need.
 
-This describes v1.11.0 and later, and says where an older version differs.
+This describes v1.11.0 and later. An older version differs in more ways than the few noted below, so on the [Releases page](https://github.com/chotchki/skylander-portal-controller/releases) take the newest one with a name like `v1.11.0`, EVEN if it's marked Pre-release. (On 2026-12-24 GitHub's green Latest badge sits on v1.9.21, and the entries named Patched RPCS3 are only the emulator.)
 
 ### First, get your RPCS3 ready
 
@@ -39,7 +39,7 @@ The app reads your games and firmware out of your own RPCS3 (Windows or Mac):
 
 ### Windows
 
-1. Download the MSI or the portable zip from the [Releases page](https://github.com/chotchki/skylander-portal-controller/releases). The MSI installs to Program Files and opens the firewall for your phones (port 8765), the zip unpacks anywhere (let it through Windows Firewall yourself if a phone can't connect). Neither is code-signed, so Windows may warn about an unknown publisher.
+1. Download the MSI or the portable zip from the [Releases page](https://github.com/chotchki/skylander-portal-controller/releases). The MSI installs to Program Files and lets your phones (port 8765) and the bundled RPCS3 through Windows Firewall. The zip unpacks anywhere but the firewall is yours to answer: allow the app AND RPCS3 when Windows asks, a game can hang behind that question. Neither is code-signed, so Windows may warn about an unknown publisher.
    - `winget install ChristopherHotchkiss.SkylanderPortalController` works too, BUT winget still hands out 1.9.21, so use the Releases page until it catches up.
 2. First launch asks for your `rpcs3.exe` (your games and firmware are read from its folder, and setup shows what it found), your figure folder, and whether this is a TV with phones or a desktop window you drive from a browser on the same PC.
 
@@ -71,11 +71,13 @@ Every time the app starts with the real emulator (demo mode changes nothing) it 
 
 ### Demo mode
 
-TRY DEMO MODE on the first setup page gives you a pretend portal: no RPCS3, firmware, games or figure dumps needed, it writes nothing into RPCS3 and every figure can be placed. It stays in demo until you run setup again (before v1.11.0 a Mac switched itself back to the real emulator). On Windows, what the TV shows while a demo game is picked has NOT been checked (and before v1.11.0 picking one failed).
+TRY DEMO MODE on the first setup page gives you a pretend portal: no RPCS3, firmware, games or figure dumps needed, it writes nothing into RPCS3 and every figure can be placed. It stays in demo until you run setup again (v1.9.19 to v1.10.0 on a Mac switched themselves back to the real emulator). On Windows, what the TV shows while a demo game is picked has NOT been checked (and before v1.11.0 picking one failed).
 
 ### Changing your answers later
 
 Start the app with `--reconfigure` to run setup again from your current settings; your phones stay paired (before v1.11.0 every phone had to scan again). From Steam, add it to the launch options for one start, then take it out (on Windows you can also run the program with it from a terminal). On a Mac, quit the app and run `open -a "Skylander Portal Controller" --args --reconfigure` in Terminal.
+
+Your answers, your profiles and each profile's own copies of the figures (the levels and gold are in those) live in `%APPDATA%\skylander-portal-controller\` on Windows and `~/Library/Application Support/skylander-portal-controller/` on a Mac.
 
 ### Optional, Steam
 

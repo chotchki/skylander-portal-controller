@@ -229,9 +229,9 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 ## Distribution
 
 - GitHub Releases: the Windows zip and MSI, the signed macOS dmg and a tarball with no
-  emulator. winget's newest is 1.9.21 (the automatic submission has been off since
-  2026-06-26, [`release.yml`](.github/workflows/release.yml)). Do **not** bundle `.sky` files or game/firmware
-  content (no piracy).
+  emulator. winget's newest was 1.9.21 on 2026-12-24 (the automatic submission has been
+  off since 2026-06-26, [`release.yml`](.github/workflows/release.yml)). Do **not** bundle
+  `.sky` files or game/firmware content (no piracy).
 - **Users supply their own** PS3 firmware + game backups, via their **existing RPCS3
   install** (the v1 model, below).
 - **RPCS3 is vendored + patched (Phase 16).** `vendor/rpcs3` is a git submodule pinned
