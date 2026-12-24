@@ -1956,9 +1956,6 @@ where
     let welcome = Event::Welcome {
         session_id: sid.0,
         boot_id: state.boot_id,
-        // The cookie says who a phone is; the field stays until the phone
-        // stops reading it (OpenSpec BC.21).
-        token: String::new(),
     };
     send_event(sender, &welcome).await;
 
@@ -5624,15 +5621,10 @@ mod ws_handshake_tests {
         }
     }
 
-    /// The seat a `Welcome` names. No socket is sent a secret.
+    /// The seat a `Welcome` names.
     fn welcome(events: &[Event]) -> u64 {
         last(events, |e| match e {
-            Event::Welcome {
-                session_id, token, ..
-            } => {
-                assert_eq!(token, "", "a Welcome carries no token");
-                Some(*session_id)
-            }
+            Event::Welcome { session_id, .. } => Some(*session_id),
             _ => None,
         })
         .expect("a Welcome")

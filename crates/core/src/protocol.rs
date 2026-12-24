@@ -55,15 +55,7 @@ pub enum Event {
     /// the phone should reset its in-memory UI state (which profile
     /// is unlocked, current screen, etc.) since the server has no
     /// record of any of it.
-    ///
-    /// `token` is sent empty and read by nothing on the server. It stays on
-    /// the wire while the phone still reads it.
-    Welcome {
-        session_id: u64,
-        boot_id: u64,
-        #[serde(default)]
-        token: String,
-    },
+    Welcome { session_id: u64, boot_id: u64 },
     /// Full snapshot of all 8 slots. Sent on connect and after `RefreshPortal`.
     PortalSnapshot { slots: [SlotState; SLOT_COUNT] },
     /// One slot changed state.
@@ -191,4 +183,23 @@ pub struct UnlockedProfile {
 pub struct GameLaunched {
     pub serial: crate::figure::GameSerial,
     pub display_name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No socket is sent a secret (OpenSpec BC.21). A released phone defaults
+    /// the `token` it used to get, so leaving it out is harmless there.
+    #[test]
+    fn a_welcome_is_a_seat_and_a_boot_and_nothing_else() {
+        let welcome = Event::Welcome {
+            session_id: 3,
+            boot_id: 9,
+        };
+        assert_eq!(
+            serde_json::to_value(welcome).expect("json"),
+            serde_json::json!({ "kind": "welcome", "session_id": 3, "boot_id": 9 })
+        );
+    }
 }
