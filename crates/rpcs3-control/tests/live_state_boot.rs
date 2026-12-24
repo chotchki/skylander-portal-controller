@@ -68,10 +68,11 @@ fn state_has_no_frames_until_the_renderer_is_built() {
             moved = Instant::now();
             last = Some(seen);
         }
-        if s.status == "running" && s.frames > 0 {
-            if drawing.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2) {
-                break;
-            }
+        if s.status == "running"
+            && s.frames > 0
+            && drawing.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2)
+        {
+            break;
         }
         if s.status == "frozen" || s.status == "stopped" || moved.elapsed() > STALL {
             break;
