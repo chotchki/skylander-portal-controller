@@ -8,6 +8,7 @@ pub mod config;
 pub mod display_mode;
 pub mod embedded_assets;
 pub mod firewall;
+pub mod firmware;
 pub mod fonts;
 pub mod gl_fallback;
 pub mod http;

@@ -17,6 +17,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{System, WindowMode};
+use crate::firmware::Firmware;
 
 // ---- Validation ----------------------------------------------------------
 
@@ -128,6 +129,42 @@ pub fn check_supported_game(config_dir: &Path) -> SupportedGameCheck {
         SupportedGameCheck::Recognized(recognized)
     } else {
         SupportedGameCheck::NoneRecognized(total)
+    }
+}
+
+/// How setup colours one of its lines.
+#[cfg_attr(feature = "dev-tools", allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Ok,
+    Warn,
+    Info,
+}
+
+/// What the RPCS3 page says about firmware. Advisory: setup goes on either way.
+#[cfg_attr(feature = "dev-tools", allow(dead_code))]
+fn firmware_line(firmware: &Firmware) -> (Tone, String) {
+    match firmware {
+        Firmware::Installed(version) => (
+            Tone::Ok,
+            match version {
+                Some(v) => format!("PS3 firmware {v} found."),
+                None => "PS3 firmware found.".to_string(),
+            },
+        ),
+        Firmware::Missing => (
+            Tone::Warn,
+            "PS3 firmware isn't installed in RPCS3 yet. Open RPCS3 and use File, \
+             Install Firmware. You can finish setup first, but games won't start until \
+             you have."
+                .to_string(),
+        ),
+        Firmware::Unknown(_) => (
+            Tone::Info,
+            "Couldn't check for PS3 firmware. If a game won't start, open RPCS3 and \
+             use File, Install Firmware."
+                .to_string(),
+        ),
     }
 }
 
@@ -559,7 +596,8 @@ pub fn run_wizard_blocking(
 ) -> Result<PersistedConfig> {
     use std::sync::{Arc, Mutex};
 
-    use crate::{fonts, palette, vortex};
+    use crate::rpcs3_config::ConfigLayout;
+    use crate::{firmware, fonts, palette, vortex};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Page {
@@ -589,9 +627,17 @@ pub fn run_wizard_blocking(
         /// re-read every frame.
         game_check_for: String,
         game_check: Option<SupportedGameCheck>,
+        firmware: Option<Firmware>,
     }
 
     impl WizardState {
+        /// Looks again each time, so what was fixed meanwhile shows.
+        fn open_rpcs3_page(&mut self) {
+            self.game_check = None;
+            self.firmware = None;
+            self.game_check_for = String::new();
+            self.page = Page::Rpcs3;
+        }
         fn rpcs3_valid(&self) -> Result<(), ValidationError> {
             #[cfg(target_os = "macos")]
             {
@@ -623,6 +669,11 @@ pub fn run_wizard_blocking(
             }
             if self.game_check_for != self.form.rpcs3_input {
                 self.game_check_for = self.form.rpcs3_input.clone();
+                let dir = match self.form.system {
+                    System::Mac => Some(self.form.rpcs3_path()),
+                    System::Windows => self.form.rpcs3_path().parent().map(Path::to_path_buf),
+                };
+                self.firmware = dir.map(|dir| firmware::check(&dir, ConfigLayout::HOST));
                 #[cfg(target_os = "macos")]
                 {
                     // The mac input is the RPCS3 data/config root itself.
@@ -666,6 +717,7 @@ pub fn run_wizard_blocking(
         software_gl,
         game_check_for: String::new(),
         game_check: None,
+        firmware: None,
     }));
 
     struct App {
@@ -821,6 +873,14 @@ pub fn run_wizard_blocking(
         );
     }
 
+    fn status_line(ui: &mut egui::Ui, (tone, text): &(Tone, String)) {
+        match tone {
+            Tone::Ok => status_ok(ui, text),
+            Tone::Warn => status_err(ui, text),
+            Tone::Info => status_info(ui, text),
+        }
+    }
+
     fn render_welcome(ui: &mut egui::Ui, ctx: &egui::Context, s: &mut WizardState) {
         ui.label(
             egui::RichText::new("SKYLANDER PORTAL CONTROLLER")
@@ -838,7 +898,7 @@ pub fn run_wizard_blocking(
         ui.add_space(48.0);
         ui.horizontal(|ui| {
             if primary_button(ui, true, "NEXT").clicked() {
-                s.page = Page::Rpcs3;
+                s.open_rpcs3_page();
             }
             ui.add_space(12.0);
             // Demo mode: skip RPCS3 entirely and run a built-in dummy portal.
@@ -996,6 +1056,12 @@ pub fn run_wizard_blocking(
                 ),
             }
         }
+        if s.rpcs3_valid().is_ok()
+            && let Some(found) = &s.firmware
+        {
+            ui.add_space(6.0);
+            status_line(ui, &firmware_line(found));
+        }
         ui.add_space(36.0);
         ui.horizontal(|ui| {
             if ghost_button(ui, "BACK").clicked() {
@@ -1047,7 +1113,7 @@ pub fn run_wizard_blocking(
         ui.add_space(36.0);
         ui.horizontal(|ui| {
             if ghost_button(ui, "BACK").clicked() {
-                s.page = Page::Rpcs3;
+                s.open_rpcs3_page();
             }
             ui.add_space(12.0);
             let label = if s.pack_skipped() {
@@ -1433,6 +1499,18 @@ mod tests {
     #[test]
     fn config_dir_guess_returns_option() {
         let _ = default_rpcs3_config_dir_guess();
+    }
+
+    #[test]
+    fn missing_firmware_says_what_to_do() {
+        let (tone, text) = firmware_line(&Firmware::Missing);
+        assert_eq!(tone, Tone::Warn);
+        assert!(text.contains("File, Install Firmware"), "{text}");
+        let (tone, text) = firmware_line(&Firmware::Installed(Some("4.89".into())));
+        assert_eq!(
+            (tone, text.as_str()),
+            (Tone::Ok, "PS3 firmware 4.89 found.")
+        );
     }
 
     // ---- Running setup again (openspec BB.6) -------------------------------

@@ -28,6 +28,16 @@ pub fn app_asset_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The one folder a Mac's RPCS3 keeps its data in: firmware, `games.yml`,
+/// `config.yml`, saves. It reads `HOME` and nothing else moves it
+/// (`fs::get_config_dir`, `Utilities/File.cpp` at pin `717274790b`; a
+/// `portable` folder beside the app is the exception, not handled). `None`
+/// without a `HOME`.
+pub fn mac_rpcs3_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support/rpcs3"))
+}
+
 /// Path to the bundled, *patched* RPCS3 control binary shipped inside the app
 /// (the IPC production path — NEVER user-prompted; the wizard only asks for the
 /// user's existing RPCS3 *data dir*). macOS analogue of the Windows

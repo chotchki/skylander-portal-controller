@@ -63,6 +63,13 @@ pub fn eboot_for(game_dir: &Path) -> Option<PathBuf> {
     eboot.is_file().then_some(eboot)
 }
 
+/// Split one line of RPCS3's flat YAML maps at its first colon, both sides
+/// trimmed. Values keep their quotes.
+pub fn split_entry(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once(':')?;
+    Some((key.trim(), value.trim()))
+}
+
 fn parse(body: &str) -> HashMap<String, PathBuf> {
     let mut out = HashMap::new();
     for line in body.lines() {
@@ -70,11 +77,10 @@ fn parse(body: &str) -> HashMap<String, PathBuf> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((k, v)) = line.split_once(':') else {
+        let Some((serial, value)) = split_entry(line) else {
             continue;
         };
-        let serial = k.trim();
-        let path = v.trim().trim_matches('"');
+        let path = value.trim_matches('"');
         // Strip a single trailing separator if present — RPCS3 emits
         // both `.../Game/` and `.../Game` depending on how the entry
         // was added.

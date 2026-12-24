@@ -444,6 +444,10 @@ fn main() -> Result<()> {
                     games,
                     games_yml,
                     rpcs3_exe,
+                    emulator_dir: skylander_server::firmware::emulator_data_dir(
+                        skylander_server::config::System::HOST,
+                        &config_dir,
+                    ),
                     config_dir,
                     data_root,
                     phone_dist: phone_dist.clone(),
