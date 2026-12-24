@@ -1,0 +1,281 @@
+//! A launcher that dies doesn't leave its emulator running (openspec AX.121).
+//!
+//! Each test starts a hidden launcher on the real-emulator driver with a shell
+//! script for an emulator, launches a game, ends the launcher one way and looks
+//! for the script. No RPCS3 runs here, and nothing is signalled that the test
+//! didn't start.
+//!
+//! What stands in for what: `exit` and `quit` are `exit()` from inside the
+//! event loop and AppKit's own `terminate:`, which is what Cmd-Q and a
+//! logout's quit call. Neither gesture is performed.
+
+#![cfg(target_os = "macos")]
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use skylander_e2e_tests::TestServer;
+
+/// Writes its own pid and a child's beside itself, then waits on the child.
+const HOLDS: &str = "sleep 300 & echo $! > \"$0.child\"\necho $$ > \"$0.pid\"\nwait\n";
+/// [`HOLDS`], ignoring the signals a launcher passes on.
+const DEAF: &str =
+    "trap '' INT TERM HUP QUIT\nsleep 300 & echo $! > \"$0.child\"\necho $$ > \"$0.pid\"\nwait\n";
+
+/// A launcher with a game up on a stand-in emulator.
+struct Rig {
+    server: TestServer,
+    launcher: i32,
+    leader: i32,
+    child: i32,
+    _tmp: tempfile::TempDir,
+}
+
+impl Drop for Rig {
+    /// Whatever a failed test left of its own stand-in.
+    fn drop(&mut self) {
+        for pid in [self.leader, self.child] {
+            if alive(pid) {
+                signal("KILL", pid);
+            }
+        }
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn signal(name: &str, pid: i32) {
+    let _ = Command::new("/bin/kill")
+        .args([&format!("-{name}"), &pid.to_string()])
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Whether `pid` goes within `within`.
+fn goes(pid: i32, within: Duration) -> bool {
+    let deadline = Instant::now() + within;
+    while alive(pid) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+fn written(file: &Path) -> i32 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(file)
+            && text.ends_with('\n')
+        {
+            return text.trim().parse().unwrap();
+        }
+        assert!(Instant::now() < deadline, "no {}", file.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Answers `STATE` as a game that renders, and refuses the rest.
+fn answer_state(socket: &Path) {
+    let listener = UnixListener::bind(socket).expect("bind the fake emulator socket");
+    std::thread::spawn(move || {
+        let mut frames = 0u64;
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let mut reader = BufReader::new(&stream);
+            while matches!(reader.read_line(&mut line), Ok(n) if n > 0) {
+                frames += 1;
+                let reply = if line.trim() == "STATE" {
+                    format!("OK status=running frames={frames} progr=1/1 seg=0/0\n")
+                } else {
+                    "ERR not in this stand-in\n".to_string()
+                };
+                if (&stream).write_all(reply.as_bytes()).is_err() {
+                    break;
+                }
+                line.clear();
+            }
+        }
+    });
+}
+
+async fn rig(body: &str) -> Rig {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let rpcs3 = home.join("Library/Application Support/rpcs3");
+    for file in ["sys/external/liblv2.sprx", "vsh/etc/version.txt"] {
+        let path = rpcs3.join("dev_flash").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "release:04.9200:\n").unwrap();
+    }
+    let usrdir = rpcs3.join("game/PS3_GAME/USRDIR");
+    std::fs::create_dir_all(&usrdir).unwrap();
+    std::fs::write(usrdir.join("EBOOT.BIN"), "not a game").unwrap();
+    std::fs::write(rpcs3.join("games.yml"), "BLUS30968: game\n").unwrap();
+    let exe = tmp.path().join("rpcs3");
+    // bash and not sh: macOS's sh execs another shell just after it starts.
+    std::fs::write(&exe, format!("#!/bin/bash\n{body}")).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let server = TestServer::spawn_with_stand_in(&exe, &home, &rpcs3).expect("spawn server");
+    answer_state(&server.ipc_socket());
+    let launcher = pid_of(&server).await;
+    let reply = reqwest::Client::new()
+        .post(format!("{}/api/launch", server.url))
+        .body(r#"{"serial":"BLUS30968"}"#)
+        .send()
+        .await
+        .expect("launch");
+    let status = reply.status();
+    assert!(
+        status.is_success(),
+        "the launch: {status} {}",
+        reply.text().await.unwrap_or_default()
+    );
+    let leader = written(&exe.with_extension("pid"));
+    let child = written(&exe.with_extension("child"));
+    assert!(alive(leader) && alive(child), "the stand-in isn't up");
+    Rig {
+        server,
+        launcher,
+        leader,
+        child,
+        _tmp: tmp,
+    }
+}
+
+async fn pid_of(server: &TestServer) -> i32 {
+    let body: serde_json::Value = reqwest::Client::new()
+        .get(format!("{}/api/_test/die", server.url))
+        .send()
+        .await
+        .expect("the launcher's pid")
+        .json()
+        .await
+        .expect("the pid");
+    body["pid"].as_i64().expect("a pid") as i32
+}
+
+impl Rig {
+    async fn die(&self, body: serde_json::Value) {
+        // The reply can be lost with the process.
+        let _ = reqwest::Client::new()
+            .post(format!("{}/api/_test/die", self.server.url))
+            .json(&body)
+            .send()
+            .await;
+    }
+
+    fn launcher_goes(&self, case: &str) {
+        assert!(
+            goes(self.launcher, Duration::from_secs(20)),
+            "{case}: the launcher is still running"
+        );
+    }
+
+    /// The stand-in and its child are gone, or soon are.
+    fn emulator_is_gone(&self, case: &str) {
+        let leader = goes(self.leader, Duration::from_secs(5));
+        let child = goes(self.child, Duration::from_secs(5));
+        println!("AX121 {case}: stand-in gone={leader} its child gone={child}");
+        assert!(leader && child, "{case}: the emulator is left running");
+    }
+
+    /// The launcher is gone and the emulator isn't: the next start ends it.
+    fn next_start_ends_it(&mut self, case: &str) {
+        let left = alive(self.leader);
+        println!("AX121 {case}: after the launcher, stand-in alive={left}");
+        assert!(left, "{case}: nothing was left for the next start to end");
+        self.server.restart_server().expect("the next start");
+        self.emulator_is_gone(&format!("{case}, after the next start"));
+    }
+}
+
+async fn ends_by(case: &str, how: serde_json::Value) {
+    let rig = rig(HOLDS).await;
+    rig.die(how).await;
+    rig.launcher_goes(case);
+    rig.emulator_is_gone(case);
+}
+
+async fn ends_by_signal(name: &str) {
+    let rig = rig(HOLDS).await;
+    signal(name, rig.launcher);
+    rig.launcher_goes(name);
+    rig.emulator_is_gone(name);
+}
+
+macro_rules! dies {
+    ($($test:ident => $body:expr;)*) => {$(
+        #[tokio::test(flavor = "current_thread")]
+        #[ignore = "spawns full server (cargo build)"]
+        async fn $test() {
+            $body.await;
+        }
+    )*};
+}
+
+dies! {
+    the_window_closing_ends_the_emulator =>
+        ends_by("close", serde_json::json!({"how": "close"}));
+    a_panic_on_the_main_thread_ends_the_emulator =>
+        ends_by("panic on main", serde_json::json!({"how": "panic_main"}));
+    exit_from_inside_the_event_loop_ends_the_emulator =>
+        ends_by("exit()", serde_json::json!({"how": "exit"}));
+    quit_as_cmd_q_does_ends_the_emulator =>
+        ends_by("terminate:", serde_json::json!({"how": "quit"}));
+    a_window_closed_after_the_server_panicked_ends_the_emulator =>
+        ends_by("server panic, close", serde_json::json!({"how": "panic_server", "then": "close"}));
+    a_quit_after_the_server_panicked_ends_the_emulator =>
+        ends_by("server panic, quit", serde_json::json!({"how": "panic_server", "then": "quit"}));
+    sigint_ends_the_emulator => ends_by_signal("INT");
+    sigterm_ends_the_emulator => ends_by_signal("TERM");
+    sighup_ends_the_emulator => ends_by_signal("HUP");
+    sigquit_ends_the_emulator => ends_by_signal("QUIT");
+}
+
+/// Nothing in a killed process runs, so the next start does it.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "spawns full server (cargo build)"]
+async fn the_next_start_ends_what_a_killed_launcher_left() {
+    let mut rig = rig(HOLDS).await;
+    signal("KILL", rig.launcher);
+    rig.launcher_goes("SIGKILL");
+    rig.next_start_ends_it("SIGKILL");
+}
+
+/// A signal is passed on once with no SIGKILL behind it.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "spawns full server (cargo build)"]
+async fn the_next_start_ends_an_emulator_that_ignored_the_signal() {
+    let mut rig = rig(DEAF).await;
+    signal("TERM", rig.launcher);
+    rig.launcher_goes("SIGTERM, deaf emulator");
+    rig.next_start_ends_it("SIGTERM, deaf emulator");
+}
+
+/// Opt-in: each run leaves a crash report in macOS's DiagnosticReports.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "spawns full server (cargo build)"]
+async fn the_next_start_ends_what_an_aborted_launcher_left() {
+    if std::env::var_os("SKYLANDER_E2E_ABORT").is_none() {
+        println!("skipped: set SKYLANDER_E2E_ABORT=1");
+        return;
+    }
+    let mut rig = rig(HOLDS).await;
+    rig.die(serde_json::json!({"how": "abort"})).await;
+    rig.launcher_goes("abort()");
+    rig.next_start_ends_it("abort()");
+}

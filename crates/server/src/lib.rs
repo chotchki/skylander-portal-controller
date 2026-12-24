@@ -30,6 +30,8 @@ pub mod sky_edit;
 pub mod sky_stats;
 pub mod startup;
 pub mod state;
+#[cfg(feature = "test-hooks")]
+pub mod test_exit;
 pub mod test_hidden;
 #[cfg(test)]
 mod test_log;

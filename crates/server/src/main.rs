@@ -534,7 +534,17 @@ fn main() -> Result<()> {
                 if let Ok(mut st) = status_for_ready.lock() {
                     st.server_ready = true;
                 }
-                if let Err(e) = axum::serve(listener, app).await {
+                let serve = std::future::IntoFuture::into_future(axum::serve(listener, app));
+                #[cfg(feature = "test-hooks")]
+                let serve = async {
+                    tokio::select! {
+                        result = serve => result,
+                        () = skylander_server::test_exit::server_panic_asked() => {
+                            panic!("test: the server thread panics")
+                        }
+                    }
+                };
+                if let Err(e) = serve.await {
                     // axum exits non-cleanly: same surface as a startup
                     // failure (the phone QR no longer points at a live
                     // server, so showing it would be dishonest).
