@@ -93,32 +93,11 @@ pub enum SupportedGameCheck {
     NoGames,
 }
 
-/// Where the emulator reads `games.yml` under its data folder: at the root,
-/// but on Windows `config/games.yml`, or a root file only while there is none
-/// (it moves that one in, `Emu/games_config.cpp`).
-fn games_yml_path(data_dir: &Path, layout: ConfigLayout) -> PathBuf {
-    let root = data_dir.join("games.yml");
-    match layout {
-        ConfigLayout::Unix => root,
-        ConfigLayout::Windows => {
-            let nested = data_dir.join("config").join("games.yml");
-            if nested.is_file() || !root.is_file() {
-                nested
-            } else {
-                root
-            }
-        }
-    }
-}
-
-/// Look for a recognized Skylanders game in the `games.yml` the emulator would
-/// read from `data_dir`.
+/// Look for a recognized Skylanders game in the `games.yml` the phone's picker
+/// would list from `data_dir`.
 pub fn check_supported_game(data_dir: &Path, layout: ConfigLayout) -> SupportedGameCheck {
-    let map = skylander_rpcs3_control::games_yml::read_games_yml_at(
-        &games_yml_path(data_dir, layout),
-        data_dir,
-    )
-    .unwrap_or_default();
+    let map =
+        skylander_rpcs3_control::games_yml::read_games_yml(data_dir, layout).unwrap_or_default();
     let total = map.len();
     if total == 0 {
         return SupportedGameCheck::NoGames;
@@ -1372,23 +1351,20 @@ mod tests {
         std::fs::write(path, body).unwrap();
     }
 
-    // A Mac's emulator reads `games.yml` at the root and nowhere else.
+    // A Mac counts its root file, and `config/games.yml` only with no root one,
+    // as the picker does.
     #[test]
-    fn a_mac_counts_the_root_games_yml_only() {
-        let root = tempdir().unwrap();
-        games_at(&root.path().join("games.yml"), "BLUS30968: /g/giants\n");
-        let nested = tempdir().unwrap();
-        games_at(
-            &nested.path().join("config/games.yml"),
-            "BLUS30968: /g/giants\n",
-        );
+    fn a_mac_counts_the_root_games_yml_ahead_of_a_config_one() {
+        let d = tempdir().unwrap();
+        games_at(&d.path().join("config/games.yml"), "BLUS30968: /g/giants\n");
         assert_eq!(
-            check_supported_game(root.path(), ConfigLayout::Unix),
+            check_supported_game(d.path(), ConfigLayout::Unix),
             SupportedGameCheck::Recognized(1)
         );
+        games_at(&d.path().join("games.yml"), "NOPE00000: /g/x\n");
         assert_eq!(
-            check_supported_game(nested.path(), ConfigLayout::Unix),
-            SupportedGameCheck::NoGames
+            check_supported_game(d.path(), ConfigLayout::Unix),
+            SupportedGameCheck::NoneRecognized(1)
         );
     }
 

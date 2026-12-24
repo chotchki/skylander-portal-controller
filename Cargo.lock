@@ -4981,6 +4981,7 @@ dependencies = [
  "anyhow",
  "libc",
  "skylander-core",
+ "tempfile",
  "thiserror 1.0.69",
  "tracing",
  "uds_windows",

@@ -46,23 +46,7 @@ pub(crate) const NET_KEYS: &[(&str, &str)] = &[
     ("PSN status", "Disconnected"),
 ];
 
-/// Where the emulator keeps its global config, which differs by platform
-/// (`fs::get_config_dir(true)` in RPCS3 adds `config/` on Windows only). A value
-/// rather than a `cfg!` so both layouts are tested on every OS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigLayout {
-    Windows,
-    Unix,
-}
-
-impl ConfigLayout {
-    /// The layout of the emulator this build drives.
-    pub const HOST: Self = if cfg!(windows) {
-        Self::Windows
-    } else {
-        Self::Unix
-    };
-}
+pub use skylander_rpcs3_control::ConfigLayout;
 
 /// The global `config.yml` the emulator will load at its next start for
 /// `config_dir`.
