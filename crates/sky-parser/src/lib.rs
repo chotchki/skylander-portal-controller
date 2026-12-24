@@ -958,8 +958,8 @@ pub struct SkyFigureStats {
     /// mismatch is real (e.g. a Trap file parsed as Standard).
     pub checksums_valid: bool,
 
-    /// Best-effort mapping of year code to source game. Mirrors
-    /// `variant_decoded.year_code` for backwards compatibility.
+    /// The game the year code names, NOT the figure's own (see
+    /// [`SkyGeneration`]). Mirrors `variant_decoded.year_code`.
     pub source_game_gen: SkyGeneration,
 
     /// All 64 blocks verbatim. Useful for debug dumps and test fixtures.
@@ -1076,7 +1076,8 @@ fn decode_timestamp(minute: u8, hour: u8, day: u8, month: u8, year: u16) -> Opti
 }
 
 /// Resolve the current hat per `SkylanderFormat.md` "Hat value" lookup
-/// algorithm. `year_code` is the figure's game-of-origin.
+/// algorithm, by the tag's year code. A later game's figure with no code gets
+/// the oldest-first order, which is not that game's.
 fn resolve_current_hat(history: &[HatId; 4], year_code: SkyGeneration) -> HatId {
     // history = [2011, 2012, 2013, 2015]
     // Giants & Trap Team: oldest-first.
