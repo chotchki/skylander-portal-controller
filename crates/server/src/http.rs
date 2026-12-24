@@ -1,6 +1,7 @@
 //! HTTP + WebSocket routes.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -1158,6 +1159,18 @@ fn firmware_refusal(state: &AppState) -> Option<Response> {
     }
 }
 
+/// Runs `work` to its end whatever happens to the request awaiting it. A phone
+/// that locks or loses Wi-Fi drops its request and the handler with it; what
+/// has been claimed and put on the TV must not go with them.
+async fn outlive_request(work: impl Future<Output = Response> + Send + 'static) -> Response {
+    match tokio::spawn(work).await {
+        Ok(response) => response,
+        // A panic goes on as it did in the request. Nothing cancels the task
+        // while a request is here to see it.
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
+}
+
 async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Signed) -> Response {
     let body: LaunchBody = match serde_json::from_slice(&body_bytes) {
         Ok(b) => b,
@@ -1212,6 +1225,18 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     });
     drop(guard);
 
+    // No await between the claim and here, so a dropped request has either
+    // claimed nothing or leaves the launch running.
+    outlive_request(boot_claimed(state, body, game, claim)).await
+}
+
+/// The launch from its claim on: LOADING, the boot, and what follows it.
+async fn boot_claimed(
+    state: Arc<AppState>,
+    body: LaunchBody,
+    game: InstalledGame,
+    claim: crate::state::BootClaim,
+) -> Response {
     info!(
         serial = %body.serial,
         display_name = %game.display_name,
@@ -1632,8 +1657,7 @@ async fn quit_game(
     // kill RPCS3 underneath the cover. Without this gap RPCS3 dies
     // before the launcher's next frame and the still-rendered
     // transparent in-game panel briefly reveals the desktop.
-    // Held to the end: a crash while this runs is not restarted.
-    let _claim = {
+    let claim = {
         let guard = state.rpcs3.lock().await;
         let claim = guard.boot.claim(Booter::Quit);
         if guard.current.is_none() {
@@ -1673,11 +1697,18 @@ async fn quit_game(
         }
     };
 
+    // As in a launch: claimed, so it finishes without the request.
+    outlive_request(end_game(state, q.switch, claim)).await
+}
+
+/// The quit from its claim on. `_claim` is held to the end: a crash while this
+/// runs is not restarted.
+async fn end_game(state: Arc<AppState>, switch: bool, _claim: crate::state::BootClaim) -> Response {
     // Phase 1: arm cover. switching=true takes precedence over
     // cover_active in back-face selection (gives SWITCHING badge for
     // ?switch=true, RETURNING badge otherwise).
     if let Ok(mut st) = state.launcher_status.lock() {
-        if q.switch {
+        if switch {
             st.switching = true;
         } else {
             st.cover_active = true;
@@ -2082,6 +2113,19 @@ async fn link_cut() {
     std::future::pending().await
 }
 
+/// How often a socket is pinged. A browser answers a protocol ping by itself,
+/// so the phone needs no code for it. Long enough for a phone on weak Wi-Fi to
+/// get a resent packet through before the next one, and no cost on a LAN with
+/// two sockets.
+pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Pings in a row that nothing came back for before the socket counts as
+/// closed: 30 to 40 s of silence. One lost packet or a late answer never does
+/// it. Erring short costs little while nobody else joins: a ghost's figures
+/// stay on the portal and its token takes the seat back. A third phone that
+/// evicts it clears them.
+pub(crate) const MAX_UNANSWERED_PINGS: u32 = 3;
+
 /// Generic over the socket so the tests can act between two handshake
 /// messages; production only ever passes axum's `WebSocket`.
 async fn handle_ws<S>(socket: S, state: Arc<AppState>, query: WsQuery)
@@ -2234,6 +2278,27 @@ where
         }
     }
 
+    // A phone that goes away without closing (battery, out of range) sends
+    // nothing back, and no send here fails for minutes. Kept apart from the
+    // writer, which may be stuck sending to that very phone.
+    let unanswered = AtomicU32::new(0);
+    let ping_due = tokio::sync::Notify::new();
+    let heartbeat = async {
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
+        // A stalled runtime must not make up for lost ticks in a burst, which
+        // would count pings no phone had time to answer.
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            if unanswered.load(Ordering::Relaxed) >= MAX_UNANSWERED_PINGS {
+                break;
+            }
+            unanswered.fetch_add(1, Ordering::Relaxed);
+            ping_due.notify_one();
+        }
+    };
+
     // Writer — forward broadcast events to the socket. No server-side
     // filtering: each client gets every event, and client-side JS filters
     // session-targeted variants (`ProfileChanged`, `TakenOver`) by
@@ -2241,7 +2306,16 @@ where
     // overhead is negligible.
     let writer = async {
         loop {
-            let delivered = match rx.recv().await {
+            let received = tokio::select! {
+                evt = rx.recv() => evt,
+                () = ping_due.notified() => {
+                    if sender.send(Message::Ping(Vec::new())).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let delivered = match received {
                 Ok(evt) => send_event(&mut sender, &evt).await,
                 // Events are gone for good, so say where things stand instead.
                 // What is still queued follows and repeats or predates that,
@@ -2262,12 +2336,13 @@ where
     };
 
     // Reader — no inbound commands yet (REST covers those); just watch
-    // for close.
+    // for close, and hear the pongs. Anything at all means the phone is there.
     let reader = async {
         while let Some(Ok(msg)) = receiver.next().await {
             if matches!(msg, Message::Close(_)) {
                 break;
             }
+            unanswered.store(0, Ordering::Relaxed);
         }
     };
 
@@ -2276,6 +2351,11 @@ where
     let replaced = tokio::select! {
         () = writer => false,
         () = reader => false,
+        // Gone quiet: the same end as a closed socket.
+        () = heartbeat => {
+            info!(session_id = sid.0, "phone stopped answering pings");
+            false
+        }
         () = link_cut() => false,
         () = connection.replaced() => true,
     };
@@ -3472,6 +3552,8 @@ mod ws_handshake_tests {
         waker: Option<std::task::Waker>,
         /// The code of the close frame the server sent.
         closed_with: Option<u16>,
+        /// Protocol pings the server sent.
+        pings: u32,
     }
 
     impl Stream for FakeSocket {
@@ -3505,6 +3587,7 @@ mod ws_handshake_tests {
                 Message::Close(Some(frame)) => {
                     self.link.lock().expect("link").closed_with = Some(frame.code);
                 }
+                Message::Ping(_) => self.link.lock().expect("link").pings += 1,
                 _ => {}
             }
             Ok(())
@@ -4697,6 +4780,218 @@ mod ws_handshake_tests {
         assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
     }
 
+    /// Runs the runtime until `done`. Under a paused clock a timeout never
+    /// fires while the loop keeps the runtime busy, so the cap is wall time.
+    async fn settle(mut done: impl FnMut() -> bool) {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < STALL, "condition never held");
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Nothing the request started is still running: each holds the state.
+    async fn request_work_done(state: &Arc<AppState>) {
+        settle(|| Arc::strong_count(state) == 1).await;
+    }
+
+    fn loading_game(state: &AppState) -> Option<String> {
+        state
+            .launcher_status
+            .lock()
+            .expect("status")
+            .loading_game
+            .clone()
+    }
+
+    /// A phone that locks or loses Wi-Fi mid-boot drops its request. The boot
+    /// goes on, so LOADING does too, and ends as the boot does.
+    #[tokio::test]
+    async fn a_request_dropped_mid_boot_leaves_loading_up() {
+        for boots in [true, false] {
+            let mut state = app_state().await;
+            with_giants(&mut state);
+            let (driver_tx, mut jobs) = mpsc::channel(4);
+            Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+            let mut events = state.events.subscribe();
+
+            let asking = state.clone();
+            let launch = tokio::spawn(async move { launch_giants(&asking).await });
+            let job = next_job(&mut jobs).await;
+            tokio::time::pause();
+            launch.abort();
+            assert!(launch.await.expect_err("aborted").is_cancelled());
+
+            assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
+            assert!(events.try_recv().is_err(), "a phone was told something");
+            // A second kid, during the boot nobody is waiting for.
+            assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS30968"));
+            assert_eq!(
+                state.rpcs3.lock().await.boot.held_by(),
+                Some(Booter::Launch)
+            );
+
+            let result = match boots {
+                true => Ok(()),
+                false => Err(anyhow::anyhow!("no")),
+            };
+            answer(job, result);
+            request_work_done(&state).await;
+            assert_eq!(loading_game(&state).is_some(), boots, "boots: {boots}");
+            assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
+            // The next round opens a database, which a paused clock times out.
+            tokio::time::resume();
+        }
+    }
+
+    /// The same through a real socket: it is the server's own hang-up handling
+    /// that drops the handler. The request is unsigned, which only a dev build
+    /// takes.
+    #[cfg(feature = "dev-tools")]
+    #[tokio::test]
+    async fn a_phone_that_hangs_up_mid_boot_leaves_loading_up() {
+        use tokio::io::AsyncWriteExt;
+
+        /// Says when the request it rode on is dropped.
+        struct Gone(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = dropped.clone();
+        let app = router(state.clone(), Default::default()).layer(axum::middleware::from_fn(
+            move |req, next: axum::middleware::Next| {
+                let gone = Gone(flag.clone());
+                async move {
+                    let _gone = gone;
+                    next.run(req).await
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let body = r#"{"serial":"BLUS30968"}"#;
+        let request = format!(
+            "POST /api/launch HTTP/1.1\r\nHost: tv\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut phone = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        phone.write_all(request.as_bytes()).await.expect("send");
+        let _job = next_job(&mut jobs).await;
+        drop(phone);
+        settle(|| dropped.load(std::sync::atomic::Ordering::SeqCst)).await;
+
+        assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
+    }
+
+    /// Dropped before anything was claimed, a request leaves nothing behind.
+    #[tokio::test]
+    async fn a_request_dropped_before_its_claim_does_nothing() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        tokio::time::pause();
+
+        let lifecycle = state.rpcs3.clone();
+        let held = lifecycle.lock().await;
+        let asking = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&asking).await });
+        // Up to the lock it can't have.
+        tokio::task::yield_now().await;
+        launch.abort();
+        assert!(launch.await.expect_err("aborted").is_cancelled());
+        drop(held);
+        request_work_done(&state).await;
+
+        // The clock runs only when nothing else can, so this is every chance.
+        let queued = tokio::time::timeout(Duration::from_secs(60), jobs.recv()).await;
+        assert!(queued.is_err(), "a boot was queued");
+        assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
+        assert_eq!(loading_game(&state), None);
+
+        playing_giants(&state).await;
+        let held = lifecycle.lock().await;
+        let asking = state.clone();
+        let quit = tokio::spawn(async move { menu_quit(&asking, false).await });
+        tokio::task::yield_now().await;
+        quit.abort();
+        assert!(quit.await.expect_err("aborted").is_cancelled());
+        drop(held);
+        tokio::time::advance(Duration::from_secs(60)).await;
+        request_work_done(&state).await;
+        assert!(
+            state.rpcs3.lock().await.current.is_some(),
+            "quit all the same"
+        );
+        assert!(!state.launcher_status.lock().expect("status").cover_active);
+    }
+
+    /// The menu's quit, `switch` for SWITCH GAMES.
+    async fn menu_quit(state: &Arc<AppState>, switch: bool) -> StatusCode {
+        let query = Query(QuitQuery {
+            force: false,
+            switch,
+        });
+        quit_game(State(state.clone()), query, Signed(Default::default()))
+            .await
+            .status()
+    }
+
+    /// Dropped inside the quit's wait for the cover: the quit finishes.
+    #[tokio::test]
+    async fn a_request_dropped_mid_quit_still_ends_the_game() {
+        for switch in [false, true] {
+            let state = app_state().await;
+            playing_giants(&state).await;
+            state.rpcs3.lock().await.process = Some(skylander_rpcs3_control::RpcsProcess::mock());
+            let mut events = state.events.subscribe();
+            tokio::time::pause();
+
+            let asking = state.clone();
+            let quit = tokio::spawn(async move { menu_quit(&asking, switch).await });
+            settle(|| {
+                let st = state.launcher_status.lock().expect("status");
+                st.cover_active || st.switching
+            })
+            .await;
+            tokio::time::advance(Duration::from_millis(500)).await;
+            quit.abort();
+            assert!(quit.await.expect_err("aborted").is_cancelled());
+            tokio::time::advance(Duration::from_secs(2)).await;
+            request_work_done(&state).await;
+
+            let life = state.rpcs3.lock().await;
+            assert!(life.current.is_none(), "switch: {switch}: still running");
+            assert!(life.process.is_none());
+            assert_eq!(life.boot.held_by(), None);
+            drop(life);
+            {
+                let st = state.launcher_status.lock().expect("status");
+                assert!(!st.cover_active && !st.rpcs3_running);
+                assert!(st.current_game.is_none());
+                assert_eq!(st.switching, switch);
+            }
+            let mut said = Vec::new();
+            while let Ok(evt) = events.try_recv() {
+                said.push(evt);
+            }
+            assert_eq!(phone_game(&said), Some(None), "{said:?}");
+            tokio::time::resume();
+        }
+    }
+
     /// The game a refused launch is told is starting.
     async fn told_starting(state: &Arc<AppState>) -> Option<String> {
         let body = Signed(r#"{"serial":"BLUS30968"}"#.into());
@@ -4735,7 +5030,9 @@ mod ws_handshake_tests {
         assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS30968"));
     }
 
-    /// The boot goes on without the phone that asked for it.
+    /// The boot goes on without the phone that asked for it. If it then fails,
+    /// the worker tells the phones: a second word from the launch could come
+    /// after another phone's launch and take that one's glow off.
     #[tokio::test]
     async fn a_phone_that_leaves_mid_boot_does_not_say_the_game_is_over() {
         let mut state = app_state().await;
@@ -4746,11 +5043,41 @@ mod ws_handshake_tests {
 
         let asking = state.clone();
         let launch = tokio::spawn(async move { launch_giants(&asking).await });
-        let _job = next_job(&mut jobs).await;
+        let job = next_job(&mut jobs).await;
         launch.abort();
         assert!(launch.await.expect_err("aborted").is_cancelled());
-
         assert!(events.try_recv().is_err());
+
+        answer(job, Err(anyhow::anyhow!("never playable")));
+        request_work_done(&state).await;
+        assert_eq!(loading_game(&state), None);
+        assert!(events.try_recv().is_err(), "the launch said it too");
+    }
+
+    /// Claimed but not queued, the driver being busy: past the claim the phone
+    /// gets its boot all the same.
+    #[tokio::test]
+    async fn a_request_dropped_while_its_boot_waits_for_the_queue_still_boots() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(1);
+        let busy = crate::state::DriverJob::ClearSlot {
+            slot: SlotIndex::from_display(1).expect("slot"),
+        };
+        driver_tx.try_send(busy).expect("room for one");
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+
+        let asking = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&asking).await });
+        settle(|| loading_game(&state).is_some()).await;
+        launch.abort();
+        assert!(launch.await.expect_err("aborted").is_cancelled());
+        assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
+
+        next_job(&mut jobs).await;
+        answer(next_job(&mut jobs).await, Ok(()));
+        request_work_done(&state).await;
+        assert_eq!(loading_game(&state).as_deref(), Some("Skylanders Giants"));
     }
 
     /// Another phone may be showing this game as starting.
@@ -5265,6 +5592,276 @@ mod ws_handshake_tests {
                 !rest.iter().any(|e| matches!(e, Event::ResumePrompt { .. })),
                 "by token: {by_token}: {rest:?}"
             );
+        }
+    }
+
+    /// The clock of a heartbeat test: paused, and read from the moment the
+    /// phone's socket settled. It stands [`Clock::LATE`] past each whole
+    /// second, since a timer rounded up to the next millisecond would
+    /// otherwise wait out a whole step. Under 5 ms, past which `Delay` moves
+    /// the ticks after a late one.
+    struct Clock(tokio::time::Instant);
+
+    impl Clock {
+        const LATE: Duration = Duration::from_millis(3);
+
+        async fn start() -> Self {
+            let clock = Self(tokio::time::Instant::now());
+            tokio::time::advance(Self::LATE).await;
+            clock
+        }
+
+        /// Runs the clock on to `secs` after the start a second at a time, so
+        /// each tick fires when it is due and every task has its turn.
+        async fn at(&self, secs: u64) {
+            let due = self.0 + Duration::from_secs(secs) + Self::LATE;
+            loop {
+                for _ in 0..32 {
+                    tokio::task::yield_now().await;
+                }
+                let left = due.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                tokio::time::advance(left.min(Duration::from_secs(1))).await;
+            }
+        }
+    }
+
+    /// A phone with `profile` unlocked (the database is made before the clock
+    /// stops) on a socket that says nothing unless the test does.
+    async fn quiet_seat(state: &Arc<AppState>, profile: bool) -> (Seat, Clock) {
+        let pid = match profile {
+            true => Some(
+                state
+                    .profiles
+                    .create("Ash", "1234", "#ff0000")
+                    .await
+                    .expect("profile"),
+            ),
+            false => None,
+        };
+        tokio::time::pause();
+        let mut kid = seat(state, None).await;
+        state
+            .sessions
+            .set_profile(SessionId(kid.sid), pid.clone())
+            .await;
+        kid.profile = pid;
+        wait_until(|| async { state.events.receiver_count() > 0 }).await;
+        let clock = Clock::start().await;
+        (kid, clock)
+    }
+
+    fn pings(phone: &Phone) -> u32 {
+        phone.link.lock().expect("link").pings
+    }
+
+    fn pong(phone: &Phone) {
+        phone
+            ._to_server
+            .send(Message::Pong(Vec::new()))
+            .expect("socket open");
+    }
+
+    /// The numbers, held as the phone lives them.
+    #[test]
+    fn a_quiet_phone_is_given_half_a_minute() {
+        assert_eq!(PING_INTERVAL, Duration::from_secs(10));
+        assert_eq!(MAX_UNANSWERED_PINGS, 3);
+    }
+
+    /// Three pings go unanswered, each with its whole interval, and then the
+    /// socket is closed like any other: ghost if it holds a profile, gone if
+    /// not.
+    #[tokio::test]
+    async fn a_socket_that_answers_nothing_is_ghosted_after_three_pings() {
+        for profile in [true, false] {
+            for stuck in [false, true] {
+                let state = app_state().await;
+                let (mut kid, clock) = quiet_seat(&state, profile).await;
+                if stuck {
+                    // Mid-send, so no ping can even leave.
+                    kid.phone.stall(&state).await;
+                }
+
+                clock.at(39).await;
+                assert_eq!(pings(&kid.phone), if stuck { 0 } else { 3 });
+                assert!(!kid.phone.task.is_finished(), "gone early: {stuck}");
+                assert!(!is_ghost(&state, kid.sid).await);
+
+                clock.at(41).await;
+                ended(&mut kid.phone.task).await;
+                assert_eq!(state.events.receiver_count(), 0);
+                if profile {
+                    assert_eq!(seated(&state).await, [kid.sid]);
+                    assert!(is_ghost(&state, kid.sid).await, "stuck: {stuck}");
+                } else {
+                    assert!(seated(&state).await.is_empty(), "stuck: {stuck}");
+                }
+                // The next round's database.
+                tokio::time::resume();
+            }
+        }
+    }
+
+    /// Pings are protocol frames: a phone sees no event, however long it
+    /// listens.
+    #[tokio::test]
+    async fn a_ping_is_not_an_event() {
+        let state = app_state().await;
+        let (mut kid, clock) = quiet_seat(&state, false).await;
+        while kid.phone.from_server.try_recv().is_ok() {}
+        for round in 1..=5 {
+            clock.at(round * 10).await;
+            assert_eq!(pings(&kid.phone), round as u32);
+            pong(&kid.phone);
+        }
+        assert!(kid.phone.from_server.try_recv().is_err());
+    }
+
+    /// Weak Wi-Fi, or a browser slow to wake: two pings lost and the third
+    /// answered just before the next, over and over, keeps the seat.
+    #[tokio::test]
+    async fn an_answer_late_but_in_time_keeps_the_seat() {
+        let state = app_state().await;
+        let (mut kid, clock) = quiet_seat(&state, true).await;
+        for round in 0..4 {
+            // Pings at +10, +20 and +30 of the round; the answer at +39.
+            clock.at(round * 30 + 39).await;
+            assert!(!kid.phone.task.is_finished(), "round {round}");
+            assert!(!is_ghost(&state, kid.sid).await, "round {round}");
+            pong(&kid.phone);
+            clock.at(round * 30 + 39).await;
+        }
+        assert_eq!(pings(&kid.phone), 12);
+
+        // And then no more.
+        clock.at(3 * 30 + 39 + 41).await;
+        ended(&mut kid.phone.task).await;
+        assert!(is_ghost(&state, kid.sid).await);
+    }
+
+    /// The TV's computer slept, or its runtime stalled: the missed ticks don't
+    /// come all at once, so the phone still gets its three pings.
+    #[tokio::test]
+    async fn a_stalled_server_does_not_drop_a_phone_it_never_asked() {
+        let state = app_state().await;
+        let (kid, clock) = quiet_seat(&state, true).await;
+        tokio::time::advance(Duration::from_secs(120)).await;
+        clock.at(121).await;
+        assert_eq!(pings(&kid.phone), 1);
+        assert!(!kid.phone.task.is_finished());
+        pong(&kid.phone);
+        clock.at(155).await;
+        assert!(!is_ghost(&state, kid.sid).await);
+    }
+
+    /// The kid's phone died in a pocket and a third one joins: the quiet seat is
+    /// already a ghost, so its figures leave the portal.
+    #[tokio::test]
+    async fn a_third_phone_clears_the_figures_of_one_that_went_quiet() {
+        let mut state = app_state().await;
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        let (mut gone, clock) = quiet_seat(&state, true).await;
+        state.portal.lock().await[0] = SlotState::Loaded {
+            figure_id: None,
+            display_name: "Eruptor".into(),
+            placed_by: gone.profile.clone(),
+        };
+        clock.at(41).await;
+        ended(&mut gone.phone.task).await;
+        tokio::time::resume();
+
+        let _sibling = seat(&state, None).await;
+        let _third = seat(&state, None).await;
+
+        assert!(!seated(&state).await.contains(&gone.sid));
+        assert!(matches!(
+            jobs.try_recv(),
+            Ok(crate::state::DriverJob::ClearSlot { slot }) if slot.as_u8() == 0
+        ));
+    }
+
+    /// A ghosted phone that wakes gets its seat, its profile and no PIN.
+    #[tokio::test]
+    async fn a_phone_ghosted_for_quiet_comes_back_to_its_seat() {
+        let state = app_state().await;
+        let (mut kid, clock) = quiet_seat(&state, true).await;
+        clock.at(41).await;
+        ended(&mut kid.phone.task).await;
+        tokio::time::resume();
+
+        let mut back = Phone::come_back(&state, Some(&kid.token), kid.profile.as_deref());
+        let all = back.handshake().await;
+
+        assert_eq!(welcome(&all), (kid.sid, kid.token.clone()));
+        assert_eq!(profile_in(&all), kid.profile);
+        assert!(!is_ghost(&state, kid.sid).await);
+    }
+
+    /// Over a real socket, where the pongs are the client library's own, as a
+    /// browser's are: one that reads keeps its seat, one that stops reading
+    /// (the phone that is gone) loses it.
+    #[tokio::test]
+    async fn a_real_client_that_reads_answers_and_one_that_does_not_is_dropped() {
+        for reads in [true, false] {
+            let state = app_state().await;
+            let app = router(state.clone(), Default::default());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+                .await
+                .expect("connect");
+            // Welcome, portal, profile.
+            for _ in 0..3 {
+                futures_util::StreamExt::next(&mut client)
+                    .await
+                    .expect("open")
+                    .expect("frame");
+            }
+            wait_until(|| async { state.events.receiver_count() > 0 }).await;
+            tokio::time::pause();
+
+            let heard = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let count = heard.clone();
+            let _phone = if reads {
+                tokio::spawn(async move {
+                    while let Some(Ok(frame)) = futures_util::StreamExt::next(&mut client).await {
+                        if frame.is_ping() {
+                            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    }
+                })
+            } else {
+                // Held open, never read.
+                tokio::spawn(async move {
+                    let _client = client;
+                    std::future::pending::<()>().await
+                })
+            };
+
+            // Kept busy so the clock moves only by hand, with turns enough
+            // for the sockets to carry each ping and its answer.
+            for _second in 0..90 {
+                tokio::time::advance(Duration::from_secs(1)).await;
+                for _ in 0..400 {
+                    tokio::task::yield_now().await;
+                }
+            }
+
+            let seats = state.sessions.all_ids().await.len();
+            if reads {
+                assert!(heard.load(std::sync::atomic::Ordering::SeqCst) >= 6);
+                assert_eq!(seats, 1, "a phone that answers was dropped");
+            } else {
+                assert_eq!(seats, 0, "a phone that is gone kept its seat");
+            }
+            tokio::time::resume();
         }
     }
 
