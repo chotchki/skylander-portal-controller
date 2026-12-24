@@ -8,6 +8,12 @@ wiki** (<https://skylanders.fandom.com>), scraped by `tools/wiki-scrape`.
 Text content (names, soul-gem names, signature moves, alignment) is licensed
 **CC BY-SA 3.0** per the Fandom wiki terms.
 
+## Toy catalogue (`catalogue.json`)
+
+Not from the wiki. Toy ids and variant words, with the names, games, elements
+and categories a figure pack's folder layout gives them, written by
+`tools/catalogue`. No figure data.
+
 ## Images (`images/**/*.png`)
 
 Images are hero portraits of Skylanders figures. Skylanders characters,

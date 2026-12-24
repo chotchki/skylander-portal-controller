@@ -4843,6 +4843,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "skylander-catalogue"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "skylander-core",
+ "skylander-indexer",
+ "skylander-sky-parser",
+ "tempfile",
+]
+
+[[package]]
 name = "skylander-core"
 version = "0.1.0"
 dependencies = [
