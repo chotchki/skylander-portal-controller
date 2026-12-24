@@ -1545,6 +1545,8 @@ async fn quit_game(
     axum::extract::Query(q): axum::extract::Query<QuitQuery>,
     Signed(_body): Signed,
 ) -> Response {
+    // `?force=true` only answers a crash: it never stops a running game.
+    //
     // PLAN 10.8.4 direct-boot: "quit" means "kill RPCS3 entirely" —
     // there's no library-view fallback. PLAN 10.8.7b adds a
     // cover-before-kill window: set `cover_active` (or `switching`,
@@ -1570,6 +1572,15 @@ async fn quit_game(
                 st.end_crash();
             }
             return (StatusCode::ACCEPTED, "no game is running").into_response();
+        }
+        // `force` is the crash screen's RETURN TO GAMES, and the game that
+        // crashed is never `current`: the supervisor took it. One that is was
+        // booted since, by someone else, and stays. Saying so again takes the
+        // pressing phone off its picker.
+        if q.force {
+            let current = guard.current.clone();
+            let _ = state.events.send(Event::GameChanged { current });
+            return (StatusCode::ACCEPTED, "another game has started").into_response();
         }
     }
 
@@ -1632,7 +1643,6 @@ async fn quit_game(
         st.current_game = None;
         st.cover_active = false;
     }
-    let _ = q.force; // kept for handler-signature compatibility
 
     // Reset the portal snapshot since the game is no longer loaded.
     *state.portal.lock().await = std::array::from_fn(|_| SlotState::Empty);
@@ -3903,6 +3913,34 @@ mod ws_handshake_tests {
         assert_eq!(st.current_game, None);
         assert_eq!(st.loading_game, None);
         assert!(!st.rpcs3_running && !st.game_playable);
+    }
+
+    /// Another phone launched while this one still showed the crash.
+    #[tokio::test]
+    async fn a_late_return_to_games_leaves_the_new_game_running() {
+        let state = app_state().await;
+        state.rpcs3.lock().await.current = Some(giants());
+        {
+            let mut st = state.launcher_status.lock().expect("status");
+            st.rpcs3_running = true;
+            st.current_game = Some("Skylanders Giants".into());
+        }
+        let mut events = state.events.subscribe();
+
+        assert_eq!(quit(&state, false).await, StatusCode::ACCEPTED);
+
+        let life = state.rpcs3.lock().await;
+        assert!(life.current.is_some(), "the new game was stopped");
+        assert_eq!(life.boot.held_by(), None);
+        let st = state.launcher_status.lock().expect("status");
+        assert!(st.rpcs3_running && !st.cover_active && !st.switching);
+        assert_eq!(st.current_game.as_deref(), Some("Skylanders Giants"));
+        // The pressing phone went to its picker: this brings it back.
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::GameChanged { current: Some(_) })
+        ));
+        assert!(events.try_recv().is_err());
     }
 
     /// Nothing was asked of the emulator, so the crash is still the news.

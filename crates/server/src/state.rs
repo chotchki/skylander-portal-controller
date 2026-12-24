@@ -1216,9 +1216,8 @@ async fn restore_portal_figures(
 /// phone overlay. If every restart attempt (up to `MAX_RESPAWNS`) fails it gives
 /// up: flips the launcher to `Crashed` and emits the terminal `GameCrashed`.
 ///
-/// Clean shutdowns don't fire it: `/api/quit?force=true` and `/api/shutdown`
-/// drain `guard.process` before killing, and a graceful quit stops the game
-/// without the process dying under us.
+/// A quit and a shutdown don't fire it: each owns the [`BootSlot`] (or has
+/// closed it) while it kills.
 pub fn spawn_crash_watchdog(
     rpcs3: Arc<Mutex<RpcsLifecycle>>,
     portal: Arc<Mutex<[SlotState; SLOT_COUNT]>>,
