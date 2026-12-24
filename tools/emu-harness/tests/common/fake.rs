@@ -82,7 +82,7 @@ pub struct Emu {
     /// `SKYLANDER_HARNESS=1` in the emulator's environment.
     pub gate: bool,
     pub renderer: bool,
-    /// How many more `STATE`s the renderer takes to come up, showing no frame.
+    /// How many more `STATE`s read `starting` before the first frame.
     pub booting: u32,
     /// On: the boot is a state's, which `Start Paused` holds 2 flips in.
     pub start_paused: bool,
@@ -429,6 +429,7 @@ impl Emu {
             self.states += 1;
             self.flip();
             let status = match self.status {
+                Status::Running if self.booting > 0 => "starting",
                 Status::Running => "running",
                 Status::Paused => "paused",
                 Status::Frozen => "frozen",

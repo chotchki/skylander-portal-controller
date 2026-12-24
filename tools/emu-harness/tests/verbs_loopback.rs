@@ -630,6 +630,22 @@ fn a_savestate_turned_down_at_a_pause_is_asked_for_again_a_flip_on() {
     });
 }
 
+/// Seen live: RPCS3 can compile shaders for minutes before its first frame, and
+/// `STATE` says `starting` and nothing else all the while.
+#[test]
+fn a_starting_emulator_is_given_longer_than_the_stall() {
+    let fake = Fake::start(true);
+    let stall = Duration::from_millis(200);
+    fake.set(|e| (e.booting, e.frames) = (20, 0));
+    let start = std::time::Instant::now();
+    assert!(fake.control().wait_rendering(stall).unwrap().frames > 0);
+    assert!(start.elapsed() > 2 * stall, "it never outlasted the stall");
+    // Only there: a paused run that shows no frame is given up on.
+    fake.set(|e| (e.status, e.frames) = (Status::Paused, 0));
+    let err = fake.control().wait_rendering(stall).unwrap_err();
+    assert!(format!("{err:#}").contains("nothing moved for 200ms"));
+}
+
 /// Seen live now and then: the state is good, and that one load of it dies in
 /// RPCS3's own code.
 #[test]

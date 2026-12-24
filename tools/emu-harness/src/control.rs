@@ -27,6 +27,12 @@ pub const SAVESTATE_REFUSED: &str = "Failed to savestate";
 /// keeps turning down.
 pub const SAVE_TRIES: u32 = 10;
 
+/// How long a wait lets `starting` stand still, whatever its stall. RPCS3
+/// compiles its shader interpreter there before the first frame, and `STATE`
+/// shows none of it: seconds when macOS still has the last boot's shaders, 106 s
+/// and more when another RPCS3 build has emptied that cache.
+const STARTING: Duration = Duration::from_secs(900);
+
 /// RPCS3 names a shot to the second and creates it exclusively, so a second one
 /// inside the same second is lost.
 const SHOT_SPACING: Duration = Duration::from_millis(1100);
@@ -111,7 +117,8 @@ impl Control {
     }
 
     /// Polls `STATE` until `done` holds, failing on `frozen`, on a `check`
-    /// error and when neither status nor frame count has moved for `stall`. A
+    /// error and when nothing in it has moved for `stall` ([`STARTING`] while it
+    /// reads `starting`). A
     /// `STATE` that fails is retried: RSX is gone while a savestate reboots.
     fn wait_state(
         &self,
@@ -138,8 +145,12 @@ impl Control {
                 }
                 last = Some(state);
             }
-            if moved.elapsed() > stall {
-                bail!("nothing moved for {stall:?} (last state {last:?})");
+            let limit = match &last {
+                Some(s) if s.status == "starting" => stall.max(STARTING),
+                _ => stall,
+            };
+            if moved.elapsed() > limit {
+                bail!("nothing moved for {limit:?} (last state {last:?})");
             }
             std::thread::sleep(Duration::from_millis(50));
         }
