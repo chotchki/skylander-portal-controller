@@ -16,6 +16,13 @@ TIP=$(git rev-parse --verify "$1^{commit}") || exit 2
 SW=${2:-}
 T8=${TIP[1,8]}; mkdir -p $LANES_ROOT/logs; L=$LANES_ROOT/logs/push-$T8.log
 say() { print -- "[land] $*"; }
+# A push that changes one of the emulator workflow's own paths starts that workflow, and a new
+# run cancels a gated build in flight (its concurrency group cancels in progress): an hour of
+# Mac minutes gone. Such a landing waits the build out. If gh can't answer, it goes ahead.
+if git diff --name-only HEAD $TIP | grep -qE '^(rpcs3-patches/|vendor/rpcs3$|\.gitmodules$|\.gitattributes$|\.github/workflows/rpcs3-patched\.yml$)'; then
+  while [ -n "$(gh run list --workflow rpcs3-patched.yml --event workflow_dispatch --limit 5 --json status --jq '.[] | select(.status != "completed") | .status' 2>/dev/null)" ]; do
+    say "hold: a gated emulator build is running and this landing would cancel it $(date +%T)"; /bin/sleep 120; done
+fi
 [ "$(git branch --show-current)" = "$LANES_BRANCH" ] || { say "the main checkout isn't on $LANES_BRANCH"; exit 3; }
 remote=$(git ls-remote $LANES_REMOTE refs/heads/$LANES_BRANCH | cut -f1)
 [ "$(git rev-parse HEAD)" = "$remote" ] || { say "$LANES_BRANCH here and on $LANES_REMOTE differ"; exit 3; }
