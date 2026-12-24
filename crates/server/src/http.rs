@@ -3857,6 +3857,26 @@ mod ws_handshake_tests {
         );
     }
 
+    #[test]
+    fn the_tv_knows_of_a_missing_folder_before_any_phone_asks() {
+        use crate::config::DriverKind;
+        use crate::state::LauncherStatus;
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("rpcs3");
+        let at_start = |driver, folder| LauncherStatus::at_start(driver, folder);
+        assert_eq!(
+            at_start(DriverKind::Ipc, &gone).missing_rpcs3_folder,
+            Some(gone.clone())
+        );
+        assert_eq!(
+            at_start(DriverKind::Ipc, dir.path()).missing_rpcs3_folder,
+            None
+        );
+        assert_eq!(at_start(DriverKind::Mock, &gone).missing_rpcs3_folder, None);
+        assert!(at_start(DriverKind::Ipc, &gone).driver_is_ipc);
+        assert!(!at_start(DriverKind::Mock, &gone).driver_is_ipc);
+    }
+
     #[tokio::test]
     async fn demo_mode_has_no_rpcs3_folder_to_miss() {
         let state = app_state().await;

@@ -419,6 +419,19 @@ pub struct LauncherStatus {
 }
 
 impl LauncherStatus {
+    /// What the TV knows before anything has happened, so its first frame
+    /// is already right about a missing RPCS3 folder.
+    pub fn at_start(driver: crate::config::DriverKind, config_dir: &Path) -> Self {
+        Self {
+            // Drives the launcher's z-order strategy (PLAN 16.6.2.2): IPC =
+            // overlay above the game, never desktop-topmost; UIA = legacy
+            // topmost-fighting.
+            driver_is_ipc: matches!(driver, crate::config::DriverKind::Ipc),
+            missing_rpcs3_folder: crate::rpcs3_config::missing_rpcs3_folder(driver, config_dir),
+            ..Default::default()
+        }
+    }
+
     /// The supervisor gave up: the TV shows the crash, and a phone that
     /// connects is told of it, until [`Self::end_crash`]. `Farewell` and
     /// `ServerError` stay on the TV.
