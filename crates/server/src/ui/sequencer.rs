@@ -541,6 +541,7 @@ mod tests {
             status.clone(),
             driver_tx,
             Default::default(),
+            crate::rpcs3_folder::Rpcs3Folder::none(),
             Duration::from_millis(10),
         );
         let loading = || status.lock().unwrap().loading_game.clone();

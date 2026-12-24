@@ -208,12 +208,19 @@ fn an_emulator_that_exits_early_is_reported_with_its_log_tail() {
 [ "$(uname)" = Darwin ] || cp "$HOME/Library/Caches/rpcs3/RPCS3.log" "$HOME/.cache/rpcs3/RPCS3.log"
 exit 3"#,
     );
+    // Limits far off, so a busy machine's slow boot can't pass for waiting one
+    // out (openspec AZ.116).
+    let opts = BootOptions {
+        ready_timeout: Duration::from_secs(120),
+        stall: Duration::from_secs(120),
+        ..world.options(exe)
+    };
     let start = Instant::now();
-    let err = refusal(&world, &world.options(exe));
+    let err = refusal(&world, &opts);
     assert!(err.contains("exited before its socket opened"), "{err}");
     assert!(err.contains("F SYS: made-up fatal error"), "{err}");
     assert!(
-        start.elapsed() < Duration::from_secs(8),
+        start.elapsed() < Duration::from_secs(60),
         "waited for the stall instead of seeing the exit"
     );
     let_go(&world);
@@ -233,14 +240,17 @@ exit 3"#,
 fn an_emulator_that_never_opens_its_socket_stalls_out_and_is_stopped() {
     let world = World::new();
     let exe = world.stand_in("rpcs3", "exec sleep 60");
+    // The cap is far off the stall, so which of the two ended the wait shows
+    // even when a busy machine is slow to boot (openspec AZ.116).
     let opts = BootOptions {
+        ready_timeout: Duration::from_secs(120),
         stall: Duration::from_secs(2),
         ..world.options(exe)
     };
     let start = Instant::now();
     let err = refusal(&world, &opts);
     assert!(err.contains("no socket"), "{err}");
-    assert!(start.elapsed() < Duration::from_secs(15), "{err}");
+    assert!(start.elapsed() < Duration::from_secs(60), "{err}");
     gone(world.emulator_pid());
 }
 
@@ -660,6 +670,9 @@ fn interrupting_the_harness_process_stops_the_emulator() {
         assert!(alive(child));
         // SAFETY: the process this test just started.
         unsafe { libc::kill(harness.id() as i32, signal) };
+        let killed = Instant::now();
+        // Shown when the test fails, to say which case and which process.
+        eprintln!("case signal={signal} died={died} deaf={deaf} emulator={pid} child={child}");
         let deadline = Instant::now() + Duration::from_secs(10);
         let status = loop {
             if let Some(status) = harness.try_wait().unwrap() {
@@ -673,7 +686,9 @@ fn interrupting_the_harness_process_stops_the_emulator() {
             std::thread::sleep(Duration::from_millis(20));
         };
         gone(pid);
+        eprintln!("  emulator {pid} gone at {:?}", killed.elapsed());
         gone(child);
+        eprintln!("  child {child} gone at {:?}", killed.elapsed());
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(run);
         // Died of this signal, so no destructor ran.

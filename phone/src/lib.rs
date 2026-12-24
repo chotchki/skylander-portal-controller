@@ -14,14 +14,14 @@ mod ws;
 
 use leptos::prelude::*;
 
-use crate::api::{fetch_games, fetch_version_check, VersionCheck, BUILD_TOKEN};
+use crate::api::{ask_for_games, fetch_version_check, VersionCheck, BUILD_TOKEN};
 use crate::components::{
     ConnectionLost, GameCrashScreen, Header, KaosOverlay, PairingRequired, Rpcs3SettingsOverlay,
     StaleVersion,
 };
 use crate::model::{
-    Category, ConnState, Element, GameLaunched, GameOfOrigin, PublicProfile, Slot, SlotState,
-    UnlockedProfile, SLOT_COUNT,
+    Category, ConnState, Element, GameLaunched, GameOfOrigin, InstalledGame, PublicProfile, Slot,
+    SlotState, UnlockedProfile, SLOT_COUNT,
 };
 use crate::screens::*;
 
@@ -241,7 +241,8 @@ pub fn App() -> impl IntoView {
         let _ = profile_id.get();
         api::fetch_figures()
     });
-    let games = LocalResource::new(fetch_games);
+    // `None` until the socket has said.
+    let games = RwSignal::new(None::<Vec<InstalledGame>>);
 
     // The current game comes down the socket with the rest of the state. A
     // REST read beside it could land after a newer event and undo it.
@@ -261,6 +262,7 @@ pub fn App() -> impl IntoView {
         rpcs3_settings_open,
         starting,
         folder_missing,
+        games,
     );
 
     // Watch `conn` for transitions into Connected (i.e. WS onopen after
@@ -275,6 +277,10 @@ pub fn App() -> impl IntoView {
             let was = prev.replace(now);
             if matches!(now, ConnState::Connected) && !matches!(was, ConnState::Connected) {
                 run_version_check();
+                // A phone that was asleep may have missed a drive going in.
+                if current_game.get_untracked().is_none() {
+                    leptos::task::spawn_local(ask_for_games());
+                }
             }
         });
     }
@@ -383,11 +389,7 @@ pub fn App() -> impl IntoView {
                 when=move || current_game.get().is_some()
                 fallback=move || view! {
                     <div class={screen_cls("screen-game-picker")}>
-                        <Suspense fallback=|| view! { <div class="empty-msg">"Loading games…"</div> }>
-                            {move || games.get().map(|gs| view! {
-                                <GamePicker games=gs.take() toasts starting folder_missing />
-                            })}
-                        </Suspense>
+                        <GamePicker games toasts starting folder_missing />
                     </div>
                 }
             >

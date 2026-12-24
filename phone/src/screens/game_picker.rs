@@ -1,13 +1,14 @@
 use leptos::prelude::*;
 
-use crate::api::{post_launch, LaunchRefused};
-use crate::components::{DisplayHeading, HeadingSize};
+use crate::api::{ask_for_games, post_launch, LaunchRefused};
+use crate::components::{ActionButton, DisplayHeading, HeadingSize};
 use crate::model::InstalledGame;
 use crate::{push_toast, push_toast_level, ToastLevel, ToastMsg};
 
 #[component]
 pub(crate) fn GamePicker(
-    games: Vec<InstalledGame>,
+    /// `None` until the server has said.
+    games: RwSignal<Option<Vec<InstalledGame>>>,
     toasts: RwSignal<Vec<ToastMsg>>,
     /// The serial another phone's pick is booting, as far as this one was told.
     starting: RwSignal<Option<String>>,
@@ -15,7 +16,11 @@ pub(crate) fn GamePicker(
     folder_missing: RwSignal<bool>,
 ) -> impl IntoView {
     let launching = RwSignal::new(None::<String>);
-    let is_empty = games.is_empty();
+    let is_empty = move || games.with(|g| g.as_ref().is_some_and(Vec::is_empty));
+    // Nothing watches for the folder: showing this screen asks the server to
+    // look, and LOOK AGAIN asks while it stays up.
+    let look = move || leptos::task::spawn_local(ask_for_games());
+    look();
     view! {
         <section class="game-picker">
             <DisplayHeading size=HeadingSize::Lg with_rays=true>
@@ -27,13 +32,19 @@ pub(crate) fn GamePicker(
                     "The RPCS3 folder is missing. Check the TV's computer."
                 </div>
             </Show>
-            <Show when=move || is_empty && !folder_missing.get() fallback=|| ()>
+            <Show when=move || is_empty() && !folder_missing.get() fallback=|| ()>
                 <div class="empty-msg">
                     "No Skylanders games found in RPCS3. Add them to the emulator first."
                 </div>
             </Show>
+            <Show when=move || folder_missing.get() || is_empty() fallback=|| ()>
+                <ActionButton title="LOOK AGAIN" on_fire=Callback::new(move |_| look()) />
+            </Show>
+            <Show when=move || games.with(Option::is_none) fallback=|| ()>
+                <div class="empty-msg">"Loading games…"</div>
+            </Show>
             <div class="game-grid">
-                {games.into_iter().enumerate().map(|(i, g)| {
+                {move || games.get().unwrap_or_default().into_iter().enumerate().map(|(i, g)| {
                     let serial = g.serial.clone();
                     let display_name = g.display_name.clone();
                     let slug = game_slug(&g.display_name);

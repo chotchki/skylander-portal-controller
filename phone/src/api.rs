@@ -35,7 +35,7 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, Response};
 
-use crate::model::{InstalledGame, PublicFigure, PublicProfile, UnlockedProfile};
+use crate::model::{PublicFigure, PublicProfile, UnlockedProfile};
 
 // Session-id storage shared between `ws.rs` (writes it on `Event::Welcome`)
 // and this module (reads it for the `X-Session-Id` header on every mutating
@@ -428,12 +428,11 @@ pub async fn post_reset(slot: u8, figure_id: &str) -> Result<(), String> {
     }
 }
 
-pub async fn fetch_games() -> Vec<InstalledGame> {
+/// Asks the server to look for its RPCS3 folder and games again. The list
+/// itself comes down the socket, so the reply isn't read.
+pub async fn ask_for_games() {
     let url = format!("{}/api/games", origin());
-    match do_fetch(&url, "GET", None).await {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
+    let _ = do_fetch(&url, "GET", None).await;
 }
 
 #[derive(serde::Deserialize)]

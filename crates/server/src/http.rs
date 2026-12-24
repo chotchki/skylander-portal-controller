@@ -930,8 +930,10 @@ impl From<&InstalledGame> for PublicGame {
 }
 
 async fn list_games(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    // A phone's ask is one of the moments the folder and its games.yml are
+    // read; a change also goes to every phone over the socket.
     state.look_for_rpcs3_folder();
-    let list: Vec<PublicGame> = state.games.iter().map(PublicGame::from).collect();
+    let list: Vec<PublicGame> = state.games.list().iter().map(PublicGame::from).collect();
     axum::Json(list)
 }
 
@@ -1221,14 +1223,11 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
         warn!(dir = %state.config_dir.display(), "launch refused: the RPCS3 folder is missing");
         return refused(StatusCode::CONFLICT, FOLDER_MISSING_AT_LAUNCH);
     }
-    let game = match state.lookup_game(&body.serial) {
-        Some(g) => g.clone(),
-        None => {
-            return refused(
-                StatusCode::NOT_FOUND,
-                "That game isn't in the list any more. Reload this page.",
-            );
-        }
+    let Some(game) = state.games.find(&body.serial) else {
+        return refused(
+            StatusCode::NOT_FOUND,
+            "That game isn't in the list any more.",
+        );
     };
     if let Some(refusal) = firmware_refusal(&state) {
         return refusal;
@@ -1360,14 +1359,13 @@ async fn boot_claimed(
             refused(
                 StatusCode::NOT_FOUND,
                 format!(
-                    "{} isn't in RPCS3's library. Add it there, then restart this app.",
+                    "{} isn't in RPCS3's library. Add it there, then try again.",
                     game.display_name
                 ),
             )
         };
-        let game_dir = match state.games_yml.get(body.serial.as_str()) {
-            Some(d) => d.clone(),
-            None => return not_in_library(),
+        let Some(game_dir) = state.games.dir_of(&body.serial) else {
+            return not_in_library();
         };
         match skylander_rpcs3_control::games_yml::eboot_for(&game_dir) {
             Some(p) => p,
@@ -2058,9 +2056,9 @@ where
 }
 
 /// What every phone shares beyond the portal: the game, the settings screen on
-/// the TV, a missing RPCS3 folder, a crash or recovery still showing. A phone
-/// that reconnects or falls behind has no other way to learn what it missed of
-/// these.
+/// the TV, the installed games, a missing RPCS3 folder, a crash or recovery
+/// still showing. A phone that reconnects or falls behind has no other way to
+/// learn what it missed of these.
 async fn send_room_state<S>(sender: &mut S, state: &Arc<AppState>) -> bool
 where
     S: Sink<Message> + Unpin,
@@ -2077,9 +2075,12 @@ where
             )
         })
         .unwrap_or_default();
+    let games = state.games.list();
     // The game first: on the phone a running game dismisses the crash screen.
     let mut ok = send_event(sender, &Event::GameChanged { current }).await;
     ok &= send_event(sender, &Event::Rpcs3SettingsChanged { open }).await;
+    // The list before the folder, so the line never clears over an old one.
+    ok &= send_event(sender, &Event::GamesChanged { games }).await;
     ok &= send_event(sender, &Event::Rpcs3FolderChanged { missing }).await;
     if let Some(evt) = trouble {
         ok &= send_event(sender, &evt).await;
@@ -3174,6 +3175,15 @@ async fn fire_takeover_testhook(
     (StatusCode::OK, "fired").into_response()
 }
 
+/// `games.yml` under `dir`, where this system's emulator reads it.
+#[cfg(test)]
+fn list_giants(dir: &std::path::Path, game: &std::path::Path) {
+    let path = skylander_rpcs3_control::games_yml::games_yml_path(dir, ConfigLayout::HOST);
+    // With no file yet the rule names the system's own.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("BLUS30968: {}\n", game.display())).unwrap();
+}
+
 #[cfg(test)]
 mod figure_id_tests {
     use super::*;
@@ -3555,6 +3565,8 @@ mod game_image_tests {
 /// handshake needs), so none of them depends on timing.
 #[cfg(test)]
 mod ws_handshake_tests {
+    use super::list_giants;
+    use crate::rpcs3_folder::GameShelf;
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
@@ -3762,8 +3774,7 @@ mod ws_handshake_tests {
             events,
             connected_clients: Default::default(),
             launcher_status: Default::default(),
-            games: Vec::new(),
-            games_yml: Default::default(),
+            games: Default::default(),
             rpcs3_exe: Default::default(),
             config_dir: Default::default(),
             emulator_dir: Default::default(),
@@ -3941,6 +3952,19 @@ mod ws_handshake_tests {
         assert!(all.iter().any(|e| matches!(e, Event::GameCrashed { .. })));
     }
 
+    /// The serials of the last list a phone was sent.
+    fn phone_games(events: &[Event]) -> Option<Vec<String>> {
+        last(events, |e| match e {
+            Event::GamesChanged { games } => Some(
+                games
+                    .iter()
+                    .map(|g| g.serial.as_str().to_string())
+                    .collect(),
+            ),
+            _ => None,
+        })
+    }
+
     fn phone_folder_missing(events: &[Event]) -> Vec<bool> {
         events
             .iter()
@@ -4002,7 +4026,7 @@ mod ws_handshake_tests {
                 .is_none()
         );
 
-        std::fs::remove_dir(&folder).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
         ask_for_the_games(&state).await;
         assert_eq!(
             phone_folder_missing(&phone.until_sentinel(&state).await),
@@ -4274,6 +4298,7 @@ mod ws_handshake_tests {
             state.launcher_status.clone(),
             driver_tx,
             Default::default(),
+            state.rpcs3_folder(),
             Duration::from_millis(10),
         );
     }
@@ -4282,6 +4307,224 @@ mod ws_handshake_tests {
         open_rpcs3_settings(State(state.clone()), Signed(Default::default()))
             .await
             .status()
+    }
+
+    /// The drive goes mid-game and the emulator dies: the restart starts nothing.
+    #[tokio::test]
+    async fn a_restart_with_the_folder_gone_starts_nothing() {
+        let drive = tempfile::tempdir().unwrap();
+        let folder = drive.path().join("rpcs3");
+        std::fs::create_dir(&folder).unwrap();
+        let mut state = app_state().await;
+        let s = Arc::get_mut(&mut state).expect("not shared yet");
+        s.driver_kind = crate::config::DriverKind::Ipc;
+        s.config_dir = folder.clone();
+        playing_giants(&state).await;
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        let mut events = state.events.subscribe();
+        std::fs::remove_dir(&folder).unwrap();
+        state.launcher_status.lock().expect("status").frozen = true;
+        watch(&state, driver_tx);
+
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                tokio::select! {
+                    _ = next_job(&mut jobs) => panic!("a restart was started"),
+                    evt = events.recv() => {
+                        if matches!(evt, Ok(Event::GameCrashed { .. })) {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the supervisor never gave up");
+        assert!(std::fs::read_dir(drive.path()).unwrap().next().is_none());
+    }
+
+    /// An app on the real-emulator driver with its folder at `drive/rpcs3`,
+    /// holding Giants' boot file and `games.yml`, and no network keys yet.
+    fn an_rpcs3_folder(drive: &std::path::Path) -> std::path::PathBuf {
+        let folder = drive.join("rpcs3");
+        let game = folder.join("giants");
+        std::fs::create_dir_all(game.join("PS3_GAME/USRDIR")).unwrap();
+        std::fs::write(game.join("PS3_GAME/USRDIR/EBOOT.BIN"), b"stub").unwrap();
+        for file in [crate::firmware::BOOT_FILE, crate::firmware::VERSION_FILE] {
+            let file = folder.join("dev_flash").join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "release:04.8900:\n").unwrap();
+        }
+        list_giants(&folder, &game);
+        folder
+    }
+
+    /// Whether the emulator's config holds the three network keys.
+    fn keys_in(folder: &std::path::Path) -> bool {
+        let path = crate::rpcs3_config::emulator_config_yml(folder, ConfigLayout::HOST);
+        let config = std::fs::read_to_string(path).unwrap_or_default();
+        crate::rpcs3_config::NET_KEYS
+            .iter()
+            .all(|(k, v)| config.contains(&format!("{k}: {v}")))
+    }
+
+    fn set_up_with(state: &mut Arc<AppState>, folder: &std::path::Path) {
+        let s = Arc::get_mut(state).expect("not shared yet");
+        s.driver_kind = crate::config::DriverKind::Ipc;
+        s.config_dir = folder.to_path_buf();
+        s.emulator_dir = folder.to_path_buf();
+    }
+
+    /// The supervisor's next step: a restart's job, or its giving up.
+    async fn restart_or_give_up(
+        jobs: &mut mpsc::Receiver<crate::state::DriverJob>,
+        events: &mut broadcast::Receiver<Event>,
+    ) -> Result<crate::state::DriverJob, String> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                tokio::select! {
+                    job = jobs.recv() => return Ok(job.expect("queue closed")),
+                    evt = events.recv() => {
+                        if let Ok(Event::GameCrashed { message }) = evt {
+                            return Err(message);
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the supervisor stalled")
+    }
+
+    const FOLDER_GONE: &str = "Skylanders: Giants stopped responding. The RPCS3 folder is missing.";
+
+    async fn playing_and_hung(state: &AppState) {
+        playing_giants(state).await;
+        state.rpcs3.lock().await.current = Some(skylander_core::GameLaunched {
+            serial: GameSerial::new("BLUS30968"),
+            display_name: "Skylanders: Giants".into(),
+        });
+        state.launcher_status.lock().expect("status").frozen = true;
+    }
+
+    /// The drive goes between two tries: no third emulator, and no later try.
+    /// A crash after it is back restarts as ever, with the keys in place.
+    #[tokio::test]
+    async fn a_folder_that_goes_between_tries_ends_them_and_the_next_crash_restarts() {
+        let drive = tempfile::tempdir().unwrap();
+        let folder = an_rpcs3_folder(drive.path());
+        let mut state = app_state().await;
+        set_up_with(&mut state, &folder);
+        playing_and_hung(&state).await;
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        let mut events = state.events.subscribe();
+        watch(&state, driver_tx);
+
+        let first = restart_or_give_up(&mut jobs, &mut events).await;
+        std::fs::remove_dir_all(&folder).unwrap();
+        answer(first.expect("a first try"), Err(anyhow::anyhow!("no")));
+        let gave_up = restart_or_give_up(&mut jobs, &mut events).await;
+        assert_eq!(gave_up.err().as_deref(), Some(FOLDER_GONE));
+        assert!(std::fs::read_dir(drive.path()).unwrap().next().is_none());
+        {
+            let st = state.launcher_status.lock().expect("status");
+            assert!(matches!(st.screen, LauncherScreen::Crashed { .. }));
+            assert!(st.loading_game.is_none());
+            assert!(st.missing_rpcs3_folder.is_some());
+        }
+        // Twenty of its ticks: it is done with that crash.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(jobs.try_recv().is_err(), "a later try");
+        assert_eq!(state.rpcs3.lock().await.boot.held_by(), None);
+
+        an_rpcs3_folder(drive.path());
+        playing_and_hung(&state).await;
+        let job = restart_or_give_up(&mut jobs, &mut events).await;
+        assert!(keys_in(&folder), "restarting without the keys");
+        answer(job.expect("a restart"), Ok(()));
+    }
+
+    /// A phone whose list is older than the drive's return taps a game: that
+    /// launch is the first look, and the keys are there before its boot.
+    #[tokio::test]
+    async fn a_launch_that_is_first_to_see_the_folder_back_writes_the_keys_first() {
+        let drive = tempfile::tempdir().unwrap();
+        let folder = drive.path().join("rpcs3");
+        let mut state = app_state().await;
+        set_up_with(&mut state, &folder);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        state.rpcs3_folder().start();
+
+        an_rpcs3_folder(drive.path());
+        let launching = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&launching).await });
+        let job = next_job(&mut jobs).await;
+        assert!(keys_in(&folder), "booting without the keys");
+        answer(job, Ok(()));
+        assert_eq!(launch.await.unwrap(), StatusCode::ACCEPTED);
+    }
+
+    /// The whole evening: there, gone, back, gone again mid-game.
+    #[tokio::test]
+    async fn an_evening_of_a_drive_pulled_and_plugged_in() {
+        let drive = tempfile::tempdir().unwrap();
+        let folder = an_rpcs3_folder(drive.path());
+        let mut state = app_state().await;
+        set_up_with(&mut state, &folder);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx.clone();
+        state.rpcs3_folder().start();
+        assert!(keys_in(&folder));
+
+        let mut phone = Phone::connect(&state, |_| {});
+        let mut all = phone.handshake().await.to_vec();
+        all.extend(phone.until_sentinel(&state).await);
+        assert_eq!(phone_games(&all), Some(vec!["BLUS30968".to_string()]));
+
+        // Gone: a launch is refused and nothing is made.
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(launch_giants(&state).await, StatusCode::CONFLICT);
+        assert!(std::fs::read_dir(drive.path()).unwrap().next().is_none());
+        let heard = phone.until_sentinel(&state).await;
+        assert_eq!(phone_folder_missing(&heard), [true]);
+
+        // Back, a fresh copy with no keys: a phone asks, the picker lists it.
+        an_rpcs3_folder(drive.path());
+        ask_for_the_games(&state).await;
+        let heard = phone.until_sentinel(&state).await;
+        assert_eq!(phone_folder_missing(&heard), [false]);
+        assert!(keys_in(&folder));
+
+        let launching = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&launching).await });
+        let job = next_job(&mut jobs).await;
+        assert!(keys_in(&folder), "booting without the keys");
+        {
+            let mut life = state.rpcs3.lock().await;
+            life.current = Some(giants());
+            life.current_eboot = Some("EBOOT.BIN".into());
+        }
+        answer(job, Ok(()));
+        assert_eq!(launch.await.unwrap(), StatusCode::ACCEPTED);
+
+        // Gone mid-game, and the emulator dies.
+        let mut events = state.events.subscribe();
+        std::fs::remove_dir_all(&folder).unwrap();
+        playing_and_hung(&state).await;
+        watch(&state, driver_tx);
+        let gave_up = restart_or_give_up(&mut jobs, &mut events).await;
+        assert_eq!(gave_up.err().as_deref(), Some(FOLDER_GONE));
+        assert!(std::fs::read_dir(drive.path()).unwrap().next().is_none());
+        // A phone that wasn't listening is told the same.
+        let mut late = Phone::connect(&state, |_| {});
+        let mut all = late.handshake().await.to_vec();
+        all.extend(late.until_sentinel(&state).await);
+        assert_eq!(phone_folder_missing(&all), [true]);
+        assert!(
+            all.iter()
+                .any(|e| matches!(e, Event::GameCrashed { message } if message == FOLDER_GONE))
+        );
     }
 
     async fn shutdown(state: &Arc<AppState>) {
@@ -4611,10 +4854,7 @@ mod ws_handshake_tests {
     async fn a_new_launch_ends_the_old_crash_screen() {
         let mut state = app_state().await;
         let inner = Arc::get_mut(&mut state).expect("sole owner");
-        inner.games = vec![InstalledGame {
-            serial: GameSerial::new("BLUS30968"),
-            display_name: "Skylanders Giants".into(),
-        }];
+        inner.games = shelf_of_giants();
         state.launcher_status.lock().expect("status").game_trouble = Some(crashed());
 
         // The launch itself fails (no driver worker here), past the point
@@ -4627,10 +4867,15 @@ mod ws_handshake_tests {
     }
 
     fn with_giants(state: &mut Arc<AppState>) {
-        Arc::get_mut(state).expect("sole owner").games = vec![InstalledGame {
+        Arc::get_mut(state).expect("sole owner").games = shelf_of_giants();
+    }
+
+    fn shelf_of_giants() -> Arc<GameShelf> {
+        let giants = InstalledGame {
             serial: GameSerial::new("BLUS30968"),
             display_name: "Skylanders Giants".into(),
-        }];
+        };
+        Arc::new(GameShelf::new(vec![giants], Default::default()))
     }
 
     /// Demo mode: launches answered by the real worker over the mock driver.
@@ -4727,6 +4972,7 @@ mod ws_handshake_tests {
             state.launcher_status.clone(),
             state.driver_tx.clone(),
             Default::default(),
+            state.rpcs3_folder(),
             Duration::from_millis(10),
         );
 
@@ -4779,6 +5025,7 @@ mod ws_handshake_tests {
             state.launcher_status.clone(),
             driver_tx,
             Default::default(),
+            state.rpcs3_folder(),
             Duration::from_millis(10),
         );
 
@@ -5046,12 +5293,16 @@ mod ws_handshake_tests {
     #[tokio::test]
     async fn a_launch_refused_for_a_game_on_its_way_up_names_it() {
         let mut state = app_state().await;
-        with_giants(&mut state);
         let inner = Arc::get_mut(&mut state).expect("sole owner");
-        inner.games.push(InstalledGame {
-            serial: GameSerial::new("BLUS31076"),
-            display_name: "Skylanders Swap Force".into(),
+        let both = [
+            ("BLUS30968", "Skylanders Giants"),
+            ("BLUS31076", "Skylanders Swap Force"),
+        ]
+        .map(|(serial, name)| InstalledGame {
+            serial: GameSerial::new(serial),
+            display_name: name.into(),
         });
+        inner.games = Arc::new(GameShelf::new(both.to_vec(), Default::default()));
         let (driver_tx, mut jobs) = mpsc::channel(4);
         inner.driver_tx = driver_tx;
 
@@ -5123,9 +5374,10 @@ mod ws_handshake_tests {
     async fn a_launch_that_fails_before_its_boot_is_queued_tells_the_phones() {
         let mut state = app_state().await;
         with_giants(&mut state);
-        // Looks the game up, and finds no library. The firmware is there, or the
+        // Lists the game, and finds no boot file. The firmware is there, or the
         // launch is refused before it claims the boot.
         let dir = tempfile::tempdir().expect("tempdir");
+        list_giants(dir.path(), &dir.path().join("nowhere"));
         for file in [crate::firmware::BOOT_FILE, crate::firmware::VERSION_FILE] {
             let file = dir.path().join("dev_flash").join(file);
             std::fs::create_dir_all(file.parent().expect("parent")).expect("folder");
@@ -5139,6 +5391,8 @@ mod ws_handshake_tests {
 
         assert_eq!(launch_giants(&state).await, StatusCode::NOT_FOUND);
 
+        // The launch's own look says the list changed, first.
+        assert!(matches!(events.try_recv(), Ok(Event::GamesChanged { .. })));
         assert!(matches!(
             events.try_recv(),
             Ok(Event::GameChanged { current: None })
@@ -5953,6 +6207,8 @@ mod ws_handshake_tests {
 // the only thing that starts an emulator, is asked for anything.
 #[cfg(all(test, feature = "dev-tools"))]
 mod launch_firmware_tests {
+    use super::list_giants;
+    use crate::rpcs3_folder::GameShelf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::body::Body;
@@ -5997,13 +6253,16 @@ mod launch_firmware_tests {
         let s = Arc::get_mut(&mut state).expect("not shared yet");
         s.driver_kind = driver;
         s.driver_tx = tx;
-        s.games = vec![InstalledGame {
-            serial: GameSerial::new(GIANTS),
-            display_name: "Skylanders Giants".into(),
-        }];
-        s.games_yml = [(GIANTS.to_string(), game)].into();
+        s.games = Arc::new(GameShelf::new(
+            vec![InstalledGame {
+                serial: GameSerial::new(GIANTS),
+                display_name: "Skylanders Giants".into(),
+            }],
+            [(GIANTS.to_string(), game)].into(),
+        ));
         s.config_dir = dir.path().to_path_buf();
         s.emulator_dir = dir.path().join("rpcs3");
+        list_giants(dir.path(), &dir.path().join("game"));
         Setup { dir, state, boots }
     }
 
@@ -6101,8 +6360,7 @@ mod launch_firmware_tests {
         let mut t = setup(DriverKind::Ipc).await;
         let s = Arc::get_mut(&mut t.state).expect("not shared");
         s.config_dir = t.dir.path().join("gone");
-        s.games.clear();
-        s.games_yml.clear();
+        s.games = Default::default();
         let (status, body) = launch(&t.state).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(reason(&body), FOLDER_MISSING_AT_LAUNCH);
@@ -6147,7 +6405,7 @@ mod launch_firmware_tests {
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(
             reason(&body),
-            "The game files for Skylanders Giants are missing. Check it in RPCS3 on the TV's computer."
+            "The game files for Skylanders: Giants are missing. Check it in RPCS3 on the TV's computer."
         );
     }
 

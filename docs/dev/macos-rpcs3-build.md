@@ -127,7 +127,7 @@ covers).
 
 - **OpenCV is gone upstream.** `-DUSE_SYSTEM_OPENCV=ON` is now reported as an
   unused variable. The script still passes it and installs `opencv@4`, kept
-  until CI has built without them (PLAN AY.6).
+  until CI has built without them (nothing has yet: OpenSpec AY.132).
   The bundle holds no `libomp.dylib` any more. `--version` runs without gotcha
   6's `KMP_DUPLICATE_LIB_OK`; booting a game without it is untested.
 - **FFmpeg is a prebuilt** that `cmake` downloads at configure time
@@ -214,7 +214,8 @@ These cost real iteration; the script encodes the fixes:
 
    Ad-hoc is for local runs, the release does the Developer ID signing.
    [`release.yml`](../../.github/workflows/release.yml) downloads the published
-   emulator (`rpcs3-patched-accfecd2d`, the old pin, until PLAN AY.6) and
+   emulator (`rpcs3-patched-<pin>`, the pin read from the `vendor/rpcs3`
+   gitlink) and
    [`build-macos-app.sh`](../../tools/build-macos-app.sh) nests it at
    `Contents/Resources/rpcs3/RPCS3.app` and signs it inside-out (hardened
    runtime, JIT entitlements on `rpcs3`), then the launcher. The workflow
@@ -279,7 +280,12 @@ Proven at older pins only, on an M3 Max:
   runtime (`1aa187bf`, 2026-06-26), and Swap Force booted to playable over IPC
   (`609b7ab8`, 2026-06-28).
 
-`accfecd2d`, the build the release still bundles, has never reached a playable
+The published `717274790b` tarball (the one the next release bundles) starts and
+boots Giants to playable with Homebrew denied (2026-12-24, AY.101): the whole
+`live_launch` run, 54.7 fps over 60 s from an empty cache, the bundle's MoltenVK
+the only one loaded.
+
+`accfecd2d`, which v1.10.0 bundles, has never reached a playable
 game. The published binary was tried on 2026-12-23: as downloaded it doesn't start
 (its OpenCV is looked up in Homebrew, not in the bundle, AY.99), and with its own
 libraries put in reach it died at 18 s on a Metal assertion in the default shader
@@ -341,6 +347,14 @@ own Vulkan driver, `VK_LOADER_SEARCH_ONLY_IN_BUNDLE=1` set
 ([`process_unix.rs`](../../crates/rpcs3-control/src/process_unix.rs)), waits on
 the IPC `STATE` liveness signal (status=running + frames advancing + compile
 complete), then drives load/clear over the socket.
+
+The emulator leads a process group of its own, and dropping its handle (a launch
+that fails or times out, a replaced process) SIGKILLs that group, as the Job
+Object does on Windows. A terminal's Ctrl-C no longer reaches it directly: the
+server passes SIGINT, SIGTERM, SIGHUP and SIGQUIT on. The launcher window
+closing and SHUT DOWN end it too (`end_emulators`, openspec AX.101). A server
+killed outright (SIGKILL), or one that dies some other way without unwinding,
+still leaves it running (openspec AX.121).
 
 ## The game window on macOS
 

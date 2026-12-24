@@ -24,6 +24,7 @@ mod phone_words;
 pub mod profiles;
 pub mod round_qr;
 pub mod rpcs3_config;
+pub mod rpcs3_folder;
 #[cfg(feature = "sky-stats")]
 pub mod sky_edit;
 #[cfg(feature = "sky-stats")]

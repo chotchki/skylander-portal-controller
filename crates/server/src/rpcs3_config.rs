@@ -28,7 +28,7 @@
 //! leave a folder holding one small config file where an install used to be.
 //! [`missing_rpcs3_folder`] is what the TV and the phones are told from.
 //!
-//! **How.** [`ensure_rpcs3_net_config`] reads the file, sets exactly the three
+//! **How.** [`ensure_net_config_in`] reads the file, sets exactly the three
 //! keys (creating the `Net:` block if absent), preserves every other key
 //! verbatim, and writes back only if something changed (idempotent — a second
 //! run is a no-op). We deliberately do **not** pull in a YAML dependency: like
@@ -83,17 +83,15 @@ pub fn emulator_config_yml(config_dir: &Path, layout: ConfigLayout) -> PathBuf {
 /// Best-effort by contract — the caller treats any error as non-fatal (worst
 /// case the game keeps the prior config, exactly as before this fix), so
 /// failures are returned, not panicked.
-fn ensure_rpcs3_net_config(config_dir: &Path) -> Result<()> {
-    ensure_net_config_in(config_dir, ConfigLayout::HOST)
-}
-
-/// The startup write, for the driver this run uses. The mock driver (demo mode)
-/// launches nothing and writes NOTHING into an RPCS3 folder.
-pub fn ensure_net_config_for(driver: DriverKind, config_dir: &Path) -> Result<()> {
-    if driver == DriverKind::Mock {
+pub(crate) fn ensure_net_config_in(config_dir: &Path, layout: ConfigLayout) -> Result<()> {
+    if !config_dir.is_dir() {
+        tracing::warn!(
+            dir = %config_dir.display(),
+            "the RPCS3 folder is missing: nothing is written there"
+        );
         return Ok(());
     }
-    ensure_rpcs3_net_config(config_dir)
+    write_net_config(config_dir, layout)
 }
 
 /// The RPCS3 folder this run is set up with, when it isn't there. The mock
@@ -105,21 +103,20 @@ pub fn missing_rpcs3_folder(driver: DriverKind, config_dir: &Path) -> Option<Pat
 /// What a phone is told when a launch is refused for it. No path.
 pub const FOLDER_MISSING_AT_LAUNCH: &str = "The RPCS3 folder is missing. Check the TV's computer.";
 
-fn ensure_net_config_in(config_dir: &Path, layout: ConfigLayout) -> Result<()> {
-    if !config_dir.is_dir() {
-        tracing::warn!(
-            dir = %config_dir.display(),
-            "the RPCS3 folder is missing: nothing is written there"
-        );
-        return Ok(());
-    }
+/// The write itself. Makes nothing above `config/`, so a folder that goes
+/// after the check above fails the write and is not made again.
+fn write_net_config(config_dir: &Path, layout: ConfigLayout) -> Result<()> {
     let path = emulator_config_yml(config_dir, layout);
     // The emulator's move of a root file fails if `config/` isn't there, and it
     // then runs on defaults. An empty folder is enough.
     if layout == ConfigLayout::Windows {
         let nested = config_dir.join("config");
-        std::fs::create_dir_all(&nested)
-            .with_context(|| format!("create config dir {}", nested.display()))?;
+        match std::fs::create_dir(&nested) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(e).with_context(|| format!("create config dir {}", nested.display()));
+            }
+            _ => {}
+        }
     }
     let existing = match std::fs::read_to_string(&path) {
         Ok(s) => s,
@@ -139,11 +136,6 @@ fn ensure_net_config_in(config_dir: &Path, layout: ConfigLayout) -> Result<()> {
         return Ok(());
     }
 
-    // A Windows install that has not run yet has no `config/`.
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create config dir {}", parent.display()))?;
-    }
     std::fs::write(&path, &merged).with_context(|| format!("write {}", path.display()))?;
     tracing::info!(
         path = %path.display(),
@@ -152,7 +144,7 @@ fn ensure_net_config_in(config_dir: &Path, layout: ConfigLayout) -> Result<()> {
     Ok(())
 }
 
-/// Pure core of [`ensure_rpcs3_net_config`]: given the current `config.yml`
+/// Pure core of [`ensure_net_config_in`]: given the current `config.yml`
 /// text, return the text with the three [`NET_KEYS`] set, every other key
 /// preserved. Splitting the IO off keeps the merge logic unit-testable without
 /// touching the filesystem.
@@ -454,6 +446,17 @@ mod tests {
         assert_eq!(read(&d, "config.yml").as_deref(), Some(OFFLINE));
     }
 
+    /// A folder that goes between the check and the write stays gone.
+    #[test]
+    fn the_write_makes_no_folder_that_went_after_the_check() {
+        for layout in [ConfigLayout::Windows, ConfigLayout::Unix] {
+            let drive = tempfile::tempdir().unwrap();
+            let gone = drive.path().join("rpcs3");
+            assert!(write_net_config(&gone, layout).is_err(), "{layout:?}");
+            assert!(!gone.exists(), "{layout:?}");
+        }
+    }
+
     /// The emulator moves the root file in at its next start, so it gets the
     /// keys, and `config/` has to exist for the move to work.
     #[test]
@@ -504,9 +507,6 @@ mod tests {
             ensure_net_config_in(&dir, layout).unwrap();
             assert!(!d.path().join("drive").exists(), "{layout:?}");
         }
-        let d = config_dir(None, None);
-        ensure_net_config_for(DriverKind::Ipc, &d.path().join("rpcs3")).unwrap();
-        assert!(!d.path().join("rpcs3").exists());
     }
 
     /// The public entry points use the layout of the OS they were built for.
@@ -518,14 +518,6 @@ mod tests {
         assert_eq!(swapped("config/config.yml"), cfg!(windows));
         assert_eq!(swapped("config.yml"), !cfg!(windows));
         drop(guard);
-    }
-
-    #[test]
-    fn net_writer_picks_the_host_layout() {
-        let d = config_dir(None, Some(OFFLINE));
-        ensure_rpcs3_net_config(d.path()).unwrap();
-        assert_eq!(connected(read(&d, "config/config.yml")), cfg!(windows));
-        assert_eq!(connected(read(&d, "config.yml")), !cfg!(windows));
     }
 
     #[test]
@@ -771,20 +763,5 @@ Savestate:
         let out = set_savestate_keys(input);
         assert!(!out.contains("SPU Decoder"));
         assert!(out.contains("  Compatible Savestate Mode: true"));
-    }
-
-    // openspec BB.2: demo writes nothing into RPCS3's folder.
-    #[test]
-    fn demo_writes_nothing_into_the_rpcs3_folder() {
-        let d = tempfile::tempdir().unwrap();
-        ensure_net_config_for(DriverKind::Mock, d.path()).unwrap();
-        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
-        ensure_net_config_for(DriverKind::Ipc, d.path()).unwrap();
-        let written = emulator_config_yml(d.path(), ConfigLayout::HOST);
-        assert!(
-            std::fs::read_to_string(written)
-                .unwrap()
-                .contains("PSN status")
-        );
     }
 }

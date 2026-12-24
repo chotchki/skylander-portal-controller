@@ -26,6 +26,7 @@ futures-util = "0.3"
 [dev-dependencies]
 # Builds the tiny figure pack a test runs against.
 skylander-core = { path = "../core" }
+skylander-rpcs3-control = { path = "../rpcs3-control" }
 skylander-sky-parser = { path = "../sky-parser" }
 
 # iOS-Simulator-driven tests (PLAN 10.4) link the external `ios-inspect`

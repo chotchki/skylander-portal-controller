@@ -232,6 +232,10 @@ pub enum Event {
     Rpcs3FolderChanged {
         missing: bool,
     },
+    /// The installed games. Standing state: it replaces whatever was held.
+    GamesChanged {
+        games: Vec<InstalledGame>,
+    },
     /// RPCS3's settings GUI opened (`open: true`) or closed (`open: false`) on
     /// the TV for per-game config (PLAN 16.9.3). While open, the portal is
     /// unavailable; the phone shows a "configuring on the TV…" overlay and
