@@ -124,7 +124,8 @@ pub fn start_flusher() {
         loop {
             crate::gloo_timer(1000).await;
             let snapshot = BUFFER.with(|b| b.borrow().snapshot());
-            if snapshot.is_empty() {
+            // Held while unpaired: the server refuses them, and logs that it did.
+            if snapshot.is_empty() || crate::pairing::web::unpaired() {
                 continue;
             }
             if post_logs(&snapshot).await.is_ok() {

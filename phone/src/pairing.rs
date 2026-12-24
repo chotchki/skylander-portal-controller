@@ -247,6 +247,13 @@ pub mod web {
         }
     }
 
+    /// Whether the pairing screen is up.
+    pub fn unpaired() -> bool {
+        SCREEN
+            .with(Cell::get)
+            .is_some_and(|s| s.get_untracked() == Screen::Pairing)
+    }
+
     /// Every reply's status passes through here.
     pub fn status_came(status: u16) {
         if says_unpaired(status) {
@@ -542,6 +549,13 @@ mod tests {
             .flat_map(|(name, text)| text.matches(call).map(move |_| name.as_str()))
             .collect();
         assert_eq!(asking, ["api.rs"]);
+        // An unpaired page's log posts would be refused, and logged as refused,
+        // once a second.
+        let (_, log) = all
+            .iter()
+            .find(|(n, _)| n == "dev_log.rs")
+            .expect("dev_log.rs");
+        assert!(log.contains("|| crate::pairing::web::unpaired()"));
         let (_, api) = all.iter().find(|(n, _)| n == "api.rs").expect("api.rs");
         let after = &api[api.find(call).expect("the call")..];
         let body = &after[..after.find("\n}\n").expect("the function's end")];
