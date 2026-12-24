@@ -5984,3 +5984,275 @@ mod shared_id_tests {
         assert!(room.jobs.try_recv().is_err());
     }
 }
+
+// What STATS saves is what the phone reads back (OpenSpec BA.20): every toy of
+// the catalogue with a level, saved at its cap and read back through the routes.
+#[cfg(all(test, feature = "sky-stats"))]
+mod stats_readback_tests {
+    use std::path::{Path, PathBuf};
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use skylander_core::{Category, Figure, FigureId, GameOfOrigin, TagVariant};
+    use skylander_sky_parser::{decrypt_figure, encrypt_figure_preserving_unwritten};
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::config::DriverKind;
+    use crate::library::Library;
+
+    struct Room {
+        state: Arc<AppState>,
+        profile: String,
+    }
+
+    impl Room {
+        /// The server's own list with no pack, under the mock driver, so every
+        /// figure's first file is a blank of its own toy.
+        async fn new(profile: &str) -> Self {
+            let library = crate::library::load(Path::new(""), DriverKind::Mock).unwrap();
+            Self::with(profile, library).await
+        }
+
+        async fn with(profile: &str, library: Library) -> Self {
+            let mut state = Arc::into_inner(super::ws_handshake_tests::app_state().await).unwrap();
+            state.library = Arc::new(library);
+            let profile = format!("test_readback_{profile}");
+            crate::working_copies::remove_all_of(&profile);
+            Self {
+                state: Arc::new(state),
+                profile,
+            }
+        }
+
+        async fn send(&self, method: &str, uri: &str, body: String) -> (StatusCode, Vec<u8>) {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            let response = router(self.state.clone(), PathBuf::new())
+                .oneshot(request)
+                .await
+                .unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, bytes.to_vec())
+        }
+
+        /// The STATS save, then the level the STATS read gives the phone.
+        async fn save_and_read(&self, id: &FigureId, level: u8) -> u8 {
+            let base = format!("/api/profiles/{}/figures/{}", self.profile, id.0);
+            let body = format!(r#"{{"level":{level},"gold":7}}"#);
+            let (status, said) = self.send("POST", &format!("{base}/edit"), body).await;
+            assert_eq!(
+                status,
+                StatusCode::ACCEPTED,
+                "{}: {}",
+                id.0,
+                String::from_utf8_lossy(&said)
+            );
+            self.read(id).await
+        }
+
+        async fn read(&self, id: &FigureId) -> u8 {
+            let uri = format!("/api/profiles/{}/figures/{}/stats", self.profile, id.0);
+            let (status, said) = self.send("GET", &uri, String::new()).await;
+            assert_eq!(status, StatusCode::OK, "{}", id.0);
+            let said: serde_json::Value = serde_json::from_slice(&said).unwrap();
+            said["level"].as_u64().unwrap() as u8
+        }
+    }
+
+    impl Drop for Room {
+        fn drop(&mut self) {
+            crate::working_copies::remove_all_of(&self.profile);
+        }
+    }
+
+    fn is_trap_toy(figure: &Figure) -> bool {
+        (0x0D2..=0x0DC).contains(&figure.toy_id)
+    }
+
+    /// The list files the two Kaos Traps as Kaos, which STATS takes.
+    #[tokio::test]
+    async fn a_kaos_trap_is_not_edited() {
+        let room = Room::new("kaos_trap").await;
+        let traps: Vec<Figure> = room
+            .state
+            .library
+            .figures
+            .iter()
+            .filter(|f| f.category == Category::Kaos && is_trap_toy(f))
+            .cloned()
+            .collect();
+        assert_eq!(traps.len(), 2);
+        for trap in traps {
+            let base = format!("/api/profiles/{}/figures/{}", room.profile, trap.id.0);
+            let body = r#"{"level":5,"gold":7}"#.to_string();
+            let (status, _) = room.send("POST", &format!("{base}/edit"), body).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", trap.id.0);
+            let path = crate::working_copies::copy_path(&room.state.library, &room.profile, &trap)
+                .unwrap();
+            let serial =
+                skylander_sky_parser::BlankSerial::emulator_creator(trap.toy_id, trap.variant);
+            assert_eq!(
+                std::fs::read(path).unwrap(),
+                skylander_sky_parser::blank_figure(trap.toy_id, trap.variant, serial),
+                "the file was written"
+            );
+        }
+    }
+
+    /// Every editable toy of `game` the list opens, saved at the cap the STATS
+    /// screen offers it and read back.
+    async fn every_toy_reads_its_cap(game: GameOfOrigin, cap: u8, name: &str) {
+        let room = Room::new(name).await;
+        let toys: Vec<Figure> = room
+            .state
+            .library
+            .figures
+            .iter()
+            .filter(|f| {
+                f.game == game
+                    && matches!(
+                        f.category,
+                        Category::Figure | Category::Sidekick | Category::Giant | Category::Kaos
+                    )
+                    && room.state.lookup_figure(&f.id).unwrap().canonical_name == f.canonical_name
+                    // No level to save: `a_kaos_trap_is_not_edited`.
+                    && !is_trap_toy(f)
+            })
+            .cloned()
+            .collect();
+        assert!(!toys.is_empty());
+        let mut lower = Vec::new();
+        for toy in &toys {
+            let read = room.save_and_read(&toy.id, cap).await;
+            if read != cap {
+                lower.push(format!(
+                    "{} {:#06x} read {read}",
+                    toy.canonical_name, toy.variant.0
+                ));
+            }
+        }
+        assert!(
+            lower.is_empty(),
+            "{} of {} toys saved at {cap} read another level: {lower:?}",
+            lower.len(),
+            toys.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_spyros_adventure_cap_reads_back() {
+        every_toy_reads_its_cap(GameOfOrigin::SpyrosAdventure, 10, "ssa").await;
+    }
+
+    #[tokio::test]
+    async fn a_giants_cap_reads_back() {
+        every_toy_reads_its_cap(GameOfOrigin::Giants, 10, "giants").await;
+    }
+
+    #[tokio::test]
+    async fn a_swap_force_cap_reads_back() {
+        every_toy_reads_its_cap(GameOfOrigin::SwapForce, 15, "sf").await;
+    }
+
+    #[tokio::test]
+    async fn a_trap_team_cap_reads_back() {
+        every_toy_reads_its_cap(GameOfOrigin::TrapTeam, 20, "tt").await;
+    }
+
+    #[tokio::test]
+    async fn a_superchargers_cap_reads_back() {
+        every_toy_reads_its_cap(GameOfOrigin::Superchargers, 20, "sc").await;
+    }
+
+    #[tokio::test]
+    async fn an_imaginators_cap_reads_back() {
+        every_toy_reads_its_cap(GameOfOrigin::Imaginators, 20, "im").await;
+    }
+
+    fn toy(name: &str, game: GameOfOrigin, category: Category, variant: u16) -> Figure {
+        Figure {
+            id: FigureId::new(name),
+            canonical_name: name.into(),
+            variant_group: name.into(),
+            variant_tag: "base".into(),
+            game,
+            element: None,
+            category,
+            vehicle_terrain: None,
+            toy_id: 14,
+            variant: TagVariant::new(variant),
+            in_pack: false,
+        }
+    }
+
+    /// A room with one toy of the test's own, made new on first use.
+    async fn room_of(profile: &str, figure: Figure) -> Room {
+        let mut library = Library::of(vec![(figure, None)]);
+        library.blanks = &[Category::Figure, Category::Vehicle];
+        Room::with(profile, library).await
+    }
+
+    #[tokio::test]
+    async fn a_word_with_no_year_code_reads_back() {
+        let figure = toy("noyear", GameOfOrigin::SwapForce, Category::Figure, 0);
+        let id = figure.id.clone();
+        let room = room_of("noyear", figure).await;
+        assert_eq!(room.save_and_read(&id, 15).await, 15);
+    }
+
+    /// The list's game wins over the tag's year code, both ways: the STATS
+    /// screen's cap and the XP written are the list's game's.
+    #[tokio::test]
+    async fn the_lists_game_wins_over_the_tags_year_code() {
+        // Trap Team in the list, a Giants year code on the tag.
+        let figure = toy("later", GameOfOrigin::TrapTeam, Category::Figure, 0x1000);
+        let id = figure.id.clone();
+        let room = room_of("later", figure).await;
+        assert_eq!(room.save_and_read(&id, 20).await, 20);
+
+        // Giants in the list, an Imaginators year code on the tag, and XP left
+        // in a later slot by a later game: a Giants figure doesn't count it.
+        let figure = toy("earlier", GameOfOrigin::Giants, Category::Figure, 0x5000);
+        let id = figure.id.clone();
+        let room = room_of("earlier", figure.clone()).await;
+        assert_eq!(room.save_and_read(&id, 10).await, 10);
+        let path =
+            crate::working_copies::copy_path(&room.state.library, &room.profile, &figure).unwrap();
+        put_xp_2013(&path, 101_000);
+        assert_eq!(room.read(&id).await, 10);
+    }
+
+    /// A vehicle's XP is all in the first slot; the third holds its Gearbits.
+    #[tokio::test]
+    async fn a_vehicle_counts_the_first_slot_only() {
+        let figure = toy("vehicle", GameOfOrigin::Superchargers, Category::Vehicle, 0);
+        let id = figure.id.clone();
+        let room = room_of("vehicle", figure.clone()).await;
+        let (path, _) =
+            crate::working_copies::resolve_load_path(&room.state.library, &room.profile, &figure)
+                .unwrap();
+        put_xp_2013(&path, 33_000);
+        assert_eq!(room.read(&id).await, 1);
+    }
+
+    /// Put `xp` in the third XP slot of both mirrors, as a game's own write
+    /// would leave it.
+    fn put_xp_2013(path: &Path, xp: u32) {
+        let source: [u8; 1024] = std::fs::read(path).unwrap().try_into().unwrap();
+        let mut bytes = source;
+        decrypt_figure(&mut bytes);
+        for block in [0x11, 0x2D] {
+            bytes[block * 16 + 8..block * 16 + 12].copy_from_slice(&xp.to_le_bytes());
+        }
+        encrypt_figure_preserving_unwritten(&mut bytes, &source);
+        std::fs::write(path, bytes).unwrap();
+    }
+}

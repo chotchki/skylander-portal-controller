@@ -8,6 +8,7 @@
 //! - `Category` is one of `Figure / Sidekick / Giant / Kaos` → 422 otherwise
 //! - figure NOT currently in any portal slot → 409 otherwise
 //! - level within `1..=max_level_for(figure.generation)` → 422 otherwise
+//! - the file isn't a trap's (the Kaos Traps are listed as Kaos) → 422 otherwise
 //!
 //! Mutation pipeline: resolve working copy (forks on first edit) → read →
 //! decrypt → `set_gold` + `set_xp` → encrypt → atomic write (tmp + rename) →
@@ -19,12 +20,12 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-use skylander_core::figure::{Category, FigureId, GameOfOrigin};
+use skylander_core::figure::{Category, FigureId};
 use skylander_core::portal::SlotState;
 use skylander_core::protocol::Event;
 use skylander_sky_parser::{
-    SKY_FILE_LEN, SkyGeneration, decrypt_figure, distribute_xp,
-    encrypt_figure_preserving_unwritten, max_level_for, set_gold, set_xp, xp_for_level,
+    FigureKind, SKY_FILE_LEN, SkyGeneration, XpSlots, decrypt_figure, distribute_xp,
+    encrypt_figure_preserving_unwritten, max_level_for, parse, set_gold, set_xp, xp_for_level,
 };
 use tracing::{info, warn};
 
@@ -86,8 +87,7 @@ pub async fn edit_figure(
     }
 
     // 4. Level range validation (gold is always valid as u16).
-    let generation = game_to_generation(figure.game);
-    let max_level = max_level_for(generation);
+    let max_level = max_level_for(SkyGeneration::from(figure.game));
     if body.level < 1 || body.level > max_level {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -123,6 +123,15 @@ pub async fn edit_figure(
         )
             .into_response();
     }
+    // The two Kaos Traps are listed as Kaos, not as traps, and a trap's data
+    // area holds its villain where a character holds XP and gold.
+    if parse(&raw).is_ok_and(|stats| stats.figure_kind != FigureKind::Standard) {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "a trap has no level or gold to edit",
+        )
+            .into_response();
+    }
     // Keep the original ciphertext around so encrypt can preserve truly-
     // unwritten blocks (PLAN 11.11.1 — RPCS3 rejects edited figures if those
     // blocks aren't preserved at zero in the output).
@@ -133,7 +142,8 @@ pub async fn edit_figure(
     // 7. Decrypt → mutate → encrypt.
     decrypt_figure(&mut bytes);
     let target_xp = xp_for_level(body.level);
-    let slots = distribute_xp(target_xp, generation);
+    // The rule the STATS read counts by.
+    let slots = distribute_xp(target_xp, XpSlots::of(figure.game, figure.category));
     set_gold(&mut bytes, body.gold);
     set_xp(&mut bytes, slots);
     encrypt_figure_preserving_unwritten(&mut bytes, &source_cipher);
@@ -234,56 +244,4 @@ pub async fn reset_figure(
     });
 
     StatusCode::ACCEPTED.into_response()
-}
-
-fn game_to_generation(g: GameOfOrigin) -> SkyGeneration {
-    match g {
-        GameOfOrigin::SpyrosAdventure => SkyGeneration::SpyrosAdventure,
-        GameOfOrigin::Giants => SkyGeneration::Giants,
-        GameOfOrigin::SwapForce => SkyGeneration::SwapForce,
-        GameOfOrigin::TrapTeam => SkyGeneration::TrapTeam,
-        GameOfOrigin::Superchargers => SkyGeneration::SuperChargers,
-        GameOfOrigin::Imaginators => SkyGeneration::Imaginators,
-        GameOfOrigin::CrossGame => SkyGeneration::Unknown,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn game_to_generation_covers_all_arms() {
-        // Sanity: every GameOfOrigin variant produces a sensible SkyGeneration.
-        // Catch-all for the cross-game / unknown buckets is "Unknown" which is
-        // permissive (max level 20).
-        assert_eq!(
-            game_to_generation(GameOfOrigin::SpyrosAdventure),
-            SkyGeneration::SpyrosAdventure
-        );
-        assert_eq!(
-            game_to_generation(GameOfOrigin::Giants),
-            SkyGeneration::Giants
-        );
-        assert_eq!(
-            game_to_generation(GameOfOrigin::SwapForce),
-            SkyGeneration::SwapForce
-        );
-        assert_eq!(
-            game_to_generation(GameOfOrigin::TrapTeam),
-            SkyGeneration::TrapTeam
-        );
-        assert_eq!(
-            game_to_generation(GameOfOrigin::Superchargers),
-            SkyGeneration::SuperChargers
-        );
-        assert_eq!(
-            game_to_generation(GameOfOrigin::Imaginators),
-            SkyGeneration::Imaginators
-        );
-        assert_eq!(
-            game_to_generation(GameOfOrigin::CrossGame),
-            SkyGeneration::Unknown
-        );
-    }
 }
