@@ -68,11 +68,21 @@ fn every_release_download_takes_the_resolved_tag() {
         JOBS.len(),
         "a download outside these jobs"
     );
+    // One write and one read a job, so nothing else sets it in between.
+    assert_eq!(
+        code(&yaml).join("\n").matches("RPCS3_TAG").count(),
+        2 * JOBS.len(),
+        "RPCS3_TAG is set or read somewhere else"
+    );
     for name in JOBS {
         let job = job(&yaml, name);
         let resolve = job
             .find(STEP)
             .unwrap_or_else(|| panic!("{name}: no {STEP}"));
+        // No `if:` between them, and bash named: the Windows runner's default is
+        // PowerShell, which can't run the script.
+        let head: Vec<&str> = job[resolve..].lines().take(3).map(str::trim).collect();
+        assert_eq!(head, [STEP, "shell: bash", "run: |"], "{name}");
         let download = job
             .find("gh release download")
             .unwrap_or_else(|| panic!("{name}: no download"));
@@ -114,6 +124,26 @@ fn the_publisher_still_names_releases_by_nine_of_the_pin() {
             yaml.contains(piece),
             "rpcs3-patched.yml no longer has: {piece}"
         );
+    }
+}
+
+#[test]
+fn release_asks_for_the_files_the_publisher_uploads() {
+    let publisher = workflow("rpcs3-patched.yml");
+    let publisher = code(&publisher);
+    let release = workflow("release.yml");
+    for (job_name, var) in JOBS.iter().zip(["$zip = ", "tarball="]) {
+        let asset = publisher
+            .iter()
+            .find_map(|l| l.strip_prefix(var)?.strip_prefix('"')?.strip_suffix('"'))
+            .unwrap_or_else(|| panic!("the publisher sets no {var}"));
+        let job = job(&release, job_name);
+        for file in [asset.to_string(), format!("{asset}.sha256")] {
+            assert!(
+                job.contains(&format!("--pattern '{file}'")),
+                "{job_name} doesn't download {file}"
+            );
+        }
     }
 }
 
