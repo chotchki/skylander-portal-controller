@@ -63,10 +63,16 @@ fn release_writes_no_emulator_tag_by_hand() {
 fn every_release_download_takes_the_resolved_tag() {
     let yaml = workflow("release.yml");
     let downloads = |text: &str| code(text).join("\n").matches("gh release download").count();
-    assert_eq!(downloads(&yaml), JOBS.len(), "a download outside these jobs");
+    assert_eq!(
+        downloads(&yaml),
+        JOBS.len(),
+        "a download outside these jobs"
+    );
     for name in JOBS {
         let job = job(&yaml, name);
-        let resolve = job.find(STEP).unwrap_or_else(|| panic!("{name}: no {STEP}"));
+        let resolve = job
+            .find(STEP)
+            .unwrap_or_else(|| panic!("{name}: no {STEP}"));
         let download = job
             .find("gh release download")
             .unwrap_or_else(|| panic!("{name}: no download"));
@@ -104,7 +110,10 @@ fn the_publisher_still_names_releases_by_nine_of_the_pin() {
         "awk '{print substr($3,1,9)}'",
         "tag=\"rpcs3-patched-$pin\"",
     ] {
-        assert!(yaml.contains(piece), "rpcs3-patched.yml no longer has: {piece}");
+        assert!(
+            yaml.contains(piece),
+            "rpcs3-patched.yml no longer has: {piece}"
+        );
     }
 }
 
@@ -127,7 +136,8 @@ mod run {
     /// Runs a step's script as the runner would and returns what it added to the
     /// file named by `var` (GITHUB_ENV or GITHUB_OUTPUT).
     fn step_output(script: &str, var: &str, scratch: &str) -> String {
-        let out = std::env::temp_dir().join(format!("release-pin-{scratch}-{}", std::process::id()));
+        let out =
+            std::env::temp_dir().join(format!("release-pin-{scratch}-{}", std::process::id()));
         fs::write(&out, "").unwrap();
         let status = Command::new("bash")
             .args(["-eo", "pipefail", "-c", script])
