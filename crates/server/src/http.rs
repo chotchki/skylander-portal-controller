@@ -4575,8 +4575,17 @@ mod ws_handshake_tests {
     async fn a_launch_that_fails_before_its_boot_is_queued_tells_the_phones() {
         let mut state = app_state().await;
         with_giants(&mut state);
-        // Looks the game up, and finds no library.
-        Arc::get_mut(&mut state).expect("sole owner").driver_kind = crate::config::DriverKind::Ipc;
+        // Looks the game up, and finds no library. The firmware is there, or the
+        // launch is refused before it claims the boot.
+        let dir = tempfile::tempdir().expect("tempdir");
+        for file in [crate::firmware::BOOT_FILE, crate::firmware::VERSION_FILE] {
+            let file = dir.path().join("dev_flash").join(file);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+            std::fs::write(file, "release:04.8900:\n").expect("file");
+        }
+        let inner = Arc::get_mut(&mut state).expect("sole owner");
+        inner.driver_kind = crate::config::DriverKind::Ipc;
+        inner.emulator_dir = dir.path().to_path_buf();
         let mut events = state.events.subscribe();
 
         assert_eq!(launch_giants(&state).await, StatusCode::NOT_FOUND);
