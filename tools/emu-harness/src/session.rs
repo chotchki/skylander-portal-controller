@@ -22,7 +22,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow, bail};
-use skylander_rpcs3_control::{LaunchSpec, RpcsProcess, ShutdownPath};
+use skylander_rpcs3_control::{LaunchSpec, RpcsProcess, ShutdownPath, end_group};
 
 use crate::control::{Control, Saved};
 use crate::home::{HarnessHome, HomeLock, RealRpcs3, SESSION};
@@ -503,29 +503,6 @@ fn probe(spec: &LaunchSpec, wait: Duration) -> Result<Option<String>> {
         .map(str::to_owned))
 }
 
-/// Kills whatever is left of the process group `pgid` leads, which is what the
-/// emulator started (RPCS3's `rpcs3 --error` box is one such child), and waits
-/// for it to go. Only for a group a child of this harness was spawned to lead,
-/// and at once when that child has been reaped: with no member left the number
-/// is free, and later on it could name a stranger's group.
-/// A process that left the group (`setsid`, `setpgid`) is out of reach.
-fn end_group(pgid: u32) {
-    let Ok(pgid) = libc::pid_t::try_from(pgid) else {
-        return;
-    };
-    // 0 and 1 would name this process's own group and every process.
-    if pgid <= 1 {
-        return;
-    }
-    // SAFETY: kill(2) takes no memory.
-    unsafe { libc::kill(-pgid, libc::SIGKILL) };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    // SAFETY: signal 0 sends nothing.
-    while unsafe { libc::kill(-pgid, 0) } == 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 /// A process of its own that stops the emulator when this one goes without
 /// having done it: an interrupt or a kill runs no destructor. It waits on a pipe
 /// from here, which the kernel closes however this process ends, and it sits in
@@ -541,6 +518,12 @@ struct Watchdog {
 /// pid is by then another process's: a number isn't given out again while a
 /// group under it has a member, so that group is gone. An exited leader leaves
 /// its children in the group.
+///
+/// `$1` is how many seconds the group has between SIGTERM and SIGKILL, read off
+/// the clock and not counted in polls: every poll starts two programs, and on a
+/// busy machine a hundred of them took half as long again as the ten seconds
+/// they stood for (openspec AY.104). The clock is in whole seconds, so the
+/// SIGKILL comes after `$1` to `$1 + 1` seconds, plus the one poll running then.
 const WATCHDOG: &str = r#"trap '' INT TERM HUP QUIT
 read -r pid || exit 0
 born=$(ps -o lstart= -p "$pid")
@@ -549,16 +532,22 @@ if read -r word && [ "$word" = stop ]; then exit 0; fi
 now=$(ps -o lstart= -p "$pid")
 [ -z "$now" ] || [ "$now" = "$born" ] || exit 0
 kill -s TERM -- "-$pid" || exit 0
-n=0
-while [ "$n" -lt 100 ] && kill -0 -- "-$pid"; do sleep 0.1; n=$((n + 1)); done
+end=$(($(date +%s) + $1))
+while kill -0 -- "-$pid" && [ "$(date +%s)" -le "$end" ]; do sleep 0.1; done
 kill -s KILL -- "-$pid"
 "#;
 
 impl Watchdog {
     fn start() -> Result<Self> {
+        Self::start_with(STOP_WAIT, "/usr/bin:/bin".as_ref())
+    }
+
+    /// `grace` is how long the group has after SIGTERM, `path` where the
+    /// script's `ps`, `date` and `sleep` are found.
+    fn start_with(grace: Duration, path: &std::ffi::OsStr) -> Result<Self> {
         let mut child = Command::new("/bin/sh")
-            .args(["-c", WATCHDOG])
-            .env("PATH", "/usr/bin:/bin")
+            .args(["-c", WATCHDOG, "watchdog", &grace.as_secs().to_string()])
+            .env("PATH", path)
             .env("LC_ALL", "C")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -908,6 +897,7 @@ pub fn running(home: &HarnessHome) -> Result<(PathBuf, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::ExitStatusExt;
 
     #[test]
     fn a_run_dir_too_long_for_the_pine_socket_is_refused() {
@@ -943,9 +933,55 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        // `probe` waited for the group to go, so there is nothing to wait for.
+        // `probe` waited until nothing in the group could be signalled, which a
+        // killed child not yet reaped can't be (EPERM), while its pid still
+        // answers. So the reaping, launchd's, gets a moment (openspec AZ.112).
+        let deadline = Instant::now() + Duration::from_secs(5);
         // SAFETY: signal 0 sends nothing.
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "pid {pid} outlived it");
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(Instant::now() < deadline, "pid {pid} outlived it");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A machine where each of the watchdog's polls takes a second, against a
+    /// group that SIGTERM doesn't stop.
+    #[test]
+    fn the_watchdog_kills_on_time_however_slow_its_polls_are() {
+        let tmp = tempfile::tempdir().unwrap();
+        let slow = tmp.path().join("sleep");
+        std::fs::write(&slow, "#!/bin/sh\nexec /bin/sleep 1\n").unwrap();
+        std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut path = tmp.path().as_os_str().to_owned();
+        path.push(":/usr/bin:/bin");
+
+        let ready = tmp.path().join("deaf");
+        let mut deaf = Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; : > \"$0\"; exec /bin/sleep 60"])
+            .arg(&ready)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let waited = Instant::now();
+        while !ready.exists() {
+            assert!(
+                waited.elapsed() < Duration::from_secs(10),
+                "it never started"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut watchdog = Watchdog::start_with(Duration::from_secs(2), &path).unwrap();
+        watchdog.watch(deaf.id()).unwrap();
+        // The harness going: the watchdog's pipe closes. Drop waits for it.
+        let start = Instant::now();
+        drop(watchdog);
+        let took = start.elapsed();
+        let status = deaf.wait().unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+        assert!(took >= Duration::from_secs(2), "cut short: {took:?}");
+        // 2 s, the clock's 1, one poll of 1, and 4 for the machine. A hundred
+        // polls counted would take 100 s, twenty 20.
+        assert!(took < Duration::from_secs(8), "{took:?}");
     }
 
     /// Checked on the spec, not on a child: a child only shows a removal when

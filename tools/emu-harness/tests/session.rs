@@ -660,6 +660,9 @@ fn interrupting_the_harness_process_stops_the_emulator() {
         assert!(alive(child));
         // SAFETY: the process this test just started.
         unsafe { libc::kill(harness.id() as i32, signal) };
+        let killed = Instant::now();
+        // Shown when the test fails, to say which case and which process.
+        eprintln!("case signal={signal} died={died} deaf={deaf} emulator={pid} child={child}");
         let deadline = Instant::now() + Duration::from_secs(10);
         let status = loop {
             if let Some(status) = harness.try_wait().unwrap() {
@@ -673,7 +676,9 @@ fn interrupting_the_harness_process_stops_the_emulator() {
             std::thread::sleep(Duration::from_millis(20));
         };
         gone(pid);
+        eprintln!("  emulator {pid} gone at {:?}", killed.elapsed());
         gone(child);
+        eprintln!("  child {child} gone at {:?}", killed.elapsed());
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(run);
         // Died of this signal, so no destructor ran.

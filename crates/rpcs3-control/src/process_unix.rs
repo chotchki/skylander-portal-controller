@@ -19,6 +19,13 @@
 //!     this was omitted while macOS window coordination was Win32-only — Phase B
 //!     / P7+P8 changed that.)
 //!
+//! **Dropping the handle stops the emulator** (openspec BB.8), as the Windows
+//! Job Object does: the product's launch leads a process group, and a handle
+//! that goes while the group may still hold something SIGKILLs it. A group of
+//! its own also takes the emulator out of a terminal's reach, so this process
+//! passes SIGINT, SIGTERM, SIGHUP and SIGQUIT on to it. Nothing covers a
+//! server killed outright or one that exits without unwinding.
+//!
 //! The launcher sets `SKYLANDER_IPC_PATH` on the child so the emulator's
 //! listener and our [`crate::IpcPortalDriver`] rendezvous on the same socket
 //! regardless of platform tmpdir differences (`/tmp` vs macOS `$TMPDIR`).
@@ -30,6 +37,8 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Once;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::ShutdownPath;
@@ -42,11 +51,116 @@ pub enum Readiness {
     NotYet,
 }
 
+/// How long [`end_group`] waits for the group it killed to go.
+const GROUP_WAIT: Duration = Duration::from_secs(5);
+
+/// The groups of the product's live launches, for the signal handler: a
+/// handler can read atomics and no more. One emulator runs at a time, and a
+/// launch past the last slot just isn't forwarded to.
+static FORWARD: [AtomicI32; 8] = [const { AtomicI32::new(0) }; 8];
+const FORWARDED: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+
+/// Sets up `cmd` to lead a process group of its own, so ending the group ends
+/// what it started too. A group in the background is stopped for reading the
+/// terminal, so its stdin is `/dev/null`.
+fn lead_a_group(cmd: &mut Command) {
+    cmd.stdin(Stdio::null()).process_group(0);
+}
+
+/// Kills whatever is left of the process group `pgid` leads and waits for it to
+/// go. Only for a group a child of this process was spawned to lead, and at once
+/// when that child has been reaped: with no member left the number is free, and
+/// later on it could name a stranger's group. A process that left the group
+/// (`setsid`, `setpgid`) is out of reach.
+pub fn end_group(pgid: u32) {
+    let Ok(pgid) = libc::pid_t::try_from(pgid) else {
+        return;
+    };
+    // 0 and 1 would name this process's own group and every process.
+    if pgid <= 1 {
+        return;
+    }
+    // SAFETY: kill(2) takes no memory.
+    unsafe { libc::kill(-pgid, libc::SIGKILL) };
+    let deadline = Instant::now() + GROUP_WAIT;
+    // SAFETY: signal 0 sends nothing.
+    while unsafe { libc::kill(-pgid, 0) } == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Sends `sig` on to the launched groups, then lets it do to this process what
+/// it would have done: the handler is only ever put over the default.
+extern "C" fn forward(sig: libc::c_int) {
+    for slot in &FORWARD {
+        let pgid = slot.load(Ordering::SeqCst);
+        if pgid > 1 {
+            // SAFETY: kill(2) is async-signal-safe.
+            unsafe { libc::kill(-pgid, sig) };
+        }
+    }
+    // SAFETY: signal(2) and raise(3) are async-signal-safe.
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
+/// Leaves a signal alone that something else handles or that is ignored.
+fn install_forwarding() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        for sig in FORWARDED {
+            // SAFETY: a zeroed sigaction is a valid one to be written over, and
+            // `forward` does only async-signal-safe things.
+            unsafe {
+                let mut old: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(sig, std::ptr::null(), &mut old) != 0
+                    || old.sa_sigaction != libc::SIG_DFL
+                {
+                    continue;
+                }
+                let mut new: libc::sigaction = std::mem::zeroed();
+                new.sa_sigaction = forward as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                libc::sigemptyset(&mut new.sa_mask);
+                libc::sigaction(sig, &new, std::ptr::null_mut());
+            }
+        }
+    });
+}
+
+fn forward_to(pgid: u32) {
+    install_forwarding();
+    let Ok(pgid) = i32::try_from(pgid) else {
+        return;
+    };
+    for slot in &FORWARD {
+        if slot
+            .compare_exchange(0, pgid, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+fn stop_forwarding_to(pgid: u32) {
+    let Ok(pgid) = i32::try_from(pgid) else {
+        return;
+    };
+    for slot in &FORWARD {
+        let _ = slot.compare_exchange(pgid, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
 /// A real, supervised RPCS3 process on Unix.
 #[derive(Debug)]
 pub struct UnixRpcsProcess {
     child: Child,
     socket_path: PathBuf,
+    /// The group this handle ends, `None` once ended and for a
+    /// [`Self::launch_spec`] launch, whose caller ends its own.
+    group: Option<u32>,
 }
 
 impl UnixRpcsProcess {
@@ -78,17 +192,16 @@ impl UnixRpcsProcess {
     /// `KMP_DUPLICATE_LIB_OK` as every launch does. `spec.env` is applied last,
     /// so it can override either. The child's stdin is `/dev/null`: the harness
     /// CLI holds its session on its own stdin, and a reader that shared it would
-    /// take the lines and the Ctrl-D (openspec AZ.91). Same lifetime as [`Self::launch_no_gui`]:
-    /// the socket file goes when a shutdown or wait call sees the exit, and
-    /// dropping the handle does NOT kill the child.
+    /// take the lines and the Ctrl-D (openspec AZ.91). The socket file goes when
+    /// a shutdown or wait call sees the exit. Unlike [`Self::launch_no_gui`]'s,
+    /// dropping this handle does NOT kill the child: the caller ends the group.
     pub fn launch_spec(spec: &crate::LaunchSpec) -> Result<Self> {
         let mut cmd = Command::new(&spec.exe);
         cmd.args(&spec.args)
-            .env("SKYLANDER_IPC_PATH", &spec.ipc_path)
-            .stdin(Stdio::null())
-            // It leads a group of its own, so the caller can end what it
-            // started too (openspec AZ.61).
-            .process_group(0);
+            .env("SKYLANDER_IPC_PATH", &spec.ipc_path);
+        // The caller ends the group, with what the emulator started (openspec
+        // AZ.61).
+        lead_a_group(&mut cmd);
         #[cfg(target_os = "macos")]
         cmd.env("KMP_DUPLICATE_LIB_OK", "TRUE");
         for (key, value) in &spec.env {
@@ -104,6 +217,7 @@ impl UnixRpcsProcess {
         Ok(Self {
             child,
             socket_path: spec.ipc_path.clone(),
+            group: None,
         })
     }
 
@@ -133,13 +247,17 @@ impl UnixRpcsProcess {
         // bundle (distribution polish).
         #[cfg(target_os = "macos")]
         cmd.env("KMP_DUPLICATE_LIB_OK", "TRUE");
+        lead_a_group(&mut cmd);
         let child = cmd
             .spawn()
             .map_err(|e| anyhow::anyhow!("spawn RPCS3 at {}: {e}", exe.display()))?;
         tracing::info!(pid = child.id(), exe = %exe.display(), "launched RPCS3 (unix)");
+        let group = child.id();
+        forward_to(group);
         Ok(Self {
             child,
             socket_path: socket_path.to_path_buf(),
+            group: Some(group),
         })
     }
 
@@ -165,9 +283,21 @@ impl UnixRpcsProcess {
     }
 
     /// Whether the process is still running. Reaps on exit so we don't report a
-    /// dead-but-unwaited child as alive (which would defeat the supervisor).
+    /// dead-but-unwaited child as alive (which would defeat the supervisor), and
+    /// ends what it left behind at once (see [`end_group`]).
     pub fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        let alive = matches!(self.child.try_wait(), Ok(None));
+        if !alive {
+            self.end_own_group();
+        }
+        alive
+    }
+
+    fn end_own_group(&mut self) {
+        if let Some(group) = self.group.take() {
+            stop_forwarding_to(group);
+            end_group(group);
+        }
     }
 
     /// Graceful shutdown: SIGTERM, then wait up to `timeout` for the process to
@@ -234,6 +364,15 @@ impl UnixRpcsProcess {
 
 impl Drop for UnixRpcsProcess {
     fn drop(&mut self) {
+        if let Some(group) = self.group {
+            if matches!(self.child.try_wait(), Ok(None)) {
+                // SAFETY: the group this handle's own unreaped child leads.
+                unsafe { libc::kill(-(group as libc::pid_t), libc::SIGKILL) };
+                let _ = self.child.wait();
+                self.cleanup_socket();
+            }
+            self.end_own_group();
+        }
         // Best-effort reap so a dropped handle doesn't leak a zombie.
         let _ = self.child.try_wait();
     }

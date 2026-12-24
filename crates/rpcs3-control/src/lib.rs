@@ -116,7 +116,7 @@ pub mod process_mock;
 #[cfg(unix)]
 pub mod process_unix;
 #[cfg(unix)]
-pub use process_unix::UnixRpcsProcess;
+pub use process_unix::{UnixRpcsProcess, end_group};
 
 #[cfg(windows)]
 pub use process::UiaRpcsProcess;

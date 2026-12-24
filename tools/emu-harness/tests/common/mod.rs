@@ -146,15 +146,39 @@ pub fn alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
-/// Waits for `pid` to go, failing after 20 s.
+/// Waits for `pid` to go, failing after 20 s. The longest the design takes is a
+/// killed harness's deaf child: the watchdog's SIGKILL comes 10 to 11 s after
+/// the harness dies, plus one poll (openspec AY.104). The rest of the 20 is for
+/// a busy machine to run that.
 pub fn gone(pid: i32) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let asked = Instant::now();
+    let deadline = asked + Duration::from_secs(20);
     while alive(pid) {
         if Instant::now() > deadline {
+            // What it was, and whether a watchdog is still at it, before the
+            // evidence goes.
+            let processes = std::process::Command::new("/bin/ps")
+                .args(["-axo", "pid,ppid,pgid,stat,etime,command"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+            let near: Vec<&str> = processes
+                .lines()
+                .filter(|l| {
+                    l.split_whitespace().take(3).any(|f| f == pid.to_string())
+                        || l.contains("read -r pid")
+                })
+                // The watchdog's script spans lines; its first is enough.
+                .map(|l| &l[..l.len().min(100)])
+                .collect();
             // Don't leave it behind.
             // SAFETY: a pid this test started.
             unsafe { libc::kill(pid, libc::SIGKILL) };
-            panic!("pid {pid} outlived the harness");
+            panic!(
+                "pid {pid} outlived the harness by {:?}:\n{}",
+                asked.elapsed(),
+                near.join("\n")
+            );
         }
         std::thread::sleep(Duration::from_millis(50));
     }
