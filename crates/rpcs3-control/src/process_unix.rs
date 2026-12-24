@@ -53,9 +53,11 @@ pub struct UnixRpcsProcess {
 /// the bundle's manifests first and then Homebrew's too, so on a Mac with Homebrew
 /// it loads two MoltenVKs, and with them the same Objective-C classes twice
 /// (OpenSpec AY.100). Only with a manifest there: a bundle without one has to find
-/// the system's driver.
+/// the system's driver. The loader finds its layers the same way, so a Homebrew
+/// validation layer isn't seen either. For whoever starts the binary without
+/// [`UnixRpcsProcess`]: the harness's `--version` probe.
 #[cfg(target_os = "macos")]
-fn keep_to_bundled_vulkan(cmd: &mut Command, exe: &Path) {
+pub fn keep_to_bundled_vulkan(cmd: &mut Command, exe: &Path) {
     let Some(contents) = exe.parent().and_then(Path::parent) else {
         return;
     };
@@ -96,8 +98,9 @@ impl UnixRpcsProcess {
     /// Launch with the argv and env changes in `spec` and none of the
     /// product's own (no `SKYLANDER_BORDERLESS`, no `RPCS3_CONFIG_DIR`).
     /// `SKYLANDER_IPC_PATH` comes from `spec.ipc_path`; macOS gets
-    /// `KMP_DUPLICATE_LIB_OK` as every launch does. `spec.env` is applied last,
-    /// so it can override either. The child's stdin is `/dev/null`: the harness
+    /// `KMP_DUPLICATE_LIB_OK`, and `VK_LOADER_SEARCH_ONLY_IN_BUNDLE` for a bundle
+    /// with a Vulkan driver, as every launch does. `spec.env` is applied last,
+    /// so it can override any of them. The child's stdin is `/dev/null`: the harness
     /// CLI holds its session on its own stdin, and a reader that shared it would
     /// take the lines and the Ctrl-D (openspec AZ.91). Same lifetime as [`Self::launch_no_gui`]:
     /// the socket file goes when a shutdown or wait call sees the exit, and

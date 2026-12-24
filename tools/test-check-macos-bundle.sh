@@ -154,6 +154,20 @@ loader_bundle vk_link; manifest ../../../Frameworks/libMoltenVK.dylib; ln -sf "$
 check "driver that is a link out"        'vk "library_path names nothing in the bundle: ../../../Frameworks/libMoltenVK.dylib"'
 loader_bundle vk_junk; manifest x; echo junk > "$APP/$ICD";                    check_app "$APP"
 check "manifest that isn't JSON"         'vk "no ICD.library_path (or not JSON)"'
+loader_bundle vk_mlink; manifest ../../../Frameworks/libMoltenVK.dylib
+ln -sf "$K/etc/vulkan/icd.d/MoltenVK_icd.json" "$APP/$ICD";                    check_app "$APP"
+check "manifest that is a link out"      'vk "manifest missing or outside the bundle"'
+ln -sf "$T/nowhere.json" "$APP/$ICD";                                          check_app "$APP"
+check "manifest link to nothing"         'vk "manifest missing or outside the bundle"'
+loader_bundle vk_two; manifest /elsewhere/lib.dylib; mv "$APP/$ICD" "${APP}/${ICD%/*}/Z_icd.json"
+manifest ../../../Frameworks/libMoltenVK.dylib;                                check_app "$APP"
+check "a second manifest is read too"    'only vulkan Resources/vulkan/icd.d/Z_icd.json "library_path is absolute: /elsewhere/lib.dylib"'
+# The loader under its unversioned name.
+bare_loader() { loader_bundle "$1"; mv "$APP/Contents/Frameworks/libvulkan.1.dylib" "$APP/Contents/Frameworks/libvulkan.dylib"; }
+bare_loader vk_bare_none;                                                      check_app "$APP"
+check "libvulkan.dylib is a loader too"  'only vulkan Frameworks/libvulkan.dylib "a loader and no driver manifest in Contents/Resources/vulkan/icd.d"'
+bare_loader vk_bare_reloc; "$RELOCATE" "$APP" > "$T/out" 2>&1; rrc=$?;          check_app "$APP"
+check "relocate: libvulkan.dylib too"    '[ $rrc = 0 ] && [ $rc = 0 ] && [ -f "$APP/$MVK" ]'
 
 loader_bundle vk_reloc; "$RELOCATE" "$APP" > "$T/out" 2>&1; rrc=$?
 check "relocate: rc 0 with a loader"     '[ $rrc = 0 ]'
