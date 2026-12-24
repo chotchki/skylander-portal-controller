@@ -1,6 +1,5 @@
 //! Shared state + driver job queue.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,17 +11,16 @@ use anyhow::Result;
 #[cfg(windows)]
 use anyhow::Context;
 use skylander_core::{
-    Event, Figure, FigureId, GameLaunched, GameSerial, SLOT_COUNT, SlotIndex, SlotState,
+    Event, Figure, FigureId, GameLaunched, SLOT_COUNT, SlotIndex, SlotState,
 };
 use skylander_rpcs3_control::{PortalDriver, RpcsProcess};
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tracing::{error, info, warn};
 
-use skylander_core::InstalledGame;
-
 use crate::config::DriverKind;
 use crate::library::Library;
 use crate::profiles::{ProfileStore, SessionRegistry};
+use crate::rpcs3_folder::{GameShelf, Rpcs3Folder};
 
 pub struct AppState {
     /// The figures offered and which the pack holds.
@@ -53,15 +51,9 @@ pub struct AppState {
     /// ~250ms frame.
     pub launcher_status: Arc<std::sync::Mutex<LauncherStatus>>,
 
-    /// Installed Skylanders games, loaded from RPCS3's games.yml at startup.
-    pub games: Vec<InstalledGame>,
-    /// Full serial → game-directory map from `<rpcs3>/config/games.yml`.
-    /// Used by `/api/launch` to resolve a picked serial to its on-disk
-    /// EBOOT.BIN path so RPCS3 can be spawned directly into that game
-    /// (PLAN 10.8.4 direct-boot flow). `games` filters this down to
-    /// known Skylanders titles for the phone picker; this map keeps the
-    /// raw paths for every game RPCS3 knows about.
-    pub games_yml: HashMap<String, PathBuf>,
+    /// The installed games and their folders, as the last look at the RPCS3
+    /// folder found them.
+    pub games: Arc<GameShelf>,
     pub rpcs3_exe: PathBuf,
     /// RPCS3's data/config root (installed firmware + `config/games.yml` + the
     /// per-game `config/custom_configs/`). May live apart from `rpcs3_exe` under
@@ -267,25 +259,20 @@ pub mod boot_gate {
 }
 
 impl AppState {
-    /// Looks for the RPCS3 folder again, and tells the TV and the phones when
-    /// the answer changed. `true` while it is missing. Called when a phone
-    /// asks for the games or tries to start something; nothing polls.
-    pub fn look_for_rpcs3_folder(&self) -> bool {
-        let missing = crate::rpcs3_config::missing_rpcs3_folder(self.driver_kind, &self.config_dir);
-        let is_missing = missing.is_some();
-        // Sent under the lock, so two lookers can't deliver the older answer
-        // last.
-        if let Ok(mut st) = self.launcher_status.lock() {
-            let was_missing = st.missing_rpcs3_folder.is_some();
-            st.missing_rpcs3_folder = missing;
-            if was_missing != is_missing {
-                info!(missing = is_missing, "the RPCS3 folder changed");
-                let _ = self.events.send(Event::Rpcs3FolderChanged {
-                    missing: is_missing,
-                });
-            }
+    pub fn rpcs3_folder(&self) -> Rpcs3Folder {
+        Rpcs3Folder {
+            driver: self.driver_kind,
+            dir: self.config_dir.clone(),
+            layout: crate::rpcs3_config::ConfigLayout::HOST,
+            games: self.games.clone(),
+            status: self.launcher_status.clone(),
+            events: self.events.clone(),
         }
-        is_missing
+    }
+
+    /// [`Rpcs3Folder::look`]: `true` while the folder is missing.
+    pub fn look_for_rpcs3_folder(&self) -> bool {
+        self.rpcs3_folder().look()
     }
 }
 
@@ -532,12 +519,6 @@ pub enum LauncherScreen {
     /// "restore the corrupt db file", neither of which the launcher can
     /// do for the user.)
     ServerError { message: String },
-}
-
-impl AppState {
-    pub fn lookup_game(&self, serial: &GameSerial) -> Option<&InstalledGame> {
-        self.games.iter().find(|g| &g.serial == serial)
-    }
 }
 
 impl AppState {
@@ -1312,6 +1293,9 @@ pub(crate) async fn restore_portal_figures(
 /// phone overlay. If every restart attempt (up to `MAX_RESPAWNS`) fails it gives
 /// up: flips the launcher to `Crashed` and emits the terminal `GameCrashed`.
 ///
+/// A restart is not tried while the RPCS3 folder is missing: it gives up at
+/// once and says so.
+///
 /// A quit and a shutdown don't fire it: each owns the [`BootSlot`] (or has
 /// closed it) while it kills.
 pub fn spawn_crash_watchdog(
@@ -1321,6 +1305,7 @@ pub fn spawn_crash_watchdog(
     launcher_status: Arc<std::sync::Mutex<LauncherStatus>>,
     driver_tx: mpsc::Sender<DriverJob>,
     library: Arc<Library>,
+    folder: Rpcs3Folder,
     interval: std::time::Duration,
 ) {
     /// Cap on consecutive restart attempts within a single recovery before we
@@ -1382,7 +1367,7 @@ pub fn spawn_crash_watchdog(
             } else {
                 "stopped responding"
             };
-            let message = match &game_name {
+            let mut message = match &game_name {
                 Some(n) => format!("{n} {verb}"),
                 None => format!("RPCS3 {verb}"),
             };
@@ -1454,6 +1439,14 @@ pub fn spawn_crash_watchdog(
                 // re-bind) settle before the new launch.
                 tokio::time::sleep(std::time::Duration::from_millis(800)).await;
                 if claim.closed() {
+                    break false;
+                }
+                // The launch route's question. An emulator started on a pulled
+                // drive may make the folder, so none is, and no later try:
+                // those would be polling for the drive.
+                if folder.look() {
+                    warn!("supervisor: the RPCS3 folder is missing; not restarting");
+                    message = format!("{message}. The RPCS3 folder is missing.");
                     break false;
                 }
                 let (done_tx, done_rx) = tokio::sync::oneshot::channel();
@@ -2286,7 +2279,7 @@ fn flip_loaded_owned_to_loading(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use skylander_core::{Category, Element, GameOfOrigin};
+    use skylander_core::{Category, Element, GameOfOrigin, GameSerial};
     use std::path::PathBuf;
 
     // ---- freeze detector (PLAN 16.7.1) --------------------------------------
@@ -2745,6 +2738,7 @@ mod tests {
             status.clone(),
             driver_tx,
             Default::default(),
+            Rpcs3Folder::none(),
             std::time::Duration::from_millis(10),
         );
         let stall = std::time::Duration::from_secs(10);
@@ -2789,6 +2783,7 @@ mod tests {
             status.clone(),
             driver_tx,
             Default::default(),
+            Rpcs3Folder::none(),
             std::time::Duration::from_millis(10),
         );
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -2833,6 +2828,7 @@ mod tests {
             status.clone(),
             driver_tx,
             Default::default(),
+            Rpcs3Folder::none(),
             std::time::Duration::from_millis(10),
         );
         (rpcs3, status, jobs, erx)
@@ -2882,6 +2878,7 @@ mod tests {
             })),
             driver_tx,
             Arc::new(library),
+            Rpcs3Folder::none(),
             std::time::Duration::from_millis(10),
         );
         answer_restart(&mut jobs, Ok(())).await;
@@ -3042,6 +3039,7 @@ mod tests {
             status.clone(),
             driver_tx,
             Default::default(),
+            Rpcs3Folder::none(),
             tick,
         );
 

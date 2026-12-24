@@ -126,6 +126,12 @@ pub enum Event {
     /// phones show a "configuring on the TV…" overlay and dismiss it on the
     /// matching `open: false`. Broadcast to all sessions.
     Rpcs3SettingsChanged { open: bool },
+    /// The installed games the picker offers. Standing state: sent on connect,
+    /// and again when a look at the RPCS3 folder finds the list changed. It
+    /// replaces whatever the phone held.
+    GamesChanged {
+        games: Vec<crate::game::InstalledGame>,
+    },
     /// Whether the RPCS3 folder the server is set up with is missing (a drive
     /// not plugged in, an install that moved). Standing state: sent on connect
     /// and on a resync, and broadcast when it changes. Never the path.

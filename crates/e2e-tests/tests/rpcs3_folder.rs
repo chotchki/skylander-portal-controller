@@ -7,6 +7,8 @@
 use std::time::Duration;
 
 use fantoccini::Locator;
+use skylander_rpcs3_control::ConfigLayout;
+use skylander_rpcs3_control::games_yml::games_yml_path;
 use skylander_e2e_tests::{Phone, TestServer, unlock_default_profile};
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -98,4 +100,33 @@ async fn a_launch_after_the_folder_went_shows_the_servers_sentence() {
     assert!(!folder.exists(), "the server made the folder");
 
     phone.close().await.unwrap();
+}
+
+/// Made after the server started, as a drive plugged in late is.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn a_folder_that_comes_back_lists_its_games() {
+    let drive = tempfile::tempdir().unwrap();
+    let folder = drive.path().join("rpcs3");
+    let server = TestServer::spawn_on_rpcs3_folder(&folder).expect("spawn");
+    assert_eq!(games(&server).await, [""; 0]);
+
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::create_dir(folder.join("config")).unwrap();
+    let list = format!("BLUS30968: {}/giants/\n", folder.display());
+    let path = games_yml_path(&folder, ConfigLayout::HOST);
+    std::fs::write(path, list).unwrap();
+    assert_eq!(games(&server).await, ["BLUS30968"]);
+}
+
+async fn games(server: &TestServer) -> Vec<String> {
+    let list: Vec<serde_json::Value> = reqwest::get(format!("{}/api/games", server.url))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    list.iter()
+        .map(|g| g["serial"].as_str().unwrap().to_string())
+        .collect()
 }
