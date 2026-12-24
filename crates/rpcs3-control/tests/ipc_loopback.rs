@@ -1,7 +1,7 @@
 //! Loopback integration test for `IpcPortalDriver` (PLAN 16.5).
 //!
 //! Spins up an **in-process fake AF_UNIX server** that speaks the patched-RPCS3
-//! protocol (P1-P8, plus interleaved `HB` / `PE` pushes), points the driver at
+//! protocol (P1-P11, plus interleaved `HB` / `PE` pushes), points the driver at
 //! it, and asserts the connect → send → parse round-trips. The fake is the
 //! executable spec of `sky_ipc_handle` in `rpcs3-patches/`: for every verb the
 //! driver sends it answers with the emulator's reply and refusal strings. No real
@@ -68,6 +68,11 @@ struct Emu {
     refuse_next_load: Option<LoadRefusal>,
     /// The flip counter `STATE` reports; one more each time it's asked.
     frames: u64,
+    /// The renderer isn't built yet: `STATE` says `ready` and no frames (P10).
+    booting: bool,
+    /// RPCS3 froze the game on a fatal error: `STATE` says `frozen` (P11) and the
+    /// counter stops.
+    frozen: bool,
 }
 
 /// A running fake: its socket, every `LOAD` arg it received and its state.
@@ -211,10 +216,12 @@ fn handle(cmd: &str, emu: &mut Emu) -> String {
     let (verb, arg) = cmd.split_once(' ').unwrap_or((cmd, ""));
     match verb {
         "PING" => "PONG\n".to_string(),
+        "STATE" if emu.booting => "OK status=ready frames=0 progr=0/0 seg=0/0\n".to_string(),
         "STATE" => {
-            emu.frames += 1;
+            let status = if emu.frozen { "frozen" } else { "running" };
+            emu.frames += u64::from(!emu.frozen);
             format!(
-                "OK status=running frames={} progr=8/8 seg=4/4\n",
+                "OK status={status} frames={} progr=8/8 seg=4/4\n",
                 emu.frames
             )
         }
@@ -325,6 +332,34 @@ fn handle(cmd: &str, emu: &mut Emu) -> String {
         }
         _ => "ERR unknown_cmd\n".to_string(),
     }
+}
+
+#[test]
+fn state_has_no_frames_while_the_emulator_is_ready() {
+    let fake = spawn_fake(false, false);
+    fake.emu.lock().unwrap().booting = true;
+    let d = IpcPortalDriver::with_path(&fake.path);
+    let s = d.read_state().unwrap();
+    assert_eq!((s.status.as_str(), s.frames), ("ready", 0));
+    assert!(!s.is_playable());
+
+    let _ = std::fs::remove_file(&fake.path);
+}
+
+#[test]
+fn state_says_frozen_for_a_frozen_game() {
+    let fake = spawn_fake(false, false);
+    let d = IpcPortalDriver::with_path(&fake.path);
+    let before = d.read_state().unwrap();
+    assert!(before.is_playable());
+
+    fake.emu.lock().unwrap().frozen = true;
+    let after = d.emu_state().unwrap().expect("the IPC driver has a state");
+    assert_eq!(after.status, "frozen");
+    assert_eq!(after.frames, before.frames, "a frozen game draws nothing");
+    assert!(!after.is_playable());
+
+    let _ = std::fs::remove_file(&fake.path);
 }
 
 #[test]

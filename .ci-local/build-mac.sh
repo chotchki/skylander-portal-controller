@@ -50,7 +50,7 @@ if [ $# -gt 0 ]; then
     exit 1
   fi
   SRC="$(cd -P "$1" && pwd -P)"
-  # By history, not a fixed lookback: the harness series sits on top of P8.
+  # By history, not a fixed lookback: the harness series sits on top of the P-series.
   if [ -z "$(git -C "$SRC" log -1 --format=%h --grep='^P1: drive the emulated Skylander' HEAD)" ]; then
     echo "error: $SRC doesn't carry the P-series; apply it first (rpcs3-patches/apply.sh $SRC)" >&2
     exit 1

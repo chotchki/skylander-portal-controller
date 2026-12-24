@@ -1,0 +1,43 @@
+From 27556c1b5787e185e2e0c352e5f112bbf64d8615 Mon Sep 17 00:00:00 2001
+From: Christopher Hotchkiss <chris@hotchkiss.io>
+Date: Wed, 23 Dec 2026 14:03:57 -0800
+Subject: [PATCH 09/11] P9: let the SPU dispatcher stubs return to the gateway
+ on ARM64
+
+Upstream cd6dc03ea (PR #20231) gave spu_dispatch and spu_dispatcher their real
+GHC function type. The ARM64 frame pass takes a direct call to a GHC function
+for one that never returns and puts brk 0x99 behind it. Before, neither call
+looked like that: spu_dispatch was declared with the C convention, and
+spu_dispatcher with a type that didn't match its call, so the pass reloaded x30
+with the gateway's address.
+
+The host dispatch() behind both stubs does return, on its "second attempt" path,
+and lands on the trap: SIGTRAP on an SPU thread at boot. List both as calls that
+may return, which puts the old behaviour back.
+
+A workaround for an upstream fault: DROP this patch once upstream mends
+cd6dc03ea's ARM64 trap. Upstream issue #20216 is not this (an illegal
+instruction on an empty SPU cache), and it is not ruled out.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ rpcs3/Emu/Cell/SPULLVMRecompiler.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+index cbf90cca7..396c25598 100644
+--- a/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
++++ b/rpcs3/Emu/Cell/SPULLVMRecompiler.cpp
+@@ -1693,7 +1693,8 @@ public:
+ 					.use_stack_frames = false,   // We don't need this since the SPU GW allocates global scratch on the stack
+ 					.hypervisor_context_offset = ::offset32(&spu_thread::hv_ctx),
+ 					.exclusion_callback = should_exclude_function,
+-					.base_register_lookup = {}   // Unused, always x19 on SPU
++					.base_register_lookup = {},  // Unused, always x19 on SPU
++					.faux_function_list = {"spu_dispatch", "spu_dispatcher"} // Host trampolines: dispatch() behind both can return, so x30 has to lead to the gateway
+ 				};
+ 
+ 				// Create transform pass
+-- 
+2.54.0 (Apple Git-157)
+

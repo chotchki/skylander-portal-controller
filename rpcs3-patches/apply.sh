@@ -2,7 +2,9 @@
 # Apply the RPCS3 patch series (P1 IPC portal control, P2 window lifecycle,
 # P3 offline-connect errno, P4 guest portal-event pushes, P5 save-state portal
 # re-attach, P6 gamepad BUTTON_PRESS injection, P7 game-window tiling WINDOW_SET,
-# P8 macOS CAMetalLayer CAContext publish for cross-process CALayerHost (SURFACE))
+# P8 macOS CAMetalLayer CAContext publish for cross-process CALayerHost (SURFACE),
+# P9 ARM64 SPU dispatcher stubs may return, P10 frames=0 until the renderer exists,
+# P11 STATE says frozen)
 # onto a checkout of the pinned
 # upstream RPCS3 — the vendored submodule by default.
 #

@@ -6,6 +6,24 @@ What first-launch setup asks a user for, what it checks before it lets them go o
 
 ## ADDED Requirements
 
+### Requirement: A Mac uses the emulator's one folder
+
+On a Mac an install driving the real emulator SHALL use the one folder that emulator reads, whatever folder an earlier setup saved.
+
+#### Scenario: A folder picked by an earlier version
+
+- **WHEN** a Mac whose setup once saved another folder starts the app
+- **THEN** the games listed and the settings the app writes are those of the emulator's own folder
+
+### Requirement: Setup and the phone list the same games
+
+Setup and the phone's game picker SHALL read the same list of installed games from the RPCS3 folder.
+
+#### Scenario: An old list left beside a newer one
+
+- **WHEN** a Windows RPCS3 folder holds an old games list at its root beside the one the emulator reads
+- **THEN** setup and the phone list the games of the one the emulator reads
+
 ### Requirement: Demo mode stays demo
 
 An install set up in demo mode SHALL run the in-memory portal at every launch until setup is run again, on Windows and on a Mac, and SHALL write nothing into the user's RPCS3 folder.

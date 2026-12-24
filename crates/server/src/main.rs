@@ -278,6 +278,7 @@ fn main() -> Result<()> {
                 let driver_for_poller = driver.clone();
                 let driver_tx = spawn_driver_worker(
                     driver,
+                    driver_kind,
                     portal_for_task.clone(),
                     events_for_task.clone(),
                     profile_store.clone(),
@@ -387,10 +388,20 @@ fn main() -> Result<()> {
                     // which may differ from the exe's location for a patched binary.
                     let install_dir = Some(config_dir.clone());
                     match install_dir {
-                        Some(dir) => match skylander_rpcs3_control::games_yml::read_games_yml(&dir)
-                        {
+                        Some(dir) => match skylander_rpcs3_control::games_yml::read_games_yml(
+                            &dir,
+                            skylander_rpcs3_control::ConfigLayout::HOST,
+                        ) {
                             Ok(map) => {
-                                info!(entries = map.len(), "loaded RPCS3 games.yml");
+                                let path = skylander_rpcs3_control::games_yml::games_yml_path(
+                                    &dir,
+                                    skylander_rpcs3_control::ConfigLayout::HOST,
+                                );
+                                info!(
+                                    entries = map.len(),
+                                    path = %path.display(),
+                                    "loaded RPCS3 games.yml"
+                                );
                                 map
                             }
                             Err(e) => {

@@ -38,6 +38,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
   - `crates/server/` — the binary: Axum + eframe + driver worker + config + logging. `dev-tools` feature on by default.
 - Separate from the workspace: `phone/` is a Leptos CSR crate that builds to WASM via trunk. The server embeds `phone/dist/` with `rust-embed` (debug builds read it from disk on each request).
 - Dev tooling, built into nothing: [`tools/lanes/`](tools/lanes/) is the shell scripts that run an OpenSpec box as an unattended lane (the lane, its gate, a review, the landing); [`docs/dev/lanes.md`](docs/dev/lanes.md) owns it.
+- [`tools/catalogue/`](tools/catalogue/) — dev tool that writes [`data/catalogue.json`](data/catalogue.json) (every toy by toy id and raw variant: name, game, element, category, variant grouping) from a pack through the indexer, and reports its differences from the emulator's own figure table (OpenSpec BA.8). Nothing in the product reads the file yet.
 - [`tools/emu-harness/`](tools/emu-harness/) — the dev-only test harness's Rust side (OpenSpec AZ; [`docs/dev/emu-harness.md`](docs/dev/emu-harness.md) owns it): the verbs of the [`rpcs3-patches/harness/`](rpcs3-patches/harness/) series (pause, screenshot, savestate, frame-locked pads, and no emulator dialogs), the `emu-harness` CLI and the launch under it (an isolated HOME, a check that the real RPCS3 folders came through unchanged), paused read-only PINE reads, FLIP picture compare (the `nv-flip` crate builds NVlabs' C++) and RON session scripts that place figures with the product's own `LOAD`/`CLEAR`. A workspace member outside `default-members`, Unix only (empty on Windows), linked by nothing that ships.
 - Threading: main OS thread owns eframe. Dedicated background thread hosts the tokio multi-thread runtime (Axum + driver worker).
 - Driver worker: single tokio task drains `mpsc<DriverJob>`; each load/clear runs inside `spawn_blocking`. Portal state lives in `Arc<Mutex<[SlotState; 8]>>`; changes broadcast through `broadcast::Sender<Event>`.
@@ -45,14 +46,14 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 
 ## Data & paths
 
-- **First-launch config** (PC keyboard, one time; `--reconfigure` edits it, keeping the pairing key, port and 2x setting): RPCS3 executable path (Windows only: a Mac's emulator has one data folder, `~/Library/Application Support/rpcs3`, which setup shows with its games and firmware and doesn't ask for), firmware-pack root. Setup names the three network settings the app writes. PS3 firmware is looked for in setup and before every launch a phone asks for, not before the restart after a crash ([`firmware.rs`](crates/server/src/firmware.rs): `vfs.yml` first, then the two files under `dev_flash`); a launch without it is refused with a reason before any emulator starts, a check that can't tell lets it go, and the mock driver skips it. Games auto-detected by scanning RPCS3's library for known serials; missing games don't delete their per-game settings.
+- **First-launch config** (PC keyboard, one time; `--reconfigure` edits it, keeping the pairing key, port and 2x setting): RPCS3 executable path (Windows only: a Mac's emulator has one data folder, `~/Library/Application Support/rpcs3`, which setup shows with its games and firmware and doesn't ask for, and which the release loader uses under a real emulator whatever folder an older `config.json` saved), firmware-pack root. Setup names the three network settings the app writes. PS3 firmware is looked for in setup and before every launch a phone asks for, not before the restart after a crash ([`firmware.rs`](crates/server/src/firmware.rs): `vfs.yml` first, then the two files under `dev_flash`); a launch without it is refused with a reason before any emulator starts, a check that can't tell lets it go, and the mock driver skips it. Games auto-detected by scanning RPCS3's library for known serials; missing games don't delete their per-game settings. Which `games.yml` counts is one rule for setup and the phone's picker ([`games_yml_path`](crates/rpcs3-control/src/games_yml.rs)): Windows `config\games.yml`, a root file only while there is none; a Mac the root file, `config/games.yml` only while there is none.
 - **Firmware pack** layout: `{Game}/{Element}/[Alternate types/]{Name}.sky`. Top-level `Items`, `Adventure Packs` (per-game subfolders), `Sidekicks` (top-level is a duplicate — ignore it; Giants' internal `Sidekicks` is authoritative). Ignore `desktop.ini`, posters, element-symbol PNGs (reuse as element icons), readme `.txt` files.
 - **Runtime state roots** (resolved once at startup, gated by the `dev-tools` Cargo feature — release builds physically can't pick the dev path):
   - Release: `%APPDATA%\skylander-portal-controller\` — `db.sqlite`, `working/<profile_id>/<figure_id>.sky`, `logs/` (daily rotation, 7-day retention). The log opens before `config.json` is read; a config that can't load, or a cancelled wizard, is logged and shown in a window before the app exits ([`startup.rs`](crates/server/src/startup.rs); never in a dev build or a hidden test run).
   - Dev: `./dev-data/` — same layout, plus `./logs/` next to it. Both are gitignored. Never write runtime state outside these roots.
   - A `scanned/` dir an old `nfc-import` dev build left under the runtime root is ignored: nothing reads or deletes it since AD.
 - **`DISC_CACHE_DIR`** (dev, [`.env.dev`](.env.dev.example)) is where the disc reader keeps what it reads off a dump: required, no default, a folder of its own outside every git checkout (it refuses one inside). Never 2.0's extract folder: a dump's cache from another version is deleted and rebuilt.
-- **`DATA_ROOT`** is the tracked-asset root (`./data`: `images/`, `figures.json`, `games/`), never the runtime root. Setting it to `./dev-data` breaks image lookup, because the server then looks for `dev-data/images/...`.
+- **`DATA_ROOT`** is the tracked-asset root (`./data`: `images/`, `figures.json`, `catalogue.json`, `games/`), never the runtime root. Setting it to `./dev-data` breaks image lookup, because the server then looks for `dev-data/images/...`.
 - **Known dev RPCS3 install:** `C:\emuluators\rpcs3` (note the typo; it's the real path).
 - **Known dev firmware pack:** `C:\Users\chris\workspace\Skylanders Characters Pack for RPCS3`.
 - **The RPCS3 folder is never created by the app.** While it is missing (looked for at start, when a phone asks for the games and before a launch or the settings screen; nothing polls) the TV names it, phones are told only that it's missing and a launch is refused. The games are read once, at start, so a folder that comes back needs a restart. Demo mode needs no folder.
@@ -144,16 +145,17 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   - **Controller side / wire contract (runs in CI):** `crates/rpcs3-control/src/ipc/proto.rs`
     unit-tests the codec, and `tests/ipc_loopback.rs` runs the real
     `IpcPortalDriver` against an in-process fake AF_UNIX server that answers every
-    verb the driver sends (P1-P8), refusals included, as the patches do — no RPCS3
+    verb the driver sends (P1-P11), refusals included, as the patches do — no RPCS3
     needed (Win+mac CI).
   - **Emulator side (HTPC, `#[ignore]`d):** `tests/live_ipc.rs` (attach to a
     running instance) and `tests/live_launch.rs` (the 16.6.1 `launch_no_gui` +
-    IPC-readiness + window-handle path) drive the **real patched binary** — proving
+    IPC-readiness + window-handle path), with `tests/live_state_boot.rs` (`STATE`
+    polled through a boot), drive the **real patched binary** — proving
     the C++ listener comes up, `g_skyportal` actually loads/clears, the STATE/
     heartbeat frame counter advances, the window handle is published, and a no-GUI
     boot reaches a playable state. This is how we test the C++ without C++ test
     infra: Rust e2e tests against the running emulator (mirror the `live*.rs` UIA
-    suites). Both self-manage the RPCS3 lifecycle / clean up the socket + lockfile. If a patch (P1/P2) changes wire behaviour, update the fake
+    suites). The two that launch it self-manage the RPCS3 lifecycle / clean up the socket + lockfile. If a patch (P1/P2) changes wire behaviour, update the fake
     server in `ipc_loopback.rs` to match — the loopback doubles as the executable
     spec the live binary must satisfy.
 
@@ -235,7 +237,8 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   themselves, so the Windows release **bundles the patched RPCS3 build** next to the app
   at `<app>/rpcs3/rpcs3.exe` (legal under GPL — source is public; the binary comes from
   the gated `rpcs3-patched.yml` Windows build). For **firmware + games**, the user still
-  **points the first-launch wizard at their existing RPCS3 install**; that becomes
+  **points the first-launch wizard at their existing RPCS3 install** (Windows; a Mac has
+  the one folder and is asked nothing); that becomes
   `config_dir` (RPCS3's data/config root — installed firmware + `config/games.yml`),
   decoupled from the bundled control binary (the `config_dir` decoupling, 16.9.0). So v1
   ships no firmware/games, and the one RPCS3 config it writes is three `Net` keys (`DNS address:

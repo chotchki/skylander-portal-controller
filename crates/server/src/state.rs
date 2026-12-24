@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-// `Context` is only consumed inside the `cfg(windows)` BootDirect path
+// `Context` is only consumed inside the `cfg(windows)` UIA boot
 // below; gating the import this way keeps non-Windows clippy clean
 // (no `unused_imports`) without breaking the Windows lane (which
 // failed the v1.4.2 release).
@@ -20,6 +20,7 @@ use tracing::{error, info, warn};
 
 use skylander_core::InstalledGame;
 
+use crate::config::DriverKind;
 use crate::profiles::{ProfileStore, SessionRegistry};
 
 pub struct AppState {
@@ -253,8 +254,6 @@ pub mod boot_gate {
     pub static GATE: std::sync::LazyLock<watch::Sender<Gate>> =
         std::sync::LazyLock::new(|| watch::Sender::new(Gate::default()));
 
-    // Windows runs the mock down the real-spawn arm, which has no gate.
-    #[cfg_attr(windows, allow(dead_code))]
     pub(super) async fn pass() -> anyhow::Result<()> {
         GATE.send_modify(|g| g.boots += 1);
         let fail = GATE
@@ -1714,6 +1713,7 @@ pub fn spawn_connectivity_watchdog(
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_driver_worker(
     driver: Arc<dyn PortalDriver>,
+    driver_kind: DriverKind,
     portal: Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: broadcast::Sender<Event>,
     profiles: crate::profiles::ProfileStore,
@@ -1741,6 +1741,7 @@ pub fn spawn_driver_worker(
             if let Err(e) = handle_job(
                 job,
                 &driver,
+                driver_kind,
                 &portal,
                 &events,
                 &figures,
@@ -1770,10 +1771,32 @@ pub fn spawn_driver_worker(
     tx
 }
 
+/// How a launch starts the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BootArm {
+    /// The patched emulator, no GUI, waited on over IPC.
+    Ipc,
+    /// A stock emulator driven through Windows UI Automation.
+    Uia,
+    /// No emulator: demo mode's portal is in memory.
+    NoProcess,
+}
+
+/// The arm follows the driver, not the system, so demo mode starts nothing on
+/// any of them.
+fn boot_arm(driver: DriverKind) -> BootArm {
+    match driver {
+        DriverKind::Ipc => BootArm::Ipc,
+        DriverKind::Uia => BootArm::Uia,
+        DriverKind::Mock => BootArm::NoProcess,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_job(
     job: DriverJob,
     driver: &Arc<dyn PortalDriver>,
+    driver_kind: DriverKind,
     portal: &Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: &broadcast::Sender<Event>,
     figures: &[Figure],
@@ -1858,13 +1881,14 @@ async fn handle_job(
             // --no-gui launch + STATE-liveness wait, the enum picking the
             // platform process impl (UiaRpcsProcess / UnixRpcsProcess). The
             // legacy UIA path (FPS:-viewport scrape + Skylanders Manager dialog)
-            // is Windows-only; the mock driver (any platform) spawns nothing.
-            // Keyed on the driver advertising an IPC socket — the mock returns
-            // `None` and falls to the no-spawn arm, so /api/launch still
-            // round-trips and mock-driver tests don't need a real RPCS3.
+            // is Windows-only. Demo spawns nothing, so /api/launch still
+            // round-trips without a real RPCS3.
+            let arm = boot_arm(driver_kind);
             let result: Result<Option<RpcsProcess>> = if claim.closed() {
                 Err(shutting_down())
-            } else if let Some(ipc_path) = driver.ipc_socket_path() {
+            } else if arm == BootArm::Ipc
+                && let Some(ipc_path) = driver.ipc_socket_path()
+            {
                 let d = driver.clone();
                 let exe_owned = rpcs3_exe.to_path_buf();
                 let config_dir_owned = config_dir.to_path_buf();
@@ -1933,10 +1957,13 @@ async fn handle_job(
                     };
                     if let Err(e) = up {
                         // Dropping the handle leaves a Unix child running. On
-                        // Windows the Job Object ends it.
-                        #[cfg(unix)]
-                        let _ = proc
-                            .shutdown_graceful_to_hwnd(None, std::time::Duration::from_secs(2));
+                        // Windows the Job Object ends it. (`cfg!` and not an
+                        // attribute: with the call compiled out, Windows clippy
+                        // reads the block as a bare `?`.)
+                        if cfg!(unix) {
+                            let _ = proc
+                                .shutdown_graceful_to_hwnd(None, std::time::Duration::from_secs(2));
+                        }
                         return Err(e);
                     }
                     // PLAN 15.12.4 — a save-state resume leaves the guest's USB portal
@@ -1969,95 +1996,87 @@ async fn handle_job(
                 .map_err(|e| anyhow::anyhow!("BootDirect task panicked: {e}"))
                 .and_then(|r| r)
             } else {
-                // Non-IPC driver. UIA (Windows, stock RPCS3) needs the real spawn
-                // + FPS:-viewport poll + Skylanders Manager dialog; the mock
-                // driver (any platform) spawns nothing and keeps the
-                // `RpcsProcess::mock()` installed at startup.
-                #[cfg(windows)]
-                let r: Result<Option<RpcsProcess>> = {
-                    let d = driver.clone();
-                    let exe_owned = rpcs3_exe.to_path_buf();
-                    let eboot_owned = eboot_path.clone();
-                    let display_name_for_blocking = display_name.clone();
-                    // Match the viewport title on `[<SERIAL>]` (e.g. `[BLUS30968]`).
-                    // Serial brackets are deterministic; matching on display_name
-                    // fails when RPCS3's viewport title drops punctuation we put in
-                    // SKYLANDERS_SERIALS — `"Skylanders: Giants"` (catalogue) vs
-                    // `"Skylanders Giants [BLUS30968]"` (viewport).
-                    let expected_marker = format!("[{}]", serial);
-                    let status_for_blocking = launcher_status.clone();
-                    tokio::task::spawn_blocking(move || -> Result<Option<RpcsProcess>> {
-                        let mut proc = RpcsProcess::launch_with_eboot(&exe_owned, &eboot_owned)?;
-                        proc.wait_ready(std::time::Duration::from_secs(45))
-                            .context("RPCS3 main window never appeared after EBOOT spawn")?;
-                        let deadline = std::time::Instant::now() + timeout;
-                        loop {
-                            if let Some(title) = skylander_rpcs3_control::read_viewport_title()
-                                && title.contains(&expected_marker)
-                            {
-                                break;
+                match arm {
+                    BootArm::Ipc => Err(anyhow::anyhow!("the IPC driver has no socket path")),
+                    // UIA (Windows, stock RPCS3) needs the real spawn +
+                    // FPS:-viewport poll + Skylanders Manager dialog.
+                    #[cfg(windows)]
+                    BootArm::Uia => {
+                        let d = driver.clone();
+                        let exe_owned = rpcs3_exe.to_path_buf();
+                        let eboot_owned = eboot_path.clone();
+                        let display_name_for_blocking = display_name.clone();
+                        // Match the viewport title on `[<SERIAL>]` (e.g. `[BLUS30968]`).
+                        // Serial brackets are deterministic; matching on display_name
+                        // fails when RPCS3's viewport title drops punctuation we put in
+                        // SKYLANDERS_SERIALS — `"Skylanders: Giants"` (catalogue) vs
+                        // `"Skylanders Giants [BLUS30968]"` (viewport).
+                        let expected_marker = format!("[{}]", serial);
+                        let status_for_blocking = launcher_status.clone();
+                        tokio::task::spawn_blocking(move || -> Result<Option<RpcsProcess>> {
+                            let mut proc =
+                                RpcsProcess::launch_with_eboot(&exe_owned, &eboot_owned)?;
+                            proc.wait_ready(std::time::Duration::from_secs(45))
+                                .context("RPCS3 main window never appeared after EBOOT spawn")?;
+                            let deadline = std::time::Instant::now() + timeout;
+                            loop {
+                                if let Some(title) = skylander_rpcs3_control::read_viewport_title()
+                                    && title.contains(&expected_marker)
+                                {
+                                    break;
+                                }
+                                if std::time::Instant::now() >= deadline {
+                                    return Err(anyhow::anyhow!(
+                                        "FPS: viewport with serial marker {expected_marker:?} \
+                                         never appeared within {:?}",
+                                        timeout
+                                    ));
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(250));
                             }
-                            if std::time::Instant::now() >= deadline {
-                                return Err(anyhow::anyhow!(
-                                    "FPS: viewport with serial marker {expected_marker:?} \
-                                     never appeared within {:?}",
-                                    timeout
-                                ));
+                            // Flip rpcs3_running + current_game on launcher_status BEFORE
+                            // open_dialog: the launcher's per-frame
+                            // `push_rpcs3_main_to_bottom_via_win32` is gated on
+                            // `rpcs3_running && current_game.is_some()`; without that gate
+                            // first, open_dialog's UIA Invoke transiently promotes the main
+                            // window over the game viewport and leaves the menu bar on top
+                            // (HTPC bug 2026-05-04). This `std::sync::Mutex` lock is fine
+                            // from spawn_blocking — it's not the tokio Mutex.
+                            if let Ok(mut st) = status_for_blocking.lock() {
+                                st.rpcs3_running = true;
+                                st.current_game = Some(display_name_for_blocking.clone());
+                                // UIA fallback playable signal (PLAN 16.6.3.2): the loop
+                                // above only breaks once the rendering `FPS:` viewport is
+                                // up, so reveal now (the retired FPS sampler used to).
+                                st.game_playable = true;
                             }
-                            std::thread::sleep(std::time::Duration::from_millis(250));
-                        }
-                        // Flip rpcs3_running + current_game on launcher_status BEFORE
-                        // open_dialog: the launcher's per-frame
-                        // `push_rpcs3_main_to_bottom_via_win32` is gated on
-                        // `rpcs3_running && current_game.is_some()`; without that gate
-                        // first, open_dialog's UIA Invoke transiently promotes the main
-                        // window over the game viewport and leaves the menu bar on top
-                        // (HTPC bug 2026-05-04). This `std::sync::Mutex` lock is fine
-                        // from spawn_blocking — it's not the tokio Mutex.
-                        if let Ok(mut st) = status_for_blocking.lock() {
-                            st.rpcs3_running = true;
-                            st.current_game = Some(display_name_for_blocking.clone());
-                            // UIA fallback playable signal (PLAN 16.6.3.2): the loop
-                            // above only breaks once the rendering `FPS:` viewport is
-                            // up, so reveal now (the retired FPS sampler used to).
-                            st.game_playable = true;
-                        }
-                        d.open_dialog().context("open_dialog after EBOOT boot")?;
-                        Ok(Some(proc))
-                    })
-                    .await
-                    .map_err(|e| anyhow::anyhow!("BootDirect task panicked: {e}"))
-                    .and_then(|r| r)
-                };
-                #[cfg(not(windows))]
-                let r: Result<Option<RpcsProcess>> = {
-                    // Mock driver on Mac/Linux: no real RPCS3, no spawn, no poll.
-                    // The IPC driver (patched-RPCS3 on mac) never reaches this arm
-                    // — it advertises `ipc_socket_path() = Some(_)` and is handled
-                    // by the cross-platform first branch above (launch_no_gui +
-                    // is_playable poll, UnixRpcsProcess under #[cfg(unix)]). So the
-                    // only driver here is mock: returning Ok(None) drives the
-                    // `no_real_process` reveal (see the match below, PLAN U.1).
-                    debug_assert!(
-                        driver.ipc_socket_path().is_none(),
-                        "IPC boot must be handled by the ipc_socket_path() branch, \
-                         not the non-Windows mock arm"
-                    );
-                    let _ = &serial;
-                    #[cfg(feature = "test-hooks")]
-                    let gate = boot_gate::pass().await;
-                    #[cfg(not(feature = "test-hooks"))]
-                    let gate: Result<()> = Ok(());
-                    gate.map(|()| None)
-                };
-                r
+                            d.open_dialog().context("open_dialog after EBOOT boot")?;
+                            Ok(Some(proc))
+                        })
+                        .await
+                        .map_err(|e| anyhow::anyhow!("BootDirect task panicked: {e}"))
+                        .and_then(|r| r)
+                    }
+                    #[cfg(not(windows))]
+                    BootArm::Uia => Err(anyhow::anyhow!("the UIA driver only exists on Windows")),
+                    // Nothing to spawn or poll: `Ok(None)` keeps the
+                    // `RpcsProcess::mock()` installed at startup and reveals the
+                    // game below (PLAN U.1).
+                    BootArm::NoProcess => {
+                        #[cfg(feature = "test-hooks")]
+                        let gate = boot_gate::pass().await;
+                        #[cfg(not(feature = "test-hooks"))]
+                        let gate: Result<()> = Ok(());
+                        gate.map(|()| None)
+                    }
+                }
             };
 
             let outcome = match result {
                 Ok(maybe_proc) => {
-                    // No real process spawned ⇒ mock driver (non-Windows): there's
-                    // nothing to poll for playability, so reveal immediately instead of
-                    // hanging on "loading" until the stable-timer fallback. The real
+                    // No real process spawned ⇒ demo: there's nothing to poll for
+                    // playability, so reveal immediately instead of hanging on
+                    // "loading" until the stable-timer fallback. The real
                     // UIA/IPC paths return Some(proc) and set game_playable from the
                     // emulator's own readiness signal.
                     let no_real_process = maybe_proc.is_none();
@@ -2446,23 +2465,15 @@ mod tests {
 
     // ---- BootDirect mock reveal (PLAN U.1) ----------------------------------
     //
-    // Regression guard: on the non-Windows mock path BootDirect spawns no real
-    // RPCS3, so there's no STATE poller / FPS sampler to latch playability — the
-    // handler must flip `game_playable = true` itself (the `no_real_process`
-    // arm), or the launcher hangs on "loading" until the stable-timer fallback.
-    // Windows-gated out: with the mock driver the Windows arm takes the UIA
-    // `launch_with_eboot` path (real spawn), which this fix doesn't cover and
-    // can't run in CI.
-    #[cfg(not(windows))]
+    // Regression guard: on the mock path BootDirect spawns no real RPCS3, so
+    // there's no STATE poller / FPS sampler to latch playability — the handler
+    // must flip `game_playable = true` itself (the `no_real_process` arm), or
+    // the launcher hangs on "loading" until the stable-timer fallback.
     #[tokio::test]
     async fn boot_direct_mock_reveals_game_playable() {
         use skylander_rpcs3_control::MockPortalDriver;
 
         let driver: Arc<dyn PortalDriver> = Arc::new(MockPortalDriver::new());
-        // Mock advertises no IPC socket ⇒ BootDirect takes the no-spawn arm,
-        // not the cross-platform IPC launch_no_gui path.
-        assert!(driver.ipc_socket_path().is_none());
-
         let portal: Arc<Mutex<[SlotState; SLOT_COUNT]>> =
             Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty)));
         let (events, _erx) = broadcast::channel::<Event>(32);
@@ -2494,6 +2505,7 @@ mod tests {
         let mut boot = std::pin::pin!(handle_job(
             job,
             &driver,
+            DriverKind::Mock,
             &portal,
             &events,
             &figures,
@@ -2538,6 +2550,50 @@ mod tests {
             Some("BLUS30617")
         );
         assert_eq!(life.boot.held_by(), None);
+    }
+
+    #[test]
+    fn each_driver_boots_its_own_way_on_every_system() {
+        assert_eq!(boot_arm(DriverKind::Ipc), BootArm::Ipc);
+        assert_eq!(boot_arm(DriverKind::Uia), BootArm::Uia);
+        assert_eq!(boot_arm(DriverKind::Mock), BootArm::NoProcess);
+    }
+
+    /// Demo mode's config names no emulator, so a spawn on Windows would be of
+    /// an empty path and fail the launch (openspec BB.21).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn on_windows_a_demo_launch_succeeds_and_starts_no_process() {
+        let driver: Arc<dyn PortalDriver> =
+            Arc::new(skylander_rpcs3_control::MockPortalDriver::new());
+        let rpcs3: Arc<Mutex<RpcsLifecycle>> = Arc::new(Mutex::new(RpcsLifecycle::default()));
+        let (events, _erx) = broadcast::channel::<Event>(8);
+        let (done, done_rx) = tokio::sync::oneshot::channel::<Result<()>>();
+        let job = DriverJob::BootDirect {
+            eboot_path: PathBuf::new(),
+            expected_name: "Skylanders Giants".into(),
+            display_name: "Skylanders Giants".into(),
+            serial: "BLUS30968".into(),
+            timeout: std::time::Duration::from_secs(5),
+            claim: Arc::new(rpcs3.lock().await.boot.claim(Booter::Launch).expect("free")),
+            done,
+        };
+        handle_job(
+            job,
+            &driver,
+            DriverKind::Mock,
+            &Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            &events,
+            &[],
+            &rpcs3,
+            Path::new(""),
+            Path::new(""),
+            &Arc::new(std::sync::Mutex::new(LauncherStatus::default())),
+        )
+        .await
+        .expect("handled");
+        done_rx.await.expect("answered").expect("the launch works");
+        assert!(rpcs3.lock().await.process.is_none());
     }
 
     /// The Windows UIA boot marks the game as in play before its last step can
@@ -2592,6 +2648,7 @@ mod tests {
                 done,
             },
             &driver,
+            DriverKind::Ipc,
             &Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
             &events,
             &[],
@@ -2812,6 +2869,101 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             assert!(status.lock().unwrap().loading_game.is_some());
         }
+    }
+
+    /// What `STATE` answers, set by the test. Frames advance only while `running`.
+    struct ScriptedState {
+        status: std::sync::Mutex<&'static str>,
+        frames: std::sync::atomic::AtomicU64,
+    }
+
+    impl PortalDriver for ScriptedState {
+        fn open_dialog(&self) -> Result<()> {
+            Ok(())
+        }
+        fn read_slots(&self) -> Result<[SlotState; SLOT_COUNT]> {
+            Ok(std::array::from_fn(|_| SlotState::Empty))
+        }
+        fn load(&self, _: SlotIndex, _: &std::path::Path) -> Result<String> {
+            anyhow::bail!("not scripted")
+        }
+        fn clear(&self, _: SlotIndex) -> Result<()> {
+            Ok(())
+        }
+        fn emu_state(&self) -> Result<Option<skylander_rpcs3_control::ipc::proto::EmuState>> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let status = *self.status.lock().unwrap();
+            let step = u64::from(status == "running");
+            Ok(Some(skylander_rpcs3_control::ipc::proto::EmuState {
+                status: status.into(),
+                frames: self.frames.fetch_add(step, SeqCst) + step,
+                progr_done: 8,
+                progr_total: 8,
+                seg_done: 0,
+                seg_total: 0,
+            }))
+        }
+    }
+
+    /// RPCS3 freezes a game on a fatal error and the process lives on: `STATE`'s
+    /// `frozen` (P11) is what starts the recovery, a `paused` game is left alone.
+    #[tokio::test]
+    async fn a_frozen_game_is_recovered_and_a_paused_one_is_not() {
+        let driver = Arc::new(ScriptedState {
+            status: std::sync::Mutex::new("running"),
+            frames: 0.into(),
+        });
+        let (events, mut erx) = broadcast::channel::<Event>(32);
+        let (driver_tx, mut jobs) = mpsc::channel::<DriverJob>(8);
+        let status = Arc::new(std::sync::Mutex::new(LauncherStatus {
+            rpcs3_running: true,
+            ..Default::default()
+        }));
+        let rpcs3 = Arc::new(Mutex::new(RpcsLifecycle {
+            current: Some(GameLaunched {
+                serial: GameSerial::new("BLUS30968"),
+                display_name: "Skylanders Giants".into(),
+            }),
+            current_eboot: Some(PathBuf::from("EBOOT.BIN")),
+            ..Default::default()
+        }));
+        let tick = std::time::Duration::from_millis(10);
+        spawn_state_poller(driver.clone(), status.clone(), tick);
+        spawn_crash_watchdog(
+            rpcs3,
+            Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            events,
+            status.clone(),
+            driver_tx,
+            Arc::new(Vec::new()),
+            tick,
+        );
+
+        let stall = std::time::Duration::from_secs(5);
+        tokio::time::timeout(stall, async {
+            while !status.lock().unwrap().game_playable {
+                tokio::time::sleep(tick).await;
+            }
+        })
+        .await
+        .expect("never playable");
+
+        *driver.status.lock().unwrap() = "paused";
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(erx.try_recv().is_err(), "a paused game was recovered");
+
+        // Under the 8 s frame-stall wait: only the status can start this.
+        *driver.status.lock().unwrap() = "frozen";
+        tokio::time::timeout(stall, async {
+            while !matches!(erx.recv().await, Ok(Event::GameRecovering { .. })) {}
+        })
+        .await
+        .expect("no recovery for a frozen game");
+        let job = tokio::time::timeout(stall, jobs.recv()).await.unwrap();
+        assert!(
+            matches!(job, Some(DriverJob::BootDirect { .. })),
+            "no restart"
+        );
     }
 
     /// SHUT DOWN arrives while a restart is queued (`before` false), or the
