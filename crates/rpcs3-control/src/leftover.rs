@@ -332,6 +332,14 @@ mod tests {
                 unsafe { libc::kill(-(self.leader.id() as libc::pid_t), libc::SIGKILL) };
                 let _ = self.leader.wait();
             }
+            // A broken end can take the leader alone.
+            // SAFETY: getpgid(2) takes no memory; the child is signalled only
+            // while it is still in this stand-in's group.
+            unsafe {
+                if libc::getpgid(self.child) == self.leader.id() as libc::pid_t {
+                    libc::kill(self.child, libc::SIGKILL);
+                }
+            }
         }
     }
 
