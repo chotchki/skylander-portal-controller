@@ -20,12 +20,12 @@ use tracing::{error, info, warn};
 
 use skylander_core::InstalledGame;
 
+use crate::library::Library;
 use crate::profiles::{ProfileStore, SessionRegistry};
 
 pub struct AppState {
-    /// Looked up by id through [`figure_by_id`] and nothing else: two toys can
-    /// share an id.
-    pub figures: Vec<Figure>,
+    /// The figures offered and which the pack holds.
+    pub library: Arc<Library>,
     /// Which portal driver is active. Read by the `/api/launch` handler
     /// to skip the games.yml → EBOOT.BIN resolution under the mock
     /// driver (BootDirect's mock branch ignores `eboot_path` entirely,
@@ -489,7 +489,7 @@ impl AppState {
 
 impl AppState {
     pub fn lookup_figure(&self, id: &FigureId) -> Option<&Figure> {
-        figure_by_id(&self.figures, id)
+        figure_by_id(&self.library.figures, id)
     }
 
     /// Sweep ghosted sessions whose `ghosted_at` exceeded the configured
@@ -583,8 +583,13 @@ impl AppState {
                 .current_game_of_origin()
                 .await
                 .unwrap_or(skylander_core::GameOfOrigin::Imaginators);
-            let swap =
-                crate::kaos::select_swap(current_game, &portal, &self.figures, &pid, &mut rng);
+            let swap = crate::kaos::select_swap(
+                current_game,
+                &portal,
+                &self.library.figures,
+                &pid,
+                &mut rng,
+            );
             let next = match swap {
                 Some(s) => {
                     let taunt = crate::kaos::random_swap_taunt(&mut rng);
@@ -639,17 +644,18 @@ impl AppState {
             );
             return;
         };
-        let new_path = match crate::working_copies::resolve_load_path(profile_id, new_figure) {
-            Ok(p) => p,
-            Err(e) => {
-                warn!(
-                    profile_id,
-                    new_figure_id = %swap.new_figure_id.as_str(),
-                    "kaos swap: resolve working copy failed: {e}"
-                );
-                return;
-            }
-        };
+        let new_path =
+            match crate::working_copies::resolve_load_path(&self.library, profile_id, new_figure) {
+                Ok(p) => p,
+                Err(e) => {
+                    warn!(
+                        profile_id,
+                        new_figure_id = %swap.new_figure_id.as_str(),
+                        "kaos swap: resolve working copy failed: {e}"
+                    );
+                    return;
+                }
+            };
         // Flip portal state immediately so phones animate the slot
         // transitioning rather than waiting on the async clear+load
         // round-trip.
@@ -1172,7 +1178,7 @@ pub(crate) async fn restore_portal_figures(
     portal: &Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: &broadcast::Sender<Event>,
     driver_tx: &mpsc::Sender<DriverJob>,
-    figures: &[Figure],
+    library: &Library,
     to_restore: &[(SlotIndex, FigureId, Option<String>)],
 ) {
     let mut requeued = 0usize;
@@ -1185,14 +1191,14 @@ pub(crate) async fn restore_portal_figures(
             );
             continue;
         };
-        let Some(figure) = figure_by_id(figures, figure_id) else {
+        let Some(figure) = figure_by_id(&library.figures, figure_id) else {
             warn!(
                 figure = figure_id.as_str(),
                 "restore: figure no longer in library; skipping"
             );
             continue;
         };
-        let path = match crate::working_copies::resolve_load_path(profile_id, figure) {
+        let path = match crate::working_copies::resolve_load_path(library, profile_id, figure) {
             Ok(p) => p,
             Err(e) => {
                 warn!(
@@ -1260,7 +1266,7 @@ pub fn spawn_crash_watchdog(
     events: broadcast::Sender<Event>,
     launcher_status: Arc<std::sync::Mutex<LauncherStatus>>,
     driver_tx: mpsc::Sender<DriverJob>,
-    figures: Arc<Vec<Figure>>,
+    library: Arc<Library>,
     interval: std::time::Duration,
 ) {
     /// Cap on consecutive restart attempts within a single recovery before we
@@ -1428,7 +1434,7 @@ pub fn spawn_crash_watchdog(
                 // Re-place the figures that were on the portal, then hold the
                 // cover until the STATE poller re-latches `game_playable` so the
                 // reveal lands on a rendering game rather than flashing the QR.
-                restore_portal_figures(&portal, &events, &driver_tx, &figures, &to_restore).await;
+                restore_portal_figures(&portal, &events, &driver_tx, &library, &to_restore).await;
                 let reveal_deadline = tokio::time::Instant::now() + REVEAL_TIMEOUT;
                 loop {
                     let playable = launcher_status
@@ -1673,7 +1679,7 @@ pub fn spawn_driver_worker(
     events: broadcast::Sender<Event>,
     profiles: crate::profiles::ProfileStore,
     sessions: Arc<crate::profiles::SessionRegistry>,
-    figures: Arc<Vec<Figure>>,
+    library: Arc<Library>,
     rpcs3: Arc<Mutex<RpcsLifecycle>>,
     rpcs3_exe: PathBuf,
     config_dir: PathBuf,
@@ -1684,7 +1690,8 @@ pub fn spawn_driver_worker(
     tokio::spawn(async move {
         // Initial snapshot — best effort; a subsequent RefreshPortal will retry
         // if this fails (e.g. dialog not open yet).
-        if let Err(e) = refresh(&driver, &portal, &events, &figures).await {
+        let figures = &library.figures;
+        if let Err(e) = refresh(&driver, &portal, &events, figures).await {
             info!("initial portal refresh failed (expected if dialog isn't open yet): {e}");
         }
 
@@ -1698,7 +1705,7 @@ pub fn spawn_driver_worker(
                 &driver,
                 &portal,
                 &events,
-                &figures,
+                figures,
                 &rpcs3,
                 &rpcs3_exe,
                 &config_dir,
@@ -2342,11 +2349,8 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let pack = tmp.path().join("restore_known.sky");
         std::fs::write(&pack, b"fresh-pack").unwrap();
-        let known = Figure {
-            sky_path: pack,
-            ..fig("restore_known_id", "Restore Knownburst")
-        };
-        let figures = vec![known.clone()];
+        let known = fig("restore_known_id", "Restore Knownburst");
+        let library = Library::of(vec![(known.clone(), Some(pack))]);
 
         let portal: Arc<Mutex<[SlotState; SLOT_COUNT]>> =
             Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty)));
@@ -2371,7 +2375,7 @@ mod tests {
             ),
         ];
 
-        restore_portal_figures(&portal, &events, &tx, &figures, &to_restore).await;
+        restore_portal_figures(&portal, &events, &tx, &library, &to_restore).await;
         drop(tx); // close the channel so the drain terminates.
 
         let mut jobs = Vec::new();
@@ -2588,7 +2592,7 @@ mod tests {
             events,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
             std::time::Duration::from_millis(10),
         );
         let stall = std::time::Duration::from_secs(10);
@@ -2632,7 +2636,7 @@ mod tests {
             events,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
             std::time::Duration::from_millis(10),
         );
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -2676,7 +2680,7 @@ mod tests {
             events,
             status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
             std::time::Duration::from_millis(10),
         );
         (rpcs3, status, jobs, erx)
@@ -2851,9 +2855,9 @@ mod tests {
             element: Some(Element::Fire),
             category: Category::Figure,
             vehicle_terrain: None,
-            sky_path: PathBuf::from("/dev/null"),
-            element_icon_path: None,
-            tag_identity: None,
+            toy_id: 0,
+            variant: skylander_core::TagVariant::new(0),
+            in_pack: false,
         }
     }
 

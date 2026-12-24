@@ -97,7 +97,7 @@ pub async fn edit_figure(
     }
 
     // 5. Resolve working copy path (forks from pack on first edit).
-    let path = match working_copies::resolve_load_path(&profile_id, &figure) {
+    let path = match working_copies::resolve_load_path(&state.library, &profile_id, &figure) {
         Ok(p) => p,
         Err(e) => {
             warn!(error = ?e, profile = %profile_id, figure = %figure_id, "working copy resolve failed");
@@ -225,7 +225,7 @@ pub async fn reset_figure(
         }
     }
 
-    if let Err(e) = working_copies::reset_to_fresh(&profile_id, &figure) {
+    if let Err(e) = working_copies::reset_to_fresh(&state.library, &profile_id, &figure) {
         warn!(
             error = ?e,
             profile = %profile_id,

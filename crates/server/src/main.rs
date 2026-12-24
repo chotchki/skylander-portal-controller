@@ -15,7 +15,7 @@
 //!    counter that both sides read.
 
 use skylander_server::{
-    config, gl_fallback, http, paths, profiles, startup, state, test_hidden, ui,
+    config, gl_fallback, http, library, paths, profiles, startup, state, test_hidden, ui,
 };
 
 use std::collections::HashMap;
@@ -74,27 +74,20 @@ fn main() -> Result<()> {
         "starting server",
     );
 
-    // --- Index the firmware pack. ---
-    // PLAN 6.5.4 made the pack optional: a pack with zero hits is an empty
-    // library, which the phone already handles (empty-state copy).
-    let figures: Vec<Figure> = if cfg.firmware_pack_root.as_os_str().is_empty() {
-        info!("no firmware pack configured — starting with an empty library");
-        Vec::new()
-    } else {
-        skylander_indexer::scan(&cfg.firmware_pack_root).context("scan firmware pack")?
-    };
-    info!(count = figures.len(), "indexed pack figures");
+    // --- The figure list, and what the pack holds of it. ---
+    let mut library = library::load(&cfg.firmware_pack_root)?;
 
     // PLAN 9.7 playtest 2026-05-04 — decorate Vehicle figures with their
     // hand-curated Land/Sky/Sea terrain from `data/vehicle_terrain.json`.
-    // The terrain isn't derivable from the .sky file or the wiki scrape
+    // The terrain isn't derivable from a figure's file or the wiki scrape
     // alone (wiki coverage is patchy: 1/8 vehicles in `data/figures.json`
     // had `terrain` populated). Substring match with longest-key-first
     // so "gold rusher" beats "rusher" for the figure literally named
     // "Power Blue Gold Rusher". Missing/malformed file → log + leave
     // everything `None`; the badge just doesn't render. Non-fatal.
-    let figures = decorate_vehicle_terrain(figures, &cfg.data_root);
-    info!(count = figures.len(), "total library figures");
+    library.figures = decorate_vehicle_terrain(library.figures, &cfg.data_root);
+    info!(count = library.figures.len(), "total library figures");
+    let library = Arc::new(library);
 
     // Game catalogue now comes from `driver.list_installed_games()` —
     // constructed inside the tokio task (COM apartment constraint) and
@@ -194,7 +187,7 @@ fn main() -> Result<()> {
     let events_for_task = events_tx.clone();
     let clients_for_task = connected_clients.clone();
     let status_for_task = launcher_status.clone();
-    let figures_for_task = figures.clone();
+    let library_for_task = library.clone();
     let join_qr_png_for_task = join_qr_png.clone();
 
     let status_for_errors = launcher_status.clone();
@@ -270,7 +263,6 @@ fn main() -> Result<()> {
                     }
                 };
                 let sessions = Arc::new(crate::profiles::SessionRegistry::default());
-                let figures_for_driver: Arc<Vec<Figure>> = Arc::new(figures_for_task.clone());
                 // Clone the driver handle for the IPC STATE poller — the worker
                 // takes `driver` by value below.
                 let driver_for_poller = driver.clone();
@@ -280,7 +272,7 @@ fn main() -> Result<()> {
                     events_for_task.clone(),
                     profile_store.clone(),
                     sessions.clone(),
-                    figures_for_driver.clone(),
+                    library_for_task.clone(),
                     rpcs3_for_task.clone(),
                     rpcs3_exe.clone(),
                     config_dir.clone(),
@@ -307,7 +299,7 @@ fn main() -> Result<()> {
                     events_for_task.clone(),
                     status_for_task.clone(),
                     driver_tx.clone(),
-                    figures_for_driver,
+                    library_for_task.clone(),
                     std::time::Duration::from_millis(500),
                 );
                 // Playable-signal source depends on the driver. IPC (PLAN 16.6.3.1):
@@ -429,7 +421,7 @@ fn main() -> Result<()> {
                 };
 
                 let state = Arc::new(AppState {
-                    figures: figures_for_task,
+                    library: library_for_task,
                     driver_kind,
                     driver_tx,
                     portal: portal_for_task,

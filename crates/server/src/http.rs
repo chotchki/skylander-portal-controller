@@ -398,6 +398,7 @@ async fn list_figures(
     // key, so newer-game figures still showed up under the supported
     // ones in earlier games — which the phone presented as playable.
     let mut figs: Vec<(Option<String>, PublicFigure)> = state
+        .library
         .figures
         .iter()
         .filter(|f| match current_game {
@@ -436,9 +437,8 @@ struct ImageQuery {
 /// GET /api/figures/:id/image?size=thumb|hero
 ///
 /// Serves the scraped wiki hero portrait from
-/// `<data_root>/images/<id>/<size>.png`. Falls back to the firmware-pack's
-/// element-symbol PNG when the scrape didn't land a match. Returns 404 only
-/// if neither exists.
+/// `<data_root>/images/<id>/<size>.png`, or 404: the phone draws the figure's
+/// element and name itself. Nothing is read from a pack.
 async fn figure_image(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
@@ -474,22 +474,13 @@ async fn figure_image(
     // `thumb.png` is on disk: serve the thumb. The hero slot is a gitignored
     // ~320px download that the scraper skips on fresh checkouts (thumb is the
     // committed 128×128 and covers the `.detail-hero-image` 128×128 render
-    // size fine). Without this fallback every figure's detail view fell
-    // through to the element-icon, even though 488 figures have real
-    // thumbnails on disk.
+    // size fine). Without this every figure's detail view had no portrait,
+    // though 488 figures have real thumbnails on disk.
     if size == "hero" {
         let thumb = state.data_root.join("images").join(&id).join("thumb.png");
         if let Ok(bytes) = tokio::fs::read(&thumb).await {
             return image_response(bytes);
         }
-    }
-
-    // Fallback: element icon from the firmware pack.
-    if let Some(fig) = state.lookup_figure(&FigureId::new(&id))
-        && let Some(icon_path) = &fig.element_icon_path
-        && let Ok(bytes) = tokio::fs::read(icon_path).await
-    {
-        return image_response(bytes);
     }
 
     (StatusCode::NOT_FOUND, "no image available").into_response()
@@ -659,17 +650,22 @@ async fn load_slot(
     // so progress persists across loads. Without a profile (no session
     // unlocked yet), fall back to the pack's fresh file — read-only use.
     let path = match &placed_by {
-        Some(profile_id) => match crate::working_copies::resolve_load_path(profile_id, &figure) {
-            Ok(p) => p,
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("working-copy resolve failed: {e}"),
-                )
-                    .into_response();
+        Some(profile_id) => {
+            match crate::working_copies::resolve_load_path(&state.library, profile_id, &figure) {
+                Ok(p) => p,
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("working-copy resolve failed: {e}"),
+                    )
+                        .into_response();
+                }
             }
+        }
+        None => match state.library.pack.file(&figure.id) {
+            Some(file) => file.to_path_buf(),
+            None => return (StatusCode::NOT_FOUND, "no file for this figure").into_response(),
         },
-        None => figure.sky_path.clone(),
     };
 
     // Bump figure_usage.last_used_at. Best-effort — we don't fail the load
@@ -771,7 +767,7 @@ async fn reset_slot(
 
     // Overwrite the working copy with fresh pack bytes. If this fails the
     // driver never gets called; surface the error to the phone as a toast.
-    let path = match crate::working_copies::reset_to_fresh(&profile_id, &figure) {
+    let path = match crate::working_copies::reset_to_fresh(&state.library, &profile_id, &figure) {
         Ok(p) => p,
         Err(e) => {
             let _ = state.events.send(skylander_core::Event::Error {
@@ -2954,7 +2950,7 @@ async fn fire_kaos_swap_testhook(
     match crate::kaos::select_swap(
         current_game,
         &portal,
-        &state.figures,
+        &state.library.figures,
         &body.profile_id,
         &mut rng,
     ) {
@@ -3574,7 +3570,7 @@ mod ws_handshake_tests {
         let (driver_tx, _) = mpsc::channel(1);
         let (events, _) = broadcast::channel(64);
         Arc::new(AppState {
-            figures: Vec::new(),
+            library: Default::default(),
             driver_kind: crate::config::DriverKind::Mock,
             window_mode: Default::default(),
             render_2x: false,
@@ -3991,7 +3987,7 @@ mod ws_handshake_tests {
             state.events.clone(),
             state.launcher_status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
             Duration::from_millis(10),
         );
     }
@@ -4148,7 +4144,7 @@ mod ws_handshake_tests {
                 state.events.clone(),
                 state.profiles.clone(),
                 state.sessions.clone(),
-                Arc::new(Vec::new()),
+                Default::default(),
                 state.rpcs3.clone(),
                 self.exe(),
                 self.dir.path().to_path_buf(),
@@ -4421,7 +4417,7 @@ mod ws_handshake_tests {
             state.events.clone(),
             state.launcher_status.clone(),
             state.driver_tx.clone(),
-            Arc::new(Vec::new()),
+            Default::default(),
             Duration::from_millis(10),
         );
 
@@ -4473,7 +4469,7 @@ mod ws_handshake_tests {
             state.events.clone(),
             state.launcher_status.clone(),
             driver_tx,
-            Arc::new(Vec::new()),
+            Default::default(),
             Duration::from_millis(10),
         );
 
@@ -4609,7 +4605,7 @@ mod ws_handshake_tests {
             inner.events.clone(),
             inner.profiles.clone(),
             inner.sessions.clone(),
-            Arc::new(Vec::new()),
+            Default::default(),
             inner.rpcs3.clone(),
             Default::default(),
             Default::default(),
@@ -5257,11 +5253,12 @@ mod shared_id_tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::library::Library;
     use crate::state::DriverJob;
 
     const ID: &str = "00000e-0805";
 
-    fn toy(name: &str, game: GameOfOrigin, sky: PathBuf, icon: PathBuf) -> Figure {
+    fn toy(name: &str, game: GameOfOrigin) -> Figure {
         Figure {
             id: FigureId::new(ID),
             canonical_name: name.into(),
@@ -5271,9 +5268,9 @@ mod shared_id_tests {
             element: Some(Element::Water),
             category: Category::Figure,
             vehicle_terrain: None,
-            sky_path: sky,
-            element_icon_path: Some(icon),
-            tag_identity: None,
+            toy_id: 14,
+            variant: TagVariant::new(0x2805),
+            in_pack: false,
         }
     }
 
@@ -5306,23 +5303,23 @@ mod shared_id_tests {
             let _ = std::fs::remove_dir_all(crate::paths::working_copy_dir(&profile).unwrap());
             let a = file(dir.path(), "a.sky", 1);
             let b = file(dir.path(), "b.sky", 2);
-            let (icon_a, icon_b) = (dir.path().join("a.png"), dir.path().join("b.png"));
-            std::fs::write(&icon_a, b"first icon").unwrap();
-            std::fs::write(&icon_b, b"second icon").unwrap();
             let first = std::fs::read(&a).unwrap();
             let second = std::fs::read(&b).unwrap();
-            let figures = vec![
-                toy(
-                    "Anchors Away Gill Grunt",
-                    GameOfOrigin::SwapForce,
-                    a,
-                    icon_a,
+            // A pack keeps one file for an id, the later name's; the earlier
+            // toy's file stands for what a plain search would have taken.
+            let library = Arc::new(Library::of(vec![
+                (
+                    toy("Anchors Away Gill Grunt", GameOfOrigin::SwapForce),
+                    Some(a),
                 ),
-                toy("Tidal Wave Gill Grunt", GameOfOrigin::TrapTeam, b, icon_b),
-            ];
+                (
+                    toy("Tidal Wave Gill Grunt", GameOfOrigin::TrapTeam),
+                    Some(b),
+                ),
+            ]));
             let (driver_tx, jobs) = mpsc::channel(8);
             let mut state = Arc::into_inner(super::ws_handshake_tests::app_state().await).unwrap();
-            state.figures = figures;
+            state.library = library;
             state.driver_tx = driver_tx;
             let state = Arc::new(state);
             let crate::profiles::RegistrationOutcome::Admitted(session) =
@@ -5452,7 +5449,7 @@ mod shared_id_tests {
             &room.state.portal,
             &room.state.events,
             &room.state.driver_tx,
-            &room.state.figures,
+            &room.state.library,
             &held,
         )
         .await;
@@ -5479,15 +5476,5 @@ mod shared_id_tests {
         let (name, bytes) = room.loaded();
         assert_eq!(name, "Tidal Wave Gill Grunt");
         room.is_second(&bytes, "kaos");
-    }
-
-    #[tokio::test]
-    async fn the_element_icon_is_the_seconds() {
-        let room = Room::new("image").await;
-        let (status, bytes) = room
-            .send("GET", &format!("/api/figures/{ID}/image"), "")
-            .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(bytes, b"second icon");
     }
 }

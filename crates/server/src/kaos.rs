@@ -188,7 +188,6 @@ pub fn build_taunt_event(swap: &KaosSwap, taunt: &str, profile_id: &str) -> Even
 mod tests {
     use super::*;
     use skylander_core::{Category, Element, Figure, FigureId, GameOfOrigin, SlotIndex, SlotState};
-    use std::path::PathBuf;
 
     fn fig(id: &str, game: GameOfOrigin, category: Category) -> Figure {
         Figure {
@@ -200,9 +199,9 @@ mod tests {
             element: Some(Element::Fire),
             category,
             vehicle_terrain: None,
-            sky_path: PathBuf::from(format!("/fake/{id}.sky")),
-            element_icon_path: None,
-            tag_identity: None,
+            toy_id: 0,
+            variant: skylander_core::TagVariant::new(0),
+            in_pack: false,
         }
     }
 
