@@ -400,6 +400,22 @@ mod tests {
         );
     }
 
+    /// The phone cuts a refusal at 200 characters (`REASON_MAX_CHARS` in
+    /// `phone/src/api.rs`), and a refusal names no path or file.
+    #[test]
+    fn every_refusal_fits_the_phones_toast() {
+        let library = crate::library::load(Path::new(""), DriverKind::Ipc).unwrap();
+        assert!(library.figures.len() > 400, "{}", library.figures.len());
+        for figure in &library.figures {
+            for said in [unavailable(figure), cannot_start_over(figure)] {
+                assert!(said.chars().count() <= 200, "{said}");
+                for named in ["/", "\\", ".sky"] {
+                    assert!(!said.contains(named), "{said}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn only_the_mock_driver_makes_unmeasured_kinds() {
         let mock = blank_kinds(DriverKind::Mock);

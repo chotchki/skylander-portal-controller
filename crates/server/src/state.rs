@@ -2566,6 +2566,46 @@ mod tests {
         assert_eq!(life.boot.held_by(), None);
     }
 
+    /// A figure already on the portal when the worker starts is named from the
+    /// library the worker was handed.
+    #[tokio::test]
+    async fn the_workers_first_read_names_figures_from_the_library() {
+        let driver = Arc::new(skylander_rpcs3_control::MockPortalDriver::new());
+        let slot = SlotIndex::new(0).unwrap();
+        driver
+            .load(slot, Path::new("Restore Knownburst.sky"))
+            .expect("mock load");
+        let library = Library::of(vec![(fig("known", "Restore Knownburst"), None)]);
+        let (events, mut erx) = broadcast::channel::<Event>(8);
+        let _tx = spawn_driver_worker(
+            driver,
+            DriverKind::Mock,
+            Arc::new(Mutex::new(std::array::from_fn(|_| SlotState::Empty))),
+            events,
+            crate::profiles::ProfileStore::open_in_memory()
+                .await
+                .expect("profiles"),
+            Default::default(),
+            Arc::new(library),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), erx.recv())
+            .await
+            .expect("no snapshot")
+            .expect("channel");
+        let Event::PortalSnapshot { slots } = event else {
+            panic!("not a snapshot: {event:?}");
+        };
+        assert!(
+            matches!(&slots[0], SlotState::Loaded { figure_id: Some(id), .. } if id.0 == "known"),
+            "{:?}",
+            slots[0]
+        );
+    }
+
     #[test]
     fn each_driver_boots_its_own_way_on_every_system() {
         assert_eq!(boot_arm(DriverKind::Ipc), BootArm::Ipc);
