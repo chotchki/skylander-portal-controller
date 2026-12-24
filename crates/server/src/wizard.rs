@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{System, WindowMode};
 use crate::firmware::Firmware;
+use crate::rpcs3_config::ConfigLayout;
 
 // ---- Validation ----------------------------------------------------------
 
@@ -47,23 +48,6 @@ pub fn validate_rpcs3_path(p: &Path) -> Result<(), ValidationError> {
         Some(n) if n.eq_ignore_ascii_case("rpcs3.exe") => Ok(()),
         _ => Err(ValidationError::NotRpcs3Exe),
     }
-}
-
-/// macOS: validate the user's existing RPCS3 **data/config root** — the dir that
-/// holds `config/games.yml` + `dev_flash` (firmware). macOS RPCS3 ships as
-/// `RPCS3.app` and keeps its data in a *separate* config root (there's no
-/// `rpcs3.exe`), so the mac wizard points at that directory. Lenient on contents
-/// (exists + is_dir); the recognized-game advisory is surfaced separately by
-/// [`check_supported_game`], exactly as the Windows binary check is advisory-only.
-#[cfg(target_os = "macos")]
-pub fn validate_rpcs3_config_dir(p: &Path) -> Result<(), ValidationError> {
-    if !p.exists() {
-        return Err(ValidationError::NotFound);
-    }
-    if !p.is_dir() {
-        return Err(ValidationError::ExpectedDirectory);
-    }
-    Ok(())
 }
 
 /// True if `p` is a directory containing at least one `.sky` file (recursive).
@@ -109,11 +93,32 @@ pub enum SupportedGameCheck {
     NoGames,
 }
 
-/// Inspect an RPCS3 install's `config/games.yml` for a recognized Skylanders
-/// game. `config_dir` is the RPCS3 install root (the wizard derives it from the
-/// chosen `rpcs3.exe`'s parent, matching [`PersistedConfig::from_user_paths`]).
-pub fn check_supported_game(config_dir: &Path) -> SupportedGameCheck {
-    let map = skylander_rpcs3_control::games_yml::read_games_yml(config_dir).unwrap_or_default();
+/// Where the emulator reads `games.yml` under its data folder: at the root,
+/// but on Windows `config/games.yml`, or a root file only while there is none
+/// (it moves that one in, `Emu/games_config.cpp`).
+fn games_yml_path(data_dir: &Path, layout: ConfigLayout) -> PathBuf {
+    let root = data_dir.join("games.yml");
+    match layout {
+        ConfigLayout::Unix => root,
+        ConfigLayout::Windows => {
+            let nested = data_dir.join("config").join("games.yml");
+            if nested.is_file() || !root.is_file() {
+                nested
+            } else {
+                root
+            }
+        }
+    }
+}
+
+/// Look for a recognized Skylanders game in the `games.yml` the emulator would
+/// read from `data_dir`.
+pub fn check_supported_game(data_dir: &Path, layout: ConfigLayout) -> SupportedGameCheck {
+    let map = skylander_rpcs3_control::games_yml::read_games_yml_at(
+        &games_yml_path(data_dir, layout),
+        data_dir,
+    )
+    .unwrap_or_default();
     let total = map.len();
     if total == 0 {
         return SupportedGameCheck::NoGames;
@@ -192,26 +197,6 @@ pub fn default_rpcs3_path_guess() -> Option<PathBuf> {
         .find(|p| validate_rpcs3_path(p).is_ok())
 }
 
-/// macOS best-guess for the user's existing RPCS3 data/config root. Prefers a
-/// candidate that actually has `config/games.yml`, else the first dir that
-/// exists. Best-effort — returns None (empty prefill) over a wrong guess; the
-/// user can always BROWSE.
-#[cfg(target_os = "macos")]
-pub fn default_rpcs3_config_dir_guess() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    let candidates = [
-        home.join("Library")
-            .join("Application Support")
-            .join("rpcs3"),
-        home.join(".config").join("rpcs3"),
-    ];
-    candidates
-        .iter()
-        .find(|p| p.join("config").join("games.yml").is_file())
-        .or_else(|| candidates.iter().find(|p| p.is_dir()))
-        .map(|p| p.to_path_buf())
-}
-
 /// Best-guess firmware-pack path. Returns the first candidate that exists
 /// and contains a `.sky` file, else None.
 pub fn default_firmware_pack_guess() -> Option<PathBuf> {
@@ -237,6 +222,110 @@ pub fn default_firmware_pack_guess() -> Option<PathBuf> {
     candidates
         .into_iter()
         .find(|p| validate_firmware_pack(p).is_ok())
+}
+
+// ---- The words of the pages that differ by system ------------------------
+
+/// The first page's paragraph.
+#[cfg_attr(feature = "dev-tools", allow(dead_code))]
+fn welcome_text(system: System) -> &'static str {
+    match system {
+        System::Mac => {
+            "This app uses the RPCS3 folder already on this Mac. A Skylanders firmware \
+             pack is optional - you can start empty and use in-game creation \
+             (Imaginators)."
+        }
+        System::Windows => {
+            "We need your RPCS3 install path. A Skylanders firmware pack is optional - \
+             you can start empty and use in-game creation (Imaginators)."
+        }
+    }
+}
+
+/// The RPCS3 page's paragraphs. Only Windows asks for anything: a Mac's
+/// emulator has one data folder and nothing moves it.
+#[cfg_attr(feature = "dev-tools", allow(dead_code))]
+fn rpcs3_intro(system: System) -> [&'static str; 2] {
+    let ask = match system {
+        System::Mac => {
+            "RPCS3 on a Mac keeps everything in one folder, and this app uses it. \
+             There is nothing to choose."
+        }
+        System::Windows => {
+            "Path to your existing RPCS3 (rpcs3.exe). Your games and firmware are read \
+             from the folder it's in."
+        }
+    };
+    [
+        ask,
+        "We use your install only to find your firmware and games. Portal control runs \
+         a bundled, patched RPCS3 that ships with this app - you don't need to set \
+         that up.",
+    ]
+}
+
+/// What a Mac's page says about its one folder.
+#[cfg_attr(feature = "dev-tools", allow(dead_code))]
+fn mac_folder_line(folder: &Path) -> (Tone, String) {
+    if folder.is_dir() {
+        (Tone::Ok, format!("RPCS3 folder: {}", folder.display()))
+    } else {
+        (
+            Tone::Warn,
+            format!(
+                "RPCS3 folder not found: {}. Install RPCS3, open it once, then open \
+                 this page again.",
+                folder.display()
+            ),
+        )
+    }
+}
+
+/// What the page says about the games in the library.
+#[cfg_attr(feature = "dev-tools", allow(dead_code))]
+fn game_lines(system: System, check: SupportedGameCheck) -> Vec<(Tone, String)> {
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    match check {
+        SupportedGameCheck::Recognized(n) => vec![(
+            Tone::Ok,
+            format!(
+                "Found {n} supported Skylanders game{} in your library.",
+                plural(n)
+            ),
+        )],
+        SupportedGameCheck::NoneRecognized(total) => {
+            let logs = match system {
+                System::Mac => "~/Library/Application Support/skylander-portal-controller/logs/",
+                System::Windows => "%APPDATA%\\skylander-portal-controller\\logs\\",
+            };
+            vec![
+                (
+                    Tone::Warn,
+                    format!(
+                        "Found {total} game{} in your RPCS3 library, but none are \
+                         recognized Skylanders titles — the app likely won't work here.",
+                        plural(total)
+                    ),
+                ),
+                (
+                    Tone::Info,
+                    format!(
+                        "If you DO have a Skylanders game installed (especially a non-US \
+                         edition), this is likely a gap on our end — please report it \
+                         with your logs ({logs}) at \
+                         github.com/chotchki/skylander-portal-controller/issues so we \
+                         can add it."
+                    ),
+                ),
+            ]
+        }
+        SupportedGameCheck::NoGames => vec![(
+            Tone::Info,
+            "No PS3 games found in your RPCS3 library yet — boot a Skylanders game in \
+             RPCS3 once so it's added, then continue."
+                .to_string(),
+        )],
+    }
 }
 
 // ---- Persisted JSON shape ------------------------------------------------
@@ -497,7 +586,8 @@ mod hex_key_opt {
 #[derive(Debug, Clone)]
 struct WizardForm {
     system: System,
-    /// Windows: the path to `rpcs3.exe`. macOS: the RPCS3 data folder.
+    /// Windows: the path to `rpcs3.exe`. macOS: the emulator's data folder,
+    /// which no page edits.
     rpcs3_input: String,
     pack_input: String,
     window_mode: WindowMode,
@@ -506,7 +596,9 @@ struct WizardForm {
 
 #[cfg_attr(feature = "dev-tools", allow(dead_code))]
 impl WizardForm {
-    /// `rpcs3_guess` and `pack_guess` fill only what no saved config answers.
+    /// `rpcs3_guess` and `pack_guess` fill only what no saved config answers,
+    /// but on a Mac `rpcs3_guess` is the emulator's folder and replaces a saved
+    /// one, which the emulator never read.
     fn new(
         system: System,
         saved: Option<&PersistedConfig>,
@@ -514,13 +606,11 @@ impl WizardForm {
         pack_guess: Option<PathBuf>,
     ) -> Self {
         let text = |p: PathBuf| p.display().to_string();
-        let rpcs3 = saved
-            .and_then(PersistedConfig::install_dir)
-            .map(|dir| match system {
-                System::Mac => dir,
-                System::Windows => dir.join("rpcs3.exe"),
-            })
-            .or(rpcs3_guess);
+        let saved_dir = saved.and_then(PersistedConfig::install_dir);
+        let rpcs3 = match system {
+            System::Mac => rpcs3_guess.or(saved_dir),
+            System::Windows => saved_dir.map(|dir| dir.join("rpcs3.exe")).or(rpcs3_guess),
+        };
         // A saved empty pack is an answer ("skipped"), except from a demo,
         // which never showed the pack page.
         let pack = match saved {
@@ -596,7 +686,6 @@ pub fn run_wizard_blocking(
 ) -> Result<PersistedConfig> {
     use std::sync::{Arc, Mutex};
 
-    use crate::rpcs3_config::ConfigLayout;
     use crate::{firmware, fonts, palette, vortex};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -638,14 +727,11 @@ pub fn run_wizard_blocking(
             self.game_check_for = String::new();
             self.page = Page::Rpcs3;
         }
+        /// A Mac asks for nothing, so there is nothing to get wrong.
         fn rpcs3_valid(&self) -> Result<(), ValidationError> {
-            #[cfg(target_os = "macos")]
-            {
-                validate_rpcs3_config_dir(&self.form.rpcs3_path())
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                validate_rpcs3_path(&self.form.rpcs3_path())
+            match self.form.system {
+                System::Mac => Ok(()),
+                System::Windows => validate_rpcs3_path(&self.form.rpcs3_path()),
             }
         }
         /// Empty input is now **explicitly valid** — it means "skip the
@@ -673,27 +759,17 @@ pub fn run_wizard_blocking(
                     System::Mac => Some(self.form.rpcs3_path()),
                     System::Windows => self.form.rpcs3_path().parent().map(Path::to_path_buf),
                 };
+                self.game_check = Some(dir.as_ref().map_or(SupportedGameCheck::NoGames, |dir| {
+                    check_supported_game(dir, ConfigLayout::HOST)
+                }));
                 self.firmware = dir.map(|dir| firmware::check(&dir, ConfigLayout::HOST));
-                #[cfg(target_os = "macos")]
-                {
-                    // The mac input is the RPCS3 data/config root itself.
-                    self.game_check = Some(check_supported_game(&self.form.rpcs3_path()));
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    let exe = self.form.rpcs3_path();
-                    self.game_check = Some(match exe.parent() {
-                        Some(dir) => check_supported_game(dir),
-                        None => SupportedGameCheck::NoGames,
-                    });
-                }
             }
             self.game_check
         }
     }
 
     #[cfg(target_os = "macos")]
-    let rpcs3_guess = default_rpcs3_config_dir_guess();
+    let rpcs3_guess = crate::paths::mac_rpcs3_dir();
     #[cfg(not(target_os = "macos"))]
     let rpcs3_guess = default_rpcs3_path_guess();
     let form = WizardForm::new(
@@ -890,11 +966,7 @@ pub fn run_wizard_blocking(
         ui.add_space(8.0);
         subhead(ui, "FIRST LAUNCH, ABOUT 30 SECONDS");
         ui.add_space(28.0);
-        body(
-            ui,
-            "We need your RPCS3 install path. A Skylanders firmware pack is optional - \
-             you can start empty and use in-game creation (Imaginators).",
-        );
+        body(ui, welcome_text(s.form.system));
         ui.add_space(48.0);
         ui.horizontal(|ui| {
             if primary_button(ui, true, "NEXT").clicked() {
@@ -967,47 +1039,32 @@ pub fn run_wizard_blocking(
         heading(ui, "STEP 1 OF 3");
         subhead(ui, "RPCS3");
         ui.add_space(24.0);
-        #[cfg(target_os = "macos")]
-        body(
-            ui,
-            "Path to your existing RPCS3 data folder (the one with config/games.yml \
-             and dev_flash):",
-        );
-        #[cfg(not(target_os = "macos"))]
-        body(ui, "Path to your existing RPCS3 (rpcs3.exe):");
+        let [ask, note] = rpcs3_intro(s.form.system);
+        body(ui, ask);
         ui.add_space(6.0);
-        body(
-            ui,
-            "We use your install only to find your firmware and games. Portal \
-             control runs a bundled, patched RPCS3 that ships with this app - \
-             you don't need to set that up.",
-        );
+        body(ui, note);
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            styled_input(ui, &mut s.form.rpcs3_input, 620.0);
-            ui.add_space(8.0);
-            if ghost_button(ui, "BROWSE").clicked() {
-                #[cfg(target_os = "macos")]
-                let picked = rfd::FileDialog::new()
-                    .set_title("Select your RPCS3 data folder")
-                    .pick_folder();
-                #[cfg(not(target_os = "macos"))]
-                let picked = rfd::FileDialog::new()
-                    .add_filter("rpcs3.exe", &["exe"])
-                    .set_title("Select rpcs3.exe")
-                    .pick_file();
-                if let Some(p) = picked {
-                    s.form.rpcs3_input = p.display().to_string();
+        match s.form.system {
+            System::Mac => status_line(ui, &mac_folder_line(&s.form.rpcs3_path())),
+            System::Windows => {
+                ui.horizontal(|ui| {
+                    styled_input(ui, &mut s.form.rpcs3_input, 620.0);
+                    ui.add_space(8.0);
+                    if ghost_button(ui, "BROWSE").clicked()
+                        && let Some(p) = rfd::FileDialog::new()
+                            .add_filter("rpcs3.exe", &["exe"])
+                            .set_title("Select rpcs3.exe")
+                            .pick_file()
+                    {
+                        s.form.rpcs3_input = p.display().to_string();
+                    }
+                });
+                ui.add_space(12.0);
+                match s.rpcs3_valid() {
+                    Ok(()) => status_ok(ui, "rpcs3.exe found."),
+                    Err(e) => status_err(ui, &e.to_string()),
                 }
             }
-        });
-        ui.add_space(12.0);
-        match s.rpcs3_valid() {
-            #[cfg(target_os = "macos")]
-            Ok(()) => status_ok(ui, "RPCS3 data folder found."),
-            #[cfg(not(target_os = "macos"))]
-            Ok(()) => status_ok(ui, "rpcs3.exe found."),
-            Err(e) => status_err(ui, &e.to_string()),
         }
         // The binary alone isn't enough — check the install actually has a
         // recognized Skylanders game. Advisory only (NEXT stays enabled): the
@@ -1015,45 +1072,8 @@ pub fn run_wizard_blocking(
         // asks for logs rather than trapping the user.
         if let Some(check) = s.supported_game() {
             ui.add_space(6.0);
-            match check {
-                SupportedGameCheck::Recognized(n) => status_ok(
-                    ui,
-                    &format!(
-                        "Found {n} supported Skylanders game{} in your library.",
-                        if n == 1 { "" } else { "s" }
-                    ),
-                ),
-                SupportedGameCheck::NoneRecognized(total) => {
-                    status_err(
-                        ui,
-                        &format!(
-                            "Found {total} game{} in your RPCS3 library, but none are recognized \
-                             Skylanders titles — the app likely won't work here.",
-                            if total == 1 { "" } else { "s" }
-                        ),
-                    );
-                    #[cfg(target_os = "macos")]
-                    status_info(
-                        ui,
-                        "If you DO have a Skylanders game installed (especially a non-US edition), \
-                         this is likely a gap on our end — please report it with your logs \
-                         (~/Library/Application Support/skylander-portal-controller/logs/) at \
-                         github.com/chotchki/skylander-portal-controller/issues so we can add it.",
-                    );
-                    #[cfg(not(target_os = "macos"))]
-                    status_info(
-                        ui,
-                        "If you DO have a Skylanders game installed (especially a non-US edition), \
-                         this is likely a gap on our end — please report it with your logs \
-                         (%APPDATA%\\skylander-portal-controller\\logs\\) at \
-                         github.com/chotchki/skylander-portal-controller/issues so we can add it.",
-                    );
-                }
-                SupportedGameCheck::NoGames => status_info(
-                    ui,
-                    "No PS3 games found in your RPCS3 library yet — boot a Skylanders game in \
-                     RPCS3 once so it's added, then continue.",
-                ),
+            for line in game_lines(s.form.system, check) {
+                status_line(ui, &line);
             }
         }
         if s.rpcs3_valid().is_ok()
@@ -1285,7 +1305,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            check_supported_game(d.path()),
+            check_supported_game(d.path(), ConfigLayout::Windows),
             SupportedGameCheck::Recognized(1)
         );
     }
@@ -1302,7 +1322,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            check_supported_game(d.path()),
+            check_supported_game(d.path(), ConfigLayout::Windows),
             SupportedGameCheck::NoneRecognized(2)
         );
     }
@@ -1311,7 +1331,116 @@ mod tests {
     fn supported_game_no_library() {
         // No config/games.yml at all → empty library.
         let d = tempdir().unwrap();
-        assert_eq!(check_supported_game(d.path()), SupportedGameCheck::NoGames);
+        for layout in [ConfigLayout::Windows, ConfigLayout::Unix] {
+            assert_eq!(
+                check_supported_game(d.path(), layout),
+                SupportedGameCheck::NoGames
+            );
+        }
+    }
+
+    // ---- The Mac page (openspec BB.3) -------------------------------------
+
+    fn games_at(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    // A Mac's emulator reads `games.yml` at the root and nowhere else.
+    #[test]
+    fn a_mac_counts_the_root_games_yml_only() {
+        let root = tempdir().unwrap();
+        games_at(&root.path().join("games.yml"), "BLUS30968: /g/giants\n");
+        let nested = tempdir().unwrap();
+        games_at(
+            &nested.path().join("config/games.yml"),
+            "BLUS30968: /g/giants\n",
+        );
+        assert_eq!(
+            check_supported_game(root.path(), ConfigLayout::Unix),
+            SupportedGameCheck::Recognized(1)
+        );
+        assert_eq!(
+            check_supported_game(nested.path(), ConfigLayout::Unix),
+            SupportedGameCheck::NoGames
+        );
+    }
+
+    // Windows reads `config/`; a root file counts only while there is none.
+    #[test]
+    fn windows_counts_config_games_yml_ahead_of_a_root_one() {
+        let d = tempdir().unwrap();
+        games_at(&d.path().join("games.yml"), "BLUS30968: /g/giants\n");
+        assert_eq!(
+            check_supported_game(d.path(), ConfigLayout::Windows),
+            SupportedGameCheck::Recognized(1)
+        );
+        games_at(&d.path().join("config/games.yml"), "NOPE00000: /g/x\n");
+        assert_eq!(
+            check_supported_game(d.path(), ConfigLayout::Windows),
+            SupportedGameCheck::NoneRecognized(1)
+        );
+    }
+
+    /// Everything the RPCS3 and first pages can say on `system`.
+    fn every_line(system: System) -> Vec<String> {
+        let here = tempdir().unwrap();
+        let mut all = vec![welcome_text(system).to_string()];
+        all.extend(rpcs3_intro(system).map(String::from));
+        if system == System::Mac {
+            all.push(mac_folder_line(Path::new("/Users/k/rpcs3")).1);
+            all.push(
+                mac_folder_line(here.path())
+                    .1
+                    .replace(&here.path().display().to_string(), ""),
+            );
+        }
+        for check in [
+            SupportedGameCheck::Recognized(1),
+            SupportedGameCheck::NoneRecognized(2),
+            SupportedGameCheck::NoGames,
+        ] {
+            all.extend(game_lines(system, check).into_iter().map(|l| l.1));
+        }
+        for found in [
+            Firmware::Installed(Some("4.89".into())),
+            Firmware::Installed(None),
+            Firmware::Missing,
+            Firmware::Unknown("why".into()),
+        ] {
+            all.push(firmware_line(&found).1);
+        }
+        all
+    }
+
+    #[test]
+    fn the_mac_pages_name_no_path_a_mac_doesnt_have() {
+        for line in every_line(System::Mac) {
+            for windows_only in ["\\", "config/", "rpcs3.exe", "%APPDATA%", "install path"] {
+                assert!(!line.contains(windows_only), "{windows_only:?} in {line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_windows_pages_name_no_mac_path() {
+        for line in every_line(System::Windows) {
+            for mac_only in ["~/", "Library/", "on a Mac", "config/games.yml"] {
+                assert!(!line.contains(mac_only), "{mac_only:?} in {line:?}");
+            }
+        }
+    }
+
+    // Whatever folder was saved, a Mac's setup saves the emulator's.
+    #[test]
+    fn a_mac_reconfigure_saves_the_emulators_folder() {
+        let d = tempdir().unwrap();
+        let mut saved = lived_in(System::Mac, d.path());
+        saved.config_dir = d.path().join("once-picked");
+        let form = WizardForm::new(System::Mac, Some(&saved), Some("the-one".into()), None);
+        let again = form.finish(d.path());
+        assert_eq!(again.config_dir, PathBuf::from("the-one"));
+        assert_eq!(again.hmac_key, saved.hmac_key);
     }
 
     #[test]
@@ -1471,48 +1600,6 @@ mod tests {
         );
     }
 
-    // The mac data-dir validator: exists + is_dir passes; a file or a missing
-    // path is rejected (mirrors `validate_firmware_pack`'s shape).
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn config_dir_validator_accepts_dir_rejects_file_and_missing() {
-        let d = tempdir().unwrap();
-        assert_eq!(validate_rpcs3_config_dir(d.path()), Ok(()));
-
-        let file = d.path().join("a-file");
-        std::fs::write(&file, b"x").unwrap();
-        assert_eq!(
-            validate_rpcs3_config_dir(&file),
-            Err(ValidationError::ExpectedDirectory)
-        );
-
-        let missing = d.path().join("nope");
-        assert_eq!(
-            validate_rpcs3_config_dir(&missing),
-            Err(ValidationError::NotFound)
-        );
-    }
-
-    // The mac default-guess probes real filesystem candidates and may return
-    // Some or None depending on the host — just exercise it (no panic).
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn config_dir_guess_returns_option() {
-        let _ = default_rpcs3_config_dir_guess();
-    }
-
-    #[test]
-    fn missing_firmware_says_what_to_do() {
-        let (tone, text) = firmware_line(&Firmware::Missing);
-        assert_eq!(tone, Tone::Warn);
-        assert!(text.contains("File, Install Firmware"), "{text}");
-        let (tone, text) = firmware_line(&Firmware::Installed(Some("4.89".into())));
-        assert_eq!(
-            (tone, text.as_str()),
-            (Tone::Ok, "PS3 firmware 4.89 found.")
-        );
-    }
-
     // ---- Running setup again (openspec BB.6) -------------------------------
 
     /// A config as a full setup leaves it, then edited by everything setup
@@ -1540,10 +1627,14 @@ mod tests {
     /// Setup run again with nothing changed: guesses that differ from what is
     /// saved, so one leaking into the form shows.
     fn rerun(system: System, saved: &PersistedConfig) -> WizardForm {
+        let found = match system {
+            System::Mac => saved.config_dir.clone(),
+            System::Windows => PathBuf::from("guessed/rpcs3.exe"),
+        };
         WizardForm::new(
             system,
             Some(saved),
-            Some(PathBuf::from("guessed/rpcs3.exe")),
+            Some(found),
             Some(PathBuf::from("guessed-pack")),
         )
     }

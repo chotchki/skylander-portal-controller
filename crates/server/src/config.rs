@@ -465,22 +465,12 @@ fn migrate_install_paths(
     (rpcs3_exe, DriverKind::Ipc, config_dir)
 }
 
-/// (macOS) RPCS3's conventional config/data root:
-/// `~/Library/Application Support/rpcs3/` (holds `games.yml` + installed
-/// firmware). Only the fallback for a config with an empty `config_dir`.
-#[cfg_attr(feature = "dev-tools", allow(dead_code))]
-fn default_macos_rpcs3_config_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join("Library/Application Support/rpcs3"))
-        .unwrap_or_default()
-}
-
 /// (macOS) The twin of [`migrate_install_paths`]. In order:
 ///
 /// 1. demo chosen in setup (`demo_chosen`), or `force_mock`
 ///    (`SKYLANDER_PORTAL_DRIVER=mock`): Mock;
 /// 2. else the bundled emulator if there is one: IPC, keeping the persisted
-///    `config_dir` (the macOS default when empty);
+///    `config_dir` ([`mac_rpcs3_dir`](crate::paths::mac_rpcs3_dir) when empty);
 /// 3. else Mock, so a build without the emulator still boots.
 ///
 /// The persisted `driver_kind` is deliberately NOT read: mock-only releases
@@ -498,7 +488,7 @@ fn migrate_install_paths_macos(
         return (PathBuf::new(), DriverKind::Mock, PathBuf::new());
     }
     let config_dir = if persisted.config_dir.as_os_str().is_empty() {
-        default_macos_rpcs3_config_dir()
+        crate::paths::mac_rpcs3_dir().unwrap_or_default()
     } else {
         persisted.config_dir.clone()
     };
@@ -673,7 +663,7 @@ mod tests {
                 (
                     bundled.clone(),
                     DriverKind::Ipc,
-                    default_macos_rpcs3_config_dir()
+                    crate::paths::mac_rpcs3_dir().unwrap()
                 )
             );
         }

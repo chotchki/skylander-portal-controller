@@ -40,9 +40,15 @@ pub fn read_games_yml(rpcs3_install_dir: &Path) -> Result<HashMap<String, PathBu
     let root = rpcs3_install_dir.join("games.yml");
     let legacy = rpcs3_install_dir.join("config").join("games.yml");
     let path = if root.is_file() { root } else { legacy };
-    let body = std::fs::read_to_string(&path)
+    read_games_yml_at(&path, rpcs3_install_dir)
+}
+
+/// [`read_games_yml`] for a caller that knows which file, relative game
+/// folders anchored to `base`.
+pub fn read_games_yml_at(path: &Path, base: &Path) -> Result<HashMap<String, PathBuf>> {
+    let body = std::fs::read_to_string(path)
         .with_context(|| format!("read games.yml at {}", path.display()))?;
-    Ok(anchor_relative(parse(&body), rpcs3_install_dir))
+    Ok(anchor_relative(parse(&body), base))
 }
 
 /// Anchor any RELATIVE game directory to `base` (the RPCS3 config-dir root that
