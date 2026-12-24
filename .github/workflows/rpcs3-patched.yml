@@ -78,14 +78,15 @@ jobs:
           n="$(ls "$GITHUB_WORKSPACE"/rpcs3-patches/0*.patch | wc -l | tr -d ' ')"
           changed="$(git diff --name-only "HEAD~$n" HEAD | LC_ALL=C sort | tr '\n' ' ')"
           echo "changed since pin ($n patch(es)): $changed"
-          # Allowlist of every file the P1-P8 series may touch, LC_ALL=C-sorted
+          # Allowlist of every file the P1-P11 series may touch, LC_ALL=C-sorted
           # (P8 adds rpcs3/Emu/CMakeLists.txt, which sorts before Cell/ only in C
           # locale — pin the sort so this comparison is deterministic). Seams:
           # P1 Skylander.{cpp,h}; P2/P7 gs_frame.cpp; P3 lv2_socket_native.cpp;
           # P5 sys_usbd.{cpp,h}; P6 pad_thread.cpp + pad_types.h; P8 Emu/CMakeLists.txt
-          # + metal_layer.h + surface_publish.mm + swapchain_macos.hpp. Guards against
+          # + metal_layer.h + surface_publish.mm + swapchain_macos.hpp; P9
+          # SPULLVMRecompiler.cpp; P10/P11 stay in Skylander.cpp. Guards against
           # a patch sprawling beyond its intended seam.
-          expected="rpcs3/Emu/CMakeLists.txt rpcs3/Emu/Cell/lv2/sys_net/lv2_socket_native.cpp rpcs3/Emu/Cell/lv2/sys_usbd.cpp rpcs3/Emu/Cell/lv2/sys_usbd.h rpcs3/Emu/Io/Skylander.cpp rpcs3/Emu/Io/Skylander.h rpcs3/Emu/Io/pad_types.h rpcs3/Emu/RSX/VK/vkutils/metal_layer.h rpcs3/Emu/RSX/VK/vkutils/surface_publish.mm rpcs3/Emu/RSX/VK/vkutils/swapchain_macos.hpp rpcs3/Input/pad_thread.cpp rpcs3/rpcs3qt/gs_frame.cpp "
+          expected="rpcs3/Emu/CMakeLists.txt rpcs3/Emu/Cell/SPULLVMRecompiler.cpp rpcs3/Emu/Cell/lv2/sys_net/lv2_socket_native.cpp rpcs3/Emu/Cell/lv2/sys_usbd.cpp rpcs3/Emu/Cell/lv2/sys_usbd.h rpcs3/Emu/Io/Skylander.cpp rpcs3/Emu/Io/Skylander.h rpcs3/Emu/Io/pad_types.h rpcs3/Emu/RSX/VK/vkutils/metal_layer.h rpcs3/Emu/RSX/VK/vkutils/surface_publish.mm rpcs3/Emu/RSX/VK/vkutils/swapchain_macos.hpp rpcs3/Input/pad_thread.cpp rpcs3/rpcs3qt/gs_frame.cpp "
           [ "$changed" = "$expected" ] || { echo "::error::unexpected patched file set"; exit 1; }
           echo "✅ series applies cleanly and touches only the expected files"
 
@@ -247,7 +248,7 @@ jobs:
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --repo $env:GITHUB_REPOSITORY --prerelease `
-              --title "Patched RPCS3 — $pin + P1-P8 IPC/surface patches" `
+              --title "Patched RPCS3 — $pin + P1-P11 patches" `
               --notes "Patched RPCS3 dependency artifact for the Skylander Portal Controller (GPL-2.0; full source in this repo, see rpcs3-patches/). Bundled by release.yml; users still supply firmware + games via their own RPCS3 install. SHA-256: $sha"
             # Tolerate a create race with the macOS lane (both target this tag in one
             # full_build dispatch): if our create lost, the release now exists → continue.
@@ -307,7 +308,7 @@ jobs:
         run: tools/test-check-macos-bundle.sh
 
       - name: Build patched RPCS3 (.ci-local/build-mac.sh)
-        # Applies P1-P8, installs brew deps, builds, macdeployqt, the U.2.4 relocate
+        # Applies P1-P11, installs brew deps, builds, macdeployqt, the U.2.4 relocate
         # pass → self-contained rpcs3.app, ad-hoc signed. ~1-2h cold, minutes warm.
         timeout-minutes: 150
         run: .ci-local/build-mac.sh
@@ -359,7 +360,7 @@ jobs:
           echo "publishing $tag (${mb} MB, sha256=$sha)"
           if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --prerelease \
-              --title "Patched RPCS3 — $pin + P1-P8 IPC/surface patches" \
+              --title "Patched RPCS3 — $pin + P1-P11 patches" \
               --notes "Patched RPCS3 dependency artifact for the Skylander Portal Controller (GPL-2.0; full source in this repo, see rpcs3-patches/). Bundled by release.yml; users supply firmware + games via their own RPCS3 install. The macOS arm64 build is self-contained + ad-hoc-signed; release.yml re-signs the nested bundle with the Developer ID and notarizes." \
               || gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1   # tolerate a create race with the Windows lane
           fi

@@ -153,6 +153,19 @@ mod tests {
     }
 
     #[test]
+    fn event_rpcs3_folder_changed_roundtrip() {
+        for missing in [true, false] {
+            let evt = Event::Rpcs3FolderChanged { missing };
+            let j = serde_json::to_string(&evt).unwrap();
+            assert!(j.contains(r#""kind":"rpcs3_folder_changed""#));
+            match serde_json::from_str(&j).unwrap() {
+                Event::Rpcs3FolderChanged { missing: m } => assert_eq!(m, missing),
+                _ => panic!("not a rpcs3_folder_changed event"),
+            }
+        }
+    }
+
+    #[test]
     fn event_snapshot_roundtrip() {
         let snap = Event::PortalSnapshot {
             slots: std::array::from_fn(|i| {

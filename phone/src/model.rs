@@ -227,6 +227,11 @@ pub enum Event {
         #[serde(default)]
         message: String,
     },
+    /// Whether the server's RPCS3 folder is missing. Standing state, so it can
+    /// come twice; the server never sends the path.
+    Rpcs3FolderChanged {
+        missing: bool,
+    },
     /// RPCS3's settings GUI opened (`open: true`) or closed (`open: false`) on
     /// the TV for per-game config (PLAN 16.9.3). While open, the portal is
     /// unavailable; the phone shows a "configuring on the TV…" overlay and

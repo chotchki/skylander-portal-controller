@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the harness emulator (dev-only, openspec AZ) on the Mac: RPCS3 at the product's
-# pin, P1-P8, then the harness series, built by .ci-local/build-mac.sh in a clone OUTSIDE
+# pin, the product series, then the harness series, built by .ci-local/build-mac.sh in a clone OUTSIDE
 # this repository and installed where HARNESS_EXE points. A second binary beside the
 # product's: nothing here reaches a product build, CI lane or release.
 #
@@ -124,7 +124,7 @@ changes="$(git -C "$co" status --porcelain --untracked-files=normal --ignore-sub
   die "$co has uncommitted changes; the harness builds only what the two series make:
 $(head -5 <<<"$changes")"
 
-# True when the commits on the pin are P1-P8 then the harness series, by patch-id. The
+# True when the commits on the pin are the product series then the harness one, by patch-id. The
 # apply scripts' line-ending commits are passed over only when they change nothing else.
 carries_both() {
   local c p got="" want=""

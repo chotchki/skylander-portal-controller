@@ -17,11 +17,14 @@ rpcs3-patches/
   0006-P6-…-BUTTON_PRESS.patch        P6 — inject gamepad buttons over IPC (Skylander.cpp + pad_thread)
   0007-P7-…-WINDOW_SET.patch          P7 — tile the game window over IPC (gs_frame.cpp + Skylander.cpp)
   0008-P8-…-SURFACE.patch             P8 — macOS surface-embed: publish CAMetalLayer via CAContext (CALayerHost)
+  0009-P9-…-gatewa….patch             P9 — ARM64: the SPU dispatcher stubs may return (SPULLVMRecompiler.cpp)
+  0010-P10-…-renderer-is-bui….patch   P10 — STATE answers frames=0 until the renderer is built (Skylander.cpp)
+  0011-P11-…-RPCS3-froze.patch        P11 — STATE answers frozen for a frozen game (Skylander.cpp)
   apply.sh                            apply the series onto a checkout (git am --3way)
-  harness/                            dev-only series on top of P1-P8 and its build, never shipped (below)
+  harness/                            dev-only series on top of the product series and its build, never shipped (below)
   README.md                           this file
 ```
-(The two local SPU-LLVM Giga crash fixes that used to sit between P3 and P4 were merged upstream as RPCS3 #18935 and dropped on the 2026-06-25 pin bump to `09d602fd5` — the series is now a clean P1-P8.)
+(The two local SPU-LLVM Giga crash fixes that used to sit between P3 and P4 were merged upstream as RPCS3 #18935 and dropped on the 2026-06-25 pin bump to `09d602fd5`, which left a clean P1-P8; P9 to P11 came on 2026-12-23.)
 
 The submodule **always points at a pristine upstream commit** — it is never
 modified in place. The patches live here, in our repo, where the diff is
@@ -31,8 +34,10 @@ builds on 0001 (P1)** — it extends P1's AF_UNIX listener in the same `Skylande
 with a portal-event push feed — and **0005 (P5) builds on 0001 (P1)** too, adding a
 `RECONNECT` command beside it (plus a small additive `sys_usbd` helper). **P3 is
 independent** — a `sys_net` errno tweak unrelated to the portal device or window.
+**P9 is independent too** (one file, nothing of ours in it); **P10 and P11 are
+fixes to P1's own `sky_state_line`**, in that order.
 
-The P-patches are the entire *controller* footprint on RPCS3 — all shallow +
+The P-patches are the entire footprint on RPCS3 — all shallow +
 additive on rarely-churning seams (the patch-depth thesis in the decision doc).
 What each does:
 
@@ -87,6 +92,23 @@ What each does:
   one clean resample on the launcher). The `SURFACE` IPC reply carries the contextId +
   the surface size. macOS-only; inert elsewhere. Loopback-tested (`SURFACE` round-trip)
   + live-validated on an M3 Max (Skylanders Giants composites in the launcher pane).
+- **P9** (OpenSpec AY.90) — a workaround for an upstream fault, NOT ours: since
+  [`cd6dc03ea`](https://github.com/RPCS3/rpcs3/pull/20231) the ARM64 frame pass puts
+  `brk 0x99` behind the calls to `spu_dispatch` and `spu_dispatcher`, and both can
+  return, so every Mac boot of Giants died with `SIGTRAP` on an SPU thread. One
+  line in `SPULLVMRecompiler.cpp` lists both as calls that may return; all of it is
+  inside `ARCH_ARM64` (x86-64 preprocesses to the same code). Issue #20216 is not
+  this and isn't ruled out. **Drop it when upstream mends the trap.** No test but a
+  boot.
+- **P10** (AY.91) — `STATE` and the heartbeat read the renderer's flip counter from
+  `starting` on only: `g_fxo` flags the renderer present before constructing it, over
+  `0xCC`-filled memory, and the status is still `ready`. Same wire format. Changes the
+  Windows build too. Its test is live only
+  ([`live_state_boot.rs`](../crates/rpcs3-control/tests/live_state_boot.rs)).
+- **P11** (AY.93) — `STATE` answers `frozen` for a game RPCS3 froze on a fatal error;
+  `Emu.GetStatus()` folds that into `paused`, so the server's recovery never
+  started. Every other status reads as before. Its server and fake tests run in CI;
+  a real frozen game hasn't been seen (AY.94).
 
 ## The pin
 
@@ -114,15 +136,15 @@ needs).
 
 ```bash
 git submodule update --init --recursive vendor/rpcs3   # full build needs 3rdparty
-rpcs3-patches/apply.sh                                  # → normalization + 8 commits on the pin
+rpcs3-patches/apply.sh                                  # → normalization + 11 commits on the pin
 # Windows: build per docs/dev/rpcs3-fork-htpc-bringup.md (sln + msbuild Release|x64)
 # macOS:   ./.ci-local/build-mac.sh  (applies the series itself when it isn't there)
 ```
 
 The two recipes: [the HTPC doc](../docs/dev/rpcs3-fork-htpc-bringup.md) and
 [the Mac doc](../docs/dev/macos-rpcs3-build.md) ([`build-mac.sh`](../.ci-local/build-mac.sh)).
-The apply script uses `git am --3way`, so a clean tree ends NINE commits ahead
-of the pin: the normalization, then P1 to P8. To undo and return to pristine:
+The apply script uses `git am --3way`, so a clean tree ends TWELVE commits ahead
+of the pin: the normalization, then P1 to P11. To undo and return to pristine:
 `git submodule update vendor/rpcs3` (or `git am --abort` first if an apply is in
 progress).
 
@@ -181,6 +203,12 @@ Then, before settling on `NEW`:
   creator (`rpcs3qt/skylander_dialog.cpp`): this window brought a whole upstream
   portal server.
 
+**P9 to P11 at the next bump.** DROP P9 if upstream has mended
+`cd6dc03ea`'s ARM64 trap (boot the Mac build without it to know). FOLD P10 and
+P11 into P1: both edit a function P1 adds, so they're fixups of P1
+(`git commit --fixup` against it, then the autosquash line of step 3). The tree that
+was booted is the eleven as they stand, so they weren't folded when they landed.
+
 **2. Replay the series.** Use [`apply.sh`](apply.sh), never a bare `git am` (see
 [the CRLF base commit](#the-crlf-base-commit)).
 
@@ -224,11 +252,11 @@ A change moves the fake and the driver in the same commit, then
 `cargo test -p skylander-rpcs3-control`. This bump changed nothing on the wire
 (one new source of `ERR portal_full`).
 
-**6. Re-export, from the NORMALIZATION commit** (`HEAD~8` after a full apply).
-Exporting from `$NEW` emits it as a ninth patch.
+**6. Re-export, from the NORMALIZATION commit** (`HEAD~<patches>` after a full
+apply). Exporting from `$NEW` emits it as one patch more.
 
 ```bash
-BASE=$(git rev-parse HEAD~8)
+BASE=$(git rev-parse "HEAD~$(ls "$REPO"/rpcs3-patches/0*.patch | wc -l | tr -d ' ')")  # count BEFORE the rm below
 rm "$REPO"/rpcs3-patches/0*.patch
 git format-patch "$BASE..HEAD" -o "$REPO"/rpcs3-patches/
 grep -c $'\r' "$REPO"/rpcs3-patches/0*.patch    # every count 0
@@ -263,8 +291,8 @@ Then prove it from nothing: a fresh clone of the branch,
   `SKIP_RPCS3_TEST` had to be copied by eye.
 
 **9. The harness series: rebase it too, or say it is parked.** It sits on top of
-P8 ([below](#the-harness-series-dev-only-openspec-az)); apply with
-[`harness/apply.sh`](harness/apply.sh) on a scratch clone that has P1-P8, build
+the last product patch ([below](#the-harness-series-dev-only-openspec-az)); apply with
+[`harness/apply.sh`](harness/apply.sh) on a scratch clone that has the product series, build
 with [`harness/build.sh`](harness/build.sh) (it reads the pin from the gitlink),
 re-export as that section says. This bump rebased nothing there: the series was
 written on `717274790b`.
@@ -305,6 +333,10 @@ clone) and diff the two reports. It rewrites the catalogue from the pack too, so
 
 Each as: what you see / why / what to do.
 
+- **The Mac build passes every check and dies at boot** (`SIGTRAP`, SPU thread,
+  `brk 0x99` in the `.ips`). / Upstream's `cd6dc03ea`, see P9 above. / Boot a game
+  before calling a pin good: `--version`, the fake server and the bundle check
+  can't see it.
 - **The old pin isn't an ancestor of upstream's head** (the literal
   `OLD..NEW` count says 1338 where the window is 754). / Upstream REWROTE
   `master` from `62d32ab45` (2026-06-06) up; only `origin/master-snapshot` still
@@ -371,8 +403,8 @@ Each as: what you see / why / what to do.
   in `JITLLVM.cpp`). / The env block is a COPY of upstream's and rots. / Step 8;
   the guard step now fails in seconds (run by hand at this bump, it failed on the
   three stale pins).
-- **`git am` says "does not apply" on P8**, or the re-export has nine patches. /
-  One upstream file is CRLF. / Use the apply script, export from the
+- **`git am` says "does not apply" on P8**, or the re-export has one patch
+  too many. / One upstream file is CRLF. / Use the apply script, export from the
   normalization commit ([below](#the-crlf-base-commit)).
 - **A push during the gated build kills it.** / The workflow's `concurrency`
   cancels in-progress runs, and any push touching its paths (ANYTHING under
@@ -399,13 +431,13 @@ is stored CRLF. `git am` strips CR from a patch body before applying (that is
 context and P8 fails with "patch does not apply" on a pristine checkout. [`apply.sh`](apply.sh)
 fixes this the only way that is stable across Windows git-bash and Unix: it normalizes
 BOTH sides to LF unconditionally, landing the source normalization in one commit
-*below* the eight patch commits. LF compiles identically, and CI's
+*below* the patch commits. LF compiles identically, and CI's
 `HEAD~<#patches>` expected-files check is unaffected because the normalization sits
 under that window.
 
 The corollary, and the thing to remember when re-exporting: **the series is generated
 against that normalization commit, not against the bare pin.** `git format-patch $PIN`
-would emit nine patches. Use `HEAD~8`.
+would emit one patch more. Use `HEAD~<patches>` (step 6).
 
 (Before the 2026-09-20 bump the committed patch files still carried CRLF themselves,
 so every local [`apply.sh`](apply.sh) run rewrote them in place and left `rpcs3-patches/` dirty.
@@ -422,7 +454,9 @@ patch shallow). Two layers pin both sides of the IPC contract:
   `IpcPortalDriver` against an in-process fake P1 server).
 - **Real emulator (HTPC, `#[ignore]`d):** [`crates/rpcs3-control/tests/live_ipc.rs`](../crates/rpcs3-control/tests/live_ipc.rs)
   drives the patched binary over the socket (listener up, `g_skyportal`
-  load/clear, STATE frame counter advancing, window handle published).
+  load/clear, STATE frame counter advancing, window handle published) and
+  [`live_state_boot.rs`](../crates/rpcs3-control/tests/live_state_boot.rs) polls
+  `STATE` from the socket's first accept through a boot (P10).
 
 **If a patch changes wire behaviour, update the fake server in [`ipc_loopback.rs`](../crates/rpcs3-control/tests/ipc_loopback.rs)
 to match** — it doubles as the executable spec the live binary must satisfy.
@@ -435,7 +469,7 @@ project's "no silent caps" rule rather than faking coverage.
 
 ## The harness series (dev-only, OpenSpec AZ)
 
-[`harness/`](harness/) is a second series that goes ON TOP of P1-P8: verbs a test uses to hold the emulator still, look at its screen and feed it input. **[`docs/dev/emu-harness.md`](../docs/dev/emu-harness.md) owns the harness** (the verbs, the CLI, a first run, the hazards); this section is the series itself. It never ships: everything that builds a product emulator ([`apply.sh`](apply.sh), [`rpcs3-patched.yml`](../.github/workflows/rpcs3-patched.yml), [`build-mac.sh`](../.ci-local/build-mac.sh)) globs the top-level `0*.patch` only, and [`release.yml`](../.github/workflows/release.yml) applies nothing, it downloads what that workflow published.
+[`harness/`](harness/) is a second series that goes ON TOP of the product series: verbs a test uses to hold the emulator still, look at its screen and feed it input. **[`docs/dev/emu-harness.md`](../docs/dev/emu-harness.md) owns the harness** (the verbs, the CLI, a first run, the hazards); this section is the series itself. It never ships: everything that builds a product emulator ([`apply.sh`](apply.sh), [`rpcs3-patched.yml`](../.github/workflows/rpcs3-patched.yml), [`build-mac.sh`](../.ci-local/build-mac.sh)) globs the top-level `0*.patch` only, and [`release.yml`](../.github/workflows/release.yml) applies nothing, it downloads what that workflow published.
 
 - **H1** ([`0001`](harness/0001-H1-dev-only-capture-and-control-verbs-over-the-P1-so.patch)): `PAUSE_AT`, `RESUME`, `SCREENSHOT`, `SAVESTATE`, `RSXCAP` on P1's socket (2.0's O3 reworked), behind `SKYLANDER_HARNESS=1`.
 - **H2** ([`0002`](harness/0002-H2-dev-only-frame-locked-pads-over-the-P1-socket-SKY.patch)): `PAD`, `PAD_CLEAR`, `PAD_STATE` on pads 0 and 1 (2.0's O4 reworked), same gate.
@@ -443,11 +477,11 @@ project's "no silent caps" rule rather than faking coverage.
 - **Apply order** (the build script does this itself), on a clone outside the repo:
 
   ```bash
-  rpcs3-patches/apply.sh         ~/somewhere/rpcs3   # P1-P8
+  rpcs3-patches/apply.sh         ~/somewhere/rpcs3   # the product series
   rpcs3-patches/harness/apply.sh ~/somewhere/rpcs3   # H1, H2, H3
   ```
 
-  The harness script refuses a target inside any work tree of this repo (`vendor/rpcs3` included), and a HEAD that isn't P8 with P1-P7 under it (compared by patch-id, so an older series under the same subjects is refused too).
+  The harness script refuses a target inside any work tree of this repo (`vendor/rpcs3` included), and a HEAD that isn't the product series' last patch with the rest under it (compared by patch-id, so an older series under the same subjects is refused too).
 - **Where it is built:** on the Mac, in a clone outside the repo, never in `vendor/rpcs3` and by no CI lane, with [`harness/build.sh`](harness/build.sh):
 
   ```bash

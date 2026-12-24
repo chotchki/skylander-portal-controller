@@ -157,12 +157,7 @@ fn main() -> Result<()> {
     let (events_tx, _) = broadcast::channel::<skylander_core::Event>(64);
     let connected_clients = Arc::new(AtomicUsize::new(0));
     let launcher_status = Arc::new(std::sync::Mutex::new(
-        skylander_server::state::LauncherStatus {
-            // Drives the launcher's z-order strategy (PLAN 16.6.2.2): IPC = overlay
-            // above the game, never desktop-topmost; UIA = legacy topmost-fighting.
-            driver_is_ipc: matches!(cfg.driver_kind, crate::config::DriverKind::Ipc),
-            ..Default::default()
-        },
+        skylander_server::state::LauncherStatus::at_start(cfg.driver_kind, &cfg.config_dir),
     ));
 
     // --- Start the Axum server + driver worker on a dedicated thread. ---
@@ -278,6 +273,7 @@ fn main() -> Result<()> {
                 let driver_for_poller = driver.clone();
                 let driver_tx = spawn_driver_worker(
                     driver,
+                    driver_kind,
                     portal_for_task.clone(),
                     events_for_task.clone(),
                     profile_store.clone(),
@@ -387,10 +383,20 @@ fn main() -> Result<()> {
                     // which may differ from the exe's location for a patched binary.
                     let install_dir = Some(config_dir.clone());
                     match install_dir {
-                        Some(dir) => match skylander_rpcs3_control::games_yml::read_games_yml(&dir)
-                        {
+                        Some(dir) => match skylander_rpcs3_control::games_yml::read_games_yml(
+                            &dir,
+                            skylander_rpcs3_control::ConfigLayout::HOST,
+                        ) {
                             Ok(map) => {
-                                info!(entries = map.len(), "loaded RPCS3 games.yml");
+                                let path = skylander_rpcs3_control::games_yml::games_yml_path(
+                                    &dir,
+                                    skylander_rpcs3_control::ConfigLayout::HOST,
+                                );
+                                info!(
+                                    entries = map.len(),
+                                    path = %path.display(),
+                                    "loaded RPCS3 games.yml"
+                                );
                                 map
                             }
                             Err(e) => {

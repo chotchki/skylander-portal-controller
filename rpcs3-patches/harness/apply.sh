@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Apply the harness series (dev-only, openspec AZ) onto an RPCS3 clone that already
-# carries the product's P1-P8, as rpcs3-patches/apply.sh leaves it. Never part of a
+# carries the product's series, as rpcs3-patches/apply.sh leaves it. Never part of a
 # shipped build.
 #
 #   rpcs3-patches/harness/apply.sh <rpcs3-clone>
 #
 # The clone has to sit OUTSIDE every work tree of this repository (vendor/rpcs3 is inside
 # one), so the submodule stays on its pin and its build dir stays the product's. HEAD has
-# to be P8 with P1-P7 under it, compared by patch-id (a tree patched with an older series
+# to be the series' last patch with the rest under it, compared by patch-id (a tree patched with an older series
 # carries the same subjects). Upstream stores one touched file CRLF, so the touched files
 # are normalised to LF in one commit under the series, the product series' own trick
 # (rpcs3-patches/README.md, "The CRLF base commit"): a re-export runs `git format-patch`
@@ -70,7 +70,7 @@ for ((i = 0; i < np; i++)); do
   want="$(patch_id_of_file "${p_patches[$i]}")"
   got="$(patch_id_of_commit "HEAD~$back" 2>/dev/null || true)"
   if [[ -z "$want" || "$want" != "$got" ]]; then
-    die "HEAD of '$target' isn't P8 with P1-P7 under it: HEAD~$back doesn't match
+    die "HEAD of '$target' isn't the product series' $np patches: HEAD~$back doesn't match
        $(basename "${p_patches[$i]}").
        Apply the product series first: rpcs3-patches/apply.sh '$target'"
   fi
