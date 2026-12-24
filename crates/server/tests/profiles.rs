@@ -792,9 +792,10 @@ async fn a_device_that_registers_twice_keeps_one_seat() {
     assert_eq!(reg.all_ids().await.len(), 2);
 }
 
-/// A seat is what a device's requests act through only while a socket is on it.
+/// A device's requests act through its own seat, ghost or not (OpenSpec BC.30),
+/// and through no other.
 #[tokio::test]
-async fn only_a_live_seat_is_anybodys_caller() {
+async fn a_seat_is_its_own_devices_caller_ghost_or_not() {
     let reg = SessionRegistry::default();
     let device = DeviceId::random();
     assert_eq!(reg.seat_of(device).await, None);
@@ -805,6 +806,10 @@ async fn only_a_live_seat_is_anybodys_caller() {
     assert_eq!(reg.seat_of(device).await, Some(sid));
     assert_eq!(reg.seat_of(DeviceId::random()).await, None);
     reg.ghost(sid, Instant::now()).await;
+    assert_eq!(reg.seat_of(device).await, Some(sid));
+    assert_eq!(reg.seat_of(DeviceId::random()).await, None);
+    reg.expire_ghosts_older_than(Duration::ZERO, Instant::now())
+        .await;
     assert_eq!(reg.seat_of(device).await, None);
 }
 

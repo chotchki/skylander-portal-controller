@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use tower::ServiceExt;
 
 use super::test_requests::{paired_as, sit};
+use super::ws_handshake_tests::Phone;
 use super::*;
 use crate::library::Library;
 use crate::pairing::DeviceId;
@@ -468,18 +469,123 @@ async fn an_unlock_and_a_lock_touch_only_the_callers_own_seat() {
     assert_eq!(held(room.session).await.as_ref(), Some(&room.mine));
 }
 
-/// A paired phone with no socket on a seat (the harness's own client, or a
-/// phone whose seat is a ghost) is a locked session to every route, and keeps
-/// the answers an unknown session got.
+/// STATS, its edit and RESET on the room's own profile, a slot reset and a
+/// load: what a phone with no seat gets. The disk keeps what it held but for
+/// the locked folder's copy.
+async fn acts_as_nobody(room: &mut Room, what: &str) {
+    for route in 0..3 {
+        refused_everywhere(room, route, std::slice::from_ref(&room.mine)).await;
+    }
+    let body = format!(r#"{{"figure_id":"{ID}"}}"#);
+    let (status, _) = room
+        .send("POST", "/api/portal/slot/2/reset", &[], &body)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{what}");
+    // A load goes ahead as nobody's, from the locked folder.
+    let (status, said) = room
+        .send("POST", "/api/portal/slot/1/load", &[], &body)
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{what}: {said}");
+    let Ok(DriverJob::LoadFigure {
+        placed_by, path, ..
+    }) = room.jobs.try_recv()
+    else {
+        panic!("no load: {what}");
+    };
+    assert_eq!(placed_by, None, "{what}");
+    assert!(path.starts_with(room.working().join("_locked")), "{path:?}");
+}
+
+/// A paired phone that never sat down (the harness's own client) is a locked
+/// session to every route, and keeps the answers an unknown session got.
 #[tokio::test]
-async fn a_phone_with_no_live_seat_acts_for_no_profile() {
-    for ghost in [false, true] {
+async fn a_phone_with_no_seat_acts_for_no_profile() {
+    let mut room = Room::new().await;
+    room.device = DeviceId::random();
+    acts_as_nobody(&mut room, "no seat").await;
+    // The PIN is judged and nothing is bound.
+    let unlock = format!("/api/profiles/{}/unlock", room.theirs);
+    let (status, _) = room.send("POST", &unlock, &[], r#"{"pin":"2222"}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    let held = room.state.sessions.profile_of(room.session).await;
+    assert_eq!(held.as_ref(), Some(&room.mine));
+}
+
+/// The room's phone opens its socket and closes it again, leaving a ghost with
+/// `mine` unlocked.
+async fn drop_the_socket(room: &Room) {
+    let mut phone = Phone::come_back(&room.state, room.device, None);
+    phone.handshake().await;
+    phone.hang_up().await;
+    let seat = room.state.sessions.get(room.session).await.expect("a seat");
+    assert!(seat.is_ghost());
+    assert_eq!(seat.profile_id.as_ref(), Some(&room.mine));
+}
+
+/// Between a socket dropping and the phone noticing, its taps still act for the
+/// player (OpenSpec BC.30).
+#[tokio::test]
+async fn a_dropped_phone_still_acts_for_its_own_profile() {
+    let mut room = Room::new().await;
+    drop_the_socket(&room).await;
+
+    // STATS first, since an edit is refused while the figure is on the portal:
+    // the edit and RESET, then the read of the copy they made.
+    for (method, last, body) in [FIGURE_ROUTES[1], FIGURE_ROUTES[2], FIGURE_ROUTES[0]] {
+        let uri = format!("/api/profiles/{}/figures/{ID}/{last}", room.mine);
+        let (status, said) = room.send(method, &uri, &[], body).await;
+        assert!(status.is_success(), "{method} {last}: {status} {said}");
+    }
+
+    let mine = room.working().join(&room.mine);
+    let body = format!(r#"{{"figure_id":"{ID}"}}"#);
+    for (uri, what) in [
+        ("/api/portal/slot/1/load", "load"),
+        ("/api/portal/slot/2/reset", "slot reset"),
+    ] {
+        let (status, said) = room.send("POST", uri, &[], &body).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{what}: {said}");
+        let Ok(DriverJob::LoadFigure {
+            placed_by, path, ..
+        }) = room.jobs.try_recv()
+        else {
+            panic!("no job: {what}");
+        };
+        assert_eq!(placed_by.as_ref(), Some(&room.mine), "{what}");
+        assert!(path.starts_with(&mine), "{what}: {path:?}");
+    }
+    assert!(!room.working().join("_locked").exists());
+}
+
+/// Once the sweep has taken the ghost the phone has no seat.
+#[tokio::test]
+async fn a_ghost_that_timed_out_answers_as_no_seat_does() {
+    let mut room = Room::new().await;
+    drop_the_socket(&room).await;
+    let gone = std::time::Instant::now() + crate::profiles::GHOST_TIMEOUT;
+    let expired = room
+        .state
+        .sessions
+        .expire_ghosts_older_than(crate::profiles::GHOST_TIMEOUT, gone)
+        .await;
+    assert_eq!(expired.len(), 1);
+    acts_as_nobody(&mut room, "timed out").await;
+}
+
+/// A ghost is its own device's and nobody else's, whatever another paired phone
+/// sends: one with no seat, and one seated on the other profile.
+#[tokio::test]
+async fn another_phone_gets_nothing_of_a_ghost() {
+    for seated in [false, true] {
         let mut room = Room::new().await;
-        if ghost {
+        drop_the_socket(&room).await;
+        if seated {
+            let (device, seat) = sit(&room.state).await;
             room.state
                 .sessions
-                .ghost(room.session, std::time::Instant::now())
+                .set_profile(seat, Some(room.theirs.clone()))
                 .await;
+            room.device = device;
         } else {
             room.device = DeviceId::random();
         }
@@ -487,29 +593,24 @@ async fn a_phone_with_no_live_seat_acts_for_no_profile() {
             refused_everywhere(&room, route, std::slice::from_ref(&room.mine)).await;
         }
         let body = format!(r#"{{"figure_id":"{ID}"}}"#);
-        let (status, _) = room
-            .send("POST", "/api/portal/slot/1/reset", &[], &body)
-            .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{ghost}");
-        // A load goes ahead as nobody's, from the locked folder.
         let (status, said) = room
             .send("POST", "/api/portal/slot/1/load", &[], &body)
             .await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{ghost}: {said}");
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
         let Ok(DriverJob::LoadFigure {
             placed_by, path, ..
         }) = room.jobs.try_recv()
         else {
-            panic!("no load: {ghost}");
+            panic!("no load: {seated}");
         };
-        assert_eq!(placed_by, None, "{ghost}");
-        assert!(path.starts_with(room.working().join("_locked")), "{path:?}");
-        // The PIN is judged and nothing is bound.
-        let unlock = format!("/api/profiles/{}/unlock", room.theirs);
-        let (status, _) = room.send("POST", &unlock, &[], r#"{"pin":"2222"}"#).await;
-        assert_eq!(status, StatusCode::OK, "{ghost}");
-        let held = room.state.sessions.profile_of(room.session).await;
-        assert_eq!(held.as_ref(), Some(&room.mine), "{ghost}");
+        assert_ne!(placed_by.as_ref(), Some(&room.mine), "{seated}");
+        assert!(
+            !path.starts_with(room.working().join(&room.mine)),
+            "{path:?}"
+        );
+        let ghost = room.state.sessions.get(room.session).await.expect("kept");
+        assert!(ghost.is_ghost(), "{seated}");
+        assert_eq!(ghost.profile_id.as_ref(), Some(&room.mine), "{seated}");
     }
 }
 

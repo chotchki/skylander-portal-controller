@@ -62,9 +62,9 @@ fn random_kaos_taunt() -> &'static str {
     KAOS_TAUNTS[idx]
 }
 
-/// The calling browser's live seat, if it has one: the session whose profile a
-/// request acts as. Read from what [`gate`] checked, never from anything the
-/// request says about itself. `None` for a browser with no socket open.
+/// The calling browser's seat, if it has one, a ghost's included: the session
+/// whose profile a request acts as. Read from what [`gate`] checked, never from
+/// anything the request says about itself. `None` for a browser with no seat.
 pub struct CurrentSession(pub Option<SessionId>);
 
 #[async_trait::async_trait]
@@ -2511,8 +2511,9 @@ async fn unlock_profile(
         color: row.color.clone(),
         kaos_enabled: row.kaos_enabled,
     };
-    // A caller with no live seat (its socket is down) has nothing to bind the
-    // profile to: the PIN was right and that is all the reply says.
+    // A caller with no seat (it never opened a socket, or its ghost timed out)
+    // has nothing to bind the profile to: the PIN was right and that is all the
+    // reply says.
     if let Some(sid) = sid {
         // Bind the unlocked profile to this specific WS session. Other phones
         // stay independent.
@@ -3627,7 +3628,7 @@ mod ws_handshake_tests {
         }
     }
 
-    struct Phone {
+    pub(super) struct Phone {
         /// Dropping it is the disconnect.
         _to_server: mpsc::UnboundedSender<Message>,
         from_server: mpsc::UnboundedReceiver<Event>,
@@ -3642,7 +3643,11 @@ mod ws_handshake_tests {
         }
 
         /// The browser `device` connecting, with the profile it last had.
-        fn come_back(state: &Arc<AppState>, device: DeviceId, profile: Option<&str>) -> Self {
+        pub(super) fn come_back(
+            state: &Arc<AppState>,
+            device: DeviceId,
+            profile: Option<&str>,
+        ) -> Self {
             let query = WsQuery {
                 reclaim: profile.map(str::to_string),
             };
@@ -3701,7 +3706,18 @@ mod ws_handshake_tests {
                 .expect("socket closed")
         }
 
-        async fn handshake(&mut self) -> [Event; 3] {
+        /// Closes the socket, and returns once the server is done with it.
+        pub(super) async fn hang_up(self) {
+            let Phone {
+                _to_server,
+                mut task,
+                ..
+            } = self;
+            drop(_to_server);
+            ended(&mut task).await;
+        }
+
+        pub(super) async fn handshake(&mut self) -> [Event; 3] {
             [self.next().await, self.next().await, self.next().await]
         }
 

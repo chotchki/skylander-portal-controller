@@ -441,14 +441,15 @@ impl SessionRegistry {
         Some((*sid, s.hand_to(connection)))
     }
 
-    /// The seat `device` holds with a socket on it. A ghost's is not one: a
-    /// phone with no socket is nobody's caller until it is back.
+    /// The seat `device` holds, a ghost's included: a phone that has just
+    /// lost its socket still acts for its own profile until the ghost times
+    /// out (OpenSpec BC.30). Found by the device alone.
     pub async fn seat_of(&self, device: DeviceId) -> Option<SessionId> {
         self.sessions
             .read()
             .await
             .iter()
-            .find(|(_, s)| s.device == device && !s.is_ghost())
+            .find(|(_, s)| s.device == device)
             .map(|(sid, _)| *sid)
     }
 
