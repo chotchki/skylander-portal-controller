@@ -46,13 +46,12 @@ impl Drop for Rig {
     }
 }
 
+/// Running: a zombie has ended, and whoever started it hasn't looked yet.
 fn alive(pid: i32) -> bool {
-    Command::new("/bin/kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().starts_with(b"Z"))
 }
 
 fn signal(name: &str, pid: i32) {
