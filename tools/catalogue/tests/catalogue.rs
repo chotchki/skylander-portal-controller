@@ -173,11 +173,11 @@ fn pack(files: &[(&str, u16, u16)]) -> tempfile::TempDir {
     dir
 }
 
-/// Name order runs against toy id order, and in the shared id the name that
-/// comes last has the smaller variant.
+/// Name order runs against toy id order, in the shared id the name that comes
+/// last has the smaller variant, and Pip's later game has the earlier path.
 const PACK: [(&str, u16, u16); 7] = [
     ("Skylanders Giants/Fire/Aaa.sky", 500, 0x0000),
-    ("Skylanders Trap Team/Sidekicks/Pip.sky", 505, 0x0000),
+    ("Skylanders Spyros Adventure/Sidekicks/Pip.sky", 505, 0x0000),
     ("Skylanders Giants/Sidekicks/Pip.sky", 505, 0x0000),
     ("Skylanders Swapforce/Water/Zulu.sky", 14, 0x2805),
     ("Skylanders Trap Team/Water/Alpha.sky", 14, 0x3805),
@@ -207,10 +207,10 @@ fn a_pack_becomes_a_sorted_catalogue_of_toys() {
         ]
     );
     // The toy filed under two games is listed once, under the earlier.
-    assert_eq!(entries[4].game, GameOfOrigin::Giants);
+    assert_eq!(entries[4].game, GameOfOrigin::SpyrosAdventure);
     assert_eq!(repeats.len(), 1, "{repeats:?}");
     assert!(
-        repeats[0].starts_with("505 0x0000: Pip (Giants"),
+        repeats[0].starts_with("505 0x0000: Pip (SpyrosAdventure"),
         "{repeats:?}"
     );
     assert_eq!(
