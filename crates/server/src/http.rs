@@ -4083,6 +4083,16 @@ mod ws_handshake_tests {
             Some(text.trim().to_string())
         }
 
+        fn launch(&self) -> skylander_rpcs3_control::RpcsProcess {
+            skylander_rpcs3_control::RpcsProcess::launch_no_gui(
+                &self.exe(),
+                std::path::Path::new("EBOOT.BIN"),
+                &self.dir.path().join("no.sock"),
+                None,
+            )
+            .expect("fake")
+        }
+
         fn running(&self) -> bool {
             self.pid().is_some_and(|pid| {
                 std::process::Command::new("kill")
@@ -4188,13 +4198,15 @@ mod ws_handshake_tests {
     #[tokio::test]
     async fn a_boot_still_queued_at_shut_down_starts_nothing() {
         let fake = FakeRpcs3::new();
+        // Getting as far as starting it is another error.
+        std::fs::remove_file(fake.exe()).expect("no emulator");
         let state = app_state().await;
         // Claimed and queued; the worker hasn't run when SHUT DOWN arrives.
         let boot = fake.boot(&state, Duration::from_secs(600)).await;
         shutdown(&state).await;
 
-        assert!(outcome(boot).await.contains("shutting down"));
-        assert!(fake.pid().is_none(), "an emulator was started");
+        let said = outcome(boot).await;
+        assert!(said.contains("shutting down"), "{said}");
     }
 
     /// The window closes while a boot or a quit still has an emulator in hand.
@@ -4202,6 +4214,7 @@ mod ws_handshake_tests {
     #[tokio::test]
     async fn the_launcher_waits_for_the_holder_and_ends_what_it_leaves() {
         let fake = FakeRpcs3::new();
+        let settings = FakeRpcs3::new();
         let state = app_state().await;
         let slot = state.rpcs3.lock().await.boot.clone();
         let held = slot.claim(Booter::Launch).expect("free");
@@ -4212,16 +4225,12 @@ mod ws_handshake_tests {
         });
         wait_until(|| async { held.closed() }).await;
         // What the holder stores before it lets go.
-        state.rpcs3.lock().await.process = Some(
-            skylander_rpcs3_control::RpcsProcess::launch_no_gui(
-                &fake.exe(),
-                std::path::Path::new("EBOOT.BIN"),
-                &fake.dir.path().join("no.sock"),
-                None,
-            )
-            .expect("fake"),
-        );
-        wait_until(|| async { fake.running() }).await;
+        {
+            let mut life = state.rpcs3.lock().await;
+            life.process = Some(fake.launch());
+            life.config_gui = Some(settings.launch());
+        }
+        wait_until(|| async { fake.running() && settings.running() }).await;
         let early = tokio::time::timeout(Duration::from_millis(200), &mut end).await;
         assert!(early.is_err(), "it didn't wait");
 
@@ -4231,6 +4240,7 @@ mod ws_handshake_tests {
             .expect("never ended")
             .expect("panicked");
         assert!(!fake.running(), "left behind");
+        assert!(!settings.running(), "the settings screen was left behind");
         assert!(state.rpcs3.lock().await.process.is_none());
     }
 
