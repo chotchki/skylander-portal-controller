@@ -43,10 +43,9 @@ pub struct Config {
     /// Root of committed static data bundles: `images/<figure_id>/{hero,thumb}.png`,
     /// `figures.json`, `figures.manual.json`. Defaults to `<repo>/data/`.
     pub data_root: PathBuf,
-    /// 32-byte HMAC-SHA256 key shared with the phone via the TV's QR fragment
-    /// (`?k=<hex>` query param). Every mutating REST request carries an HMAC + timestamp
-    /// header computed with this key (PLAN 3.13). Stable across restarts —
-    /// regenerating invalidates any phone that still has the old QR cached.
+    /// The install's 32-byte secret, the pairing code of the TV's QR (`?k=<hex>`)
+    /// and what a paired browser's cookie is checked with (`pairing.rs`). Stable
+    /// across restarts: a new one unpairs every phone.
     #[serde(with = "hex_key")]
     pub hmac_key: Vec<u8>,
 }

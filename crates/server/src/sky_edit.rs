@@ -30,7 +30,7 @@ use skylander_sky_parser::{
 };
 use tracing::{info, warn};
 
-use crate::http::{CurrentSession, Signed, own_profile, refused};
+use crate::http::{CurrentSession, own_profile, refused};
 use crate::state::AppState;
 use crate::working_copies;
 
@@ -44,21 +44,16 @@ pub struct EditBody {
     pub gold: u16,
 }
 
-/// `POST /api/profiles/:profile_id/figures/:figure_id/edit`. Signed, and only
-/// for the calling session's own unlocked profile.
+/// `POST /api/profiles/:profile_id/figures/:figure_id/edit`, only for the calling session's own unlocked profile.
 pub async fn edit_figure(
     State(state): State<Arc<AppState>>,
     AxumPath((profile_id, figure_id)): AxumPath<(String, String)>,
     CurrentSession(sid): CurrentSession,
-    Signed(body_bytes): Signed,
+    axum::Json(body): axum::Json<EditBody>,
 ) -> Response {
     let holder = match own_profile(&state, sid, &profile_id).await {
         Ok(h) => h,
         Err(refusal) => return refusal,
-    };
-    let body: EditBody = match serde_json::from_slice(&body_bytes) {
-        Ok(b) => b,
-        Err(e) => return (StatusCode::BAD_REQUEST, format!("bad edit body: {e}")).into_response(),
     };
     let figure_id_key = FigureId(figure_id.clone());
 
@@ -205,7 +200,6 @@ pub async fn reset_figure(
     State(state): State<Arc<AppState>>,
     AxumPath((profile_id, figure_id)): AxumPath<(String, String)>,
     CurrentSession(sid): CurrentSession,
-    Signed(_body): Signed,
 ) -> Response {
     let holder = match own_profile(&state, sid, &profile_id).await {
         Ok(h) => h,

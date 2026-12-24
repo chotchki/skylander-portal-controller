@@ -10,12 +10,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use axum::body::Body;
-use axum::http::Request;
 use skylander_core::{Category, Element, Figure, FigureId, GameOfOrigin, TagVariant};
 use skylander_sky_parser::{BlankSerial, blank_figure};
 use tokio::sync::mpsc;
 use tower::ServiceExt;
 
+use super::test_requests::paired;
 use super::*;
 use crate::library::Library;
 use crate::profiles::RegistrationOutcome;
@@ -164,9 +164,7 @@ impl Room {
         headers: &[(&str, &str)],
         body: &str,
     ) -> (StatusCode, String) {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(uri)
+        let mut request = paired(&self.state, method, uri)
             .header("content-type", "application/json")
             .header("x-session-id", self.session.0.to_string());
         for (name, value) in headers {
@@ -181,30 +179,6 @@ impl Room {
             .await
             .unwrap();
         (status, String::from_utf8_lossy(&bytes).into_owned())
-    }
-
-    /// As a paired phone sends it: the signature over the path as it is and
-    /// the body as it is.
-    pub(super) async fn send_signed(
-        &self,
-        method: &str,
-        uri: &str,
-        body: &str,
-    ) -> (StatusCode, String) {
-        let now = now_unix_ms();
-        let sig = hex::encode(compute_hmac(
-            &self.state.hmac_key,
-            now,
-            method,
-            uri,
-            body.as_bytes(),
-        ));
-        let now = now.to_string();
-        let headers = [
-            ("x-skyportal-timestamp", now.as_str()),
-            ("x-skyportal-sig", sig.as_str()),
-        ];
-        self.send(method, uri, &headers, body).await
     }
 
     /// Strings that aren't the session's profile: not ids at all, and one
@@ -359,39 +333,51 @@ async fn a_swap_and_a_restore_for_no_profile_id_write_nothing() {
     }
 }
 
-/// STATS' two writes are signed like every other command. A dev build lets an
-/// unsigned request through, so what is checked is that the signature is
-/// looked at.
+/// Nobody unpaired, and nobody holding another install's cookie, gets at a
+/// profile's figures, the read included.
 #[tokio::test]
-async fn a_wrong_signature_writes_nothing() {
+async fn an_unpaired_caller_reaches_no_profiles_files() {
     let room = Room::new().await;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis()
-        .to_string();
-    let headers = [
-        ("x-skyportal-timestamp", now.as_str()),
-        ("x-skyportal-sig", "00"),
-    ];
-    for (method, last, body) in [FIGURE_ROUTES[1], FIGURE_ROUTES[2]] {
+    let other = crate::pairing::test_cookie(&[9; 32], crate::pairing::DeviceId::random());
+    for (method, last, body) in FIGURE_ROUTES {
         let uri = format!("/api/profiles/{}/figures/{ID}/{last}", room.mine);
-        let before = tree(room.tmp.path());
-        let (status, said) = room.send(method, &uri, &headers, body).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{last}: {said}");
-        assert_eq!(before, tree(room.tmp.path()), "{last}");
+        for cookie in [None, Some(other.as_str())] {
+            let mut request = axum::http::Request::builder()
+                .method(method)
+                .uri(&uri)
+                .header("content-type", "application/json")
+                .header("x-session-id", room.session.0.to_string());
+            if let Some(cookie) = cookie {
+                request = request.header("cookie", cookie);
+            }
+            let before = tree(room.tmp.path());
+            let response = router(room.state.clone(), PathBuf::new())
+                .oneshot(request.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{last}");
+            assert_eq!(before, tree(room.tmp.path()), "{last}");
+        }
     }
 }
 
-/// What the phone sends for those two: the signature over the path as it is
-/// and the body as it is, an empty one for RESET.
+/// What the phone sends for the two writes: the body as it is, an empty one
+/// with no content type for RESET.
 #[tokio::test]
-async fn a_signed_edit_and_reset_are_taken() {
+async fn a_paired_edit_and_reset_are_taken() {
     let room = Room::new().await;
     for (method, last, body) in [FIGURE_ROUTES[1], FIGURE_ROUTES[2]] {
         let uri = format!("/api/profiles/{}/figures/{ID}/{last}", room.mine);
-        let (status, said) = room.send_signed(method, &uri, body).await;
-        assert_eq!(status, StatusCode::ACCEPTED, "{last}: {said}");
+        let mut request =
+            paired(&room.state, method, &uri).header("x-session-id", room.session.0.to_string());
+        if !body.is_empty() {
+            request = request.header("content-type", "application/json");
+        }
+        let response = router(room.state.clone(), PathBuf::new())
+            .oneshot(request.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED, "{last}");
     }
 }
 

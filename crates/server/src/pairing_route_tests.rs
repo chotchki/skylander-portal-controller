@@ -181,3 +181,170 @@ async fn a_page_load_gives_a_paired_browser_its_cookie_again() {
     assert_eq!(file.header(header::SET_COOKIE), None);
     assert!(!file.body.contains("<html"));
 }
+
+// ---- The one check in front of the routes (BC.2) --------------------------
+
+/// Every path the router routes, read out of the router itself, so a route
+/// can't be added without being asked here.
+fn routed(router: &axum::Router) -> Vec<String> {
+    let debug = format!("{router:?}");
+    // The routes of the table, not the fallback's.
+    let table = debug
+        .split("fallback_router")
+        .next()
+        .expect("the routes come first");
+    let mut paths: Vec<String> = table
+        .split("RouteId(")
+        .filter_map(|part| {
+            let (_, rest) = part.split_once("): \"")?;
+            rest.split('"').next().map(str::to_string)
+        })
+        .filter(|p| p.starts_with('/'))
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// A route's pattern with every parameter filled in.
+fn asked(path: &str) -> String {
+    path.split('/')
+        .map(|part| {
+            if part.starts_with(':') || part.starts_with('*') {
+                "x"
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+const METHODS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"];
+
+/// The routed paths that answer anything but 401 to a caller with no cookie,
+/// under any method.
+async fn open_to_anyone(router: &axum::Router) -> Vec<String> {
+    let mut open = Vec::new();
+    for path in routed(router) {
+        for method in METHODS {
+            let request = Request::builder()
+                .method(method)
+                .uri(asked(&path))
+                .body(Body::empty())
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            if response.status() != StatusCode::UNAUTHORIZED {
+                open.push(path.clone());
+                break;
+            }
+        }
+    }
+    open
+}
+
+/// The routes anyone may ask, by name.
+const PUBLIC: [&str; 3] = ["/api/version", "/icons/:filename", "/manifest.webmanifest"];
+
+#[tokio::test]
+async fn every_route_wants_a_paired_caller_but_the_ones_named() {
+    let state = app_state().await;
+    let shipped = router(state.clone(), PathBuf::new());
+    let paths = routed(&shipped);
+    // The walk reads the router's debug text; these fail it if that changes.
+    assert!(paths.len() > 25, "{paths:?}");
+    for known in ["/api/portal/slot/:n/load", "/ws", "/api/profiles/:id"] {
+        assert!(paths.iter().any(|p| p == known), "{known}: {paths:?}");
+    }
+    assert_eq!(open_to_anyone(&shipped).await, PUBLIC);
+}
+
+/// The walk sees a route the gate doesn't cover.
+#[tokio::test]
+async fn the_walk_catches_a_route_outside_the_gate() {
+    let state = app_state().await;
+    let router = router(state.clone(), PathBuf::new())
+        .route("/api/outside", axum::routing::get(|| async { "open" }));
+    let open = open_to_anyone(&router).await;
+    assert!(open.iter().any(|p| p == "/api/outside"), "{open:?}");
+}
+
+#[tokio::test]
+async fn an_unpaired_caller_is_refused_with_a_sentence_and_a_missing_route_too() {
+    let state = app_state().await;
+    let id = DeviceId::random();
+    for cookie in [None, Some(test_cookie(&[9; 32], id))] {
+        let headers: Vec<(&str, &str)> = cookie.iter().map(|c| ("cookie", c.as_str())).collect();
+        for uri in [
+            "/api/figures",
+            "/api/profiles",
+            "/api/portal",
+            "/api/join-qr.png",
+            "/api/figures/000009-0000/image",
+            "/api",
+            "/api/",
+            "/api/no-such-route",
+            "/api/version/x",
+            "/ws",
+            "/ws/x",
+        ] {
+            let answer = ask(&state, "GET", uri, &headers).await;
+            assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{uri}");
+            let body: serde_json::Value = serde_json::from_str(&answer.body).expect(uri);
+            assert_eq!(body["message"], NOT_PAIRED, "{uri}");
+        }
+    }
+    let cookie = test_cookie(&state.hmac_key, id);
+    let answer = ask(&state, "GET", "/api/no-such-route", &[("cookie", &cookie)]).await;
+    assert_ne!(answer.status, StatusCode::UNAUTHORIZED);
+}
+
+/// The page, its files, the icons, the manifest and the version route.
+#[tokio::test]
+async fn what_an_unpaired_caller_may_have() {
+    let state = app_state().await;
+    for uri in [
+        "/",
+        "/index.html",
+        "/some/page",
+        "/kaos.svg",
+        "/icons/icon.svg",
+        "/manifest.webmanifest",
+        "/api/version",
+    ] {
+        let answer = ask(&state, "GET", uri, &[]).await;
+        assert_eq!(answer.status, StatusCode::OK, "{uri}: {}", answer.body);
+    }
+}
+
+#[tokio::test]
+async fn the_version_route_says_whether_the_caller_is_paired() {
+    let state = app_state().await;
+    let cookie = test_cookie(&state.hmac_key, DeviceId::random());
+    let other = test_cookie(&[9; 32], DeviceId::random());
+    for (cookie, paired) in [(None, false), (Some(other), false), (Some(cookie), true)] {
+        let headers: Vec<(&str, &str)> = cookie.iter().map(|c| ("cookie", c.as_str())).collect();
+        let answer = ask(&state, "GET", "/api/version", &headers).await;
+        let body: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(body["paired"], paired);
+        assert_eq!(body["build_token"], BUILD_TOKEN);
+    }
+}
+
+/// Refused before the upgrade: the client gets a 401 and takes no seat.
+#[tokio::test]
+async fn an_unpaired_socket_is_refused_before_it_opens() {
+    let state = app_state().await;
+    let app = router(state.clone(), PathBuf::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let refused = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await;
+    let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = refused else {
+        panic!("not refused: {refused:?}");
+    };
+    assert_eq!(response.status(), 401);
+    assert!(state.sessions.all_ids().await.is_empty());
+    assert_eq!(state.events.receiver_count(), 0);
+}

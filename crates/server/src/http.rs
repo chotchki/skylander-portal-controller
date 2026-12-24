@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::extract::{Extension, Path as AxumPath, Query, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -34,154 +34,6 @@ use crate::state::{AppState, Booter, DriverJob};
 /// wasm bundle against a newer server. See `build.rs` for how the
 /// value is computed.
 pub const BUILD_TOKEN: &str = env!("BUILD_TOKEN");
-
-/// Axum extractor that validates the HMAC signature on a mutating request
-/// and hands back the raw body bytes. Each `X-Skyportal-Sig` is
-/// `HMAC-SHA256(key, "{ts}.{method}.{path}.{body_bytes}")` hex-encoded, and
-/// each `X-Skyportal-Timestamp` is unix-ms — rejected outside a ±30s window
-/// to keep replay costs bounded. See PLAN 3.13.
-///
-/// Dev builds (`dev-tools` feature on) allow *unsigned* requests so the e2e
-/// harness keeps working without scraping the key from server logs. When the
-/// phone does send a signature in dev, it's still validated. Release builds
-/// reject anything unsigned with 401.
-///
-/// Handlers that used to take `Json<T>` now take `Signed` + deserialize the
-/// bytes themselves with `serde_json::from_slice`. Slightly more code at the
-/// call site than a fancy `SignedJson<T>` wrapper, but keeps the extractor
-/// simple and lets callers surface good error messages on malformed JSON.
-pub struct Signed(pub axum::body::Bytes);
-
-const SIG_TIMESTAMP_HEADER: &str = "x-skyportal-timestamp";
-const SIG_SIG_HEADER: &str = "x-skyportal-sig";
-const SIG_MAX_SKEW: Duration = Duration::from_secs(30);
-
-#[async_trait::async_trait]
-impl axum::extract::FromRequest<Arc<AppState>> for Signed {
-    type Rejection = Response;
-
-    async fn from_request(
-        req: axum::extract::Request,
-        state: &Arc<AppState>,
-    ) -> Result<Self, Self::Rejection> {
-        let method = req.method().clone();
-        // Path AND query: the phone signs `path_of(url)` which includes
-        // the query string, so e.g. POST /api/quit?switch=true is a
-        // different signed payload than POST /api/quit. Before this
-        // fix, 4.15.9's switch-intent quit returned `bad signature` on
-        // every HOLD TO SWITCH GAMES fire because the server was
-        // hashing only `/api/quit`. PLAN 4.15.9 follow-up 2026-04-24.
-        let path = req
-            .uri()
-            .path_and_query()
-            .map(|pq| pq.as_str().to_string())
-            .unwrap_or_else(|| req.uri().path().to_string());
-        let headers = req.headers().clone();
-        let body = axum::body::to_bytes(req.into_body(), usize::MAX)
-            .await
-            .map_err(|e| (StatusCode::BAD_REQUEST, format!("read body: {e}")).into_response())?;
-
-        let sig_hdr = headers.get(SIG_SIG_HEADER);
-        let ts_hdr = headers.get(SIG_TIMESTAMP_HEADER);
-
-        // Dev bypass: unsigned requests are allowed when `dev-tools` is on.
-        // Present signatures are still validated (catches typos / key drift
-        // in the test harness before they become production issues).
-        #[cfg(feature = "dev-tools")]
-        {
-            if sig_hdr.is_none() && ts_hdr.is_none() {
-                return Ok(Signed(body));
-            }
-        }
-
-        let sig = sig_hdr
-            .ok_or_else(|| {
-                warn!(%method, %path, "signed request rejected: missing X-Skyportal-Sig header");
-                (StatusCode::UNAUTHORIZED, "missing X-Skyportal-Sig header").into_response()
-            })?
-            .to_str()
-            .map_err(|_| (StatusCode::BAD_REQUEST, "X-Skyportal-Sig not ASCII").into_response())?;
-        let ts = ts_hdr
-            .ok_or_else(|| {
-                warn!(%method, %path, "signed request rejected: missing X-Skyportal-Timestamp header");
-                (
-                    StatusCode::UNAUTHORIZED,
-                    "missing X-Skyportal-Timestamp header",
-                )
-                    .into_response()
-            })?
-            .to_str()
-            .map_err(|_| {
-                (StatusCode::BAD_REQUEST, "X-Skyportal-Timestamp not ASCII").into_response()
-            })?;
-
-        let ts_ms: u64 = ts.parse().map_err(|_| {
-            (
-                StatusCode::BAD_REQUEST,
-                "X-Skyportal-Timestamp not a unix-ms integer",
-            )
-                .into_response()
-        })?;
-        let now_ms = now_unix_ms();
-        let diff_ms = now_ms.abs_diff(ts_ms);
-        if diff_ms > SIG_MAX_SKEW.as_millis() as u64 {
-            warn!(
-                %method, %path, diff_ms,
-                window_ms = SIG_MAX_SKEW.as_millis() as u64,
-                "signed request rejected: timestamp skew exceeds window",
-            );
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                format!(
-                    "timestamp skew {}ms exceeds {}ms window",
-                    diff_ms,
-                    SIG_MAX_SKEW.as_millis()
-                ),
-            )
-                .into_response());
-        }
-
-        let expected = compute_hmac(&state.hmac_key, ts_ms, method.as_str(), &path, &body);
-        let provided = hex::decode(sig)
-            .map_err(|_| (StatusCode::BAD_REQUEST, "X-Skyportal-Sig not hex").into_response())?;
-        // Constant-time compare — `subtle::ConstantTimeEq` returns a `Choice`.
-        use subtle::ConstantTimeEq;
-        if expected.ct_eq(&provided).unwrap_u8() != 1 {
-            warn!(
-                %method, %path, body_len = body.len(), ts_ms,
-                "signed request rejected: bad signature (key mismatch or corruption)",
-            );
-            return Err((StatusCode::UNAUTHORIZED, "bad signature").into_response());
-        }
-        Ok(Signed(body))
-    }
-}
-
-fn now_unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn compute_hmac(key: &[u8], ts_ms: u64, method: &str, path: &str, body: &[u8]) -> Vec<u8> {
-    use hmac::{Hmac, Mac};
-    type HmacSha256 = Hmac<sha2::Sha256>;
-    let mut mac =
-        HmacSha256::new_from_slice(key).expect("HMAC accepts any key length; 32 bytes fine");
-    // Domain-separated framing: ts.method.path.bodyLen.body — the bodyLen
-    // prevents a body-suffix-matching path confusion attack.
-    mac.update(ts_ms.to_string().as_bytes());
-    mac.update(b".");
-    mac.update(method.as_bytes());
-    mac.update(b".");
-    mac.update(path.as_bytes());
-    mac.update(b".");
-    mac.update(body.len().to_string().as_bytes());
-    mac.update(b".");
-    mac.update(body);
-    mac.finalize().into_bytes().to_vec()
-}
 
 /// Kaos taunt catchphrases (text-only — we can't bundle voice lines
 /// without stepping on Activision's IP per SPEC §text-only-kaos).
@@ -357,7 +209,47 @@ pub fn router(state: Arc<AppState>, _phone_dist: std::path::PathBuf) -> Router {
     // an explicit no-store header, every code change requires
     // deleting + re-adding the home-screen icon. Trunk-emitted
     // hashed wasm/js filenames are immutable and safe to cache.
-    api.fallback(page).with_state(state)
+    // One check in front of everything, the fallback included, so a route
+    // added above is behind it without asking. Nothing may be routed below it.
+    api.fallback(page)
+        .layer(axum::middleware::from_fn_with_state(state.clone(), gate))
+        .with_state(state)
+}
+
+/// The request's cookie is this install's: which browser it is. Only [`gate`]
+/// makes one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Paired(DeviceId);
+
+/// What an unpaired phone is told.
+const NOT_PAIRED: &str = "This phone isn't paired. Scan the code on the TV.";
+
+/// Data, commands and the live socket. The rest of what is served (the page, its
+/// files, the icons, the manifest) is for anyone, as is the version route, which
+/// an unpaired phone asks to learn that it is one. A path under `/api/` with no
+/// route is guarded like any other.
+fn needs_pairing(path: &str) -> bool {
+    let api = path == "/api" || path.starts_with("/api/");
+    let socket = path == "/ws" || path.starts_with("/ws/");
+    (api && path != "/api/version") || socket
+}
+
+/// The one check on who may ask (OpenSpec BC.2). It hands on what it found as
+/// [`Paired`]; no handler judges a cookie.
+async fn gate(
+    State(state): State<Arc<AppState>>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let device = device_of(&state, req.headers());
+    if let Some(device) = device {
+        req.extensions_mut().insert(Paired(device));
+    } else if needs_pairing(req.uri().path()) {
+        // The path only: a query can hold the pairing code.
+        warn!(method = %req.method(), path = %req.uri().path(), "refused: not paired");
+        return refused(StatusCode::UNAUTHORIZED, NOT_PAIRED);
+    }
+    next.run(req).await
 }
 
 /// The device the request's cookies prove, if any.
@@ -374,7 +266,7 @@ fn device_of(state: &AppState, headers: &axum::http::HeaderMap) -> Option<Device
 /// same address without the code, and every load of the page by a paired browser
 /// gives its cookie a fresh age. `HEAD` pairs nobody.
 async fn page(State(state): State<Arc<AppState>>, req: axum::extract::Request) -> Response {
-    let device = device_of(&state, req.headers());
+    let device = req.extensions().get::<Paired>().map(|p| p.0);
     let pairing = Pairing::new(&state.hmac_key);
     let get = req.method() == Method::GET;
     let path = req.uri().path();
@@ -699,17 +591,13 @@ async fn load_slot(
     State(state): State<Arc<AppState>>,
     AxumPath(n): AxumPath<u8>,
     CurrentSession(sid): CurrentSession,
-    Signed(body_bytes): Signed,
+    axum::Json(body): axum::Json<LoadBody>,
 ) -> Response {
     let slot = match SlotIndex::from_display(n) {
         Ok(s) => s,
         Err(_) => {
             return (StatusCode::BAD_REQUEST, format!("slot {n} out of range")).into_response();
         }
-    };
-    let body: LoadBody = match serde_json::from_slice(&body_bytes) {
-        Ok(b) => b,
-        Err(e) => return (StatusCode::BAD_REQUEST, format!("bad load body: {e}")).into_response(),
     };
     let figure = match state.lookup_figure(&body.figure_id) {
         Some(f) => f.clone(),
@@ -781,6 +669,11 @@ async fn load_slot(
     (StatusCode::ACCEPTED, "queued").into_response()
 }
 
+#[derive(Deserialize)]
+struct ResetBody {
+    figure_id: FigureId,
+}
+
 /// Reset a figure's working copy to the pack's fresh contents (destroys
 /// level/gold/playtime). Expects the phone to have confirmed with the user
 /// — extra-confirmation flow for Creation Crystals lives on the phone side.
@@ -791,21 +684,13 @@ async fn reset_slot(
     State(state): State<Arc<AppState>>,
     AxumPath(n): AxumPath<u8>,
     CurrentSession(sid): CurrentSession,
-    Signed(body_bytes): Signed,
+    axum::Json(body): axum::Json<ResetBody>,
 ) -> Response {
     let slot = match SlotIndex::from_display(n) {
         Ok(s) => s,
         Err(_) => {
             return (StatusCode::BAD_REQUEST, format!("slot {n} out of range")).into_response();
         }
-    };
-    #[derive(Deserialize)]
-    struct ResetBody {
-        figure_id: FigureId,
-    }
-    let body: ResetBody = match serde_json::from_slice(&body_bytes) {
-        Ok(b) => b,
-        Err(e) => return (StatusCode::BAD_REQUEST, format!("bad reset body: {e}")).into_response(),
     };
     let figure = match state.lookup_figure(&body.figure_id) {
         Some(f) => f.clone(),
@@ -920,11 +805,7 @@ pub(crate) fn no_copy(why: crate::working_copies::NoCopy, doing: Failed) -> Resp
     }
 }
 
-async fn clear_slot(
-    State(state): State<Arc<AppState>>,
-    AxumPath(n): AxumPath<u8>,
-    Signed(_body): Signed,
-) -> Response {
+async fn clear_slot(State(state): State<Arc<AppState>>, AxumPath(n): AxumPath<u8>) -> Response {
     let slot = match SlotIndex::from_display(n) {
         Ok(s) => s,
         Err(_) => {
@@ -961,7 +842,7 @@ async fn clear_slot(
     (StatusCode::ACCEPTED, "queued").into_response()
 }
 
-async fn refresh_portal(State(state): State<Arc<AppState>>, Signed(_body): Signed) -> Response {
+async fn refresh_portal(State(state): State<Arc<AppState>>) -> Response {
     if state
         .driver_tx
         .send(DriverJob::RefreshPortal)
@@ -1016,30 +897,26 @@ async fn get_status(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     })
 }
 
-/// Version handshake body — just the server's compile-time token.
-/// Phone compares against its own baked-in `BUILD_TOKEN`; a mismatch
-/// raises the StaleVersion overlay telling the user to refresh.
+/// Version handshake: the server's compile-time token, which the phone compares
+/// with its own (a mismatch raises the StaleVersion overlay), and whether the
+/// asking browser is paired, false showing the pairing screen.
 #[derive(Serialize)]
 struct VersionBody {
     build_token: &'static str,
+    paired: bool,
 }
 
-/// GET /api/version
-///
-/// Signed so that on a bad HMAC key the phone gets a 401 here and
-/// surfaces the pairing overlay (same as any other signed request
-/// would). Thereby a single handshake covers BOTH failure modes
-/// the phone cares about: wrong-key AND stale-bundle. Called at app
-/// mount and after every WS reconnect.
-async fn get_version(Signed(_body): Signed) -> Response {
+/// GET /api/version, open to anyone. Asked at app mount and after every WS
+/// reconnect.
+async fn get_version(paired: Option<Extension<Paired>>) -> impl IntoResponse {
     axum::Json(VersionBody {
         build_token: BUILD_TOKEN,
+        paired: paired.is_some(),
     })
-    .into_response()
 }
 
 /// PLAN 20.6 — current launcher window mode, so the phone's Konami-gated admin
-/// toggle renders the correct state. Unsigned read (mirrors `get_status`).
+/// toggle renders the correct state.
 #[derive(Serialize)]
 struct WindowModeStatus {
     window_mode: crate::config::WindowMode,
@@ -1052,7 +929,7 @@ async fn get_window_mode(State(state): State<Arc<AppState>>) -> impl IntoRespons
 }
 
 /// PLAN S — current 2× render-pass setting, so the phone's admin toggle renders the
-/// correct state. Unsigned read (mirrors `get_window_mode`).
+/// correct state.
 #[derive(Serialize)]
 struct Render2xStatus {
     render_2x: bool,
@@ -1075,11 +952,7 @@ struct SetWindowModeBody {
 /// live flip would mean recreating the window). Returns 202. Dev builds read
 /// `.env.dev` rather than config.json, so there the write is a logged no-op and
 /// the phone's "restart to apply" hint is advisory only. PLAN 20.6.
-async fn set_window_mode(Signed(body): Signed) -> Response {
-    let req: SetWindowModeBody = match serde_json::from_slice(&body) {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::BAD_REQUEST, format!("bad body: {e}")).into_response(),
-    };
+async fn set_window_mode(axum::Json(req): axum::Json<SetWindowModeBody>) -> Response {
     let path = match crate::paths::config_json_path() {
         Ok(p) => p,
         Err(e) => {
@@ -1125,11 +998,7 @@ struct SetRender2xBody {
 /// exports `SKYLANDER_SURFACE_2X` from cfg at startup, inherited by the RPCS3 child).
 /// Returns 202. Dev builds read `.env.dev`, so there the write is a logged no-op.
 /// PLAN S.
-async fn set_render_2x(Signed(body): Signed) -> Response {
-    let req: SetRender2xBody = match serde_json::from_slice(&body) {
-        Ok(r) => r,
-        Err(e) => return (StatusCode::BAD_REQUEST, format!("bad body: {e}")).into_response(),
-    };
+async fn set_render_2x(axum::Json(req): axum::Json<SetRender2xBody>) -> Response {
     let path = match crate::paths::config_json_path() {
         Ok(p) => p,
         Err(e) => {
@@ -1270,13 +1139,10 @@ async fn outlive_request(work: impl Future<Output = Response> + Send + 'static) 
     }
 }
 
-async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Signed) -> Response {
-    let body: LaunchBody = match serde_json::from_slice(&body_bytes) {
-        Ok(b) => b,
-        Err(e) => {
-            return (StatusCode::BAD_REQUEST, format!("bad launch body: {e}")).into_response();
-        }
-    };
+async fn launch_game(
+    State(state): State<Arc<AppState>>,
+    axum::Json(body): axum::Json<LaunchBody>,
+) -> Response {
     // Ahead of the game: a folder that was missing at start left no games.
     if state.look_for_rpcs3_folder() {
         warn!(dir = %state.config_dir.display(), "launch refused: the RPCS3 folder is missing");
@@ -1740,7 +1606,6 @@ async fn inject_load(
 async fn quit_game(
     State(state): State<Arc<AppState>>,
     axum::extract::Query(q): axum::extract::Query<QuitQuery>,
-    Signed(_body): Signed,
 ) -> Response {
     // `?force=true` only answers a crash: it never stops a running game.
     //
@@ -1889,7 +1754,7 @@ async fn end_game(state: Arc<AppState>, switch: bool, _claim: crate::state::Boot
 /// loop owns the only legal way to close the viewport cleanly, and
 /// (b) the farewell screen gives the user visual confirmation before
 /// the window disappears.
-async fn shutdown_launcher(State(state): State<Arc<AppState>>, Signed(_body): Signed) -> Response {
+async fn shutdown_launcher(State(state): State<Arc<AppState>>) -> Response {
     info!("shutdown requested via /api/shutdown");
 
     // Nothing starts from here on, and a boot or a restart under way stops.
@@ -1947,10 +1812,7 @@ async fn shutdown_launcher(State(state): State<Arc<AppState>>, Signed(_body): Si
 /// - **202** (no-op) if the settings GUI is already open.
 /// - **409** on the mock driver (no real RPCS3 to configure).
 /// - **409** while the RPCS3 folder is missing: the emulator would make it.
-async fn open_rpcs3_settings(
-    State(state): State<Arc<AppState>>,
-    Signed(_body): Signed,
-) -> Response {
+async fn open_rpcs3_settings(State(state): State<Arc<AppState>>) -> Response {
     if matches!(state.driver_kind, crate::config::DriverKind::Mock) {
         return (
             StatusCode::CONFLICT,
@@ -2515,18 +2377,8 @@ struct CreateProfileBody {
 
 async fn create_profile(
     State(state): State<Arc<AppState>>,
-    Signed(body_bytes): Signed,
+    axum::Json(body): axum::Json<CreateProfileBody>,
 ) -> Response {
-    let body: CreateProfileBody = match serde_json::from_slice(&body_bytes) {
-        Ok(b) => b,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                format!("bad create-profile body: {e}"),
-            )
-                .into_response();
-        }
-    };
     match state.profiles.count().await {
         Ok(n) if (n as usize) >= MAX_PROFILES => {
             return (
@@ -2565,14 +2417,11 @@ struct PinBody {
 async fn delete_profile(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
-    Signed(_body_bytes): Signed,
 ) -> Response {
     // No PIN re-verification (PLAN 9.7 playtest 2026-05-04). Delete
     // lives behind the Konami-gated Manage Profiles flow and the
-    // hold-to-confirm action button — that's the auth gate. The
-    // `_body_bytes` capture keeps the `Signed` extractor wired so the
-    // HMAC check still runs; older phone bundles that send `{ "pin":
-    // "..." }` round-trip cleanly because we just ignore the body.
+    // hold-to-confirm action button — that's the auth gate. A body an older
+    // phone bundle sends with the PIN is ignored.
     match state.profiles.delete(&id).await {
         Ok(true) => (StatusCode::OK, "deleted").into_response(),
         Ok(false) => (StatusCode::NOT_FOUND, "no such profile").into_response(),
@@ -2584,14 +2433,8 @@ async fn unlock_profile(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
     CurrentSession(sid): CurrentSession,
-    Signed(body_bytes): Signed,
+    axum::Json(body): axum::Json<PinBody>,
 ) -> Response {
-    let body: PinBody = match serde_json::from_slice(&body_bytes) {
-        Ok(b) => b,
-        Err(e) => {
-            return (StatusCode::BAD_REQUEST, format!("bad unlock body: {e}")).into_response();
-        }
-    };
     let now = std::time::Instant::now();
     match state.profiles.lockouts.check(&id, now).await {
         LockoutCheck::LockedOut { retry_after } => {
@@ -2707,7 +2550,6 @@ async fn lock_profile(
     State(state): State<Arc<AppState>>,
     AxumPath(_id): AxumPath<String>,
     CurrentSession(sid): CurrentSession,
-    Signed(_body): Signed,
 ) -> Response {
     state.sessions.set_profile(sid, None).await;
     // Republish session pips — the lock drops this profile's colour
@@ -2729,7 +2571,6 @@ async fn lock_profile(
 async fn clear_resume(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
-    Signed(_body): Signed,
 ) -> Response {
     match state.profiles.clear_portal_layout(&id).await {
         Ok(()) => (StatusCode::OK, "cleared").into_response(),
@@ -2757,12 +2598,8 @@ struct ResetPinBody {
 async fn reset_pin(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
-    Signed(body_bytes): Signed,
+    axum::Json(body): axum::Json<ResetPinBody>,
 ) -> Response {
-    let body: ResetPinBody = match serde_json::from_slice(&body_bytes) {
-        Ok(b) => b,
-        Err(e) => return (StatusCode::BAD_REQUEST, format!("bad reset body: {e}")).into_response(),
-    };
     match state.profiles.reset_pin(&id, &body.new_pin).await {
         Ok(()) => (StatusCode::OK, "updated").into_response(),
         Err(e) => profiles_failed(&e),
@@ -2774,7 +2611,7 @@ struct SetKaosBody {
     enabled: bool,
 }
 
-/// PLAN 8.2b.1 — flip a profile's Kaos opt-in. Signed POST body
+/// PLAN 8.2b.1 — flip a profile's Kaos opt-in. POST body
 /// `{ "enabled": true|false }`. No PIN re-verify: the toggle is
 /// already behind the phone's per-profile unlock flow + menu kebab,
 /// which means the requester is the same physical player already
@@ -2787,14 +2624,8 @@ struct SetKaosBody {
 async fn set_kaos_enabled(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
-    Signed(body_bytes): Signed,
+    axum::Json(body): axum::Json<SetKaosBody>,
 ) -> Response {
-    let body: SetKaosBody = match serde_json::from_slice(&body_bytes) {
-        Ok(b) => b,
-        Err(e) => {
-            return (StatusCode::BAD_REQUEST, format!("bad set_kaos body: {e}")).into_response();
-        }
-    };
     match state.profiles.set_kaos_enabled(&id, body.enabled).await {
         Ok(true) => {}
         Ok(false) => return (StatusCode::NOT_FOUND, "unknown profile").into_response(),
@@ -3055,10 +2886,9 @@ async fn set_session_profile_testhook(
 
 #[cfg(feature = "test-hooks")]
 async fn hmac_key_testhook(State(state): State<Arc<AppState>>) -> Response {
-    // Dev bypass exists precisely so the e2e harness doesn't HAVE to sign
-    // requests, but that leaves the HMAC path unverified. Expose the key
-    // here so the harness can build `#k=<hex>` URLs and exercise the real
-    // signed flow end-to-end. Only compiled when `test-hooks` is on.
+    // The e2e harness's way to the pairing code, until it opens the join
+    // address from the log as a phone does (OpenSpec BC.7). Behind the gate
+    // like every `/api/` route. Only compiled when `test-hooks` is on.
     let hex = hex::encode(&state.hmac_key);
     (
         StatusCode::OK,
@@ -3232,6 +3062,27 @@ async fn fire_takeover_testhook(
         cooldown_remaining_secs: body.cooldown_remaining_secs,
     });
     (StatusCode::OK, "fired").into_response()
+}
+
+/// How every server test asks: as a paired browser.
+#[cfg(test)]
+mod test_requests {
+    use axum::http::{Request, request::Builder};
+
+    use crate::pairing::{DeviceId, test_cookie};
+    use crate::state::AppState;
+
+    /// The `Cookie` header of a browser paired with `state`.
+    pub(super) fn a_cookie(state: &AppState) -> String {
+        test_cookie(&state.hmac_key, DeviceId::random())
+    }
+
+    pub(super) fn paired(state: &AppState, method: &str, uri: &str) -> Builder {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("cookie", a_cookie(state))
+    }
 }
 
 /// `games.yml` under `dir`, where this system's emulator reads it.
@@ -3625,9 +3476,11 @@ mod game_image_tests {
 #[cfg(test)]
 mod ws_handshake_tests {
     use super::list_giants;
+    use super::test_requests::{a_cookie, paired};
     use crate::rpcs3_folder::GameShelf;
     use std::pin::Pin;
     use std::task::{Context, Poll};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     use skylander_core::{FigureId, SlotIndex};
     use tokio::sync::{Mutex, mpsc};
@@ -4036,7 +3889,7 @@ mod ws_handshake_tests {
 
     async fn ask_for_the_games(state: &Arc<AppState>) {
         use tower::ServiceExt;
-        let req = axum::http::Request::get("/api/games")
+        let req = paired(state, "GET", "/api/games")
             .body(axum::body::Body::empty())
             .unwrap();
         let resp = router(state.clone(), Default::default())
@@ -4267,7 +4120,6 @@ mod ws_handshake_tests {
                     force: true,
                     switch: false,
                 }),
-                Signed(Default::default()),
             )
             .await;
             let expected = if crash {
@@ -4299,7 +4151,7 @@ mod ws_handshake_tests {
             force: true,
             switch: false,
         });
-        quit_game(State(state.clone()), query, Signed(Default::default())).await;
+        quit_game(State(state.clone()), query).await;
 
         let st = state.launcher_status.lock().expect("status");
         assert!(matches!(st.screen, LauncherScreen::Main), "{:?}", st.screen);
@@ -4363,9 +4215,7 @@ mod ws_handshake_tests {
     }
 
     async fn settings(state: &Arc<AppState>) -> StatusCode {
-        open_rpcs3_settings(State(state.clone()), Signed(Default::default()))
-            .await
-            .status()
+        open_rpcs3_settings(State(state.clone())).await.status()
     }
 
     /// The drive goes mid-game and the emulator dies: the restart starts nothing.
@@ -4587,7 +4437,7 @@ mod ws_handshake_tests {
     }
 
     async fn shutdown(state: &Arc<AppState>) {
-        let response = shutdown_launcher(State(state.clone()), Signed(Default::default())).await;
+        let response = shutdown_launcher(State(state.clone())).await;
         assert_eq!(response.status(), StatusCode::ACCEPTED);
     }
 
@@ -4918,8 +4768,7 @@ mod ws_handshake_tests {
 
         // The launch itself fails (no driver worker here), past the point
         // where the crash stopped being the news.
-        let body = Signed(r#"{"serial":"BLUS30968"}"#.into());
-        let response = launch_game(State(state.clone()), body).await;
+        let response = launch_game(State(state.clone()), launch_body("BLUS30968")).await;
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let st = state.launcher_status.lock().expect("status");
         assert!(st.game_trouble.is_none());
@@ -4960,9 +4809,16 @@ mod ws_handshake_tests {
         st.crash("exited".into());
     }
 
+    fn launch_body(serial: &str) -> axum::Json<LaunchBody> {
+        axum::Json(LaunchBody {
+            serial: GameSerial::new(serial),
+        })
+    }
+
     async fn launch_giants(state: &Arc<AppState>) -> StatusCode {
-        let body = Signed(r#"{"serial":"BLUS30968"}"#.into());
-        launch_game(State(state.clone()), body).await.status()
+        launch_game(State(state.clone()), launch_body("BLUS30968"))
+            .await
+            .status()
     }
 
     async fn quit(state: &Arc<AppState>, switch: bool) -> StatusCode {
@@ -4970,9 +4826,7 @@ mod ws_handshake_tests {
             force: !switch,
             switch,
         });
-        quit_game(State(state.clone()), query, Signed(Default::default()))
-            .await
-            .status()
+        quit_game(State(state.clone()), query).await.status()
     }
 
     /// Answers a queued boot as the worker would, letting go of the job.
@@ -5189,9 +5043,7 @@ mod ws_handshake_tests {
     }
 
     /// The same through a real socket: it is the server's own hang-up handling
-    /// that drops the handler. The request is unsigned, which only a dev build
-    /// takes.
-    #[cfg(feature = "dev-tools")]
+    /// that drops the handler.
     #[tokio::test]
     async fn a_phone_that_hangs_up_mid_boot_leaves_loading_up() {
         use tokio::io::AsyncWriteExt;
@@ -5227,7 +5079,8 @@ mod ws_handshake_tests {
 
         let body = r#"{"serial":"BLUS30968"}"#;
         let request = format!(
-            "POST /api/launch HTTP/1.1\r\nHost: tv\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST /api/launch HTTP/1.1\r\nHost: tv\r\nCookie: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            a_cookie(&state),
             body.len()
         );
         let mut phone = tokio::net::TcpStream::connect(addr).await.expect("connect");
@@ -5288,9 +5141,7 @@ mod ws_handshake_tests {
             force: false,
             switch,
         });
-        quit_game(State(state.clone()), query, Signed(Default::default()))
-            .await
-            .status()
+        quit_game(State(state.clone()), query).await.status()
     }
 
     /// Dropped inside the quit's wait for the cover: the quit finishes.
@@ -5338,8 +5189,7 @@ mod ws_handshake_tests {
 
     /// The game a refused launch is told is starting.
     async fn told_starting(state: &Arc<AppState>) -> Option<String> {
-        let body = Signed(r#"{"serial":"BLUS30968"}"#.into());
-        let response = launch_game(State(state.clone()), body).await;
+        let response = launch_game(State(state.clone()), launch_body("BLUS30968")).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let body = axum::body::to_bytes(response.into_body(), 1024)
             .await
@@ -5366,10 +5216,8 @@ mod ws_handshake_tests {
         inner.driver_tx = driver_tx;
 
         let first = state.clone();
-        let _launch = tokio::spawn(async move {
-            let body = Signed(r#"{"serial":"BLUS31076"}"#.into());
-            launch_game(State(first), body).await
-        });
+        let _launch =
+            tokio::spawn(async move { launch_game(State(first), launch_body("BLUS31076")).await });
         let _job = next_job(&mut jobs).await;
         assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS31076"));
 
@@ -6165,7 +6013,12 @@ mod ws_handshake_tests {
                 .expect("bind");
             let addr = listener.local_addr().expect("addr");
             tokio::spawn(async move { axum::serve(listener, app).await });
-            let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            let mut request = format!("ws://{addr}/ws")
+                .into_client_request()
+                .expect("request");
+            let cookie = a_cookie(&state).parse().expect("header");
+            request.headers_mut().insert("cookie", cookie);
+            let (mut client, _) = tokio_tungstenite::connect_async(request)
                 .await
                 .expect("connect");
             // Welcome, portal, profile.
@@ -6264,14 +6117,14 @@ mod ws_handshake_tests {
 
 // A launch with no PS3 firmware is refused before the driver worker, which is
 // the only thing that starts an emulator, is asked for anything.
-#[cfg(all(test, feature = "dev-tools"))]
+#[cfg(test)]
 mod launch_firmware_tests {
     use super::list_giants;
+    use super::test_requests::paired;
     use crate::rpcs3_folder::GameShelf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::body::Body;
-    use axum::http::Request;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
@@ -6327,7 +6180,10 @@ mod launch_firmware_tests {
 
     async fn launch(state: &Arc<AppState>) -> (StatusCode, String) {
         let body = serde_json::json!({ "serial": GameSerial::new(GIANTS) }).to_string();
-        let req = Request::post("/api/launch").body(Body::from(body)).unwrap();
+        let req = paired(state, "POST", "/api/launch")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
         let resp = tokio::time::timeout(
             Duration::from_secs(5),
             router(state.clone(), Default::default()).oneshot(req),
@@ -6396,7 +6252,7 @@ mod launch_firmware_tests {
         );
 
         // The settings window would make the folder.
-        let req = Request::post("/api/rpcs3/settings")
+        let req = paired(&t.state, "POST", "/api/rpcs3/settings")
             .body(Body::empty())
             .unwrap();
         let resp = router(t.state.clone(), Default::default())
@@ -6529,12 +6385,12 @@ mod shared_id_tests {
     use std::path::{Path, PathBuf};
 
     use axum::body::Body;
-    use axum::http::Request;
     use skylander_core::{Category, Element, Figure, FigureId, GameOfOrigin, TagVariant};
     use skylander_sky_parser::{BlankSerial, blank_figure};
     use tokio::sync::mpsc;
     use tower::ServiceExt;
 
+    use super::test_requests::paired;
     use super::*;
     use crate::library::Library;
     use crate::state::DriverJob;
@@ -6630,9 +6486,7 @@ mod shared_id_tests {
         }
 
         async fn send(&self, method: &str, uri: &str, body: &str) -> (StatusCode, Vec<u8>) {
-            let request = Request::builder()
-                .method(method)
-                .uri(uri)
+            let request = paired(&self.state, method, uri)
                 .header("content-type", "application/json")
                 .header("x-session-id", self.session.0.to_string())
                 .body(Body::from(body.to_string()))
@@ -6978,7 +6832,7 @@ mod stats_readback_tests {
     async fn save_and_read(room: &Room, id: &FigureId, level: u8) -> u8 {
         let body = format!(r#"{{"level":{level},"gold":7}}"#);
         let (status, said) = room
-            .send_signed("POST", &route(room, id, "edit"), &body)
+            .send("POST", &route(room, id, "edit"), &[], &body)
             .await;
         assert_eq!(status, StatusCode::ACCEPTED, "{}: {said}", id.0);
         read(room, id).await
@@ -7010,9 +6864,10 @@ mod stats_readback_tests {
         assert_eq!(traps.len(), 2);
         for trap in traps {
             let (status, said) = room
-                .send_signed(
+                .send(
                     "POST",
                     &route(&room, &trap.id, "edit"),
+                    &[],
                     r#"{"level":5,"gold":7}"#,
                 )
                 .await;

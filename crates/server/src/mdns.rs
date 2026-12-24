@@ -82,9 +82,7 @@ pub fn build_phone_url(ip: Ipv4Addr, port: u16, hex_key: &str) -> (String, bool)
     // the URL into a home-screen bookmark, and the resulting
     // standalone-PWA launch context can't read Safari's localStorage
     // (sandboxed separately). Chris flagged 2026-04-24. The key is
-    // still HMAC-only — it's not used for authn — so ending up in
-    // server access logs is the same exposure as ending up in the
-    // QR image itself.
+    // the pairing code (`pairing.rs`): whoever reads this URL can pair.
     match os_dns_hostname() {
         Some(host) if !host.is_empty() => (
             format!(

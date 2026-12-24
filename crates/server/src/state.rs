@@ -74,8 +74,8 @@ pub struct AppState {
     /// `dev-tools` feature is on. The general SPA fallback uses ServeDir
     /// against this same path.
     pub phone_dist: PathBuf,
-    /// 32-byte HMAC-SHA256 key shared with the phone via the TV's QR code.
-    /// Used by the `Signed` extractor on mutating REST endpoints (PLAN 3.13).
+    /// The install's saved key: the pairing code of the TV's QR, and what every
+    /// pairing value is derived from (`pairing.rs`).
     pub hmac_key: Vec<u8>,
     /// Random u64 generated once at server startup. Sent to phones in the
     /// WS `Welcome` event so they can detect a server restart by comparing
