@@ -2,7 +2,7 @@
 
 Dev-only tooling that lets a test start the patched emulator hidden, in a HOME of its own, hold it at a frame, press pad buttons on exact frames, place a figure with the product's own `LOAD`, take a screenshot, read memory while paused and compare pictures. It exists so a change to what the product puts INTO the emulator can be checked without a person at the TV. Mac only (the Rust side is Unix code and an empty crate on Windows). OpenSpec `az-emulator-test-harness`; this doc owns it.
 
-**NOTHING here has met a real emulator yet (2026-12-22).** Every test so far ran against fakes and stand-ins, and the harness builds have run `--version` and nothing else. The live tests (AZ.8) and the first product test (AZ.9) are open and [wait for chotchki's word](../../openspec/changes/az-emulator-test-harness/tasks.md). Read every "does" below as what the code and the patches say.
+**It has met a real emulator since 2026-12-23**: the [live tests](#tests) (AZ.8) boot Giants on AY.90's build. NOT run live: `run` and its session scripts, `LOAD`, `CLEAR` and anything else with a figure ([AZ.9](../../openspec/changes/az-emulator-test-harness/tasks.md)), a guest memory read (`read`) and `RSXCAP`. For those, read "does" as what the code and the patches say.
 
 ## What it is not
 
@@ -64,7 +64,7 @@ target/debug/emu-harness home init --dump <dir>
 target/debug/emu-harness boot
 ```
 
-It prints the [identity line](#which-binary-is-current) then `booted pid <n>; output in <dir>; close stdin (Ctrl-D) or Ctrl-C to end` and holds. The wait for the socket caps at 900 s and gives up after 180 s with no growth in `RPCS3.log` (`--ready-secs`, `--stall-secs`). A fresh home compiles the game's modules before the socket opens.
+It prints the [identity line](#which-binary-is-current) then `booted pid <n>; output in <dir>; close stdin (Ctrl-D) or Ctrl-C to end` and holds. The wait for the socket caps at 900 s and gives up after 180 s with no growth in `RPCS3.log` (`--ready-secs`, `--stall-secs`). The socket opens in 3 to 4 s, a fresh home's too: the game's modules compile AFTER it. `state` counts them in `progr=` and `seg=` with `frames=0`, and the first game frame came about 2 minutes in on a cold home, about 9 s in on a warm one.
 
 **5. A screenshot**, from a second shell with the same home:
 
@@ -72,7 +72,7 @@ It prints the [identity line](#which-binary-is-current) then `booted pid <n>; ou
 target/debug/emu-harness screenshot
 ```
 
-It prints `<path> flip=<n>`. The socket opens before the renderer, so `emulator refused SCREENSHOT: no_renderer` right after a boot means try again.
+It prints `<path> flip=<n>`. The socket opens before the renderer, so `emulator refused SCREENSHOT: no_renderer` right after a boot means try again. So does `SCREENSHOT before the game's first frame (flip=0)`, which is RPCS3 showing its own progress screen while it compiles.
 
 **6. Aim a pause.** `pause-at` and `pad-load` take a flip AHEAD of the counter, and `state` reads it:
 
@@ -80,7 +80,7 @@ It prints `<path> flip=<n>`. The socket opens before the renderer, so `emulator 
 target/debug/emu-harness state
 ```
 
-It prints `status=<s> frames=<n> progr=<done>/<total> seg=<done>/<total>`, the product's `STATE`. A running game's counter moves on between your two commands, so aim well past `<n>`; paused, it holds. `frames=0` right after a boot means no renderer yet, and `pause-at` answers `no_renderer` until there is one.
+It prints `status=<s> frames=<n> progr=<done>/<total> seg=<done>/<total>`, the product's `STATE`. A running game's counter moves on between your two commands, so aim well past `<n>`; paused, it holds. `pause-at` answers `no_renderer` until the renderer is up.
 
 **7. End.** Ctrl-D (or Ctrl-C) in the first shell. It prints `ended (Graceful); the real RPCS3 folders: <n> entries, unchanged`. The session's dir under `HARNESS_OUT_DIR` (`<title id>-<time>-<pid>-<n>/`) holds `identity.txt`, the shot, `RPCS3.log` and `real-folders.txt`.
 
@@ -91,8 +91,8 @@ One line a request on P1's socket, one line back: `OK…` or `ERR <reason>`. `<f
 | Request | Does | `ERR` reasons |
 |---|---|---|
 | `PAUSE_AT <flip>` | pauses on that flip (1 to 19 digits, not 0). A target the counter jumps over is dropped | `bad_flip`, `no_renderer`, `past` |
-| `RESUME` | resumes, `OK` once it ran | `not_paused` |
-| `SCREENSHOT` | writes a PNG under the home's `screenshots/`, `OK flip=<n>`. Paused, it re-presents the named frame | `busy`, `no_renderer`, `timeout` (no present in 5 s) |
+| `RESUME` | resumes, `OK` once it ran. On a `frozen` emulator it answers `OK` and nothing moves (AZ.122) | `not_paused` |
+| `SCREENSHOT` | writes a PNG under the home's `screenshots/`, `OK flip=<n>`. Paused, it re-presents the named frame. `flip=0` is an `OK` with no file (AZ.121) | `busy`, `no_renderer`, `timeout` (no present in 5 s) |
 | `SAVESTATE` | asks for a savestate: stop, write under `savestates/`, boot it again. `OK` means ASKED | `not_running` |
 | `RSXCAP` | arms an RSX capture: written under `captures/`, then a pause | `busy`, `no_renderer` |
 | `PAD <port> <flip> <d1> <d2> <lx> <ly> <rx> <ry>` | port 0 or 1 reads this from `<flip>` until the port's next entry. `d1`/`d2` hex to `ff` (no PS button), axes 0-255, 65,536 entries a port | `bad_args`, `bad_port`, `bad_flip`, `bad_button`, `bad_axis`, `no_renderer`, `past`, `full` |
@@ -113,8 +113,8 @@ The harness also uses the product's `STATE`, `LOAD`, `CLEAR` and P5's `RECONNECT
 | `state` | the product's `STATE`, gate on or off: `status=<s> frames=<n> progr=<done>/<total> seg=<done>/<total>`. `frames` is the flip `pause-at` and `pad-load` aim ahead of | no session |
 | `pause-at <flip>` | `PAUSE_AT` (then `RESUME` when it was paused), waits for the pause: `paused: frames=<n>` | no session; the verb's `ERR`s; `PAUSE_AT <n> went by without a pause on it` |
 | `resume` | `RESUME` | no session; `not_paused` |
-| `screenshot` | `SCREENSHOT`, waits for the whole PNG, copies it into the session's dir | no session; the verb's `ERR`s; `no new Screenshot under …` after 120 s |
-| `savestate` | `SAVESTATE`, waits for the file and the reboot's pause, sends `RECONNECT` | no session; `not_running`; `RPCS3 turned the savestate down at frame <n>, the run left as it was: …`; `the state is written (…), but its reboot failed` |
+| `screenshot` | `SCREENSHOT`, waits for the whole PNG, copies it into the session's dir | no session; the verb's `ERR`s; `SCREENSHOT before the game's first frame`; `no new Screenshot under …` after 120 s |
+| `savestate` | `SAVESTATE`, waits for the file and the reboot's pause, sends `RECONNECT`. Turned down, it asks again up to 10 times; a paused run goes one flip on before each | no session; `not_running`; `RPCS3 reports frozen at frame <n>: nothing to save`; `RPCS3 turned the savestate down 10 times, last at frame <n>: …`; `the state is written (…), but its reboot failed` |
 | `pad-load <script.ron> <frame>` | `PAD_CLEAR`, then the script with offset 0 on `<frame>` (paused, `<frame>` ahead of the counter). Never appends | no session; a script that doesn't load (`<file>: line <n>: …`); an offset past 19 digits (nothing sent); a refusal part way (both ports cleared again) |
 | `pad-clear` | `PAD_CLEAR` | no session |
 | `pad-state <port> [<frame>]` | `PAD_STATE` | no session; the verb's `ERR`s |
@@ -145,6 +145,7 @@ RON ([`pad.rs`](../../tools/emu-harness/src/pad.rs)). From a frame offset on, wh
 - Sticks are a DualShock 3's bytes: 128 centred, x 0 full left, y 0 full up. `()` is a pad at rest.
 - Before a port's first step it reads the host's input, so a script that owns a port sets it at 0.
 - A refusal names the line (a comma or bracket missing at a line's end is refused on the next token's line).
+- The guest doesn't read a pad on every flip, and none was read on a flip a run was paused on (the next one held two reads). Hold a press for several flips: one of a single flip can go unread.
 - A load starts with `PAD_CLEAR`, which takes the paused flip's entry too: a second script loaded at a pause lets go there of what the first held.
 
 No committed script walks a real game's menus.
@@ -199,7 +200,8 @@ The process environment first (a variable set to nothing counts as unset and sti
 | `HARNESS_EXE` | the harness emulator's binary (`…/<bundle>.app/Contents/MacOS/rpcs3`) | `boot`, `run`, [`build.sh`](../../rpcs3-patches/harness/build.sh) (environment only) |
 | `HARNESS_HOME` | the isolated HOME | every command that needs a home |
 | `HARNESS_OUT_DIR` | where each session's output dir is made | `boot`, `run` |
-| `HARNESS_SAVESTATE` | a state the live tests boot from | NOTHING yet (AZ.8) |
+| `HARNESS_TITLE` | a 1280x720 `screenshot` of the game's title screen, which the live tests know the title by | the live tests |
+| `HARNESS_SAVESTATE` | a state for a test to boot from | NOTHING (AZ.8's tests make their own) |
 | `HARNESS_FIGURE` | a `.sky` the live tests place, only read | NOTHING yet (AZ.9) |
 
 ## Which binary is current
@@ -212,27 +214,29 @@ harness sha256=<hex> version="<--version>" series=p1,p8,harness,h3 base=<upstrea
 
 `series` comes from strings in the binary, `base` and `series-commit` from `harness-build.txt` beside the `.app`. The line ends `(no harness-build.txt beside the binary)` or `(the binary doesn't match its harness-build.txt)` when the record is missing or stale. A binary is current when its record's `upstream pin` is the `vendor/rpcs3` gitlink (`git ls-tree HEAD vendor/rpcs3`) and its patch hashes are what `shasum -a 256 rpcs3-patches/0*.patch rpcs3-patches/harness/0*.patch` prints. The harness does NOT check either for you.
 
-On 2026-12-23 AY.90's build matches both: the product series of eleven plus H1 to H3, binary SHA-256 `d137a6b4a42b…`, record beside it in `harness-build.txt` (repo commit `2186f80e4e70…`, source tree `c4fd43e69034…`). It has not been booted. AZ.61's (`cb4d83dd2e72…`) was built from eight product patches, so it is no longer current (and it dies at boot, AY.90). AZ.40's older one (`11809085ed94…`) has no H3 and is refused.
+On 2026-12-23 AY.90's build matches both: the product series of eleven plus H1 to H3, binary SHA-256 `d137a6b4a42b…`, record beside it in `harness-build.txt` (repo commit `2186f80e4e70…`, source tree `c4fd43e69034…`). It is the one AZ.8's live tests ran on. AZ.61's (`cb4d83dd2e72…`) was built from eight product patches, so it is no longer current (and it dies at boot, AY.90). AZ.40's older one (`11809085ed94…`) has no H3 and is refused.
 
 ## Hazards
 
-Entries go symptom / cause / fix. None of the emulator behaviour here has been seen on this pin (see the top).
+Entries go symptom / cause / fix. SEEN and NOT SEEN are what AZ.8's live runs met on this pin (2026-12-23, [its notes](../../openspec/changes/az-emulator-test-harness/tasks.md)); an entry with neither comes from the code.
 
-- **A boot hangs soon after another emulator exited.** / A CoreMIDI wait on the Mac, about 30 s on 2.0. / Leave a pause between sessions. Every boot also runs the binary once for `--version` right before the real start, and whether that exit counts isn't known (AZ.8). The harness neither pauses nor says so (the [design](../../openspec/changes/az-emulator-test-harness/design.md) expected both); only the ready wait covers it.
-- **`RPCS3 turned the savestate down at frame <n>`.** / RPCS3 refuses some savestates AFTER answering `OK` and logs `Failed to savestate`; the run stays where it was. / Run `savestate` again. The harness does NOT retry (the design said it would, the code is what's here).
-- **A savestate or a shutdown never finishes.** / PINE serves one client with a blocking read and RPCS3's stop waits on an idle one. / [`Session`](../../tools/emu-harness/src/session.rs) drops its connection before both, and `read` opens and closes one per call. NOT stopped by types: a `Control` built by hand can `savestate` while its `Session` holds PINE (use `session.control()`), and another process's `savestate` waits on a session that holds it.
+- **A boot hangs soon after another emulator exited.** / A CoreMIDI wait on the Mac, about 30 s on 2.0. / NOT SEEN: 8 boots straight after another's exit, each with its own `--version` run in between, had their sockets in 3.2 to 3.4 s. So the harness doesn't pause between sessions; if it comes back, the ready wait is what covers it.
+- **`RPCS3 turned the savestate down 10 times`.** / RPCS3 refuses some savestates AFTER answering `OK` and logs `Failed to savestate` (SEEN: `failed to lock SPU threads execution`, only at a pause); the run stays where it was. Asked again at the same pause it refused every time, a flip further on it saved, so the harness goes on a flip and asks again: the state can be some flips past the pause asked for. / Resume, pause somewhere else, save there.
+- **`RPCS3 reports frozen at frame 0` from a savestate's boot, or `…but its reboot failed`.** SEEN / RPCS3 now and then kills the guest's main thread as it restores a good state (`lv2_lwmutex::try_own()` in `RPCS3.log`): 6 of 46 `--savestate` boots and one of a save's own reboots. / End the session and boot the same file again: it loaded on the next try each time (AZ.120). Boot fresh where a test has to pass.
+- **A state's first picture isn't the frame it was saved on.** SEEN / `Start Paused` holds a loaded state two flips in, and the counter starts over there at `frames=2`. / Compare with the save's own reboot, which stops at the same place with the same pixels. Flips after it play close to alike, not alike.
+- **A savestate or a shutdown never finishes.** NOT SEEN (a live test ends a session with PINE connected) / PINE serves one client with a blocking read and RPCS3's stop waits on an idle one. / [`Session`](../../tools/emu-harness/src/session.rs) drops its connection before both, and `read` opens and closes one per call. NOT stopped by types: a `Control` built by hand can `savestate` while its `Session` holds PINE (use `session.control()`), and another process's `savestate` waits on a session that holds it.
 - **A dialog from a `--gate-off` boot.** / Without the variable H3 does nothing, and a fatal error opens its box as upstream does. / `--gate-off` is for AZ.8's gate test only (`run` refuses it); never provoke a failure under it.
 - **The emulator pauses by itself.** / RPCS3's GDB stub pauses it whenever ANYTHING connects. / Never connect to 2346 (or 2345). The harness probes ports by binding.
 - **`doesn't hold H3` / `doesn't hold P8`.** / The [preflight](#what-a-boot-refuses) keeps a dialog or a game window off the desktop. / Use a binary built by [`build.sh`](../../rpcs3-patches/harness/build.sh). Don't work round it.
-- **`PAUSE_AT <n> went by without a pause on it`.** / Under the `PS3 Native` frame limit the counter can advance by more than 1 in one flip and jump the target; the emulator drops it and logs `Harness: PAUSE_AT … passed`. The harness config doesn't set the frame limit. / Aim again, further on.
-- **`SCREENSHOT` answers `OK` and no file appears.** / Closing the game window clears the screenshot flag, so a shot in flight on another connection replies with nothing written. / One request at a time.
+- **`PAUSE_AT <n> went by without a pause on it`.** NOT SEEN / Under the `PS3 Native` frame limit the counter can advance by more than 1 in one flip and jump the target; the emulator drops it and logs `Harness: PAUSE_AT … passed`. The harness config doesn't set the frame limit. / Aim again, further on.
+- **`SCREENSHOT` answers `OK` and no file appears.** / SEEN with `flip=0` (step 5 of [a first run](#a-first-run); AZ.121). Closing the game window clears the screenshot flag too, so a shot in flight on another connection replies with nothing written (not seen). / Wait for a frame; one request at a time.
 - **`BUTTON_PRESS` answers `OK` and nothing happens.** / A port's pad schedule wins over P6 from its first entry. / `pad-clear`.
-- **A schedule has no effect, or `pad-state` answers `no_read`.** / `cellPad` skips it while a system overlay intercepts input or input isn't allowed (`Background input enabled`, on by default, keeps an unfocused window allowed), and a port with no connected pad takes `PAD` and reads nothing. / Keep the home's config as written.
+- **A schedule has no effect, or `pad-state` answers `no_read`.** / SEEN for single flips ([pad scripts](#pad-scripts)). For a whole schedule: `cellPad` skips it while a system overlay intercepts input or input isn't allowed (`Background input enabled`, on by default, keeps an unfocused window allowed), and a port with no connected pad takes `PAD` and reads nothing. / Keep the home's config as written.
 - **After `boot --savestate`, a `LOAD` isn't seen.** / A restored game needs `RECONNECT` and the CLI's `boot` sends none. `run`'s `Boot(savestate:)` sends one; on 2.0 one at the pause wasn't always enough and a second was needed once the game ran. A script has no step for that. / Boot fresh where the portal matters.
-- **`<path> is a link; a harness home holds its own`, on a home that worked before.** / RPCS3 may make links of its own in `dev_hdd0`, and a home with any is refused (from the code, not seen: AZ.8). / Read which link it is. A new home in an empty folder boots.
+- **`<path> is a link; a harness home holds its own`, on a home that worked before.** / RPCS3 may make links of its own in `dev_hdd0`, and a home with any is refused. NOT SEEN: a fresh home booted to Giants' title still passes the check. / Read which link it is. A new home in an empty folder boots.
 - **A savestate that won't load.** / A state belongs to the build that made it, and a pin bump ends it. / Make it again.
-- **The session fails on a slow `SAVESTATE`.** / Under the gate a stop still unfinished after about 10 s (25 s if held) is fatal and the state is lost, where the product would offer to keep waiting. / Try again.
-- **The emulator sits paused and never exits.** / A fatal log line on one of RPCS3's named threads ends that thread: no box, no exit. / Read `RPCS3.log`, end the session.
+- **The session fails on a slow `SAVESTATE`.** NOT SEEN / Under the gate a stop still unfinished after about 10 s (25 s if held) is fatal and the state is lost, where the product would offer to keep waiting. / Try again.
+- **The emulator sits paused and never exits.** / A fatal log line on one of RPCS3's named threads ends that thread: no box, no exit. SEEN on the guest's main thread (the frozen restore above), where `STATE` reads `frozen` and every wait of the harness fails at once. / Read `RPCS3.log`, end the session.
 - **A box on the desktop anyway.** / H3 can't stop what macOS shows for a crash no handler sees (a fault inside RPCS3's own SIGSEGV handler, a stack overflow, a code-signing kill), and AppKit may ask to reopen windows on the boot AFTER a kill (the harness would see a boot that stalls). Neither has been seen with RPCS3 here (AZ.90). / After live runs, look in `~/Library/Logs/DiagnosticReports`.
 - **A test's stand-in dies and the session reports `AlreadyExited`.** / The stand-in's `nc` inherited the test's stdin (a git hook's holds the refs being pushed) and died of SIGPIPE. Fixed: it reads `/dev/null`, and `launch_spec` gives the emulator a null stdin too. AZ.91 is closed, its Verify run ([its note](../../openspec/changes/az-emulator-test-harness/tasks.md)). / A new stand-in does the same.
 
@@ -242,4 +246,16 @@ Screenshots, frame captures, savestates, `RPCS3.log`, session output, the home, 
 
 ## Tests
 
-`cargo test -p skylander-emu-harness` (in `cargo test --workspace` too) runs the fakes: a [fake emulator](../../tools/emu-harness/tests/common/fake.rs) for the verbs, a [fake PINE](../../tools/emu-harness/tests/common/pine.rs) and a [shell stand-in](../../tools/emu-harness/tests/common/mod.rs) for the launch. A patch change that moves the wire changes the codec and the fake in the same commit. No live test is written yet: AZ.8 adds them, `#[ignore]`d, one emulator at a time.
+`cargo test -p skylander-emu-harness` (in `cargo test --workspace` too) runs the fakes: a [fake emulator](../../tools/emu-harness/tests/common/fake.rs) for the verbs, a [fake PINE](../../tools/emu-harness/tests/common/pine.rs) and a [shell stand-in](../../tools/emu-harness/tests/common/mod.rs) for the launch. A patch change that moves the wire changes the codec and the fake in the same commit. 
+
+The live tests ([`live.rs`](../../tools/emu-harness/tests/live.rs), AZ.8) are `#[ignore]`d and need `HARNESS_EXE`, `HARNESS_HOME`, `HARNESS_OUT_DIR` and `HARNESS_TITLE`. A missing key makes each say `SKIPPED, nothing was run` and PASS, so read the output:
+
+```bash
+cargo test -p skylander-emu-harness --test live -- --ignored --test-threads=1 --nocapture
+```
+
+- One emulator on the Mac at a time: a lock stops a second run, and each test waits up to 30 minutes for an `rpcs3` it didn't start.
+- They boot Giants: the title's logo box and the flips it comes up in are its own. The home has to have been to the title once before the gate test, which runs last and refuses a home with no compiled modules.
+- To make `HARNESS_TITLE`: `boot`, `pause-at` a flip where the title is up (it came up between 1,400 and 1,600), `screenshot`, look at it, copy it beside your research.
+- `a_savestate_loads_in_a_later_session…` boots the same file again, up to 4 times, when it meets AZ.120's frozen restore and nothing else, and prints `KNOWN FAILURE (AZ.120)`.
+- `a_fatal_error_ends_the_emulator…` makes the emulator fail on purpose, with the gate ON.

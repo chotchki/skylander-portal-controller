@@ -531,6 +531,9 @@ fn a_fatal_error_ends_the_emulator_and_leaves_nothing() {
     );
     assert!(!run.status.success());
     assert!(said.contains("the emulator exited"), "it stalled instead");
+    // H3 writes both, on stderr without its name.
+    let on_stderr = |l: &str| l.starts_with("RPCS3: Verification failed");
+    assert!(said.lines().any(on_stderr), "nothing on stderr");
     let log = std::fs::read(live.home.log()).unwrap();
     assert!(
         String::from_utf8_lossy(&log).contains("Harness: fatal error, exiting"),
@@ -584,10 +587,6 @@ fn without_the_variable_every_harness_verb_is_unknown() {
         },
     ];
     let answers = verbs.map(|v| (v, client.send(v)));
-    // The product's own verb still answers, and the run went on untouched.
-    let state = control.state().unwrap();
-    runs_past(&control, state.frames + 30);
-    end(session);
     for (verb, answer) in answers {
         let error = answer.expect_err(verb.name());
         assert_eq!(
@@ -598,4 +597,8 @@ fn without_the_variable_every_harness_verb_is_unknown() {
         );
         println!("{}: unknown_cmd", verb.name());
     }
+    // The product's own verb still answers, and the run went on untouched.
+    let state = control.state().unwrap();
+    runs_past(&control, state.frames + 30);
+    end(session);
 }

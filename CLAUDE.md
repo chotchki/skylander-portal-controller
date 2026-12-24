@@ -135,7 +135,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 - **The game-magic guard** ([`no_game_bytes.rs`](crates/disc-reader/tests/no_game_bytes.rs)) runs in `cargo test --workspace`, so the pre-push hook runs it: it fails on a game file's magic (or a gzip/zstd of one, a PPC64 EBOOT, bare MP3 frames, a story save's shape) in git's index or in unpushed history.
   When it fires, take the file out (and rewrite the unpushed commit that carried it). Never add an exception without chotchki.
 - **The emulator harness** ([`docs/dev/emu-harness.md`](docs/dev/emu-harness.md)): its fakes run in `cargo test --workspace`, no RPCS3 needed.
-  Its `#[ignore]`d live tests on the Mac's harness build are OpenSpec AZ.8 and AZ.9, NOT written yet: nothing in it has met a real emulator.
+  Its `#[ignore]`d live tests ([`live.rs`](tools/emu-harness/tests/live.rs), OpenSpec AZ.8) boot Giants on the Mac's harness build, hidden, one emulator at a time; the first with a figure is AZ.9, NOT written yet.
 - CI deferred until the app works.
 - **Every change ships with a test — including the C++ emulator patches
   (`rpcs3-patches/`), tested from Rust.** Two layers, so each side of the IPC
@@ -163,7 +163,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 - Skip first-launch config by reading paths from a `.env.dev`.
 - E2E harness can inject a profile and bypass PINs.
 - Release builds physically cannot take these shortcuts.
-- The emulator harness reads `HARNESS_EXE`, `HARNESS_HOME` and `HARNESS_OUT_DIR` from the environment or the worktree's `.env.dev`; `HARNESS_SAVESTATE` and `HARNESS_FIGURE` are for the live tests and nothing reads them yet ([`.env.dev.example`](.env.dev.example) says what each points at).
+- The emulator harness reads `HARNESS_EXE`, `HARNESS_HOME` and `HARNESS_OUT_DIR` from the environment or the worktree's `.env.dev`, its live tests `HARNESS_TITLE` too; nothing reads `HARNESS_SAVESTATE` and `HARNESS_FIGURE` yet ([`.env.dev.example`](.env.dev.example) says what each points at).
 
 ## macOS support
 
