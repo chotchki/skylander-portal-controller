@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, Path as AxumPath, Query, RawQuery, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -247,6 +247,15 @@ fn from_own_origin(req: &axum::extract::Request) -> bool {
         && matches!((origin.to_str(), host), (Ok(o), Some(h)) if same_origin(o, h))
 }
 
+/// The live socket being opened, the one thing an unpaired caller gets past
+/// [`gate`]: [`ws_handler`] opens it only to close it. The origin rule below
+/// still applies.
+fn is_socket_upgrade(req: &axum::extract::Request) -> bool {
+    req.uri().path() == "/ws"
+        && req.method() == Method::GET
+        && req.headers().contains_key(header::UPGRADE)
+}
+
 /// The one check on who may ask (OpenSpec BC.2). It hands on what it found as
 /// [`Paired`]; no handler judges a cookie.
 async fn gate(
@@ -257,7 +266,7 @@ async fn gate(
     let device = device_of(&state, req.headers());
     if let Some(device) = device {
         req.extensions_mut().insert(Paired(device));
-    } else if needs_pairing(req.uri().path()) {
+    } else if needs_pairing(req.uri().path()) && !is_socket_upgrade(&req) {
         // The path only: a query can hold the pairing code.
         warn!(method = %req.method(), path = %req.uri().path(), rule = "pairing", "refused: not paired");
         return refused(StatusCode::UNAUTHORIZED, NOT_PAIRED);
@@ -1917,14 +1926,42 @@ async fn ws_handler(
     ws: WebSocketUpgrade,
     Query(q): Query<WsQuery>,
     State(state): State<Arc<AppState>>,
-    Extension(Paired(device)): Extension<Paired>,
+    paired: Option<Extension<Paired>>,
 ) -> Response {
     #[cfg(feature = "test-hooks")]
     if !*PHONE_LINK.borrow() {
         return (StatusCode::SERVICE_UNAVAILABLE, "link cut by a test").into_response();
     }
-    ws.on_upgrade(move |socket| handle_ws(socket, state, device, q))
-        .into_response()
+    match paired {
+        Some(Extension(Paired(device))) => ws
+            .on_upgrade(move |socket| handle_ws(socket, state, device, q))
+            .into_response(),
+        None => {
+            warn!(path = "/ws", rule = "pairing", "turned away: not paired");
+            ws.on_upgrade(turn_away).into_response()
+        }
+    }
+}
+
+/// The close code of a socket opened by a phone that isn't paired.
+pub(crate) const CLOSE_UNPAIRED: u16 = 4401;
+
+/// Closes an unpaired phone's socket and does nothing else: no seat, no
+/// subscription, nothing sent but the close. It is opened at all because a page
+/// can't see why an upgrade was refused, and the released page asks the version
+/// route again only once a socket has opened (OpenSpec BC.40).
+async fn turn_away(mut socket: WebSocket) {
+    let close = CloseFrame {
+        code: CLOSE_UNPAIRED,
+        reason: "".into(),
+    };
+    let farewell = async {
+        if socket.send(Message::Close(Some(close))).await.is_ok() {
+            // Until the phone's own close, so the connection ends cleanly.
+            while let Some(Ok(_)) = socket.recv().await {}
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(1), farewell).await;
 }
 
 /// Sends one event; `false` means the socket is dead.

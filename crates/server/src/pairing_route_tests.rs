@@ -8,6 +8,7 @@ use axum::http::{Request, header};
 use tower::ServiceExt;
 
 use super::path_rule_tests::Room;
+use super::test_requests;
 use super::ws_handshake_tests::app_state;
 use super::*;
 use crate::pairing::{DeviceId, Pairing, test_cookie};
@@ -332,22 +333,144 @@ async fn the_version_route_says_whether_the_caller_is_paired() {
     }
 }
 
-/// Refused before the upgrade: the client gets a 401 and takes no seat.
-#[tokio::test]
-async fn an_unpaired_socket_is_refused_before_it_opens() {
-    let state = app_state().await;
+/// The shipped router on a real port, for what only a socket shows.
+async fn serving(state: &Arc<AppState>) -> std::net::SocketAddr {
     let app = router(state.clone(), PathBuf::new());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
+    addr
+}
 
-    let refused = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await;
-    let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = refused else {
-        panic!("not refused: {refused:?}");
+/// Every message a socket opened with `headers` is sent, until it closes.
+async fn heard(
+    addr: std::net::SocketAddr,
+    query: &str,
+    headers: &[(&'static str, String)],
+) -> Result<Vec<tokio_tungstenite::tungstenite::Message>, u16> {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
+
+    let mut request = format!("ws://{addr}/ws{query}")
+        .into_client_request()
+        .unwrap();
+    for (name, value) in headers {
+        request.headers_mut().insert(*name, value.parse().unwrap());
+    }
+    let mut socket = match tokio_tungstenite::connect_async(request).await {
+        Ok((socket, response)) => {
+            assert_eq!(response.status(), 101);
+            socket
+        }
+        Err(Error::Http(response)) => return Err(response.status().as_u16()),
+        Err(e) => panic!("connect: {e}"),
     };
-    assert_eq!(response.status(), 401);
-    assert!(state.sessions.all_ids().await.is_empty());
-    assert_eq!(state.events.receiver_count(), 0);
+    let mut messages = Vec::new();
+    while let Ok(Some(Ok(message))) =
+        tokio::time::timeout(Duration::from_secs(5), socket.next()).await
+    {
+        let last = message.is_close();
+        messages.push(message);
+        if last {
+            break;
+        }
+    }
+    Ok(messages)
+}
+
+/// The one thing an unpaired socket is sent.
+fn turned_away(messages: &[tokio_tungstenite::tungstenite::Message]) {
+    use tokio_tungstenite::tungstenite::Message;
+    let [Message::Close(Some(frame))] = messages else {
+        panic!("not one close: {messages:?}");
+    };
+    assert_eq!(u16::from(frame.code), CLOSE_UNPAIRED);
+    assert_eq!(frame.reason, "");
+}
+
+/// Opened and closed, from the portal's own page or from none (BC.40).
+#[tokio::test]
+async fn an_unpaired_socket_is_opened_and_closed_with_4401() {
+    let state = app_state().await;
+    let addr = serving(&state).await;
+    let foreign_cookie = test_cookie(&[9; 32], DeviceId::random());
+    for headers in [
+        vec![],
+        vec![("origin", format!("http://{addr}"))],
+        vec![
+            ("origin", format!("http://{addr}")),
+            ("cookie", foreign_cookie),
+        ],
+    ] {
+        turned_away(&heard(addr, "", &headers).await.expect("opened"));
+    }
+}
+
+/// No seat, no eviction, no ghost adopted and no subscription: two phones hold
+/// both seats, one of them as a ghost whose profile the caller names.
+#[tokio::test]
+async fn an_unpaired_socket_touches_no_seat_and_hears_no_event() {
+    let state = app_state().await;
+    let addr = serving(&state).await;
+    state
+        .sessions
+        .set_pending_unlock(Some("someone".to_string()))
+        .await;
+    let (dropped, ghost) = test_requests::sit(&state).await;
+    state.sessions.ghost(ghost, std::time::Instant::now()).await;
+    let (_, live) = test_requests::sit(&state).await;
+    let mut events = state.events.subscribe();
+
+    let messages = heard(addr, "?reclaim=someone", &[]).await.expect("opened");
+    turned_away(&messages);
+
+    let mut seats: Vec<u64> = state.sessions.all_ids().await.iter().map(|s| s.0).collect();
+    seats.sort_unstable();
+    assert_eq!(seats, [ghost.0, live.0]);
+    let held = state.sessions.get(ghost).await.expect("the ghost");
+    assert!(held.ghosted_at.is_some(), "the ghost was adopted");
+    assert_eq!(state.sessions.seat_of(dropped).await, Some(ghost));
+    assert_eq!(state.events.receiver_count(), 1, "it subscribed");
+    assert!(events.try_recv().is_err(), "something was broadcast");
+    assert_eq!(
+        state
+            .connected_clients
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+#[tokio::test]
+async fn an_unpaired_socket_from_another_origin_is_refused_before_it_opens() {
+    let state = app_state().await;
+    let addr = serving(&state).await;
+    let refused = heard(addr, "", &[("origin", FOREIGN.to_string())]).await;
+    assert_eq!(refused.err(), Some(403));
+}
+
+/// A paired socket is greeted as before.
+#[tokio::test]
+async fn a_paired_socket_is_welcomed() {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    let state = app_state().await;
+    let addr = serving(&state).await;
+    let mut request = format!("ws://{addr}/ws").into_client_request().unwrap();
+    let cookie = test_cookie(&state.hmac_key, DeviceId::random());
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("a first message");
+    let Some(Ok(Message::Text(text))) = first else {
+        panic!("not a welcome: {first:?}");
+    };
+    let event: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(event["kind"], "welcome");
+    assert_eq!(state.sessions.all_ids().await.len(), 1);
 }
 
 // ---- Another site's page (BC.3) --------------------------------------------
