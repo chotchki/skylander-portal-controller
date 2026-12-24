@@ -196,8 +196,10 @@ fn main() -> Result<()> {
     // needs the sender to dispatch the macOS Desktop-mode game-window fit
     // (`DriverJob::WindowSet`). Ship the sender back across the thread boundary
     // once it exists; the main thread blocks on `recv` below before `run_native`.
-    let (driver_tx_back_tx, driver_tx_back_rx) =
-        std::sync::mpsc::sync_channel::<tokio::sync::mpsc::Sender<crate::state::DriverJob>>(1);
+    let (driver_tx_back_tx, driver_tx_back_rx) = std::sync::mpsc::sync_channel::<(
+        tokio::sync::mpsc::Sender<crate::state::DriverJob>,
+        tokio::runtime::Handle,
+    )>(1);
     let _server_thread = std::thread::Builder::new()
         .name("tokio".into())
         .spawn(move || {
@@ -279,7 +281,8 @@ fn main() -> Result<()> {
                 // PLAN B.2 — hand the worker's sender to the main-thread launcher
                 // UI so it can dispatch the macOS game-window fit. Best-effort: if
                 // the receiver is already gone (UI never came up) this just drops.
-                let _ = driver_tx_back_tx.send(driver_tx.clone());
+                let _ =
+                    driver_tx_back_tx.send((driver_tx.clone(), tokio::runtime::Handle::current()));
                 // Unified crash/freeze supervisor (PLAN 16.7). Polls the
                 // lifecycle handle every 500ms; on a dead process (crash) or a
                 // raised `frozen` flag (the IPC STATE poller's freeze detector)
@@ -587,11 +590,14 @@ fn main() -> Result<()> {
     // routed to the ServerError surface), `recv` errors — fall back to a closed
     // dummy channel so the UI still comes up and shows the error (any `try_send`
     // on it just fails, which is fine: there's no game window to fit anyway).
-    let ui_driver_tx = driver_tx_back_rx.recv().unwrap_or_else(|_| {
-        let (tx, _rx) = tokio::sync::mpsc::channel::<crate::state::DriverJob>(1);
-        tx
-    });
-    eframe::run_native(
+    let (ui_driver_tx, server_runtime) = match driver_tx_back_rx.recv() {
+        Ok((tx, runtime)) => (tx, Some(runtime)),
+        Err(_) => {
+            let (tx, _rx) = tokio::sync::mpsc::channel::<crate::state::DriverJob>(1);
+            (tx, None)
+        }
+    };
+    let window = eframe::run_native(
         "skylander-portal-controller",
         native_options,
         Box::new(move |cc| {
@@ -609,8 +615,16 @@ fn main() -> Result<()> {
                 ui_driver_tx,
             )))
         }),
-    )
-    .map_err(|e| anyhow::anyhow!("eframe error: {e}"))
+    );
+    // Every way the window closes, SHUT DOWN or not: on macOS our exit ends no
+    // child of ours.
+    if let Some(runtime) = server_runtime {
+        runtime.block_on(crate::state::end_emulators(
+            &rpcs3_lifecycle,
+            &launcher_status,
+        ));
+    }
+    window.map_err(|e| anyhow::anyhow!("eframe error: {e}"))
 }
 
 #[cfg(feature = "test-hooks")]

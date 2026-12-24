@@ -1555,8 +1555,10 @@ async fn quit_game(
     // kill RPCS3 underneath the cover. Without this gap RPCS3 dies
     // before the launcher's next frame and the still-rendered
     // transparent in-game panel briefly reveals the desktop.
-    {
+    // Held to the end: a crash while this runs is not restarted.
+    let _claim = {
         let guard = state.rpcs3.lock().await;
+        let claim = guard.boot.claim(Booter::Quit);
         if guard.current.is_none() {
             // The supervisor took the game and is about to bring it back:
             // saying it quit would be false.
@@ -1582,7 +1584,17 @@ async fn quit_game(
             let _ = state.events.send(Event::GameChanged { current });
             return (StatusCode::ACCEPTED, "another game has started").into_response();
         }
-    }
+        match (claim, guard.boot.held_by()) {
+            (Some(claim), _) => claim,
+            // Another quit, or SHUT DOWN, is already ending it.
+            (None, Some(Booter::Quit) | None) => {
+                return (StatusCode::ACCEPTED, "already quitting").into_response();
+            }
+            (None, _) => {
+                return (StatusCode::CONFLICT, "the game is still starting").into_response();
+            }
+        }
+    };
 
     // Phase 1: arm cover. switching=true takes precedence over
     // cover_active in back-face selection (gives SWITCHING badge for
@@ -1642,6 +1654,8 @@ async fn quit_game(
         st.rpcs3_running = false;
         st.current_game = None;
         st.cover_active = false;
+        // Raised by a hang that the quit has just ended.
+        st.frozen = false;
     }
 
     // Reset the portal snapshot since the game is no longer loaded.
@@ -1675,6 +1689,9 @@ async fn quit_game(
 async fn shutdown_launcher(State(state): State<Arc<AppState>>, Signed(_body): Signed) -> Response {
     info!("shutdown requested via /api/shutdown");
 
+    // Nothing starts from here on, and a boot or a restart under way stops.
+    state.rpcs3.lock().await.boot.close();
+
     // Flip screen to Farewell IMMEDIATELY, before touching RPCS3. Why:
     // during in-game the launcher paints a transparent CentralPanel so
     // RPCS3 shows through. If we kill RPCS3 first the user sees a frame
@@ -1705,39 +1722,7 @@ async fn shutdown_launcher(State(state): State<Arc<AppState>>, Signed(_body): Si
         // into a fully-dark screen before the mode flip hits.
         tokio::time::sleep(Duration::from_millis(1200)).await;
 
-        // PLAN 10.8.4 direct-boot: shutdown is a single kill — there's
-        // no library-view fallback, so a UIA stop_emulation step is
-        // redundant. Just clear `current` + take the process and let
-        // `shutdown_graceful` send WM_CLOSE / TerminateProcess below.
-        {
-            let mut guard = detached_state.rpcs3.lock().await;
-            guard.current = None;
-            guard.current_eboot = None;
-        }
-        let process = detached_state.rpcs3.lock().await.process.take();
-        if let Some(mut proc) = process {
-            // PLAN 16.6.1.3: WM_CLOSE the IPC game-window handle (no "RPCS3 " main
-            // window exists under no-GUI); falls back to legacy lookup / force.
-            let hwnd = detached_state
-                .launcher_status
-                .lock()
-                .ok()
-                .and_then(|st| st.game_window_handle);
-            let result = tokio::task::spawn_blocking(move || {
-                proc.shutdown_graceful_to_hwnd(hwnd, Duration::from_secs(5))
-            })
-            .await;
-            match result {
-                Ok(Ok(path)) => info!(?path, "shutdown: RPCS3 exited"),
-                Ok(Err(e)) => warn!("shutdown: RPCS3 shutdown errored: {e}"),
-                Err(e) => warn!("shutdown: RPCS3 shutdown task panicked: {e}"),
-            }
-        }
-
-        if let Ok(mut st) = detached_state.launcher_status.lock() {
-            st.rpcs3_running = false;
-            st.current_game = None;
-        }
+        crate::state::end_emulators(&detached_state.rpcs3, &detached_state.launcher_status).await;
     });
 
     (StatusCode::ACCEPTED, "farewell").into_response()
@@ -1770,7 +1755,8 @@ async fn open_rpcs3_settings(
             .into_response();
     }
 
-    {
+    // Held until `config_gui` is stored, which is what a launch looks at.
+    let _claim = {
         let mut guard = state.rpcs3.lock().await;
         if guard.current.is_some() {
             return (
@@ -1784,7 +1770,16 @@ async fn open_rpcs3_settings(
         }
         // A dead handle the watcher hasn't reaped yet — drop it before relaunch.
         guard.config_gui = None;
-    }
+        match guard.boot.claim(Booter::Settings) {
+            Some(claim) => claim,
+            None if guard.boot.held_by() == Some(Booter::Settings) => {
+                return (StatusCode::ACCEPTED, "settings already opening").into_response();
+            }
+            None => {
+                return (StatusCode::CONFLICT, "a game is starting or stopping").into_response();
+            }
+        }
+    };
 
     let exe = state.rpcs3_exe.clone();
     let config_dir = state.config_dir.clone();
@@ -3941,6 +3936,331 @@ mod ws_handshake_tests {
             Ok(Event::GameChanged { current: Some(_) })
         ));
         assert!(events.try_recv().is_err());
+    }
+
+    /// A Giants in play, for the supervisor to lose.
+    async fn playing_giants(state: &AppState) {
+        {
+            let mut life = state.rpcs3.lock().await;
+            life.current = Some(giants());
+            life.current_eboot = Some("EBOOT.BIN".into());
+        }
+        let mut st = state.launcher_status.lock().expect("status");
+        st.rpcs3_running = true;
+        st.current_game = Some("Skylanders Giants".into());
+        st.game_playable = true;
+    }
+
+    fn watch(state: &AppState, driver_tx: mpsc::Sender<crate::state::DriverJob>) {
+        crate::state::spawn_crash_watchdog(
+            state.rpcs3.clone(),
+            state.portal.clone(),
+            state.events.clone(),
+            state.launcher_status.clone(),
+            driver_tx,
+            Arc::new(Vec::new()),
+            Duration::from_millis(10),
+        );
+    }
+
+    async fn settings(state: &Arc<AppState>) -> StatusCode {
+        open_rpcs3_settings(State(state.clone()), Signed(Default::default()))
+            .await
+            .status()
+    }
+
+    async fn shutdown(state: &Arc<AppState>) {
+        let response = shutdown_launcher(State(state.clone()), Signed(Default::default())).await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn the_settings_screen_is_refused_while_a_game_is_on_its_way_up() {
+        let mut state = app_state().await;
+        // Past the mock's own refusal. There is no emulator to start: getting
+        // as far as trying is a 500.
+        Arc::get_mut(&mut state).expect("sole owner").driver_kind = crate::config::DriverKind::Ipc;
+        for who in [Booter::Recovery, Booter::Launch] {
+            let slot = state.rpcs3.lock().await.boot.clone();
+            let _held = slot.claim(who).expect("free");
+            assert_eq!(settings(&state).await, StatusCode::CONFLICT, "{who:?}");
+        }
+    }
+
+    /// The crash hits inside the quit's wait for the cover.
+    #[tokio::test]
+    async fn a_quit_under_way_when_the_game_dies_stays_a_quit() {
+        let state = app_state().await;
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        playing_giants(&state).await;
+        watch(&state, driver_tx);
+
+        let quitting = state.clone();
+        // The menu's SWITCH GAMES.
+        let quit = tokio::spawn(async move { quit(&quitting, true).await });
+        wait_until(|| async { state.launcher_status.lock().expect("status").switching }).await;
+        state.launcher_status.lock().expect("status").frozen = true;
+
+        assert_eq!(quit.await.expect("quit"), StatusCode::ACCEPTED);
+        // Twenty of the supervisor's ticks, with the flag as the quit left it.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(jobs.try_recv().is_err(), "a restart was queued");
+        assert!(state.rpcs3.lock().await.current.is_none());
+        let st = state.launcher_status.lock().expect("status");
+        assert!(matches!(st.screen, LauncherScreen::Main), "{:?}", st.screen);
+        assert!(st.game_trouble.is_none() && st.loading_game.is_none());
+    }
+
+    #[tokio::test]
+    async fn shut_down_ends_the_restart_tries() {
+        let state = app_state().await;
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        playing_giants(&state).await;
+        state.launcher_status.lock().expect("status").frozen = true;
+        watch(&state, driver_tx);
+        let first = next_job(&mut jobs).await;
+
+        shutdown(&state).await;
+        let slot = state.rpcs3.lock().await.boot.clone();
+        answer(first, Err(anyhow::anyhow!("no")));
+
+        // The next try would be 800ms on.
+        tokio::select! {
+            _ = next_job(&mut jobs) => panic!("another try after SHUT DOWN"),
+            () = wait_until(|| async { slot.held_by().is_none() }) => {}
+        }
+        assert!(jobs.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn nothing_starts_after_shut_down() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+
+        shutdown(&state).await;
+
+        assert_launch_refused(&state, &mut jobs, "after SHUT DOWN").await;
+    }
+
+    /// Stands in for the emulator: writes its pid and stays.
+    #[cfg(unix)]
+    struct FakeRpcs3 {
+        dir: tempfile::TempDir,
+    }
+
+    #[cfg(unix)]
+    impl FakeRpcs3 {
+        fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().expect("temp dir");
+            let fake = Self { dir };
+            let script = format!(
+                "#!/bin/sh\necho $$ > '{0}.new'\nmv '{0}.new' '{0}'\nexec sleep 600\n",
+                fake.pid_file().display()
+            );
+            std::fs::write(fake.exe(), script).expect("script");
+            std::fs::set_permissions(fake.exe(), std::fs::Permissions::from_mode(0o755))
+                .expect("executable");
+            fake
+        }
+
+        fn exe(&self) -> std::path::PathBuf {
+            self.dir.path().join("rpcs3")
+        }
+
+        fn pid_file(&self) -> std::path::PathBuf {
+            self.dir.path().join("pid")
+        }
+
+        fn pid(&self) -> Option<String> {
+            let text = std::fs::read_to_string(self.pid_file()).ok()?;
+            Some(text.trim().to_string())
+        }
+
+        fn running(&self) -> bool {
+            self.pid().is_some_and(|pid| {
+                std::process::Command::new("kill")
+                    .args(["-0", &pid])
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            })
+        }
+
+        /// The real worker on the IPC boot path, its socket never answering,
+        /// handed one boot of this emulator.
+        async fn boot(
+            &self,
+            state: &AppState,
+            timeout: Duration,
+        ) -> tokio::sync::oneshot::Receiver<anyhow::Result<()>> {
+            let driver = skylander_rpcs3_control::IpcPortalDriver::with_path(
+                self.dir.path().join("no.sock"),
+            );
+            let worker = crate::state::spawn_driver_worker(
+                Arc::new(driver),
+                state.portal.clone(),
+                state.events.clone(),
+                state.profiles.clone(),
+                state.sessions.clone(),
+                Arc::new(Vec::new()),
+                state.rpcs3.clone(),
+                self.exe(),
+                self.dir.path().to_path_buf(),
+                state.launcher_status.clone(),
+            );
+            let slot = state.rpcs3.lock().await.boot.clone();
+            let claim = Arc::new(slot.claim(Booter::Launch).expect("free"));
+            let (done, outcome) = tokio::sync::oneshot::channel();
+            worker
+                .send(crate::state::DriverJob::BootDirect {
+                    eboot_path: "EBOOT.BIN".into(),
+                    expected_name: "Skylanders Giants".into(),
+                    display_name: "Skylanders Giants".into(),
+                    serial: "BLUS30968".into(),
+                    timeout,
+                    claim,
+                    done,
+                })
+                .await
+                .expect("worker");
+            outcome
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for FakeRpcs3 {
+        fn drop(&mut self) {
+            if let Some(pid) = self.pid() {
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", &pid])
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    async fn outcome(rx: tokio::sync::oneshot::Receiver<anyhow::Result<()>>) -> String {
+        tokio::time::timeout(Duration::from_secs(10), rx)
+            .await
+            .expect("the boot went on")
+            .expect("answered")
+            .expect_err("it was never playable")
+            .to_string()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shut_down_stops_a_boot_and_the_emulator_it_started() {
+        let fake = FakeRpcs3::new();
+        let state = app_state().await;
+        let boot = fake.boot(&state, Duration::from_secs(600)).await;
+        wait_until(|| async { fake.running() }).await;
+
+        shutdown(&state).await;
+
+        outcome(boot).await;
+        assert!(!fake.running(), "the emulator outlived its boot");
+    }
+
+    /// A restart that fails is followed by another: none may stay behind.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_boot_that_gives_up_ends_the_emulator_it_started() {
+        let fake = FakeRpcs3::new();
+        let state = app_state().await;
+        // Long enough for the script to have written its pid.
+        let boot = fake.boot(&state, Duration::from_secs(3)).await;
+
+        outcome(boot).await;
+        assert!(fake.pid().is_some(), "it never started");
+        assert!(!fake.running(), "left behind");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_boot_still_queued_at_shut_down_starts_nothing() {
+        let fake = FakeRpcs3::new();
+        let state = app_state().await;
+        // Claimed and queued; the worker hasn't run when SHUT DOWN arrives.
+        let boot = fake.boot(&state, Duration::from_secs(600)).await;
+        shutdown(&state).await;
+
+        assert!(outcome(boot).await.contains("shutting down"));
+        assert!(fake.pid().is_none(), "an emulator was started");
+    }
+
+    /// The window closes while a boot or a quit still has an emulator in hand.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_launcher_waits_for_the_holder_and_ends_what_it_leaves() {
+        let fake = FakeRpcs3::new();
+        let state = app_state().await;
+        let slot = state.rpcs3.lock().await.boot.clone();
+        let held = slot.claim(Booter::Launch).expect("free");
+
+        let ending = state.clone();
+        let mut end = tokio::spawn(async move {
+            crate::state::end_emulators(&ending.rpcs3, &ending.launcher_status).await;
+        });
+        wait_until(|| async { held.closed() }).await;
+        // What the holder stores before it lets go.
+        state.rpcs3.lock().await.process = Some(
+            skylander_rpcs3_control::RpcsProcess::launch_no_gui(
+                &fake.exe(),
+                std::path::Path::new("EBOOT.BIN"),
+                &fake.dir.path().join("no.sock"),
+                None,
+            )
+            .expect("fake"),
+        );
+        wait_until(|| async { fake.running() }).await;
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut end).await;
+        assert!(early.is_err(), "it didn't wait");
+
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(10), end)
+            .await
+            .expect("never ended")
+            .expect("panicked");
+        assert!(!fake.running(), "left behind");
+        assert!(state.rpcs3.lock().await.process.is_none());
+    }
+
+    /// A launch between the settings' check and their process would put two
+    /// emulators up.
+    #[test]
+    fn the_settings_screen_holds_the_boot_while_it_opens() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let mut state = app_state().await;
+            Arc::get_mut(&mut state).expect("sole owner").driver_kind =
+                crate::config::DriverKind::Ipc;
+            // The one blocking thread is busy, so the emulator's start waits.
+            let (go, held) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || held.recv());
+            let slot = state.rpcs3.lock().await.boot.clone();
+            let mut opening = std::pin::pin!(settings(&state));
+            let first = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(opening.as_mut().poll(cx).is_pending())
+            })
+            .await;
+            assert!(first, "it can't have started anything yet");
+            assert_eq!(slot.held_by(), Some(Booter::Settings));
+
+            go.send(()).expect("busy");
+            // There is no emulator at the empty path.
+            assert_eq!(opening.await, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(slot.held_by(), None);
+            let _ = busy.await;
+        });
     }
 
     /// Nothing was asked of the emulator, so the crash is still the news.
