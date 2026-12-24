@@ -1048,7 +1048,8 @@ struct LaunchBody {
 /// instant `launch_game` returns (Chris flagged 2026-04-19).
 struct LoadingGuard<'a> {
     status: &'a Arc<std::sync::Mutex<crate::state::LauncherStatus>>,
-    events: &'a tokio::sync::broadcast::Sender<Event>,
+    /// `None` once the boot is queued: from there the worker tells the phones.
+    events: Option<&'a tokio::sync::broadcast::Sender<Event>>,
     clear_on_drop: bool,
 }
 
@@ -1062,7 +1063,7 @@ impl<'a> LoadingGuard<'a> {
     ) -> Self {
         Self {
             status,
-            events,
+            events: Some(events),
             clear_on_drop: true,
         }
     }
@@ -1084,7 +1085,9 @@ impl Drop for LoadingGuard<'_> {
             st.loading_game = None;
         }
         // For a phone that was told this game was starting.
-        let _ = self.events.send(Event::GameChanged { current: None });
+        if let Some(events) = self.events {
+            let _ = events.send(Event::GameChanged { current: None });
+        }
     }
 }
 
@@ -1264,6 +1267,7 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
         )
             .into_response();
     }
+    loading_guard.events = None;
     match rx.await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
@@ -4506,6 +4510,24 @@ mod ws_handshake_tests {
         // Up, before this phone heard.
         state.rpcs3.lock().await.current = Some(giants());
         assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS30968"));
+    }
+
+    /// The boot goes on without the phone that asked for it.
+    #[tokio::test]
+    async fn a_phone_that_leaves_mid_boot_does_not_say_the_game_is_over() {
+        let mut state = app_state().await;
+        with_giants(&mut state);
+        let (driver_tx, mut jobs) = mpsc::channel(4);
+        Arc::get_mut(&mut state).expect("sole owner").driver_tx = driver_tx;
+        let mut events = state.events.subscribe();
+
+        let asking = state.clone();
+        let launch = tokio::spawn(async move { launch_giants(&asking).await });
+        let _job = next_job(&mut jobs).await;
+        launch.abort();
+        assert!(launch.await.expect_err("aborted").is_cancelled());
+
+        assert!(events.try_recv().is_err());
     }
 
     /// Another phone may be showing this game as starting.

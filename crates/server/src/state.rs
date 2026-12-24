@@ -204,6 +204,10 @@ impl BootClaim {
     pub fn closed(&self) -> bool {
         self.0.held().closed
     }
+
+    fn held_by(&self) -> Option<Booter> {
+        self.0.held_by()
+    }
 }
 
 impl Drop for BootClaim {
@@ -1474,8 +1478,13 @@ pub async fn end_emulators(
         .lock()
         .ok()
         .and_then(|st| st.game_window_handle);
-    let processes = [guard.process.take(), guard.config_gui.take()];
-    for mut proc in processes.into_iter().flatten() {
+    // The settings screen has a main window, and the handle is the last game's.
+    let processes = [
+        (guard.process.take(), hwnd),
+        (guard.config_gui.take(), None),
+    ];
+    for (proc, hwnd) in processes {
+        let Some(mut proc) = proc else { continue };
         let result =
             tokio::task::spawn_blocking(move || proc.shutdown_graceful_to_hwnd(hwnd, KILL_TIMEOUT))
                 .await;
@@ -2032,8 +2041,11 @@ async fn handle_job(
                     {
                         st.no_game();
                     }
-                    // Not only the phone that asked was waiting for it.
-                    let _ = events.send(Event::GameChanged { current: None });
+                    // Not only the phone that asked was waiting for it. After a
+                    // failed restart another may follow: the supervisor tells.
+                    if claim.held_by() == Some(Booter::Launch) {
+                        let _ = events.send(Event::GameChanged { current: None });
+                    }
                     Err(e)
                 }
             };
@@ -2375,10 +2387,6 @@ mod tests {
         let _ = std::fs::remove_file(path); // clean up the dev-data working copy.
     }
 
-    fn any_claim() -> Arc<BootClaim> {
-        Arc::new(BootSlot::default().claim(Booter::Launch).expect("free"))
-    }
-
     // ---- BootDirect mock reveal (PLAN U.1) ----------------------------------
     //
     // Regression guard: on the non-Windows mock path BootDirect spawns no real
@@ -2479,10 +2487,36 @@ mod tests {
     /// fail. Stood in for here by a status already marked when the launch fails.
     #[tokio::test]
     async fn a_boot_that_fails_late_leaves_no_game_on_the_tv() {
+        let (status, mut heard) = failed_boot(Booter::Launch).await;
+        // The asking phone may be gone; others showed it starting.
+        assert!(matches!(
+            heard.try_recv(),
+            Ok(Event::GameChanged { current: None })
+        ));
+
+        let st = status.lock().unwrap();
+        assert_eq!(st.current_game, None);
+        assert!(!st.rpcs3_running && !st.game_playable);
+    }
+
+    /// Another try follows it. A phone told the game is over drops its portal
+    /// and its search under the RECONNECTING overlay.
+    #[tokio::test]
+    async fn a_failed_restart_try_says_nothing_to_the_phones() {
+        let (_status, mut heard) = failed_boot(Booter::Recovery).await;
+        assert!(heard.try_recv().is_err());
+    }
+
+    async fn failed_boot(
+        who: Booter,
+    ) -> (
+        Arc<std::sync::Mutex<LauncherStatus>>,
+        broadcast::Receiver<Event>,
+    ) {
         let driver: Arc<dyn PortalDriver> = Arc::new(
             skylander_rpcs3_control::IpcPortalDriver::with_path("/nonexistent/ipc.sock"),
         );
-        let (events, mut erx) = broadcast::channel::<Event>(8);
+        let (events, erx) = broadcast::channel::<Event>(8);
         let status = Arc::new(std::sync::Mutex::new(LauncherStatus {
             rpcs3_running: true,
             current_game: Some("Skylanders Giants".into()),
@@ -2497,7 +2531,7 @@ mod tests {
                 display_name: "Skylanders Giants".into(),
                 serial: "BLUS30968".into(),
                 timeout: std::time::Duration::from_millis(1),
-                claim: any_claim(),
+                claim: Arc::new(BootSlot::default().claim(who).expect("free")),
                 done,
             },
             &driver,
@@ -2512,15 +2546,7 @@ mod tests {
         .await
         .expect("a failed boot is answered on its channel");
         assert!(matches!(done_rx.await, Ok(Err(_))));
-        // The asking phone may be gone; others showed it starting.
-        assert!(matches!(
-            erx.try_recv(),
-            Ok(Event::GameChanged { current: None })
-        ));
-
-        let st = status.lock().unwrap();
-        assert_eq!(st.current_game, None);
-        assert!(!st.rpcs3_running && !st.game_playable);
+        (status, erx)
     }
 
     /// What the supervisor broadcasts is also what it leaves for a phone that
