@@ -1,9 +1,7 @@
 //! Regression for `POST /api/shutdown` (PLAN 4.15.11).
 //!
 //! Pinned contracts:
-//!   - The endpoint exists and accepts unsigned POSTs in dev (the dev
-//!     bypass on the `Signed` extractor lets the harness exercise
-//!     mutating endpoints without scraping the HMAC key).
+//!   - The endpoint exists and a paired caller may post to it.
 //!   - It returns 202 Accepted with a "farewell" body — the contract
 //!     the phone's `MenuOverlay` SHUT DOWN action depends on.
 //!
@@ -14,14 +12,16 @@
 //! launcher work changes the Farewell render. The HTTP-side contract
 //! (this test) is the boundary the phone code sees.
 
-use skylander_e2e_tests::TestServer;
+use skylander_e2e_tests::{TestServer, paired_client};
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "spawns full server (cargo build); ~30s first run"]
 async fn shutdown_endpoint_returns_accepted_with_farewell_body() {
     let server = TestServer::spawn().expect("spawn server");
 
-    let response = reqwest::Client::new()
+    let response = paired_client(&server.url)
+        .await
+        .expect("pair")
         .post(format!("{}/api/shutdown", server.url))
         .send()
         .await

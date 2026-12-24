@@ -1,192 +1,82 @@
-//! HMAC request-signing regression (PLAN 3.13). Verifies the happy path
-//! (the harness's default flow through `TestServer::phone_url` → `Phone::new`
-//! already exercises signing) plus two negative cases: a tampered signature
-//! rejected with 401, and a stale timestamp rejected with 401.
+//! What pairing lets through, over HTTP and the socket with no browser
+//! (OpenSpec BC.7). The file held the request-signing tests; its name stays
+//! because `.github/workflows/ci.yml` runs it by name.
 //!
-//! Does *not* run over the phone SPA — we hit the REST endpoints directly
-//! with crafted headers. That keeps the test focused on the protocol layer.
+//! What replaced each of the three:
+//!   - a signed unlock succeeding: a paired device's unlock binds its own seat.
+//!   - a tampered signature refused: a cookie with a changed MAC is refused.
+//!   - a stale timestamp refused: nothing took its place. No request carries a
+//!     time, so there is no window to fall outside (spec: pairing doesn't
+//!     depend on the phone's clock).
 
 use std::time::Duration;
 
-use hmac::{Hmac, Mac};
+use futures_util::StreamExt;
 use reqwest::StatusCode;
+use reqwest::header::COOKIE;
 use serde_json::json;
-use sha2::Sha256;
 
-use skylander_e2e_tests::TestServer;
+use skylander_e2e_tests::{TestServer, connect_socket, inject_profile, paired_client};
 
-type HmacSha256 = Hmac<Sha256>;
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "starts the server and its hidden launcher"]
+async fn a_paired_devices_unlock_binds_its_own_seat() {
+    let server = TestServer::spawn().expect("spawn");
+    let profile = inject_profile(&server.url, "PairTest", "1234", "#ffffff")
+        .await
+        .unwrap();
+    let mut socket = connect_socket(&server.url).await.expect("socket");
 
-/// Pull the server's HMAC key (hex) via the test hook. Mirrors the
-/// in-crate helper but keeps this test self-contained.
-async fn fetch_key(base: &str) -> String {
-    let resp = reqwest::Client::new()
-        .get(format!("{base}/api/_test/hmac_key"))
+    let reply = paired_client(&server.url)
+        .await
+        .unwrap()
+        .post(format!("{}/api/profiles/{profile}/unlock", server.url))
+        .json(&json!({ "pin": "1234" }))
         .send()
         .await
         .unwrap();
-    assert!(
-        resp.status().is_success(),
-        "hmac_key hook returned {}",
-        resp.status()
-    );
-    resp.json::<serde_json::Value>()
-        .await
-        .unwrap()
-        .get("hmac_key")
-        .and_then(|v| v.as_str())
-        .unwrap()
-        .to_string()
-}
+    assert_eq!(reply.status(), StatusCode::OK);
 
-fn sign(key: &[u8], ts_ms: u64, method: &str, path: &str, body: &[u8]) -> String {
-    let mut mac = HmacSha256::new_from_slice(key).unwrap();
-    mac.update(ts_ms.to_string().as_bytes());
-    mac.update(b".");
-    mac.update(method.as_bytes());
-    mac.update(b".");
-    mac.update(path.as_bytes());
-    mac.update(b".");
-    mac.update(body.len().to_string().as_bytes());
-    mac.update(b".");
-    mac.update(body);
-    hex::encode(mac.finalize().into_bytes())
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
+    // The socket is this device's seat, so it hears the profile it now holds.
+    let heard = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(message)) = socket.next().await {
+            let text = message.into_text().unwrap_or_default();
+            let Ok(event) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            if event["kind"] == "profile_changed" && event["profile"]["id"] == profile.as_str() {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("no profile_changed for this seat");
+    assert!(heard, "the socket closed first");
 }
 
 #[tokio::test(flavor = "current_thread")]
-#[ignore = "requires chromedriver (TestServer spawns it)"]
-async fn signed_unlock_succeeds() {
+#[ignore = "starts the server and its hidden launcher"]
+async fn a_cookie_that_was_changed_is_refused() {
     let server = TestServer::spawn().expect("spawn");
-    let key_hex = fetch_key(&server.url).await;
-    let key = hex::decode(&key_hex).unwrap();
+    let url = format!("{}/api/profiles", server.url);
+    // A real cookie with the last digit of its MAC changed.
+    let driver_cookie = server.paired_cookie().await.expect("pair");
+    let (head, last) = driver_cookie.split_at(driver_cookie.len() - 1);
+    let other = if last == "0" { "1" } else { "0" };
+    let forged = format!("{head}{other}");
 
-    // Create a profile first (the inject_profile test hook is itself
-    // unsigned — it's feature-gated separately). We need an id to sign a
-    // real /api/profiles/:id/unlock call.
-    let profile_id = skylander_e2e_tests::inject_profile(&server.url, "SigTest", "1234", "#ffffff")
-        .await
-        .unwrap();
-
-    // Sign a PIN-unlock request for this profile.
-    let body = json!({ "pin": "1234" }).to_string();
-    let path = format!("/api/profiles/{profile_id}/unlock");
-    let ts = now_ms();
-    let sig = sign(&key, ts, "POST", &path, body.as_bytes());
-
-    // Unlock needs an X-Session-Id too — spawn a WS connection first to
-    // mint one, then close. Simpler: use the test-hook set_session which
-    // gives us a session id we can use directly.
     let client = reqwest::Client::new();
-
-    // Pre-register the unlock so a subsequent WS connect would inherit —
-    // but actually we want to call the real unlock_profile endpoint, which
-    // needs a session id. Open a WS to mint one.
-    let ws_url = server.url.replace("http://", "ws://") + "/ws";
-    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
-    // Read the first message (Welcome) to get session_id.
-    use futures_util::StreamExt;
-    let first = tokio::time::timeout(Duration::from_secs(5), ws.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let msg = match first {
-        tokio_tungstenite::tungstenite::Message::Text(t) => t,
-        other => panic!("expected text, got {other:?}"),
-    };
-    let ev: serde_json::Value = serde_json::from_str(&msg).unwrap();
-    assert_eq!(ev["kind"], "welcome", "first WS message must be Welcome");
-    let sid = ev["session_id"].as_u64().unwrap();
-
-    let resp = client
-        .post(format!("{}{path}", server.url))
-        .header("Content-Type", "application/json")
-        .header("X-Session-Id", sid.to_string())
-        .header("X-Skyportal-Timestamp", ts.to_string())
-        .header("X-Skyportal-Sig", &sig)
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        resp.status(),
-        StatusCode::OK,
-        "signed unlock should succeed"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-#[ignore = "requires chromedriver (TestServer spawns it)"]
-async fn tampered_signature_rejected() {
-    let server = TestServer::spawn().expect("spawn");
-    let _key_hex = fetch_key(&server.url).await;
-    let profile_id = skylander_e2e_tests::inject_profile(&server.url, "SigTest", "1234", "#ffffff")
-        .await
-        .unwrap();
-
-    let body = json!({ "pin": "1234" }).to_string();
-    let path = format!("/api/profiles/{profile_id}/unlock");
-    let ts = now_ms();
-    // Not signing with the real key — pretend we're an attacker with the
-    // wrong key.
-    let wrong_key = [0u8; 32];
-    let sig = sign(&wrong_key, ts, "POST", &path, body.as_bytes());
-
-    let resp = reqwest::Client::new()
-        .post(format!("{}{path}", server.url))
-        .header("Content-Type", "application/json")
-        .header("X-Session-Id", "1")
-        .header("X-Skyportal-Timestamp", ts.to_string())
-        .header("X-Skyportal-Sig", &sig)
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    let body_text = resp.text().await.unwrap();
-    assert!(
-        body_text.contains("bad signature"),
-        "expected 'bad signature', got {body_text:?}"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-#[ignore = "requires chromedriver (TestServer spawns it)"]
-async fn stale_timestamp_rejected() {
-    let server = TestServer::spawn().expect("spawn");
-    let key_hex = fetch_key(&server.url).await;
-    let key = hex::decode(&key_hex).unwrap();
-    let profile_id = skylander_e2e_tests::inject_profile(&server.url, "SigTest", "1234", "#ffffff")
-        .await
-        .unwrap();
-
-    let body = json!({ "pin": "1234" }).to_string();
-    let path = format!("/api/profiles/{profile_id}/unlock");
-    // 61 seconds in the past — outside the ±30s skew window.
-    let ts = now_ms().saturating_sub(61_000);
-    let sig = sign(&key, ts, "POST", &path, body.as_bytes());
-
-    let resp = reqwest::Client::new()
-        .post(format!("{}{path}", server.url))
-        .header("Content-Type", "application/json")
-        .header("X-Session-Id", "1")
-        .header("X-Skyportal-Timestamp", ts.to_string())
-        .header("X-Skyportal-Sig", &sig)
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    let body_text = resp.text().await.unwrap();
-    assert!(
-        body_text.contains("skew"),
-        "expected timestamp-skew rejection, got {body_text:?}"
-    );
+    for (cookie, want) in [
+        (Some(driver_cookie.clone()), StatusCode::OK),
+        (Some(forged), StatusCode::UNAUTHORIZED),
+        (None, StatusCode::UNAUTHORIZED),
+    ] {
+        let mut request = client.get(&url);
+        if let Some(cookie) = &cookie {
+            request = request.header(COOKIE, cookie);
+        }
+        let status = request.send().await.unwrap().status();
+        assert_eq!(status, want, "cookie sent: {}", cookie.is_some());
+    }
 }

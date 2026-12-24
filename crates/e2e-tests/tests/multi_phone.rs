@@ -5,8 +5,8 @@
 //! chromedriver fans them out. ~2–4 Chrome instances per test; plenty on
 //! modern hardware.
 //!
-//! Every Phone navigates to `server.phone_url()` so HMAC signing is active
-//! end-to-end (see tests/hmac.rs for the signing protocol coverage).
+//! Every Phone navigates to `server.phone_url()`, the join address, so each
+//! browser is paired as a device of its own.
 
 use std::time::Duration;
 
@@ -14,9 +14,9 @@ use fantoccini::Locator;
 use serde_json::json;
 
 use skylander_e2e_tests::{
-    Phone, TestServer, boots, clear_eviction_cooldown, inject_load_outcomes, inject_profile,
-    launch_giants, set_boot_gate, set_phone_link, set_session_profile, unlock_default_profile,
-    unlock_session,
+    Phone, TestServer, boots, clear_eviction_cooldown, connect_socket, inject_load_outcomes,
+    inject_profile, launch_giants, set_boot_gate, set_phone_link, set_session_profile,
+    unlock_default_profile, unlock_session,
 };
 
 /// Covers the phone's backoff, which tops out at 8 s between tries.
@@ -185,10 +185,7 @@ async fn forced_eviction_cooldown() {
     // Raw WS connect: should get closed with an Error event before handshake
     // completes because the cooldown is still ticking.
     use futures_util::StreamExt;
-    let ws_url = server.url.replace("http://", "ws://") + "/ws";
-    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
-        .await
-        .expect("ws connect");
+    let mut ws = connect_socket(&server.url).await.expect("ws connect");
     let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
         .await
         .expect("ws first message arrives within 5s")
@@ -208,9 +205,7 @@ async fn forced_eviction_cooldown() {
 
     // Clear the cooldown and retry — should be admitted this time.
     clear_eviction_cooldown(&server.url).await.unwrap();
-    let (mut ws2, _) = tokio_tungstenite::connect_async(&ws_url)
-        .await
-        .expect("ws reconnect");
+    let mut ws2 = connect_socket(&server.url).await.expect("ws reconnect");
     let msg = tokio::time::timeout(Duration::from_secs(5), ws2.next())
         .await
         .unwrap()
@@ -745,7 +740,7 @@ async fn a_second_tab_takes_the_seat_and_the_first_stays_out() {
 }
 
 /// TRY AGAIN tapped while a try is still in flight, as on a phone whose Wi-Fi
-/// is slow to wake. Both sockets carry the same token, and the page must not
+/// is slow to wake. Both sockets carry the same cookie, and the page must not
 /// take its own seat from itself and show Kaos.
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires chromedriver"]

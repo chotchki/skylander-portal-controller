@@ -25,10 +25,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use fantoccini::Locator;
-use reqwest::Client;
 
 use skylander_e2e_tests::{
-    Phone, TestServer, inject_profile, set_session_profile, unlock_default_profile, unlock_session,
+    Phone, TestServer, inject_profile, paired_client, set_session_profile, unlock_default_profile,
+    unlock_session,
 };
 
 // ======================================================================
@@ -73,7 +73,9 @@ async fn short_name_for_serial(base: &str, serial: &str) -> String {
         serial: String,
         display_name: String,
     }
-    let games: Vec<Game> = Client::new()
+    let games: Vec<Game> = paired_client(base)
+        .await
+        .expect("pair")
         .get(format!("{base}/api/games"))
         .send()
         .await

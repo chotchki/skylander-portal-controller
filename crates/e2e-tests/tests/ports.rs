@@ -24,7 +24,7 @@ async fn the_server_chooses_its_port_and_tells_everyone() {
     assert_ne!(port, "0");
     // The QR's URL carries the port the server got, not the one it asked for.
     let (_, qr_port) = authority(&server.join_url).rsplit_once(':').unwrap();
-    assert_eq!(qr_port, port, "{} vs {}", server.join_url, server.url);
+    assert_eq!(qr_port, port, "the QR's port isn't {}'s", server.url);
 
     server.phone_url().await.expect("the server answers there");
 }

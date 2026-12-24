@@ -1,8 +1,8 @@
 //! PLAN 4.15.16 validation — RPCS3 lifecycle under the always-running
 //! contract.
 //!
-//! Exercises the full new lifecycle via signed REST against a live
-//! server + real UIA driver + real RPCS3:
+//! Exercises the full new lifecycle via REST, as a paired caller, against a
+//! live server + real UIA driver + real RPCS3:
 //!
 //! 1. Server startup spawned RPCS3 at library view — verify
 //!    `/api/status` reports `rpcs3_running: true, current_game: None`.
@@ -29,14 +29,10 @@
 //! correctness, not UX flow. The phone-driven game-picker → portal
 //! happy path lives in `live_integration.rs` (3.7.7).
 
-use hmac::{Hmac, Mac};
 use reqwest::{Client, StatusCode};
 use serde_json::json;
-use sha2::Sha256;
 
-use skylander_e2e_tests::TestServer;
-
-type HmacSha256 = Hmac<Sha256>;
+use skylander_e2e_tests::{TestServer, paired_client};
 
 // ======================================================================
 // Env resolution
@@ -52,71 +48,21 @@ fn require_env() -> Option<(String, String)> {
 }
 
 // ======================================================================
-// Signed REST plumbing (mirror of hmac.rs's sign + fetch_key)
+// REST plumbing
 // ======================================================================
 
-async fn fetch_key(base: &str) -> Vec<u8> {
-    let resp = Client::new()
-        .get(format!("{base}/api/_test/hmac_key"))
-        .send()
-        .await
-        .expect("GET hmac_key");
-    assert!(
-        resp.status().is_success(),
-        "hmac_key hook returned {}",
-        resp.status()
-    );
-    let hex_key: String = resp
-        .json::<serde_json::Value>()
-        .await
-        .expect("parse hmac_key")
-        .get("hmac_key")
-        .and_then(|v| v.as_str())
-        .expect("hmac_key field")
-        .to_string();
-    hex::decode(hex_key).expect("decode hmac_key hex")
-}
-
-fn sign(key: &[u8], ts_ms: u64, method: &str, path: &str, body: &[u8]) -> String {
-    let mut mac = HmacSha256::new_from_slice(key).unwrap();
-    mac.update(ts_ms.to_string().as_bytes());
-    mac.update(b".");
-    mac.update(method.as_bytes());
-    mac.update(b".");
-    mac.update(path.as_bytes());
-    mac.update(b".");
-    mac.update(body.len().to_string().as_bytes());
-    mac.update(b".");
-    mac.update(body);
-    hex::encode(mac.finalize().into_bytes())
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-}
-
-async fn signed_post(
+async fn post(
     client: &Client,
     base: &str,
-    key: &[u8],
     path: &str,
     body: serde_json::Value,
 ) -> reqwest::Response {
-    let body_bytes = body.to_string();
-    let ts = now_ms();
-    let sig = sign(key, ts, "POST", path, body_bytes.as_bytes());
     client
         .post(format!("{base}{path}"))
-        .header("Content-Type", "application/json")
-        .header("X-Skyportal-Timestamp", ts.to_string())
-        .header("X-Skyportal-Sig", sig)
-        .body(body_bytes)
+        .json(&body)
         .send()
         .await
-        .expect("send signed POST")
+        .expect("send POST")
 }
 
 // ======================================================================
@@ -165,8 +111,7 @@ async fn launch_stop_relaunch_switch() {
     };
 
     let server = TestServer::spawn_live().expect("spawn live server");
-    let key = fetch_key(&server.url).await;
-    let client = Client::new();
+    let client = paired_client(&server.url).await.expect("pair");
 
     // === 1. Startup contract: RPCS3 running, no game current ===
     let s0 = fetch_status(&client, &server.url).await;
@@ -182,10 +127,9 @@ async fn launch_stop_relaunch_switch() {
     eprintln!("✅ step 1: server spawned RPCS3 at library view");
 
     // === 2. Launch A ===
-    let resp = signed_post(
+    let resp = post(
         &client,
         &server.url,
-        &key,
         "/api/launch",
         json!({ "serial": serial_a }),
     )
@@ -207,7 +151,7 @@ async fn launch_stop_relaunch_switch() {
     eprintln!("✅ step 2: launch A booted ({serial_a})");
 
     // === 3. Quit → game stops, RPCS3 stays alive ===
-    let resp = signed_post(&client, &server.url, &key, "/api/quit", json!({})).await;
+    let resp = post(&client, &server.url, "/api/quit", json!({})).await;
     assert_eq!(
         resp.status(),
         StatusCode::ACCEPTED,
@@ -228,10 +172,9 @@ async fn launch_stop_relaunch_switch() {
     eprintln!("✅ step 3: quit stopped game; RPCS3 process alive at library");
 
     // === 4. Relaunch same game A ===
-    let resp = signed_post(
+    let resp = post(
         &client,
         &server.url,
-        &key,
         "/api/launch",
         json!({ "serial": serial_a }),
     )
@@ -252,7 +195,7 @@ async fn launch_stop_relaunch_switch() {
     eprintln!("✅ step 4: same-game relaunch works");
 
     // === 5. Quit again ===
-    let resp = signed_post(&client, &server.url, &key, "/api/quit", json!({})).await;
+    let resp = post(&client, &server.url, "/api/quit", json!({})).await;
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
     let s = fetch_status(&client, &server.url).await;
     assert!(s.rpcs3_running);
@@ -260,10 +203,9 @@ async fn launch_stop_relaunch_switch() {
     eprintln!("✅ step 5: second quit ok");
 
     // === 6. Switch to game B ===
-    let resp = signed_post(
+    let resp = post(
         &client,
         &server.url,
-        &key,
         "/api/launch",
         json!({ "serial": serial_b }),
     )
@@ -284,6 +226,6 @@ async fn launch_stop_relaunch_switch() {
     eprintln!("✅ step 6: switched to different game ({serial_b})");
 
     // === 7. Final quit (cleanup) ===
-    let _ = signed_post(&client, &server.url, &key, "/api/quit", json!({})).await;
+    let _ = post(&client, &server.url, "/api/quit", json!({})).await;
     eprintln!("✅ teardown: final quit");
 }

@@ -5,12 +5,19 @@
 //! stdout to discover the URL, and hands back an owning handle whose `Drop`
 //! kills the child. [`Phone`] wraps a fantoccini WebDriver client with
 //! convenience selectors.
+//!
+//! The server refuses anyone who isn't paired (OpenSpec BC), and the harness
+//! pairs as a phone does, by opening the join address the server logged. So
+//! every call a test makes to the server goes through [`paired_client`] (the
+//! harness's own browser-less client), [`Phone::http`] (as that phone) or one
+//! of the helpers here, which use the first. A bare `reqwest::Client` gets a
+//! `401`.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,7 +29,8 @@ use tempfile::TempDir;
 /// killed when this drops.
 pub struct TestServer {
     pub url: String,
-    /// The URL the launcher puts in its QR, as the server logged it.
+    /// The URL the launcher puts in its QR, as the server logged it. It holds
+    /// the pairing code: never print it.
     pub join_url: String,
     pub chromedriver_url: String,
     _child: ChildGuard,
@@ -113,6 +121,7 @@ impl TestServer {
 
         let (Served { url, join_url }, guard) =
             launch_mock_server(&repo, tmp.path(), hidden, server_env)?;
+        register(&url, &join_url);
 
         let (chromedriver_url, chromedriver_guard) = spawn_chromedriver()?;
 
@@ -127,14 +136,16 @@ impl TestServer {
         })
     }
 
-    /// URL to navigate the phone to. Bakes the HMAC key into a `#k=<hex>`
-    /// fragment so the phone actually exercises the signed-request path
-    /// end-to-end rather than falling back to the server's dev bypass.
-    /// Fetched via the `/api/_test/hmac_key` hook; every `Phone::new` goes
-    /// through this rather than the raw `url`.
+    /// The harness's own cookie, `name=value`, for a test of the check itself.
+    /// Never print it.
+    pub async fn paired_cookie(&self) -> Result<String> {
+        Ok(harness_pairing(&self.url).await?.1)
+    }
+
+    /// The address a phone opens: the join address, which pairs its browser
+    /// and sends it on to the app.
     pub async fn phone_url(&self) -> anyhow::Result<String> {
-        let hex = fetch_hmac_key_hex(&self.url).await?;
-        Ok(format!("{}/#k={}", self.url, hex))
+        Ok(self.join_url.clone())
     }
 
     /// Path to this server's per-run `dev-data/` root. Lives inside the
@@ -211,9 +222,9 @@ impl TestServer {
     ///
     /// Requires `RPCS3_EXE` in the environment (same contract as the live
     /// lifecycle tests in `crates/rpcs3-control/tests/`). The `test-hooks`
-    /// feature is still enabled so the phone's `#k=` auth flow works via
-    /// `/api/_test/hmac_key`, but no `inject_load_outcomes` call should be
-    /// made — the real driver handles its own failure modes.
+    /// feature is still enabled for the profile hooks, but no
+    /// `inject_load_outcomes` call should be made — the real driver handles its
+    /// own failure modes.
     pub fn spawn_live() -> Result<Self> {
         let repo = repo_root()?;
 
@@ -290,6 +301,7 @@ impl TestServer {
 
         let guard = ChildGuard::new(child);
         let Served { url, join_url } = wait_for_url(&rx, Duration::from_secs(120))?;
+        register(&url, &join_url);
 
         let (chromedriver_url, chromedriver_guard) = spawn_chromedriver()?;
 
@@ -398,6 +410,7 @@ impl TestServer {
 
         let guard = ChildGuard::new(child);
         let Served { url, join_url } = wait_for_url(&rx, Duration::from_secs(120))?;
+        register(&url, &join_url);
         let (chromedriver_url, chromedriver_guard) = spawn_chromedriver()?;
 
         Ok(Self {
@@ -491,20 +504,124 @@ fn launch_mock_server(
     Ok((served, guard))
 }
 
-async fn fetch_hmac_key_hex(base: &str) -> anyhow::Result<String> {
-    #[derive(serde::Deserialize)]
-    struct Body {
-        hmac_key: String,
-    }
-    let resp = reqwest::Client::new()
-        .get(format!("{base}/api/_test/hmac_key"))
-        .send()
+/// What the harness keeps of a server it started: how to pair with it, and the
+/// cookie that did.
+struct Known {
+    join_url: String,
+    cookie: tokio::sync::OnceCell<String>,
+}
+
+/// By the server's `url`, so the helpers that take one can find their way in.
+static SERVERS: once_cell::sync::Lazy<Mutex<HashMap<String, Arc<Known>>>> =
+    once_cell::sync::Lazy::new(Default::default);
+
+fn register(url: &str, join_url: &str) {
+    let known = Known {
+        join_url: join_url.to_string(),
+        cookie: Default::default(),
+    };
+    SERVERS
+        .lock()
+        .expect("registry")
+        .insert(url.to_string(), Arc::new(known));
+}
+
+/// The harness's own HTTP client for the server at `base` (a
+/// [`TestServer::url`]): it opens the join address once and sends the cookie it
+/// was given on every request. It has no socket and so no seat; a call that
+/// acts as a phone on screen is [`Phone::http`]'s.
+pub async fn paired_client(base: &str) -> Result<reqwest::Client> {
+    Ok(harness_pairing(base).await?.0)
+}
+
+/// The harness's live socket to the server at `base`, as [`paired_client`]'s
+/// device.
+pub async fn connect_socket(
+    base: &str,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let cookie = harness_pairing(base).await?.1;
+    let mut request = format!("{}/ws", base.replacen("http://", "ws://", 1))
+        .into_client_request()
+        .context("socket request")?;
+    let mut value: reqwest::header::HeaderValue = cookie.parse().context("cookie header")?;
+    value.set_sensitive(true);
+    request.headers_mut().insert(reqwest::header::COOKIE, value);
+    let (socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .context("open the socket")?;
+    Ok(socket)
+}
+
+/// The harness's client and its `Cookie` header, pairing on first use.
+async fn harness_pairing(base: &str) -> Result<(reqwest::Client, String)> {
+    let known = SERVERS
+        .lock()
+        .expect("registry")
+        .get(base)
+        .cloned()
+        .with_context(|| format!("no server of this harness at {base}"))?;
+    let cookie = known
+        .cookie
+        .get_or_try_init(|| pair(&known.join_url))
         .await?;
-    if !resp.status().is_success() {
-        bail!("hmac_key hook returned {}", resp.status());
+    Ok((client_with(cookie)?, cookie.clone()))
+}
+
+/// What a browser does with the join address: gets it, and keeps the cookie the
+/// redirect sets. No error holds the address.
+async fn pair(join_url: &str) -> Result<String> {
+    let reply = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
+        .get(join_url)
+        .send()
+        .await
+        .map_err(|e| anyhow!("open the join address: {}", e.without_url()))?;
+    if reply.status() != reqwest::StatusCode::SEE_OTHER {
+        bail!("the join address answered {}", reply.status());
     }
-    let body: Body = resp.json().await?;
-    Ok(body.hmac_key)
+    let set = reply
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .context("the join address set no cookie")?;
+    Ok(set.split(';').next().unwrap_or_default().to_string())
+}
+
+fn client_with(cookie: &str) -> Result<reqwest::Client> {
+    let mut value: reqwest::header::HeaderValue = cookie.parse().context("cookie header")?;
+    value.set_sensitive(true);
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::COOKIE, value);
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .context("paired client")
+}
+
+/// `line` with any 64 hex digits in a row taken out: the pairing code, and the
+/// secret half of a cookie.
+fn redact(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut run = String::new();
+    for c in line.chars().map(Some).chain([None]) {
+        match c {
+            Some(c) if c.is_ascii_hexdigit() => run.push(c),
+            _ => {
+                match run.len() >= 64 {
+                    true => out.push_str("<hidden>"),
+                    false => out.push_str(&run),
+                }
+                run.clear();
+                out.extend(c);
+            }
+        }
+    }
+    out
 }
 
 /// Symlink the repo's scraped figure portraits into a temp server's data_root so
@@ -596,7 +713,7 @@ fn spawn_reader(
         let reader = BufReader::new(stream);
         for line in reader.lines().map_while(Result::ok) {
             if let Some(tag) = tag {
-                eprintln!("[{tag}] {line}");
+                eprintln!("[{tag}] {}", redact(&line));
             }
             let _ = tx.send(line);
         }
@@ -674,7 +791,7 @@ fn wait_for_line<T>(
                 };
                 bail!(
                     "{who} {what}; it last said:\n{}",
-                    Vec::from(last).join("\n")
+                    redact(&Vec::from(last).join("\n"))
                 );
             }
         }
@@ -942,6 +1059,10 @@ impl Drop for ChildGuard {
 /// bounds a page that never mounts.
 const APP_MOUNT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// What the pairing cookie's name starts with; a tag of the install's key
+/// follows.
+pub const PAIRING_COOKIE: &str = "skylander_";
+
 /// A fantoccini `Client` bound to the server URL.
 pub struct Phone {
     pub client: Client,
@@ -960,7 +1081,10 @@ impl Phone {
             .connect(chromedriver_url)
             .await
             .with_context(|| format!("connect to chromedriver at {chromedriver_url}"))?;
-        client.goto(server_url).await?;
+        client
+            .goto(server_url)
+            .await
+            .map_err(|e| anyhow!("open the app: {}", redact(&e.to_string())))?;
         let phone = Self { client };
         phone
             .wait_for(Locator::Css(".app"), APP_MOUNT_TIMEOUT)
@@ -1067,6 +1191,23 @@ impl Phone {
         Ok(el.text().await.unwrap_or_default())
     }
 
+    /// This browser's pairing cookie, `name=value`, read over WebDriver (which
+    /// may read an `HttpOnly` one). Never print it.
+    pub async fn cookie(&self) -> Result<String> {
+        let cookies = self.client.get_all_cookies().await?;
+        let ours = cookies
+            .iter()
+            .find(|c| c.name().starts_with(PAIRING_COOKIE))
+            .context("this browser holds no pairing cookie")?;
+        Ok(format!("{}={}", ours.name(), ours.value()))
+    }
+
+    /// A client that calls the server as this phone: its cookie, so its seat
+    /// and its unlocked profile.
+    pub async fn http(&self) -> Result<reqwest::Client> {
+        client_with(&self.cookie().await?)
+    }
+
     pub async fn close(self) -> Result<()> {
         self.client.close().await?;
         Ok(())
@@ -1133,7 +1274,8 @@ impl Phone {
 
 /// Inject a sequence of MockOutcomes into the server's upcoming `load` calls.
 pub async fn inject_load_outcomes(base: &str, outcomes: serde_json::Value) -> Result<()> {
-    let resp = reqwest::Client::new()
+    let resp = paired_client(base)
+        .await?
         .post(format!("{base}/api/_test/inject_load"))
         .json(&serde_json::json!({ "outcomes": outcomes }))
         .send()
@@ -1151,7 +1293,8 @@ pub async fn inject_load_outcomes(base: &str, outcomes: serde_json::Value) -> Re
 /// Simulate a game launch without touching RPCS3. Sets the server's current
 /// game via the `test-hooks` backdoor; the phone flips out of the GamePicker.
 pub async fn set_game(base: &str, current: Option<serde_json::Value>) -> Result<()> {
-    let resp = reqwest::Client::new()
+    let resp = paired_client(base)
+        .await?
         .post(format!("{base}/api/_test/set_game"))
         .json(&serde_json::json!({ "current": current }))
         .send()
@@ -1187,7 +1330,8 @@ pub async fn set_game_trouble(base: &str, trouble: Option<serde_json::Value>) ->
 /// Which surface the TV is told to draw: `main` (the QR or LOADING), `in_game`,
 /// `crashed`, `farewell` or `server_error`.
 pub async fn launcher_screen(base: &str) -> Result<String> {
-    let resp = reqwest::get(format!("{base}/api/_test/screen")).await?;
+    let url = format!("{base}/api/_test/screen");
+    let resp = paired_client(base).await?.get(url).send().await?;
     Ok(resp.error_for_status()?.text().await?)
 }
 
@@ -1204,13 +1348,15 @@ pub async fn set_boot_gate(base: &str, hold: bool, fail: bool) -> Result<()> {
 
 /// How many boots have reached the gate.
 pub async fn boots(base: &str) -> Result<u64> {
-    let resp = reqwest::get(format!("{base}/api/_test/boot_gate")).await?;
+    let url = format!("{base}/api/_test/boot_gate");
+    let resp = paired_client(base).await?.get(url).send().await?;
     let body: serde_json::Value = resp.error_for_status()?.json().await?;
     body["boots"].as_u64().context("no boot count")
 }
 
 async fn post_test_hook(base: &str, hook: &str, body: serde_json::Value) -> Result<()> {
-    let resp = reqwest::Client::new()
+    let resp = paired_client(base)
+        .await?
         .post(format!("{base}/api/_test/{hook}"))
         .json(&body)
         .send()
@@ -1223,7 +1369,8 @@ async fn post_test_hook(base: &str, hook: &str, body: serde_json::Value) -> Resu
 
 /// Inject a profile via the test-hook. Returns the new profile id.
 pub async fn inject_profile(base: &str, name: &str, pin: &str, color: &str) -> Result<String> {
-    let resp = reqwest::Client::new()
+    let resp = paired_client(base)
+        .await?
         .post(format!("{base}/api/_test/inject_profile"))
         .json(&serde_json::json!({
             "name": name,
@@ -1253,7 +1400,8 @@ pub async fn inject_profile(base: &str, name: &str, pin: &str, color: &str) -> R
 /// session. For 2-phone tests, call this between `Phone::new`s to target
 /// each phone in sequence.
 pub async fn unlock_session(base: &str, profile_id: &str) -> Result<()> {
-    let resp = reqwest::Client::new()
+    let resp = paired_client(base)
+        .await?
         .post(format!("{base}/api/_test/unlock_session"))
         .json(&serde_json::json!({ "profile_id": profile_id }))
         .send()
@@ -1272,7 +1420,8 @@ pub async fn unlock_session(base: &str, profile_id: &str) -> Result<()> {
 /// `third_connection_evicts_oldest`-style tests can back-to-back evict
 /// without sleeping. Behind `test-hooks` on the server.
 pub async fn clear_eviction_cooldown(base: &str) -> Result<()> {
-    let resp = reqwest::Client::new()
+    let resp = paired_client(base)
+        .await?
         .post(format!("{base}/api/_test/clear_eviction_cooldown"))
         .send()
         .await?;
@@ -1288,13 +1437,13 @@ pub async fn clear_eviction_cooldown(base: &str) -> Result<()> {
 
 /// Trigger the launcher's graceful shutdown — flips the eframe surface into the
 /// Farewell screen (GOODBYE badge → ~3s countdown → window close). Posts
-/// `/api/shutdown` unsigned, which the server accepts under `dev-tools` (the
-/// signed-request dev bypass). Used by the Tour's `farewell` closer beat to
+/// `/api/shutdown` as the harness's own client. Used by the Tour's `farewell` closer beat to
 /// guarantee the Farewell surface renders regardless of the captured phone's
 /// state (it can't always sign post-takeover). The real phone path is the
 /// kebab's HOLD TO SHUT DOWN, exercised separately in-beat for the visual.
 pub async fn post_shutdown(base: &str) -> Result<()> {
-    let resp = reqwest::Client::new()
+    let resp = paired_client(base)
+        .await?
         .post(format!("{base}/api/shutdown"))
         .send()
         .await?;
@@ -1315,7 +1464,8 @@ pub async fn post_shutdown(base: &str) -> Result<()> {
 /// one. Caller supplies the session id from the phone's DOM
 /// (`Phone::session_id()`).
 pub async fn set_session_profile(base: &str, session_id: u64, profile_id: &str) -> Result<()> {
-    let resp = reqwest::Client::new()
+    let resp = paired_client(base)
+        .await?
         .post(format!("{base}/api/_test/set_session_profile"))
         .json(&serde_json::json!({
             "session_id": session_id,
@@ -1341,7 +1491,8 @@ pub async fn unlock_default_profile(base: &str) -> Result<String> {
     // (e.g. this is a second call after `location.reload()`). Creating a
     // fresh profile every call breaks the resume-prompt flow because the
     // saved layout is keyed on the *old* profile id.
-    let existing: Vec<serde_json::Value> = reqwest::Client::new()
+    let existing: Vec<serde_json::Value> = paired_client(base)
+        .await?
         .get(format!("{base}/api/profiles"))
         .send()
         .await?
@@ -1371,7 +1522,8 @@ pub async fn fire_kaos_taunt(
     new_figure_id: &str,
     taunt: &str,
 ) -> Result<()> {
-    let resp = reqwest::Client::new()
+    let resp = paired_client(base)
+        .await?
         .post(format!("{base}/api/_test/fire_kaos_taunt"))
         .json(&serde_json::json!({
             "profile_id": profile_id,
@@ -1400,7 +1552,8 @@ pub async fn fire_kaos_taunt(
 /// actually swaps the figure. A 200 with body "no eligible swap" means the
 /// portal had nothing swappable — the caller can treat that as non-fatal.
 pub async fn fire_kaos_swap(base: &str, profile_id: &str) -> Result<()> {
-    let resp = reqwest::Client::new()
+    let resp = paired_client(base)
+        .await?
         .post(format!("{base}/api/_test/fire_kaos_swap"))
         .json(&serde_json::json!({ "profile_id": profile_id }))
         .send()
@@ -1425,7 +1578,8 @@ pub async fn fire_takeover(
     by_kaos: &str,
     cooldown_remaining_secs: u32,
 ) -> Result<()> {
-    let resp = reqwest::Client::new()
+    let resp = paired_client(base)
+        .await?
         .post(format!("{base}/api/_test/fire_takeover"))
         .json(&serde_json::json!({
             "session_id": session_id,
@@ -1917,6 +2071,17 @@ mod tests {
 
         let (url, _running) = spawn_chromedriver_at(&bin).unwrap();
         assert_eq!(url, "http://127.0.0.1:4321");
+    }
+
+    #[test]
+    fn a_code_is_not_echoed() {
+        let key = "0123456789abcdefABCDEF".repeat(3);
+        let key = &key[..64];
+        let line = format!("phone URL http://pc.local:1/?k={key} ok");
+        assert_eq!(redact(&line), "phone URL http://pc.local:1/?k=<hidden> ok");
+        assert_eq!(redact(&format!("x={key}")), "x=<hidden>");
+        let short = &key[..63];
+        assert_eq!(redact(short), short);
     }
 
     #[test]

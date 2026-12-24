@@ -17,7 +17,7 @@ use fantoccini::Locator;
 use serde_json::json;
 
 use skylander_e2e_tests::{
-    Phone, TestServer, inject_load_outcomes, launch_giants, unlock_default_profile,
+    Phone, TestServer, inject_load_outcomes, launch_giants, paired_client, unlock_default_profile,
 };
 
 // ---- 3.11: working-copy fork + reset ------------------------------------
@@ -135,9 +135,10 @@ async fn resume_prompt_offers_prior_layout() {
 
     // The layout is saved after the slot change is broadcast; wait for it.
     let layout_url = format!("{}/api/_test/layout/{profile_id}", server.url);
+    let harness = paired_client(&server.url).await.unwrap();
     phone
         .wait_until(Duration::from_secs(5), || async {
-            match reqwest::get(&layout_url).await {
+            match harness.get(&layout_url).send().await {
                 Ok(r) => r.text().await.is_ok_and(|t| t.contains("loaded")),
                 Err(_) => false,
             }
