@@ -135,6 +135,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 
 - (1) Unit tests for pure logic (figure indexer, protocol, state machine).
 - (2) Integration tests for DB + filesystem.
+- **A test's runtime folder** is never the user's: a server unit test that sets none gets one under the system temp folder in every feature set ([`paths.rs`](crates/server/src/paths.rs)), while a test under `tests/` or a started binary links the library without `cfg(test)`, so it hands the folder in or builds only with `dev-tools`.
 - (3) E2E: pure-Rust WebDriver drives a headless browser against the phone SPA; test harness reads the QR URL from the log file by pattern. Run locally, not in CI.
   - **The launcher under test is hidden.** `TestServer::spawn` sets `SKYLANDER_TEST_HIDDEN=1` (honoured only in `test-hooks` builds, `crates/server/src/test_hidden.rs`): a small, unfocused, see-through window that takes no mouse or keyboard, so the suite runs while someone is using the Mac. Without it every test opens the launcher fullscreen and focused. The demo recorder is the one caller that keeps it visible.
   - **Run it one test at a time:** `-- --ignored --test-threads=1`. Six servers and six Chromes starting together miss the page's ten-second wait.
