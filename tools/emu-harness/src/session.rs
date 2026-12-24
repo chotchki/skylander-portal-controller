@@ -529,18 +529,20 @@ struct Watchdog {
 /// then waits for `stop` or EOF. On EOF it signals the whole group, unless the
 /// pid is by then another process's: a number isn't given out again while a
 /// group under it has a member, so that group is gone. An exited leader leaves
-/// its children in the group.
+/// its children in the group. A start it couldn't read would never match, and
+/// the group would be left running, so it doesn't arm and the boot fails.
 ///
 /// `$1` is how many seconds the group has between SIGTERM and SIGKILL, read off
-/// the clock and not counted in polls: every poll starts two programs, and on a
-/// busy machine a hundred of them took half as long again as the ten seconds
-/// they stood for (openspec AY.104). The clock is in whole seconds, so the
+/// the clock and not counted in polls: every poll starts a program or two, and at
+/// macOS's background priority a hundred of them took two to three times the ten
+/// seconds they stood for (openspec AY.104). The clock is in whole seconds, so the
 /// SIGKILL comes after `$1` to `$1 + 1` seconds, plus the one poll running then.
 /// The clock counts a Mac's sleep too: a group caught by one gets its SIGKILL on
 /// waking, which only ends it sooner.
 const WATCHDOG: &str = r#"trap '' INT TERM HUP QUIT
 read -r pid || exit 0
 born=$(ps -o lstart= -p "$pid")
+[ -n "$born" ] || exit 1
 echo armed
 if read -r word && [ "$word" = stop ]; then exit 0; fi
 now=$(ps -o lstart= -p "$pid")
@@ -573,8 +575,17 @@ impl Watchdog {
         Ok(Self { child, stdin })
     }
 
-    /// Back once it holds `pid`.
+    /// Back once it holds `pid`, which leads a group and isn't reaped yet. When
+    /// it can't, the group is ended here: nothing would stop it later.
     fn watch(&mut self, pid: u32) -> Result<()> {
+        let armed = self.arm(pid);
+        if armed.is_err() {
+            end_group(pid);
+        }
+        armed
+    }
+
+    fn arm(&mut self, pid: u32) -> Result<()> {
         let stdin = self.stdin.as_mut().context("the watchdog has no pipe")?;
         writeln!(stdin, "{pid}").context("arming the watchdog")?;
         let mut line = String::new();
@@ -1007,9 +1018,34 @@ mod tests {
         let status = deaf.wait().unwrap();
         assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
         assert!(took >= Duration::from_secs(2), "cut short: {took:?}");
-        // 2 s, the clock's 1, one poll of 1, and 4 for the machine. A hundred
-        // polls counted would take 100 s, twenty 20.
-        assert!(took < Duration::from_secs(8), "{took:?}");
+        // 2 s, the clock's 1, one poll of 1, and the rest for a busy machine.
+        // The grace counted in 0.1 s polls would take 20.
+        assert!(took < Duration::from_secs(15), "{took:?}");
+    }
+
+    /// Armed with no start to compare, it would leave the group running.
+    #[test]
+    fn a_watchdog_that_cannot_read_the_emulators_start_does_not_arm() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ps = tmp.path().join("ps");
+        std::fs::write(&ps, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut path = tmp.path().as_os_str().to_owned();
+        path.push(":/usr/bin:/bin");
+        let mut emulator = Command::new("/bin/sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut watchdog = Watchdog::start_with(Duration::from_secs(2), &path).unwrap();
+        let armed = watchdog.watch(emulator.id());
+        let ended = emulator.try_wait().unwrap();
+        let _ = emulator.kill();
+        let _ = emulator.wait();
+        let err = armed.unwrap_err().to_string();
+        assert!(err.contains("didn't arm"), "{err}");
+        let signal = ended.and_then(|s| s.signal());
+        assert_eq!(signal, Some(libc::SIGKILL), "left running");
     }
 
     /// Checked on the spec, not on a child: a child only shows a removal when

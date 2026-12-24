@@ -140,7 +140,11 @@ fn holds_an_emulator_to_be_signalled() {
     let Some(exe) = std::env::var_os(HOLD_KEY) else {
         return;
     };
-    let _process = launch(Path::new(&exe));
+    let exe = PathBuf::from(exe);
+    let _process = launch(&exe);
+    // After the launch, which is what registers the group for the signals: the
+    // stand-in's own pid file can come before that.
+    std::fs::write(exe.with_extension("held"), "1\n").unwrap();
     std::thread::sleep(Duration::from_secs(60));
 }
 
@@ -168,9 +172,7 @@ fn a_signal_to_the_process_holding_the_emulator_reaches_it() {
         }
         let mut holder = holder.spawn().unwrap();
         let emulator = written(&exe, "pid");
-        // The pid is written by the child, which can beat the parent to
-        // registering it.
-        std::thread::sleep(Duration::from_millis(500));
+        written(&exe, "held");
         // SAFETY: the process this test just started.
         unsafe { libc::kill(holder.id() as i32, signal) };
         let deadline = Instant::now() + Duration::from_secs(10);

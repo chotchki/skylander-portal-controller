@@ -162,14 +162,14 @@ pub fn gone(pid: i32) {
                 .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                 .unwrap_or_default();
-            let near: Vec<&str> = processes
+            let near: Vec<String> = processes
                 .lines()
                 .filter(|l| {
                     l.split_whitespace().take(3).any(|f| f == pid.to_string())
                         || l.contains("read -r pid")
                 })
                 // The watchdog's script spans lines; its first is enough.
-                .map(|l| &l[..l.len().min(100)])
+                .map(|l| l.chars().take(100).collect())
                 .collect();
             // Don't leave it behind.
             // SAFETY: a pid this test started.

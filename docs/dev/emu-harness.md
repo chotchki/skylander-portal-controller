@@ -192,7 +192,7 @@ chotchki's real RPCS3 folders (`~/Library/Application Support/rpcs3`, `~/Library
 
 ## When the harness dies
 
-A session that ends or is dropped stops its emulator itself. An interrupt or a kill runs no destructor, so a watchdog process ([`session.rs`](../../tools/emu-harness/src/session.rs)) sees the harness's pipe close and sends the emulator's process group SIGTERM, then SIGKILL after 10 s BY THE CLOCK (10 to 11 s after the death, plus one poll; a Mac that sleeps meanwhile sends it on waking). It counted a hundred 0.1 s polls until 2026-12-23, and each poll starts two programs: at macOS's background priority the "10 s" ran 28 to 35 s (openspec AY.104). Not covered: a process that leaves the group, and a harness killed in the instant between spawning the emulator and handing the watchdog its pid (openspec AZ.113).
+A session that ends or is dropped stops its emulator itself. An interrupt or a kill runs no destructor, so a watchdog process ([`session.rs`](../../tools/emu-harness/src/session.rs)) sees the harness's pipe close and sends the emulator's process group SIGTERM, then SIGKILL after 10 s BY THE CLOCK (10 to 11 s after the death, plus one poll; a Mac that sleeps meanwhile sends it on waking). It counted a hundred 0.1 s polls until 2026-12-23, and each poll starts a program: at macOS's background priority the "10 s" ran 18 to 35 s (openspec AY.104). A watchdog that can't read when the emulator started refuses to arm and the boot fails, since it would leave that emulator running. Not covered: a process that leaves the group, and a harness killed in the instant between spawning the emulator and handing the watchdog its pid (openspec AZ.113).
 
 ## Keys
 

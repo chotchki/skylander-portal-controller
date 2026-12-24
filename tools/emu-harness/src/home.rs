@@ -615,7 +615,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A home built under `root`, for another module's test.
     /// What a child that hasn't reached its exec does to a lock just let go,
     /// for longer than it does on an idle machine.
     #[test]
@@ -631,6 +630,7 @@ pub(crate) mod tests {
         release.join().unwrap();
     }
 
+    /// A home built under `root`, for another module's test.
     pub(crate) fn made(root: &Path) -> HarnessHome {
         let real = RealRpcs3::under(&root.join("user"));
         write(&real.config.join("dev_flash/sys/a.sprx"), "flash").unwrap();
