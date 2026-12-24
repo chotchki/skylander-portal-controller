@@ -36,7 +36,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
   - `crates/disc-reader/` — reads the user's dump, read-only: which disc it is (known-dump table), the figure roster and its portraits, into a cache outside the tree; a lib plus a dev CLI ([`README`](crates/disc-reader/README.md)). Nothing in the product calls it yet.
   - `crates/rpcs3-control/` — `PortalDriver` trait; `IpcPortalDriver` (Phase 16 — blocking AF_UNIX to the patched RPCS3 via `uds_windows`; the **Windows production driver**), `UiaPortalDriver` (legacy Windows UI Automation; the stock-RPCS3 fallback), `MockPortalDriver` (feature `mock`; the macOS/dev driver). RPCS3 process lifecycle (`RpcsProcess`, Job-Object kill; `LaunchSpec`, the Unix launch with its own HOME, env and args, for the dev harness) + Win32 window handling (`SetWindowPos`) live here too.
   - `crates/server/` — the binary: Axum + eframe + driver worker + config + logging. `dev-tools` feature on by default.
-- Separate from the workspace: `phone/` is a Leptos CSR crate that builds to WASM via trunk. Server's `tower_http::services::ServeDir` serves `phone/dist/`.
+- Separate from the workspace: `phone/` is a Leptos CSR crate that builds to WASM via trunk. The server embeds `phone/dist/` with `rust-embed` (debug builds read it from disk on each request).
 - Dev tooling, built into nothing: [`tools/lanes/`](tools/lanes/) is the shell scripts that run an OpenSpec box as an unattended lane (the lane, its gate, a review, the landing); [`docs/dev/lanes.md`](docs/dev/lanes.md) owns it.
 - [`tools/emu-harness/`](tools/emu-harness/) — the dev-only test harness's Rust side (OpenSpec AZ; [`docs/dev/emu-harness.md`](docs/dev/emu-harness.md) owns it): the verbs of the [`rpcs3-patches/harness/`](rpcs3-patches/harness/) series (pause, screenshot, savestate, frame-locked pads, and no emulator dialogs), the `emu-harness` CLI and the launch under it (an isolated HOME, a check that the real RPCS3 folders came through unchanged), paused read-only PINE reads, FLIP picture compare (the `nv-flip` crate builds NVlabs' C++) and RON session scripts that place figures with the product's own `LOAD`/`CLEAR`. A workspace member outside `default-members`, Unix only (empty on Windows), linked by nothing that ships.
 - Threading: main OS thread owns eframe. Dedicated background thread hosts the tokio multi-thread runtime (Axum + driver worker).
@@ -45,10 +45,10 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 
 ## Data & paths
 
-- **First-launch config** (PC keyboard, one time): RPCS3 executable path, firmware-pack root. Games auto-detected by scanning RPCS3's library for known serials; missing games don't delete their per-game settings.
+- **First-launch config** (PC keyboard, one time; `--reconfigure` edits it, keeping the pairing key, port and 2x setting): RPCS3 executable path (Windows only: a Mac's emulator has one data folder, `~/Library/Application Support/rpcs3`, which setup shows with its games and firmware and doesn't ask for), firmware-pack root. Setup names the three network settings the app writes. PS3 firmware is looked for in setup and before every launch a phone asks for, not before the restart after a crash ([`firmware.rs`](crates/server/src/firmware.rs): `vfs.yml` first, then the two files under `dev_flash`); a launch without it is refused with a reason before any emulator starts, a check that can't tell lets it go, and the mock driver skips it. Games auto-detected by scanning RPCS3's library for known serials; missing games don't delete their per-game settings.
 - **Firmware pack** layout: `{Game}/{Element}/[Alternate types/]{Name}.sky`. Top-level `Items`, `Adventure Packs` (per-game subfolders), `Sidekicks` (top-level is a duplicate — ignore it; Giants' internal `Sidekicks` is authoritative). Ignore `desktop.ini`, posters, element-symbol PNGs (reuse as element icons), readme `.txt` files.
 - **Runtime state roots** (resolved once at startup, gated by the `dev-tools` Cargo feature — release builds physically can't pick the dev path):
-  - Release: `%APPDATA%\skylander-portal-controller\` — `db.sqlite`, `working/<profile_id>/<figure_id>.sky`, `logs/` (daily rotation, 7-day retention).
+  - Release: `%APPDATA%\skylander-portal-controller\` — `db.sqlite`, `working/<profile_id>/<figure_id>.sky`, `logs/` (daily rotation, 7-day retention). The log opens before `config.json` is read; a config that can't load, or a cancelled wizard, is logged and shown in a window before the app exits ([`startup.rs`](crates/server/src/startup.rs); never in a dev build or a hidden test run).
   - Dev: `./dev-data/` — same layout, plus `./logs/` next to it. Both are gitignored. Never write runtime state outside these roots.
   - A `scanned/` dir an old `nfc-import` dev build left under the runtime root is ignored: nothing reads or deletes it since AD.
 - **`DISC_CACHE_DIR`** (dev, [`.env.dev`](.env.dev.example)) is where the disc reader keeps what it reads off a dump: required, no default, a folder of its own outside every git checkout (it refuses one inside). Never 2.0's extract folder: a dump's cache from another version is deleted and rebuilt.
@@ -180,9 +180,11 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   wizard persists `Ipc`, so a fresh install drives the real emulator
   (v1.9.19 to v1.10.0 only beside the right Homebrew packages: OpenSpec
   AY.99, and AY.100 for the Vulkan driver, still open).
-  `SKYLANDER_PORTAL_DRIVER=mock` is the explicit **demo-mode** override
-  (in-memory portal: demo, family-member play, iOS-Sim e2e, no
-  firmware). **Dev `cargo run` mirrors prod** — the compile-time default
+  Demo mode (in-memory portal: demo, family-member play, iOS-Sim e2e, no
+  firmware) is the wizard's demo page, saved as `demo_chosen` in
+  `config.json` so it outranks the bundled emulator until setup is run
+  again, or `SKYLANDER_PORTAL_DRIVER=mock` for one launch. Demo writes
+  nothing into RPCS3's folder. **Dev `cargo run` mirrors prod** — the compile-time default
   is IPC on both shipping targets (Win + macOS); only Linux/non-target
   builds default to Mock (`config.rs` cfg-gate). `.env.dev` sets `=ipc`,
   `.env.dev.mock` sets `=mock` for a no-emulator demo. (2) **window
@@ -251,7 +253,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 ## Git workflow (pre-1.0)
 
 - **Commit + push directly to `main`.** This is a solo project with no external developer coordination; GitHub PRs are pure friction at this stage. Skip them.
-- **Pre-push hook** (PLAN 10.5.5) at `.githooks/pre-push` runs `cargo fmt --check` + `cargo check --workspace` + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo test --workspace` + `cargo test` in `phone/` — the full CI lint+test lane mirrored locally (clippy added 2026-06-11 after a clippy-only example regression slipped to CI *after* a release tag was already cut; the phone's unit tests added 2026-12-23, outside the workspace and until then run by nothing). Activate with `git config core.hooksPath .githooks`; bypass with `git push --no-verify` for WIP branches.
+- **Pre-push hook** (PLAN 10.5.5) at `.githooks/pre-push` runs `cargo fmt --check` + `cargo check --workspace` + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo check` and clippy on the release feature set (the wizard and release loader compile nowhere else before a tag) + `cargo test --workspace` + `cargo test` in `phone/` — the full CI lint+test lane mirrored locally (clippy added 2026-06-11 after a clippy-only example regression slipped to CI *after* a release tag was already cut; the phone's unit tests added 2026-12-23, outside the workspace and until then run by nothing). Activate with `git config core.hooksPath .githooks`; bypass with `git push --no-verify` for WIP branches.
 - **CI lanes** documented in `docs/dev/ci.md`. The iOS-Simulator e2e lane is label-gated to `run-ios-sim` on PRs (and runnable via manual `workflow_dispatch`) — running it on every PR would dominate the macOS-minutes budget.
 - Reserve PR ceremony for post-1.0 or for cases where a human reviewer genuinely adds value (e.g. first-time CI-bring-up or a dangerous rewrite where the diff view is the point).
 - Concurrent subagents modifying overlapping files → spawn with `isolation: "worktree"` so they don't entangle WIP; merge their branches into `main` locally when done.

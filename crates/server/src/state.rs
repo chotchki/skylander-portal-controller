@@ -69,6 +69,9 @@ pub struct AppState {
     /// settings GUI (PLAN 16.9.3), which persists per-game Custom Configurations
     /// here for the `--no-gui` boots to consume.
     pub config_dir: PathBuf,
+    /// Where the emulator looks for its firmware
+    /// ([`crate::firmware::emulator_data_dir`]); `config_dir` but on a Mac.
+    pub emulator_dir: PathBuf,
     /// Root of the committed static-data bundle served at `/api/figures/:id/image`.
     /// Points at `<repo>/data/` in dev; populated at startup from config.
     pub data_root: PathBuf,

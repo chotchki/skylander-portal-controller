@@ -29,6 +29,13 @@ You bring your own RPCS3 (<https://rpcs3.net>) and your own firmware + `.sky` fi
 1. Install: `winget install ChristopherHotchkiss.SkylanderPortalController`. winget is a trusted authority, so you skip the SmartScreen "unknown publisher" scare and it upgrades cleanly. (Or grab the MSI or portable zip off the [Releases page](https://github.com/chotchki/skylander-portal-controller/releases) — same binary; the MSI installs to Program Files, the zip unpacks anywhere.)
 2. Point it at your RPCS3. First launch asks for your RPCS3 path + firmware-pack root and remembers them (`%APPDATA%\skylander-portal-controller\`). It reads firmware + games from your install but drives the portal through its OWN bundled patched RPCS3 — stock RPCS3 doesn't support the level of control we need, which is why the patched build ships alongside.
   - You can also choose here to support a desktop install and control the portal with your desktop only.
+  - **It changes three settings in your RPCS3 config.** Every time the app starts with the real emulator (demo mode changes nothing) it sets these in RPCS3's global config, `config\config.yml` in your RPCS3 folder on Windows and `~/Library/Application Support/rpcs3/config.yml` on a Mac. Nothing puts your old values back, not quitting and not uninstalling. A Skylanders game stalls at start when the emulator says there is no network, and PSN `Disconnected` keeps the game from asking for an online sign-in. A game with its own custom configuration in RPCS3 keeps that one's values.
+
+    | RPCS3's settings, Network tab | key under `Net:` | value |
+    | --- | --- | --- |
+    | Network Status | `Internet enabled` | `Connected` |
+    | DNS | `DNS address` | `8.8.8.8` |
+    | PSN Status | `PSN status` | `Disconnected` |
 3. (Optional) Add it to Steam (Add a Non-Steam Game) so it launches in Big Picture.
 4. (Optional) Steam artwork. Non-Steam games show a blank library card. The install drops a first-pass artwork set next to the app in `steam/`; apply it with Steam → right-click → Manage → Set Custom Artwork. Steam won't do it for you, so it's a one-time manual step.
 

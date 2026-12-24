@@ -40,9 +40,15 @@ pub fn read_games_yml(rpcs3_install_dir: &Path) -> Result<HashMap<String, PathBu
     let root = rpcs3_install_dir.join("games.yml");
     let legacy = rpcs3_install_dir.join("config").join("games.yml");
     let path = if root.is_file() { root } else { legacy };
-    let body = std::fs::read_to_string(&path)
+    read_games_yml_at(&path, rpcs3_install_dir)
+}
+
+/// [`read_games_yml`] for a caller that knows which file, relative game
+/// folders anchored to `base`.
+pub fn read_games_yml_at(path: &Path, base: &Path) -> Result<HashMap<String, PathBuf>> {
+    let body = std::fs::read_to_string(path)
         .with_context(|| format!("read games.yml at {}", path.display()))?;
-    Ok(anchor_relative(parse(&body), rpcs3_install_dir))
+    Ok(anchor_relative(parse(&body), base))
 }
 
 /// Anchor any RELATIVE game directory to `base` (the RPCS3 config-dir root that
@@ -63,6 +69,13 @@ pub fn eboot_for(game_dir: &Path) -> Option<PathBuf> {
     eboot.is_file().then_some(eboot)
 }
 
+/// Split one line of RPCS3's flat YAML maps at its first colon, both sides
+/// trimmed. Values keep their quotes.
+pub fn split_entry(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once(':')?;
+    Some((key.trim(), value.trim()))
+}
+
 fn parse(body: &str) -> HashMap<String, PathBuf> {
     let mut out = HashMap::new();
     for line in body.lines() {
@@ -70,11 +83,10 @@ fn parse(body: &str) -> HashMap<String, PathBuf> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((k, v)) = line.split_once(':') else {
+        let Some((serial, value)) = split_entry(line) else {
             continue;
         };
-        let serial = k.trim();
-        let path = v.trim().trim_matches('"');
+        let path = value.trim_matches('"');
         // Strip a single trailing separator if present — RPCS3 emits
         // both `.../Game/` and `.../Game` depending on how the entry
         // was added.

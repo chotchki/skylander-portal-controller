@@ -14,7 +14,9 @@
 //!  - Shared state lives inside `Arc<AppState>` and an `AtomicUsize` client
 //!    counter that both sides read.
 
-use skylander_server::{config, gl_fallback, http, logging, profiles, state, test_hidden, ui};
+use skylander_server::{
+    config, gl_fallback, http, paths, profiles, startup, state, test_hidden, ui,
+};
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -41,9 +43,8 @@ fn main() -> Result<()> {
     // the right GL stack. On a GPU-less box (winget validation VM, headless
     // RDP) this RE-EXECS into the bundled Mesa software renderer (and the
     // parent then exits), so the window actually appears instead of failing
-    // silently. PLAN 19. Runs before `logging::init` (which needs
-    // `cfg.log_dir`), so its decision is logged just below once the
-    // subscriber is up; if it re-execs, this call never returns.
+    // silently. PLAN 19. Runs before the log opens, so its decision is logged
+    // just below; if it re-execs, this call never returns.
     let gl = gl_fallback::bootstrap();
 
     // `--reconfigure` re-runs the first-launch wizard even when config.json
@@ -52,8 +53,17 @@ fn main() -> Result<()> {
     // gap on the shipped Mac/Windows app where there's no terminal in reach
     // (A.8.10).
     let reconfigure = std::env::args().any(|a| a == "--reconfigure");
-    let cfg = config::load(gl.software, reconfigure).context("load config")?;
-    let _log_guard = logging::init(&cfg.log_dir)?;
+    // The log opens first, so a config that can't load (or a cancelled
+    // wizard) is written down, and a release build says so in a window.
+    let default_log_dir = paths::log_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("skylander-portal-controller-logs"));
+    let (mut cfg, _log_guard) = startup::load_logged(
+        paths::config_json_path().ok().as_deref(),
+        &default_log_dir,
+        || config::load(gl.software, reconfigure),
+        startup::show_failure,
+    )
+    .context("load config")?;
 
     info!(gl = %gl.detail, software = gl.software, "graphics backend selected");
     info!(
@@ -98,7 +108,12 @@ fn main() -> Result<()> {
 
     // --- Pick bind address. ---
     let ip = first_non_loopback_ipv4().unwrap_or(Ipv4Addr::LOCALHOST);
-    let bind = SocketAddr::from((ip, cfg.bind_port));
+    // Bound here, ahead of everything that names the port: under `BIND_PORT=0`
+    // only the bound socket knows it. A failure is reported on the server
+    // thread, where the launcher can show it.
+    let (bind, listener) = skylander_server::listen::listen(SocketAddr::from((ip, cfg.bind_port)));
+    // From here on nothing can read the port that was asked for.
+    cfg.bind_port = bind.port();
     let key_hex = hex::encode(&cfg.hmac_key);
 
     // --- Phone-facing URL ---
@@ -213,7 +228,8 @@ fn main() -> Result<()> {
             // calls this and then returns — the tokio thread exits but
             // egui keeps running and renders the message.
             let report_fatal = |scope: &str, err: &dyn std::fmt::Display| {
-                tracing::error!("{scope}: {err}");
+                // The e2e harness ends its wait on this prefix.
+                tracing::error!("fatal server error: {scope}: {err}");
                 if let Ok(mut st) = status_for_errors.lock() {
                     st.screen = state::LauncherScreen::ServerError {
                         message: format!("{scope}: {err}"),
@@ -229,12 +245,11 @@ fn main() -> Result<()> {
                 // fatal) + DNS 8.8.8.8. Surgical: sets just those three keys and
                 // preserves every other RPCS3 setting; idempotent. Runs once at
                 // startup, well before the first phone-triggered launch reads the
-                // config. Real-emulator drivers only — Mock launches nothing.
+                // config. Real-emulator drivers only — demo writes nothing.
                 // Non-fatal: a write failure just leaves the prior config (the
                 // pre-fix behaviour), so log and carry on rather than block boot.
-                if !matches!(driver_kind, crate::config::DriverKind::Mock)
-                    && let Err(e) =
-                        skylander_server::rpcs3_config::ensure_rpcs3_net_config(&config_dir)
+                if let Err(e) =
+                    skylander_server::rpcs3_config::ensure_net_config_for(driver_kind, &config_dir)
                 {
                     tracing::warn!("ensure RPCS3 Net config failed (non-fatal): {e}");
                 }
@@ -339,7 +354,7 @@ fn main() -> Result<()> {
                 // in use, permission denied on a privileged port). Don't
                 // panic — flip the launcher to ServerError so the user
                 // sees the actual reason instead of a closed window.
-                let listener = match tokio::net::TcpListener::bind(bind_addr).await {
+                let listener = match listener.and_then(tokio::net::TcpListener::from_std) {
                     Ok(l) => l,
                     Err(e) => {
                         report_fatal(&format!("bind {bind_addr}"), &e);
@@ -432,6 +447,10 @@ fn main() -> Result<()> {
                     games,
                     games_yml,
                     rpcs3_exe,
+                    emulator_dir: skylander_server::firmware::emulator_data_dir(
+                        skylander_server::config::System::HOST,
+                        &config_dir,
+                    ),
                     config_dir,
                     data_root,
                     phone_dist: phone_dist.clone(),

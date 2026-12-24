@@ -2,15 +2,20 @@
 //! retention is a future concern — tracing-appender's rolling appender keeps
 //! everything for now). Release mode lands in `%APPDATA%/skylander-portal-controller/logs/`.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use anyhow::Result;
 use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
-pub fn init(log_dir: &PathBuf) -> Result<WorkerGuard> {
+pub fn init(log_dir: &Path) -> Result<WorkerGuard> {
     std::fs::create_dir_all(log_dir)?;
-    let appender = tracing_appender::rolling::daily(log_dir, "server.log");
+    // The builder reports a folder it can't write in; `rolling::daily` panics.
+    let appender = RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("server.log")
+        .build(log_dir)?;
     let (file_writer, guard) = tracing_appender::non_blocking(appender);
 
     let env_filter = EnvFilter::try_from_default_env()

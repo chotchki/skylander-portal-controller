@@ -232,12 +232,17 @@ Link warnings: `object file (…libLLVM…) was built for newer 'macOS' version
 
 ## What's proven vs pending (on this Mac)
 
-**No game boots on this Mac at today's pin** (`717274790b`): tried 2026-12-23,
-the emulator dies with `SIGTRAP` in SPU LLVM code before the first frame. The
-likely cause is upstream [#20231](https://github.com/RPCS3/rpcs3/pull/20231),
-read from the crash reports, not yet proven by a fixed build (AY.90 in the
-[pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md), AY.5 is
-the check).
+**What [`build-mac.sh`](../../.ci-local/build-mac.sh) builds at today's pin
+(`717274790b`) boots no game**: it dies with `SIGTRAP` in SPU LLVM code before the
+first frame. Upstream's [#20231](https://github.com/RPCS3/rpcs3/pull/20231)
+(`cd6dc03ea`) made the ARM64 frame pass put a trap behind two calls that do return.
+
+**With a one-line patch it boots** (2026-12-23, M3 Max, SPU block size `Safe`):
+Giants to playable from an empty cache and a warm one, 60.0 fps over a warm minute,
+ten minutes twice with no crash (no pad input, so not gameplay). The patch isn't in
+the series yet, that's chotchki's call: AY.90 in the
+[pin bump's tasks](../../openspec/changes/ay-rpcs3-pin-bump/tasks.md) has the choice
+and where the working build is.
 
 Proven at `717274790b` (2026-12-22):
 - ✅ Patched RPCS3 **builds** (`.ci-local/build-mac.sh` → exit 0).
@@ -261,9 +266,8 @@ libraries put in reach it died at 18 s on a Metal assertion in the default shade
 mode (AY.90).
 
 Pending:
-- ⏳ At today's pin: Giants to playable, the `STATE` frame counter and the frame
-  rate (AY.90, then AY.5). In the seconds before the crash a socket probe got the
-  IPC listener, `LOAD`/`CLEAR` and a published P8 surface. The P1
+- ⏳ At today's pin: the same checks on the build the product ships, once AY.90's
+  patch is in the series (AY.5), and a launcher hosting its P8 surface. The P1
   listener only starts in the `usb_device_skylander` ctor, i.e. after a
   Skylanders game boots and opens the USB peripheral, so it takes a game and
   firmware.
@@ -279,10 +283,11 @@ over AF_UNIX, as on Windows ([`config.rs`](../../crates/server/src/config.rs));
 `mock` is the demo override. Dev builds read that key from `.env.dev` only, one
 exported in the shell is ignored.
 
-The shipped app carries the emulator and picks at every launch, whatever
-`config.json` says: IPC when `Contents/Resources/rpcs3/RPCS3.app` is there, the
-mock when it isn't, and the environment variable `SKYLANDER_PORTAL_DRIVER=mock`
-forces the mock. (Before v1.9.19, 2026-06, the Mac defaulted to the mock and
+The shipped app carries the emulator and picks at every launch: the mock when
+demo mode was chosen in setup (`demo_chosen` in `config.json`) or the environment
+variable `SKYLANDER_PORTAL_DRIVER=mock` is set, else IPC when
+`Contents/Resources/rpcs3/RPCS3.app` is there, else the mock. The `driver_kind` in
+`config.json` doesn't count. (Before v1.9.19, 2026-06, the Mac defaulted to the mock and
 shipped no emulator.)
 
 In `.env.dev`:

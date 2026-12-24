@@ -20,7 +20,9 @@ use tracing::{debug, info, warn};
 
 use skylander_core::InstalledGame;
 
+use crate::firmware::{self, Firmware};
 use crate::profiles::{LockoutCheck, MAX_PROFILES, PublicProfile, RegistrationOutcome, SessionId};
+use crate::rpcs3_config::ConfigLayout;
 use crate::state::{AppState, Booter, DriverJob};
 
 /// Short git hash (+ `-dirty`) baked in by `build.rs`. Surfaced via
@@ -1097,6 +1099,30 @@ fn starting(game: GameLaunched) -> Response {
     (StatusCode::CONFLICT, axum::Json(game)).into_response()
 }
 
+/// Why a launch can't work before anything is started, as `{"message": …}`
+/// for the phone to show. A boot without firmware leaves the emulator waiting
+/// on a dialog on the TV. The mock driver has no emulator to ask for any.
+fn firmware_refusal(state: &AppState) -> Option<Response> {
+    if matches!(state.driver_kind, crate::config::DriverKind::Mock) {
+        return None;
+    }
+    match firmware::check(&state.emulator_dir, ConfigLayout::HOST) {
+        Firmware::Installed(_) => None,
+        Firmware::Missing => {
+            warn!(
+                dir = %state.emulator_dir.display(),
+                "launch refused: no PS3 firmware in RPCS3"
+            );
+            let body = serde_json::json!({ "message": firmware::MISSING_AT_LAUNCH });
+            Some((StatusCode::CONFLICT, axum::Json(body)).into_response())
+        }
+        Firmware::Unknown(why) => {
+            warn!("couldn't check for PS3 firmware, the emulator decides: {why}");
+            None
+        }
+    }
+}
+
 async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Signed) -> Response {
     let body: LaunchBody = match serde_json::from_slice(&body_bytes) {
         Ok(b) => b,
@@ -1108,6 +1134,9 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
         Some(g) => g.clone(),
         None => return (StatusCode::NOT_FOUND, "unknown serial").into_response(),
     };
+    if let Some(refusal) = firmware_refusal(&state) {
+        return refusal;
+    }
 
     // PLAN 10.8.4 direct-boot: RPCS3 is launched on demand, not at
     // server startup. `process` being None here just means "no game is
@@ -3541,7 +3570,7 @@ mod ws_handshake_tests {
         .expect("condition never held");
     }
 
-    async fn app_state() -> Arc<AppState> {
+    pub(super) async fn app_state() -> Arc<AppState> {
         let (driver_tx, _) = mpsc::channel(1);
         let (events, _) = broadcast::channel(64);
         Arc::new(AppState {
@@ -3559,6 +3588,7 @@ mod ws_handshake_tests {
             games_yml: Default::default(),
             rpcs3_exe: Default::default(),
             config_dir: Default::default(),
+            emulator_dir: Default::default(),
             data_root: Default::default(),
             phone_dist: Default::default(),
             hmac_key: Vec::new(),
@@ -5067,5 +5097,140 @@ mod ws_handshake_tests {
         let mut owner = Phone::come_back(&state, Some(&kid.token), kid.profile.as_deref());
         assert_ne!(welcome(&owner.handshake().await).0, sid);
         assert!(!claimer.task.is_finished());
+    }
+}
+
+// A launch with no PS3 firmware is refused before the driver worker, which is
+// the only thing that starts an emulator, is asked for anything.
+#[cfg(all(test, feature = "dev-tools"))]
+mod launch_firmware_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    use super::ws_handshake_tests::app_state;
+    use super::*;
+    use crate::config::DriverKind;
+
+    const GIANTS: &str = "BLUS30968";
+
+    struct Setup {
+        dir: tempfile::TempDir,
+        state: Arc<AppState>,
+        /// Boots the stand-in worker was asked for.
+        boots: Arc<AtomicUsize>,
+    }
+
+    /// A server with one game it could boot, under `driver`, its emulator
+    /// folder empty.
+    async fn setup(driver: DriverKind) -> Setup {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("game");
+        std::fs::create_dir_all(game.join("PS3_GAME/USRDIR")).unwrap();
+        std::fs::write(game.join("PS3_GAME/USRDIR/EBOOT.BIN"), b"stub").unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let boots = Arc::new(AtomicUsize::new(0));
+        let counted = boots.clone();
+        tokio::spawn(async move {
+            while let Some(job) = rx.recv().await {
+                if let DriverJob::BootDirect { done, .. } = job {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let _ = done.send(Ok(()));
+                }
+            }
+        });
+
+        let mut state = app_state().await;
+        let s = Arc::get_mut(&mut state).expect("not shared yet");
+        s.driver_kind = driver;
+        s.driver_tx = tx;
+        s.games = vec![InstalledGame {
+            serial: GameSerial::new(GIANTS),
+            display_name: "Skylanders Giants".into(),
+        }];
+        s.games_yml = [(GIANTS.to_string(), game)].into();
+        s.emulator_dir = dir.path().join("rpcs3");
+        Setup { dir, state, boots }
+    }
+
+    async fn launch(state: &Arc<AppState>) -> (StatusCode, String) {
+        let body = serde_json::json!({ "serial": GameSerial::new(GIANTS) }).to_string();
+        let req = Request::post("/api/launch").body(Body::from(body)).unwrap();
+        let resp = tokio::time::timeout(
+            Duration::from_secs(5),
+            router(state.clone(), Default::default()).oneshot(req),
+        )
+        .await
+        .expect("the launch wasn't answered at once")
+        .unwrap();
+        let status = resp.status();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn no_firmware_refuses_with_the_reason_and_boots_nothing() {
+        for driver in [DriverKind::Ipc, DriverKind::Uia] {
+            let t = setup(driver).await;
+            let (status, body) = launch(&t.state).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            let json: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+            assert_eq!(json["message"], firmware::MISSING_AT_LAUNCH);
+            assert_eq!(t.boots.load(Ordering::SeqCst), 0);
+            // Nothing was claimed or left on the TV.
+            assert!(
+                t.state
+                    .launcher_status
+                    .lock()
+                    .unwrap()
+                    .loading_game
+                    .is_none()
+            );
+            assert!(
+                t.state
+                    .rpcs3
+                    .lock()
+                    .await
+                    .boot
+                    .claim(Booter::Launch)
+                    .is_some()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn installed_firmware_reaches_the_driver() {
+        let t = setup(DriverKind::Ipc).await;
+        let flash = t.dir.path().join("rpcs3/dev_flash");
+        for file in [firmware::BOOT_FILE, firmware::VERSION_FILE] {
+            std::fs::create_dir_all(flash.join(file).parent().unwrap()).unwrap();
+            std::fs::write(flash.join(file), "release:04.8900:\n").unwrap();
+        }
+        let (status, body) = launch(&t.state).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(t.boots.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_setting_lets_the_emulator_decide() {
+        let t = setup(DriverKind::Ipc).await;
+        // A folder where each layout's vfs.yml would be.
+        std::fs::create_dir_all(t.dir.path().join("rpcs3/vfs.yml")).unwrap();
+        std::fs::create_dir_all(t.dir.path().join("rpcs3/config/vfs.yml")).unwrap();
+        let (status, body) = launch(&t.state).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(t.boots.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn the_mock_driver_needs_no_firmware() {
+        let t = setup(DriverKind::Mock).await;
+        let (status, body) = launch(&t.state).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(t.boots.load(Ordering::SeqCst), 1);
     }
 }
