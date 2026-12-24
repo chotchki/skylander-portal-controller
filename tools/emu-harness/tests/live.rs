@@ -95,7 +95,7 @@ impl Live {
     }
 
     /// How far a picture's logo is from the title's: 0.14 at most between two
-    /// title shots, 0.42 and up for the screens before it (2026-12-23).
+    /// title shots, 0.33 and up for the screens before it (2026-12-24).
     fn off_title(&self, shot: &Path) -> f64 {
         flip(&self.title, &Picture::load(shot).unwrap(), &AROUND_THE_LOGO).unwrap()
     }
