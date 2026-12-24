@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use crate::phone_words::Failed;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -29,6 +30,7 @@ use skylander_sky_parser::{
 };
 use tracing::{info, warn};
 
+use crate::http::{CurrentSession, Signed, own_profile};
 use crate::state::AppState;
 use crate::working_copies;
 
@@ -42,12 +44,22 @@ pub struct EditBody {
     pub gold: u16,
 }
 
-/// `POST /api/profiles/:profile_id/figures/:figure_id/edit`.
+/// `POST /api/profiles/:profile_id/figures/:figure_id/edit`. Signed, and only
+/// for the calling session's own unlocked profile.
 pub async fn edit_figure(
     State(state): State<Arc<AppState>>,
     AxumPath((profile_id, figure_id)): AxumPath<(String, String)>,
-    axum::Json(body): axum::Json<EditBody>,
+    CurrentSession(sid): CurrentSession,
+    Signed(body_bytes): Signed,
 ) -> Response {
+    let holder = match own_profile(&state, sid, &profile_id).await {
+        Ok(h) => h,
+        Err(refusal) => return refusal,
+    };
+    let body: EditBody = match serde_json::from_slice(&body_bytes) {
+        Ok(b) => b,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("bad edit body: {e}")).into_response(),
+    };
     let figure_id_key = FigureId(figure_id.clone());
 
     // 1. Look up figure in catalog.
@@ -97,9 +109,12 @@ pub async fn edit_figure(
     }
 
     // 5. Resolve working copy path (made on first edit).
-    let path = match working_copies::resolve_load_path(&state.library, &profile_id, &figure) {
+    let path = match working_copies::resolve_load_path(&state.library, &holder, &figure) {
         Ok((p, _)) => p,
-        Err(e) => return crate::http::no_copy(e),
+        Err(e) => {
+            let figure = figure.canonical_name.clone();
+            return crate::http::no_copy(e, Failed::SetUp { figure });
+        }
     };
 
     // 6. Read encrypted bytes.
@@ -190,7 +205,13 @@ pub async fn edit_figure(
 pub async fn reset_figure(
     State(state): State<Arc<AppState>>,
     AxumPath((profile_id, figure_id)): AxumPath<(String, String)>,
+    CurrentSession(sid): CurrentSession,
+    Signed(_body): Signed,
 ) -> Response {
+    let holder = match own_profile(&state, sid, &profile_id).await {
+        Ok(h) => h,
+        Err(refusal) => return refusal,
+    };
     let figure_id_key = FigureId(figure_id.clone());
 
     let figure = match state.lookup_figure(&figure_id_key) {
@@ -227,8 +248,9 @@ pub async fn reset_figure(
         }
     }
 
-    if let Err(e) = working_copies::reset_to_fresh(&state.library, &profile_id, &figure) {
-        return crate::http::no_copy(e);
+    if let Err(e) = working_copies::reset_to_fresh(&state.library, &holder, &figure) {
+        let figure = figure.canonical_name.clone();
+        return crate::http::no_copy(e, Failed::Reset { figure });
     }
 
     info!(

@@ -16,12 +16,14 @@ use skylander_core::{
 };
 use skylander_rpcs3_control::{PortalDriver, RpcsProcess};
 use tokio::sync::{Mutex, broadcast, mpsc};
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use skylander_core::InstalledGame;
 
 use crate::config::DriverKind;
+use crate::holder::{Holder, ProfileId};
 use crate::library::Library;
+use crate::phone_words::{Failed, toast};
 use crate::profiles::{ProfileStore, SessionRegistry};
 
 pub struct AppState {
@@ -698,8 +700,12 @@ impl AppState {
             );
             return;
         };
+        let Some(holder) = ProfileId::parse(profile_id).map(Holder::Profile) else {
+            warn!(?profile_id, "kaos swap: no profile id — aborting");
+            return;
+        };
         let new_path =
-            match crate::working_copies::resolve_load_path(&self.library, profile_id, new_figure) {
+            match crate::working_copies::resolve_load_path(&self.library, &holder, new_figure) {
                 Ok((p, _)) => p,
                 Err(e) => {
                     warn!(
@@ -985,6 +991,26 @@ pub enum DriverJob {
     },
 }
 
+impl DriverJob {
+    /// What a phone is told this job was, should it fail.
+    fn doing(&self) -> Failed {
+        match self {
+            Self::LoadFigure {
+                slot,
+                canonical_name,
+                ..
+            } => Failed::Load {
+                figure: canonical_name.clone(),
+                slot: *slot,
+            },
+            Self::ClearSlot { slot } => Failed::Clear { slot: *slot },
+            Self::RefreshPortal => Failed::Refresh,
+            Self::BootDirect { .. } => Failed::Start,
+            Self::WindowSet { .. } => Failed::Window,
+        }
+    }
+}
+
 /// Frame-stall freeze detector (PLAN 16.7.1). The patched RPCS3's 1 Hz heartbeat
 /// (and `STATE`) expose the RSX flip index (`EmuState.frames`), which advances
 /// ~60/s while a game renders — the heartbeat was built to carry it precisely
@@ -1252,7 +1278,11 @@ pub(crate) async fn restore_portal_figures(
             );
             continue;
         };
-        let path = match crate::working_copies::resolve_load_path(library, profile_id, figure) {
+        let Some(holder) = ProfileId::parse(profile_id).map(Holder::Profile) else {
+            warn!(?profile_id, "restore: no profile id; skipping");
+            continue;
+        };
+        let path = match crate::working_copies::resolve_load_path(library, &holder, figure) {
             Ok((p, _)) => p,
             Err(e) => {
                 warn!(
@@ -1751,6 +1781,7 @@ pub fn spawn_driver_worker(
         }
 
         while let Some(job) = rx.recv().await {
+            let doing = job.doing();
             let mutation = matches!(
                 &job,
                 DriverJob::LoadFigure { .. } | DriverJob::ClearSlot { .. }
@@ -1769,10 +1800,7 @@ pub fn spawn_driver_worker(
             )
             .await
             {
-                error!("driver job error: {e}");
-                let _ = events.send(Event::Error {
-                    message: e.to_string(),
-                });
+                toast(&events, &doing, &e);
             }
             if mutation {
                 // Best-effort layout persistence: write the current portal
@@ -1857,8 +1885,11 @@ async fn handle_job(
                     .await;
                 }
                 Err(e) => {
-                    restore_after_failure(driver, portal, events, slot, &e.to_string(), figures)
-                        .await;
+                    let doing = Failed::Load {
+                        figure: canonical_name,
+                        slot,
+                    };
+                    restore_after_failure(driver, portal, events, slot, &doing, &e, figures).await;
                 }
             }
         }
@@ -1876,8 +1907,8 @@ async fn handle_job(
                     set_and_broadcast(portal, events, slot, SlotState::Empty).await;
                 }
                 Err(e) => {
-                    restore_after_failure(driver, portal, events, slot, &e.to_string(), figures)
-                        .await;
+                    let doing = Failed::Clear { slot };
+                    restore_after_failure(driver, portal, events, slot, &doing, &e, figures).await;
                 }
             }
         }
@@ -2199,12 +2230,11 @@ async fn restore_after_failure(
     portal: &Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: &broadcast::Sender<Event>,
     slot: SlotIndex,
-    message: &str,
+    doing: &Failed,
+    error: &anyhow::Error,
     figures: &[Figure],
 ) {
-    let _ = events.send(Event::Error {
-        message: message.to_string(),
-    });
+    toast(events, doing, error);
 
     let d = driver.clone();
     let snapshot = tokio::task::spawn_blocking(move || d.read_slots()).await;
@@ -2428,7 +2458,8 @@ mod tests {
         let (events, _erx) = broadcast::channel::<Event>(32);
         let (tx, mut rx) = mpsc::channel::<DriverJob>(32);
 
-        let prof = "restore_test_profile";
+        let prof = crate::holder::test_id("restore_test_profile");
+        let prof = prof.as_str();
         let to_restore = vec![
             // (a) restorable: known figure + owner.
             (
@@ -2851,8 +2882,9 @@ mod tests {
     /// restarted, found in the library the supervisor was handed.
     #[tokio::test]
     async fn a_recovered_game_gets_its_figures_back() {
-        const HOLDER: &str = "test_recovered_figures";
-        crate::working_copies::remove_all_of(HOLDER);
+        let owner = crate::holder::test_id("test_recovered_figures");
+        let holder = Holder::of(Some(&owner)).unwrap();
+        crate::working_copies::remove_all_of(&holder);
         let tmp = tempfile::TempDir::new().unwrap();
         let pack = tmp.path().join("pack.sky");
         std::fs::write(&pack, b"fresh-pack").unwrap();
@@ -2861,7 +2893,7 @@ mod tests {
         slots[2] = SlotState::Loaded {
             figure_id: Some(FigureId::new("known")),
             display_name: "Restore Knownburst".into(),
-            placed_by: Some(HOLDER.into()),
+            placed_by: Some(owner.clone()),
         };
         let (events, _erx) = broadcast::channel::<Event>(32);
         let (driver_tx, mut jobs) = mpsc::channel::<DriverJob>(8);
@@ -2886,7 +2918,7 @@ mod tests {
         );
         answer_restart(&mut jobs, Ok(())).await;
         let job = tokio::time::timeout(std::time::Duration::from_secs(5), jobs.recv()).await;
-        crate::working_copies::remove_all_of(HOLDER);
+        crate::working_copies::remove_all_of(&holder);
         let Ok(Some(DriverJob::LoadFigure {
             slot, figure_id, ..
         })) = job

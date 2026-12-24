@@ -24,12 +24,9 @@ use skylander_sky_parser::{BlankSerial, blank_figure};
 use tracing::{debug, info};
 
 use crate::config::DriverKind;
+use crate::holder::Holder;
 use crate::library::Library;
 use crate::paths;
-
-/// The folder a session with no profile unlocked plays from. No profile's id
-/// (a ULID) can be it.
-pub const LOCKED_HOLDER: &str = "_locked";
 
 /// The folder demo mode's made files are in, a folder a holder.
 const DEMO: &str = "_demo";
@@ -128,9 +125,10 @@ fn cannot_start_over(figure: &Figure) -> String {
 
 /// `holder`'s file for the figure, whether or not it is there yet. A demo's
 /// made file is its own; a file from before, or the pack's, is the profile's.
-pub fn copy_path(library: &Library, holder: &str, figure: &Figure) -> Result<PathBuf> {
+pub fn copy_path(library: &Library, holder: &Holder, figure: &Figure) -> Result<PathBuf> {
     let working = paths::working_root()?;
     let name = format!("{}.sky", figure.id.0);
+    let holder = holder.dir_name();
     let own = working.join(holder).join(&name);
     if library.demo && library.pack.file(&figure.id).is_none() && !is_there(&own)? {
         return Ok(working.join(DEMO).join(holder).join(name));
@@ -144,8 +142,8 @@ fn is_there(path: &Path) -> Result<bool> {
 }
 
 /// The ids `holder` already has a file for.
-pub fn held_ids(holder: &str) -> Result<HashSet<String>> {
-    let dir = paths::working_root()?.join(holder);
+pub fn held_ids(holder: &Holder) -> Result<HashSet<String>> {
+    let dir = paths::working_root()?.join(holder.dir_name());
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
@@ -164,7 +162,7 @@ pub fn held_ids(holder: &str) -> Result<HashSet<String>> {
 /// is preserved).
 pub fn resolve_load_path(
     library: &Library,
-    holder: &str,
+    holder: &Holder,
     figure: &Figure,
 ) -> Result<(PathBuf, FirstCopy), NoCopy> {
     let working = copy_path(library, holder, figure)?;
@@ -184,7 +182,7 @@ pub fn resolve_load_path(
 /// doesn't replace a profile's own file with one it made.
 pub fn reset_source(
     library: &Library,
-    holder: &str,
+    holder: &Holder,
     figure: &Figure,
 ) -> Result<(PathBuf, FirstCopy), NoCopy> {
     let working = copy_path(library, holder, figure)?;
@@ -205,7 +203,7 @@ pub fn reset_source(
 /// start from keeps its file.
 pub fn reset_to_fresh(
     library: &Library,
-    holder: &str,
+    holder: &Holder,
     figure: &Figure,
 ) -> Result<(PathBuf, FirstCopy), NoCopy> {
     let (working, _) = reset_source(library, holder, figure)?;
@@ -215,7 +213,7 @@ pub fn reset_to_fresh(
 
 fn start_copy(
     library: &Library,
-    holder: &str,
+    holder: &Holder,
     figure: &Figure,
     working: &Path,
 ) -> Result<FirstCopy, NoCopy> {
@@ -262,10 +260,10 @@ fn write_blank(figure: &Figure, working_path: &Path) -> Result<()> {
 
 /// Every file a test's holder has, a demo's too.
 #[cfg(test)]
-pub(crate) fn remove_all_of(holder: &str) {
+pub(crate) fn remove_all_of(holder: &Holder) {
     let working = paths::working_root().unwrap();
-    let _ = std::fs::remove_dir_all(working.join(holder));
-    let _ = std::fs::remove_dir_all(working.join(DEMO).join(holder));
+    let _ = std::fs::remove_dir_all(working.join(holder.dir_name()));
+    let _ = std::fs::remove_dir_all(working.join(DEMO).join(holder.dir_name()));
 }
 
 #[cfg(test)]
@@ -321,18 +319,20 @@ mod tests {
     // These tests write under `./dev-data/working/...` (dev mode). Each uses a
     // holder of its own, gone when the test ends.
 
-    struct Holder(&'static str);
+    /// A test's own holder, gone when the test ends.
+    struct Scratch(Holder);
 
-    impl Holder {
-        fn new(name: &'static str) -> Self {
-            remove_all_of(name);
-            Holder(name)
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let holder = Holder::of(Some(&crate::holder::test_id(name))).unwrap();
+            remove_all_of(&holder);
+            Scratch(holder)
         }
     }
 
-    impl Drop for Holder {
+    impl Drop for Scratch {
         fn drop(&mut self) {
-            remove_all_of(self.0);
+            remove_all_of(&self.0);
         }
     }
 
@@ -340,8 +340,8 @@ mod tests {
     fn an_existing_copy_is_left_as_it_is() {
         let tmp = TempDir::new().unwrap();
         let (lib, fig) = library(&tmp, "kept", Some(b"pack"), EVERY_KIND);
-        let holder = Holder::new("test_first_kept");
-        let path = paths::working_copy_path(holder.0, "kept").unwrap();
+        let holder = Scratch::new("test_first_kept");
+        let path = paths::working_copy_path(&holder.0, "kept").unwrap();
         std::fs::write(&path, b"what the game wrote").unwrap();
         let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         std::fs::File::options()
@@ -351,7 +351,7 @@ mod tests {
             .set_modified(then)
             .unwrap();
 
-        let (got, from) = resolve_load_path(&lib, holder.0, &fig).unwrap();
+        let (got, from) = resolve_load_path(&lib, &holder.0, &fig).unwrap();
         assert_eq!((got, from), (path.clone(), FirstCopy::Kept));
         assert_eq!(std::fs::read(&path).unwrap(), b"what the game wrote");
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), then);
@@ -361,8 +361,8 @@ mod tests {
     fn the_packs_file_comes_before_a_new_one() {
         let tmp = TempDir::new().unwrap();
         let (lib, fig) = library(&tmp, "packed", Some(b"the pack's bytes"), EVERY_KIND);
-        let holder = Holder::new("test_first_pack");
-        let (path, from) = resolve_load_path(&lib, holder.0, &fig).unwrap();
+        let holder = Scratch::new("test_first_pack");
+        let (path, from) = resolve_load_path(&lib, &holder.0, &fig).unwrap();
         assert_eq!(from, FirstCopy::FromPack);
         assert!(!path.starts_with(tmp.path()), "handed out the pack's file");
         assert_eq!(std::fs::read(&path).unwrap(), b"the pack's bytes");
@@ -372,8 +372,8 @@ mod tests {
     fn with_no_pack_file_a_new_one_is_made() {
         let tmp = TempDir::new().unwrap();
         let (lib, fig) = library(&tmp, "made", None, &[Category::Figure]);
-        let holder = Holder::new("test_first_made");
-        let (path, from) = resolve_load_path(&lib, holder.0, &fig).unwrap();
+        let holder = Scratch::new("test_first_made");
+        let (path, from) = resolve_load_path(&lib, &holder.0, &fig).unwrap();
         assert_eq!(from, FirstCopy::Made);
         assert_eq!(std::fs::read(&path).unwrap(), new_blank());
         assert!(!path.with_extension("sky.tmp").exists());
@@ -384,8 +384,8 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         // Another kind being on says nothing about this one.
         let (lib, fig) = library(&tmp, "refused", None, &[Category::Trap]);
-        let holder = Holder::new("test_first_refused");
-        let Err(NoCopy::Unavailable(why)) = resolve_load_path(&lib, holder.0, &fig) else {
+        let holder = Scratch::new("test_first_refused");
+        let Err(NoCopy::Unavailable(why)) = resolve_load_path(&lib, &holder.0, &fig) else {
             panic!("not refused");
         };
         assert!(why.starts_with("Gill Grunt can't be placed yet"), "{why}");
@@ -394,7 +394,7 @@ mod tests {
             assert!(!why.contains(part), "{part:?} in {why}");
         }
         assert!(
-            !paths::working_copy_path(holder.0, "refused")
+            !paths::working_copy_path(&holder.0, "refused")
                 .unwrap()
                 .exists()
         );
@@ -433,15 +433,19 @@ mod tests {
 
     #[test]
     fn a_holder_with_no_copies_holds_nothing() {
-        let holder = Holder::new("test_first_held");
-        assert!(held_ids("test_first_never_made").unwrap().is_empty());
+        let holder = Scratch::new("test_first_held");
+        assert!(
+            held_ids(&Scratch::new("test_first_never_made").0)
+                .unwrap()
+                .is_empty()
+        );
         std::fs::write(
-            paths::working_copy_path(holder.0, "abc").unwrap(),
+            paths::working_copy_path(&holder.0, "abc").unwrap(),
             b"progress",
         )
         .unwrap();
         assert_eq!(
-            held_ids(holder.0).unwrap(),
+            held_ids(&holder.0).unwrap(),
             HashSet::from(["abc".to_string()])
         );
     }
@@ -450,10 +454,10 @@ mod tests {
     fn reset_takes_the_packs_file_again() {
         let tmp = TempDir::new().unwrap();
         let (lib, fig) = library(&tmp, "reset_pack", Some(b"pack-contents"), EVERY_KIND);
-        let holder = Holder::new("test_first_reset_pack");
-        let (wc, _) = resolve_load_path(&lib, holder.0, &fig).unwrap();
+        let holder = Scratch::new("test_first_reset_pack");
+        let (wc, _) = resolve_load_path(&lib, &holder.0, &fig).unwrap();
         std::fs::write(&wc, b"progress-to-be-destroyed").unwrap();
-        let (after, from) = reset_to_fresh(&lib, holder.0, &fig).unwrap();
+        let (after, from) = reset_to_fresh(&lib, &holder.0, &fig).unwrap();
         assert_eq!((after, from), (wc.clone(), FirstCopy::FromPack));
         assert_eq!(std::fs::read(&wc).unwrap(), b"pack-contents");
     }
@@ -462,10 +466,10 @@ mod tests {
     fn reset_makes_a_new_one_with_no_pack() {
         let tmp = TempDir::new().unwrap();
         let (lib, fig) = library(&tmp, "reset_made", None, EVERY_KIND);
-        let holder = Holder::new("test_first_reset_made");
-        let wc = paths::working_copy_path(holder.0, "reset_made").unwrap();
+        let holder = Scratch::new("test_first_reset_made");
+        let wc = paths::working_copy_path(&holder.0, "reset_made").unwrap();
         std::fs::write(&wc, b"progress-to-be-destroyed").unwrap();
-        let (_, from) = reset_to_fresh(&lib, holder.0, &fig).unwrap();
+        let (_, from) = reset_to_fresh(&lib, &holder.0, &fig).unwrap();
         assert_eq!(from, FirstCopy::Made);
         assert_eq!(std::fs::read(&wc).unwrap(), new_blank());
     }
@@ -474,10 +478,10 @@ mod tests {
     fn reset_with_nothing_to_start_from_keeps_the_progress() {
         let tmp = TempDir::new().unwrap();
         let (lib, fig) = library(&tmp, "reset_kept", None, &[]);
-        let holder = Holder::new("test_first_reset_kept");
-        let wc = paths::working_copy_path(holder.0, "reset_kept").unwrap();
+        let holder = Scratch::new("test_first_reset_kept");
+        let wc = paths::working_copy_path(&holder.0, "reset_kept").unwrap();
         std::fs::write(&wc, b"progress").unwrap();
-        let Err(NoCopy::Unavailable(why)) = reset_to_fresh(&lib, holder.0, &fig) else {
+        let Err(NoCopy::Unavailable(why)) = reset_to_fresh(&lib, &holder.0, &fig) else {
             panic!("not refused");
         };
         // It has a saved copy and can be placed: the other sentence is wrong.
@@ -490,30 +494,30 @@ mod tests {
     /// nor stand in front of the pack's file.
     #[test]
     fn what_the_mock_made_never_reaches_a_real_emulator() {
-        let holder = Holder::new("test_first_demo");
+        let holder = Scratch::new("test_first_demo");
         let no_pack = Path::new("");
         let demo = crate::library::load(no_pack, DriverKind::Mock).unwrap();
         let fig = demo.figures[0].clone();
-        let (made, from) = resolve_load_path(&demo, holder.0, &fig).unwrap();
+        let (made, from) = resolve_load_path(&demo, &holder.0, &fig).unwrap();
         assert_eq!(from, FirstCopy::Made);
         // Demo mode finds it again.
         assert_eq!(
-            resolve_load_path(&demo, holder.0, &fig).unwrap(),
+            resolve_load_path(&demo, &holder.0, &fig).unwrap(),
             (made, FirstCopy::Kept)
         );
 
         let real = crate::library::load(no_pack, DriverKind::Ipc).unwrap();
         assert!(matches!(
-            resolve_load_path(&real, holder.0, &fig),
+            resolve_load_path(&real, &holder.0, &fig),
             Err(NoCopy::Unavailable(_))
         ));
-        assert!(held_ids(holder.0).unwrap().is_empty());
+        assert!(held_ids(&holder.0).unwrap().is_empty());
 
         let tmp = TempDir::new().unwrap();
         let file = tmp.path().join("pack.sky");
         std::fs::write(&file, b"pack").unwrap();
         let packed = Library::of(vec![(fig.clone(), Some(file))]);
-        let (path, from) = resolve_load_path(&packed, holder.0, &fig).unwrap();
+        let (path, from) = resolve_load_path(&packed, &holder.0, &fig).unwrap();
         assert_eq!(from, FirstCopy::FromPack);
         assert_eq!(std::fs::read(path).unwrap(), b"pack");
     }
@@ -523,17 +527,17 @@ mod tests {
     #[test]
     fn a_demo_leaves_a_played_file_to_the_game() {
         let tmp = TempDir::new().unwrap();
-        let holder = Holder::new("test_first_demo_played");
+        let holder = Scratch::new("test_first_demo_played");
         let (mut demo, fig) = library(&tmp, "played", None, EVERY_KIND);
         demo.demo = true;
-        let own = paths::working_copy_path(holder.0, "played").unwrap();
+        let own = paths::working_copy_path(&holder.0, "played").unwrap();
         std::fs::write(&own, b"progress").unwrap();
         assert_eq!(
-            resolve_load_path(&demo, holder.0, &fig).unwrap(),
+            resolve_load_path(&demo, &holder.0, &fig).unwrap(),
             (own.clone(), FirstCopy::Kept)
         );
         assert!(matches!(
-            reset_to_fresh(&demo, holder.0, &fig),
+            reset_to_fresh(&demo, &holder.0, &fig),
             Err(NoCopy::Unavailable(_))
         ));
         assert_eq!(std::fs::read(&own).unwrap(), b"progress");
@@ -542,12 +546,12 @@ mod tests {
     #[test]
     fn a_demo_starts_its_own_file_over() {
         let tmp = TempDir::new().unwrap();
-        let holder = Holder::new("test_first_demo_reset");
+        let holder = Scratch::new("test_first_demo_reset");
         let (mut demo, fig) = library(&tmp, "demo_reset", None, EVERY_KIND);
         demo.demo = true;
-        let (path, _) = resolve_load_path(&demo, holder.0, &fig).unwrap();
+        let (path, _) = resolve_load_path(&demo, &holder.0, &fig).unwrap();
         std::fs::write(&path, b"edited").unwrap();
-        let again = reset_to_fresh(&demo, holder.0, &fig).unwrap();
+        let again = reset_to_fresh(&demo, &holder.0, &fig).unwrap();
         assert_eq!(again, (path.clone(), FirstCopy::Made));
         assert_eq!(std::fs::read(&path).unwrap(), new_blank());
     }
@@ -556,10 +560,10 @@ mod tests {
     fn isolates_profiles() {
         let tmp = TempDir::new().unwrap();
         let (lib, fig) = library(&tmp, "isolate", Some(b"shared-pack"), &[]);
-        let alice = Holder::new("test_first_iso_alice");
-        let bob = Holder::new("test_first_iso_bob");
-        let (a, _) = resolve_load_path(&lib, alice.0, &fig).unwrap();
-        let (b, _) = resolve_load_path(&lib, bob.0, &fig).unwrap();
+        let alice = Scratch::new("test_first_iso_alice");
+        let bob = Scratch::new("test_first_iso_bob");
+        let (a, _) = resolve_load_path(&lib, &alice.0, &fig).unwrap();
+        let (b, _) = resolve_load_path(&lib, &bob.0, &fig).unwrap();
         assert_ne!(a, b, "each profile gets its own working path");
         std::fs::write(&a, b"alice-only").unwrap();
         assert_eq!(std::fs::read(&b).unwrap(), b"shared-pack");
