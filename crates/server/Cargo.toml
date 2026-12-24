@@ -69,11 +69,11 @@ rand_core = { version = "0.6", features = ["std"] }
 ulid = "1"
 chrono = { version = "0.4", features = ["serde"] }
 
-# HMAC command signing (3.13): random key at startup, key embedded in QR
-# fragment, phone signs every mutating request.
+# Phone pairing (OpenSpec BC): the cookie's MAC and the values derived from the
+# install's key, which the QR's join address carries.
 hmac = "0.12"
 sha2 = { workspace = true }
-subtle = "2"  # constant-time tag compare
+subtle = "2"  # constant-time code and token compare
 hex = "0.4"
 
 # First-launch wizard (3.16): native file pickers + APPDATA resolution + .sky recursion.
