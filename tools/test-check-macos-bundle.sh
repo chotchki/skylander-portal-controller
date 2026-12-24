@@ -24,6 +24,16 @@ echo 'int a(void); int main(void) { return a() - 2; }' > "$T/main.c"
 # Where Homebrew would be: outside every bundle.
 mkdir -p "$T/brew"
 cc -dynamiclib -install_name @rpath/libb.dylib -o "$T/brew/libb.dylib" "$T/b.c" || exit 9
+# A molten-vk keg, so no test depends on the machine's Homebrew: read-only files, a
+# library with its Homebrew id, a manifest that names it by a path out of the keg's etc.
+K="$T/brew/molten-vk"; mkdir -p "$K/lib" "$K/etc/vulkan/icd.d"
+cc -dynamiclib -install_name /opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib \
+  -o "$K/lib/libMoltenVK.dylib" "$T/b.c" || exit 9
+cat > "$K/etc/vulkan/icd.d/MoltenVK_icd.json" <<'EOF'
+{"file_format_version":"1.0.0","ICD":{"library_path":"../../../lib/libMoltenVK.dylib","api_version":"1.4.0","is_portability_driver":true}}
+EOF
+chmod a-w "$K/lib/libMoltenVK.dylib" "$K/etc/vulkan/icd.d/MoltenVK_icd.json"
+export MOLTENVK_PREFIX="$K"
 
 # bundle NAME [liba's linker args]: rpcs3 names liba by path, liba names libb by @rpath,
 # which only the program's own rpath resolves (OpenCV's shape in the real bundle).
@@ -109,6 +119,54 @@ bundle helper;         cc -o "$APP/Contents/MacOS/helper" "$T/main.c" "$LIB" "$T
 check "second program beside the main one" '[ $rc = 1 ] && grep -qF "unresolved: Contents/MacOS/helper: @rpath/libb.dylib" "$T/out"'
 bundle link_out;       ln -sf "$T/brew/libb.dylib" "$APP/Contents/Frameworks/libb.dylib"; check_app "$APP"
 check "library that is a link out"       '[ $rc = 1 ] && grep -qF "unresolved: Contents/Frameworks/liba.dylib: @rpath/libb.dylib" "$T/out"'
+
+# A Vulkan loader brings a driver with it (OpenSpec AY.100).
+ICD=Contents/Resources/vulkan/icd.d/MoltenVK_icd.json
+MVK=Contents/Frameworks/libMoltenVK.dylib
+loader_bundle() {
+  bundle "$1"
+  cc -dynamiclib -install_name "$OWN/libvulkan.1.dylib" -o "$APP/Contents/Frameworks/libvulkan.1.dylib" "$T/b.c" || exit 9
+}
+# manifest LIBRARY_PATH: a driver's manifest and library, as the relocate pass leaves them.
+manifest() {
+  mkdir -p "$APP/${ICD%/*}"
+  cp "$K/lib/libMoltenVK.dylib" "$APP/$MVK"; chmod u+w "$APP/$MVK"
+  install_name_tool -id "$OWN/libMoltenVK.dylib" "$APP/$MVK" 2>/dev/null
+  printf '{"file_format_version":"1.0.0","ICD":{"library_path":"%s"}}' "$1" > "$APP/$ICD"
+}
+vk() { only vulkan "${ICD#Contents/}" "$1"; }
+loader_bundle vk_good; manifest ../../../Frameworks/libMoltenVK.dylib;         check_app "$APP"
+check "loader and driver: passes"        '[ $rc = 0 ]'
+loader_bundle vk_none;                                                         check_app "$APP"
+check "loader, no driver"                'only vulkan Frameworks/libvulkan.1.dylib "a loader and no driver manifest in Contents/Resources/vulkan/icd.d"'
+loader_bundle vk_gone; manifest ../../../Frameworks/libMoltenVK.dylib; rm "$APP/$MVK"; check_app "$APP"
+check "manifest names a missing library" 'vk "library_path names nothing in the bundle: ../../../Frameworks/libMoltenVK.dylib"'
+loader_bundle vk_leaves; manifest ../../../../../../brew/molten-vk/lib/libMoltenVK.dylib; check_app "$APP"
+check "manifest path leaves the bundle"  'vk "library_path names nothing in the bundle: ../../../../../../brew/molten-vk/lib/libMoltenVK.dylib"'
+check "(and it does reach a real file)"  '[ -f "$APP/${ICD%/*}/../../../../../../brew/molten-vk/lib/libMoltenVK.dylib" ]'
+loader_bundle vk_abs; manifest "$K/lib/libMoltenVK.dylib";                     check_app "$APP"
+check "manifest path absolute"           'vk "library_path is absolute: $K/lib/libMoltenVK.dylib"'
+loader_bundle vk_bare; manifest libMoltenVK.dylib;                             check_app "$APP"
+check "manifest path a bare name"        'vk "library_path is a bare name, looked for on the system: libMoltenVK.dylib"'
+loader_bundle vk_text; manifest ../../../Info.plist;                           check_app "$APP"
+check "manifest names a non-library"     'vk "library_path isn'\''t a Mach-O: ../../../Info.plist"'
+loader_bundle vk_link; manifest ../../../Frameworks/libMoltenVK.dylib; ln -sf "$K/lib/libMoltenVK.dylib" "$APP/$MVK"; check_app "$APP"
+check "driver that is a link out"        'vk "library_path names nothing in the bundle: ../../../Frameworks/libMoltenVK.dylib"'
+loader_bundle vk_junk; manifest x; echo junk > "$APP/$ICD";                    check_app "$APP"
+check "manifest that isn't JSON"         'vk "no ICD.library_path (or not JSON)"'
+
+loader_bundle vk_reloc; "$RELOCATE" "$APP" > "$T/out" 2>&1; rrc=$?
+check "relocate: rc 0 with a loader"     '[ $rrc = 0 ]'
+check_app "$APP"
+check "relocate: brings the driver"      '[ $rc = 0 ] && cmp -s <(otool -D "$APP/$MVK" | tail -1) <(echo "$OWN/libMoltenVK.dylib")'
+check "relocate: manifest names it from the bundle" '[ "$(plutil -extract ICD.library_path raw -o - "$APP/$ICD")" = ../../../Frameworks/libMoltenVK.dylib ] && [ "$(plutil -extract ICD.is_portability_driver raw -o - "$APP/$ICD")" = true ]'
+check "relocate: signed, both sealed"    'codesign --verify --deep --strict "$APP" && grep -q "Resources/vulkan/icd.d/MoltenVK_icd.json" "$APP/Contents/_CodeSignature/CodeResources"'
+"$RELOCATE" "$APP" > "$T/out" 2>&1; rrc=$?
+check "relocate: twice over is fine"     '[ $rrc = 0 ]'
+loader_bundle vk_nokeg; MOLTENVK_PREFIX="$T/nowhere" "$RELOCATE" "$APP" > "$T/out" 2>&1; rrc=$?
+check "relocate: stops without a driver to take" '[ $rrc != 0 ] && grep -q "^error: no Vulkan driver to bundle" "$T/out"'
+bundle vk_noloader; MOLTENVK_PREFIX="$T/nowhere" "$RELOCATE" "$APP" > "$T/out" 2>&1; rrc=$?
+check "relocate: no loader, no driver"   '[ $rrc = 0 ] && [ ! -e "$APP/$MVK" ]'
 
 # A bundle in a bundle, as the release ships it.
 bundle inner; edit -delete_rpath "$OWN" "$BIN"; IN="$APP"
