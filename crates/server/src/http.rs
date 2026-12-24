@@ -1675,11 +1675,7 @@ async fn quit_game(
 
 /// The quit from its claim on. `_claim` is held to the end: a crash while this
 /// runs is not restarted.
-async fn end_game(
-    state: Arc<AppState>,
-    switch: bool,
-    _claim: crate::state::BootClaim,
-) -> Response {
+async fn end_game(state: Arc<AppState>, switch: bool, _claim: crate::state::BootClaim) -> Response {
     // Phase 1: arm cover. switching=true takes precedence over
     // cover_active in back-face selection (gives SWITCHING badge for
     // ?switch=true, RETURNING badge otherwise).
@@ -4801,7 +4797,10 @@ mod ws_handshake_tests {
             assert!(events.try_recv().is_err(), "a phone was told something");
             // A second kid, during the boot nobody is waiting for.
             assert_eq!(told_starting(&state).await.as_deref(), Some("BLUS30968"));
-            assert_eq!(state.rpcs3.lock().await.boot.held_by(), Some(Booter::Launch));
+            assert_eq!(
+                state.rpcs3.lock().await.boot.held_by(),
+                Some(Booter::Launch)
+            );
 
             let result = match boots {
                 true => Ok(()),
@@ -4858,9 +4857,7 @@ mod ws_handshake_tests {
             "POST /api/launch HTTP/1.1\r\nHost: tv\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
-        let mut phone = tokio::net::TcpStream::connect(addr)
-            .await
-            .expect("connect");
+        let mut phone = tokio::net::TcpStream::connect(addr).await.expect("connect");
         phone.write_all(request.as_bytes()).await.expect("send");
         let _job = next_job(&mut jobs).await;
         drop(phone);
@@ -4905,7 +4902,10 @@ mod ws_handshake_tests {
         drop(held);
         tokio::time::advance(Duration::from_secs(60)).await;
         request_work_done(&state).await;
-        assert!(state.rpcs3.lock().await.current.is_some(), "quit all the same");
+        assert!(
+            state.rpcs3.lock().await.current.is_some(),
+            "quit all the same"
+        );
         assert!(!state.launcher_status.lock().expect("status").cover_active);
     }
 
