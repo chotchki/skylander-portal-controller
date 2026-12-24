@@ -346,6 +346,28 @@ mod tests {
         }
     }
 
+    /// A drive can come back under another letter: the list is the same, and a
+    /// launch has to use the new place.
+    #[test]
+    fn a_game_that_moved_is_launched_from_where_it_is_now() {
+        for layout in LAYOUTS {
+            let mut drive = Drive::unplugged(layout);
+            drive.plug_in(&[GIANTS]);
+            drive.folder.look();
+            drive.told();
+
+            let path = games_yml_path(&drive.folder.dir, layout);
+            std::fs::write(path, format!("{GIANTS}: /moved/giants\n")).unwrap();
+            drive.folder.look();
+            assert!(drive.told().is_empty());
+            assert_eq!(
+                drive.folder.games.dir_of(&GameSerial::new(GIANTS)),
+                Some(drive.folder.dir.join("/moved/giants")),
+                "{layout:?}"
+            );
+        }
+    }
+
     /// A pulled drive takes no list off the phones; what it brings back counts.
     #[test]
     fn a_pulled_folder_keeps_the_list_until_it_is_back() {
