@@ -20,6 +20,13 @@ fn indexes_the_real_pack() {
     };
     let figures = skylander_indexer::scan(&root).expect("scan");
 
+    // The top-level `Sidekicks` folder is a duplicate and none of it is indexed.
+    // A game's own `Sidekicks` folder is the real one.
+    for f in &figures {
+        let inside = f.sky_path.strip_prefix(&root).expect("under the pack");
+        assert!(!inside.starts_with("Sidekicks"), "{}", f.canonical_name);
+    }
+
     let total = figures.len();
     let mut by_game: BTreeMap<&str, usize> = BTreeMap::new();
     let mut by_cat: BTreeMap<&str, usize> = BTreeMap::new();
@@ -53,11 +60,6 @@ fn indexes_the_real_pack() {
     assert!(by_cat.get("figure").copied().unwrap_or(0) >= 300);
     assert!(by_cat.contains_key("trap"));
     assert!(by_cat.contains_key("vehicle"));
-
-    // No accidental top-level Sidekicks leak (that top folder is a dup).
-    for f in &figures {
-        assert!(!f.sky_path.to_string_lossy().contains("/Sidekicks/"));
-    }
 }
 
 fn game_name(g: GameOfOrigin) -> &'static str {
