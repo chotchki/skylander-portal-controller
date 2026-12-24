@@ -232,6 +232,8 @@ pub mod boot_gate {
     pub static GATE: std::sync::LazyLock<watch::Sender<Gate>> =
         std::sync::LazyLock::new(|| watch::Sender::new(Gate::default()));
 
+    // Windows runs the mock down the real-spawn arm, which has no gate.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(super) async fn pass() -> anyhow::Result<()> {
         GATE.send_modify(|g| g.boots += 1);
         let fail = GATE
