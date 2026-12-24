@@ -6,12 +6,11 @@
 //! read from disk on every request, so `trunk serve --watch` still
 //! iterates live; release builds bake the bytes in.
 //!
-//! The fallback static-file service in `http::router` calls into here
-//! to serve any path that didn't match an `/api/*` route. Manifest +
+//! The fallback in `http::router` calls into here for any path that
+//! matched no route. Manifest +
 //! icon handlers also read through this module so they get the same
 //! debug-vs-release behavior automatically.
 
-use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use rust_embed::RustEmbed;
@@ -92,44 +91,35 @@ pub fn serve(path: &str) -> Response {
     }
 }
 
-/// SPA fallback handler. Maps the request URI's path to an embedded
-/// asset; on 404, falls back to `index.html` so the SPA's client-side
-/// router can take over (the WASM bundle handles in-app navigation
-/// for any unknown route). Trims the leading `/` since RustEmbed's
-/// keys are bare relative paths.
-pub async fn fallback_handler(req: axum::extract::Request) -> Response {
-    let raw = req.uri().path();
-    let trimmed = raw.trim_start_matches('/');
-    let key = if trimmed.is_empty() {
-        "index.html"
-    } else {
-        trimmed
-    };
-    if let Some((bytes, ct)) = lookup(key) {
-        let mut resp: Response = (StatusCode::OK, bytes).into_response();
-        if let Ok(value) = HeaderValue::from_str(ct) {
-            resp.headers_mut().insert(header::CONTENT_TYPE, value);
-        }
-        return resp;
+/// What a path outside the routes gets: the bytes of the page, or a file of the
+/// bundle as it is. The page is `index.html`, asked for as `/`, by name or by
+/// any path the bundle lacks, which the phone's own router then renders.
+/// `Err` is ready to send.
+// The error is the reply itself, sent at once.
+#[allow(clippy::result_large_err)]
+pub fn page_or_asset(path: &str) -> Result<Vec<u8>, Response> {
+    let trimmed = path.trim_start_matches('/');
+    if !trimmed.is_empty() && trimmed != "index.html" && lookup(trimmed).is_some() {
+        return Err(serve(trimmed));
     }
-    // Unknown path → SPA shell so client-side routing can render.
-    if let Some((bytes, _)) = lookup("index.html") {
-        let mut resp: Response = (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            bytes,
-        )
-            .into_response();
-        // Match the prior ServeDir's no-store behavior so iOS PWA
-        // installs see new bundles after a cold launch.
-        resp.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return resp;
+    match lookup("index.html") {
+        Some((bytes, _)) => Ok(bytes),
+        None => Err((StatusCode::NOT_FOUND, "phone bundle not embedded").into_response()),
     }
-    Response::builder()
-        .status(StatusCode::NOT_FOUND)
-        .body(Body::from("phone bundle not embedded"))
-        .unwrap()
+}
+
+/// The page as sent. Never stored: iOS Safari (a home-screen app above all)
+/// holds on to `index.html` and would miss a new bundle.
+pub fn page_response(bytes: Vec<u8>) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 #[cfg(test)]

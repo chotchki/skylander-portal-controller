@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
@@ -23,6 +23,7 @@ use skylander_core::InstalledGame;
 
 use crate::firmware::{self, Firmware};
 use crate::holder::{Holder, ProfileId};
+use crate::pairing::{self, DeviceId, Pairing};
 use crate::phone_words::{self, Failed};
 use crate::profiles::{LockoutCheck, MAX_PROFILES, PublicProfile, RegistrationOutcome, SessionId};
 use crate::rpcs3_config::{ConfigLayout, FOLDER_MISSING_AT_LAUNCH};
@@ -356,8 +357,68 @@ pub fn router(state: Arc<AppState>, _phone_dist: std::path::PathBuf) -> Router {
     // an explicit no-store header, every code change requires
     // deleting + re-adding the home-screen icon. Trunk-emitted
     // hashed wasm/js filenames are immutable and safe to cache.
-    api.fallback(crate::embedded_assets::fallback_handler)
-        .with_state(state)
+    api.fallback(page).with_state(state)
+}
+
+/// The device the request's cookies prove, if any.
+fn device_of(state: &AppState, headers: &axum::http::HeaderMap) -> Option<DeviceId> {
+    let cookies = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok());
+    Pairing::new(&state.hmac_key).device(cookies)
+}
+
+/// Everything that matched no route: the phone's page and its files. A `GET` of
+/// the join address pairs the browser (OpenSpec BC.1) and sends it on to the
+/// same address without the code, and every load of the page by a paired browser
+/// gives its cookie a fresh age. `HEAD` pairs nobody.
+async fn page(State(state): State<Arc<AppState>>, req: axum::extract::Request) -> Response {
+    let device = device_of(&state, req.headers());
+    let pairing = Pairing::new(&state.hmac_key);
+    let get = req.method() == Method::GET;
+    let path = req.uri().path();
+
+    if get && path == "/" {
+        let (codes, rest) = pairing::split_code(req.uri().query().unwrap_or_default());
+        if !codes.is_empty() {
+            let to = match rest.is_empty() {
+                true => "/".to_string(),
+                false => format!("/?{rest}"),
+            };
+            let right = codes.iter().any(|code| pairing.code_matches(code));
+            let mut response = (
+                StatusCode::SEE_OTHER,
+                [
+                    (header::LOCATION, to),
+                    (header::CACHE_CONTROL, "no-store".to_string()),
+                ],
+            )
+                .into_response();
+            if right {
+                // A browser already paired stays the device it was.
+                let id = device.unwrap_or_else(DeviceId::random);
+                add_cookie(&mut response, &pairing.set_cookie(id));
+            }
+            return response;
+        }
+    }
+
+    match crate::embedded_assets::page_or_asset(path) {
+        Ok(bytes) => {
+            let mut response = crate::embedded_assets::page_response(bytes);
+            if get && let Some(id) = device {
+                add_cookie(&mut response, &pairing.set_cookie(id));
+            }
+            response
+        }
+        Err(file) => file,
+    }
+}
+
+fn add_cookie(response: &mut Response, cookie: &str) {
+    let value = HeaderValue::from_str(cookie).expect("hex and ascii attributes");
+    response.headers_mut().append(header::SET_COOKIE, value);
 }
 
 async fn list_figures(
@@ -506,7 +567,6 @@ async fn figure_image(
 }
 
 fn image_response(bytes: Vec<u8>) -> Response {
-    use axum::http::header;
     // Release builds cache hard — images don't change between versions,
     // and the 24h hit avoids re-downloading every portrait on each app
     // launch. Dev builds intentionally skip the cache so regens and
@@ -565,7 +625,6 @@ fn is_safe_figure_id(id: &str) -> bool {
 /// Used by the phone menu overlay's INVITE card to hand the QR to a
 /// would-be new joiner without re-opening the TV launcher.
 async fn join_qr(State(state): State<Arc<AppState>>) -> Response {
-    use axum::http::header;
     if state.join_qr_png.is_empty() {
         return (StatusCode::INTERNAL_SERVER_ERROR, "join QR render failed").into_response();
     }
@@ -3780,7 +3839,7 @@ mod ws_handshake_tests {
             emulator_dir: Default::default(),
             data_root: Default::default(),
             phone_dist: Default::default(),
-            hmac_key: Vec::new(),
+            hmac_key: vec![7; 32],
             boot_id: 1,
             rpcs3: Default::default(),
             profiles: ProfileStore::open_in_memory().await.expect("store"),
@@ -7133,3 +7192,7 @@ mod stats_readback_tests {
 #[cfg(test)]
 #[path = "path_rule_tests.rs"]
 mod path_rule_tests;
+
+#[cfg(test)]
+#[path = "pairing_route_tests.rs"]
+mod pairing_route_tests;

@@ -18,6 +18,7 @@ pub mod library;
 pub mod listen;
 pub mod logging;
 pub mod mdns;
+mod pairing;
 pub mod palette;
 pub mod paths;
 mod phone_words;
