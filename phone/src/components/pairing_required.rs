@@ -1,17 +1,10 @@
-//! Full-screen overlay shown when the phone has no HMAC shared secret.
-//!
-//! Mutating endpoints (profile create, shutdown, launch, quit, load,
-//! clear) all require a signed request. Without the key, every such
-//! POST silently 401s — which reads to the user as "nothing works".
-//! This overlay surfaces the state directly and tells them to scan
-//! the QR on the TV to pair. PLAN 4.18.x follow-up 2026-04-24.
+//! Full-screen overlay shown when the server says this browser isn't paired
+//! (`crate::pairing`). Scanning the QR on the TV pairs it.
 
 use leptos::prelude::*;
 
-/// Render when `visible` is true. Self-contained — no callbacks; the
-/// user re-pairs by scanning the TV's QR, which refreshes the app
-/// with `#k=<hex>` in the URL, which `api::install_key_from_hash`
-/// picks up on the next load.
+/// Render when `visible` is true. Self-contained: scanning the TV's QR loads
+/// the app again with the browser paired.
 #[component]
 pub fn PairingRequired(visible: Signal<bool>) -> impl IntoView {
     view! {

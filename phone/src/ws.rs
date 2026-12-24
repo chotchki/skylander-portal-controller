@@ -10,12 +10,13 @@ use wasm_bindgen::JsCast;
 use web_sys::{CloseEvent, MessageEvent, WebSocket};
 
 use crate::api::{
-    cached_reclaim_profile, cached_seat_token, forget_unlocked_profile, observe_boot_id,
-    remember_seat_token, remember_unlocked_profile, set_session_id,
+    cached_reclaim_profile, check_pairing, forget_unlocked_profile, observe_boot_id,
+    remember_unlocked_profile, set_session_id,
 };
 use crate::model::{
     ConnState, Event, GameLaunched, InstalledGame, Slot, SlotState, UnlockedProfile, SLOT_COUNT,
 };
+use crate::pairing::{after_close, retries_after_asking, AfterClose};
 use crate::{
     dev_log, dev_warn, push_toast, GameCrashReason, KaosSwapAnnouncement, ResumeOffer,
     TakeoverReason, ToastMsg,
@@ -32,7 +33,7 @@ thread_local! {
 }
 
 /// Makes `ws` the page's socket and shuts the one before it. TRY AGAIN can come
-/// while a try is still in flight, and both would present the same seat token:
+/// while a try is still in flight, and both carry the same pairing cookie:
 /// the server gives the seat to the later one and tells the earlier it was
 /// taken over, which this page must not hear about itself.
 fn replace_socket(ws: &WebSocket) {
@@ -46,29 +47,10 @@ fn replace_socket(ws: &WebSocket) {
     let _ = old.close();
 }
 
-/// The server's close code for a socket whose session another socket took
-/// (another tab of this browser, or a copy of its token).
-const CLOSE_REPLACED: u16 = 4001;
-
-/// Reconnecting with the same token would take the seat straight back, and the
-/// two would trade it forever. KICK BACK IN is how this page returns.
-fn reconnects_after(close_code: u16) -> bool {
-    close_code != CLOSE_REPLACED
-}
-
-/// `/ws`'s query: the seat token gets this phone's own session back, the
-/// profile id a ghost of it when the token no longer does. Both are
-/// URL-encoded by the caller.
-fn ws_query(token: Option<&str>, profile: Option<&str>) -> String {
-    let parts: Vec<String> = [("reclaim", profile), ("token", token)]
-        .into_iter()
-        .filter_map(|(key, value)| value.map(|v| format!("{key}={v}")))
-        .collect();
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", parts.join("&"))
-    }
+/// `/ws`'s query: the profile last unlocked here adopts its ghost when this
+/// browser has no seat of its own left. The caller URL-encodes it.
+fn ws_query(profile: Option<&str>) -> String {
+    profile.map(|p| format!("?reclaim={p}")).unwrap_or_default()
 }
 
 /// How long to wait before try number `attempt`: 500 ms doubling, 8 s at most.
@@ -223,13 +205,8 @@ fn spawn_connect(
     // the handshake.
     let encoded = |v: String| String::from(js_sys::encode_uri_component(&v));
     let profile = cached_reclaim_profile().map(encoded);
-    let token = cached_seat_token().map(encoded);
-    let url = format!(
-        "{scheme}{host}/ws{}",
-        ws_query(token.as_deref(), profile.as_deref())
-    );
+    let url = format!("{scheme}{host}/ws{}", ws_query(profile.as_deref()));
 
-    // Not the URL: it holds the seat token.
     dev_log!("[ws] spawn_connect attempt={attempt}");
     conn.set(ConnState::Connecting);
     let ws = match WebSocket::new(&url) {
@@ -293,11 +270,7 @@ fn spawn_connect(
                     Ok(Event::Welcome {
                         session_id,
                         boot_id,
-                        token,
                     }) => {
-                        // Ahead of the reload below, which then comes back to
-                        // this very session.
-                        remember_seat_token(&token);
                         // Server restart detection: if the boot id changed
                         // from a known prior, reload the page so any cached
                         // UI state (unlocked profile, current screen, etc.)
@@ -496,8 +469,10 @@ fn spawn_connect(
         let resume_offer = resume_offer;
         let game_crash = game_crash;
         let pending = pending;
+        let closed = ws.clone();
         let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |e: CloseEvent| {
-            if !reconnects_after(e.code()) {
+            let next = after_close(e.code(), welcomed.get());
+            if next == AfterClose::StayClosed {
                 dev_log!("[ws] onclose — replaced, staying closed");
                 conn.set(ConnState::Disconnected);
                 return;
@@ -508,26 +483,43 @@ fn spawn_connect(
             // Bump the attempt counter so the ConnectionLost overlay can
             // promote the TRY AGAIN button after enough failed retries.
             reconnect_attempts.update(|n| *n = n.saturating_add(1));
-            schedule_reconnect(
-                portal,
-                conn,
-                toasts,
-                current_game,
-                unlocked_profile,
-                takeover,
-                resume_offer,
-                game_crash,
-                reconnect_attempts,
-                manual_retry,
-                kaos_swap,
-                figure_updates_rev,
-                rpcs3_settings_open,
-                starting,
-                folder_missing,
-                games,
-                pending.clone(),
-                next_attempt(attempt, welcomed.get()),
-            );
+            let attempt = next_attempt(attempt, welcomed.get());
+            let pending = pending.clone();
+            let retry = move || {
+                schedule_reconnect(
+                    portal,
+                    conn,
+                    toasts,
+                    current_game,
+                    unlocked_profile,
+                    takeover,
+                    resume_offer,
+                    game_crash,
+                    reconnect_attempts,
+                    manual_retry,
+                    kaos_swap,
+                    figure_updates_rev,
+                    rpcs3_settings_open,
+                    starting,
+                    folder_missing,
+                    games,
+                    pending,
+                    attempt,
+                );
+            };
+            if next == AfterClose::Retry {
+                retry();
+                return;
+            }
+            let closed = closed.clone();
+            leptos::task::spawn_local(async move {
+                let said = check_pairing().await;
+                // TRY AGAIN may have opened another socket while we asked.
+                let current = SOCKET.with(|s| s.borrow().as_ref() == Some(&closed));
+                if current && retries_after_asking(&said) {
+                    retry();
+                }
+            });
         });
         ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
         on_close.forget();
@@ -622,20 +614,9 @@ mod tests {
     }
 
     #[test]
-    fn only_a_replaced_socket_stays_closed() {
-        assert!(!reconnects_after(4001));
-        // A normal close, a dropped link and a server going away.
-        for code in [1000, 1001, 1005, 1006, 1012] {
-            assert!(reconnects_after(code), "{code}");
-        }
-    }
-
-    #[test]
-    fn the_query_carries_what_the_phone_kept() {
-        assert_eq!(ws_query(None, None), "");
-        assert_eq!(ws_query(Some("t"), None), "?token=t");
-        assert_eq!(ws_query(None, Some("p")), "?reclaim=p");
-        assert_eq!(ws_query(Some("t"), Some("p")), "?reclaim=p&token=t");
+    fn the_query_carries_only_the_profile_to_reclaim() {
+        assert_eq!(ws_query(None), "");
+        assert_eq!(ws_query(Some("p")), "?reclaim=p");
     }
 
     #[test]

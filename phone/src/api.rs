@@ -1,34 +1,11 @@
 //! REST helpers for talking to the server.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
-/// Short git hash (+ `-dirty`) baked in by `build.rs`. Sent to the
-/// server's `/api/version` endpoint at boot + after every WS reconnect
-/// for a stale-bundle handshake: mismatch → `StaleVersion` overlay
-/// tells the user to refresh.
+/// Short git hash (+ `-dirty`) baked in by `build.rs`. Compared with the
+/// server's from `/api/version` at boot and after every WS reconnect: a
+/// mismatch raises the `StaleVersion` overlay.
 pub const BUILD_TOKEN: &str = env!("BUILD_TOKEN");
-
-/// Outcome of the `GET /api/version` handshake. Drives both the
-/// PairingRequired overlay (auth failure) and the StaleVersion overlay
-/// (token mismatch).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VersionCheck {
-    /// Haven't called yet, or in-flight — show nothing.
-    Pending,
-    /// Server's token matches ours. All good.
-    Matches,
-    /// Server accepted our signature but its token differs — our
-    /// bundle is stale (or newer). String is the server's token so
-    /// the overlay can surface both sides for diagnosis.
-    Stale { server_token: String },
-    /// Server rejected our key (401) or missing pairing entirely.
-    /// Folds into the existing PairingRequired flow.
-    Unauthorized,
-    /// Couldn't reach the server at all. Shown as a soft hint, not a
-    /// blocking overlay — the existing ConnectionLost surface owns
-    /// real-time WS health.
-    Unreachable,
-}
 
 use serde_json::json;
 use wasm_bindgen::JsValue;
@@ -36,11 +13,11 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, Response};
 
 use crate::model::{PublicFigure, PublicProfile, UnlockedProfile};
+use crate::pairing::{self, ServerSaid};
 
-// Session-id storage shared between `ws.rs` (writes it on `Event::Welcome`)
-// and this module (reads it for the `X-Session-Id` header on every mutating
-// call). Thread-local Cell is enough since WASM is single-threaded — no lock
-// contention, no cost at read-time.
+// The seat's public number, written by `ws.rs` on `Event::Welcome` and read
+// there to pick out the events meant for this phone. Thread-local is enough:
+// WASM is single-threaded.
 thread_local! {
     static SESSION_ID: Cell<Option<u64>> = const { Cell::new(None) };
     /// Last-seen `boot_id` from `Event::Welcome`. Persists across WS
@@ -49,11 +26,6 @@ thread_local! {
     /// restarted, which `ws.rs` handles by reloading the page so the
     /// phone's UI state can't drift from the server's empty state.
     static LAST_BOOT_ID: Cell<Option<u64>> = const { Cell::new(None) };
-    /// HMAC-SHA256 key shared with the server via the TV's QR fragment
-    /// (`#k=<hex>`). Read once from `window.location.hash` on boot. None if
-    /// the phone was loaded via a bare URL (e.g. e2e tests, typed-URL access);
-    /// the server's dev build accepts unsigned requests in that case.
-    static HMAC_KEY: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
 }
 
 /// Called by `ws.rs` when the server sends `Event::Welcome`. Replaces any
@@ -82,36 +54,12 @@ pub fn observe_boot_id(incoming: u64) -> bool {
     })
 }
 
-/// localStorage key under which the HMAC shared-secret is cached so
-/// PWA-home-screen launches (and plain page reloads) don't need to
-/// re-scan the QR. Overwritten every time `?k=...` is present in the
-/// URL, so regenerating the server key + scanning the fresh QR is the
-/// re-pair path.
-const HMAC_STORAGE_KEY: &str = "hmac_key";
-
 /// localStorage key under which the most-recently-unlocked profile id
 /// is cached so the next WS connect can hint `?reclaim=<pid>` to adopt
 /// any matching ghost session on the server (PLAN 8.1.3 phone-side).
 /// Set when `Event::ProfileChanged { profile: Some(_) }` arrives, cleared
 /// on `Some → None` (lock) and on a server-restart `boot_id` change.
 const RECLAIM_PROFILE_KEY: &str = "reclaim_profile_id";
-
-/// localStorage key of the last `Welcome`'s session token. One per browser,
-/// so a second tab takes the first one's seat instead of a second seat.
-const SEAT_TOKEN_KEY: &str = "seat_token";
-
-pub fn remember_seat_token(token: &str) {
-    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = storage.set_item(SEAT_TOKEN_KEY, token);
-    }
-}
-
-pub fn cached_seat_token() -> Option<String> {
-    web_sys::window()
-        .and_then(|w| w.local_storage().ok().flatten())
-        .and_then(|s| s.get_item(SEAT_TOKEN_KEY).ok().flatten())
-        .filter(|s| !s.is_empty())
-}
 
 /// Persist `profile_id` so the next WS reconnect can pass it as the
 /// `?reclaim=` hint. Best-effort: a missing localStorage (private mode,
@@ -144,174 +92,10 @@ pub fn cached_reclaim_profile() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Parse the URL for `?k=<hex>` (query string) or `#k=<hex>` (fragment
-/// — legacy, for home-screen shortcuts pinned before 2026-04-24) and
-/// install the key for HMAC signing. Called once at app boot.
-///
-/// Lookup order:
-///   1. `?k=<hex>` in the URL query — fresh pair from a QR scan. iOS
-///      preserves query params through "Add to Home Screen" snapshots;
-///      fragments get stripped. Wins over any cached key.
-///   2. `#k=<hex>` in the URL fragment — legacy path for users whose
-///      home-screen shortcut was pinned with a fragment-style URL.
-///   3. `localStorage["hmac_key"]` — fallback for subsequent reloads
-///      after a successful pair.
-///
-/// On a successful URL-path read we ALSO write to localStorage so any
-/// reload / tab-restore / PWA launch without the key in the URL still
-/// finds it via the fallback.
-pub fn install_key_from_hash() {
-    let loc = match web_sys::window().map(|w| w.location()) {
-        Some(l) => l,
-        None => return,
-    };
-
-    // 1) Query string path — fresh pair from a QR scan. iOS PWA pinning
-    //    preserves query params (unlike fragments).
-    let search = loc.search().unwrap_or_default();
-    if let Some(hex) = parse_key_query(&search) {
-        if try_install(&hex) {
-            crate::dev_log!(
-                "hmac: installed key from query ?k= ({} chars, prefix {})",
-                hex.len(),
-                &hex[..hex.len().min(8)]
-            );
-            return;
-        } else {
-            crate::dev_warn!(
-                "hmac: ?k= present but try_install rejected ({} chars)",
-                hex.len()
-            );
-        }
-    }
-
-    // 2) Fragment fallback — legacy home-screen shortcuts pinned before
-    //    the server moved to `?k=`.
-    let hash = loc.hash().unwrap_or_default();
-    if let Some(hex) = parse_key_fragment(&hash) {
-        if try_install(hex) {
-            crate::dev_log!(
-                "hmac: installed key from fragment #k= ({} chars, prefix {})",
-                hex.len(),
-                &hex[..hex.len().min(8)]
-            );
-            return;
-        }
-    }
-
-    // 3) localStorage fallback — cached from a previous successful pair.
-    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        if let Ok(Some(hex)) = storage.get_item(HMAC_STORAGE_KEY) {
-            if let Ok(bytes) = hex::decode(&hex) {
-                if bytes.len() == 32 {
-                    HMAC_KEY.with(|c| *c.borrow_mut() = Some(bytes));
-                    crate::dev_log!(
-                        "hmac: installed key from localStorage (prefix {})",
-                        &hex[..hex.len().min(8)]
-                    );
-                    return;
-                }
-            }
-            crate::dev_warn!("hmac: localStorage has malformed key ({} chars)", hex.len());
-        }
-    }
-
-    crate::dev_warn!(
-        "hmac: NO KEY installed — query/fragment/localStorage all empty; signed requests will 401"
-    );
-}
-
-/// Decode + install `hex` if valid; also persist to localStorage for
-/// the next reload. Returns true when the install stuck.
-fn try_install(hex: &str) -> bool {
-    if let Ok(bytes) = hex::decode(hex) {
-        if bytes.len() == 32 {
-            HMAC_KEY.with(|c| *c.borrow_mut() = Some(bytes));
-            if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten())
-            {
-                let _ = storage.set_item(HMAC_STORAGE_KEY, hex);
-            }
-            return true;
-        }
-    }
-    false
-}
-
-/// Parse `window.location.search` looking for `k=<hex>`. Returns the
-/// hex payload on match (the caller decodes + length-checks).
-fn parse_key_query(search: &str) -> Option<String> {
-    let search = search.strip_prefix('?').unwrap_or(search);
-    if search.is_empty() {
-        return None;
-    }
-    for pair in search.split('&') {
-        if let Some(rest) = pair.strip_prefix("k=") {
-            return Some(rest.to_string());
-        }
-    }
-    None
-}
-
-fn parse_key_fragment(hash: &str) -> Option<&str> {
-    // hash looks like `#k=abcd...` or `#foo=bar&k=abcd...`. Strip leading `#`.
-    let hash = hash.strip_prefix('#')?;
-    for part in hash.split('&') {
-        if let Some(rest) = part.strip_prefix("k=") {
-            return Some(rest);
-        }
-    }
-    None
-}
-
 fn origin() -> String {
     let loc = web_sys::window().unwrap().location();
     let origin = loc.origin().unwrap_or_else(|_| "".into());
     origin
-}
-
-/// True iff a shared HMAC secret was loaded — either from a URL
-/// fragment scan or the localStorage fallback. Used by the UI to
-/// show a visible "scan the TV's QR to pair" banner instead of
-/// letting the user poke around and hit silent 401s.
-pub fn has_hmac_key() -> bool {
-    HMAC_KEY.with(|c| c.borrow().is_some())
-}
-
-fn sign(method: &str, path: &str, body: &[u8]) -> Option<(String, String)> {
-    use hmac::{Hmac, Mac};
-    type HmacSha256 = Hmac<sha2::Sha256>;
-    let key = HMAC_KEY.with(|c| c.borrow().clone())?;
-    let ts_ms = js_sys::Date::now() as u64;
-    let mut mac = HmacSha256::new_from_slice(&key).ok()?;
-    // Matches server's compute_hmac in http.rs exactly — any drift breaks
-    // the tag compare on the other side.
-    mac.update(ts_ms.to_string().as_bytes());
-    mac.update(b".");
-    mac.update(method.as_bytes());
-    mac.update(b".");
-    mac.update(path.as_bytes());
-    mac.update(b".");
-    mac.update(body.len().to_string().as_bytes());
-    mac.update(b".");
-    mac.update(body);
-    let tag = mac.finalize().into_bytes();
-    Some((ts_ms.to_string(), hex::encode(tag)))
-}
-
-/// Extract the path portion of a request URL (`/api/...`) for use in the
-/// HMAC input. The server sees only the path on its side — `X-Forwarded-*`
-/// etc. aren't in play on a trusted LAN.
-fn path_of(url: &str) -> &str {
-    // Skip scheme + host.
-    if let Some(rest) = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-    {
-        if let Some(slash) = rest.find('/') {
-            return &rest[slash..];
-        }
-    }
-    url
 }
 
 pub async fn fetch_figures() -> Vec<PublicFigure> {
@@ -438,31 +222,30 @@ pub async fn ask_for_games() {
 #[derive(serde::Deserialize)]
 struct VersionBody {
     build_token: String,
+    paired: bool,
 }
 
-/// Version handshake — signed GET that detects both a wrong HMAC key
-/// (401 → Unauthorized) and a stale phone bundle (server token differs
-/// from [`BUILD_TOKEN`] → Stale). Called at app mount + after every
-/// successful WS reconnect.
-pub async fn fetch_version_check() -> VersionCheck {
-    if !has_hmac_key() {
-        // No local key — the PairingRequired overlay already handles
-        // this case. Return Unauthorized so callers can collapse the
-        // reason into one signal.
-        return VersionCheck::Unauthorized;
-    }
-    let url = format!("{}/api/version", origin());
-    match do_fetch(&url, "GET", None).await {
-        Ok(text) => match serde_json::from_str::<VersionBody>(&text) {
-            Ok(body) if body.build_token == BUILD_TOKEN => VersionCheck::Matches,
-            Ok(body) => VersionCheck::Stale {
-                server_token: body.build_token,
-            },
-            Err(_) => VersionCheck::Unreachable,
+/// What the version route's reply says. Anything but a body it sends is no
+/// answer.
+fn version_said(status: u16, body: &str) -> ServerSaid {
+    match serde_json::from_str::<VersionBody>(body) {
+        Ok(v) if (200..=299).contains(&status) => ServerSaid::Version {
+            build_token: v.build_token,
+            paired: v.paired,
         },
-        Err(e) if e.contains("401") => VersionCheck::Unauthorized,
-        Err(_) => VersionCheck::Unreachable,
+        _ => ServerSaid::Unreachable,
     }
+}
+
+/// Asks the version route, which answers anyone, and acts on what it says.
+pub async fn check_pairing() -> ServerSaid {
+    let url = format!("{}/api/version", origin());
+    let said = match fetch_status(&url, "GET", None).await {
+        Ok((status, body)) => version_said(status, &body),
+        Err(_) => ServerSaid::Unreachable,
+    };
+    pairing::web::heard(&said);
+    said
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -552,10 +335,8 @@ pub async fn create_profile(
 
 pub async fn delete_profile(id: &str) -> Result<(), String> {
     let url = format!("{}/api/profiles/{id}", origin());
-    // Empty body — server no longer verifies a PIN here (PLAN 9.7
-    // playtest 2026-05-04). Konami + hold-to-confirm together are the
-    // auth gate now. `do_fetch` requires a body for non-GET requests
-    // (HMAC signing operates on the body), so pass an empty JSON object.
+    // The server asks for no PIN here (PLAN 9.7 playtest 2026-05-04): Konami
+    // and hold-to-confirm are the gate, and the body is an empty object.
     do_fetch(&url, "DELETE", Some("{}")).await.map(|_| ())
 }
 
@@ -697,8 +478,9 @@ async fn do_fetch(url: &str, method: &str, body: Option<&str>) -> Result<String,
     }
 }
 
-/// The reply's status and body, for a caller that reads a refusal's.
-async fn fetch_status(
+/// The reply's status and body, for a caller that reads a refusal's. Every
+/// request goes through here; the browser adds the pairing cookie itself.
+pub(crate) async fn fetch_status(
     url: &str,
     method: &str,
     body: Option<&str>,
@@ -714,31 +496,13 @@ async fn fetch_status(
             .set("Content-Type", "application/json")
             .map_err(js_err)?;
     }
-    // Attach the caller's session id on every mutating request so the server
-    // can route per-session state correctly. Safe to set on GETs too — the
-    // server's `CurrentSession` extractor is only required on handlers where
-    // session routing matters; elsewhere the header is simply ignored.
-    if let Some(sid) = current_session_id() {
-        req.headers()
-            .set("X-Session-Id", &sid.to_string())
-            .map_err(js_err)?;
-    }
-    // HMAC signature for every request (PLAN 3.13). Server requires it on
-    // mutating endpoints in release; dev build accepts unsigned. Attach
-    // unconditionally when the key is known — harmless on read endpoints.
-    let body_bytes = body.map(|s| s.as_bytes()).unwrap_or(&[]);
-    if let Some((ts, sig)) = sign(method, path_of(url), body_bytes) {
-        req.headers()
-            .set("X-Skyportal-Timestamp", &ts)
-            .map_err(js_err)?;
-        req.headers().set("X-Skyportal-Sig", &sig).map_err(js_err)?;
-    }
     let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
     let resp_val = JsFuture::from(window.fetch_with_request(&req))
         .await
         .map_err(js_err)?;
     let resp: Response = resp_val.dyn_into().map_err(js_err)?;
     let status = resp.status();
+    pairing::web::status_came(status);
     let text = JsFuture::from(resp.text().map_err(js_err)?)
         .await
         .map_err(js_err)?;
@@ -755,6 +519,34 @@ use wasm_bindgen::JsCast;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_version_reply_is_read_or_is_no_answer() {
+        let body = r#"{"build_token":"abc","paired":false}"#;
+        assert_eq!(
+            version_said(200, body),
+            ServerSaid::Version {
+                build_token: "abc".into(),
+                paired: false
+            }
+        );
+        assert!(matches!(
+            version_said(200, r#"{"build_token":"abc","paired":true}"#),
+            ServerSaid::Version { paired: true, .. }
+        ));
+        for (status, body) in [
+            (500, body),
+            (200, ""),
+            (200, "<html>"),
+            (200, r#"{"build_token":"abc"}"#),
+        ] {
+            assert_eq!(
+                version_said(status, body),
+                ServerSaid::Unreachable,
+                "{body}"
+            );
+        }
+    }
 
     fn refused(status: u16, body: &str) -> LaunchRefused {
         launch_outcome(status, body).expect_err("refused")

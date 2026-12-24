@@ -25,8 +25,7 @@ use std::cell::RefCell;
 
 use serde::Serialize;
 use wasm_bindgen::JsValue;
-use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{Request, RequestInit, Response};
+use wasm_bindgen_futures::spawn_local;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -140,28 +139,18 @@ pub fn start_flusher() {
 }
 
 async fn post_logs(entries: &[Entry]) -> Result<(), JsValue> {
-    use wasm_bindgen::JsCast;
-
     let body = serde_json::to_string(entries).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let opts = RequestInit::new();
-    opts.set_method("POST");
-    opts.set_body(&JsValue::from_str(&body));
-
-    let req = Request::new_with_str_and_init("/api/_dev/log", &opts)?;
-    req.headers().set("Content-Type", "application/json")?;
-
-    let window = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
-    let resp_val = JsFuture::from(window.fetch_with_request(&req)).await?;
-    let resp: Response = resp_val.dyn_into()?;
-    if !resp.ok() {
+    let (status, _) = crate::api::fetch_status("/api/_dev/log", "POST", Some(&body))
+        .await
+        .map_err(|e| JsValue::from_str(&e))?;
+    if !(200..=299).contains(&status) {
         // 4xx/5xx counts as a transport failure for retention purposes —
         // we'd rather hold the entries than drop them on a server that
         // briefly returned a 503. Release builds 404 the route, so this
         // branch keeps the cap-bounded buffer growing until either dev
         // mode flips on or the user navigates away.
         return Err(JsValue::from_str(&format!(
-            "dev_log POST returned {}",
-            resp.status()
+            "dev_log POST returned {status}"
         )));
     }
     Ok(())

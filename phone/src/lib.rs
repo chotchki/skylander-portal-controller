@@ -8,13 +8,14 @@ mod api;
 pub mod components;
 pub mod dev_log;
 mod model;
+mod pairing;
 mod pwa;
 mod screens;
 mod ws;
 
 use leptos::prelude::*;
 
-use crate::api::{ask_for_games, fetch_version_check, VersionCheck, BUILD_TOKEN};
+use crate::api::{ask_for_games, check_pairing, BUILD_TOKEN};
 use crate::components::{
     ConnectionLost, GameCrashScreen, Header, KaosOverlay, PairingRequired, Rpcs3SettingsOverlay,
     StaleVersion,
@@ -23,6 +24,7 @@ use crate::model::{
     Category, ConnState, Element, GameLaunched, GameOfOrigin, InstalledGame, PublicProfile, Slot,
     SlotState, UnlockedProfile, SLOT_COUNT,
 };
+use crate::pairing::Screen;
 use crate::screens::*;
 
 /// A session that got forcibly evicted (server sent `Event::TakenOver`).
@@ -120,53 +122,24 @@ impl NavDir {
 
 #[component]
 pub fn App() -> impl IntoView {
-    // Read the HMAC key out of `#k=<hex>` before anything else hits the
-    // network — `api::sign()` looks at the thread-local this populates, so
-    // it must happen before the first fetch. Called on every App() render;
-    // the function is idempotent.
-    api::install_key_from_hash();
-    // Version handshake state — driven by `fetch_version_check()` at
-    // app mount + after every successful WS reconnect. `VersionCheck`
-    // collapses the two failure modes we want to raise loudly:
-    //   * Unauthorized → key is missing or the server rejected it →
-    //     fold into the existing PairingRequired overlay so both
-    //     "never paired" and "paired but key invalidated" read the
-    //     same to the user (re-scan the QR).
-    //   * Stale { server_token } → our bundle's BUILD_TOKEN doesn't
-    //     match the server's → show the StaleVersion overlay so the
-    //     user refreshes (fixes iOS PWA cached-wasm drift that
-    //     previously caused silent "the PIN doesn't work" dead-ends).
-    let version_check = RwSignal::new(VersionCheck::Pending);
+    // Before any request: what the server says about this browser lands here.
+    let screen = RwSignal::new(Screen::default());
+    pairing::web::start(screen);
+    // Asked at mount and after every WS reconnect: a restarted server with a
+    // new build shows as a stale page within seconds.
     let run_version_check = move || {
         leptos::task::spawn_local(async move {
-            let outcome = fetch_version_check().await;
-            version_check.set(outcome);
+            check_pairing().await;
         });
     };
     run_version_check();
-    // Re-run the handshake on every WS reconnect. A server that
-    // restarts with a new build will drop existing connections and
-    // come back up; when the phone reconnects we re-probe so a stale
-    // bundle becomes visible within seconds of the new server
-    // binary's first boot, not on next manual refresh.
-    let pairing_required: Signal<bool> = Signal::derive(move || {
-        // Local miss OR server-side rejection both route here. During
-        // the handshake's in-flight window (`Pending`) we fall back to
-        // the local-only check so the overlay doesn't flicker on
-        // every load.
-        match version_check.get() {
-            VersionCheck::Unauthorized => true,
-            VersionCheck::Pending => !api::has_hmac_key(),
-            _ => false,
-        }
-    });
+    let pairing_required: Signal<bool> = Signal::derive(move || screen.get() == Screen::Pairing);
     let stale_version_visible: Signal<bool> =
-        Signal::derive(move || matches!(version_check.get(), VersionCheck::Stale { .. }));
-    let server_build_token: Signal<Option<String>> =
-        Signal::derive(move || match version_check.get() {
-            VersionCheck::Stale { server_token } => Some(server_token),
-            _ => None,
-        });
+        Signal::derive(move || matches!(screen.get(), Screen::Stale { .. }));
+    let server_build_token: Signal<Option<String>> = Signal::derive(move || match screen.get() {
+        Screen::Stale { server_token } => Some(server_token),
+        _ => None,
+    });
     // Fire up the phone→server log forwarder. Mirrors console output to
     // the launcher process so on-device debugging doesn't need a Mac +
     // Web Inspector. See `dev_log.rs`.
@@ -440,7 +413,7 @@ pub fn App() -> impl IntoView {
             // PairingRequired + StaleVersion render LAST so they sit
             // above everything else in the stacking context. Both are
             // blocking — when either is visible, no other surface can
-            // do useful work (signed POSTs would 401; a stale bundle
+            // do useful work (an unpaired phone is refused; a stale bundle
             // would misbehave unpredictably), so blocking them
             // wholesale is the honest UX.
             <PairingRequired visible=pairing_required />

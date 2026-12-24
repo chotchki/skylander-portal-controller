@@ -6,7 +6,7 @@
 //! spent an afternoon chasing "the PIN entry is broken" on a build
 //! that had already shipped the fix. This overlay turns that kind of
 //! cache/bundle drift into a loud, obvious failure mode. Companion
-//! to `PairingRequired` (bad/missing key).
+//! to `PairingRequired` (not paired).
 
 use leptos::prelude::*;
 

@@ -159,18 +159,13 @@ pub enum SlotState {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    /// First event on every WS connection. Tells the phone the session id it
-    /// should attach as `X-Session-Id` on every mutating REST request + filter
-    /// session-targeted broadcasts by. `boot_id` is the server's per-startup
+    /// First event on every WS connection. Tells the phone the session id to
+    /// filter session-targeted broadcasts by. `boot_id` is the server's per-startup
     /// random u64 — phones compare against the last-seen value and reload on
     /// mismatch so a server restart wipes any stale UI state.
     Welcome {
         session_id: u64,
         boot_id: u64,
-        /// This session's secret, sent back as `/ws?token=` to get the seat
-        /// again on a new socket. Empty from a server that has none.
-        #[serde(default)]
-        token: String,
     },
     /// This session was forcibly evicted by a 3rd connection (FIFO). Phone
     /// shows the Kaos takeover screen with a "kick back" button. The
