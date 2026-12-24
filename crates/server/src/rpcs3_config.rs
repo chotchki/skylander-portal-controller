@@ -40,7 +40,7 @@ use crate::config::DriverKind;
 
 /// The three `Net:` keys we pin, written in RPCS3's own alphabetical key order
 /// so an appended block matches what RPCS3 would emit on its next save.
-const NET_KEYS: &[(&str, &str)] = &[
+pub(crate) const NET_KEYS: &[(&str, &str)] = &[
     ("DNS address", "8.8.8.8"),
     ("Internet enabled", "Connected"),
     ("PSN status", "Disconnected"),

@@ -245,7 +245,7 @@ fn welcome_text(system: System) -> &'static str {
 /// The RPCS3 page's paragraphs. Only Windows asks for anything: a Mac's
 /// emulator has one data folder and nothing moves it.
 #[cfg_attr(feature = "dev-tools", allow(dead_code))]
-fn rpcs3_intro(system: System) -> [&'static str; 2] {
+fn rpcs3_intro(system: System) -> [&'static str; 3] {
     let ask = match system {
         System::Mac => {
             "RPCS3 on a Mac keeps everything in one folder, and this app uses it. \
@@ -258,11 +258,25 @@ fn rpcs3_intro(system: System) -> [&'static str; 2] {
     };
     [
         ask,
-        "We use your install only to find your firmware and games. Portal control runs \
-         a bundled, patched RPCS3 that ships with this app - you don't need to set \
-         that up.",
+        "Games run in a copy of RPCS3 that comes with this app, so you don't need to set \
+         that up. It uses your RPCS3 folder, where your firmware, games and game saves \
+         already are.",
+        WRITES_NOTE,
     ]
 }
+
+/// What setup says the app changes in the user's RPCS3 config, by the names
+/// RPCS3's settings screen uses and, in brackets, the `config.yml` keys
+/// ([`NET_KEYS`](crate::rpcs3_config), `rpcs3_config.rs`).
+const WRITES_NOTE: &str = "\
+This app also sets three network settings in your RPCS3 config. In RPCS3's settings, \
+under Network:\n\
+\u{2022} Network Status (Internet enabled): Connected\n\
+\u{2022} DNS (DNS address): 8.8.8.8\n\
+\u{2022} PSN Status (PSN status): Disconnected\n\
+A Skylanders game stalls at start when the emulator says there is no network, and \
+Disconnected keeps it from asking for an online sign-in. The app sets these every time \
+it starts (demo mode changes nothing) and does not put your old values back.";
 
 /// What a Mac's page says about its one folder.
 #[cfg_attr(feature = "dev-tools", allow(dead_code))]
@@ -837,13 +851,16 @@ pub fn run_wizard_blocking(
                         ui.allocate_ui_with_layout(
                             egui::vec2(col_w, 0.0),
                             egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| match s.page {
-                                Page::Welcome => render_welcome(ui, ctx, &mut s),
-                                Page::Demo => render_demo(ui, ctx, &mut s),
-                                Page::Rpcs3 => render_rpcs3(ui, &mut s),
-                                Page::FirmwarePack => render_pack(ui, &mut s),
-                                Page::Display => render_display(ui, &mut s),
-                                Page::Done => render_done(ui, ctx),
+                            |ui| {
+                                // A short screen scrolls to reach the buttons.
+                                egui::ScrollArea::vertical().show(ui, |ui| match s.page {
+                                    Page::Welcome => render_welcome(ui, ctx, &mut s),
+                                    Page::Demo => render_demo(ui, ctx, &mut s),
+                                    Page::Rpcs3 => render_rpcs3(ui, &mut s),
+                                    Page::FirmwarePack => render_pack(ui, &mut s),
+                                    Page::Display => render_display(ui, &mut s),
+                                    Page::Done => render_done(ui, ctx),
+                                });
                             },
                         );
                     });
@@ -1039,10 +1056,12 @@ pub fn run_wizard_blocking(
         heading(ui, "STEP 1 OF 3");
         subhead(ui, "RPCS3");
         ui.add_space(24.0);
-        let [ask, note] = rpcs3_intro(s.form.system);
-        body(ui, ask);
-        ui.add_space(6.0);
-        body(ui, note);
+        for (i, paragraph) in rpcs3_intro(s.form.system).into_iter().enumerate() {
+            if i > 0 {
+                ui.add_space(6.0);
+            }
+            body(ui, paragraph);
+        }
         ui.add_space(10.0);
         match s.form.system {
             System::Mac => status_line(ui, &mac_folder_line(&s.form.rpcs3_path())),
@@ -1428,6 +1447,20 @@ mod tests {
             for mac_only in ["~/", "Library/", "on a Mac", "config/games.yml"] {
                 assert!(!line.contains(mac_only), "{mac_only:?} in {line:?}");
             }
+        }
+    }
+
+    // Setup says what it writes (openspec BB.9).
+    #[test]
+    fn the_rpcs3_page_names_every_setting_the_app_writes() {
+        for system in [System::Mac, System::Windows] {
+            let page = rpcs3_intro(system).join("\n");
+            assert_eq!(crate::rpcs3_config::NET_KEYS.len(), 3);
+            for (key, value) in crate::rpcs3_config::NET_KEYS {
+                assert!(page.contains(&format!("({key}): {value}")), "{key}: {page}");
+            }
+            assert!(page.contains("does not put your old values back"), "{page}");
+            assert!(!page.contains("only to find"), "{page}");
         }
     }
 
