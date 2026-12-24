@@ -2004,10 +2004,7 @@ async fn handle_job(
                         .and_then(|r| r)
                     }
                     #[cfg(not(windows))]
-                    BootArm::Uia => {
-                        let _ = &serial;
-                        Err(anyhow::anyhow!("the UIA driver only exists on Windows"))
-                    }
+                    BootArm::Uia => Err(anyhow::anyhow!("the UIA driver only exists on Windows")),
                     // Nothing to spawn or poll: `Ok(None)` keeps the
                     // `RpcsProcess::mock()` installed at startup and reveals the
                     // game below (PLAN U.1).
@@ -2023,9 +2020,9 @@ async fn handle_job(
 
             let outcome = match result {
                 Ok(maybe_proc) => {
-                    // No real process spawned ⇒ demo: there's
-                    // nothing to poll for playability, so reveal immediately instead of
-                    // hanging on "loading" until the stable-timer fallback. The real
+                    // No real process spawned ⇒ demo: there's nothing to poll for
+                    // playability, so reveal immediately instead of hanging on
+                    // "loading" until the stable-timer fallback. The real
                     // UIA/IPC paths return Some(proc) and set game_playable from the
                     // emulator's own readiness signal.
                     let no_real_process = maybe_proc.is_none();

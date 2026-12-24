@@ -238,9 +238,11 @@ BLUS31076: C:/games/Swap/
     fn with_neither_the_error_names_the_systems_own_file() {
         let d = tempfile::tempdir().unwrap();
         for (layout, own) in [(ConfigLayout::Windows, NESTED), (ConfigLayout::Unix, ROOT)] {
-            assert_eq!(games_yml_path(d.path(), layout), d.path().join(own));
+            let own = d.path().join(own);
+            let path = games_yml_path(d.path(), layout);
+            assert_eq!(path, own);
             let err = read_games_yml(d.path(), layout).unwrap_err().to_string();
-            assert!(err.contains("games.yml"), "{err}");
+            assert!(err.contains(&path.display().to_string()), "{err}");
         }
     }
 }

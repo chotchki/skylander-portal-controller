@@ -1207,27 +1207,31 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     // egui-side animations (Chris 2026-04-24). With the mode already
     // matching what RPCS3 wants, the boot stays at one resolution and
     // the launcher's animations survive.
-    match state.profiles.get_display_mode(body.serial.as_str()).await {
-        Ok(Some(mode)) => {
-            let was_set = crate::display_mode::try_set(mode);
-            info!(
-                serial = %body.serial.as_str(),
-                ?mode,
-                was_set,
-                "pre-set display mode from saved per-game preference",
-            );
-        }
-        Ok(None) => {
-            info!(
-                serial = %body.serial.as_str(),
-                "no saved display mode — first launch, will capture after boot",
-            );
-        }
-        Err(e) => {
-            warn!(
-                serial = %body.serial.as_str(),
-                "display mode lookup failed: {e}; proceeding without pre-set",
-            );
+    // Demo boots nothing that changes the mode, so it leaves the TV's alone.
+    let demo = matches!(state.driver_kind, crate::config::DriverKind::Mock);
+    if !demo {
+        match state.profiles.get_display_mode(body.serial.as_str()).await {
+            Ok(Some(mode)) => {
+                let was_set = crate::display_mode::try_set(mode);
+                info!(
+                    serial = %body.serial.as_str(),
+                    ?mode,
+                    was_set,
+                    "pre-set display mode from saved per-game preference",
+                );
+            }
+            Ok(None) => {
+                info!(
+                    serial = %body.serial.as_str(),
+                    "no saved display mode — first launch, will capture after boot",
+                );
+            }
+            Err(e) => {
+                warn!(
+                    serial = %body.serial.as_str(),
+                    "display mode lookup failed: {e}; proceeding without pre-set",
+                );
+            }
         }
     }
 
@@ -1242,7 +1246,7 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     // `cfg(windows)` so a future Mac port with a real driver still
     // gets the lookup. (PLAN 9.7 sibling fix, surfaced 2026-05-04
     // playtest.)
-    let eboot_path = if matches!(state.driver_kind, crate::config::DriverKind::Mock) {
+    let eboot_path = if demo {
         std::path::PathBuf::new()
     } else {
         let game_dir = match state.games_yml.get(body.serial.as_str()) {
@@ -1321,6 +1325,9 @@ async fn launch_game(State(state): State<Arc<AppState>>, Signed(body_bytes): Sig
     // disarm the loading guard so the LOADING surface persists across
     // shader-compile (handler closes that out on the in-game transition).
     loading_guard.disarm();
+    if demo {
+        return (StatusCode::ACCEPTED, "launched").into_response();
+    }
 
     // PLAN 4.20.x — capture the display mode after the first
     // skylander hits the portal. Earlier we used `game_playable + 2s`
@@ -4348,6 +4355,24 @@ mod ws_handshake_tests {
         }];
     }
 
+    /// Demo mode: launches answered by the real worker over the mock driver.
+    fn on_a_mock_worker(state: &mut Arc<AppState>) {
+        let inner = Arc::get_mut(state).expect("sole owner");
+        inner.driver_tx = crate::state::spawn_driver_worker(
+            Arc::new(skylander_rpcs3_control::MockPortalDriver::new()),
+            inner.driver_kind,
+            inner.portal.clone(),
+            inner.events.clone(),
+            inner.profiles.clone(),
+            inner.sessions.clone(),
+            Arc::new(Vec::new()),
+            inner.rpcs3.clone(),
+            Default::default(),
+            Default::default(),
+            inner.launcher_status.clone(),
+        );
+    }
+
     fn show_crash(state: &AppState) {
         let mut st = state.launcher_status.lock().expect("status");
         st.crash("exited".into());
@@ -4601,20 +4626,7 @@ mod ws_handshake_tests {
     async fn a_game_launched_from_the_crash_screen_is_on_the_tv() {
         let mut state = app_state().await;
         with_giants(&mut state);
-        let inner = Arc::get_mut(&mut state).expect("sole owner");
-        inner.driver_tx = crate::state::spawn_driver_worker(
-            Arc::new(skylander_rpcs3_control::MockPortalDriver::new()),
-            crate::config::DriverKind::Mock,
-            inner.portal.clone(),
-            inner.events.clone(),
-            inner.profiles.clone(),
-            inner.sessions.clone(),
-            Arc::new(Vec::new()),
-            inner.rpcs3.clone(),
-            Default::default(),
-            Default::default(),
-            inner.launcher_status.clone(),
-        );
+        on_a_mock_worker(&mut state);
         show_crash(&state);
 
         assert_eq!(launch_giants(&state).await, StatusCode::ACCEPTED);
@@ -4623,6 +4635,42 @@ mod ws_handshake_tests {
         assert!(matches!(st.screen, LauncherScreen::Main), "{:?}", st.screen);
         assert_eq!(st.current_game.as_deref(), Some("Skylanders Giants"));
         assert!(st.game_trouble.is_none());
+    }
+
+    /// Demo has no game that changes the TV's display mode, so a mode saved from
+    /// a real one isn't set and the desktop's isn't saved over it. Read from the
+    /// log: only Windows has a mode to change.
+    #[test]
+    fn a_demo_launch_leaves_the_display_mode_alone() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let ((), log) = crate::test_log::logged(|| {
+            rt.block_on(async {
+                let mut state = app_state().await;
+                with_giants(&mut state);
+                on_a_mock_worker(&mut state);
+                let mode = crate::display_mode::DisplayMode {
+                    width: 1280,
+                    height: 720,
+                    refresh_hz: 60,
+                };
+                let saved = state.profiles.save_display_mode("BLUS30968", mode).await;
+                saved.expect("saved");
+
+                assert_eq!(launch_giants(&state).await, StatusCode::ACCEPTED);
+                // After the worker's own first read of the portal. The capture
+                // would come 0.7 s after a launch that has a figure on.
+                state.portal.lock().await[0] = loaded();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            })
+        });
+
+        assert!(log.contains("booting game"), "nothing captured: {log}");
+        for touched in ["display_mode::", "display mode", "EnumDisplaySettings"] {
+            assert!(!log.contains(touched), "{touched}: {log}");
+        }
     }
 
     /// The TV is left on `Main` with nothing loading or covering it, which is

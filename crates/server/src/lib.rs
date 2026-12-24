@@ -28,6 +28,8 @@ pub mod sky_stats;
 pub mod startup;
 pub mod state;
 pub mod test_hidden;
+#[cfg(test)]
+mod test_log;
 pub mod ui;
 pub mod vortex;
 pub mod wizard;
