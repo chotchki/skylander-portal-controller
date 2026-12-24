@@ -58,11 +58,11 @@ fn encoded(s: &str) -> String {
 /// Also the door `stats_readback_tests` come through, over their own lists.
 pub(super) struct Room {
     pub(super) state: Arc<AppState>,
-    jobs: mpsc::Receiver<DriverJob>,
+    pub(super) jobs: mpsc::Receiver<DriverJob>,
     session: SessionId,
     /// The session's own profile, and another real one.
     pub(super) mine: String,
-    theirs: String,
+    pub(super) theirs: String,
     tmp: tempfile::TempDir,
     _pack: tempfile::TempDir,
 }
@@ -74,7 +74,7 @@ impl Drop for Room {
 }
 
 impl Room {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let pack = tempfile::tempdir().unwrap();
         let file = pack.path().join("gill.sky");
         let variant = TagVariant::new(0x2805);
@@ -146,11 +146,21 @@ impl Room {
         }
     }
 
+    /// The portal, the profiles and the runtime folder, to compare.
+    pub(super) async fn everything(&self) -> (String, String, BTreeMap<PathBuf, Option<Vec<u8>>>) {
+        let portal = format!("{:?}", *self.state.portal.lock().await);
+        let mut profiles = format!("{:?}", self.state.profiles.list().await.unwrap());
+        for id in [&self.mine, &self.theirs] {
+            profiles += &format!("{:?}", self.state.profiles.load_portal_layout(id).await);
+        }
+        (portal, profiles, tree(self.tmp.path()))
+    }
+
     fn working(&self) -> PathBuf {
         self.tmp.path().join("runtime").join("working")
     }
 
-    async fn unlock(&self, profile: &str) {
+    pub(super) async fn unlock(&self, profile: &str) {
         self.state
             .sessions
             .set_profile(self.session, Some(profile.to_string()))

@@ -131,6 +131,44 @@ impl<'a> Pairing<'a> {
     }
 }
 
+/// Whether an `Origin` header names the host and port the request's `Host`
+/// does, host case aside (OpenSpec BC.3). A missing port is the default of the
+/// scheme: the origin's own, and `http`'s for `Host`, the only one served.
+/// `null` and anything else that isn't `http(s)://host[:port]` matches nothing.
+pub(crate) fn same_origin(origin: &str, host: &str) -> bool {
+    let Some((scheme, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let default = match scheme.to_ascii_lowercase().as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return false,
+    };
+    match (host_and_port(authority, default), host_and_port(host, 80)) {
+        (Some((a, p)), Some((b, q))) => a.eq_ignore_ascii_case(b) && p == q,
+        _ => false,
+    }
+}
+
+/// `host[:port]`, an IPv6 address in its brackets.
+fn host_and_port(authority: &str, default: u16) -> Option<(&str, u16)> {
+    let end = if authority.starts_with('[') {
+        authority.find(']')? + 1
+    } else {
+        authority.find(':').unwrap_or(authority.len())
+    };
+    let (host, rest) = authority.split_at(end);
+    if host.is_empty() || host.contains(['/', '@', '?', '#', ' ']) {
+        return None;
+    }
+    let port = match rest.strip_prefix(':') {
+        None if rest.is_empty() => default,
+        Some(digits) if digits.bytes().all(|b| b.is_ascii_digit()) => digits.parse().ok()?,
+        _ => return None,
+    };
+    Some((host, port))
+}
+
 /// A `GET /` query split for pairing: the values of `k`, and what is left of
 /// the query to keep in the address.
 pub(crate) fn split_code(query: &str) -> (Vec<&str>, String) {
@@ -277,6 +315,44 @@ mod tests {
             &format!("{name}x={value}"),
         ] {
             assert_eq!(pairing.device([headers]), None);
+        }
+    }
+
+    #[test]
+    fn an_origin_is_the_hosts_own_or_it_is_not() {
+        for (origin, host) in [
+            ("http://pc.local:8765", "pc.local:8765"),
+            ("http://PC.Local:8765", "pc.local:8765"),
+            ("HTTP://pc.local:8765", "PC.LOCAL:8765"),
+            ("http://pc.local", "pc.local"),
+            ("http://pc.local", "pc.local:80"),
+            ("http://pc.local:80", "pc.local"),
+            ("http://10.0.0.2:8765", "10.0.0.2:8765"),
+            ("http://[fe80::1]:8765", "[fe80::1]:8765"),
+        ] {
+            assert!(same_origin(origin, host), "{origin} {host}");
+        }
+        for (origin, host) in [
+            ("http://pc.local:8090", "pc.local:8765"),
+            ("http://pc.local", "pc.local:8765"),
+            ("http://pc.local:8765", "pc.local"),
+            ("https://pc.local", "pc.local"),
+            ("http://other.local:8765", "pc.local:8765"),
+            ("http://pc.local.evil:8765", "pc.local:8765"),
+            ("http://pc.local:8765@evil:8765", "pc.local:8765"),
+            ("http://[fe80::2]:8765", "[fe80::1]:8765"),
+            ("null", "pc.local"),
+            ("null", "null"),
+            ("", ""),
+            ("pc.local:8765", "pc.local:8765"),
+            ("file://pc.local", "pc.local"),
+            ("http://", ""),
+            ("http://pc.local:8765/", "pc.local:8765"),
+            ("http://pc.local:+8765", "pc.local:8765"),
+            ("http://pc.local:", "pc.local"),
+            ("http://pc.local:99999", "pc.local:99999"),
+        ] {
+            assert!(!same_origin(origin, host), "{origin} {host}");
         }
     }
 

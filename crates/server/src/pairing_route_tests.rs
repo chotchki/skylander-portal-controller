@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, header};
 use tower::ServiceExt;
 
+use super::path_rule_tests::Room;
 use super::ws_handshake_tests::app_state;
 use super::*;
 use crate::pairing::{DeviceId, Pairing, test_cookie};
@@ -186,7 +187,7 @@ async fn a_page_load_gives_a_paired_browser_its_cookie_again() {
 
 /// Every path the router routes, read out of the router itself, so a route
 /// can't be added without being asked here.
-fn routed(router: &axum::Router) -> Vec<String> {
+pub(super) fn routed(router: &axum::Router) -> Vec<String> {
     let debug = format!("{router:?}");
     // The routes of the table, not the fallback's.
     let table = debug
@@ -347,4 +348,166 @@ async fn an_unpaired_socket_is_refused_before_it_opens() {
     assert_eq!(response.status(), 401);
     assert!(state.sessions.all_ids().await.is_empty());
     assert_eq!(state.events.receiver_count(), 0);
+}
+
+// ---- Another site's page (BC.3) --------------------------------------------
+
+const HOST: &str = "pc.local:8765";
+const OWN: &str = "http://pc.local:8765";
+const FOREIGN: &str = "http://evil.example";
+
+/// A load of the room's figure, `from` the page named.
+async fn load_from(room: &Room, method: &str, from: Option<&str>) -> (StatusCode, String) {
+    let mut headers = vec![("host", HOST)];
+    headers.extend(from.map(|o| ("origin", o)));
+    let body = r#"{"figure_id":"00000e-0805"}"#;
+    room.send(method, "/api/portal/slot/1/load", &headers, body)
+        .await
+}
+
+#[tokio::test]
+async fn a_post_from_the_servers_own_page_or_from_no_page_is_taken() {
+    for from in [Some(OWN), Some("http://PC.local:8765"), None] {
+        let mut room = Room::new().await;
+        let (status, body) = load_from(&room, "POST", from).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{from:?}: {body}");
+        assert!(room.jobs.try_recv().is_ok(), "{from:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_post_from_another_origin_changes_nothing() {
+    let mut room = Room::new().await;
+    let before = format!("{:?}", *room.state.portal.lock().await);
+    for from in [
+        FOREIGN,
+        "http://pc.local:8090",
+        "http://pc.local",
+        "https://pc.local",
+        "null",
+    ] {
+        let (status, body) = load_from(&room, "POST", Some(from)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{from}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["message"], CROSS_ORIGIN, "{from}");
+    }
+    // Two `Origin`s, one of them ours.
+    let two = [("host", HOST), ("origin", OWN), ("origin", FOREIGN)];
+    let (status, _) = room
+        .send("POST", "/api/portal/slot/1/clear", &two, "")
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(room.jobs.try_recv().is_err());
+    assert_eq!(format!("{:?}", *room.state.portal.lock().await), before);
+}
+
+/// Every method that can change something, not only the one the phone posts.
+#[tokio::test]
+async fn any_changing_method_from_another_origin_is_refused() {
+    let room = Room::new().await;
+    let uri = format!("/api/profiles/{}", room.mine);
+    let headers = [("host", HOST), ("origin", FOREIGN)];
+    for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
+        let (status, _) = room.send(method, &uri, &headers, r#"{"pin":"1111"}"#).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method}");
+    }
+    assert_eq!(room.state.profiles.list().await.unwrap().len(), 2);
+    // Reading is the browser's to guard: the reply never reaches the page.
+    for method in ["GET", "HEAD"] {
+        let (status, _) = room.send(method, "/api/profiles", &headers, "").await;
+        assert_eq!(status, StatusCode::OK, "{method}");
+    }
+}
+
+/// A socket is a `GET` that can go on to say anything, so it is judged too.
+#[tokio::test]
+async fn a_socket_from_another_origin_is_refused_before_it_opens() {
+    use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
+
+    let state = app_state().await;
+    let app = router(state.clone(), PathBuf::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let cookie = test_cookie(&state.hmac_key, DeviceId::random());
+    let ask = |origin: String| {
+        let mut request = format!("ws://{addr}/ws").into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().unwrap());
+        request
+            .headers_mut()
+            .insert("origin", origin.parse().unwrap());
+        tokio_tungstenite::connect_async(request)
+    };
+
+    let refused = ask(FOREIGN.into()).await;
+    let Err(Error::Http(response)) = refused else {
+        panic!("not refused: {refused:?}");
+    };
+    assert_eq!(response.status(), 403);
+    assert!(state.sessions.all_ids().await.is_empty());
+
+    let own = ask(format!("http://{addr}")).await;
+    assert!(own.is_ok(), "{own:?}");
+}
+
+/// The origin rule leaves `GET` alone, which holds only while none of them
+/// changes anything. A new one fails the list here until it has been looked at.
+#[tokio::test]
+async fn no_get_changes_the_portal_a_profile_or_a_file() {
+    let mut room = Room::new().await;
+    let shipped = router(room.state.clone(), PathBuf::new());
+    let mut reads = vec![
+        "/api/figures",
+        "/api/figures/:id/image",
+        "/api/games",
+        "/api/games/:serial/image",
+        "/api/join-qr.png",
+        "/api/launcher/render-2x",
+        "/api/launcher/window-mode",
+        "/api/portal",
+        "/api/profiles",
+        "/api/status",
+        "/api/version",
+        "/icons/:filename",
+        "/manifest.webmanifest",
+        "/ws",
+    ];
+    if cfg!(feature = "sky-stats") {
+        reads.push("/api/profiles/:profile_id/figures/:figure_id/stats");
+    }
+    reads.sort_unstable();
+
+    // As the profile that has played the figure, so its stats are there to read.
+    room.unlock(&room.theirs).await;
+    let before = room.everything().await;
+    let mut found = Vec::new();
+    for path in routed(&shipped) {
+        if path.starts_with("/api/_test/") {
+            continue;
+        }
+        let uri = path
+            .replace(":profile_id", &room.theirs)
+            .replace(":figure_id", "00000e-0805")
+            .replace("/figures/:id", "/figures/00000e-0805")
+            .replace("/profiles/:id", &format!("/profiles/{}", room.mine))
+            .replace(":serial", "BLUS30968")
+            .replace(":filename", "icon-180.png")
+            .replace(":n", "1");
+        assert!(!uri.contains(':'), "{path}: give its parameter a value");
+        let (status, body) = room.send("GET", &uri, &[], "").await;
+        if status != StatusCode::METHOD_NOT_ALLOWED {
+            found.push(path.clone());
+        }
+        // The one that reads a profile's file got as far as reading it.
+        if path.ends_with("/stats") {
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    }
+    // The page, which is the fallback's and in no table.
+    room.send("GET", "/", &[], "").await;
+    assert_eq!(found, reads);
+    assert_eq!(room.everything().await, before);
+    assert!(room.jobs.try_recv().is_err());
 }

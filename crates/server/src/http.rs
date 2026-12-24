@@ -23,7 +23,7 @@ use skylander_core::InstalledGame;
 
 use crate::firmware::{self, Firmware};
 use crate::holder::{Holder, ProfileId};
-use crate::pairing::{self, DeviceId, Pairing};
+use crate::pairing::{self, DeviceId, Pairing, same_origin};
 use crate::phone_words::{self, Failed};
 use crate::profiles::{LockoutCheck, MAX_PROFILES, PublicProfile, RegistrationOutcome, SessionId};
 use crate::rpcs3_config::{ConfigLayout, FOLDER_MISSING_AT_LAUNCH};
@@ -234,6 +234,26 @@ fn needs_pairing(path: &str) -> bool {
     (api && path != "/api/version") || socket
 }
 
+/// What a phone is told when another site's page sends for it.
+const CROSS_ORIGIN: &str = "That didn't come from the portal's own page.";
+
+/// Whether a request that says which page sent it was sent by one of this
+/// server's (OpenSpec BC.3). No list of the server's names is kept: `Origin`
+/// has to be whatever `Host` is. A request with no `Origin` says nothing and
+/// the cookie alone decides it.
+fn from_own_origin(req: &axum::extract::Request) -> bool {
+    let mut origins = req.headers().get_all(header::ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    let host = match req.headers().get(header::HOST) {
+        Some(host) => host.to_str().ok(),
+        None => req.uri().authority().map(|a| a.as_str()),
+    };
+    origins.next().is_none()
+        && matches!((origin.to_str(), host), (Ok(o), Some(h)) if same_origin(o, h))
+}
+
 /// The one check on who may ask (OpenSpec BC.2). It hands on what it found as
 /// [`Paired`]; no handler judges a cookie.
 async fn gate(
@@ -246,8 +266,16 @@ async fn gate(
         req.extensions_mut().insert(Paired(device));
     } else if needs_pairing(req.uri().path()) {
         // The path only: a query can hold the pairing code.
-        warn!(method = %req.method(), path = %req.uri().path(), "refused: not paired");
+        warn!(method = %req.method(), path = %req.uri().path(), rule = "pairing", "refused: not paired");
         return refused(StatusCode::UNAUTHORIZED, NOT_PAIRED);
+    }
+    // What can change something: every method but the two that read, and the
+    // socket, which opens with a `GET`.
+    let changes = !matches!(*req.method(), Method::GET | Method::HEAD)
+        || req.headers().contains_key(header::UPGRADE);
+    if changes && !from_own_origin(&req) {
+        warn!(method = %req.method(), path = %req.uri().path(), rule = "origin", "refused: another origin");
+        return refused(StatusCode::FORBIDDEN, CROSS_ORIGIN);
     }
     next.run(req).await
 }
