@@ -190,6 +190,10 @@ chotchki's real RPCS3 folders (`~/Library/Application Support/rpcs3`, `~/Library
 - **A failure** (`the real RPCS3 folders (or the dump) changed during the session:`, then `added`/`removed`/`changed` lines) means something under them moved while the session ran. The harness can't tell who: your own RPCS3 or the installed controller running meanwhile fails it too. Read the names before blaming the run, and don't run either beside a session.
 - LIMIT: a harness process killed with SIGKILL has its emulator stopped by a watchdog, and NOTHING compares that run.
 
+## When the harness dies
+
+A session that ends or is dropped stops its emulator itself. An interrupt or a kill runs no destructor, so a watchdog process ([`session.rs`](../../tools/emu-harness/src/session.rs)) sees the harness's pipe close and sends the emulator's process group SIGTERM, then SIGKILL after 10 s BY THE CLOCK (10 to 11 s after the death, plus one poll). It counted a hundred 0.1 s polls until 2026-12-23, and each poll starts two programs: at macOS's background priority the "10 s" ran 28 to 35 s (openspec AY.104). Not covered: a process that leaves the group, and a harness killed in the instant between spawning the emulator and handing the watchdog its pid (openspec AZ.113).
+
 ## Keys
 
 The process environment first (a variable set to nothing counts as unset and still wins over the file), then `.env.dev` in the checkout the CLI was built from ([`env.rs`](../../tools/emu-harness/src/env.rs), [`.env.dev.example`](../../.env.dev.example)). The last uncommented line wins and surrounding double quotes are dropped.

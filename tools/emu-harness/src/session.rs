@@ -258,8 +258,7 @@ fn start(
         std::process::id()
     ));
     let started = (|| {
-        std::fs::create_dir_all(&run_dir)
-            .with_context(|| format!("creating {}", run_dir.display()))?;
+        fresh_run_dir(&run_dir)?;
         std::fs::create_dir_all(&out_dir)
             .with_context(|| format!("creating {}", out_dir.display()))?;
         let savestate = match &opts.savestate {
@@ -317,6 +316,19 @@ fn start(
             Err(e)
         }
     }
+}
+
+/// Makes `dir` empty. Its name is this process's pid and a count of its own, so
+/// anything there was left by a harness that was killed and whose pid this is
+/// now; its socket files would keep the emulator from binding (openspec AZ.115).
+fn fresh_run_dir(dir: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).with_context(|| format!("clearing {}", dir.display()));
+        }
+        _ => {}
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
 }
 
 /// Refuses a run dir whose sockets AF_UNIX can't take. PINE's is the longer:
@@ -898,6 +910,20 @@ pub fn running(home: &HarnessHome) -> Result<(PathBuf, PathBuf)> {
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn a_run_dir_left_by_a_killed_harness_is_emptied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("emh-1-0");
+        // Made fresh when there's nothing there.
+        fresh_run_dir(&dir).unwrap();
+        // A dropped listener leaves its socket file, as a killed one does.
+        let socket = dir.join("p1.sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists());
+        fresh_run_dir(&dir).unwrap();
+        assert!(dir.is_dir() && !socket.exists());
+    }
 
     #[test]
     fn a_run_dir_too_long_for_the_pine_socket_is_refused() {
