@@ -687,6 +687,27 @@ impl WizardForm {
 
 // ---- egui wizard (release-only) ------------------------------------------
 
+/// The column every setup page is laid out in: centred and capped in width, so
+/// the form reads at 10 ft without stretching across an 86" TV.
+#[cfg_attr(feature = "dev-tools", allow(dead_code))]
+fn page_column(ui: &mut egui::Ui, add_page: impl FnOnce(&mut egui::Ui)) {
+    let rect = ui.max_rect();
+    let col_w = (rect.width() * 0.6).clamp(720.0, 1100.0);
+    ui.vertical_centered(|ui| {
+        ui.add_space(rect.height() * 0.08);
+        // The height left on the screen: a scroll area given none shows its page
+        // through a 64-point strip.
+        ui.allocate_ui_with_layout(
+            egui::vec2(col_w, ui.available_height()),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                // A short screen scrolls to reach the buttons.
+                egui::ScrollArea::vertical().show(ui, add_page);
+            },
+        );
+    });
+}
+
 /// `software_gl` is true when [`crate::gl_fallback`] routed the launcher onto
 /// the bundled Mesa software renderer — i.e. there's no GPU. In that case the
 /// wizard opens straight on the demo-mode page (RPCS3 can't run without a GPU),
@@ -842,27 +863,13 @@ pub fn run_wizard_blocking(
                     vortex::paint_sky_background(ui.painter(), rect);
                     vortex::paint_starfield(ui.painter(), rect, time_s);
 
-                    // Centre a constrained content column so the form
-                    // doesn't stretch across an 86" TV — readable at
-                    // 10 ft without eye-scan fatigue.
-                    let col_w = (rect.width() * 0.6).clamp(720.0, 1100.0);
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(rect.height() * 0.08);
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(col_w, 0.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                // A short screen scrolls to reach the buttons.
-                                egui::ScrollArea::vertical().show(ui, |ui| match s.page {
-                                    Page::Welcome => render_welcome(ui, ctx, &mut s),
-                                    Page::Demo => render_demo(ui, ctx, &mut s),
-                                    Page::Rpcs3 => render_rpcs3(ui, &mut s),
-                                    Page::FirmwarePack => render_pack(ui, &mut s),
-                                    Page::Display => render_display(ui, &mut s),
-                                    Page::Done => render_done(ui, ctx),
-                                });
-                            },
-                        );
+                    page_column(ui, |ui| match s.page {
+                        Page::Welcome => render_welcome(ui, ctx, &mut s),
+                        Page::Demo => render_demo(ui, ctx, &mut s),
+                        Page::Rpcs3 => render_rpcs3(ui, &mut s),
+                        Page::FirmwarePack => render_pack(ui, &mut s),
+                        Page::Display => render_display(ui, &mut s),
+                        Page::Done => render_done(ui, ctx),
                     });
                 });
         }
@@ -1448,6 +1455,43 @@ mod tests {
                 assert!(!line.contains(mac_only), "{mac_only:?} in {line:?}");
             }
         }
+    }
+
+    /// Lay a page of `page_h` points out on a `screen`, and say what part of
+    /// the screen shows it.
+    fn page_viewport(screen: egui::Vec2, page_h: f32) -> egui::Rect {
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+            ..Default::default()
+        };
+        let mut seen = egui::Rect::NOTHING;
+        // Twice: a scroll area settles its size on the second frame.
+        for _ in 0..2 {
+            let _ = ctx.run(input(), |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::none())
+                    .show(ctx, |ui| {
+                        page_column(ui, |ui| {
+                            let page = egui::vec2(ui.available_width(), page_h);
+                            let (rect, _) = ui.allocate_exact_size(page, egui::Sense::hover());
+                            seen = rect.intersect(ui.clip_rect());
+                        });
+                    });
+            });
+        }
+        seen
+    }
+
+    // A page that fits shows whole; one that doesn't scrolls in what's left of
+    // the screen and not in a strip of it.
+    #[test]
+    fn a_setup_page_gets_the_whole_screen() {
+        let tv = page_viewport(egui::vec2(1920.0, 1080.0), 700.0);
+        assert!(tv.height() >= 700.0, "{tv:?}");
+        let laptop = page_viewport(egui::vec2(1280.0, 720.0), 900.0);
+        assert!(laptop.height() >= 600.0, "{laptop:?}");
+        assert!(laptop.max.y <= 720.0, "{laptop:?}");
     }
 
     // Setup says what it writes (openspec BB.9).

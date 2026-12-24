@@ -88,19 +88,30 @@ fn dev_flash_dir(emulator_dir: &Path, layout: ConfigLayout) -> Result<PathBuf, S
     let bad = |what: &str| format!("can't parse {}: {what}", vfs.display());
 
     let (mut emu_dir, mut dev_flash) = (String::new(), String::new());
+    let mut ours = false;
     for line in body.lines() {
         let text = line.trim();
-        // Nested lines belong to the USB device map, which isn't asked about.
-        if text.is_empty() || text.starts_with('#') || line.starts_with([' ', '\t']) {
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        // Nested lines are the USB device map's, which isn't asked about.
+        if line.starts_with([' ', '\t']) {
+            if ours {
+                return Err(bad("a value over more than one line"));
+            }
             continue;
         }
         let Some((key, value)) = skylander_rpcs3_control::games_yml::split_entry(text) else {
             return Err(bad("a line that isn't a setting"));
         };
-        match key {
-            "$(EmulatorDir)" => emu_dir = scalar(value).ok_or_else(|| bad(key))?,
-            "/dev_flash/" => dev_flash = scalar(value).ok_or_else(|| bad(key))?,
-            _ => {}
+        let slot = match scalar(key).ok_or_else(|| bad(key))?.as_str() {
+            "$(EmulatorDir)" => Some(&mut emu_dir),
+            "/dev_flash/" => Some(&mut dev_flash),
+            _ => None,
+        };
+        ours = slot.is_some();
+        if let Some(slot) = slot {
+            *slot = scalar(value).ok_or_else(|| bad(key))?;
         }
     }
     if dev_flash.is_empty() {
@@ -122,8 +133,8 @@ fn dev_flash_dir(emulator_dir: &Path, layout: ConfigLayout) -> Result<PathBuf, S
     Ok(dir)
 }
 
-/// One YAML value as RPCS3's emitter writes a path: plain, or quoted. `None`
-/// for anything else.
+/// One YAML scalar on one line: plain (up to a comment) or quoted. `None` for
+/// anything else, so what this can't follow is unknown and never "missing".
 fn scalar(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if let Some(rest) = raw.strip_prefix('"') {
@@ -143,12 +154,20 @@ fn scalar(raw: &str) -> Option<String> {
         return Some(out);
     }
     if let Some(rest) = raw.strip_prefix('\'') {
-        return Some(rest.strip_suffix('\'')?.replace("''", "'"));
+        let inner = rest.strip_suffix('\'')?;
+        if inner.replace("''", "").contains('\'') {
+            return None;
+        }
+        return Some(inner.replace("''", "'"));
+    }
+    if raw.starts_with('#') {
+        return Some(String::new());
     }
     if raw.starts_with(['[', '{', '|', '>', '&', '*', '!']) {
         return None;
     }
-    Some(raw.to_string())
+    let end = raw.find(" #").unwrap_or(raw.len());
+    Some(raw[..end].trim_end().to_string())
 }
 
 /// `release:04.8900:` is version 4.89, trimmed as the emulator trims it.
@@ -304,6 +323,29 @@ mod tests {
         ));
     }
 
+    // What a hand edit leaves: a comment, quotes round the key.
+    #[test]
+    fn comments_and_quoted_keys_are_read_as_yaml() {
+        for line in [
+            "/dev_flash/: {} # the big disk",
+            "/dev_flash/: \"{}\" # the big disk",
+            "/dev_flash/: '{}' # the 'big' disk",
+            "'/dev_flash/': {}",
+            "\"/dev_flash/\": '{}'",
+        ] {
+            let d = tempdir().unwrap();
+            let flash = tempdir().unwrap();
+            install(flash.path(), &[BOOT_FILE, VERSION_FILE]);
+            let body = line.replace("{}", &yaml(flash.path()));
+            write_vfs(d.path(), ConfigLayout::HOST, body.as_bytes());
+            let found = check(d.path(), ConfigLayout::HOST);
+            assert!(
+                matches!(found, Firmware::Installed(_) | Firmware::Unknown(_)),
+                "{line}: {found:?}"
+            );
+        }
+    }
+
     // The file the other system's emulator would read is not this one's.
     #[test]
     fn each_layout_reads_its_own_vfs() {
@@ -325,6 +367,11 @@ mod tests {
             b"/dev_flash/: \"unterminated\n",
             b"/dev_flash/: [a, b]\n",
             b"/dev_flash/: relative/flash/\n",
+            // By hand: legal YAML this reader doesn't follow.
+            b"/dev_flash/:\n  /elsewhere/\n",
+            b"/dev_flash/: /else\n  where/\n",
+            b"$(EmulatorDir): |\n  /elsewhere/\n",
+            b"{/dev_flash/: /elsewhere/}\n",
         ] {
             let d = tempdir().unwrap();
             write_vfs(d.path(), ConfigLayout::HOST, body);
