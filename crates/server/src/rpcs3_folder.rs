@@ -19,25 +19,29 @@ use crate::state::LauncherStatus;
 
 /// The games as the last look found them.
 #[derive(Debug, Default)]
-pub struct GameShelf(Mutex<Shelf>);
+pub struct GameShelf {
+    /// Never held across a disk read: every phone that connects is sent the
+    /// list, and a sleeping drive can hold a read for a long time.
+    shelf: Mutex<Shelf>,
+    /// Held for the whole of a look, so there is one at a time. Whether the
+    /// network keys are owed to the folder: it was seen missing, or the last
+    /// write failed.
+    keys_due: Mutex<bool>,
+}
 
 #[derive(Debug, Default)]
 struct Shelf {
     games: Vec<InstalledGame>,
     /// Serial to game folder, every entry of `games.yml`.
     dirs: HashMap<String, PathBuf>,
-    /// The network keys are owed to the folder: it was seen missing, or the
-    /// last write failed.
-    keys_due: bool,
 }
 
 impl GameShelf {
     pub fn new(games: Vec<InstalledGame>, dirs: HashMap<String, PathBuf>) -> Self {
-        Self(Mutex::new(Shelf {
-            games,
-            dirs,
-            keys_due: false,
-        }))
+        Self {
+            shelf: Mutex::new(Shelf { games, dirs }),
+            keys_due: Mutex::new(false),
+        }
     }
 
     /// What the phone's picker offers.
@@ -58,7 +62,11 @@ impl GameShelf {
     }
 
     fn held(&self) -> MutexGuard<'_, Shelf> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.shelf.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn looking(&self) -> MutexGuard<'_, bool> {
+        self.keys_due.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -90,14 +98,11 @@ impl Rpcs3Folder {
     /// The first look. Demo mode offers every game, reads no folder and writes
     /// into none.
     pub fn start(&self) {
-        {
-            let mut shelf = self.games.held();
-            if self.driver == DriverKind::Mock {
-                shelf.games = catalogue(SKYLANDERS_SERIALS.iter().map(|(s, _)| *s));
-                return;
-            }
-            shelf.keys_due = true;
+        if self.driver == DriverKind::Mock {
+            self.games.held().games = catalogue(SKYLANDERS_SERIALS.iter().map(|(s, _)| *s));
+            return;
         }
+        *self.games.looking() = true;
         if self.look() {
             warn!(dir = %self.dir.display(), "the RPCS3 folder is missing: nothing is written there");
             return;
@@ -122,20 +127,20 @@ impl Rpcs3Folder {
         // Held to the end: a second looker (a launch beside a phone's ask) may
         // not find the folder there before the first has written the keys, and
         // two lookers can't deliver the older answer last.
-        let mut shelf = self.games.held();
+        let mut keys_due = self.games.looking();
         let missing = rpcs3_config::missing_rpcs3_folder(self.driver, &self.dir);
         let is_missing = missing.is_some();
         if is_missing {
-            shelf.keys_due = true;
+            *keys_due = true;
         } else {
-            if shelf.keys_due {
+            if *keys_due {
                 match rpcs3_config::ensure_net_config_in(&self.dir, self.layout) {
                     // It writes nothing if the folder went meanwhile.
-                    Ok(()) => shelf.keys_due = !self.dir.is_dir(),
+                    Ok(()) => *keys_due = !self.dir.is_dir(),
                     Err(e) => warn!("ensure RPCS3 Net config failed (non-fatal): {e:#}"),
                 }
             }
-            self.read(&mut shelf);
+            self.read();
         }
         if let Ok(mut st) = self.status.lock() {
             let was_missing = st.missing_rpcs3_folder.is_some();
@@ -152,7 +157,7 @@ impl Rpcs3Folder {
 
     /// Re-reads `games.yml`, every time: a family adds a game while the app
     /// runs, and the file is small. One that can't be read keeps the last list.
-    fn read(&self, shelf: &mut Shelf) {
+    fn read(&self) {
         let dirs = match read_games_yml(&self.dir, self.layout) {
             Ok(dirs) => dirs,
             Err(e)
@@ -171,14 +176,17 @@ impl Rpcs3Folder {
             }
         };
         let games = catalogue(dirs.keys().map(String::as_str));
-        shelf.dirs = dirs;
-        if shelf.games != games {
+        if self.games.list() != games {
             info!(
                 installed = games.len(),
-                yml_entries = shelf.dirs.len(),
+                yml_entries = dirs.len(),
                 path = %games_yml_path(&self.dir, self.layout).display(),
                 "loaded Skylanders game catalogue from RPCS3 games.yml"
             );
+        }
+        let mut shelf = self.games.held();
+        shelf.dirs = dirs;
+        if shelf.games != games {
             shelf.games = games.clone();
             let _ = self.events.send(Event::GamesChanged { games });
         }
@@ -201,7 +209,6 @@ fn catalogue<'a>(serials: impl Iterator<Item = &'a str>) -> Vec<InstalledGame> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     const LAYOUTS: [ConfigLayout; 2] = [ConfigLayout::Windows, ConfigLayout::Unix];
     const GIANTS: &str = "BLUS30968";
@@ -407,6 +414,36 @@ mod tests {
         assert!(drive.serials().is_empty());
     }
 
+    /// A sleeping drive or a dead share can hold a read for a long time, and
+    /// every phone that connects is sent the list.
+    #[cfg(unix)]
+    #[test]
+    fn a_look_stuck_on_the_disk_holds_up_no_phones_list() {
+        let drive = Drive::unplugged(ConfigLayout::HOST);
+        drive.plug_in(&[GIANTS]);
+        drive.folder.look();
+        // Opening a pipe nobody writes to blocks, as such a drive does.
+        let path = rpcs3_config::emulator_config_yml(&drive.folder.dir, ConfigLayout::HOST);
+        std::fs::remove_file(&path).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&path).status();
+        assert!(made.unwrap().success());
+        *drive.folder.games.looking() = true;
+        let folder = drive.folder.clone();
+        let look = std::thread::spawn(move || folder.look());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!look.is_finished(), "the look isn't stuck");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let games = drive.folder.games.clone();
+        std::thread::spawn(move || tx.send(games.list().len()));
+        let listed = rx.recv_timeout(std::time::Duration::from_secs(5));
+
+        // Not text, so the look reads it, writes nothing and goes on.
+        std::fs::write(&path, b"\xff").unwrap();
+        assert!(!look.join().unwrap());
+        assert_eq!(listed, Ok(1));
+    }
+
     #[test]
     fn demo_offers_every_game_and_looks_at_nothing() {
         let temp = tempfile::tempdir().unwrap();
@@ -425,6 +462,7 @@ mod tests {
         folder.start();
         assert!(!folder.look());
         assert_eq!(folder.games.list().len(), SKYLANDERS_SERIALS.len());
-        assert!(!Path::new(&rpcs3_config::emulator_config_yml(&dir, ConfigLayout::HOST)).exists());
+        let held = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(held, 1, "demo wrote into the folder");
     }
 }

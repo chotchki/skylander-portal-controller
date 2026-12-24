@@ -2056,9 +2056,9 @@ where
 }
 
 /// What every phone shares beyond the portal: the game, the settings screen on
-/// the TV, the installed games, a missing RPCS3 folder, a crash or recovery still showing. A phone
-/// that reconnects or falls behind has no other way to learn what it missed of
-/// these.
+/// the TV, the installed games, a missing RPCS3 folder, a crash or recovery
+/// still showing. A phone that reconnects or falls behind has no other way to
+/// learn what it missed of these.
 async fn send_room_state<S>(sender: &mut S, state: &Arc<AppState>) -> bool
 where
     S: Sink<Message> + Unpin,
