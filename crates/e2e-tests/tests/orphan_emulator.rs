@@ -20,12 +20,18 @@ use std::time::{Duration, Instant};
 
 use skylander_e2e_tests::TestServer;
 
-/// Writes its own pid and a child's beside itself, then waits on the child.
-const HOLDS: &str =
-    "( trap - INT QUIT; exec sleep 300 ) & echo $! > \"$0.child\"\necho $$ > \"$0.pid\"\nwait\n";
+/// Writes its own pid and a child's beside itself, then waits on the child. The
+/// child takes SIGINT and SIGQUIT again, which bash has a background job ignore.
+const HOLDS: &str = r#"perl -e '$SIG{$_} = "DEFAULT" for qw(INT QUIT); exec "sleep", "300"' & echo $! > "$0.child"
+echo $$ > "$0.pid"
+wait
+"#;
 /// [`HOLDS`], ignoring the signals a launcher passes on.
-const DEAF: &str =
-    "trap '' INT TERM HUP QUIT\nsleep 300 & echo $! > \"$0.child\"\necho $$ > \"$0.pid\"\nwait\n";
+const DEAF: &str = r#"trap '' INT TERM HUP QUIT
+sleep 300 & echo $! > "$0.child"
+echo $$ > "$0.pid"
+wait
+"#;
 
 /// A launcher with a game up on a stand-in emulator.
 struct Rig {
