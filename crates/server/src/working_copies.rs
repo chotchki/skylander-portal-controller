@@ -260,6 +260,14 @@ fn write_blank(figure: &Figure, working_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Every file a test's holder has, a demo's too.
+#[cfg(test)]
+pub(crate) fn remove_all_of(holder: &str) {
+    let working = paths::working_root().unwrap();
+    let _ = std::fs::remove_dir_all(working.join(holder));
+    let _ = std::fs::remove_dir_all(working.join(DEMO).join(holder));
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, SystemTime};
@@ -317,21 +325,14 @@ mod tests {
 
     impl Holder {
         fn new(name: &'static str) -> Self {
-            let holder = Holder(name);
-            holder.remove();
-            holder
-        }
-
-        fn remove(&self) {
-            let _ = std::fs::remove_dir_all(paths::working_copy_dir(self.0).unwrap());
-            let demos = paths::working_root().unwrap().join(DEMO);
-            let _ = std::fs::remove_dir_all(demos.join(self.0));
+            remove_all_of(name);
+            Holder(name)
         }
     }
 
     impl Drop for Holder {
         fn drop(&mut self) {
-            self.remove();
+            remove_all_of(self.0);
         }
     }
 
@@ -473,10 +474,10 @@ mod tests {
     /// nor stand in front of the pack's file.
     #[test]
     fn what_the_mock_made_never_reaches_a_real_emulator() {
-        let tmp = TempDir::new().unwrap();
         let holder = Holder::new("test_first_demo");
-        let (mut demo, fig) = library(&tmp, "demo", None, blank_kinds(DriverKind::Mock));
-        demo.demo = true;
+        let no_pack = Path::new("");
+        let demo = crate::library::load(no_pack, DriverKind::Mock).unwrap();
+        let fig = demo.figures[0].clone();
         let (made, from) = resolve_load_path(&demo, holder.0, &fig).unwrap();
         assert_eq!(from, FirstCopy::Made);
         // Demo mode finds it again.
@@ -485,14 +486,17 @@ mod tests {
             (made, FirstCopy::Kept)
         );
 
-        let (real, fig) = library(&tmp, "demo", None, blank_kinds(DriverKind::Ipc));
+        let real = crate::library::load(no_pack, DriverKind::Ipc).unwrap();
         assert!(matches!(
             resolve_load_path(&real, holder.0, &fig),
             Err(NoCopy::Unavailable(_))
         ));
         assert!(held_ids(holder.0).unwrap().is_empty());
 
-        let (packed, fig) = library(&tmp, "demo", Some(b"pack"), blank_kinds(DriverKind::Ipc));
+        let tmp = TempDir::new().unwrap();
+        let file = tmp.path().join("pack.sky");
+        std::fs::write(&file, b"pack").unwrap();
+        let packed = Library::of(vec![(fig.clone(), Some(file))]);
         let (path, from) = resolve_load_path(&packed, holder.0, &fig).unwrap();
         assert_eq!(from, FirstCopy::FromPack);
         assert_eq!(std::fs::read(path).unwrap(), b"pack");

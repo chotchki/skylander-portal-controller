@@ -5335,7 +5335,7 @@ mod shared_id_tests {
         async fn new(profile: &str) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let profile = format!("test_shared_id_{profile}");
-            let _ = std::fs::remove_dir_all(crate::paths::working_copy_dir(&profile).unwrap());
+            crate::working_copies::remove_all_of(&profile);
             let a = file(dir.path(), "a.sky", 1);
             let b = file(dir.path(), "b.sky", 2);
             let first = std::fs::read(&a).unwrap();
@@ -5420,9 +5420,7 @@ mod shared_id_tests {
 
     impl Drop for Room {
         fn drop(&mut self) {
-            if let Ok(dir) = crate::paths::working_copy_dir(&self.profile) {
-                let _ = std::fs::remove_dir_all(dir);
-            }
+            crate::working_copies::remove_all_of(&self.profile);
         }
     }
 
