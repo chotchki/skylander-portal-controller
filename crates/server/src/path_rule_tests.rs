@@ -299,6 +299,36 @@ async fn a_session_holding_no_profile_id_writes_nothing() {
     }
 }
 
+/// The two paths to a load that no route names a profile on: a Kaos swap and
+/// the figures put back after a crash.
+#[tokio::test]
+async fn a_swap_and_a_restore_for_no_profile_id_write_nothing() {
+    let mut room = Room::new().await;
+    let slot = SlotIndex::from_display(1).unwrap();
+    let swap = crate::kaos::KaosSwap {
+        slot,
+        old_figure_id: FigureId::new("000009-0000"),
+        new_figure_id: FigureId::new(ID),
+    };
+    for id in room.not_mine().into_iter().filter(|id| *id != room.theirs) {
+        let before = tree(room.tmp.path());
+        room.state.execute_kaos_swap(&swap, &id, "ha").await;
+        crate::state::restore_portal_figures(
+            &room.state.portal,
+            &room.state.events,
+            &room.state.driver_tx,
+            &room.state.library,
+            &[(slot, FigureId::new(ID), Some(id.clone()))],
+        )
+        .await;
+        assert_eq!(before, tree(room.tmp.path()), "{id:?}");
+        assert!(
+            room.jobs.try_recv().is_err(),
+            "the driver was asked: {id:?}"
+        );
+    }
+}
+
 /// STATS' two writes are signed like every other command. A dev build lets an
 /// unsigned request through, so what is checked is that the signature is
 /// looked at.
