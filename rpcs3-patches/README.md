@@ -322,6 +322,13 @@ it) in [`release.yml`](../.github/workflows/release.yml). NO `v*` tag in between
 HTPC, then a prerelease before a release. On `717274790b` these are OpenSpec
 AY.5 to AY.8 and AY.10.
 
+**13. Report how the new figure table differs from
+[the catalogue](../data/catalogue.json).** From the repo root, with a pack:
+`cargo run -p skylander-catalogue -- --pack <pack> --table <scratch clone>/rpcs3/rpcs3qt/skylander_dialog.cpp --report <file>`.
+Run it again on the old pin's copy of that source (`git show "$OLD":<path>` in the
+clone) and diff the two reports. It rewrites the catalogue from the pack too, so
+`git diff data/catalogue.json` stays empty unless the pack changed.
+
 ## Traps
 
 Each as: what you see / why / what to do.

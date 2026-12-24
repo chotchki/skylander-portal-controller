@@ -283,10 +283,11 @@ over AF_UNIX, as on Windows ([`config.rs`](../../crates/server/src/config.rs));
 `mock` is the demo override. Dev builds read that key from `.env.dev` only, one
 exported in the shell is ignored.
 
-The shipped app carries the emulator and picks at every launch, whatever
-`config.json` says: IPC when `Contents/Resources/rpcs3/RPCS3.app` is there, the
-mock when it isn't, and the environment variable `SKYLANDER_PORTAL_DRIVER=mock`
-forces the mock. (Before v1.9.19, 2026-06, the Mac defaulted to the mock and
+The shipped app carries the emulator and picks at every launch: the mock when
+demo mode was chosen in setup (`demo_chosen` in `config.json`) or the environment
+variable `SKYLANDER_PORTAL_DRIVER=mock` is set, else IPC when
+`Contents/Resources/rpcs3/RPCS3.app` is there, else the mock. The `driver_kind` in
+`config.json` doesn't count. (Before v1.9.19, 2026-06, the Mac defaulted to the mock and
 shipped no emulator.)
 
 In `.env.dev`:

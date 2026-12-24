@@ -350,4 +350,5 @@
   - **For the release note:**
     > Windows: on any RPCS3 install that had already run, the app's network settings went into a file the emulator never reads, so a Skylanders game could still freeze or restart over and over.
     > The app now writes the three settings into `config\config.yml`, the file RPCS3 loads (the Mac was never affected).
-- [ ] AY.84 (split from AY.83) CI's Windows job runs AY.83's tests (`cargo test --workspace` in [`ci.yml`](../../../.github/workflows/ci.yml)) on the landing commit. Verify: that job is green on it, the run's id recorded here.
+- [x] AY.84 (split from AY.83) CI's Windows job runs AY.83's tests (`cargo test --workspace` in [`ci.yml`](../../../.github/workflows/ci.yml)) on the landing commit. Verify: that job is green on it, the run's id recorded here.
+  - 2026-12-23: run 51455645790 on `c6d81df7` (AY.83's landing), job 159007883421 "clippy + build + test (windows)", green. Read from that job's log, not from its colour: all 22 `rpcs3_config::tests` ran and passed there, the two that take the HOST's layout among them (`net_writer_picks_the_host_layout`, `savestate_swap_picks_the_host_layout`), so the Windows rule has now run on Windows; 626 tests passed in the job, 0 failed. It is still a test in a temp folder: no RPCS3 on Windows has read the file the app writes (AY.8).

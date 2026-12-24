@@ -109,6 +109,7 @@ pub fn connect(
     // PLAN 16.9.3 — set true/false on `Event::Rpcs3SettingsChanged` so the
     // "configuring on the TV…" overlay shows while RPCS3's settings GUI is open.
     rpcs3_settings_open: RwSignal<bool>,
+    starting: RwSignal<Option<String>>,
 ) {
     let pending: PendingTimer = Rc::new(Cell::new(None));
 
@@ -138,6 +139,7 @@ pub fn connect(
                         kaos_swap,
                         figure_updates_rev,
                         rpcs3_settings_open,
+                        starting,
                         pending.clone(),
                         0,
                     );
@@ -161,6 +163,7 @@ pub fn connect(
         kaos_swap,
         figure_updates_rev,
         rpcs3_settings_open,
+        starting,
         pending,
         0,
     );
@@ -194,6 +197,7 @@ fn spawn_connect(
     // callback fires before the working copy hits disk.
     figure_updates_rev: RwSignal<u32>,
     rpcs3_settings_open: RwSignal<bool>,
+    starting: RwSignal<Option<String>>,
     pending: PendingTimer,
     attempt: u32,
 ) {
@@ -235,6 +239,7 @@ fn spawn_connect(
                 kaos_swap,
                 figure_updates_rev,
                 rpcs3_settings_open,
+                starting,
                 pending,
                 attempt,
             );
@@ -348,6 +353,9 @@ fn spawn_connect(
                         if current.is_some() {
                             game_crash.set(None);
                         }
+                        // Whatever was starting has started, or failed: the
+                        // server says `None` for that too.
+                        starting.set(None);
                         // Only on a change: a set rebuilds the figure
                         // browser, and every reconnect repeats the game.
                         if current_game.get_untracked() != current {
@@ -492,6 +500,7 @@ fn spawn_connect(
                 kaos_swap,
                 figure_updates_rev,
                 rpcs3_settings_open,
+                starting,
                 pending.clone(),
                 next_attempt(attempt, welcomed.get()),
             );
@@ -528,6 +537,7 @@ fn schedule_reconnect(
     // callback fires before the working copy hits disk.
     figure_updates_rev: RwSignal<u32>,
     rpcs3_settings_open: RwSignal<bool>,
+    starting: RwSignal<Option<String>>,
     pending: PendingTimer,
     attempt: u32,
 ) {
@@ -551,6 +561,7 @@ fn schedule_reconnect(
             kaos_swap,
             figure_updates_rev,
             rpcs3_settings_open,
+            starting,
             pending_for_cb,
             attempt,
         );

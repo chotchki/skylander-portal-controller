@@ -28,6 +28,16 @@ pub fn app_asset_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The one folder a Mac's RPCS3 keeps its data in: firmware, `games.yml`,
+/// `config.yml`, saves. It reads `HOME` and nothing else moves it
+/// (`fs::get_config_dir`, `Utilities/File.cpp` at pin `717274790b`; a
+/// `portable` folder beside the app is the exception, not handled). `None`
+/// without a `HOME`.
+pub fn mac_rpcs3_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support/rpcs3"))
+}
+
 /// Path to the bundled, *patched* RPCS3 control binary shipped inside the app
 /// (the IPC production path — NEVER user-prompted; the wizard only asks for the
 /// user's existing RPCS3 *data dir*). macOS analogue of the Windows
@@ -42,8 +52,8 @@ pub fn app_asset_dir() -> PathBuf {
 /// value, so a `.app` relocation is picked up rather than left stale (mirrors
 /// Windows' `migrate_install_paths`). Both call sites MUST route through this one
 /// fn. No existence check on the fallback — callers test `.exists()` to decide
-/// IPC-vs-Mock.
-#[cfg(target_os = "macos")]
+/// IPC-vs-Mock. Pure, so it compiles everywhere and the Mac rules are tested
+/// on Windows too.
 pub fn bundled_rpcs3_exe() -> PathBuf {
     bundled_rpcs3_exe_in(&app_asset_dir())
 }
@@ -52,7 +62,6 @@ pub fn bundled_rpcs3_exe() -> PathBuf {
 /// spelling finds nothing and the app quietly runs the mock. `tools/build-macos-app.sh`
 /// nests the emulator as `RPCS3.app`; the build and its tarball call it `rpcs3.app`,
 /// which is what a flat extract has.
-#[cfg(target_os = "macos")]
 fn bundled_rpcs3_exe_in(exe_parent: &std::path::Path) -> PathBuf {
     const BIN: &str = "Contents/MacOS/rpcs3";
     exe_parent
