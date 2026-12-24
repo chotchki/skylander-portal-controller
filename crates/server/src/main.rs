@@ -83,10 +83,19 @@ fn main() -> Result<()> {
     // wizard) is written down, and a release build says so in a window.
     let default_log_dir = paths::log_dir()
         .unwrap_or_else(|_| std::env::temp_dir().join("skylander-portal-controller-logs"));
+    // What a killed launcher of this runtime root left running is written here.
+    let records = paths::emulator_records_dir().ok();
     let (mut cfg, _log_guard) = startup::load_logged(
         paths::config_json_path().ok().as_deref(),
         &default_log_dir,
-        || config::load(gl.software, reconfigure),
+        || {
+            // Ahead of the config: a leftover plays on through the wizard, and
+            // through a config that can't load.
+            if let Some(dir) = &records {
+                skylander_rpcs3_control::end_leftovers(dir);
+            }
+            config::load(gl.software, reconfigure)
+        },
         startup::show_failure,
     )
     .context("load config")?;
@@ -99,13 +108,6 @@ fn main() -> Result<()> {
         driver = ?cfg.driver_kind,
         "starting server",
     );
-
-    // What a launcher of this runtime root left running when it was killed,
-    // ended before this one can launch another.
-    let records = paths::emulator_records_dir().ok();
-    if let Some(dir) = &records {
-        skylander_rpcs3_control::end_leftovers(dir);
-    }
 
     // --- The figure list, and what the pack holds of it. ---
     let mut library = library::load(&cfg.firmware_pack_root, kinds_as(cfg.driver_kind))?;

@@ -111,14 +111,14 @@ pub use ipc::IpcPortalDriver;
 pub mod process;
 pub mod process_mock;
 
-/// Real RPCS3 process lifecycle for macOS/Linux (Phase 16 IPC path). Wired into
-/// the `RpcsProcess::Unix` variant (PLAN 16.11) — `SKYLANDER_PORTAL_DRIVER=ipc`
-/// drives the patched binary here. The compiled non-Windows *default* stays the
-/// mock (IPC is opt-in); see docs/dev/macos-rpcs3-build.md.
 /// The record of a launched emulator, for the next start (openspec AX.121).
 #[cfg(unix)]
 mod leftover;
 
+/// Real RPCS3 process lifecycle for macOS/Linux (Phase 16 IPC path). Wired into
+/// the `RpcsProcess::Unix` variant (PLAN 16.11) — `SKYLANDER_PORTAL_DRIVER=ipc`
+/// drives the patched binary here. The compiled non-Windows *default* stays the
+/// mock (IPC is opt-in); see docs/dev/macos-rpcs3-build.md.
 #[cfg(unix)]
 pub mod process_unix;
 #[cfg(unix)]

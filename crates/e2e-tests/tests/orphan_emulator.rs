@@ -262,6 +262,30 @@ async fn the_next_start_ends_what_a_killed_launcher_left() {
     rig.next_start_ends_it("SIGKILL");
 }
 
+/// A start that gets no further than its config has ended the leftover: a
+/// setup window can stay open for as long as someone leaves it.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "spawns full server (cargo build)"]
+async fn a_start_whose_config_doesnt_load_ends_what_was_left() {
+    let mut rig = rig(HOLDS).await;
+    signal("KILL", rig.launcher);
+    rig.launcher_goes("SIGKILL");
+    assert!(alive(rig.leader), "nothing was left to end");
+    let env_file = rig.server.dev_data_dir().with_file_name(".env.dev");
+    let env = std::fs::read_to_string(&env_file).unwrap();
+    let without: String = env
+        .lines()
+        .filter(|l| !l.starts_with("RPCS3_EXE="))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&env_file, without).unwrap();
+    assert!(
+        rig.server.restart_server().is_err(),
+        "the config loaded without its emulator"
+    );
+    rig.emulator_is_gone("SIGKILL, after a start whose config doesn't load");
+}
+
 /// It isn't refused (its port is its own), and the emulator isn't its to end.
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "spawns full server (cargo build)"]

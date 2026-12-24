@@ -181,7 +181,13 @@ impl Drop for Launcher {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        for pid in self.emulator {
+        // The late launch's too: a broken end leaves both of it.
+        let late = self.exe.with_file_name("late");
+        let late = ["pid", "child"].map(|kind| {
+            let text = std::fs::read_to_string(late.with_extension(kind)).ok()?;
+            text.trim().parse().ok()
+        });
+        for pid in self.emulator.into_iter().chain(late.into_iter().flatten()) {
             if alive(pid) {
                 // SAFETY: a pid this test's launcher started.
                 unsafe { libc::kill(pid, libc::SIGKILL) };
