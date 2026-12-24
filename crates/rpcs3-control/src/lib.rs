@@ -383,10 +383,9 @@ pub fn end_launched() {
 }
 
 /// Ends the emulators recorded in `dir` ([`RpcsProcess::record_in`]) by a
-/// launcher that is no longer running. A process is signalled only when its pid,
-/// its start time and its executable all match the record and it leads its own
-/// group; a launcher still running keeps its emulator. macOS only: elsewhere it
-/// does nothing.
+/// launcher that is no longer running. A process's group is signalled only when
+/// its pid, its start time and its executable all match the record; a launcher
+/// still running keeps its emulator. macOS only: elsewhere it does nothing.
 pub fn end_leftovers(dir: &Path) {
     #[cfg(unix)]
     leftover::end_leftovers(dir);

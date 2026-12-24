@@ -176,8 +176,9 @@ pub(crate) fn write(dir: &Path, pid: u32) -> io::Result<PathBuf> {
 }
 
 /// Ends the emulators recorded in `dir` whose launcher is gone, and forgets
-/// every record that names nothing to end. Only ever signals a process that is
-/// still the one recorded.
+/// every record that names nothing to end. Only ever signals the group of a
+/// process that is still the one recorded; a pid that leads none has no group
+/// to signal.
 pub(crate) fn end_leftovers(dir: &Path) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -223,8 +224,7 @@ fn settle(record: &Record) -> bool {
             let Some(exe) = executable(pid) else {
                 return false;
             };
-            // SAFETY: getpgid(2) takes no memory.
-            if exe != record.exe || unsafe { libc::getpgid(pid) } != pid {
+            if exe != record.exe {
                 tracing::warn!(pid, "a recorded emulator doesn't match; leaving it alone");
                 return true;
             }
@@ -402,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_leads_no_group_is_left_alone() {
+    fn a_recorded_pid_that_leads_no_group_is_not_signalled() {
         let up = StandIn::start();
         let mut record = up.record();
         record.emulator = Identity {
