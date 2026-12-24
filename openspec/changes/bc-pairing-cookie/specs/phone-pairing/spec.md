@@ -60,7 +60,12 @@ The launcher SHALL refuse every request for data, every command and the live con
 #### Scenario: An unpaired device opens the live connection
 
 - **WHEN** a device that isn't paired tries to open the live connection
-- **THEN** the connection is refused and the device takes no seat
+- **THEN** the connection is closed at once with a close code meaning "not paired", nothing else is sent and the device takes no seat
+
+#### Scenario: A wrong PIN from a paired phone
+
+- **WHEN** a paired phone sends a wrong PIN or is locked out
+- **THEN** it is refused without being told it isn't paired
 
 #### Scenario: A phone that loses its pairing while the app is open
 
