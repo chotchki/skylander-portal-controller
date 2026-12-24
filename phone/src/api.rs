@@ -96,6 +96,23 @@ const HMAC_STORAGE_KEY: &str = "hmac_key";
 /// on `Some → None` (lock) and on a server-restart `boot_id` change.
 const RECLAIM_PROFILE_KEY: &str = "reclaim_profile_id";
 
+/// localStorage key of the last `Welcome`'s session token. One per browser,
+/// so a second tab takes the first one's seat instead of a second seat.
+const SEAT_TOKEN_KEY: &str = "seat_token";
+
+pub fn remember_seat_token(token: &str) {
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = storage.set_item(SEAT_TOKEN_KEY, token);
+    }
+}
+
+pub fn cached_seat_token() -> Option<String> {
+    web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(SEAT_TOKEN_KEY).ok().flatten())
+        .filter(|s| !s.is_empty())
+}
+
 /// Persist `profile_id` so the next WS reconnect can pass it as the
 /// `?reclaim=` hint. Best-effort: a missing localStorage (private mode,
 /// disabled storage, …) silently no-ops — without the hint we just

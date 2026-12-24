@@ -17,6 +17,12 @@ APPBIN="$V/build/bin/rpcs3.app/Contents/MacOS"
 mkdir -p "$T/repo/.ci-local" "$T/repo/rpcs3-patches" "$V" "$T/fake" "$T/realhome" "$T/tmp" \
   "$T/prefix/bin" "$T/prefix/var/homebrew/linked/ffmpeg"
 cp "$SCRIPT" "$T/repo/.ci-local/build-mac.sh" || exit 9
+# The two bundle scripts have checks of their own on real binaries
+# (tools/test-check-macos-bundle.sh); here only that they run, in order, and count.
+mkdir -p "$T/repo/tools"
+printf '#!/bin/bash\necho "relocate $*" >> "%s"\nexit ${RELOCATE_RC:-0}\n' "$T/calls" > "$T/repo/.ci-local/relocate-mac-bundle.sh"
+printf '#!/bin/bash\necho "check $*" >> "%s"\nexit ${CHECK_RC:-0}\n' "$T/calls" > "$T/repo/tools/check-macos-bundle.sh"
+chmod +x "$T/repo/.ci-local/relocate-mac-bundle.sh" "$T/repo/tools/check-macos-bundle.sh"
 touch "$T/repo/rpcs3-patches/0001.patch" "$V/.gitmodules"
 ( cd "$V" && git init -q && git add .gitmodules \
   && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null \
@@ -92,6 +98,13 @@ check "float.h flag in configure"        'grep -q -- "-DCMAKE_CXX_FLAGS= -includ
 check "vendored ffmpeg -I in configure"  'grep -qF -- " -I\"$V/3rdparty/ffmpeg/include\" " "$T/calls"'
 check "ffmpeg headers marked system"     'grep -q -- " --system-header-prefix=libav --system-header-prefix=libsw " "$T/calls"'
 check "smoke run: headless, given HOME"  'grep -qF "rpcs3 --headless --version HOME=$T/smoke CF=$T/smoke" "$T/calls"'
+
+check "bundle: relocated, then checked, then run" \
+  '[ "$(grep -oE "^(relocate|check|rpcs3) " "$T/calls" | tr -d "\n")" = "relocate check rpcs3 " ] && [ "$(grep -cE "^(relocate|check) $V/build/bin/rpcs3.app$" "$T/calls")" = 2 ]'
+run RPCS3_NO_SYSTEM_CHANGES=1 CHECK_RC=1
+check "bundle that needs Homebrew fails the run" '[ $rc != 0 ] && grep -q "ERROR: .*without this one" "$T/out" && ! grep -q "==> done" "$T/out"'
+run RPCS3_NO_SYSTEM_CHANGES=1 RELOCATE_RC=1
+check "failed relocate fails the run"    '[ $rc != 0 ] && ! grep -q "==> done" "$T/out"'
 
 run RPCS3_NO_SYSTEM_CHANGES=1
 check "default smoke HOME is not real"   'grep -qF "HOME=$T/tmp/rpcs3-smoke." "$T/calls"'

@@ -80,6 +80,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 - 3rd connection evicts the **oldest** session (FIFO) — evicted phone sees the Kaos "taken over" screen with a "kick back" button.
 - 1-minute cooldown applies only to forced eviction (anti-ping-pong). Joining into a free slot has no cooldown.
 - Evicted session's kick-back inherits game/portal state but the profile re-locks; PIN re-entry required.
+- A phone that reconnects takes back its own session (no PIN, no eviction, no cooldown) with the secret token its last `Welcome` carried, even when the server hasn't noticed its old socket is gone. A socket still listening on that session (a second tab of the same browser, a copied token) gets the takeover screen and stays closed. `?reclaim=<profile_id>` alone only adopts a ghost, because profile ids are public.
 - Any connected phone can display the join QR in-app ("show join code") so existing players can hand it to a new joiner.
 - Portal view shows an **ownership indicator** per occupied slot (profile colour/initial) so players can tell whose figure is whose. Ownership = the profile that placed the figure into that slot.
 - Post-disconnect figure-cleanup semantics (2-player case) are deliberately deferred — revisit alongside the reconnect-overlay phase.
@@ -176,7 +177,9 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   macOS status (Phase U, shipped v1.9.19+): (1) the **shipped Mac
   release BUNDLES the patched RPCS3** (nested in the signed `.app`,
   pulled from `rpcs3-patched-macos-arm64`) and **defaults to IPC** — the
-  wizard persists `Ipc`, so a fresh install drives the real emulator.
+  wizard persists `Ipc`, so a fresh install drives the real emulator
+  (v1.9.19 to v1.10.0 only beside the right Homebrew packages: OpenSpec
+  AY.99, and AY.100 for the Vulkan driver, still open).
   Demo mode (in-memory portal: demo, family-member play, iOS-Sim e2e, no
   firmware) is the wizard's demo page, saved as `demo_chosen` in
   `config.json` so it outranks the bundled emulator until setup is run

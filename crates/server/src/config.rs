@@ -624,7 +624,7 @@ mod tests {
     }
 
     fn bundled_emulator(tmp: &Path) -> PathBuf {
-        let exe = tmp.join("Contents/Resources/rpcs3/rpcs3.app/Contents/MacOS/rpcs3");
+        let exe = tmp.join("Contents/Resources/rpcs3/RPCS3.app/Contents/MacOS/rpcs3");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, b"stub").unwrap();
         exe
