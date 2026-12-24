@@ -287,7 +287,8 @@ The shipped app carries the emulator and picks at every launch: the mock when
 demo mode was chosen in setup (`demo_chosen` in `config.json`) or the environment
 variable `SKYLANDER_PORTAL_DRIVER=mock` is set, else IPC when
 `Contents/Resources/rpcs3/RPCS3.app` is there, else the mock. The `driver_kind` in
-`config.json` doesn't count. (Before v1.9.19, 2026-06, the Mac defaulted to the mock and
+`config.json` doesn't count, and nor does a saved `config_dir` under IPC: the
+emulator's one folder (below) is used. (Before v1.9.19, 2026-06, the Mac defaulted to the mock and
 shipped no emulator.)
 
 In `.env.dev`:

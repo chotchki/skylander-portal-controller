@@ -69,6 +69,7 @@ fn a_config_json_that_wont_parse_is_logged_and_shown() {
         force_mock: false,
         reconfigure: false,
         bundled_rpcs3_exe: dir.path().join("absent"),
+        mac_rpcs3_dir: None,
     };
     std::fs::write(&env.config_path, "{ not json").unwrap();
 

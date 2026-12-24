@@ -1204,9 +1204,9 @@ pub fn run_wizard_blocking(
             }
             ui.add_space(12.0);
             if primary_button(ui, true, "FINISH").clicked() {
-                // macOS prompts for the data/config root directly (config_dir);
-                // Windows prompts for rpcs3.exe and derives config_dir from its
-                // parent. Control is the bundled patched RPCS3 on both.
+                // A Mac's config_dir is its one folder, which wasn't asked
+                // for; Windows takes the parent of the rpcs3.exe it asked for.
+                // Control is the bundled patched RPCS3 on both.
                 let cfg = s.form.finish(&s.runtime_dir);
                 s.result = Some(cfg);
                 s.page = Page::Done;
@@ -1714,6 +1714,7 @@ mod tests {
                 force_mock: false,
                 reconfigure: true,
                 bundled_rpcs3_exe: d.path().join("absent"),
+                mac_rpcs3_dir: Some(d.path().join("own-rpcs3")),
             };
             let saved = lived_in(system, d.path());
             saved.write(&env.config_path).unwrap();

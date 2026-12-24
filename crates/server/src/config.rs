@@ -133,6 +133,10 @@ pub struct ReleaseEnv {
     pub reconfigure: bool,
     /// The emulator nested in the Mac `.app`; unused on Windows.
     pub bundled_rpcs3_exe: PathBuf,
+    /// The one folder a Mac's emulator keeps its data in
+    /// ([`mac_rpcs3_dir`](crate::paths::mac_rpcs3_dir)), `None` without a
+    /// `HOME`; unused on Windows.
+    pub mac_rpcs3_dir: Option<PathBuf>,
 }
 
 /// `software_gl` is the GPU-less signal from [`crate::gl_fallback`] — release
@@ -143,8 +147,17 @@ pub struct ReleaseEnv {
 #[cfg(feature = "dev-tools")]
 pub fn load(_software_gl: bool, _reconfigure: bool) -> Result<Config> {
     let env = read_env_file(".env.dev").unwrap_or_default();
+    load_dev(&env, load_or_create_dev_hmac_key)
+}
 
-    let rpcs3_exe = require_path(&env, "RPCS3_EXE")?;
+/// The dev loader over `.env.dev`'s keys. It takes the folders as written:
+/// the release loader's rules about a Mac's one folder aren't applied here.
+#[cfg(feature = "dev-tools")]
+fn load_dev(
+    env: &HashMap<String, String>,
+    hmac_key: impl FnOnce() -> Result<Vec<u8>>,
+) -> Result<Config> {
+    let rpcs3_exe = require_path(env, "RPCS3_EXE")?;
     // `FIRMWARE_PACK_ROOT` is optional (PLAN 6.5.4): a zero-collection
     // boot is valid (Imaginators "instant Skylander" flow, for one). Empty / unset collapses to
     // PathBuf::new(); `skylander_indexer::scan()` already returns Ok(vec![])
@@ -209,7 +222,7 @@ pub fn load(_software_gl: bool, _reconfigure: bool) -> Result<Config> {
     // the full config.json round-trip because `.env.dev` is the source of
     // truth; the key is the one piece of runtime state that can't live in
     // .env.dev without committing secrets.
-    let hmac_key = load_or_create_dev_hmac_key()?;
+    let hmac_key = hmac_key()?;
 
     // Phase 16: the patched RPCS3 can live apart from its data/config root, so
     // RPCS3_CONFIG_DIR is independent. Default to the exe's parent (a normal
@@ -292,6 +305,7 @@ pub fn load(software_gl: bool, reconfigure: bool) -> Result<Config> {
         force_mock,
         reconfigure,
         bundled_rpcs3_exe,
+        mac_rpcs3_dir: paths::mac_rpcs3_dir(),
     };
     load_release(&env, |existing| {
         wizard::run_wizard_blocking(existing, &env.runtime_dir, software_gl)
@@ -395,10 +409,22 @@ pub fn load_release(
     // profile+figure id, so nothing here rewrites a `.sky`.
     let (rpcs3_exe, driver_kind, config_dir) = match env.system {
         System::Windows => migrate_install_paths(&persisted, &exe_parent),
-        System::Mac => {
-            migrate_install_paths_macos(&persisted, &env.bundled_rpcs3_exe, env.force_mock)
-        }
+        System::Mac => migrate_install_paths_macos(
+            &persisted,
+            &env.bundled_rpcs3_exe,
+            env.force_mock,
+            env.mac_rpcs3_dir.as_deref(),
+        ),
     };
+    // Only a Mac replaces a saved folder; demo has none to compare.
+    let saved = &persisted.config_dir;
+    if driver_kind != DriverKind::Mock && !saved.as_os_str().is_empty() && *saved != config_dir {
+        info!(
+            saved = %saved.display(),
+            used = %config_dir.display(),
+            "a Mac's RPCS3 has one data folder, using it in place of the saved one",
+        );
+    }
     let persisted_equiv = match driver_kind {
         DriverKind::Ipc => PersistedDriverKind::Ipc,
         DriverKind::Uia => PersistedDriverKind::Uia,
@@ -469,8 +495,10 @@ fn migrate_install_paths(
 ///
 /// 1. demo chosen in setup (`demo_chosen`), or `force_mock`
 ///    (`SKYLANDER_PORTAL_DRIVER=mock`): Mock;
-/// 2. else the bundled emulator if there is one: IPC, keeping the persisted
-///    `config_dir` ([`mac_rpcs3_dir`](crate::paths::mac_rpcs3_dir) when empty);
+/// 2. else the bundled emulator if there is one: IPC, on `own_dir`
+///    ([`mac_rpcs3_dir`](crate::paths::mac_rpcs3_dir)) whatever `config_dir`
+///    was saved, as the emulator reads no other (the saved file is left as it
+///    is; without a `HOME` the saved one is all there is);
 /// 3. else Mock, so a build without the emulator still boots.
 ///
 /// The persisted `driver_kind` is deliberately NOT read: mock-only releases
@@ -483,15 +511,12 @@ fn migrate_install_paths_macos(
     persisted: &PersistedConfig,
     bundled_rpcs3_exe: &std::path::Path,
     force_mock: bool,
+    own_dir: Option<&std::path::Path>,
 ) -> (PathBuf, DriverKind, PathBuf) {
     if persisted.demo_chosen || force_mock || !bundled_rpcs3_exe.exists() {
         return (PathBuf::new(), DriverKind::Mock, PathBuf::new());
     }
-    let config_dir = if persisted.config_dir.as_os_str().is_empty() {
-        crate::paths::mac_rpcs3_dir().unwrap_or_default()
-    } else {
-        persisted.config_dir.clone()
-    };
+    let config_dir = own_dir.map_or_else(|| persisted.config_dir.clone(), |dir| dir.to_path_buf());
     (bundled_rpcs3_exe.to_path_buf(), DriverKind::Ipc, config_dir)
 }
 
@@ -620,6 +645,13 @@ mod tests {
         exe
     }
 
+    /// Stands in for the Mac's one folder; the loader only hands it on.
+    const OWN: &str = "the-macs-own-rpcs3";
+
+    fn own() -> Option<&'static Path> {
+        Some(Path::new(OWN))
+    }
+
     fn mock() -> (PathBuf, DriverKind, PathBuf) {
         (PathBuf::new(), DriverKind::Mock, PathBuf::new())
     }
@@ -630,7 +662,10 @@ mod tests {
         let bundled = bundled_emulator(tmp.path());
         let demo = demo_from_wizard();
         assert!(demo.demo_chosen, "the choice survives the file");
-        assert_eq!(migrate_install_paths_macos(&demo, &bundled, false), mock());
+        assert_eq!(
+            migrate_install_paths_macos(&demo, &bundled, false, own()),
+            mock()
+        );
     }
 
     #[test]
@@ -648,7 +683,10 @@ mod tests {
         let bundled = bundled_emulator(tmp.path());
         let mut cfg = real_ipc();
         cfg.demo_chosen = true;
-        assert_eq!(migrate_install_paths_macos(&cfg, &bundled, false), mock());
+        assert_eq!(
+            migrate_install_paths_macos(&cfg, &bundled, false, own()),
+            mock()
+        );
         assert_eq!(migrate_install_paths(&cfg, Path::new("app")), mock());
     }
 
@@ -659,23 +697,24 @@ mod tests {
         for old in [mac_first_mock_only(), mac_mock_only()] {
             assert!(!old.demo_chosen);
             assert_eq!(
-                migrate_install_paths_macos(&old, &bundled, false),
-                (
-                    bundled.clone(),
-                    DriverKind::Ipc,
-                    // Windows CI has no HOME, and there the loader leaves it empty.
-                    crate::paths::mac_rpcs3_dir().unwrap_or_default()
-                )
+                migrate_install_paths_macos(&old, &bundled, false, own()),
+                (bundled.clone(), DriverKind::Ipc, PathBuf::from(OWN))
             );
         }
     }
 
     #[test]
-    fn mac_real_config_drives_the_bundled_emulator_on_its_folder() {
+    fn mac_real_config_drives_the_bundled_emulator_on_the_macs_one_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let bundled = bundled_emulator(tmp.path());
+        // It saved `users-rpcs3`.
         assert_eq!(
-            migrate_install_paths_macos(&real_ipc(), &bundled, false),
+            migrate_install_paths_macos(&real_ipc(), &bundled, false, own()),
+            (bundled.clone(), DriverKind::Ipc, PathBuf::from(OWN))
+        );
+        // With no HOME to find the folder under, the saved one is all there is.
+        assert_eq!(
+            migrate_install_paths_macos(&real_ipc(), &bundled, false, None),
             (bundled, DriverKind::Ipc, PathBuf::from("users-rpcs3"))
         );
     }
@@ -685,7 +724,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let absent = tmp.path().join("rpcs3/rpcs3.app/Contents/MacOS/rpcs3");
         assert_eq!(
-            migrate_install_paths_macos(&real_ipc(), &absent, false),
+            migrate_install_paths_macos(&real_ipc(), &absent, false, own()),
             mock()
         );
     }
@@ -696,7 +735,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let bundled = bundled_emulator(tmp.path());
         assert_eq!(
-            migrate_install_paths_macos(&real_ipc(), &bundled, true),
+            migrate_install_paths_macos(&real_ipc(), &bundled, true, own()),
             mock()
         );
     }
@@ -749,6 +788,8 @@ mod tests {
             force_mock: false,
             reconfigure: false,
             bundled_rpcs3_exe: bundled_emulator(dir),
+            // Not made: the loader creates nothing.
+            mac_rpcs3_dir: Some(dir.join("home/Library/Application Support/rpcs3")),
         }
     }
 
@@ -832,5 +873,134 @@ mod tests {
         let cfg = load_release(&env, |_| panic!("no wizard")).unwrap();
         assert_eq!(cfg.driver_kind, DriverKind::Mock);
         assert!(!env.config_path.exists());
+    }
+
+    // ---- A Mac's one folder (openspec BB.40) -------------------------------
+
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What `run` logs on this thread.
+    fn logged<T>(run: impl FnOnce() -> T) -> (T, String) {
+        let out = Captured::default();
+        let writer = out.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        // A second live dispatcher: with only one, a call site another test's
+        // thread reaches first is cached as never wanted.
+        let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let value = tracing::subscriber::with_default(subscriber, run);
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        (value, text)
+    }
+
+    const REPLACED: &str = "using it in place of the saved one";
+
+    /// A real setup that saved `folder`, loaded by `system`'s rules.
+    fn load_saved_folder(env: &ReleaseEnv, folder: &Path) -> (Config, String) {
+        let mut cfg = real_ipc();
+        cfg.config_dir = folder.to_path_buf();
+        cfg.write(&env.config_path).unwrap();
+        let before = std::fs::read(&env.config_path).unwrap();
+        let (cfg, log) = logged(|| load_release(env, |_| panic!("no wizard")).unwrap());
+        assert_eq!(
+            std::fs::read(&env.config_path).unwrap(),
+            before,
+            "rewritten"
+        );
+        (cfg, log)
+    }
+
+    #[test]
+    fn a_mac_config_with_a_picked_folder_loads_on_the_macs_one() {
+        let d = tempfile::tempdir().unwrap();
+        let env = release_env(d.path(), System::Mac);
+        let own = env.mac_rpcs3_dir.clone().unwrap();
+        let picked = d.path().join("once-picked");
+
+        let (cfg, log) = load_saved_folder(&env, &picked);
+
+        assert_eq!(cfg.driver_kind, DriverKind::Ipc);
+        assert_eq!(cfg.config_dir, own);
+        let lines: Vec<_> = log.lines().filter(|l| l.contains(REPLACED)).collect();
+        assert_eq!(lines.len(), 1, "{log}");
+        for folder in [&picked, &own] {
+            let name = folder.display().to_string();
+            assert!(lines[0].contains(&name), "{name}: {}", lines[0]);
+        }
+        assert!(
+            !own.exists() && !picked.exists(),
+            "the loader made a folder"
+        );
+    }
+
+    #[test]
+    fn a_folder_that_is_used_as_saved_is_not_logged() {
+        let d = tempfile::tempdir().unwrap();
+        let env = release_env(d.path(), System::Mac);
+        let own = env.mac_rpcs3_dir.clone().unwrap();
+        for saved in [own.clone(), PathBuf::new()] {
+            let (cfg, log) = load_saved_folder(&env, &saved);
+            assert_eq!(cfg.config_dir, own);
+            assert!(!log.contains(REPLACED), "{saved:?}: {log}");
+        }
+    }
+
+    // Windows has a folder to choose, and demo uses none.
+    #[test]
+    fn windows_and_demo_read_what_they_read_before() {
+        let d = tempfile::tempdir().unwrap();
+        let picked = d.path().join("once-picked");
+
+        let windows = release_env(d.path(), System::Windows);
+        let (cfg, log) = load_saved_folder(&windows, &picked);
+        assert_eq!(cfg.config_dir, picked);
+        assert!(!log.contains(REPLACED), "{log}");
+
+        let mut mac = release_env(d.path(), System::Mac);
+        mac.force_mock = true;
+        let (cfg, log) = load_saved_folder(&mac, &picked);
+        assert_eq!(
+            (cfg.driver_kind, cfg.config_dir),
+            (DriverKind::Mock, PathBuf::new())
+        );
+        assert!(!log.contains(REPLACED), "{log}");
+
+        mac.force_mock = false;
+        let mut demo = real_ipc();
+        demo.demo_chosen = true;
+        demo.write(&mac.config_path).unwrap();
+        let (cfg, log) = logged(|| load_release(&mac, |_| panic!("no wizard")).unwrap());
+        assert_eq!(cfg.config_dir, PathBuf::new());
+        assert!(!log.contains(REPLACED), "{log}");
+    }
+
+    // The dev runs and the e2e harness name folders of their own, on this Mac.
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn the_dev_loader_takes_the_folder_it_is_given() {
+        for driver in ["ipc", "uia", "mock"] {
+            let env: HashMap<String, String> = [
+                ("RPCS3_EXE", "harness/rpcs3"),
+                ("RPCS3_CONFIG_DIR", "harness/data"),
+                ("SKYLANDER_PORTAL_DRIVER", driver),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .into();
+            let cfg = load_dev(&env, || Ok(vec![1; 32])).unwrap();
+            assert_eq!(cfg.config_dir, PathBuf::from("harness/data"), "{driver}");
+        }
     }
 }
