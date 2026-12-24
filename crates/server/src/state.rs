@@ -1879,10 +1879,13 @@ async fn handle_job(
                     };
                     if let Err(e) = up {
                         // Dropping the handle leaves a Unix child running. On
-                        // Windows the Job Object ends it.
-                        #[cfg(unix)]
-                        let _ = proc
-                            .shutdown_graceful_to_hwnd(None, std::time::Duration::from_secs(2));
+                        // Windows the Job Object ends it. (`cfg!` and not an
+                        // attribute: with the call compiled out, Windows clippy
+                        // reads the block as a bare `?`.)
+                        if cfg!(unix) {
+                            let _ = proc
+                                .shutdown_graceful_to_hwnd(None, std::time::Duration::from_secs(2));
+                        }
                         return Err(e);
                     }
                     // PLAN 15.12.4 — a save-state resume leaves the guest's USB portal
