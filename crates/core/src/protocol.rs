@@ -44,10 +44,10 @@ pub enum Command {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    /// First event on every WS connection. Tells the phone the session id
-    /// it should attach as `X-Session-Id` on subsequent REST calls, and
-    /// which id to watch for in targeted events like `ProfileChanged` and
-    /// `TakenOver`.
+    /// First event on every WS connection. Tells the phone its session's
+    /// number, which targeted events like `ProfileChanged` and `TakenOver`
+    /// name. It is no credential: the server knows a caller by its pairing
+    /// cookie.
     ///
     /// `boot_id` is a u64 generated once at server startup. The phone
     /// remembers it across WS reconnects: a Welcome whose `boot_id`
@@ -56,9 +56,8 @@ pub enum Event {
     /// is unlocked, current screen, etc.) since the server has no
     /// record of any of it.
     ///
-    /// `token` is this session's secret. The phone sends it back as
-    /// `/ws?token=` to take the session's place on a new socket. Only
-    /// ever written to the session's own socket, never broadcast.
+    /// `token` is sent empty and read by nothing on the server. It stays on
+    /// the wire while the phone still reads it.
     Welcome {
         session_id: u64,
         boot_id: u64,

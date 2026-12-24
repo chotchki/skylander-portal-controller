@@ -12,14 +12,16 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use argon2::Argon2;
 use argon2::password_hash::{
-    PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
-    rand_core::{OsRng, RngCore},
+    PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng,
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Pool, Sqlite};
 use tokio::sync::{Mutex, Notify, RwLock};
+
+/// Which paired browser a session belongs to.
+pub use crate::pairing::DeviceId;
 
 /// Maximum number of profiles. SPEC Q20 — the family-size cap.
 pub const MAX_PROFILES: usize = 4;
@@ -184,9 +186,9 @@ impl Connection {
         self.0.notified().await
     }
 
-    fn replace(&mut self) {
+    fn hand_to(&mut self, next: &Connection) {
         // `notify_one` keeps the permit for a socket not yet listening.
-        std::mem::take(self).0.notify_one();
+        std::mem::replace(self, next.clone()).0.notify_one();
     }
 
     fn is(&self, other: &Connection) -> bool {
@@ -194,14 +196,8 @@ impl Connection {
     }
 }
 
-/// 128 random bits, hex.
-fn new_token() -> String {
-    let mut bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut bytes);
-    hex::encode(bytes)
-}
-
-/// Opaque per-connection id.
+/// A session's public number, for the ownership pips and for events meant for
+/// one phone. It is no credential: who is calling is the [`DeviceId`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionId(pub u64);
 
@@ -236,23 +232,37 @@ pub struct SessionState {
     /// picks up its pending schedule on reconnect without a fresh
     /// 20-min warmup.
     pub kaos_next_fire_at: Option<Instant>,
-    /// What a phone presents to take this session's place on a new socket.
-    pub token: String,
+    /// The browser whose seat this is. No two sessions share one.
+    pub device: DeviceId,
     /// The socket that holds the session now.
     pub connection: Connection,
 }
 
 impl SessionState {
-    fn new(profile_id: Option<String>, now: Instant) -> Self {
+    fn new(
+        device: DeviceId,
+        connection: &Connection,
+        profile_id: Option<String>,
+        now: Instant,
+    ) -> Self {
         Self {
             profile_id,
             created_at: now,
             ghosted_at: None,
             replay_buffer: VecDeque::new(),
             kaos_next_fire_at: None,
-            token: new_token(),
-            connection: Connection::default(),
+            device,
+            connection: connection.clone(),
         }
+    }
+
+    /// Makes `connection` the socket that holds the session, live again if it
+    /// was a ghost, and returns what the ghost had queued. The socket that
+    /// held it is told.
+    fn hand_to(&mut self, connection: &Connection) -> Vec<skylander_core::Event> {
+        self.ghosted_at = None;
+        self.connection.hand_to(connection);
+        self.replay_buffer.drain(..).collect()
     }
 
     /// True when this session has been ghosted (WS dropped, slots
@@ -267,6 +277,12 @@ impl SessionState {
 pub enum RegistrationOutcome {
     /// Session slot was free; registered without touching anyone else.
     Admitted(SessionId),
+    /// The device already had a seat (another socket of its own registered
+    /// first), and the new socket holds it now.
+    Resumed {
+        session: SessionId,
+        replay: Vec<skylander_core::Event>,
+    },
     /// Both slots were full and we evicted the oldest session to make room.
     /// The caller must send `Event::TakenOver` to `evicted` and remove its
     /// WS task. Updates the registry's cooldown clock.
@@ -319,21 +335,32 @@ impl SessionRegistry {
         SessionId(id)
     }
 
-    /// Admit a new WS connection, enforcing the 2-session FIFO cap and the
+    /// Give `device` a seat for `connection`, enforcing the 2-session FIFO cap and the
     /// forced-eviction cooldown. Test-only callers can drive the clock via
     /// [`Self::register_at`].
-    pub async fn register(&self) -> RegistrationOutcome {
-        self.register_at(Instant::now()).await
+    pub async fn register(&self, device: DeviceId, connection: &Connection) -> RegistrationOutcome {
+        self.register_at(device, connection, Instant::now()).await
     }
 
     /// Like [`Self::register`] but with a caller-supplied `now`. Used by
     /// tests to fast-forward the cooldown without real sleeping.
-    pub async fn register_at(&self, now: Instant) -> RegistrationOutcome {
+    pub async fn register_at(
+        &self,
+        device: DeviceId,
+        connection: &Connection,
+        now: Instant,
+    ) -> RegistrationOutcome {
         let mut sessions = self.sessions.write().await;
+        if let Some((sid, s)) = sessions.iter_mut().find(|(_, s)| s.device == device) {
+            return RegistrationOutcome::Resumed {
+                session: *sid,
+                replay: s.hand_to(connection),
+            };
+        }
         if sessions.len() < MAX_SESSIONS {
             let sid = self.mint();
             let pending = self.pending_unlock.write().await.take();
-            sessions.insert(sid, SessionState::new(pending, now));
+            sessions.insert(sid, SessionState::new(device, connection, pending, now));
             return RegistrationOutcome::Admitted(sid);
         }
 
@@ -365,7 +392,7 @@ impl SessionRegistry {
             .flatten();
         let sid = self.mint();
         let pending = self.pending_unlock.write().await.take();
-        sessions.insert(sid, SessionState::new(pending, now));
+        sessions.insert(sid, SessionState::new(device, connection, pending, now));
         drop(sessions);
         *self.last_forced_evict_at.write().await = Some(now);
         RegistrationOutcome::AdmittedByEvicting {
@@ -400,20 +427,29 @@ impl SessionRegistry {
         }
     }
 
-    /// Give the session `token` belongs to to a new socket, ghost or not: a
-    /// phone that slept can be back before anything noticed its old socket was
-    /// gone. The id, profile and place in the FIFO stay, and the old socket is
-    /// told it was replaced. Also returns what a ghost had queued.
+    /// Give `device` its own seat back on a new socket, ghost or not: a phone
+    /// that slept can be back before anything noticed its old socket was gone.
+    /// The id, profile and place in the FIFO stay, and the old socket is told
+    /// it was replaced. Also returns what a ghost had queued.
     pub async fn take_over(
         &self,
-        token: &str,
-    ) -> Option<(SessionId, Vec<skylander_core::Event>, Connection)> {
+        device: DeviceId,
+        connection: &Connection,
+    ) -> Option<(SessionId, Vec<skylander_core::Event>)> {
         let mut map = self.sessions.write().await;
-        let (sid, s) = map.iter_mut().find(|(_, s)| s.token == token)?;
-        s.ghosted_at = None;
-        s.connection.replace();
-        let replay = s.replay_buffer.drain(..).collect();
-        Some((*sid, replay, s.connection.clone()))
+        let (sid, s) = map.iter_mut().find(|(_, s)| s.device == device)?;
+        Some((*sid, s.hand_to(connection)))
+    }
+
+    /// The seat `device` holds with a socket on it. A ghost's is not one: a
+    /// phone with no socket is nobody's caller until it is back.
+    pub async fn seat_of(&self, device: DeviceId) -> Option<SessionId> {
+        self.sessions
+            .read()
+            .await
+            .iter()
+            .find(|(_, s)| s.device == device && !s.is_ghost())
+            .map(|(sid, _)| *sid)
     }
 
     /// A socket is finished with its session: ghost it if it holds a profile,
@@ -520,11 +556,12 @@ impl SessionRegistry {
     /// Adopt a ghost session for the reconnecting phone (PLAN 8.1.3).
     /// Atomically: find the *oldest* ghost whose `profile_id` matches,
     /// clear its `ghosted_at` (back to live), drain its replay buffer,
-    /// and return both. The same `SessionId` is preserved so any
-    /// `X-Session-Id` headers + `placed_by` slot attribution from the
-    /// pre-disconnect window keep working without re-issuing.
+    /// and return both. The same `SessionId` is preserved so the `placed_by`
+    /// slot attribution from the pre-disconnect window keeps working. The seat
+    /// becomes `device`'s: knowing a profile id doesn't prove this is the phone
+    /// that left, so the one that did can no longer take it.
     ///
-    /// Returns `None` if no ghost matches; the WS handler should then
+    /// Returns `None` if no ghost matches or `device` has a seat already; the WS handler should then
     /// fall through to the normal `register()` path. Concurrent
     /// claims for the same profile are serialised by the registry's
     /// write lock — first writer wins, second sees `None`.
@@ -536,21 +573,22 @@ impl SessionRegistry {
     /// adopting; the others time-out via the normal sweep.
     pub async fn claim_ghost(
         &self,
+        device: DeviceId,
+        connection: &Connection,
         profile_id: &str,
     ) -> Option<(SessionId, Vec<skylander_core::Event>)> {
         let mut map = self.sessions.write().await;
+        if map.values().any(|s| s.device == device) {
+            return None;
+        }
         let sid = map
             .iter()
             .filter(|(_, s)| s.is_ghost() && s.profile_id.as_deref() == Some(profile_id))
             .min_by_key(|(_, s)| s.ghosted_at.expect("is_ghost guarantees Some"))
             .map(|(sid, _)| *sid)?;
         let s = map.get_mut(&sid).expect("just located");
-        s.ghosted_at = None;
-        // Knowing the profile doesn't prove this is the phone that left, so the
-        // old token stops working.
-        s.token = new_token();
-        s.connection = Connection::default();
-        let replay: Vec<_> = s.replay_buffer.drain(..).collect();
+        s.device = device;
+        let replay = s.hand_to(connection);
         Some((sid, replay))
     }
 
@@ -1061,6 +1099,7 @@ mod tests {
         match outcome {
             RegistrationOutcome::Admitted(s) => *s,
             RegistrationOutcome::AdmittedByEvicting { session, .. } => *session,
+            RegistrationOutcome::Resumed { session, .. } => *session,
             RegistrationOutcome::RejectedByCooldown { .. } => {
                 panic!("expected admission, got RejectedByCooldown")
             }
@@ -1070,8 +1109,12 @@ mod tests {
     #[tokio::test]
     async fn registry_admits_up_to_two_without_eviction() {
         let reg = SessionRegistry::default();
-        let a = sid(&reg.register().await);
-        let b = sid(&reg.register().await);
+        let a = sid(&reg
+            .register(DeviceId::random(), &Connection::default())
+            .await);
+        let b = sid(&reg
+            .register(DeviceId::random(), &Connection::default())
+            .await);
         assert_ne!(a, b);
         let ids = reg.all_ids().await;
         assert_eq!(ids.len(), 2);
@@ -1081,11 +1124,23 @@ mod tests {
     async fn registry_third_connection_evicts_oldest() {
         let reg = SessionRegistry::default();
         let base = Instant::now();
-        let a = sid(&reg.register_at(base).await);
-        let b = sid(&reg.register_at(base + Duration::from_secs(1)).await);
+        let a = sid(&reg
+            .register_at(DeviceId::random(), &Connection::default(), base)
+            .await);
+        let b = sid(&reg
+            .register_at(
+                DeviceId::random(),
+                &Connection::default(),
+                base + Duration::from_secs(1),
+            )
+            .await);
 
         let outcome = reg
-            .register_at(base + Duration::from_secs(FORCED_EVICT_COOLDOWN.as_secs() + 2))
+            .register_at(
+                DeviceId::random(),
+                &Connection::default(),
+                base + Duration::from_secs(FORCED_EVICT_COOLDOWN.as_secs() + 2),
+            )
             .await;
         match outcome {
             RegistrationOutcome::AdmittedByEvicting {
@@ -1113,13 +1168,33 @@ mod tests {
     async fn registry_forced_eviction_triggers_cooldown() {
         let reg = SessionRegistry::default();
         let base = Instant::now();
-        let _a = sid(&reg.register_at(base).await);
-        let _b = sid(&reg.register_at(base + Duration::from_secs(1)).await);
+        let _a = sid(&reg
+            .register_at(DeviceId::random(), &Connection::default(), base)
+            .await);
+        let _b = sid(&reg
+            .register_at(
+                DeviceId::random(),
+                &Connection::default(),
+                base + Duration::from_secs(1),
+            )
+            .await);
         // Third — evicts a.
-        let _c = sid(&reg.register_at(base + Duration::from_secs(2)).await);
+        let _c = sid(&reg
+            .register_at(
+                DeviceId::random(),
+                &Connection::default(),
+                base + Duration::from_secs(2),
+            )
+            .await);
 
         // Fourth immediately after: still 2 seats, and within cooldown → reject.
-        let outcome = reg.register_at(base + Duration::from_secs(3)).await;
+        let outcome = reg
+            .register_at(
+                DeviceId::random(),
+                &Connection::default(),
+                base + Duration::from_secs(3),
+            )
+            .await;
         match outcome {
             RegistrationOutcome::RejectedByCooldown { retry_after } => {
                 assert!(retry_after.as_secs() > 50 && retry_after.as_secs() <= 60);
@@ -1129,7 +1204,11 @@ mod tests {
 
         // After the cooldown elapses, a fresh forced evict succeeds.
         let outcome = reg
-            .register_at(base + Duration::from_secs(2 + FORCED_EVICT_COOLDOWN.as_secs() + 1))
+            .register_at(
+                DeviceId::random(),
+                &Connection::default(),
+                base + Duration::from_secs(2 + FORCED_EVICT_COOLDOWN.as_secs() + 1),
+            )
             .await;
         assert!(matches!(
             outcome,
@@ -1141,19 +1220,37 @@ mod tests {
     async fn registry_polite_disconnect_frees_seat_without_cooldown() {
         let reg = SessionRegistry::default();
         let base = Instant::now();
-        let a = sid(&reg.register_at(base).await);
-        let _b = sid(&reg.register_at(base + Duration::from_secs(1)).await);
+        let a = sid(&reg
+            .register_at(DeviceId::random(), &Connection::default(), base)
+            .await);
+        let _b = sid(&reg
+            .register_at(
+                DeviceId::random(),
+                &Connection::default(),
+                base + Duration::from_secs(1),
+            )
+            .await);
         reg.remove(a).await;
 
-        let outcome = reg.register_at(base + Duration::from_secs(2)).await;
+        let outcome = reg
+            .register_at(
+                DeviceId::random(),
+                &Connection::default(),
+                base + Duration::from_secs(2),
+            )
+            .await;
         assert!(matches!(outcome, RegistrationOutcome::Admitted(_)));
     }
 
     #[tokio::test]
     async fn registry_set_profile_is_scoped_to_one_session() {
         let reg = SessionRegistry::default();
-        let a = sid(&reg.register().await);
-        let b = sid(&reg.register().await);
+        let a = sid(&reg
+            .register(DeviceId::random(), &Connection::default())
+            .await);
+        let b = sid(&reg
+            .register(DeviceId::random(), &Connection::default())
+            .await);
         reg.set_profile(a, Some("alpha".into())).await;
         assert_eq!(reg.profile_of(a).await.as_deref(), Some("alpha"));
         assert_eq!(reg.profile_of(b).await, None);
@@ -1165,8 +1262,12 @@ mod tests {
     async fn registry_pending_unlock_applies_to_next_session_only() {
         let reg = SessionRegistry::default();
         reg.set_pending_unlock(Some("alpha".into())).await;
-        let a = sid(&reg.register().await);
-        let b = sid(&reg.register().await);
+        let a = sid(&reg
+            .register(DeviceId::random(), &Connection::default())
+            .await);
+        let b = sid(&reg
+            .register(DeviceId::random(), &Connection::default())
+            .await);
         assert_eq!(reg.profile_of(a).await.as_deref(), Some("alpha"));
         assert_eq!(reg.profile_of(b).await, None);
     }

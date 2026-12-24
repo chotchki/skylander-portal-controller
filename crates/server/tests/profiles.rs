@@ -9,8 +9,8 @@
 use std::time::{Duration, Instant};
 
 use skylander_server::profiles::{
-    GHOST_TIMEOUT, LOCKOUT_DURATION, LockoutCheck, ProfileStore, REPLAY_BUFFER_LIMIT,
-    RegistrationOutcome, SessionRegistry,
+    Connection, DeviceId, GHOST_TIMEOUT, LOCKOUT_DURATION, LockoutCheck, ProfileStore,
+    REPLAY_BUFFER_LIMIT, RegistrationOutcome, SessionId, SessionRegistry,
 };
 
 #[tokio::test]
@@ -204,7 +204,10 @@ async fn display_mode_persistence_roundtrip_and_overwrite() {
 async fn ghost_keeps_session_in_registry_and_returns_profile() {
     let reg = SessionRegistry::default();
     let t0 = Instant::now();
-    let sid = match reg.register_at(t0).await {
+    let sid = match reg
+        .register_at(DeviceId::random(), &Connection::default(), t0)
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("expected Admitted, got {other:?}"),
     };
@@ -226,7 +229,6 @@ async fn ghost_keeps_session_in_registry_and_returns_profile() {
 #[tokio::test]
 async fn ghost_unknown_session_is_noop() {
     let reg = SessionRegistry::default();
-    use skylander_server::profiles::SessionId;
     let returned = reg.ghost(SessionId(99_999), Instant::now()).await;
     assert_eq!(returned, None);
     assert!(reg.all_ids().await.is_empty());
@@ -241,14 +243,24 @@ async fn expire_ghosts_older_than_returns_only_stale_ghosts() {
     let t0 = Instant::now();
 
     // Live session (never ghosted).
-    let live = match reg.register_at(t0).await {
+    let live = match reg
+        .register_at(DeviceId::random(), &Connection::default(), t0)
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("expected Admitted, got {other:?}"),
     };
     reg.set_profile(live, Some("live-alice".into())).await;
 
     // Recent ghost (within timeout).
-    let recent = match reg.register_at(t0 + Duration::from_secs(1)).await {
+    let recent = match reg
+        .register_at(
+            DeviceId::random(),
+            &Connection::default(),
+            t0 + Duration::from_secs(1),
+        )
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("expected Admitted, got {other:?}"),
     };
@@ -286,14 +298,24 @@ async fn replay_buffer_collects_events_for_matching_ghost_only() {
     let t0 = Instant::now();
 
     // Live session, profile alice — should NOT receive replays.
-    let live = match reg.register_at(t0).await {
+    let live = match reg
+        .register_at(DeviceId::random(), &Connection::default(), t0)
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("{other:?}"),
     };
     reg.set_profile(live, Some("alice".into())).await;
 
     // Ghost session, profile bob.
-    let ghost_bob = match reg.register_at(t0 + Duration::from_secs(1)).await {
+    let ghost_bob = match reg
+        .register_at(
+            DeviceId::random(),
+            &Connection::default(),
+            t0 + Duration::from_secs(1),
+        )
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("{other:?}"),
     };
@@ -345,7 +367,10 @@ async fn replay_buffer_drops_oldest_on_overflow() {
 
     let reg = SessionRegistry::default();
     let t0 = Instant::now();
-    let sid = match reg.register_at(t0).await {
+    let sid = match reg
+        .register_at(DeviceId::random(), &Connection::default(), t0)
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("{other:?}"),
     };
@@ -386,7 +411,10 @@ async fn claim_ghost_un_ghosts_session_and_drains_replay() {
     let reg = SessionRegistry::default();
     let t0 = Instant::now();
 
-    let sid = match reg.register_at(t0).await {
+    let sid = match reg
+        .register_at(DeviceId::random(), &Connection::default(), t0)
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("{other:?}"),
     };
@@ -403,7 +431,10 @@ async fn claim_ghost_un_ghosts_session_and_drains_replay() {
 
     // Claim — same SessionId returned, buffer drained in order, ghost
     // flag cleared.
-    let (claimed, replay) = reg.claim_ghost("alice").await.expect("ghost matched");
+    let (claimed, replay) = reg
+        .claim_ghost(DeviceId::random(), &Connection::default(), "alice")
+        .await
+        .expect("ghost matched");
     assert_eq!(claimed, sid, "session id preserved across reconnect");
     assert_eq!(replay.len(), 3);
     let messages: Vec<_> = replay
@@ -420,7 +451,11 @@ async fn claim_ghost_un_ghosts_session_and_drains_replay() {
     assert!(!s.is_ghost(), "ghosted_at cleared by claim");
 
     // No remaining ghost for that profile.
-    assert!(reg.claim_ghost("alice").await.is_none());
+    assert!(
+        reg.claim_ghost(DeviceId::random(), &Connection::default(), "alice")
+            .await
+            .is_none()
+    );
 }
 
 /// Claim with no matching ghost returns `None` so the WS handler can
@@ -430,25 +465,47 @@ async fn claim_ghost_returns_none_when_no_match() {
     let reg = SessionRegistry::default();
 
     // No sessions at all.
-    assert!(reg.claim_ghost("anyone").await.is_none());
+    assert!(
+        reg.claim_ghost(DeviceId::random(), &Connection::default(), "anyone")
+            .await
+            .is_none()
+    );
 
     // Live session exists for alice but isn't ghosted — no claim.
     let t0 = Instant::now();
-    let live = match reg.register_at(t0).await {
+    let live = match reg
+        .register_at(DeviceId::random(), &Connection::default(), t0)
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("{other:?}"),
     };
     reg.set_profile(live, Some("alice".into())).await;
-    assert!(reg.claim_ghost("alice").await.is_none());
+    assert!(
+        reg.claim_ghost(DeviceId::random(), &Connection::default(), "alice")
+            .await
+            .is_none()
+    );
 
     // Ghost exists for bob, not alice — wrong-profile claim still None.
-    let bob = match reg.register_at(t0 + Duration::from_secs(1)).await {
+    let bob = match reg
+        .register_at(
+            DeviceId::random(),
+            &Connection::default(),
+            t0 + Duration::from_secs(1),
+        )
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("{other:?}"),
     };
     reg.set_profile(bob, Some("bob".into())).await;
     reg.ghost(bob, t0 + Duration::from_secs(2)).await;
-    assert!(reg.claim_ghost("alice").await.is_none());
+    assert!(
+        reg.claim_ghost(DeviceId::random(), &Connection::default(), "alice")
+            .await
+            .is_none()
+    );
 }
 
 /// When two ghosts exist for the same profile (rare — same profile
@@ -460,14 +517,24 @@ async fn claim_ghost_picks_oldest_when_multiple_match() {
     let reg = SessionRegistry::default();
     let t0 = Instant::now();
 
-    let older = match reg.register_at(t0).await {
+    let older = match reg
+        .register_at(DeviceId::random(), &Connection::default(), t0)
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("{other:?}"),
     };
     reg.set_profile(older, Some("alice".into())).await;
     reg.ghost(older, t0 + Duration::from_secs(1)).await;
 
-    let newer = match reg.register_at(t0 + Duration::from_secs(2)).await {
+    let newer = match reg
+        .register_at(
+            DeviceId::random(),
+            &Connection::default(),
+            t0 + Duration::from_secs(2),
+        )
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("{other:?}"),
     };
@@ -475,17 +542,24 @@ async fn claim_ghost_picks_oldest_when_multiple_match() {
     reg.ghost(newer, t0 + Duration::from_secs(3)).await;
 
     let (claimed, _) = reg
-        .claim_ghost("alice")
+        .claim_ghost(DeviceId::random(), &Connection::default(), "alice")
         .await
         .expect("at least one matches");
     assert_eq!(claimed, older);
 
     // Second claim hits the newer ghost.
-    let (claimed_again, _) = reg.claim_ghost("alice").await.expect("newer still ghosted");
+    let (claimed_again, _) = reg
+        .claim_ghost(DeviceId::random(), &Connection::default(), "alice")
+        .await
+        .expect("newer still ghosted");
     assert_eq!(claimed_again, newer);
 
     // Third claim: nothing left.
-    assert!(reg.claim_ghost("alice").await.is_none());
+    assert!(
+        reg.claim_ghost(DeviceId::random(), &Connection::default(), "alice")
+            .await
+            .is_none()
+    );
 }
 
 /// End-to-end round-trip mirroring the WS handler's flow: a profile
@@ -505,7 +579,10 @@ async fn ghost_reclaim_full_roundtrip() {
     let t0 = Instant::now();
 
     // Phase 1 — phone connects, unlocks alice.
-    let initial_sid = match reg.register_at(t0).await {
+    let initial_sid = match reg
+        .register_at(DeviceId::random(), &Connection::default(), t0)
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("expected Admitted, got {other:?}"),
     };
@@ -556,7 +633,7 @@ async fn ghost_reclaim_full_roundtrip() {
     // adopts the ghost atomically, returning the same SessionId
     // and the drained events in arrival order.
     let (reclaimed_sid, replay) = reg
-        .claim_ghost("alice")
+        .claim_ghost(DeviceId::random(), &Connection::default(), "alice")
         .await
         .expect("ghost matches profile");
     assert_eq!(
@@ -583,7 +660,9 @@ async fn ghost_reclaim_full_roundtrip() {
     assert!(!s.is_ghost(), "claim un-ghosts the session");
     assert_eq!(s.profile_id.as_deref(), Some("alice"));
     assert!(
-        reg.claim_ghost("alice").await.is_none(),
+        reg.claim_ghost(DeviceId::random(), &Connection::default(), "alice")
+            .await
+            .is_none(),
         "no remaining ghost for alice — second claim is a no-op",
     );
 }
@@ -599,14 +678,24 @@ async fn ghost_counts_toward_max_sessions_and_can_be_force_evicted() {
     let reg = SessionRegistry::default();
     let t0 = Instant::now();
 
-    let s1 = match reg.register_at(t0).await {
+    let s1 = match reg
+        .register_at(DeviceId::random(), &Connection::default(), t0)
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("expected Admitted, got {other:?}"),
     };
     reg.set_profile(s1, Some("alice".into())).await;
     reg.ghost(s1, t0).await;
 
-    let _s2 = match reg.register_at(t0 + Duration::from_secs(1)).await {
+    let _s2 = match reg
+        .register_at(
+            DeviceId::random(),
+            &Connection::default(),
+            t0 + Duration::from_secs(1),
+        )
+        .await
+    {
         RegistrationOutcome::Admitted(s) => s,
         other => panic!("expected Admitted (slot 2), got {other:?}"),
     };
@@ -616,7 +705,13 @@ async fn ghost_counts_toward_max_sessions_and_can_be_force_evicted() {
     // Since that seat was a ghost holding alice, the outcome must
     // surface alice's profile_id so the WS handler can clean up the
     // figures the ghost still has on the portal (PLAN 8.1.4).
-    let third_outcome = reg.register_at(t0 + Duration::from_secs(2)).await;
+    let third_outcome = reg
+        .register_at(
+            DeviceId::random(),
+            &Connection::default(),
+            t0 + Duration::from_secs(2),
+        )
+        .await;
     match third_outcome {
         RegistrationOutcome::AdmittedByEvicting {
             evicted,
@@ -641,14 +736,14 @@ async fn a_replaced_connection_is_told_and_cannot_release() {
     use futures_util::FutureExt;
 
     let reg = SessionRegistry::default();
-    let RegistrationOutcome::Admitted(sid) = reg.register().await else {
+    let device = DeviceId::random();
+    let (old, new) = (Connection::default(), Connection::default());
+    let RegistrationOutcome::Admitted(sid) = reg.register(device, &old).await else {
         panic!("a free seat");
     };
-    let session = reg.get(sid).await.expect("session");
-    let old = session.connection;
     assert!(old.replaced().now_or_never().is_none());
 
-    let (taken, _, new) = reg.take_over(&session.token).await.expect("token");
+    let (taken, _) = reg.take_over(device, &new).await.expect("its seat");
     assert_eq!(taken, sid);
     assert!(old.replaced().now_or_never().is_some());
     assert!(new.replaced().now_or_never().is_none());
@@ -658,4 +753,86 @@ async fn a_replaced_connection_is_told_and_cannot_release() {
     assert!(reg.get(sid).await.is_some());
     reg.release(sid, &new, std::time::Instant::now()).await;
     assert!(reg.get(sid).await.is_none());
+}
+
+/// A device has one seat: registering again takes it over, ghost or not, with
+/// what the ghost had queued, and costs nobody theirs.
+#[tokio::test]
+async fn a_device_that_registers_twice_keeps_one_seat() {
+    use futures_util::FutureExt;
+
+    let reg = SessionRegistry::default();
+    let device = DeviceId::random();
+    let t0 = Instant::now();
+    let first = Connection::default();
+    let RegistrationOutcome::Admitted(sid) = reg.register_at(device, &first, t0).await else {
+        panic!("a free seat");
+    };
+    reg.set_profile(sid, Some("alice".into())).await;
+    let other = reg
+        .register_at(DeviceId::random(), &Connection::default(), t0)
+        .await;
+    assert!(matches!(other, RegistrationOutcome::Admitted(_)));
+    reg.ghost(sid, t0).await;
+    let missed = skylander_core::Event::Error {
+        message: "missed".into(),
+    };
+    reg.push_replay_for_profile("alice", &missed).await;
+
+    let second = Connection::default();
+    let RegistrationOutcome::Resumed { session, replay } =
+        reg.register_at(device, &second, t0).await
+    else {
+        panic!("not its own seat");
+    };
+    assert_eq!(session, sid);
+    assert_eq!(replay.len(), 1);
+    assert!(first.replaced().now_or_never().is_some());
+    assert!(!reg.get(sid).await.expect("session").is_ghost());
+    assert_eq!(reg.all_ids().await.len(), 2);
+}
+
+/// A seat is what a device's requests act through only while a socket is on it.
+#[tokio::test]
+async fn only_a_live_seat_is_anybodys_caller() {
+    let reg = SessionRegistry::default();
+    let device = DeviceId::random();
+    assert_eq!(reg.seat_of(device).await, None);
+    let RegistrationOutcome::Admitted(sid) = reg.register(device, &Connection::default()).await
+    else {
+        panic!("a free seat");
+    };
+    assert_eq!(reg.seat_of(device).await, Some(sid));
+    assert_eq!(reg.seat_of(DeviceId::random()).await, None);
+    reg.ghost(sid, Instant::now()).await;
+    assert_eq!(reg.seat_of(device).await, None);
+}
+
+/// A ghost adopted on a profile id becomes the adopter's, and the phone that
+/// left it can't take it back. A device that has a seat adopts nothing.
+#[tokio::test]
+async fn an_adopted_ghost_changes_hands() {
+    let reg = SessionRegistry::default();
+    let (owner, claimer) = (DeviceId::random(), DeviceId::random());
+    let conn = Connection::default();
+    let RegistrationOutcome::Admitted(sid) = reg.register(owner, &conn).await else {
+        panic!("a free seat");
+    };
+    reg.set_profile(sid, Some("alice".into())).await;
+    reg.ghost(sid, Instant::now()).await;
+
+    let seated = DeviceId::random();
+    let RegistrationOutcome::Admitted(own) = reg.register(seated, &conn).await else {
+        panic!("a free seat");
+    };
+    assert!(reg.claim_ghost(seated, &conn, "alice").await.is_none());
+    reg.remove(own).await;
+
+    let (claimed, _) = reg
+        .claim_ghost(claimer, &conn, "alice")
+        .await
+        .expect("a ghost");
+    assert_eq!(claimed, sid);
+    assert_eq!(reg.seat_of(claimer).await, Some(sid));
+    assert!(reg.take_over(owner, &conn).await.is_none());
 }

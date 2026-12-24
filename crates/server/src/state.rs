@@ -921,8 +921,8 @@ pub enum DriverJob {
         path: PathBuf,
         /// Profile id of the session that initiated this load. Threaded
         /// through into `SlotState::Loaded.placed_by` so both phones can
-        /// render an ownership indicator. `None` if the caller wasn't
-        /// authenticated (pre-3.10d REST calls without X-Session-Id).
+        /// render an ownership indicator. `None` if the caller had no profile
+        /// unlocked on a live seat.
         placed_by: Option<String>,
         /// Canonical display name from the pack index. Authoritative — the
         /// driver's own read (file-stem for the mock, UIA ValueValue for

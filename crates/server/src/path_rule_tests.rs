@@ -15,10 +15,10 @@ use skylander_sky_parser::{BlankSerial, blank_figure};
 use tokio::sync::mpsc;
 use tower::ServiceExt;
 
-use super::test_requests::paired;
+use super::test_requests::{paired_as, sit};
 use super::*;
 use crate::library::Library;
-use crate::profiles::RegistrationOutcome;
+use crate::pairing::DeviceId;
 use crate::state::DriverJob;
 
 const ID: &str = "00000e-0805";
@@ -59,6 +59,8 @@ fn encoded(s: &str) -> String {
 pub(super) struct Room {
     pub(super) state: Arc<AppState>,
     pub(super) jobs: mpsc::Receiver<DriverJob>,
+    /// The phone that asks, and its seat.
+    device: DeviceId,
     session: SessionId,
     /// The session's own profile, and another real one.
     pub(super) mine: String,
@@ -128,9 +130,7 @@ impl Room {
             .await
             .unwrap();
         let state = Arc::new(state);
-        let RegistrationOutcome::Admitted(session) = state.sessions.register().await else {
-            panic!("no seat");
-        };
+        let (device, session) = sit(&state).await;
         state
             .sessions
             .set_profile(session, Some(mine.clone()))
@@ -138,6 +138,7 @@ impl Room {
         Self {
             state,
             jobs,
+            device,
             session,
             mine,
             theirs,
@@ -174,9 +175,8 @@ impl Room {
         headers: &[(&str, &str)],
         body: &str,
     ) -> (StatusCode, String) {
-        let mut request = paired(&self.state, method, uri)
-            .header("content-type", "application/json")
-            .header("x-session-id", self.session.0.to_string());
+        let mut request = paired_as(&self.state, self.device, method, uri)
+            .header("content-type", "application/json");
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
@@ -343,20 +343,66 @@ async fn a_swap_and_a_restore_for_no_profile_id_write_nothing() {
     }
 }
 
+// ---- A session number is no claim (BA.40) ----------------------------------
+
+/// The second player: a seat of its own with the other profile unlocked, and
+/// its session number, which the first player can guess.
+async fn second_player(room: &Room) -> (DeviceId, SessionId) {
+    let (device, sid) = sit(&room.state).await;
+    room.state
+        .sessions
+        .set_profile(sid, Some(room.theirs.clone()))
+        .await;
+    (device, sid)
+}
+
+/// The first player's phone, sending the second's session number for the
+/// second's profile.
+async fn naming_the_other(route: usize) {
+    let room = Room::new().await;
+    let (_, other) = second_player(&room).await;
+    let (method, last, body) = FIGURE_ROUTES[route];
+    let uri = format!("/api/profiles/{}/figures/{ID}/{last}", room.theirs);
+    let before = tree(room.tmp.path());
+    let request = paired_as(&room.state, room.device, method, &uri)
+        .header("content-type", "application/json")
+        .header("x-session-id", other.0.to_string());
+    let response = router(room.state.clone(), PathBuf::new())
+        .oneshot(request.body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN, "{last}");
+    assert_eq!(before, tree(room.tmp.path()), "{last}");
+}
+
+#[tokio::test]
+async fn another_phones_session_number_reads_nothing_of_its_profile() {
+    naming_the_other(0).await;
+}
+
+#[tokio::test]
+async fn another_phones_session_number_edits_nothing_of_its_profile() {
+    naming_the_other(1).await;
+}
+
+#[tokio::test]
+async fn another_phones_session_number_resets_nothing_of_its_profile() {
+    naming_the_other(2).await;
+}
+
 /// Nobody unpaired, and nobody holding another install's cookie, gets at a
 /// profile's figures, the read included.
 #[tokio::test]
 async fn an_unpaired_caller_reaches_no_profiles_files() {
     let room = Room::new().await;
-    let other = crate::pairing::test_cookie(&[9; 32], crate::pairing::DeviceId::random());
+    let other = crate::pairing::test_cookie(&[9; 32], DeviceId::random());
     for (method, last, body) in FIGURE_ROUTES {
         let uri = format!("/api/profiles/{}/figures/{ID}/{last}", room.mine);
         for cookie in [None, Some(other.as_str())] {
             let mut request = axum::http::Request::builder()
                 .method(method)
                 .uri(&uri)
-                .header("content-type", "application/json")
-                .header("x-session-id", room.session.0.to_string());
+                .header("content-type", "application/json");
             if let Some(cookie) = cookie {
                 request = request.header("cookie", cookie);
             }
@@ -378,8 +424,7 @@ async fn a_paired_edit_and_reset_are_taken() {
     let room = Room::new().await;
     for (method, last, body) in [FIGURE_ROUTES[1], FIGURE_ROUTES[2]] {
         let uri = format!("/api/profiles/{}/figures/{ID}/{last}", room.mine);
-        let mut request =
-            paired(&room.state, method, &uri).header("x-session-id", room.session.0.to_string());
+        let mut request = paired_as(&room.state, room.device, method, &uri);
         if !body.is_empty() {
             request = request.header("content-type", "application/json");
         }
@@ -388,6 +433,83 @@ async fn a_paired_edit_and_reset_are_taken() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED, "{last}");
+    }
+}
+
+/// Binding and unbinding a profile act on the caller's own seat, whatever
+/// number the request carries.
+#[tokio::test]
+async fn an_unlock_and_a_lock_touch_only_the_callers_own_seat() {
+    let room = Room::new().await;
+    let (their_phone, their_seat) = sit(&room.state).await;
+    let named = room.session.0.to_string();
+    let post = async |uri: String, body: &'static str| {
+        let request = paired_as(&room.state, their_phone, "POST", &uri)
+            .header("content-type", "application/json")
+            .header("x-session-id", &named);
+        let response = router(room.state.clone(), PathBuf::new())
+            .oneshot(request.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+    };
+    let held = async |sid| room.state.sessions.profile_of(sid).await;
+
+    post(
+        format!("/api/profiles/{}/unlock", room.theirs),
+        r#"{"pin":"2222"}"#,
+    )
+    .await;
+    assert_eq!(held(their_seat).await.as_ref(), Some(&room.theirs));
+    assert_eq!(held(room.session).await.as_ref(), Some(&room.mine));
+
+    post(format!("/api/profiles/{}/lock", room.mine), "").await;
+    assert_eq!(held(their_seat).await, None);
+    assert_eq!(held(room.session).await.as_ref(), Some(&room.mine));
+}
+
+/// A paired phone with no socket on a seat (the harness's own client, or a
+/// phone whose seat is a ghost) is a locked session to every route, and keeps
+/// the answers an unknown session got.
+#[tokio::test]
+async fn a_phone_with_no_live_seat_acts_for_no_profile() {
+    for ghost in [false, true] {
+        let mut room = Room::new().await;
+        if ghost {
+            room.state
+                .sessions
+                .ghost(room.session, std::time::Instant::now())
+                .await;
+        } else {
+            room.device = DeviceId::random();
+        }
+        for route in 0..3 {
+            refused_everywhere(&room, route, std::slice::from_ref(&room.mine)).await;
+        }
+        let body = format!(r#"{{"figure_id":"{ID}"}}"#);
+        let (status, _) = room
+            .send("POST", "/api/portal/slot/1/reset", &[], &body)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{ghost}");
+        // A load goes ahead as nobody's, from the locked folder.
+        let (status, said) = room
+            .send("POST", "/api/portal/slot/1/load", &[], &body)
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{ghost}: {said}");
+        let Ok(DriverJob::LoadFigure {
+            placed_by, path, ..
+        }) = room.jobs.try_recv()
+        else {
+            panic!("no load: {ghost}");
+        };
+        assert_eq!(placed_by, None, "{ghost}");
+        assert!(path.starts_with(room.working().join("_locked")), "{path:?}");
+        // The PIN is judged and nothing is bound.
+        let unlock = format!("/api/profiles/{}/unlock", room.theirs);
+        let (status, _) = room.send("POST", &unlock, &[], r#"{"pin":"2222"}"#).await;
+        assert_eq!(status, StatusCode::OK, "{ghost}");
+        let held = room.state.sessions.profile_of(room.session).await;
+        assert_eq!(held.as_ref(), Some(&room.mine), "{ghost}");
     }
 }
 

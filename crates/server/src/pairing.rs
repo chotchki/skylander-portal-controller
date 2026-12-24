@@ -25,10 +25,10 @@ const VALUE_LEN: usize = ID_HEX + 1 + MAC_HEX;
 /// One paired browser. Not printable: it is the half of a cookie that is secret
 /// to that browser.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct DeviceId([u8; 16]);
+pub struct DeviceId([u8; 16]);
 
 impl DeviceId {
-    pub(crate) fn random() -> Self {
+    pub fn random() -> Self {
         let mut id = [0u8; 16];
         OsRng.fill_bytes(&mut id);
         Self(id)
