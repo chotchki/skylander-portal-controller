@@ -44,18 +44,34 @@ enum Now {
     Unknown,
 }
 
+/// A process as the system describes it: when it started, and whether it has
+/// ended and is only waiting to be reaped.
+struct Info {
+    start: (u64, u64),
+    zombie: bool,
+}
+
 #[cfg(target_os = "macos")]
-fn started(pid: libc::pid_t) -> Option<(u64, u64)> {
+fn info(pid: libc::pid_t) -> Option<Info> {
     // SAFETY: a zeroed `proc_bsdinfo` is plain integers, and the call writes no
     // more than the size it is given.
     let (info, read) = unsafe {
         let mut info: libc::proc_bsdinfo = std::mem::zeroed();
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-        let read = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size);
+        // The 1 has it describe a zombie too, which would otherwise look like
+        // a process that can't be read.
+        let read = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, (&raw mut info).cast(), size);
         (info, read == size)
     };
-    (read && info.pbi_status != libc::SZOMB)
-        .then_some((info.pbi_start_tvsec, info.pbi_start_tvusec))
+    read.then_some(Info {
+        start: (info.pbi_start_tvsec, info.pbi_start_tvusec),
+        zombie: info.pbi_status == libc::SZOMB,
+    })
+}
+
+/// The start of the process `pid`, if it is running and can be read.
+fn started(pid: libc::pid_t) -> Option<(u64, u64)> {
+    info(pid).filter(|i| !i.zombie).map(|i| i.start)
 }
 
 #[cfg(target_os = "macos")]
@@ -68,7 +84,7 @@ fn executable(pid: libc::pid_t) -> Option<PathBuf> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn started(_pid: libc::pid_t) -> Option<(u64, u64)> {
+fn info(_pid: libc::pid_t) -> Option<Info> {
     None
 }
 
@@ -85,9 +101,9 @@ fn exists(pid: libc::pid_t) -> bool {
 }
 
 fn now(recorded: Identity) -> Now {
-    match started(recorded.pid) {
-        Some(start) if start == recorded.start => Now::Same,
-        Some(_) => Now::Gone,
+    match info(recorded.pid) {
+        Some(i) if i.zombie || i.start != recorded.start => Now::Gone,
+        Some(_) => Now::Same,
         None if exists(recorded.pid) => Now::Unknown,
         None => Now::Gone,
     }
@@ -420,6 +436,38 @@ mod tests {
         };
         up.look(&record.encode());
         assert!(up.ended());
+    }
+
+    /// A killed launcher whose parent hasn't looked yet is gone all the same.
+    #[test]
+    fn a_launcher_that_is_a_zombie_doesnt_keep_its_emulator() {
+        let mut up = StandIn::start();
+        let mut launcher = Command::new("/bin/sleep").arg("300").spawn().unwrap();
+        let pid = launcher.id() as libc::pid_t;
+        let mut record = up.record();
+        record.owner = Identity {
+            pid,
+            start: started(pid).expect("its start"),
+        };
+        launcher.kill().unwrap();
+        // Dead and not reaped: wait for the first without doing the second.
+        // SAFETY: a zeroed siginfo_t is a valid one to be written over.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            assert_eq!(
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT
+                ),
+                0
+            );
+        }
+        assert_eq!(now(record.owner), Now::Gone);
+        up.look(&record.encode());
+        assert!(up.ended());
+        launcher.wait().unwrap();
     }
 
     /// launchd's start can't be read by a user, like any process of another's.
