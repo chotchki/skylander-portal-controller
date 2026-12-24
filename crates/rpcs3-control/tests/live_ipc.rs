@@ -24,11 +24,15 @@
 
 use std::path::PathBuf;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use skylander_core::{SlotIndex, SlotState};
 use skylander_rpcs3_control::PortalDriver;
 use skylander_rpcs3_control::ipc::IpcPortalDriver;
+
+/// No new frame for this long is a hung game: the server's own limit
+/// (`FREEZE_AFTER` in `state.rs`).
+const FRAME_STALL: Duration = Duration::from_secs(8);
 
 fn occupied_count(slots: &[SlotState]) -> usize {
     slots
@@ -53,17 +57,29 @@ fn patched_rpcs3_ipc_load_clear_state() {
         return;
     }
 
-    // STATE / heartbeat liveness signal (replaces log-scraping): sample twice and
-    // assert the frame counter is monotonic. While a game renders it climbs ~60/s.
+    // STATE / heartbeat liveness signal (replaces log-scraping): the frame counter
+    // is monotonic and climbs, ~60/s once a game renders. On an empty shader cache a
+    // healthy game goes a second or two between frames (AY.5), so wait for the next.
     let s1 = driver.read_state().expect("read_state #1");
     eprintln!(
         "state#1: status={} frames={} progr={}/{} seg={}/{}",
         s1.status, s1.frames, s1.progr_done, s1.progr_total, s1.seg_done, s1.seg_total
     );
     assert!(!s1.status.is_empty(), "STATE must report a status");
-    sleep(Duration::from_millis(1100));
-    let s2 = driver.read_state().expect("read_state #2");
-    eprintln!("state#2: status={} frames={}", s2.status, s2.frames);
+    let asked = Instant::now();
+    let s2 = loop {
+        sleep(Duration::from_millis(100));
+        let s = driver.read_state().expect("read_state #2");
+        if s.frames != s1.frames || asked.elapsed() > FRAME_STALL {
+            break s;
+        }
+    };
+    eprintln!(
+        "state#2: status={} frames={} after {:.1?}",
+        s2.status,
+        s2.frames,
+        asked.elapsed()
+    );
     assert!(
         s2.frames >= s1.frames,
         "frame counter must be monotonic ({} -> {})",

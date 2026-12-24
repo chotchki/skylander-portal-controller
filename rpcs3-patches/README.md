@@ -396,8 +396,8 @@ Each as: what you see / why / what to do.
   in `JITLLVM.cpp`). / The env block is a COPY of upstream's and rots. / Step 8;
   the guard step now fails in seconds (run by hand at this bump, it failed on the
   three stale pins).
-- **`git am` says "does not apply" on P8**, or the re-export has nine patches. /
-  One upstream file is CRLF. / Use the apply script, export from the
+- **`git am` says "does not apply" on P8**, or the re-export has one patch
+  too many. / One upstream file is CRLF. / Use the apply script, export from the
   normalization commit ([below](#the-crlf-base-commit)).
 - **A push during the gated build kills it.** / The workflow's `concurrency`
   cancels in-progress runs, and any push touching its paths (ANYTHING under
