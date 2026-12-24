@@ -2436,6 +2436,8 @@ async fn delete_profile(
     }
 }
 
+/// A wrong PIN and a lockout are `403`: `401` is [`gate`]'s alone, and the
+/// phone reads it as "not paired" (OpenSpec BC.32).
 async fn unlock_profile(
     State(state): State<Arc<AppState>>,
     AxumPath(id): AxumPath<String>,
@@ -2447,7 +2449,7 @@ async fn unlock_profile(
         LockoutCheck::LockedOut { retry_after } => {
             let secs = retry_after.as_secs_f32().ceil() as u64;
             return axum::response::Response::builder()
-                .status(StatusCode::UNAUTHORIZED)
+                .status(StatusCode::FORBIDDEN)
                 .header("Retry-After", secs.max(1).to_string())
                 .body(axum::body::Body::from(format!(
                     "locked out; retry in {secs}s"
@@ -2466,7 +2468,7 @@ async fn unlock_profile(
         let triggered = state.profiles.lockouts.record_failure(&id, now).await;
         if triggered {
             return axum::response::Response::builder()
-                .status(StatusCode::UNAUTHORIZED)
+                .status(StatusCode::FORBIDDEN)
                 .header(
                     "Retry-After",
                     crate::profiles::LOCKOUT_DURATION.as_secs().to_string(),
@@ -2474,7 +2476,7 @@ async fn unlock_profile(
                 .body(axum::body::Body::from("too many attempts; locked out"))
                 .unwrap();
         }
-        return (StatusCode::UNAUTHORIZED, "wrong pin").into_response();
+        return (StatusCode::FORBIDDEN, "wrong pin").into_response();
     }
 
     state.profiles.lockouts.record_success(&id).await;

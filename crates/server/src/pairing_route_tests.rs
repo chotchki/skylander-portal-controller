@@ -620,3 +620,44 @@ async fn the_invite_picture_is_for_paired_phones() {
         Some("private, max-age=3600")
     );
 }
+
+/// `401` means "not paired" to the phone, which drops to the pairing screen on
+/// one (OpenSpec BC.32): a paired phone's wrong PIN and its lockout are `403`,
+/// and nothing but the gate answers `401`.
+#[tokio::test]
+async fn a_wrong_pin_is_not_a_401() {
+    let state = app_state().await;
+    let profile = state
+        .profiles
+        .create("Ash", "1111", "#ff0000")
+        .await
+        .unwrap();
+    let cookie = test_cookie(&state.hmac_key, DeviceId::random());
+    let unlock = async |pin: &str| {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/profiles/{profile}/unlock"))
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(format!(r#"{{"pin":"{pin}"}}"#)))
+            .unwrap();
+        let response = router(state.clone(), PathBuf::new())
+            .oneshot(request)
+            .await
+            .unwrap();
+        response.status()
+    };
+    // Past the strikes that lock the profile, then the right PIN while locked.
+    for _ in 0..=crate::profiles::LOCKOUT_STRIKES {
+        assert_eq!(unlock("9999").await, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(unlock("1111").await, StatusCode::FORBIDDEN);
+
+    let source = include_str!("http.rs");
+    let shipped = source.split("#[cfg(test)]").next().expect("a first part");
+    assert_eq!(
+        shipped.matches("StatusCode::UNAUTHORIZED").count(),
+        1,
+        "the gate's"
+    );
+}
