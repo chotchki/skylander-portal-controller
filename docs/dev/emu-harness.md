@@ -196,9 +196,9 @@ chotchki's real RPCS3 folders (`~/Library/Application Support/rpcs3`, `~/Library
 `boot --scale 200 --anisotropy 16`, or the same two in a script's `Boot`. They become `Resolution Scale` (percent, 25 to 800) and `Anisotropic Filter Override` in the config's `Video` section. RPCS3 takes any anisotropy from 0 to 16 but acts only on 1, 2, 4, 6, 8, 10, 12 and 16 (0 is the game's own), so the harness refuses the rest. `RPCS3.log` prints the config a run really had; the home's file isn't rewritten by RPCS3.
 
 - A `screenshot` is the scaled picture: 1280x720 at 100, 2560x1440 at 200, 5120x2880 at 400. The size alone says nothing about sharpness, so look at an edge of the 3D scene.
-- **To compare settings, boot ONE state at each** and shoot it at flip 2. Two boots of one setting were identical there on the title and two chapter 1 scenes and 37 pixels apart on a third. A state made at 100 loaded at 200, 300 and 400. Fresh boots don't compare: the same flip of two boots at 100 was 0.062 apart by FLIP, more than some settings are.
+- **To compare settings, boot ONE state at each** and shoot it at flip 2, not later: at flip 33 two boots of one setting were up to 0.020 apart. Two boots of one setting were identical there on the title and two chapter 1 scenes and 37 pixels apart on a third. A state made at 100 loaded at 200, 300 and 400. Fresh boots don't compare: the same flip of two boots at 100 was 0.062 apart by FLIP, more than some settings are.
 - `compare` refuses pictures of different sizes. Enlarge the smaller or average the larger down first, outside the tree.
-- **Before timing anything, check the GPU as well as the load.** Another lane's hidden e2e held the GPU near 96% at a load of 5, and a scene that runs at 60 read 53. `ioreg -r -c IOAccelerator` prints `Device Utilization %`. RPCS3 stops at 60 flips a second here, so a 60 doesn't say how much is left.
+- **Before timing anything, check the GPU as well as the load.** Another lane's hidden e2e held the GPU near 96% at a load of 5. Log each second, too: the game sometimes stops for a second or more with the GPU idle, and a scene that runs at 60 then reads 53 to 59 (openspec BD.34). `ioreg -r -c IOAccelerator` prints `Device Utilization %`. RPCS3 stops at 60 flips a second here, so a 60 doesn't say how much is left.
 
 ## When the harness dies
 

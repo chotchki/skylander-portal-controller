@@ -262,6 +262,25 @@ fn boot_still_takes_gate_off_and_leaves_the_variable_unset() {
 }
 
 #[test]
+fn boots_scale_and_anisotropy_flags_reach_the_config() {
+    let _booting = BOOTING.lock().unwrap_or_else(PoisonError::into_inner);
+    if another_rpcs3_is_running() {
+        return;
+    }
+    let world = World::new();
+    world.stand_in("rpcs3", SERVE);
+    let (ok, text) = run(cli(&world).args(["boot", "--scale", "200", "--anisotropy", "16"]));
+    assert!(ok, "{text}");
+    let config = world.home.config_dir().join("config.yml");
+    let written = std::fs::read_to_string(config).unwrap();
+    assert!(written.contains("\n  Resolution Scale: 200\n"), "{written}");
+    assert!(
+        written.contains("\n  Anisotropic Filter Override: 16\n"),
+        "{written}"
+    );
+}
+
+#[test]
 fn boot_holds_until_stdin_closes_or_an_interrupt_and_then_checks() {
     let _booting = BOOTING.lock().unwrap_or_else(PoisonError::into_inner);
     if another_rpcs3_is_running() {

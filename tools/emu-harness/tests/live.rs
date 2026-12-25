@@ -95,8 +95,8 @@ impl Live {
         session
     }
 
-    /// How far a picture's logo is from the title's: 0.14 at most between two
-    /// title shots, 0.33 and up for the screens before it (2026-12-24). A shot at
+    /// How far a picture's logo is from the title's: 0.16 at most for a title
+    /// shot, at scale 200, and 0.33 and up for the screens before it. A shot at
     /// a higher Resolution Scale is averaged down to the reference's size first.
     fn off_title(&self, shot: &Path) -> f64 {
         let (w, h) = (self.title.width(), self.title.height());

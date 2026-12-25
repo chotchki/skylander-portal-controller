@@ -112,7 +112,8 @@ fn home_init(root: &std::path::Path, mut rest: &[&str]) -> Result<()> {
 
 /// The flags `boot` and `run` share, over the keys they both read.
 /// `--savestate`, `--scale` and `--anisotropy` are `boot`'s alone, since a
-/// script's `Boot` names its own, and so is `--gate-off`, which also takes the crash-dialog patch (H3) off.
+/// script's `Boot` names its own, and so is `--gate-off`, which also takes the
+/// crash-dialog patch (H3) off.
 fn boot_options(mut rest: &[&str], is_boot: bool) -> Result<BootOptions> {
     let mut opts = BootOptions::new(env::require(env::EXE)?, env::require(env::OUT_DIR)?);
     while let [flag, tail @ ..] = rest {
