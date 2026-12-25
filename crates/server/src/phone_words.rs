@@ -254,12 +254,12 @@ mod tests {
                 assert!(said.chars().count() <= 200, "{said}");
                 assert!(!said.contains(['/', '\\']), "{said}");
             }
-            for doing in [Failed::SaveStats {
+            let save = Failed::SaveStats {
                 figure: figure.clone(),
-            }] {
-                assert!(doing.sentence().contains(&figure));
-                assert!(doing.sentence().chars().count() <= 200);
             }
+            .sentence();
+            assert!(save.contains(&figure), "{save}");
+            assert!(save.chars().count() <= 200, "{save}");
             let named = |figure: &str| {
                 let figure = figure.to_string();
                 [
@@ -462,13 +462,13 @@ mod tests {
                     );
                     if !fine {
                         seen += 1;
+                        let built = before.ends_with("refused(") || before.ends_with("reply(");
                         // A busy slot's 429 is told apart by its number and
                         // shows no toast.
-                        if before.ends_with("refused(") || before.ends_with("reply(") {
-                        } else if status == "TOO_MANY_REQUESTS" && part.contains("\"slot busy\"") {
-                        } else if NO_TOAST.contains(&function.as_str()) {
+                        let busy = status == "TOO_MANY_REQUESTS" && part.contains("\"slot busy\"");
+                        if !built && !busy && NO_TOAST.contains(&function.as_str()) {
                             exempted.insert(function.clone());
-                        } else {
+                        } else if !built && !busy {
                             plain.push(format!("{name}:{}: {function}: {status}", n + 1));
                         }
                     }
