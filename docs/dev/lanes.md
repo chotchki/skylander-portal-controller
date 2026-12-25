@@ -11,7 +11,7 @@ The framework ran five weeks of work on the 2.0 branch before it was ever in git
 | [`lanes.env`](../../tools/lanes/lanes.env) | Every path and name the scripts use. Sourced, never run. |
 | [`agent.sh`](../../tools/lanes/agent.sh) | One headless run: `claude -p` with a model, an effort and (usually) an agent definition, its prompt on stdin. Writes the prompt, the result, the report and a cost line into the lane's folder. |
 | [`drive.sh`](../../tools/lanes/drive.sh) | One lane end to end: the lane's run, the gate, a review, the gate again if the review moved the tip, the orchestrator's run. Ends in `LANDED`, `HELD` or `FAILED`. |
-| [`gate.sh`](../../tools/lanes/gate.sh) | The checks, as steps: `lint`, `ws`, `e2e`. One summary line a step, then `PASS` or `FAIL`. |
+| [`gate.sh`](../../tools/lanes/gate.sh) | The checks, as steps: `lint`, `ws`, `e2e`. One summary line a step (plus two a [hold](#the-three-switches), and the extra lines of [a step that slept](#a-step-that-slept)), then `PASS` or `FAIL`. |
 | [`win-clippy.sh`](../../tools/lanes/win-clippy.sh), [`win-fakecc`](../../tools/lanes/win-fakecc) | Clippy for the Windows build, from the Mac. The gate's `lint` runs it for the three feature sets; a lane can run it in its own worktree. A type-check, never a run: [the Windows check](#the-windows-check). |
 | [`land.sh`](../../tools/lanes/land.sh) | Fast-forwards the working branch in the main checkout, pushes it through the pre-push hook with SSH keepalives, checks the remote. A push that doesn't arrive puts the branch back and prints the hook's failing step. Builds nothing. |
 | [`standing.txt`](../../tools/lanes/standing.txt) | The rules every lane and review reads first. Each dated line is something that went wrong once. |
@@ -92,6 +92,20 @@ All three are files in the lane's folder, checked at the moment they matter:
 Both waits also happen by themselves while `LANES_PLAY_PATTERN` matches a running process. A step or a build already running ends first: nothing is stopped mid-compile.
 
 The gate also waits while the Mac is on battery (`pmset -g batt`). Locked and on battery it idle-sleeps after a minute, a suite then runs in bursts between sleeps and fails on its own timeouts: on 2026-12-24 that held two finished branches overnight, one after 29 of 53 e2e tests with none failed. `LANES_ON_BATTERY=1` runs a gate anyway. A lane's own builds and a landing's hook do NOT wait for power; a landing whose push dies puts the branch back, and the lane is held.
+
+A hold is two lines in the gate's summary, however long it lasts: `hold <step>: <reasons> <time>` as it starts and `hold <step>: over after <n>s, saw: <reasons> <time>` as it ends, naming each kind of reason it met (a load or disk reason with the first reading it gave). A line with no `over` after it is a gate still holding, or one that was stopped there.
+
+### A step that slept
+
+The battery hold only looks before a step, and a lid closes whenever it likes. So when a step FAILS the gate reads `pmset -g log` for an `Entering Sleep state` line (domain `Sleep`) stamped inside that step, and if there is one runs the step ONCE more, after the same holds. `Entering DarkWake state` is a lid closing while the Mac still runs and doesn't count. Every step is treated alike (`lint`'s, `ws`'s and the e2e: each can run twice; the e2e's `trunk build` of the phone isn't one and runs once). The summary then reads:
+
+```
+e2e first run: rc=101 6836s load[ ... ] passed=48 failed=5
+e2e SLEPT INSIDE that run (the Mac entered sleep <date> <time>): running it ONCE more, and only the second run counts
+e2e rc=0 <n>s load[ ... ] passed=53 failed=0 (second run)
+```
+
+Only the `<step> rc=` line decides `PASS` or `FAIL`. A second failure is a failure, and its line says so if that run slept too. The first run's log stays beside the second's as `<step>.slept.log`. The e2e lock is held across both runs and the screenshots are put back once, after the last. Reading the log takes about 10 s on this Mac, which is why only a failure asks.
 
 By hand, after a `HOLD` or a `NOGATE`, the same three scripts the driver calls: the gate as `gate.sh <worktree> <lane's folder>/gate-<n> [steps]` (the steps as separate words here, unquoted: only the driver takes them as one quoted argument), a review prompt from the review script (its usage line lists six arguments and an optional seventh; `LANES_REVIEW=full` in its environment puts the full review's prompt in front, the narrow one otherwise) fed to `agent.sh <slug>-review lane-reviewer opus <effort> <prompt file>`, and the landing as `land.sh <tip> <worktree>` from the main checkout.
 
