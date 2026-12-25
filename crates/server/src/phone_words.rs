@@ -417,8 +417,12 @@ mod tests {
         let mut plain = Vec::new();
         let mut seen = 0;
         let mut exempted = std::collections::BTreeSet::new();
-        for entry in std::fs::read_dir(src).unwrap() {
-            let path = entry.unwrap().path();
+        let mut paths = vec![src];
+        while let Some(path) = paths.pop() {
+            if path.is_dir() {
+                paths.extend(std::fs::read_dir(path).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             if !name.ends_with(".rs")
                 || name.ends_with("_tests.rs")
