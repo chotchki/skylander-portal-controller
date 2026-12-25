@@ -49,6 +49,25 @@ held. A server that can't start logs `fatal server error: …` and stays up
 with the error on its launcher; the harness fails on that line at once, with
 the server's reason. [`tests/ports.rs`](tests/ports.rs) provokes both.
 
+## A run leaves no crash report
+
+macOS files a report for every process that dies of SIGABRT or SIGQUIT (in
+`~/Library/Logs/DiagnosticReports`, wherever HOME points), so a test that kills
+a launcher or a stand-in that way ends it by `_exit` instead: the die route's
+`no_report` for the launcher ([`test_exit.rs`](../server/src/test_exit.rs)),
+a handler in the stand-in's script. Counting that folder proves little, macOS
+stops at 25 per process name; ask the log instead:
+`log show --predicate 'process == "ReportCrash" AND eventMessage CONTAINS "sending CA event for"'`
+names every process it handled.
+
+## A network drop
+
+The suite's server is on the Mac's LAN address (`192.168.x.x`), so a Wi-Fi link
+going down for a second or two fails whatever the page asks for meanwhile.
+`dup_figure_across_slots` taps PLACE again when the phone says `Failed to fetch`;
+other tests don't, so look for `en0` in `log show` (`configd`) before calling a
+timeout a flake.
+
 ## Version-mismatch gotcha
 
 Chrome and ChromeDriver must be the same major version. If the suite
