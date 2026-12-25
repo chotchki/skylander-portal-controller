@@ -298,6 +298,12 @@ impl Refused {
         }
     }
 
+    /// For a route that names a profile: it was deleted. Told by the status,
+    /// never by the words.
+    pub fn profile_gone(&self) -> bool {
+        matches!(self, Self::Said { status: 404, .. })
+    }
+
     /// The server's sentence with nothing in front of it. Only a reply without
     /// one is put after what was being done.
     pub fn toast(&self, doing: &str) -> String {
@@ -377,6 +383,8 @@ pub async fn delete_profile(id: &str) -> Result<(), Refused> {
 pub enum UnlockRefused {
     /// The profile is locked for `secs` more, as the server counts them.
     Locked { secs: u32, toast: String },
+    /// The profile is gone: another phone deleted it.
+    Gone { toast: String },
     /// Anything else, a wrong PIN among them.
     Failed { toast: String },
 }
@@ -401,6 +409,9 @@ fn unlock_refusal(status: u16, body: &str) -> UnlockRefused {
     let Some(toast) = server_reason(body) else {
         return UnlockRefused::unexplained(format!("HTTP {status}"));
     };
+    if status == 404 {
+        return UnlockRefused::Gone { toast };
+    }
     match serde_json::from_str::<Lockout>(body) {
         Ok(l) if status == 403 && l.retry_after_secs > 0 => UnlockRefused::Locked {
             secs: l.retry_after_secs,
@@ -703,6 +714,29 @@ mod tests {
                 toast: "Wait 30s".into()
             }
         );
+    }
+
+    #[test]
+    fn a_404_is_a_profile_that_is_gone() {
+        let body = r#"{"message":"Gone."}"#;
+        assert_eq!(
+            unlock_refusal(404, body),
+            UnlockRefused::Gone {
+                toast: "Gone.".into()
+            }
+        );
+        assert!(refusal(404, body).profile_gone());
+        // Any other status leaves the profile where it is, and so does a 404
+        // that says nothing.
+        for status in [400, 403, 409, 500] {
+            assert!(!refusal(status, body).profile_gone(), "{status}");
+        }
+        assert!(!refusal(404, "").profile_gone());
+        assert!(!Refused::Failed("no reply".into()).profile_gone());
+        assert!(matches!(
+            unlock_refusal(404, ""),
+            UnlockRefused::Failed { .. }
+        ));
     }
 
     #[test]
