@@ -2501,14 +2501,7 @@ async fn unlock_profile(
     let now = std::time::Instant::now();
     match state.profiles.lockouts.check(&id, now).await {
         LockoutCheck::LockedOut { retry_after } => {
-            let secs = retry_after.as_secs_f32().ceil() as u64;
-            return axum::response::Response::builder()
-                .status(StatusCode::FORBIDDEN)
-                .header("Retry-After", secs.max(1).to_string())
-                .body(axum::body::Body::from(format!(
-                    "locked out; retry in {secs}s"
-                )))
-                .unwrap();
+            return phone_words::locked_out(retry_after);
         }
         LockoutCheck::Allowed => {}
     }
@@ -2521,14 +2514,7 @@ async fn unlock_profile(
     if !ok {
         let triggered = state.profiles.lockouts.record_failure(&id, now).await;
         if triggered {
-            return axum::response::Response::builder()
-                .status(StatusCode::FORBIDDEN)
-                .header(
-                    "Retry-After",
-                    crate::profiles::LOCKOUT_DURATION.as_secs().to_string(),
-                )
-                .body(axum::body::Body::from("too many attempts; locked out"))
-                .unwrap();
+            return phone_words::locked_out(crate::profiles::LOCKOUT_DURATION);
         }
         return (StatusCode::FORBIDDEN, "wrong pin").into_response();
     }

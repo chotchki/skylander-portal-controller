@@ -8,8 +8,9 @@
 //! else.
 
 use std::fmt::Display;
+use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use skylander_core::{Event, SlotIndex};
 use tokio::sync::broadcast;
@@ -73,6 +74,24 @@ pub(crate) fn reply(status: StatusCode, doing: &Failed, error: &dyn Display) -> 
     (status, axum::Json(body)).into_response()
 }
 
+const LOCKED_OUT: &str = "Locked after wrong PINs. Wait for the countdown, then try again.";
+
+/// Answer a PIN that a lockout refuses, or that started one. The phone counts
+/// down from `retry_after_secs`, whose presence is how it tells this from a
+/// wrong PIN; the sentence holds no number for it to read. `403`, because
+/// `401` is the pairing gate's alone.
+pub(crate) fn locked_out(left: Duration) -> Response {
+    // Rounded up: a count that ends early sends the next PIN into the lockout.
+    let secs = (left.as_millis().div_ceil(1000) as u64).max(1);
+    let body = serde_json::json!({ "message": LOCKED_OUT, "retry_after_secs": secs });
+    (
+        StatusCode::FORBIDDEN,
+        [(header::RETRY_AFTER, secs.to_string())],
+        axum::Json(body),
+    )
+        .into_response()
+}
+
 /// The toast for a connection the takeover cooldown turns away. No error is
 /// behind it; it is here because every toast is.
 pub(crate) fn cooling_down(secs: u64) -> Event {
@@ -116,6 +135,26 @@ mod tests {
                 assert!(!said.contains(['/', '\\']), "{said}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_lockout_says_the_seconds_left_beside_its_sentence() {
+        for (left, secs) in [(5000, 5), (4001, 5), (4000, 4), (1, 1), (0, 1)] {
+            let response = locked_out(Duration::from_millis(left));
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(response.headers()[header::RETRY_AFTER], secs.to_string());
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({ "message": LOCKED_OUT, "retry_after_secs": secs }),
+                "{left} ms"
+            );
+        }
+        // A v1.11.0 page starts a 30 s count of its own on these words.
+        assert!(!LOCKED_OUT.to_lowercase().contains("too many"));
     }
 
     fn collect_names(value: &serde_json::Value, into: &mut Vec<String>) {

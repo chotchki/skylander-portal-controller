@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use crate::api::{create_profile, fetch_profiles, reset_pin, unlock_profile};
+use crate::api::{create_profile, fetch_profiles, reset_pin, unlock_profile, UnlockRefused};
 use crate::components::{
     BezelSize, BezelState, CreditsOverlay, DisplayHeading, FramedPanel, GoldBezel, HeadingSize,
     PwaHint,
@@ -1269,19 +1269,17 @@ fn PinEntry<F: Fn() + Send + Sync + 'static + Clone>(
                         // ProfileChanged will unmount this view shortly.
                         success.set(true);
                     }
-                    Err(e) => {
+                    Err(refused) => {
                         pin.set(String::new());
-                        // Check for lockout (429).
-                        if e.contains("429") || e.to_lowercase().contains("too many") {
-                            lockout_secs.set(30);
-                            leptos::task::spawn_local(async move {
-                                while lockout_secs.get() > 0 {
-                                    crate::gloo_timer(1000).await;
-                                    lockout_secs.update(|s| *s = s.saturating_sub(1));
-                                }
-                            });
-                        }
-                        push_toast(toasts, &format!("Unlock failed: {e}"));
+                        let said = match refused {
+                            UnlockRefused::Locked { secs, said } => {
+                                lockout_secs.set(secs);
+                                leptos::task::spawn_local(count_down(lockout_secs));
+                                said
+                            }
+                            UnlockRefused::Failed(said) => said,
+                        };
+                        push_toast(toasts, &format!("Unlock failed: {said}"));
                     }
                 }
                 busy.set(false);
@@ -1360,6 +1358,15 @@ fn PinEntry<F: Fn() + Send + Sync + 'static + Clone>(
                 </div>
             </Show>
         </div>
+    }
+}
+
+/// Take a second off until none are left. BACK drops the screen mid-count, and
+/// a plain read of its signal after that panics.
+async fn count_down(secs: RwSignal<u32>) {
+    while secs.try_get_untracked().is_some_and(|s| s > 0) {
+        crate::gloo_timer(1000).await;
+        secs.try_update(|s| *s = s.saturating_sub(1));
     }
 }
 

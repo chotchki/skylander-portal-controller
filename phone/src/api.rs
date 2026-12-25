@@ -340,11 +340,43 @@ pub async fn delete_profile(id: &str) -> Result<(), String> {
     do_fetch(&url, "DELETE", Some("{}")).await.map(|_| ())
 }
 
-pub async fn unlock_profile(id: &str, pin: &str) -> Result<UnlockedProfile, String> {
+/// Why a PIN didn't unlock.
+#[derive(Debug, PartialEq, Eq)]
+pub enum UnlockRefused {
+    /// The profile is locked for `secs` more, as the server counts them.
+    /// `said` is what goes after "Unlock failed: ".
+    Locked { secs: u32, said: String },
+    /// Anything else, a wrong PIN among them.
+    Failed(String),
+}
+
+/// A lockout is a `403` whose body names the seconds left. The words of a
+/// reply are only ever shown, never read.
+fn unlock_refusal(status: u16, body: &str) -> UnlockRefused {
+    #[derive(serde::Deserialize)]
+    struct Lockout {
+        retry_after_secs: u32,
+    }
+    let said = refusal(status, body);
+    match serde_json::from_str::<Lockout>(body) {
+        Ok(l) if status == 403 && l.retry_after_secs > 0 => UnlockRefused::Locked {
+            secs: l.retry_after_secs,
+            said,
+        },
+        _ => UnlockRefused::Failed(said),
+    }
+}
+
+pub async fn unlock_profile(id: &str, pin: &str) -> Result<UnlockedProfile, UnlockRefused> {
     let url = format!("{}/api/profiles/{id}/unlock", origin());
     let body = json!({ "pin": pin }).to_string();
-    let text = do_fetch(&url, "POST", Some(&body)).await?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+    let (status, text) = fetch_status(&url, "POST", Some(&body))
+        .await
+        .map_err(UnlockRefused::Failed)?;
+    if !(200..=299).contains(&status) {
+        return Err(unlock_refusal(status, &text));
+    }
+    serde_json::from_str(&text).map_err(|e| UnlockRefused::Failed(e.to_string()))
 }
 
 pub async fn reset_pin(id: &str, new_pin: &str) -> Result<(), String> {
@@ -600,6 +632,51 @@ mod tests {
         );
         // Only a 409 says that.
         assert_eq!(refused(500, body), LaunchRefused::Failed("HTTP 500".into()));
+    }
+
+    #[test]
+    fn a_lockout_is_a_403_that_names_the_seconds() {
+        let body = |secs: &str| format!(r#"{{"message":"Locked.","retry_after_secs":{secs}}}"#);
+        for secs in [1, 5, 47] {
+            assert_eq!(
+                unlock_refusal(403, &body(&secs.to_string())),
+                UnlockRefused::Locked {
+                    secs,
+                    said: "Locked.".into()
+                }
+            );
+        }
+        // The number is the field's, not one in the sentence.
+        assert_eq!(
+            unlock_refusal(403, r#"{"message":"Wait 30s","retry_after_secs":4}"#),
+            UnlockRefused::Locked {
+                secs: 4,
+                said: "Wait 30s".into()
+            }
+        );
+    }
+
+    #[test]
+    fn anything_else_starts_no_countdown() {
+        for (status, body) in [
+            (403, "wrong pin"),
+            // What an older server answered a lockout with.
+            (403, "too many attempts; locked out"),
+            (403, "locked out; retry in 5s"),
+            (403, r#"{"message":"too many, 429"}"#),
+            (403, r#"{"message":"Locked.","retry_after_secs":0}"#),
+            (403, r#"{"message":"Locked.","retry_after_secs":"5"}"#),
+            (500, r#"{"message":"Locked.","retry_after_secs":5}"#),
+        ] {
+            assert!(
+                matches!(unlock_refusal(status, body), UnlockRefused::Failed(_)),
+                "{status} {body}"
+            );
+        }
+        assert_eq!(
+            unlock_refusal(403, "wrong pin"),
+            UnlockRefused::Failed("HTTP 403".into())
+        );
     }
 
     #[test]

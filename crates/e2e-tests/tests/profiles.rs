@@ -4,7 +4,8 @@
 //! steps don't add coverage we can't get more cheaply via the
 //! `inject_profile` test-hook. This test instead exercises the
 //! daily-use flow: an existing profile is on the picker, user taps it,
-//! enters PIN, lands on the game picker.
+//! enters PIN, lands on the game picker. The second test locks a profile
+//! with wrong PINs and sits the countdown out (OpenSpec AX.143).
 //!
 //! Prereqs: chromedriver + built phone SPA. See
 //! `crates/e2e-tests/README.md`.
@@ -13,6 +14,9 @@ use std::time::Duration;
 
 use fantoccini::Locator;
 use skylander_e2e_tests::{Phone, TestServer, inject_profile};
+
+/// The server's lockout in seconds (`LOCKOUT_DURATION` in `profiles.rs`).
+const LOCKOUT_SECS: u32 = 5;
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires chromedriver + built phone SPA"]
@@ -97,6 +101,170 @@ async fn existing_profile_unlock_lands_on_game_picker() {
         "expected six Skylanders game cards in the picker, found {}",
         cards.len()
     );
+
+    phone.close().await.unwrap();
+}
+
+async fn count(phone: &Phone, css: &str) -> usize {
+    phone
+        .client
+        .find_all(Locator::Css(css))
+        .await
+        .unwrap()
+        .len()
+}
+
+async fn open_pin_screen(phone: &Phone) {
+    phone
+        .wait_for(
+            Locator::Css(".profile-card:not(.add)"),
+            Duration::from_secs(8),
+        )
+        .await
+        .expect("profile card")
+        .click()
+        .await
+        .unwrap();
+    phone
+        .wait_for(Locator::Css(".pin-keypad-heraldic"), Duration::from_secs(5))
+        .await
+        .expect("pin keypad");
+}
+
+async fn type_pin(phone: &Phone, pin: &str) {
+    for d in pin.chars() {
+        let xpath =
+            format!("//button[contains(@class,'pin-hkey') and normalize-space(text())='{d}']");
+        phone
+            .client
+            .find(Locator::XPath(&xpath))
+            .await
+            .unwrap_or_else(|_| panic!("no keypad button {d}"))
+            .click()
+            .await
+            .unwrap();
+    }
+}
+
+/// The dots empty again once the server has refused a PIN.
+async fn wait_refused(phone: &Phone) {
+    phone
+        .wait_until(Duration::from_secs(10), || async {
+            count(phone, ".pin-dot.filled").await == 0
+        })
+        .await
+        .expect("the refused PIN's dots clear");
+}
+
+/// The banner's number, once it shows.
+async fn countdown(phone: &Phone) -> u32 {
+    phone
+        .wait_for(
+            Locator::Css(".pin-lockout-countdown"),
+            Duration::from_secs(3),
+        )
+        .await
+        .expect("the lockout banner");
+    let text = phone
+        .text_in(Locator::Css(".pin-lockout-countdown"))
+        .await
+        .unwrap();
+    text.trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("banner number: {text:?}"))
+}
+
+async fn disabled_digits(phone: &Phone) -> usize {
+    count(phone, ".pin-hkey:not(.pin-hkey-ghost):disabled").await
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn wrong_pins_lock_the_profile_and_the_phone_counts_it_down() {
+    let server = TestServer::spawn().expect("spawn");
+    let profile = inject_profile(&server.url, "TestKid", "1234", "#39d39f")
+        .await
+        .expect("inject profile");
+    let phone_url = server.phone_url().await.unwrap();
+    let phone = Phone::new(&phone_url, &server.chromedriver_url)
+        .await
+        .expect("connect phone");
+    open_pin_screen(&phone).await;
+
+    // Two wrong PINs are only wrong: no banner, the keypad stays live.
+    for _ in 0..2 {
+        type_pin(&phone, "0000").await;
+        wait_refused(&phone).await;
+        assert_eq!(count(&phone, ".pin-lockout-banner").await, 0);
+        assert_eq!(disabled_digits(&phone).await, 0);
+    }
+
+    // The third locks, and the phone counts the server's seconds down.
+    type_pin(&phone, "0000").await;
+    let first = countdown(&phone).await;
+    assert!(
+        (LOCKOUT_SECS - 1..=LOCKOUT_SECS).contains(&first),
+        "{first}"
+    );
+    // Ten digit keys and the backspace.
+    assert_eq!(disabled_digits(&phone).await, 11);
+    let said = phone.text_in(Locator::Css(".toast-stack")).await.unwrap();
+    assert!(said.contains("Locked after wrong PINs"), "{said:?}");
+    phone
+        .wait_until(Duration::from_secs(3), || async {
+            countdown(&phone).await < first
+        })
+        .await
+        .expect("the number goes down");
+
+    // The right PIN is refused while it counts, by the server...
+    let reply = phone
+        .http()
+        .await
+        .unwrap()
+        .post(format!("{}/api/profiles/{profile}/unlock", server.url))
+        .json(&serde_json::json!({ "pin": "1234" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 403);
+    let body: serde_json::Value = reply.json().await.unwrap();
+    let left = body["retry_after_secs"].as_u64().expect("seconds left");
+    assert!((1..u64::from(LOCKOUT_SECS)).contains(&left), "{left}");
+
+    // ...and by a keypad that hasn't counted: leaving the screen drops the
+    // banner, and the next PIN brings back what is left, not the whole count.
+    phone
+        .client
+        .find(Locator::Css(".btn-back"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    open_pin_screen(&phone).await;
+    assert_eq!(count(&phone, ".pin-lockout-banner").await, 0);
+    type_pin(&phone, "1234").await;
+    let again = countdown(&phone).await;
+    assert!((1..LOCKOUT_SECS).contains(&again), "{again}");
+    assert_eq!(count(&phone, ".game-picker").await, 0);
+
+    // The count ends, the keys come back and the right PIN unlocks.
+    phone
+        .wait_until(Duration::from_secs(10), || async {
+            count(&phone, ".pin-lockout-banner").await == 0
+        })
+        .await
+        .expect("the countdown ends");
+    assert_eq!(disabled_digits(&phone).await, 0);
+    type_pin(&phone, "1234").await;
+    phone
+        .wait_for(
+            Locator::Css(".game-picker .game-card"),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("unlocked");
 
     phone.close().await.unwrap();
 }
