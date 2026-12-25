@@ -979,15 +979,20 @@ impl std::error::Error for Invalid {}
 
 fn validate_pin(pin: &str) -> Result<()> {
     if pin.len() != 4 || !pin.chars().all(|c| c.is_ascii_digit()) {
-        return Err(Invalid("PIN must be exactly 4 digits").into());
+        return Err(Invalid("A PIN is 4 numbers. Try again.").into());
     }
     Ok(())
 }
 
 fn validate_name(name: &str) -> Result<()> {
     let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed.len() > 32 {
-        return Err(Invalid("name must be 1-32 chars").into());
+    if trimmed.is_empty() {
+        return Err(Invalid("Type a name first.").into());
+    }
+    // Bytes: the phone's box stops at 16 characters, and 16 of a script that
+    // takes three bytes each are too long here.
+    if trimmed.len() > 32 {
+        return Err(Invalid("That name is too long. Pick a shorter one.").into());
     }
     Ok(())
 }
@@ -997,7 +1002,7 @@ fn validate_color(color: &str) -> Result<()> {
         && (color.len() == 7 || color.len() == 4)
         && color[1..].chars().all(|c| c.is_ascii_hexdigit()))
     {
-        return Err(Invalid("color must be a hex string like #aabbcc").into());
+        return Err(Invalid("That color can't be used. Pick another one.").into());
     }
     Ok(())
 }

@@ -32,6 +32,7 @@ use crate::outputs::{self, Kind, Rpcs3Outputs};
 use crate::paths::{outside_checkout, overlaps, physical};
 use crate::pine::{self, EmuStatus, Pine, ScanResult, Span};
 use crate::rpcs3_log;
+use crate::template::VideoSettings;
 
 /// The longest path an AF_UNIX socket takes on macOS (`sun_path` is 104 bytes
 /// with its NUL).
@@ -56,6 +57,8 @@ pub struct BootOptions {
     pub out_root: PathBuf,
     /// Boot this state (a copy of it) instead of the dump's executable.
     pub savestate: Option<PathBuf>,
+    /// RPCS3's scale and anisotropy for this boot alone.
+    pub video: VideoSettings,
     /// Boots without `SKYLANDER_HARNESS=1`, so every harness verb answers
     /// `ERR unknown_cmd` (the live gate test).
     pub gate_off: bool,
@@ -75,6 +78,7 @@ impl BootOptions {
             exe: exe.into(),
             out_root: out_root.into(),
             savestate: None,
+            video: VideoSettings::default(),
             gate_off: false,
             hash_contents: false,
             // Seen to open in 3 to 4 s, a cold home included: the game's modules
@@ -234,7 +238,7 @@ fn start(
     if opts.savestate.is_none() && !home.eboot().is_file() {
         bail!("no {} to boot", home.eboot().display());
     }
-    home.write_config()?;
+    home.write_config(opts.video)?;
 
     let n = RUNS.fetch_add(1, Ordering::Relaxed);
     let run_dir =

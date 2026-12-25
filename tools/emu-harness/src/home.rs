@@ -20,7 +20,7 @@ use anyhow::{Context, Result, bail};
 use skylander_disc_formats::sfo::ParamSfo;
 
 use crate::paths::{outside_checkout, overlaps, physical};
-use crate::template;
+use crate::template::{self, VideoSettings};
 
 /// The file that marks a directory as a harness home.
 pub const MARKER: &str = ".emu-harness-home";
@@ -234,12 +234,13 @@ impl HarnessHome {
 
     /// Writes the config files from the templates. Done at init and before every
     /// boot, so neither the emulator's own saves of them nor a hand edit can
-    /// turn audio or a first-run dialog back on.
-    pub fn write_config(&self) -> Result<()> {
+    /// turn audio or a first-run dialog back on, and no boot inherits the video
+    /// settings of the one before it.
+    pub fn write_config(&self, video: VideoSettings) -> Result<()> {
         let config = self.config_dir();
         write(
             &config.join("config.yml"),
-            template::config_yml(self.gdb_port),
+            template::config_yml(self.gdb_port, video),
         )?;
         write(&config.join("ipc.yml"), template::ipc_yml())?;
         write(
@@ -327,7 +328,7 @@ pub fn init(root: &Path, real: &RealRpcs3, opts: &InitOptions) -> Result<Harness
     for name in ["dev_hdd0", "dev_hdd1"] {
         fs::create_dir_all(config.join(name))?;
     }
-    home.write_config()?;
+    home.write_config(VideoSettings::default())?;
     Ok(home)
 }
 
@@ -698,7 +699,7 @@ pub(crate) mod tests {
         // What the emulator or a hand did to them is undone before a boot.
         fs::write(config.join("config.yml"), "Audio:\n  Renderer: Cubeb\n").unwrap();
         fs::write(config.join("GuiConfigs/CurrentSettings.ini"), "").unwrap();
-        home.write_config().unwrap();
+        home.write_config(VideoSettings::default()).unwrap();
         check();
     }
 

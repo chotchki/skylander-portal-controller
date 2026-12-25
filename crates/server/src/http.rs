@@ -24,7 +24,7 @@ use skylander_core::InstalledGame;
 use crate::firmware::{self, Firmware};
 use crate::holder::{Holder, ProfileId};
 use crate::pairing::{self, DeviceId, Pairing, same_origin};
-use crate::phone_words::{self, Failed};
+use crate::phone_words::{self, Failed, Refusal};
 use crate::profiles::{
     Connection, LockoutCheck, MAX_PROFILES, PublicProfile, RegistrationOutcome, SessionId,
 };
@@ -617,13 +617,11 @@ async fn load_slot(
 ) -> Response {
     let slot = match SlotIndex::from_display(n) {
         Ok(s) => s,
-        Err(_) => {
-            return (StatusCode::BAD_REQUEST, format!("slot {n} out of range")).into_response();
-        }
+        Err(_) => return Refusal::NoSuchSlot.into_response(),
     };
     let figure = match state.lookup_figure(&body.figure_id) {
         Some(f) => f.clone(),
-        None => return (StatusCode::NOT_FOUND, "unknown figure_id").into_response(),
+        None => return Refusal::UnknownFigure.into_response(),
     };
     let figure_id = figure.id.clone();
 
@@ -686,7 +684,7 @@ async fn load_slot(
         canonical_name: figure.canonical_name.clone(),
     };
     if state.driver_tx.send(job).await.is_err() {
-        return (StatusCode::SERVICE_UNAVAILABLE, "driver channel closed").into_response();
+        return Refusal::PortalStopped.into_response();
     }
     (StatusCode::ACCEPTED, "queued").into_response()
 }
@@ -710,19 +708,17 @@ async fn reset_slot(
 ) -> Response {
     let slot = match SlotIndex::from_display(n) {
         Ok(s) => s,
-        Err(_) => {
-            return (StatusCode::BAD_REQUEST, format!("slot {n} out of range")).into_response();
-        }
+        Err(_) => return Refusal::NoSuchSlot.into_response(),
     };
     let figure = match state.lookup_figure(&body.figure_id) {
         Some(f) => f.clone(),
-        None => return (StatusCode::NOT_FOUND, "unknown figure_id").into_response(),
+        None => return Refusal::UnknownFigure.into_response(),
     };
 
     // Reset requires an unlocked profile — it's a destructive per-profile
     // action. A locked session isn't allowed to reset someone else's save.
     let Some(profile_id) = caller_profile(&state, sid).await else {
-        return (StatusCode::FORBIDDEN, "unlock a profile first").into_response();
+        return Refusal::LockedSession.into_response();
     };
 
     let Some(holder) = ProfileId::parse(&profile_id).map(Holder::Profile) else {
@@ -781,7 +777,7 @@ async fn reset_slot(
         canonical_name: figure.canonical_name.clone(),
     };
     if state.driver_tx.send(job).await.is_err() {
-        return (StatusCode::SERVICE_UNAVAILABLE, "driver channel closed").into_response();
+        return Refusal::PortalStopped.into_response();
     }
     (StatusCode::ACCEPTED, "queued").into_response()
 }
@@ -830,9 +826,7 @@ pub(crate) fn no_copy(why: crate::working_copies::NoCopy, doing: Failed) -> Resp
 async fn clear_slot(State(state): State<Arc<AppState>>, AxumPath(n): AxumPath<u8>) -> Response {
     let slot = match SlotIndex::from_display(n) {
         Ok(s) => s,
-        Err(_) => {
-            return (StatusCode::BAD_REQUEST, format!("slot {n} out of range")).into_response();
-        }
+        Err(_) => return Refusal::NoSuchSlot.into_response(),
     };
 
     // placed_by=None for clears — the slot is emptying, ownership doesn't
@@ -859,7 +853,7 @@ async fn clear_slot(State(state): State<Arc<AppState>>, AxumPath(n): AxumPath<u8
         .await
         .is_err()
     {
-        return (StatusCode::SERVICE_UNAVAILABLE, "driver channel closed").into_response();
+        return Refusal::PortalStopped.into_response();
     }
     (StatusCode::ACCEPTED, "queued").into_response()
 }
@@ -871,7 +865,7 @@ async fn refresh_portal(State(state): State<Arc<AppState>>) -> Response {
         .await
         .is_err()
     {
-        return (StatusCode::SERVICE_UNAVAILABLE, "driver channel closed").into_response();
+        return Refusal::PortalStopped.into_response();
     }
     (StatusCode::ACCEPTED, "queued").into_response()
 }
@@ -978,20 +972,18 @@ async fn set_window_mode(axum::Json(req): axum::Json<SetWindowModeBody>) -> Resp
     let path = match crate::paths::config_json_path() {
         Ok(p) => p,
         Err(e) => {
-            warn!("window-mode: config path error: {e}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "config path error").into_response();
+            return phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &Failed::WindowMode, &e);
         }
     };
     match crate::wizard::PersistedConfig::read(&path) {
         Ok(mut persisted) => {
             persisted.window_mode = req.window_mode;
             if let Err(e) = persisted.write(&path) {
-                warn!("window-mode: write config.json failed: {e}");
-                return (
+                return phone_words::reply(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "couldn't persist window mode",
-                )
-                    .into_response();
+                    &Failed::WindowMode,
+                    &e,
+                );
             }
             info!(
                 "window mode set to {:?} (restart to apply)",
@@ -1024,20 +1016,18 @@ async fn set_render_2x(axum::Json(req): axum::Json<SetRender2xBody>) -> Response
     let path = match crate::paths::config_json_path() {
         Ok(p) => p,
         Err(e) => {
-            warn!("render-2x: config path error: {e}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "config path error").into_response();
+            return phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &Failed::Render2x, &e);
         }
     };
     match crate::wizard::PersistedConfig::read(&path) {
         Ok(mut persisted) => {
             persisted.render_2x = req.render_2x;
             if let Err(e) = persisted.write(&path) {
-                warn!("render-2x: write config.json failed: {e}");
-                return (
+                return phone_words::reply(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    "couldn't persist render-2x",
-                )
-                    .into_response();
+                    &Failed::Render2x,
+                    &e,
+                );
             }
             info!("2x render set to {} (restart to apply)", req.render_2x);
         }
@@ -1666,7 +1656,7 @@ async fn quit_game(
             // The supervisor took the game and is about to bring it back:
             // saying it quit would be false.
             if guard.boot.held_by() == Some(Booter::Recovery) {
-                return (StatusCode::CONFLICT, "the game is restarting").into_response();
+                return Refusal::Restarting.into_response();
             }
             // Nothing to quit is what the caller asked for. RETURN TO GAMES on
             // the crash screen always lands here, and so does a second phone's
@@ -1694,7 +1684,7 @@ async fn quit_game(
                 return (StatusCode::ACCEPTED, "already quitting").into_response();
             }
             (None, _) => {
-                return (StatusCode::CONFLICT, "the game is still starting").into_response();
+                return Refusal::StillStarting.into_response();
             }
         }
     };
@@ -1856,11 +1846,7 @@ async fn shutdown_launcher(State(state): State<Arc<AppState>>) -> Response {
 /// - **409** while the RPCS3 folder is missing: the emulator would make it.
 async fn open_rpcs3_settings(State(state): State<Arc<AppState>>) -> Response {
     if matches!(state.driver_kind, crate::config::DriverKind::Mock) {
-        return (
-            StatusCode::CONFLICT,
-            "RPCS3 settings aren't available on this platform",
-        )
-            .into_response();
+        return Refusal::NoSettingsInDemo.into_response();
     }
 
     if state.look_for_rpcs3_folder() {
@@ -1871,11 +1857,7 @@ async fn open_rpcs3_settings(State(state): State<Arc<AppState>>) -> Response {
     let _claim = {
         let mut guard = state.rpcs3.lock().await;
         if guard.current.is_some() {
-            return (
-                StatusCode::CONFLICT,
-                "stop the running game before opening RPCS3 settings",
-            )
-                .into_response();
+            return Refusal::GameRunning.into_response();
         }
         if guard.config_gui.as_mut().is_some_and(|p| p.is_alive()) {
             return (StatusCode::ACCEPTED, "settings already open").into_response();
@@ -1888,7 +1870,7 @@ async fn open_rpcs3_settings(State(state): State<Arc<AppState>>) -> Response {
                 return (StatusCode::ACCEPTED, "settings already opening").into_response();
             }
             None => {
-                return (StatusCode::CONFLICT, "a game is starting or stopping").into_response();
+                return Refusal::SettingsBusy.into_response();
             }
         }
     };
@@ -1905,8 +1887,7 @@ async fn open_rpcs3_settings(State(state): State<Arc<AppState>>) -> Response {
             return phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &Failed::Settings, &e);
         }
         Err(e) => {
-            warn!("open RPCS3 settings: launch task panicked: {e}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "launch task panicked").into_response();
+            return phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &Failed::Settings, &e);
         }
     };
 
@@ -2481,7 +2462,7 @@ async fn delete_profile(
     // phone bundle sends with the PIN is ignored.
     match state.profiles.delete(&id).await {
         Ok(true) => (StatusCode::OK, "deleted").into_response(),
-        Ok(false) => (StatusCode::NOT_FOUND, "no such profile").into_response(),
+        Ok(false) => Refusal::ProfileGone.into_response(),
         Err(e) => profiles_failed(&e),
     }
 }
@@ -2494,6 +2475,14 @@ async fn unlock_profile(
     CurrentSession(sid): CurrentSession,
     axum::Json(body): axum::Json<PinBody>,
 ) -> Response {
+    // Ahead of the lockout and the PIN: a profile that is gone has no PIN to
+    // guess, so nothing is counted against it.
+    match state.profiles.get(&id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Refusal::ProfileGone.into_response(),
+        Err(e) => return profiles_failed(&e),
+    }
+
     let now = std::time::Instant::now();
     match state.profiles.lockouts.check(&id, now).await {
         LockoutCheck::LockedOut { retry_after } => {
@@ -2519,7 +2508,7 @@ async fn unlock_profile(
 
     let row = match state.profiles.get(&id).await {
         Ok(Some(r)) => r,
-        Ok(None) => return (StatusCode::NOT_FOUND, "no such profile").into_response(),
+        Ok(None) => return Refusal::ProfileGone.into_response(),
         Err(e) => return profiles_failed(&e),
     };
 
@@ -2681,7 +2670,7 @@ async fn set_kaos_enabled(
 ) -> Response {
     match state.profiles.set_kaos_enabled(&id, body.enabled).await {
         Ok(true) => {}
-        Ok(false) => return (StatusCode::NOT_FOUND, "unknown profile").into_response(),
+        Ok(false) => return Refusal::ProfileGone.into_response(),
         Err(e) => return profiles_failed(&e),
     };
     // Rebroadcast the updated profile to every session currently
@@ -7130,6 +7119,10 @@ mod stats_readback_tests {
 #[cfg(test)]
 #[path = "path_rule_tests.rs"]
 mod path_rule_tests;
+
+#[cfg(test)]
+#[path = "refusal_words_tests.rs"]
+mod refusal_words_tests;
 
 #[cfg(test)]
 #[path = "pairing_route_tests.rs"]

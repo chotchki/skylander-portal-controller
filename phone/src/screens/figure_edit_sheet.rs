@@ -78,7 +78,7 @@ pub(crate) fn FigureEditSheet(
                     }
                     Err(e) => {
                         saving.set(false);
-                        error_msg.set(e);
+                        error_msg.set(e.toast("Couldn't save"));
                     }
                 }
             });

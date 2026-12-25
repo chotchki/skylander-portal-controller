@@ -5,12 +5,13 @@
 //! `inject_profile` test-hook. This test instead exercises the
 //! daily-use flow: an existing profile is on the picker, user taps it,
 //! enters PIN, lands on the game picker. The second test locks a profile
-//! with wrong PINs and sits the countdown out (OpenSpec AX.143).
+//! with wrong PINs and sits the countdown out (OpenSpec AX.143). The third
+//! mistypes twice running and reads the one toast (AX.156).
 //!
 //! Prereqs: chromedriver + built phone SPA. See
 //! `crates/e2e-tests/README.md`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fantoccini::Locator;
 use skylander_e2e_tests::{Phone, TestServer, inject_profile};
@@ -184,8 +185,8 @@ async fn toast_says(phone: &Phone, expected: &str) {
     panic!("no toast reads {expected:?}; the toasts read {seen:?}");
 }
 
-/// Wait for every toast to go. The phone skips one that is already up, so the
-/// next refusal proves its own only on a clear screen.
+/// Wait for every toast to go. A repeat raises the one already up, so the next
+/// refusal proves its own only on a clear screen.
 async fn toasts_clear(phone: &Phone) {
     phone
         .wait_until(Duration::from_secs(10), || async {
@@ -324,6 +325,82 @@ async fn wrong_pins_lock_the_profile_and_the_phone_counts_it_down() {
         .await
         .unwrap();
     assert_eq!(errors, serde_json::json!([]), "the page's errors");
+
+    phone.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn a_second_wrong_pin_starts_the_toasts_time_over() {
+    let server = TestServer::spawn().expect("spawn");
+    inject_profile(&server.url, "TestKid", "1234", "#39d39f")
+        .await
+        .expect("inject profile");
+    let phone_url = server.phone_url().await.unwrap();
+    let phone = Phone::new(&phone_url, &server.chromedriver_url)
+        .await
+        .expect("connect phone");
+    open_pin_screen(&phone).await;
+
+    type_pin(&phone, "0000").await;
+    wait_refused(&phone).await;
+    toast_says(&phone, WRONG_PIN_SAID).await;
+    // No earlier than the first toast went up, so its 4 s are over by
+    // `first + 4`.
+    let first = Instant::now();
+
+    tokio::time::sleep_until((first + Duration::from_millis(2500)).into()).await;
+    type_pin(&phone, "0000").await;
+    wait_refused(&phone).await;
+    assert!(
+        first.elapsed() < Duration::from_millis(3500),
+        "the second PIN was too late to find the first toast up: {:?}",
+        first.elapsed()
+    );
+    assert_eq!(count(&phone, ".toast-msg").await, 1);
+
+    tokio::time::sleep_until((first + Duration::from_millis(4700)).into()).await;
+    let read_at = first.elapsed();
+    assert_eq!(count(&phone, ".toast-msg").await, 1, "at {read_at:?}");
+    toast_says(&phone, WRONG_PIN_SAID).await;
+    // And it still goes.
+    toasts_clear(&phone).await;
+
+    phone.close().await.unwrap();
+}
+
+/// Another phone deletes the profile whose PIN is being typed.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn unlocking_a_deleted_profile_says_it_is_gone() {
+    let server = TestServer::spawn().expect("spawn");
+    let profile = inject_profile(&server.url, "TestKid", "1234", "#39d39f")
+        .await
+        .expect("inject profile");
+    let phone_url = server.phone_url().await.unwrap();
+    let phone = Phone::new(&phone_url, &server.chromedriver_url)
+        .await
+        .expect("connect phone");
+    open_pin_screen(&phone).await;
+
+    let reply = phone
+        .http()
+        .await
+        .unwrap()
+        .delete(format!("{}/api/profiles/{profile}", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+
+    type_pin(&phone, "1234").await;
+    wait_refused(&phone).await;
+    toast_says(
+        &phone,
+        "That profile isn't there any more. Pick another one.",
+    )
+    .await;
+    assert_eq!(count(&phone, ".pin-lockout-banner").await, 0);
 
     phone.close().await.unwrap();
 }

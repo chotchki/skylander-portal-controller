@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use common::{CHILD, MARKERS, SERVE, World, alive, gone, put};
 use skylander_emu_harness::home::{self, HomeLock, InitOptions, SESSION};
 use skylander_emu_harness::session::{self, BootOptions, boot};
+use skylander_emu_harness::template::{Anisotropy, ResolutionScale, VideoSettings};
 use skylander_rpcs3_control::ShutdownPath;
 
 fn refusal(world: &World, opts: &BootOptions) -> String {
@@ -159,6 +160,35 @@ fn a_boot_checks_the_home_again_and_writes_its_config_again() {
     let err = refusal(&world, &world.options(exe));
     assert!(err.contains("is a link"), "{err}");
     assert!(!world.home.root().join("pid").exists(), "it ran");
+}
+
+/// The config is the one thing that carries them, and it's written per boot.
+#[test]
+fn a_boots_scale_and_anisotropy_reach_its_config_and_not_the_next_boots() {
+    let world = World::new();
+    let exe = world.stand_in("rpcs3", SERVE);
+    let written = |video| {
+        let opts = BootOptions {
+            video,
+            ..world.options(exe.clone())
+        };
+        let session = boot(&world.home, &world.real, &opts).unwrap();
+        let text = std::fs::read_to_string(world.home.config_dir().join("config.yml")).unwrap();
+        session.end().unwrap();
+        text
+    };
+    let sharp = written(VideoSettings {
+        scale: Some(ResolutionScale::new(200).unwrap()),
+        anisotropy: Some(Anisotropy::new(16).unwrap()),
+    });
+    assert!(sharp.contains("\n  Resolution Scale: 200\n"), "{sharp}");
+    assert!(
+        sharp.contains("\n  Anisotropic Filter Override: 16\n"),
+        "{sharp}"
+    );
+    let plain = written(VideoSettings::default());
+    assert!(!plain.contains("Resolution Scale"), "{plain}");
+    assert!(!plain.contains("Anisotropic"), "{plain}");
 }
 
 #[test]

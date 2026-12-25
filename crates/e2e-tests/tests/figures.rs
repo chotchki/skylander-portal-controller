@@ -200,7 +200,7 @@ async fn a_refused_reset_shows_the_servers_sentence() {
 
     let said = shown(&phone, ".toast-error .toast-msg").await;
     assert!(
-        said.starts_with("Reset failed: Fright Rider can't be started over"),
+        said.starts_with("Fright Rider can't be started over"),
         "{said}"
     );
     assert!(std::fs::read(&working).unwrap() == played);

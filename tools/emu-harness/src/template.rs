@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use anyhow::{Result, bail};
+
 /// `Audio: Renderer`: RPCS3's no-device backend. The pin's default plays to the
 /// Mac's output device. Double-quoted in the file: yaml-cpp reads a plain
 /// `Null` as a YAML null, RPCS3 skips a value that isn't a scalar, and keeps
@@ -22,6 +24,56 @@ pub const BEEP_SOUNDS: [&str; 2] = ["snd_screenshot.wav", "snd_recording.wav"];
 /// connection to the stub pauses the emulator, so a debugger aimed at another
 /// RPCS3 must not reach a harness run.
 pub const GDB_PORT: u16 = 2346;
+
+/// RPCS3's `Resolution Scale`, in percent: the size of the image behind each of
+/// the game's render targets. Held to the range the pin's config takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolutionScale(u32);
+
+impl ResolutionScale {
+    pub fn new(percent: u32) -> Result<Self> {
+        if !(25..=800).contains(&percent) {
+            bail!("RPCS3's Resolution Scale is 25 to 800 percent, not {percent}");
+        }
+        Ok(Self(percent))
+    }
+
+    pub fn percent(self) -> u32 {
+        self.0
+    }
+}
+
+/// RPCS3's `Anisotropic Filter Override`; 0 leaves each texture what the game
+/// asks for. The config takes any number up to 16, but the renderer ignores one
+/// that isn't a step of the RSX's own, so those are refused too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Anisotropy(u32);
+
+impl Anisotropy {
+    pub const STEPS: [u32; 9] = [0, 1, 2, 4, 6, 8, 10, 12, 16];
+
+    pub fn new(level: u32) -> Result<Self> {
+        if !Self::STEPS.contains(&level) {
+            bail!(
+                "RPCS3's Anisotropic Filter Override is one of {:?}, not {level}",
+                Self::STEPS
+            );
+        }
+        Ok(Self(level))
+    }
+
+    pub fn level(self) -> u32 {
+        self.0
+    }
+}
+
+/// The video settings one boot asks for. An absent one isn't written, so RPCS3
+/// keeps the pin's default (scale 100, no override).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VideoSettings {
+    pub scale: Option<ResolutionScale>,
+    pub anisotropy: Option<Anisotropy>,
+}
 
 /// 10 ms of silence, 16-bit mono PCM at 48 kHz: what RPCS3 plays in place of a
 /// beep.
@@ -50,8 +102,15 @@ pub fn silent_wav() -> Vec<u8> {
 /// fullscreen, a savestate boot stopping 2 flips in, and overlays kept out of a
 /// `SCREENSHOT`. FIFO reordering off keeps the RSX command order the guest's.
 /// The native overlay is on by default and set anyway: without it a paused
-/// `SCREENSHOT` never gets its re-present.
-pub fn config_yml(gdb_port: u16) -> String {
+/// `SCREENSHOT` never gets its re-present. `video` adds its two keys, or nothing.
+pub fn config_yml(gdb_port: u16, video: VideoSettings) -> String {
+    let mut chosen = String::new();
+    if let Some(level) = video.anisotropy {
+        chosen += &format!("  Anisotropic Filter Override: {}\n", level.level());
+    }
+    if let Some(scale) = video.scale {
+        chosen += &format!("  Resolution Scale: {}\n", scale.percent());
+    }
     format!(
         "# Written by the emulator harness at init and before every boot.\n\
          Audio:\n  Enable Buffering: false\n  Music Handler: \"{NULL_AUDIO}\"\n  Renderer: \"{NULL_AUDIO}\"\n\
@@ -59,7 +118,7 @@ pub fn config_yml(gdb_port: u16) -> String {
          Show trophy popups: false\n  Start games in fullscreen mode: false\n\
          Net:\n  Internet enabled: Disconnected\n\
          Savestate:\n  Compatible Savestate Mode: true\n  Start Paused: true\n  Suspend Emulation Savestate Mode: false\n\
-         Video:\n  Disable FIFO Reordering: true\n  Record With Overlays: false\n  \
+         Video:\n{chosen}  Disable FIFO Reordering: true\n  Record With Overlays: false\n  \
          Native UI:\n    Render native user interface: true\n"
     )
 }
@@ -160,7 +219,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_config_is_silent_and_hidden() {
-        let entries = parse(&config_yml(2400));
+        let entries = parse(&config_yml(2400, VideoSettings::default()));
         for (section, key, want) in [
             ("Audio", "Renderer", "Null"),
             ("Audio", "Music Handler", "Null"),
@@ -178,6 +237,67 @@ pub(crate) mod tests {
             ("Video/Native UI", "Render native user interface", "true"),
         ] {
             assert_eq!(value(&entries, section, key), want, "{section}: {key}");
+        }
+    }
+
+    #[test]
+    fn the_config_holds_the_scale_and_anisotropy_a_boot_asks_for() {
+        let video = VideoSettings {
+            scale: Some(ResolutionScale::new(300).unwrap()),
+            anisotropy: Some(Anisotropy::new(16).unwrap()),
+        };
+        let entries = parse(&config_yml(2400, video));
+        // As RPCS3's `cfg_root` spells them (`system_config.h` at the pin).
+        assert_eq!(value(&entries, "Video", "Resolution Scale"), "300");
+        assert_eq!(
+            value(&entries, "Video", "Anisotropic Filter Override"),
+            "16"
+        );
+        // Nothing else moved: without the two lines it's the config of a boot
+        // that asks for neither.
+        let rest: Vec<_> = entries
+            .into_iter()
+            .filter(|(_, k, _)| k != "Resolution Scale" && k != "Anisotropic Filter Override")
+            .collect();
+        let plain = parse(&config_yml(2400, VideoSettings::default()));
+        assert_eq!(rest, plain);
+    }
+
+    #[test]
+    fn a_setting_nobody_asked_for_is_not_in_the_config() {
+        let has = |video, key| config_yml(2400, video).contains(key);
+        let (scale, anisotropy) = ("Resolution Scale", "Anisotropic Filter Override");
+        let none = VideoSettings::default();
+        assert!(!has(none, scale) && !has(none, anisotropy));
+        let only_scale = VideoSettings {
+            scale: Some(ResolutionScale::new(100).unwrap()),
+            ..none
+        };
+        assert!(has(only_scale, scale) && !has(only_scale, anisotropy));
+        // 0 is a setting too: it's written, not taken for absent.
+        let only_anisotropy = VideoSettings {
+            anisotropy: Some(Anisotropy::new(0).unwrap()),
+            ..none
+        };
+        assert!(!has(only_anisotropy, scale) && has(only_anisotropy, anisotropy));
+    }
+
+    #[test]
+    fn a_scale_or_anisotropy_rpcs3_would_not_take_is_refused() {
+        for percent in [25, 100, 400, 800] {
+            assert_eq!(ResolutionScale::new(percent).unwrap().percent(), percent);
+        }
+        for percent in [0, 24, 801, u32::MAX] {
+            let error = ResolutionScale::new(percent).unwrap_err().to_string();
+            assert!(error.contains("25 to 800"), "{percent}: {error}");
+        }
+        for level in Anisotropy::STEPS {
+            assert_eq!(Anisotropy::new(level).unwrap().level(), level);
+        }
+        // 3 and 14 are in the config's range, and the renderer drops them.
+        for level in [3, 14, 17, u32::MAX] {
+            let error = Anisotropy::new(level).unwrap_err().to_string();
+            assert!(error.contains("is one of"), "{level}: {error}");
         }
     }
 

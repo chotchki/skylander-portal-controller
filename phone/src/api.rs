@@ -103,7 +103,7 @@ pub async fn fetch_figures() -> Vec<PublicFigure> {
     match do_fetch(&url, "GET", None).await {
         Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
         Err(e) => {
-            web_sys::console::warn_1(&JsValue::from_str(&format!("fetch_figures: {e}")));
+            web_sys::console::warn_1(&JsValue::from_str(&format!("fetch_figures: {e:?}")));
             Vec::new()
         }
     }
@@ -146,8 +146,8 @@ pub async fn fetch_figure_stats(profile_id: &str, figure_id: &str) -> Option<Fig
             // browse before the figure has ever been on the portal.
             // Anything else is at most a soft warn; the UI just shows
             // the placeholder strip.
-            if !e.contains("404") {
-                crate::dev_warn!("fetch_figure_stats: {e}");
+            if e.status() != Some(404) {
+                crate::dev_warn!("fetch_figure_stats: {e:?}");
             }
             None
         }
@@ -155,14 +155,13 @@ pub async fn fetch_figure_stats(profile_id: &str, figure_id: &str) -> Option<Fig
 }
 
 /// `POST /api/profiles/:profile_id/figures/:figure_id/edit` — set level + gold
-/// on the figure's working copy (PLAN 11). Returns Ok on 202, Err with the
-/// server's message on 4xx/5xx for toast surfacing.
+/// on the figure's working copy (PLAN 11). Ok on 202.
 pub async fn post_edit_figure(
     profile_id: &str,
     figure_id: &str,
     level: u8,
     gold: u16,
-) -> Result<(), String> {
+) -> Result<(), Refused> {
     let url = format!(
         "{}/api/profiles/{profile_id}/figures/{figure_id}/edit",
         origin()
@@ -171,7 +170,7 @@ pub async fn post_edit_figure(
     do_fetch(&url, "POST", Some(&body)).await.map(|_| ())
 }
 
-pub async fn post_load(slot: u8, figure_id: &str) -> Result<(), String> {
+pub async fn post_load(slot: u8, figure_id: &str) -> Result<(), Refused> {
     let url = format!("{}/api/portal/slot/{slot}/load", origin());
     let body = json!({ "figure_id": figure_id }).to_string();
     match do_fetch(&url, "POST", Some(&body)).await {
@@ -180,7 +179,7 @@ pub async fn post_load(slot: u8, figure_id: &str) -> Result<(), String> {
     }
 }
 
-pub async fn post_clear(slot: u8) -> Result<(), String> {
+pub async fn post_clear(slot: u8) -> Result<(), Refused> {
     let url = format!("{}/api/portal/slot/{slot}/clear", origin());
     match do_fetch(&url, "POST", None).await {
         Ok(_) => Ok(()),
@@ -195,7 +194,7 @@ pub async fn post_clear(slot: u8) -> Result<(), String> {
 /// figure's working copy to pack-fresh bytes, regardless of whether the
 /// figure is currently on the portal (server rejects with 409 if it is).
 /// PLAN 11.12; sibling to [`post_reset`] which is slot-keyed.
-pub async fn post_reset_figure(profile_id: &str, figure_id: &str) -> Result<(), String> {
+pub async fn post_reset_figure(profile_id: &str, figure_id: &str) -> Result<(), Refused> {
     let url = format!(
         "{}/api/profiles/{profile_id}/figures/{figure_id}/reset",
         origin()
@@ -203,7 +202,7 @@ pub async fn post_reset_figure(profile_id: &str, figure_id: &str) -> Result<(), 
     do_fetch(&url, "POST", None).await.map(|_| ())
 }
 
-pub async fn post_reset(slot: u8, figure_id: &str) -> Result<(), String> {
+pub async fn post_reset(slot: u8, figure_id: &str) -> Result<(), Refused> {
     let url = format!("{}/api/portal/slot/{slot}/reset", origin());
     let body = json!({ "figure_id": figure_id }).to_string();
     match do_fetch(&url, "POST", Some(&body)).await {
@@ -279,9 +278,42 @@ fn server_reason(body: &str) -> Option<String> {
     }
 }
 
-/// What a caller of any other route shows after its own "Couldn't …: ".
-fn refusal(status: u16, body: &str) -> String {
-    server_reason(body).unwrap_or_else(|| format!("HTTP {status}"))
+/// Why a request of any other route didn't go through. It has no `Display`: a
+/// screen gets its words from [`Refused::toast`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The server's own sentence.
+    Said { status: u16, sentence: String },
+    /// A reply with no sentence.
+    Status(u16),
+    /// No reply, or one that couldn't be read.
+    Failed(String),
+}
+
+impl Refused {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Said { status, .. } | Self::Status(status) => Some(*status),
+            Self::Failed(_) => None,
+        }
+    }
+
+    /// The server's sentence with nothing in front of it. Only a reply without
+    /// one is put after what was being done.
+    pub fn toast(&self, doing: &str) -> String {
+        match self {
+            Self::Said { sentence, .. } => sentence.clone(),
+            Self::Status(status) => format!("{doing}: HTTP {status}"),
+            Self::Failed(why) => format!("{doing}: {why}"),
+        }
+    }
+}
+
+fn refusal(status: u16, body: &str) -> Refused {
+    match server_reason(body) {
+        Some(sentence) => Refused::Said { status, sentence },
+        None => Refused::Status(status),
+    }
 }
 
 /// What `/api/launch`'s reply means.
@@ -321,7 +353,7 @@ pub async fn create_profile(
     display_name: &str,
     pin: &str,
     color: &str,
-) -> Result<PublicProfile, String> {
+) -> Result<PublicProfile, Refused> {
     let url = format!("{}/api/profiles", origin());
     let body = json!({
         "display_name": display_name,
@@ -330,10 +362,10 @@ pub async fn create_profile(
     })
     .to_string();
     let text = do_fetch(&url, "POST", Some(&body)).await?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+    serde_json::from_str(&text).map_err(|e| Refused::Failed(e.to_string()))
 }
 
-pub async fn delete_profile(id: &str) -> Result<(), String> {
+pub async fn delete_profile(id: &str) -> Result<(), Refused> {
     let url = format!("{}/api/profiles/{id}", origin());
     // The server asks for no PIN here (PLAN 9.7 playtest 2026-05-04): Konami
     // and hold-to-confirm are the gate, and the body is an empty object.
@@ -390,7 +422,7 @@ pub async fn unlock_profile(id: &str, pin: &str) -> Result<UnlockedProfile, Unlo
     serde_json::from_str(&text).map_err(UnlockRefused::unexplained)
 }
 
-pub async fn reset_pin(id: &str, new_pin: &str) -> Result<(), String> {
+pub async fn reset_pin(id: &str, new_pin: &str) -> Result<(), Refused> {
     let url = format!("{}/api/profiles/{id}/reset_pin", origin());
     // No `current_pin` — Konami is the auth gate for this flow (PLAN 9.7
     // playtest 2026-05-04). Server still accepts the field for older
@@ -407,7 +439,7 @@ pub async fn reset_pin(id: &str, new_pin: &str) -> Result<(), String> {
 /// the resume modal's START FRESH handler — without it, the modal
 /// only dismissed locally and the same offer would surface every
 /// time the profile unlocked again.
-pub async fn clear_resume(profile_id: &str) -> Result<(), String> {
+pub async fn clear_resume(profile_id: &str) -> Result<(), Refused> {
     let url = format!("{}/api/profiles/{profile_id}/clear_resume", origin());
     do_fetch(&url, "POST", None).await.map(|_| ())
 }
@@ -416,7 +448,7 @@ pub async fn clear_resume(profile_id: &str) -> Result<(), String> {
 /// the server rebroadcasts `ProfileChanged` to every unlocked-on-this-
 /// profile session so the phone's `unlocked_profile` signal catches
 /// the new state automatically without another round-trip.
-pub async fn set_kaos_enabled(profile_id: &str, enabled: bool) -> Result<(), String> {
+pub async fn set_kaos_enabled(profile_id: &str, enabled: bool) -> Result<(), Refused> {
     let url = format!("{}/api/profiles/{profile_id}/kaos", origin());
     let body = serde_json::json!({ "enabled": enabled }).to_string();
     do_fetch(&url, "POST", Some(&body)).await.map(|_| ())
@@ -442,7 +474,7 @@ pub async fn fetch_window_mode() -> Option<crate::model::WindowMode> {
 /// PLAN 20.6 — set the launcher window mode (Konami-gated grown-ups action).
 /// The server rewrites config.json; it takes effect on the next launcher
 /// restart. Returns `()` on 2xx (202).
-pub async fn set_window_mode(mode: crate::model::WindowMode) -> Result<(), String> {
+pub async fn set_window_mode(mode: crate::model::WindowMode) -> Result<(), Refused> {
     let url = format!("{}/api/launcher/window-mode", origin());
     let body = serde_json::json!({ "window_mode": mode }).to_string();
     do_fetch(&url, "POST", Some(&body)).await.map(|_| ())
@@ -467,7 +499,7 @@ pub async fn fetch_render_2x() -> Option<bool> {
 
 /// PLAN S — set the 2× render pass (Konami-gated grown-ups action). The server
 /// rewrites config.json; takes effect on the next launcher restart. `()` on 2xx.
-pub async fn set_render_2x(on: bool) -> Result<(), String> {
+pub async fn set_render_2x(on: bool) -> Result<(), Refused> {
     let url = format!("{}/api/launcher/render-2x", origin());
     let body = serde_json::json!({ "render_2x": on }).to_string();
     do_fetch(&url, "POST", Some(&body)).await.map(|_| ())
@@ -475,7 +507,7 @@ pub async fn set_render_2x(on: bool) -> Result<(), String> {
 
 /// `force` is the crash screen's: it answers the crash and never stops a game
 /// that is running.
-pub async fn post_quit(force: bool) -> Result<(), String> {
+pub async fn post_quit(force: bool) -> Result<(), Refused> {
     let url = if force {
         format!("{}/api/quit?force=true", origin())
     } else {
@@ -491,7 +523,7 @@ pub async fn post_quit(force: bool) -> Result<(), String> {
 /// phone menu's HOLD TO SWITCH GAMES action so the TV doesn't flash
 /// back to the join screen between the old game stopping and the new
 /// one booting.
-pub async fn post_quit_for_switch() -> Result<(), String> {
+pub async fn post_quit_for_switch() -> Result<(), Refused> {
     let url = format!("{}/api/quit?switch=true", origin());
     do_fetch(&url, "POST", None).await.map(|_| ())
 }
@@ -499,7 +531,7 @@ pub async fn post_quit_for_switch() -> Result<(), String> {
 /// Phone's SHUT DOWN menu action. Flips the TV launcher into the
 /// Farewell screen; the egui side runs its ~3s countdown and then
 /// closes the viewport (PLAN 4.15.11). The server stops any game itself.
-pub async fn post_shutdown() -> Result<(), String> {
+pub async fn post_shutdown() -> Result<(), Refused> {
     let url = format!("{}/api/shutdown", origin());
     do_fetch(&url, "POST", None).await.map(|_| ())
 }
@@ -509,13 +541,16 @@ pub async fn post_shutdown() -> Result<(), String> {
 /// with the HTPC keyboard/mouse; the server minimises the launcher meanwhile and
 /// broadcasts `Event::Rpcs3SettingsChanged`. Refused (409) while a game is
 /// running or on the mock platform.
-pub async fn post_open_rpcs3_settings() -> Result<(), String> {
+pub async fn post_open_rpcs3_settings() -> Result<(), Refused> {
     let url = format!("{}/api/rpcs3/settings", origin());
     do_fetch(&url, "POST", None).await.map(|_| ())
 }
 
-async fn do_fetch(url: &str, method: &str, body: Option<&str>) -> Result<String, String> {
-    match fetch_status(url, method, body).await? {
+async fn do_fetch(url: &str, method: &str, body: Option<&str>) -> Result<String, Refused> {
+    match fetch_status(url, method, body)
+        .await
+        .map_err(Refused::Failed)?
+    {
         (200..=299, text) => Ok(text),
         (status, text) => Err(refusal(status, &text)),
     }
@@ -628,10 +663,13 @@ mod tests {
     #[test]
     fn every_route_keeps_a_sentence_it_was_sent() {
         let folder = r#"{"message":"The RPCS3 folder is missing."}"#;
-        assert_eq!(refusal(409, folder), "The RPCS3 folder is missing.");
+        assert_eq!(
+            refusal(409, folder).toast("x"),
+            "The RPCS3 folder is missing."
+        );
         assert_eq!(
             refusal(409, "stop the running game before opening RPCS3 settings"),
-            "HTTP 409"
+            Refused::Status(409)
         );
     }
 
@@ -729,17 +767,41 @@ mod tests {
     fn a_sentence_of_two_hundred_characters_is_shown_whole() {
         let sentence = "a".repeat(200);
         let body = json!({ "message": sentence }).to_string();
-        assert_eq!(refusal(409, &body), sentence);
+        assert_eq!(refusal(409, &body).toast("x"), sentence);
     }
 
     #[test]
     fn a_refusal_is_the_servers_sentence_and_otherwise_the_status() {
         assert_eq!(
             refusal(409, r#"{"message":"Spyro can't be placed yet."}"#),
-            "Spyro can't be placed yet."
+            Refused::Said {
+                status: 409,
+                sentence: "Spyro can't be placed yet.".into()
+            }
         );
         // Callers tell a busy slot from a failure by the number.
-        assert_eq!(refusal(429, "slot busy"), "HTTP 429");
-        assert_eq!(refusal(409, r#"{"serial":"BLUS30968"}"#), "HTTP 409");
+        assert_eq!(refusal(429, "slot busy").status(), Some(429));
+        assert_eq!(
+            refusal(409, r#"{"serial":"BLUS30968"}"#),
+            Refused::Status(409)
+        );
+    }
+
+    #[test]
+    fn a_sentence_has_nothing_in_front_and_only_its_absence_does() {
+        let said = r#"{"message":"Quit the game first, then open the settings."}"#;
+        assert_eq!(
+            refusal(409, said).toast("Couldn't open RPCS3 settings"),
+            "Quit the game first, then open the settings."
+        );
+        assert_eq!(refusal(409, said).status(), Some(409));
+        assert_eq!(
+            refusal(500, "oops").toast("Quit failed"),
+            "Quit failed: HTTP 500"
+        );
+        assert_eq!(
+            Refused::Failed("offline".into()).toast("Quit failed"),
+            "Quit failed: offline"
+        );
     }
 }
