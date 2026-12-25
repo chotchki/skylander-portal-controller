@@ -2,7 +2,11 @@
 //! running afterwards can be looked for (openspec AX.121). Compiled into
 //! `test-hooks` builds only.
 
+#[cfg(unix)]
+use std::sync::Once;
 use std::sync::OnceLock;
+#[cfg(unix)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
@@ -26,6 +30,9 @@ pub enum Death {
     Abort,
     /// The window closes, as SHUT DOWN and Exit to Desktop close it.
     Close,
+    /// No death: from here on a SIGQUIT or an abort ends the process without
+    /// macOS filing a crash report (openspec AX.146).
+    NoReport,
 }
 
 static ASKED: AtomicU8 = AtomicU8::new(0);
@@ -40,6 +47,11 @@ fn server() -> &'static Notify {
 /// `then` a second later. Off a thread of its own: a panic on the server's
 /// thread takes the runtime with it.
 pub fn ask(how: Death, then: Option<Death>) {
+    // In place before the reply, so a signal sent after it finds it.
+    if how == Death::NoReport {
+        file_no_reports();
+        return;
+    }
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
         now(how);
@@ -61,6 +73,59 @@ fn now(how: Death) {
             }
         }
     }
+}
+
+/// What SIGABRT and SIGQUIT did before [`file_no_reports`].
+#[cfg(unix)]
+static BEFORE: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+#[cfg(unix)]
+const DUMPING: [libc::c_int; 2] = [libc::SIGABRT, libc::SIGQUIT];
+
+/// Puts `_exit` where the core dump was: macOS reports a process that dies of a
+/// dumping signal. What was there runs first (the emulator forwarding, on
+/// SIGQUIT), and `_exit` runs no exit hook, as the signal wouldn't have.
+#[cfg(unix)]
+fn file_no_reports() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        for (sig, before) in DUMPING.into_iter().zip(&BEFORE) {
+            // SAFETY: zeroed sigactions are valid to be written over, and
+            // `exit_quietly` does only async-signal-safe things.
+            unsafe {
+                let mut old: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(sig, std::ptr::null(), &mut old) != 0
+                    || old.sa_sigaction == libc::SIG_IGN
+                {
+                    continue;
+                }
+                before.store(old.sa_sigaction, Ordering::SeqCst);
+                let mut new: libc::sigaction = std::mem::zeroed();
+                new.sa_sigaction = exit_quietly as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                libc::sigemptyset(&mut new.sa_mask);
+                libc::sigaction(sig, &new, std::ptr::null_mut());
+            }
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn file_no_reports() {}
+
+#[cfg(unix)]
+extern "C" fn exit_quietly(sig: libc::c_int) {
+    for (dumping, before) in DUMPING.into_iter().zip(&BEFORE) {
+        let handler = before.load(Ordering::SeqCst);
+        if dumping == sig && handler != libc::SIG_DFL {
+            // SAFETY: the one-argument handler sigaction gave back for this
+            // signal; nothing here installs an SA_SIGINFO one on these two.
+            unsafe {
+                let handler: extern "C" fn(libc::c_int) = std::mem::transmute(handler);
+                handler(sig);
+            }
+        }
+    }
+    // SAFETY: _exit(2) takes no memory.
+    unsafe { libc::_exit(128 + sig) }
 }
 
 /// Returns once a test wants the server's thread to panic.

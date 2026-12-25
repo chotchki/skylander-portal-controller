@@ -5,6 +5,10 @@
 //! for the script. No RPCS3 runs here, and nothing is signalled that the test
 //! didn't start.
 //!
+//! No run here leaves a macOS crash report (openspec AX.146): the launcher is
+//! told to end with `_exit` wherever a signal would dump core, and the stand-ins
+//! leave on SIGQUIT instead of dumping.
+//!
 //! What stands in for what: `exit` and `quit` are `exit()` from inside the
 //! event loop and AppKit's own `terminate:`, which is what Cmd-Q and a
 //! logout's quit call. Neither gesture is performed.
@@ -22,7 +26,11 @@ use skylander_e2e_tests::{TestServer, paired_client};
 
 /// Writes its own pid and a child's beside itself, then waits on the child. The
 /// child takes SIGINT and SIGQUIT again, which bash has a background job ignore.
-const HOLDS: &str = r#"perl -e '$SIG{$_} = "DEFAULT" for qw(INT QUIT); exec "sleep", "300"' & echo $! > "$0.child"
+/// Both leave on SIGQUIT by exiting, where its default files a crash report.
+/// The child writes its own pid once its handlers are in, so a signal sent
+/// after the pid is read finds them.
+const HOLDS: &str = r#"trap 'exit 131' QUIT
+perl -e '$SIG{INT} = "DEFAULT"; $SIG{QUIT} = sub { exit 131 }; open F, ">", $ARGV[0]; print F "$$\n"; close F; sleep 300' "$0.child" &
 echo $$ > "$0.pid"
 wait
 "#;
@@ -155,13 +163,16 @@ async fn rig(body: &str) -> Rig {
     let leader = written(&exe.with_extension("pid"));
     let child = written(&exe.with_extension("child"));
     assert!(alive(leader) && alive(child), "the stand-in isn't up");
-    Rig {
+    let rig = Rig {
         server,
         launcher,
         leader,
         child,
         _tmp: tmp,
-    }
+    };
+    // After the launch, which is what installs the handler this goes over.
+    rig.die(serde_json::json!({"how": "no_report"})).await;
+    rig
 }
 
 async fn pid_of(server: &TestServer) -> i32 {
@@ -190,6 +201,17 @@ impl Rig {
             .await;
     }
 
+    /// The launcher left by `_exit` where `signal` would have dumped core, so
+    /// macOS filed nothing for it.
+    fn launcher_exited_quietly(&mut self, case: &str, signal: i32) {
+        let status = self.server.server_exit(Duration::from_secs(20));
+        assert_eq!(
+            status.and_then(|s| s.code()),
+            Some(128 + signal),
+            "{case}: {status:?}"
+        );
+    }
+
     fn launcher_goes(&self, case: &str) {
         assert!(
             goes(self.launcher, Duration::from_secs(20)),
@@ -213,6 +235,14 @@ impl Rig {
         self.server.restart_server().expect("the next start");
         self.emulator_is_gone(&format!("{case}, after the next start"));
     }
+}
+
+async fn dumps(case: &str, signal: i32, die: impl AsyncFnOnce(&Rig)) {
+    let mut rig = rig(HOLDS).await;
+    die(&rig).await;
+    rig.launcher_goes(case);
+    rig.launcher_exited_quietly(case, signal);
+    rig.emulator_is_gone(case);
 }
 
 async fn ends_by(case: &str, how: serde_json::Value) {
@@ -243,7 +273,9 @@ dies! {
     the_window_closing_ends_the_emulator =>
         ends_by("close", serde_json::json!({"how": "close"}));
     a_panic_on_the_main_thread_ends_the_emulator =>
-        ends_by("panic on main", serde_json::json!({"how": "panic_main"}));
+        dumps("panic on main", libc::SIGABRT, async |rig| {
+            rig.die(serde_json::json!({"how": "panic_main"})).await
+        });
     exit_from_inside_the_event_loop_ends_the_emulator =>
         ends_by("exit()", serde_json::json!({"how": "exit"}));
     quit_as_cmd_q_does_ends_the_emulator =>
@@ -255,7 +287,8 @@ dies! {
     sigint_ends_the_emulator => ends_by_signal("INT");
     sigterm_ends_the_emulator => ends_by_signal("TERM");
     sighup_ends_the_emulator => ends_by_signal("HUP");
-    sigquit_ends_the_emulator => ends_by_signal("QUIT");
+    sigquit_ends_the_emulator =>
+        dumps("QUIT", libc::SIGQUIT, async |rig| signal("QUIT", rig.launcher));
 }
 
 /// Nothing in a killed process runs, so the next start does it.
@@ -319,16 +352,12 @@ async fn the_next_start_ends_an_emulator_that_ignored_the_signal() {
     rig.next_start_ends_it("SIGTERM, deaf emulator");
 }
 
-/// Opt-in: each run leaves a crash report in macOS's DiagnosticReports.
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "spawns full server (cargo build)"]
 async fn the_next_start_ends_what_an_aborted_launcher_left() {
-    if std::env::var_os("SKYLANDER_E2E_ABORT").is_none() {
-        println!("skipped: set SKYLANDER_E2E_ABORT=1");
-        return;
-    }
     let mut rig = rig(HOLDS).await;
     rig.die(serde_json::json!({"how": "abort"})).await;
     rig.launcher_goes("abort()");
+    rig.launcher_exited_quietly("abort()", libc::SIGABRT);
     rig.next_start_ends_it("abort()");
 }

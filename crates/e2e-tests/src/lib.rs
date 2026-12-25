@@ -223,6 +223,20 @@ impl TestServer {
         self._child.kill_now();
     }
 
+    /// The server's exit status once it has ended, or `None` after `within`.
+    /// `cargo run` execs what it builds, so the child is the server itself.
+    pub fn server_exit(&mut self, within: Duration) -> Option<std::process::ExitStatus> {
+        let child = self._child.child.as_mut()?;
+        let deadline = Instant::now() + within;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+                _ => return None,
+            }
+        }
+    }
+
     /// Kill the server and start it again on the same port over the same
     /// `dev-data/`: the next play day, with profiles and saved layouts kept
     /// and the portal empty. Open phones keep the old page, so open a new
