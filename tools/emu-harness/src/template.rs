@@ -67,12 +67,76 @@ impl Anisotropy {
     }
 }
 
+/// What RPCS3 takes for a key of [`VIDEO_KEYS`].
+#[derive(Debug, Clone, Copy)]
+enum Takes {
+    Number(u32, u32),
+    Switch,
+    OneOf(&'static [&'static str]),
+}
+
+/// The other `Video` keys a boot may set, each with the pin's own name and
+/// range (`system_config.h`). RPCS3 skips a name it doesn't know and a value it
+/// won't take, so one that isn't here is refused rather than quietly nothing.
+const VIDEO_KEYS: [(&str, Takes); 4] = [
+    // The longest side up to which a render target stays at the game's own size
+    // whatever the scale.
+    ("Minimum Scalable Dimension", Takes::Number(1, 1024)),
+    ("Disable Blit Engine Upscaling", Takes::Switch),
+    ("Disable MSL Fast Math", Takes::Switch),
+    ("Shader Precision", Takes::OneOf(&["Low", "High", "Ultra"])),
+];
+
+/// One of [`VIDEO_KEYS`] and a value RPCS3 takes for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoExtra {
+    key: &'static str,
+    value: String,
+}
+
+impl VideoExtra {
+    /// From `<key>=<value>`, the key spelled as RPCS3's config spells it.
+    pub fn parse(text: &str) -> Result<Self> {
+        let Some((name, value)) = text.split_once('=') else {
+            bail!("a video key is written <key>=<value>, not {text:?}");
+        };
+        let Some((key, takes)) = VIDEO_KEYS.into_iter().find(|(key, _)| *key == name) else {
+            let known = VIDEO_KEYS.map(|(key, _)| key).join(", ");
+            bail!("no video key {name:?} here; there is {known}");
+        };
+        let value = match takes {
+            Takes::Number(low, high) => match value.parse::<u32>() {
+                Ok(n) if (low..=high).contains(&n) => n.to_string(),
+                _ => bail!("RPCS3's {key} is {low} to {high}, not {value:?}"),
+            },
+            Takes::Switch if ["true", "false"].contains(&value) => value.to_owned(),
+            Takes::Switch => bail!("RPCS3's {key} is true or false, not {value:?}"),
+            Takes::OneOf(words) if words.contains(&value) => value.to_owned(),
+            Takes::OneOf(words) => bail!("RPCS3's {key} is one of {words:?}, not {value:?}"),
+        };
+        Ok(Self { key, value })
+    }
+}
+
 /// The video settings one boot asks for. An absent one isn't written, so RPCS3
 /// keeps the pin's default (scale 100, no override).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VideoSettings {
     pub scale: Option<ResolutionScale>,
     pub anisotropy: Option<Anisotropy>,
+    /// Filled by [`add`](Self::add), which holds each key to one entry.
+    pub extra: Vec<VideoExtra>,
+}
+
+impl VideoSettings {
+    /// Adds a key; one already there is refused, since a config holds each once.
+    pub fn add(&mut self, extra: VideoExtra) -> Result<()> {
+        if self.extra.iter().any(|e| e.key == extra.key) {
+            bail!("the video key {} is given twice", extra.key);
+        }
+        self.extra.push(extra);
+        Ok(())
+    }
 }
 
 /// 10 ms of silence, 16-bit mono PCM at 48 kHz: what RPCS3 plays in place of a
@@ -102,14 +166,17 @@ pub fn silent_wav() -> Vec<u8> {
 /// fullscreen, a savestate boot stopping 2 flips in, and overlays kept out of a
 /// `SCREENSHOT`. FIFO reordering off keeps the RSX command order the guest's.
 /// The native overlay is on by default and set anyway: without it a paused
-/// `SCREENSHOT` never gets its re-present. `video` adds its two keys, or nothing.
-pub fn config_yml(gdb_port: u16, video: VideoSettings) -> String {
+/// `SCREENSHOT` never gets its re-present. `video` adds the keys it holds, or nothing.
+pub fn config_yml(gdb_port: u16, video: &VideoSettings) -> String {
     let mut chosen = String::new();
     if let Some(level) = video.anisotropy {
         chosen += &format!("  Anisotropic Filter Override: {}\n", level.level());
     }
     if let Some(scale) = video.scale {
         chosen += &format!("  Resolution Scale: {}\n", scale.percent());
+    }
+    for extra in &video.extra {
+        chosen += &format!("  {}: {}\n", extra.key, extra.value);
     }
     format!(
         "# Written by the emulator harness at init and before every boot.\n\
@@ -219,7 +286,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_config_is_silent_and_hidden() {
-        let entries = parse(&config_yml(2400, VideoSettings::default()));
+        let entries = parse(&config_yml(2400, &VideoSettings::default()));
         for (section, key, want) in [
             ("Audio", "Renderer", "Null"),
             ("Audio", "Music Handler", "Null"),
@@ -245,8 +312,9 @@ pub(crate) mod tests {
         let video = VideoSettings {
             scale: Some(ResolutionScale::new(300).unwrap()),
             anisotropy: Some(Anisotropy::new(16).unwrap()),
+            ..VideoSettings::default()
         };
-        let entries = parse(&config_yml(2400, video));
+        let entries = parse(&config_yml(2400, &video));
         // As RPCS3's `cfg_root` spells them (`system_config.h` at the pin).
         assert_eq!(value(&entries, "Video", "Resolution Scale"), "300");
         assert_eq!(
@@ -259,27 +327,27 @@ pub(crate) mod tests {
             .into_iter()
             .filter(|(_, k, _)| k != "Resolution Scale" && k != "Anisotropic Filter Override")
             .collect();
-        let plain = parse(&config_yml(2400, VideoSettings::default()));
+        let plain = parse(&config_yml(2400, &VideoSettings::default()));
         assert_eq!(rest, plain);
     }
 
     #[test]
     fn a_setting_nobody_asked_for_is_not_in_the_config() {
-        let has = |video, key| config_yml(2400, video).contains(key);
+        let has = |video: &VideoSettings, key| config_yml(2400, video).contains(key);
         let (scale, anisotropy) = ("Resolution Scale", "Anisotropic Filter Override");
         let none = VideoSettings::default();
-        assert!(!has(none, scale) && !has(none, anisotropy));
+        assert!(!has(&none, scale) && !has(&none, anisotropy));
         let only_scale = VideoSettings {
             scale: Some(ResolutionScale::new(100).unwrap()),
-            ..none
+            ..none.clone()
         };
-        assert!(has(only_scale, scale) && !has(only_scale, anisotropy));
+        assert!(has(&only_scale, scale) && !has(&only_scale, anisotropy));
         // 0 is a setting too: it's written, not taken for absent.
         let only_anisotropy = VideoSettings {
             anisotropy: Some(Anisotropy::new(0).unwrap()),
             ..none
         };
-        assert!(!has(only_anisotropy, scale) && has(only_anisotropy, anisotropy));
+        assert!(!has(&only_anisotropy, scale) && has(&only_anisotropy, anisotropy));
     }
 
     #[test]
@@ -299,6 +367,64 @@ pub(crate) mod tests {
             let error = Anisotropy::new(level).unwrap_err().to_string();
             assert!(error.contains("is one of"), "{level}: {error}");
         }
+    }
+
+    fn extra(keys: &[&str]) -> VideoSettings {
+        let mut video = VideoSettings::default();
+        for key in keys {
+            video.add(VideoExtra::parse(key).unwrap()).unwrap();
+        }
+        video
+    }
+
+    #[test]
+    fn the_config_holds_the_video_keys_a_boot_asks_for_and_no_other() {
+        let video = extra(&[
+            "Minimum Scalable Dimension=512",
+            "Disable Blit Engine Upscaling=true",
+            "Disable MSL Fast Math=false",
+            "Shader Precision=Ultra",
+        ]);
+        let entries = parse(&config_yml(2400, &video));
+        // Spelled out: as RPCS3's `system_config.h` has them at the pin.
+        for (key, want) in [
+            ("Minimum Scalable Dimension", "512"),
+            ("Disable Blit Engine Upscaling", "true"),
+            ("Disable MSL Fast Math", "false"),
+            ("Shader Precision", "Ultra"),
+        ] {
+            assert_eq!(value(&entries, "Video", key), want, "{key}");
+        }
+        let one = config_yml(2400, &extra(&["Minimum Scalable Dimension=512"]));
+        let none = config_yml(2400, &VideoSettings::default());
+        assert_eq!(one.replace("  Minimum Scalable Dimension: 512\n", ""), none);
+        for (key, _) in VIDEO_KEYS {
+            assert!(!none.contains(key), "{key} in {none}");
+        }
+    }
+
+    #[test]
+    fn a_video_key_rpcs3_would_not_take_is_refused() {
+        for edge in ["1", "1024"] {
+            VideoExtra::parse(&format!("Minimum Scalable Dimension={edge}")).unwrap();
+        }
+        for (text, says) in [
+            ("Minimum Scalable Dimension=0", "is 1 to 1024"),
+            ("Minimum Scalable Dimension=1025", "is 1 to 1024"),
+            ("Minimum Scalable Dimension=big", "is 1 to 1024"),
+            ("Disable MSL Fast Math=yes", "is true or false"),
+            ("Shader Precision=high", "is one of"),
+            ("Minimum Scalable Dimension", "<key>=<value>"),
+            ("minimum scalable dimension=512", "no video key"),
+            // Its own option, with its own check.
+            ("Resolution Scale=200", "no video key"),
+        ] {
+            let error = VideoExtra::parse(text).unwrap_err().to_string();
+            assert!(error.contains(says), "{text}: {error}");
+        }
+        let again = VideoExtra::parse("Minimum Scalable Dimension=16").unwrap();
+        let error = extra(&["Minimum Scalable Dimension=512"]).add(again);
+        assert!(error.unwrap_err().to_string().contains("given twice"));
     }
 
     #[test]

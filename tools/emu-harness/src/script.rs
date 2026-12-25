@@ -22,7 +22,11 @@
 //!   "x.SAVESTAT.zst")` boots a state and waits for the pause it comes up in,
 //!   where the portal is reconnected (P5). `scale: 200` and `anisotropy: 16`
 //!   are RPCS3's Resolution Scale and Anisotropic Filter Override for this boot;
-//!   left out, neither is set.
+//!   left out, neither is set. `video: ["Minimum Scalable Dimension=512"]` sets
+//!   other `Video` keys, of the few the harness knows.
+//! - `reconnect: false` leaves the portal of a booted state as it is. A state
+//!   saved with a figure placed comes up with an empty portal: reconnected, the
+//!   game sees that and asks for a figure; left alone, the level runs on.
 //! - `WaitFrame` runs the emulator to that frame of its flip counter and pauses
 //!   it there.
 //! - `Pads` loads a [pad script](crate::pad) at the pause, its offset 0 on the
@@ -49,7 +53,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 use crate::pad::{InputScript, ScriptError};
 use crate::paths::outside_checkout;
 use crate::picture::{Mask, check_bound};
-use crate::template::{Anisotropy, ResolutionScale, VideoSettings};
+use crate::template::{Anisotropy, ResolutionScale, VideoExtra, VideoSettings};
 
 const SLOTS: u8 = skylander_core::SLOT_COUNT as u8;
 
@@ -64,6 +68,10 @@ enum Step {
         scale: Option<u32>,
         #[serde(default)]
         anisotropy: Option<u32>,
+        #[serde(default)]
+        video: Vec<String>,
+        #[serde(default)]
+        reconnect: Option<bool>,
     },
     WaitFrame {
         frame: u64,
@@ -95,6 +103,8 @@ pub enum Action {
     Boot {
         savestate: Option<PathBuf>,
         video: VideoSettings,
+        /// Whether a booted state's portal is reconnected at its pause.
+        reconnect: bool,
     },
     WaitFrame(u64),
     Pads {
@@ -137,8 +147,13 @@ impl Rules {
                 savestate,
                 scale,
                 anisotropy,
+                video: extra,
+                reconnect,
             } => {
-                let video = VideoSettings {
+                if reconnect.is_some() && savestate.is_none() {
+                    return Err("reconnect is for a state: there is no savestate here".into());
+                }
+                let mut video = VideoSettings {
                     scale: scale
                         .map(ResolutionScale::new)
                         .transpose()
@@ -147,12 +162,19 @@ impl Rules {
                         .map(Anisotropy::new)
                         .transpose()
                         .map_err(|e| e.to_string())?,
+                    ..VideoSettings::default()
                 };
+                for key in &extra {
+                    VideoExtra::parse(key)
+                        .and_then(|key| video.add(key))
+                        .map_err(|e| e.to_string())?;
+                }
                 self.booted = true;
                 self.paused = savestate.is_some();
                 Action::Boot {
                     savestate: savestate.map(|s| file(dir, &s)).transpose()?,
                     video,
+                    reconnect: reconnect.unwrap_or(true),
                 }
             }
             Step::WaitFrame { frame: 0 } => return Err("there is no frame 0 to wait for".into()),
@@ -400,6 +422,7 @@ mod tests {
                 Action::Boot {
                     savestate: None,
                     video: VideoSettings::default(),
+                    reconnect: true,
                 },
                 Action::WaitFrame(600),
                 Action::Pads {
@@ -430,6 +453,7 @@ mod tests {
             Action::Boot {
                 savestate: Some(at("state.SAVESTAT.zst")),
                 video: VideoSettings::default(),
+                reconnect: true,
             }
         );
     }
@@ -446,13 +470,37 @@ mod tests {
                 video: VideoSettings {
                     scale: Some(ResolutionScale::new(200).unwrap()),
                     anisotropy: Some(Anisotropy::new(16).unwrap()),
+                    ..VideoSettings::default()
                 },
+                reconnect: true,
+            }]
+        );
+        let mut video = VideoSettings::default();
+        video
+            .add(VideoExtra::parse("Minimum Scalable Dimension=512").unwrap())
+            .unwrap();
+        let script = load("(steps: [Boot(video: [\"Minimum Scalable Dimension=512\"])])");
+        assert_eq!(
+            script.unwrap().actions(),
+            [Action::Boot {
+                savestate: None,
+                video,
+                reconnect: true,
             }]
         );
         for (boot, says) in [
             ("Boot(scale: 24)", "25 to 800"),
             ("Boot(scale: 801)", "25 to 800"),
             ("Boot(anisotropy: 3)", "is one of"),
+            (
+                "Boot(video: [\"Minimum Scalable Dimension=1025\"])",
+                "is 1 to 1024",
+            ),
+            (
+                "Boot(video: [\"Shader Precision=Low\", \"Shader Precision=Low\"])",
+                "given twice",
+            ),
+            ("Boot(reconnect: false)", "is for a state"),
         ] {
             let error = load(&format!("(steps: [\n  {boot},\n])")).unwrap_err();
             assert_eq!(error.line, 2, "{boot}: {error}");

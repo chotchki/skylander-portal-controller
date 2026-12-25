@@ -57,7 +57,7 @@ pub struct BootOptions {
     pub out_root: PathBuf,
     /// Boot this state (a copy of it) instead of the dump's executable.
     pub savestate: Option<PathBuf>,
-    /// RPCS3's scale and anisotropy for this boot alone.
+    /// RPCS3's scale, anisotropy and other video keys for this boot alone.
     pub video: VideoSettings,
     /// Boots without `SKYLANDER_HARNESS=1`, so every harness verb answers
     /// `ERR unknown_cmd` (the live gate test).
@@ -238,7 +238,7 @@ fn start(
     if opts.savestate.is_none() && !home.eboot().is_file() {
         bail!("no {} to boot", home.eboot().display());
     }
-    home.write_config(opts.video)?;
+    home.write_config(&opts.video)?;
 
     let n = RUNS.fetch_add(1, Ordering::Relaxed);
     let run_dir =

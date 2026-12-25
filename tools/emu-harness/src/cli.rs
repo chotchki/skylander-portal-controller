@@ -13,7 +13,7 @@ use skylander_emu_harness::picture::{self, Mask, Picture};
 use skylander_emu_harness::runner::{self, STEP};
 use skylander_emu_harness::script::SessionScript;
 use skylander_emu_harness::session::{self, BootOptions};
-use skylander_emu_harness::template::{Anisotropy, GDB_PORT, ResolutionScale};
+use skylander_emu_harness::template::{Anisotropy, GDB_PORT, ResolutionScale, VideoExtra};
 use skylander_emu_harness::verbs::{Reply, Verb};
 
 const USAGE: &str = "\
@@ -24,13 +24,15 @@ usage: emu-harness [--home <dir>] <command>   (the home is $HARNESS_HOME otherwi
       config. <dir> is the folder holding PS3_GAME
   boot [--savestate <file>] [--ready-secs <n>] [--stall-secs <n>] [--hash-contents]
        [--gate-off] [--scale <25-800>] [--anisotropy <0|1|2|4|6|8|10|12|16>]
+       [--video <key>=<value>]...
       boot $HARNESS_EXE in the home, hidden, and hold it until stdin closes (or
       Ctrl-C); then check the real RPCS3 folders are untouched. Output lands in a
       dir of its own under $HARNESS_OUT_DIR. --gate-off leaves SKYLANDER_HARNESS
       unset: every harness verb is refused, and a fatal error opens a DIALOG on
       the desktop. --scale and --anisotropy are RPCS3's Resolution Scale (percent)
       and Anisotropic Filter Override (0 is the game's own) for this boot; left
-      out, neither is set
+      out, neither is set. --video is another of its Video keys, by its own name
+      (\"Minimum Scalable Dimension=512\"), of the few the harness knows
   state | pause-at <flip> | resume | screenshot | savestate
   pad-load <script.ron> <frame> | pad-clear | pad-state <port> [<frame>]
       against the session `boot` is holding in the home. state prints the product's
@@ -111,8 +113,8 @@ fn home_init(root: &std::path::Path, mut rest: &[&str]) -> Result<()> {
 }
 
 /// The flags `boot` and `run` share, over the keys they both read.
-/// `--savestate`, `--scale` and `--anisotropy` are `boot`'s alone, since a
-/// script's `Boot` names its own, and so is `--gate-off`, which also takes the
+/// `--savestate`, `--scale`, `--anisotropy` and `--video` are `boot`'s alone,
+/// since a script's `Boot` names its own, and so is `--gate-off`, which also takes the
 /// crash-dialog patch (H3) off.
 fn boot_options(mut rest: &[&str], is_boot: bool) -> Result<BootOptions> {
     let mut opts = BootOptions::new(env::require(env::EXE)?, env::require(env::OUT_DIR)?);
@@ -131,6 +133,10 @@ fn boot_options(mut rest: &[&str], is_boot: bool) -> Result<BootOptions> {
             ("--anisotropy", [n, tail @ ..]) if is_boot => {
                 let level = n.parse().context("--anisotropy takes a number")?;
                 opts.video.anisotropy = Some(Anisotropy::new(level)?);
+                rest = tail;
+            }
+            ("--video", [key, tail @ ..]) if is_boot => {
+                opts.video.add(VideoExtra::parse(key)?)?;
                 rest = tail;
             }
             ("--ready-secs", [n, tail @ ..]) => {

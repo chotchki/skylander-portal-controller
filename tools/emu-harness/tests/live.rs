@@ -323,7 +323,7 @@ fn the_resolution_scale_sets_the_size_of_the_titles_held_frame() {
         let opts = BootOptions {
             video: VideoSettings {
                 scale: Some(ResolutionScale::new(percent).unwrap()),
-                anisotropy: None,
+                ..VideoSettings::default()
             },
             ..live.options()
         };

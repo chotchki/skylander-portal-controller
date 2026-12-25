@@ -33,11 +33,19 @@ pub fn run(
     mut opts: BootOptions,
     say: &mut dyn FnMut(&str),
 ) -> Result<Ended> {
-    let [Action::Boot { savestate, video }, rest @ ..] = script.actions() else {
+    let [
+        Action::Boot {
+            savestate,
+            video,
+            reconnect,
+        },
+        rest @ ..,
+    ] = script.actions()
+    else {
         bail!("the script doesn't start with a boot");
     };
     opts.savestate = savestate.clone();
-    opts.video = *video;
+    opts.video = video.clone();
     let cancel = opts.cancel;
     let mut session = session::boot(home, real, &opts)?;
     say(&session.identity().line());
@@ -48,9 +56,14 @@ pub fn run(
 
     let mut shots = BTreeMap::new();
     let restored = match savestate {
-        Some(_) => session
+        Some(_) if *reconnect => session
             .control()
             .restored(STEP)
+            .map(|s| say(&format!("step 1: the state paused at frame {}", s.frames)))
+            .context("step 1 failed"),
+        Some(_) => session
+            .control()
+            .restored_pause(STEP)
             .map(|s| say(&format!("step 1: the state paused at frame {}", s.frames)))
             .context("step 1 failed"),
         None => Ok(()),

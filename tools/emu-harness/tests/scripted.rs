@@ -504,11 +504,47 @@ fn a_booted_state_is_at_its_pause_and_reconnected_before_the_next_step() {
     scripted.ended_properly();
 }
 
+/// A `RECONNECT` shows a game saved with a figure placed that its portal is
+/// empty now (openspec AZ.140).
 #[test]
-fn a_scripts_boot_carries_its_scale_and_anisotropy_to_the_config() {
+fn a_booted_state_told_not_to_reconnect_is_held_and_resumed_without_it() {
+    let scripted = Scripted::new();
+    scripted.fake.set(|e| {
+        e.frames = 0;
+        e.renderer = false;
+        e.booting = 3;
+        e.start_paused = true;
+    });
+    put(&scripted.folder.join("a.SAVESTAT.zst"), "made up");
+    let script = SessionScript::from_ron(
+        r#"(steps: [Boot(savestate: "a.SAVESTAT.zst", reconnect: false), Pads(script: "pads.ron")])"#,
+        &scripted.folder,
+    )
+    .unwrap();
+    let mut said = Vec::new();
+    runner::run(
+        &script,
+        &scripted.world.home,
+        &scripted.world.real,
+        scripted.options(),
+        &mut |line| said.push(line.to_owned()),
+    )
+    .unwrap();
+    assert!(
+        said.iter().any(|l| l.contains("the state paused at frame")),
+        "{said:?}"
+    );
+    let events = scripted.fake.trace.events();
+    let order: Vec<&str> = events.iter().filter_map(|e| e.split(' ').next()).collect();
+    assert_eq!(order, ["PAD_CLEAR", "PAUSE_AT"]);
+    scripted.ended_properly();
+}
+
+#[test]
+fn a_scripts_boot_carries_its_video_settings_to_the_config() {
     let scripted = Scripted::new();
     let script = SessionScript::from_ron(
-        "(steps: [Boot(scale: 300, anisotropy: 8)])",
+        r#"(steps: [Boot(scale: 300, anisotropy: 8, video: ["Minimum Scalable Dimension=512"])])"#,
         &scripted.folder,
     )
     .unwrap();
@@ -525,6 +561,10 @@ fn a_scripts_boot_carries_its_scale_and_anisotropy_to_the_config() {
     assert!(written.contains("  Resolution Scale: 300\n"), "{written}");
     assert!(
         written.contains("  Anisotropic Filter Override: 8\n"),
+        "{written}"
+    );
+    assert!(
+        written.contains("  Minimum Scalable Dimension: 512\n"),
         "{written}"
     );
     scripted.ended_properly();

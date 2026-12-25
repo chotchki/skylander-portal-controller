@@ -251,12 +251,18 @@ impl Control {
         Ok(Shot { path, flip })
     }
 
+    /// After a state boots: waits for `Start Paused`'s pause and leaves the portal
+    /// alone, so a game saved with a figure on it doesn't notice the slots are
+    /// empty now and runs on.
+    pub fn restored_pause(&self, stall: Duration) -> Result<EmuState> {
+        self.wait_state(stall, |s| s.status == "paused" && s.frames > 0, || Ok(()))
+            .context("waiting for the restored state's pause")
+    }
+
     /// After a state boots: waits for `Start Paused`'s pause, then sends P5's
     /// `RECONNECT`, without which the restored game can't see the portal.
     pub fn restored(&self, stall: Duration) -> Result<EmuState> {
-        let state = self
-            .wait_state(stall, |s| s.status == "paused" && s.frames > 0, || Ok(()))
-            .context("waiting for the restored state's pause")?;
+        let state = self.restored_pause(stall)?;
         self.driver
             .reconnect()
             .context("RECONNECT at the restored state's pause")?;

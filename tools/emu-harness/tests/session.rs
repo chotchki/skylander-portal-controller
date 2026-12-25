@@ -180,6 +180,7 @@ fn a_boots_scale_and_anisotropy_reach_its_config_and_not_the_next_boots() {
     let sharp = written(VideoSettings {
         scale: Some(ResolutionScale::new(200).unwrap()),
         anisotropy: Some(Anisotropy::new(16).unwrap()),
+        ..VideoSettings::default()
     });
     assert!(sharp.contains("\n  Resolution Scale: 200\n"), "{sharp}");
     assert!(
