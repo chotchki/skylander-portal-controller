@@ -194,8 +194,18 @@ fn a_scale_or_anisotropy_rpcs3_would_not_take_boots_nothing() {
         let (ok, text) = run(cli(&world).args(args));
         assert!(!ok && text.contains(says), "{args:?}: {text}");
     }
-    let (ok, text) = run(cli(&world).args(["run", script, "--scale", "200"]));
-    assert!(!ok, "{text}");
+    // The flags themselves, over a script `run` would otherwise boot.
+    let good = world.root.join("script/good.ron");
+    put(&good, "(steps: [Boot()])");
+    let good = good.to_str().unwrap();
+    for flag in [
+        ["--scale", "200"],
+        ["--anisotropy", "16"],
+        ["--video", "Minimum Scalable Dimension=512"],
+    ] {
+        let (ok, text) = run(cli(&world).args(["run", good]).args(flag));
+        assert!(!ok && text.contains("usage:"), "{flag:?}: {text}");
+    }
     assert!(!world.home.root().join("pid").exists(), "it booted");
 }
 
