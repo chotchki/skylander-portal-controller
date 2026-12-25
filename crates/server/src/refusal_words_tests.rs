@@ -193,14 +193,6 @@ async fn an_edit_or_a_reset_that_cant_be_done_says_why() {
     );
 }
 
-/// The file of the figure the room's own profile has played.
-#[cfg(feature = "sky-stats")]
-fn my_copy(room: &Room) -> std::path::PathBuf {
-    let dir = crate::paths::working_root().unwrap().join(&room.mine);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(format!("{ID}.sky"))
-}
-
 #[cfg(feature = "sky-stats")]
 #[tokio::test]
 async fn an_edit_that_cant_read_or_write_the_save_says_so_without_naming_it() {
@@ -211,7 +203,7 @@ async fn an_edit_that_cant_read_or_write_the_save_says_so_without_naming_it() {
     let holder = crate::holder::Holder::Profile(ProfileId::parse(&room.mine).unwrap());
     let figure = room.state.lookup_figure(&FigureId::new(ID)).unwrap();
     let path = crate::working_copies::copy_path(&room.state.library, &holder, figure).unwrap();
-    assert!(path.is_file(), "{}", my_copy(&room).display());
+    assert!(path.is_file());
 
     // A folder where the new bytes are written first.
     std::fs::create_dir(path.with_extension("sky.tmp")).unwrap();
@@ -226,6 +218,15 @@ async fn an_edit_that_cant_read_or_write_the_save_says_so_without_naming_it() {
         ask(&room, "POST", &stats(&room, "edit"), EDIT).await,
         StatusCode::UNPROCESSABLE_ENTITY,
         "Gill Grunt's save is damaged. Ask a grown-up to help.",
+    );
+
+    // A folder where the save is: there, and not to be read.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    refuses(
+        ask(&room, "POST", &stats(&room, "edit"), EDIT).await,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Couldn't save Gill Grunt's changes. Try again.",
     );
 }
 
@@ -377,6 +378,20 @@ async fn a_deleted_profile_is_said_to_be_gone_and_counts_no_wrong_pin() {
         room.state.profiles.lockouts.check(&theirs, now).await,
         LockoutCheck::Allowed
     ));
+
+    // Nor does a lockout from before it was deleted hide that it is gone.
+    while !room
+        .state
+        .profiles
+        .lockouts
+        .record_failure(&theirs, now)
+        .await
+    {}
+    refuses(
+        ask(&room, "POST", &format!("{uri}/unlock"), r#"{"pin":"2222"}"#).await,
+        StatusCode::NOT_FOUND,
+        GONE,
+    );
 
     refuses(
         ask(&room, "DELETE", &uri, "").await,

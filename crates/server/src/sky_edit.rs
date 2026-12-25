@@ -112,18 +112,18 @@ pub async fn edit_figure(
         }
     };
 
-    let failed = |e: std::io::Error| {
+    let failed = |step: &str, e: std::io::Error| {
         let doing = Failed::SaveStats {
             figure: figure.canonical_name.clone(),
         };
-        let e = anyhow::Error::new(e).context(path.display().to_string());
+        let e = anyhow::Error::new(e).context(format!("{step} {}", path.display()));
         phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &doing, &e)
     };
 
     // 6. Read encrypted bytes.
     let raw = match tokio::fs::read(&path).await {
         Ok(b) => b,
-        Err(e) => return failed(e),
+        Err(e) => return failed("read", e),
     };
     if raw.len() != SKY_FILE_LEN {
         warn!(
@@ -164,12 +164,12 @@ pub async fn edit_figure(
     // 8. Atomic write (tmp file + rename).
     let tmp_path = path.with_extension("sky.tmp");
     if let Err(e) = tokio::fs::write(&tmp_path, &bytes).await {
-        return failed(e);
+        return failed("write the new bytes for", e);
     }
     if let Err(e) = tokio::fs::rename(&tmp_path, &path).await {
         // Best-effort cleanup of the tmp file.
         let _ = tokio::fs::remove_file(&tmp_path).await;
-        return failed(e);
+        return failed("rename the new bytes over", e);
     }
 
     info!(
