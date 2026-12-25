@@ -189,6 +189,18 @@ async fn wrong_pins_lock_the_profile_and_the_phone_counts_it_down() {
     let phone = Phone::new(&phone_url, &server.chromedriver_url)
         .await
         .expect("connect phone");
+    // A panic in the page doesn't stop it, so nothing else here would see one.
+    phone
+        .client
+        .execute(
+            "window.pageErrors = []; \
+             addEventListener('error', e => pageErrors.push(String(e.message))); \
+             const say = console.error; \
+             console.error = (...a) => { pageErrors.push(String(a[0])); say(...a); };",
+            vec![],
+        )
+        .await
+        .unwrap();
     open_pin_screen(&phone).await;
 
     // Two wrong PINs are only wrong: no banner, the keypad stays live.
@@ -273,6 +285,13 @@ async fn wrong_pins_lock_the_profile_and_the_phone_counts_it_down() {
         )
         .await
         .expect("unlocked");
+    // The screen BACK dropped was still counting.
+    let errors = phone
+        .client
+        .execute("return window.pageErrors;", vec![])
+        .await
+        .unwrap();
+    assert_eq!(errors, serde_json::json!([]), "the page's errors");
 
     phone.close().await.unwrap();
 }
