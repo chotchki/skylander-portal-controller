@@ -128,6 +128,9 @@ pub struct RpcsLifecycle {
     pub config_gui: Option<RpcsProcess>,
     /// Who is changing what runs, if anyone is.
     pub boot: BootSlot,
+    /// Where each emulator launched is written down, for the next start to end
+    /// if this launcher is killed (openspec AX.121). `None` writes nothing.
+    pub records: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1936,6 +1939,7 @@ async fn handle_job(
                 let display_name_for_blocking = display_name.clone();
                 let status_for_blocking = launcher_status.clone();
                 let claim_for_blocking = claim.clone();
+                let records = rpcs3.lock().await.records.clone();
                 let _ = &expected_name;
                 tokio::task::spawn_blocking(move || -> Result<Option<RpcsProcess>> {
                     // PLAN 16.6.1 / 16.11 — patched RPCS3: launch --no-gui with the
@@ -1973,6 +1977,9 @@ async fn handle_job(
                         &ipc_path,
                         Some(&config_dir_owned),
                     )?;
+                    if let Some(dir) = &records {
+                        proc.record_in(dir);
+                    }
                     let deadline = std::time::Instant::now() + timeout;
                     let up = loop {
                         if claim_for_blocking.closed() {

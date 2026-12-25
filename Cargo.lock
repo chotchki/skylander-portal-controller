@@ -4902,6 +4902,7 @@ dependencies = [
  "hex",
  "hmac",
  "ios-inspect",
+ "libc",
  "once_cell",
  "reqwest",
  "serde",
