@@ -356,7 +356,8 @@ is passed on once with no SIGKILL behind it. For those each launch is written
 down under the runtime root (`emulators/<pid>.emulator`: the emulator's and the
 launcher's pid and start time, and the emulator's executable) and the next start
 of the same install ends it. It signals only a process whose pid, start time and
-executable all match (the group that process leads), never while the launcher that
+executable all match (the group that process leads), before the config is read or
+setup opens, never while the launcher that
 wrote the record still runs, and it never looks for one by name. **Until that
 next start the emulator keeps running**, with no window of its own and its sound
 on, and nothing watches it; Activity Monitor or a logout ends it.
