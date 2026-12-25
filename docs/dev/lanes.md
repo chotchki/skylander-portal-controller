@@ -95,6 +95,8 @@ The gate also waits while the Mac is on battery (`pmset -g batt`). Locked and on
 
 A hold is two lines in the gate's summary, however long it lasts: `hold <step>: <reasons> <time>` as it starts and `hold <step>: over after <n>s, saw: <reasons> <time>` as it ends, naming each kind of reason it met (a load or disk reason with the first reading it gave). A line with no `over` after it is a gate still holding, or one that was stopped there.
 
+By hand, after a `HOLD` or a `NOGATE`, the same three scripts the driver calls: the gate as `gate.sh <worktree> <lane's folder>/gate-<n> [steps]` (the steps as separate words here, unquoted: only the driver takes them as one quoted argument), a review prompt from the review script (its usage line lists six arguments and an optional seventh; `LANES_REVIEW=full` in its environment puts the full review's prompt in front, the narrow one otherwise) fed to `agent.sh <slug>-review lane-reviewer opus <effort> <prompt file>`, and the landing as `land.sh <tip> <worktree>` from the main checkout.
+
 ### A step that slept
 
 The battery hold only looks before a step, and a lid closes whenever it likes. So when a step FAILS the gate reads `pmset -g log` for an `Entering Sleep state` line (domain `Sleep`) stamped inside that step, and if there is one runs the step ONCE more, after the same holds. `Entering DarkWake state` is a lid closing while the Mac still runs and doesn't count. Every step is treated alike (`lint`'s, `ws`'s and the e2e: each can run twice; the e2e's `trunk build` of the phone isn't one and runs once). The summary then reads:
@@ -106,8 +108,6 @@ e2e rc=0 <n>s load[ ... ] passed=53 failed=0 (second run)
 ```
 
 Only the `<step> rc=` line decides `PASS` or `FAIL`. A second failure is a failure, and its line says so if that run slept too. The first run's log stays beside the second's as `<step>.slept.log`. The e2e lock is held across both runs and the screenshots are put back once, after the last. Reading the log takes about 10 s on this Mac, which is why only a failure asks.
-
-By hand, after a `HOLD` or a `NOGATE`, the same three scripts the driver calls: the gate as `gate.sh <worktree> <lane's folder>/gate-<n> [steps]` (the steps as separate words here, unquoted: only the driver takes them as one quoted argument), a review prompt from the review script (its usage line lists six arguments and an optional seventh; `LANES_REVIEW=full` in its environment puts the full review's prompt in front, the narrow one otherwise) fed to `agent.sh <slug>-review lane-reviewer opus <effort> <prompt file>`, and the landing as `land.sh <tip> <worktree>` from the main checkout.
 
 ## The session's own commits
 

@@ -32,7 +32,7 @@ echo "head $(git rev-parse --short HEAD) branch $(git branch --show-current) dir
 fail=0
 # wait_while <step> <probe>: the probe calls `because <kind> <words>` for each reason to wait.
 # The summary gets the reasons as the hold starts and every kind it saw as it ends, not a line a
-# round: five hours on battery made 600 lines, and the driver pastes the file into a prompt.
+# round: five hours on battery made 220 lines, and the driver pastes the file into a prompt.
 because() { now+=("$2"); (( ${kinds[(Ie)$1]} )) || { kinds+=($1); seen+=("$2"); }; }
 wait_while() { local n=$1 probe=$2 t0=""; local -a now kinds seen
   while :; do
