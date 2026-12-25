@@ -2265,7 +2265,7 @@ async fn refresh(
     Ok(())
 }
 
-async fn set_and_broadcast(
+pub(crate) async fn set_and_broadcast(
     portal: &Arc<Mutex<[SlotState; SLOT_COUNT]>>,
     events: &broadcast::Sender<Event>,
     slot: SlotIndex,
