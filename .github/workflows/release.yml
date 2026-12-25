@@ -47,6 +47,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The tag rpcs3-patched.yml published the emulator under: from the pin (the
+      # vendor/rpcs3 gitlink), so no pin bump can leave it naming the old one.
+      # crates/rpcs3-control/tests/release_pin.rs runs this against that workflow.
+      - name: Resolve the emulator release's tag from the pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin="$(git ls-tree HEAD vendor/rpcs3 | awk '{print substr($3,1,9)}')"
+          [[ ${#pin} == 9 ]] || { echo "::error::no vendor/rpcs3 gitlink at HEAD"; exit 1; }
+          echo "RPCS3_TAG=rpcs3-patched-$pin" >> "$GITHUB_ENV"
+
       - name: Install Rust (stable) + wasm target
         run: |
           rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
@@ -114,7 +125,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'rpcs3-patched-accfecd2d'
+          $tag = $env:RPCS3_TAG
           gh release download $tag --repo $env:GITHUB_REPOSITORY `
             --pattern 'rpcs3-patched-windows-x64.zip' `
             --pattern 'rpcs3-patched-windows-x64.zip.sha256' --dir rpcs3-dl
@@ -416,6 +427,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The tag rpcs3-patched.yml published the emulator under: from the pin (the
+      # vendor/rpcs3 gitlink), so no pin bump can leave it naming the old one.
+      # crates/rpcs3-control/tests/release_pin.rs runs this against that workflow.
+      - name: Resolve the emulator release's tag from the pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin="$(git ls-tree HEAD vendor/rpcs3 | awk '{print substr($3,1,9)}')"
+          [[ ${#pin} == 9 ]] || { echo "::error::no vendor/rpcs3 gitlink at HEAD"; exit 1; }
+          echo "RPCS3_TAG=rpcs3-patched-$pin" >> "$GITHUB_ENV"
+
       - name: Install Rust (stable) + wasm target
         run: |
           rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
@@ -501,16 +523,15 @@ jobs:
       # hand the .app path to build-macos-app.sh via RPCS3_APP_SRC (which nests +
       # signs it inside-out, U.4). Owner-gated like the signing steps below: forks
       # have no prerelease and ship the unsigned mock-only tarball staged above
-      # instead. NOTE (pin coupling): the tag is hardcoded to the same pin the
-      # Windows lane uses (rpcs3-patched-accfecd2d); a submodule pin bump must
-      # update BOTH lanes (see feedback_rpcs3_patched_build_ci).
+      # instead. The tag comes from the pin, as in the Windows lane. A pin whose
+      # gated build hasn't published fails here, it doesn't ship another emulator.
       - name: Download + verify bundled patched RPCS3 (macOS)
         if: github.repository == 'chotchki/skylander-portal-controller'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag='rpcs3-patched-accfecd2d'
+          tag="$RPCS3_TAG"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
             --pattern 'rpcs3-patched-macos-arm64.tar.gz' \
             --pattern 'rpcs3-patched-macos-arm64.tar.gz.sha256' --dir rpcs3-dl

@@ -43,15 +43,7 @@ fn main() {
     // Pull the figure's generation from the variant year_code (best guess).
     let variant = u16::from_le_bytes([orig_plain[0x1C], orig_plain[0x1D]]);
     let year_code = ((variant >> 12) & 0x0F) as u8;
-    let generation = match year_code {
-        1 => SkyGeneration::SpyrosAdventure,
-        2 => SkyGeneration::Giants,
-        3 => SkyGeneration::SwapForce,
-        4 => SkyGeneration::TrapTeam,
-        5 => SkyGeneration::SuperChargers,
-        6 => SkyGeneration::Imaginators,
-        _ => SkyGeneration::Unknown,
-    };
+    let generation = SkyGeneration::from_year_code(year_code);
     println!(
         "file={path}\n  variant=0x{variant:04X}  year_code={year_code}  generation={generation:?}\n  target_level={level}  target_gold={gold}"
     );

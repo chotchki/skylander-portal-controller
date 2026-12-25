@@ -1,6 +1,5 @@
 //! A setup that can't load leaves its error in a log (openspec BB.10).
 
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use skylander_server::config::{ReleaseEnv, System, load_release};
@@ -16,8 +15,13 @@ fn logs(dir: &std::path::Path) -> String {
 }
 
 // Runs the real binary, so it covers `main`'s ordering: logging before the config.
+// `dev-tools` builds only: any other build of the binary takes the release loader,
+// which reads the user's saved `config.json`, and the app then runs (openspec AX.139).
+#[cfg(feature = "dev-tools")]
 #[test]
 fn a_config_that_wont_parse_leaves_the_binarys_error_in_the_log() {
+    use std::process::{Command, Stdio};
+
     let dir = tempfile::tempdir().unwrap();
     // A config the dev loader can't parse, so the launcher never gets as far as
     // a window. This build has no `test-hooks`, so a window would be a real

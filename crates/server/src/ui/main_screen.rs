@@ -346,14 +346,14 @@ impl LauncherApp {
 
 /// The TV's line for an RPCS3 folder that isn't there. A Mac's folder is
 /// RPCS3's own default, so there it may never have been made: the advice is
-/// setup's. The restart is needed: the games are read once, at start.
+/// setup's. Nothing watches for the folder, so a phone is asked to look.
 fn folder_missing_notice(system: System, folder: &std::path::Path) -> String {
     let fix = match system {
         System::Mac => "Put it back, or install RPCS3 and open it once.",
         System::Windows => "Plug its drive in or put it back.",
     };
     format!(
-        "RPCS3 folder not found: {}\n{fix} Then restart this app.",
+        "RPCS3 folder not found: {}\n{fix} Then tap LOOK AGAIN on a phone.",
         folder.display()
     )
 }
@@ -1047,7 +1047,7 @@ mod tests {
         for system in [System::Mac, System::Windows] {
             let line = folder_missing_notice(system, std::path::Path::new("/Volumes/GAMES/rpcs3"));
             assert!(line.contains("/Volumes/GAMES/rpcs3"), "{line}");
-            assert!(line.ends_with("Then restart this app."), "{line}");
+            assert!(line.ends_with("Then tap LOOK AGAIN on a phone."), "{line}");
         }
         // A Mac that never had RPCS3 has nothing to plug in or put back.
         let mac = folder_missing_notice(System::Mac, std::path::Path::new("/x"));

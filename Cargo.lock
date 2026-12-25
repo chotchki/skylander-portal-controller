@@ -4909,6 +4909,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "skylander-core",
+ "skylander-rpcs3-control",
  "skylander-sky-parser",
  "tempfile",
  "tokio",

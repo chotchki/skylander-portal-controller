@@ -19,7 +19,7 @@ pub const SKYLANDERS_SERIALS: &[(&str, &str)] = &[
     ("BLUS31600", "Skylanders: Imaginators"),
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledGame {
     pub serial: GameSerial,
     pub display_name: String,

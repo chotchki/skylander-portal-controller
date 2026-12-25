@@ -13,6 +13,8 @@ pub const HOME: &str = "HARNESS_HOME";
 pub const SAVESTATE: &str = "HARNESS_SAVESTATE";
 /// A `.sky` file the live tests place (read, never written).
 pub const FIGURE: &str = "HARNESS_FIGURE";
+/// A picture of the game's title screen, which the live tests know it by.
+pub const TITLE: &str = "HARNESS_TITLE";
 /// Where each session's screenshots, savestates and logs land.
 pub const OUT_DIR: &str = "HARNESS_OUT_DIR";
 
@@ -90,7 +92,7 @@ mod tests {
 
     #[test]
     fn a_missing_key_is_named() {
-        for name in [EXE, HOME, SAVESTATE, FIGURE, OUT_DIR] {
+        for name in [EXE, HOME, SAVESTATE, FIGURE, TITLE, OUT_DIR] {
             let err = named(name, None).unwrap_err().to_string();
             assert!(err.contains(name), "{err}");
         }

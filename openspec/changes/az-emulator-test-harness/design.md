@@ -50,8 +50,8 @@ See [proposal.md](proposal.md) for why.
 
 - [Upstream rewrote the pad or RSX code the patches hook] → AZ.1 measures before any box commits to carry or rewrite.
 - [A moving scene never matches its reference] → decision 7, and the first product test (AZ.9) uses the portal screen, which holds still.
-- [The emulator hangs when started soon after another exits (a CoreMIDI wait on the Mac, about 30 s on 2.0)] → the launch waits and says so; one emulator at a time.
-- [SAVESTATE can be refused after its `OK`] → the control step tails the emulator's log and retries, as 2.0's did.
+- [The emulator hangs when started soon after another exits (a CoreMIDI wait on the Mac, about 30 s on 2.0)] → ~~the launch waits and says so;~~ one emulator at a time. Struck 2026-12-23 (AZ.110): on this pin 8 boots straight after another's exit opened their sockets in 3.2 to 3.4 s, so no wait is built.
+- [SAVESTATE can be refused after its `OK`] → the control step tails the emulator's log and retries, as 2.0's did. At a pause it goes a flip on first: the same pause is refused every time (AZ.110).
 - [The GDB stub pauses the emulator when anything connects] → ports are probed by binding and never by connecting; the stub sits on a port of its own.
 - [A screenshot or savestate lands in the tree] → every output path goes through the refuse-inside-a-checkout check, and the game-magic guard from AX stands behind it.
 - [The recorder invites game-memory readers into the repo] → the non-goal above; a box that needs one gets split and the reader stays in the research folder.

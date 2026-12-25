@@ -55,12 +55,13 @@ fn encoded(s: &str) -> String {
         .collect()
 }
 
-struct Room {
-    state: Arc<AppState>,
+/// Also the door `stats_readback_tests` come through, over their own lists.
+pub(super) struct Room {
+    pub(super) state: Arc<AppState>,
     jobs: mpsc::Receiver<DriverJob>,
     session: SessionId,
     /// The session's own profile, and another real one.
-    mine: String,
+    pub(super) mine: String,
     theirs: String,
     tmp: tempfile::TempDir,
     _pack: tempfile::TempDir,
@@ -74,11 +75,6 @@ impl Drop for Room {
 
 impl Room {
     async fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        let runtime = tmp.path().join("runtime");
-        std::fs::create_dir_all(runtime.join("working")).unwrap();
-        crate::paths::TEST_RUNTIME_DIR.with(|d| *d.borrow_mut() = Some(runtime));
-
         let pack = tempfile::tempdir().unwrap();
         let file = pack.path().join("gill.sky");
         let variant = TagVariant::new(0x2805);
@@ -96,11 +92,30 @@ impl Room {
             variant,
             in_pack: true,
         };
-        let library = Arc::new(Library::of(vec![(figure, Some(file))]));
+        let mut room = Self::with(Library::of(vec![(figure, Some(file))])).await;
+        room._pack = pack;
+        // The other profile has played the figure.
+        let theirs = room.working().join(&room.theirs);
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::copy(
+            room._pack.path().join("gill.sky"),
+            theirs.join(format!("{ID}.sky")),
+        )
+        .unwrap();
+        room
+    }
+
+    /// A temp runtime folder, two real profiles and a session with `mine`
+    /// unlocked, over `library`.
+    pub(super) async fn with(library: Library) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = tmp.path().join("runtime");
+        std::fs::create_dir_all(runtime.join("working")).unwrap();
+        crate::paths::TEST_RUNTIME_DIR.with(|d| *d.borrow_mut() = Some(runtime));
 
         let (driver_tx, jobs) = mpsc::channel(8);
         let mut state = Arc::into_inner(super::ws_handshake_tests::app_state().await).unwrap();
-        state.library = library;
+        state.library = Arc::new(library);
         state.driver_tx = driver_tx;
         let mine = state
             .profiles
@@ -120,24 +135,15 @@ impl Room {
             .sessions
             .set_profile(session, Some(mine.clone()))
             .await;
-        let room = Self {
+        Self {
             state,
             jobs,
             session,
             mine,
             theirs,
             tmp,
-            _pack: pack,
-        };
-        // The other profile has played the figure.
-        let theirs = room.working().join(&room.theirs);
-        std::fs::create_dir_all(&theirs).unwrap();
-        std::fs::copy(
-            room._pack.path().join("gill.sky"),
-            theirs.join(format!("{ID}.sky")),
-        )
-        .unwrap();
-        room
+            _pack: tempfile::tempdir().unwrap(),
+        }
     }
 
     fn working(&self) -> PathBuf {
@@ -151,7 +157,7 @@ impl Room {
             .await;
     }
 
-    async fn send(
+    pub(super) async fn send(
         &self,
         method: &str,
         uri: &str,
@@ -175,6 +181,30 @@ impl Room {
             .await
             .unwrap();
         (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// As a paired phone sends it: the signature over the path as it is and
+    /// the body as it is.
+    pub(super) async fn send_signed(
+        &self,
+        method: &str,
+        uri: &str,
+        body: &str,
+    ) -> (StatusCode, String) {
+        let now = now_unix_ms();
+        let sig = hex::encode(compute_hmac(
+            &self.state.hmac_key,
+            now,
+            method,
+            uri,
+            body.as_bytes(),
+        ));
+        let now = now.to_string();
+        let headers = [
+            ("x-skyportal-timestamp", now.as_str()),
+            ("x-skyportal-sig", sig.as_str()),
+        ];
+        self.send(method, uri, &headers, body).await
     }
 
     /// Strings that aren't the session's profile: not ids at all, and one
@@ -360,20 +390,7 @@ async fn a_signed_edit_and_reset_are_taken() {
     let room = Room::new().await;
     for (method, last, body) in [FIGURE_ROUTES[1], FIGURE_ROUTES[2]] {
         let uri = format!("/api/profiles/{}/figures/{ID}/{last}", room.mine);
-        let now = now_unix_ms();
-        let sig = hex::encode(compute_hmac(
-            &room.state.hmac_key,
-            now,
-            method,
-            &uri,
-            body.as_bytes(),
-        ));
-        let now = now.to_string();
-        let headers = [
-            ("x-skyportal-timestamp", now.as_str()),
-            ("x-skyportal-sig", sig.as_str()),
-        ];
-        let (status, said) = room.send(method, &uri, &headers, body).await;
+        let (status, said) = room.send_signed(method, &uri, body).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{last}: {said}");
     }
 }

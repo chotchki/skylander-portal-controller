@@ -61,7 +61,7 @@
 
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
-use skylander_core::TagVariant;
+use skylander_core::{Category, GameOfOrigin, TagVariant};
 use thiserror::Error;
 
 /// `.sky` dumps are always exactly 1024 bytes — 64 × 16.
@@ -327,11 +327,12 @@ pub enum ParseError {
 // Supporting types
 // ---------------------------------------------------------------------------
 
-/// Game that the figure originated in.
+/// A game of the series: the one a tag's year code names, or the one a figure
+/// came out with.
 ///
-/// Derived from the 4-bit year code in the variant bitfield (bits 12..16), per
-/// `SkylanderFormat.md` "Variant ID". Unknown codes fall through to
-/// [`SkyGeneration::Unknown`].
+/// The year code (variant bits 12..16, `SkylanderFormat.md` "Variant ID") is
+/// NOT the figure's game: most first releases carry 0 whatever game they came
+/// out with. Where the figure's game is known from a list, the list's wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SkyGeneration {
@@ -347,25 +348,84 @@ pub enum SkyGeneration {
     SuperChargers,
     /// Skylanders Imaginators (2016).
     Imaginators,
-    /// Year code didn't map.
+    /// No year code, or one that names no game.
     Unknown,
 }
 
 impl SkyGeneration {
     /// Map the 4-bit year code (variant bits 12..16) to a game.
     ///
-    /// Values come from `ESkylandersGame.hpp` in the Runes source tree (see
-    /// `SkylanderFormat.md`): 0 = unused, 1 = SSA, 2 = Giants, 3 = Swap Force,
-    /// 4 = Trap Team, 5 = SuperChargers, 6 = Imaginators.
+    /// Read off a pack of 504 figure dumps (`SkylanderFormat.md` "Year code"):
+    /// the codes count the games after the first one, so Spyro's Adventure has
+    /// none and no code names it.
     pub fn from_year_code(code: u8) -> Self {
         match code {
-            1 => Self::SpyrosAdventure,
-            2 => Self::Giants,
-            3 => Self::SwapForce,
-            4 => Self::TrapTeam,
-            5 => Self::SuperChargers,
-            6 => Self::Imaginators,
+            1 => Self::Giants,
+            2 => Self::SwapForce,
+            3 => Self::TrapTeam,
+            4 => Self::SuperChargers,
+            5 => Self::Imaginators,
             _ => Self::Unknown,
+        }
+    }
+}
+
+impl From<GameOfOrigin> for SkyGeneration {
+    fn from(game: GameOfOrigin) -> Self {
+        match game {
+            GameOfOrigin::SpyrosAdventure => Self::SpyrosAdventure,
+            GameOfOrigin::Giants => Self::Giants,
+            GameOfOrigin::SwapForce => Self::SwapForce,
+            GameOfOrigin::TrapTeam => Self::TrapTeam,
+            GameOfOrigin::Superchargers => Self::SuperChargers,
+            GameOfOrigin::Imaginators => Self::Imaginators,
+            GameOfOrigin::CrossGame => Self::Unknown,
+        }
+    }
+}
+
+/// Which of a tag's three XP slots make its level, in storage order: a new
+/// total fills them from the first, and the level is their sum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XpSlots {
+    /// `xp_2011` alone.
+    First,
+    /// `xp_2011` and `xp_2012`.
+    FirstTwo,
+    /// All three.
+    All,
+}
+
+impl XpSlots {
+    /// The slots of a figure the list knows: the one rule a level is both
+    /// written and read by. By the list's game and never the tag's year code,
+    /// which is 0 on most first releases.
+    pub fn of(game: GameOfOrigin, category: Category) -> Self {
+        match category {
+            // No level of their own. A vehicle's XP is all in the first slot,
+            // and its third holds Gearbits (`SkylanderFormat.md` "Vehicle").
+            Category::Vehicle | Category::Item | Category::AdventurePack | Category::Trap => {
+                Self::First
+            }
+            Category::Figure
+            | Category::Sidekick
+            | Category::Giant
+            | Category::Kaos
+            | Category::CreationCrystal
+            | Category::Other => Self::from(SkyGeneration::from(game)),
+        }
+    }
+}
+
+impl From<SkyGeneration> for XpSlots {
+    fn from(generation: SkyGeneration) -> Self {
+        match generation {
+            SkyGeneration::SpyrosAdventure | SkyGeneration::Giants => Self::First,
+            SkyGeneration::SwapForce => Self::FirstTwo,
+            SkyGeneration::TrapTeam
+            | SkyGeneration::SuperChargers
+            | SkyGeneration::Imaginators
+            | SkyGeneration::Unknown => Self::All,
         }
     }
 }
@@ -743,10 +803,8 @@ pub fn xp_for_level(level: u8) -> u32 {
     LEVEL_THRESHOLDS[idx as usize]
 }
 
-/// Per-figure level cap, derived from the figure's `year_code`. Reflects what
-/// the parser at [`parse`] actually computes — a Giants-era figure only counts
-/// `xp_2011` toward its level, so it physically cannot go above level 10 in
-/// any game's display. See `SkylanderFormat.md` "Write path notes".
+/// Per-figure level cap, by the figure's game: the level its [`XpSlots`] can
+/// hold. See `SkylanderFormat.md` "Write path notes".
 pub fn max_level_for(generation: SkyGeneration) -> u8 {
     match generation {
         SkyGeneration::SpyrosAdventure | SkyGeneration::Giants => 10,
@@ -774,52 +832,36 @@ pub struct SlotXp {
     pub xp_2013: u32,
 }
 
-/// Distribute a target total XP across the three storage slots, respecting
-/// per-generation rules. Slots not used by `gen` are returned as zero — the
-/// caller (typically `set_xp`) writes all three slots, which means setting a
-/// level on a Giants-gen figure wipes any per-tag progress recorded by later
-/// games. That tradeoff is intentional and documented in SPEC.md.
+/// Distribute a target total XP across the storage slots a figure counts
+/// ([`XpSlots`]). The others are returned as zero, and the caller (typically
+/// [`set_xp`]) writes all three, so setting a level on a Giants figure wipes
+/// any progress later games recorded on it. Intentional, SPEC.md.
 ///
 /// Per-slot caps come from `SkylanderFormat.md`: 2011 caps at 33 000 (= level
 /// 10 threshold), 2012 caps at 63 500 (= level-15 minus level-10 threshold —
 /// safe for both SSA/Giants u16 max and SSF+ figures), 2013 takes the rest
-/// (up to ~103 035 for level 20).
-pub fn distribute_xp(total: u32, generation: SkyGeneration) -> SlotXp {
+/// (up to ~103 035 for level 20). A total over what the slots hold is cut.
+pub fn distribute_xp(total: u32, slots: impl Into<XpSlots>) -> SlotXp {
     const CAP_2011: u32 = 33_000;
     const CAP_2012: u32 = 63_500;
 
-    let level_cap_xp = xp_for_level(max_level_for(generation));
-    let total = total.min(level_cap_xp);
-
-    match generation {
-        SkyGeneration::SpyrosAdventure | SkyGeneration::Giants => SlotXp {
-            xp_2011: total.min(CAP_2011),
-            xp_2012: 0,
-            xp_2013: 0,
-        },
-        SkyGeneration::SwapForce => {
-            let xp_2011 = total.min(CAP_2011);
-            let remainder = total - xp_2011;
-            SlotXp {
-                xp_2011,
-                xp_2012: remainder.min(CAP_2012) as u16,
-                xp_2013: 0,
-            }
-        }
-        SkyGeneration::TrapTeam
-        | SkyGeneration::SuperChargers
-        | SkyGeneration::Imaginators
-        | SkyGeneration::Unknown => {
-            let xp_2011 = total.min(CAP_2011);
-            let mut remainder = total - xp_2011;
-            let xp_2012 = remainder.min(CAP_2012);
-            remainder -= xp_2012;
-            SlotXp {
-                xp_2011,
-                xp_2012: xp_2012 as u16,
-                xp_2013: remainder,
-            }
-        }
+    let slots = slots.into();
+    let total = total.min(xp_for_level(MAX_LEVEL));
+    let xp_2011 = total.min(CAP_2011);
+    let mut rest = total - xp_2011;
+    let mut xp_2012 = 0;
+    let mut xp_2013 = 0;
+    if slots != XpSlots::First {
+        xp_2012 = rest.min(CAP_2012);
+        rest -= xp_2012;
+    }
+    if slots == XpSlots::All {
+        xp_2013 = rest;
+    }
+    SlotXp {
+        xp_2011,
+        xp_2012: xp_2012 as u16,
+        xp_2013,
     }
 }
 
@@ -880,9 +922,6 @@ pub struct SkyFigureStats {
     /// 2013-era XP (Trap Team / SuperChargers). u32 LE at block 0x11/0x2D
     /// offset 0x08.
     pub xp_2013: u32,
-    /// Character level (1..=20) derived from whichever XP pool matches the
-    /// figure's year code. Defaults to 1.
-    pub level: u8,
     /// Gold coins (u16 LE at block 0x08/0x24 offset 0x03).
     pub gold: u16,
     /// Playtime in seconds (u32 LE at block 0x08/0x24 offset 0x05).
@@ -919,13 +958,27 @@ pub struct SkyFigureStats {
     /// mismatch is real (e.g. a Trap file parsed as Standard).
     pub checksums_valid: bool,
 
-    /// Best-effort mapping of year code to source game. Mirrors
-    /// `variant_decoded.year_code` for backwards compatibility.
+    /// The game the year code names, NOT the figure's own (see
+    /// [`SkyGeneration`]). Mirrors `variant_decoded.year_code`.
     pub source_game_gen: SkyGeneration,
 
     /// All 64 blocks verbatim. Useful for debug dumps and test fixtures.
     /// Intentionally **not** surfaced by the server's public JSON endpoints.
     pub raw_blocks: Vec<[u8; BLOCK_LEN]>,
+}
+
+impl SkyFigureStats {
+    /// Character level (1..=20) by the sum of the slots the figure counts. The
+    /// tag alone can't say which ([`XpSlots`]), so the caller does.
+    pub fn level(&self, slots: impl Into<XpSlots>) -> u8 {
+        let later = match slots.into() {
+            XpSlots::First => 0,
+            XpSlots::FirstTwo => u64::from(self.xp_2012),
+            XpSlots::All => u64::from(self.xp_2012) + u64::from(self.xp_2013),
+        };
+        let total = u64::from(self.xp_2011) + later;
+        level_from_xp(u32::try_from(total).unwrap_or(u32::MAX))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1023,7 +1076,8 @@ fn decode_timestamp(minute: u8, hour: u8, day: u8, month: u8, year: u16) -> Opti
 }
 
 /// Resolve the current hat per `SkylanderFormat.md` "Hat value" lookup
-/// algorithm. `year_code` is the figure's game-of-origin.
+/// algorithm, by the tag's year code. A later game's figure with no code gets
+/// the oldest-first order, which is not that game's.
 fn resolve_current_hat(history: &[HatId; 4], year_code: SkyGeneration) -> HatId {
     // history = [2011, 2012, 2013, 2015]
     // Giants & Trap Team: oldest-first.
@@ -1131,7 +1185,6 @@ pub fn parse(bytes: &[u8]) -> Result<SkyFigureStats, ParseError> {
         xp_2011: 0,
         xp_2012: 0,
         xp_2013: 0,
-        level: 1,
         gold: 0,
         playtime_secs: 0,
         nickname: String::new(),
@@ -1255,17 +1308,6 @@ fn parse_standard(bytes: &[u8], stats: &mut SkyFigureStats) {
     stats.quests_giants = read_u72(bytes, b12 + 0x07);
     // Swap Force quests start at block 0x14 offset 0x07 per spec.
     stats.quests_swap_force = read_u72(bytes, b14 + 0x07);
-
-    // --- Level from XP (pick the pool matching the year of origin) ---
-    let xp_for_level = match stats.variant_decoded.year_code {
-        SkyGeneration::SpyrosAdventure | SkyGeneration::Giants => stats.xp_2011,
-        SkyGeneration::SwapForce => stats.xp_2011 + stats.xp_2012 as u32,
-        SkyGeneration::TrapTeam | SkyGeneration::SuperChargers | SkyGeneration::Imaginators => {
-            stats.xp_2011 + stats.xp_2012 as u32 + stats.xp_2013
-        }
-        SkyGeneration::Unknown => stats.xp_2011,
-    };
-    stats.level = level_from_xp(xp_for_level);
 
     // --- Checksums ---------------------------------------------------
     // The per-area checksum layout is complex; we check the "0x30 bytes from
@@ -1597,7 +1639,7 @@ mod tests {
             figure_id: 0x000005, // Trigger Happy
             error_byte: 0,
             trading_card_id: 0x1234_5678_9ABC_DEF0,
-            variant: 0x1000, // year code = SSA
+            variant: 0x1000, // year code = Giants
             ..Default::default()
         }
         .build();
@@ -1605,11 +1647,8 @@ mod tests {
         assert_eq!(stats.serial, 0xDEADBEEF);
         assert_eq!(stats.figure_id, skylander_core::ToyTypeId(0x000005));
         assert_eq!(stats.trading_card_id, 0x1234_5678_9ABC_DEF0);
-        assert_eq!(
-            stats.variant_decoded.year_code,
-            SkyGeneration::SpyrosAdventure
-        );
-        assert_eq!(stats.source_game_gen, SkyGeneration::SpyrosAdventure);
+        assert_eq!(stats.variant_decoded.year_code, SkyGeneration::Giants);
+        assert_eq!(stats.source_game_gen, SkyGeneration::Giants);
         assert_eq!(stats.figure_kind, FigureKind::Standard);
         assert_eq!(stats.raw_blocks.len(), BLOCK_COUNT);
         assert!(stats.checksums_valid);
@@ -1629,9 +1668,9 @@ mod tests {
         assert!(v.is_reposed);
         assert_eq!(v.year_code, SkyGeneration::Unknown);
 
-        // year = 2 (Giants), reposed = 0
+        // year = 2 (Swap Force), reposed = 0
         let v2 = VariantInfo::from_raw(0x2000);
-        assert_eq!(v2.year_code, SkyGeneration::Giants);
+        assert_eq!(v2.year_code, SkyGeneration::SwapForce);
         assert!(!v2.is_reposed);
     }
 
@@ -1662,7 +1701,7 @@ mod tests {
     fn parses_standard_payload_roundtrip() {
         let bytes = Fixture {
             figure_id: 0x000005,
-            variant: 0x1000, // SSA
+            variant: 0x1000, // Giants
             xp_2011: 5000,
             gold: 1234,
             playtime_secs: 3600,
@@ -1691,15 +1730,15 @@ mod tests {
         assert_eq!(stats.hero_points, 42);
         assert_eq!(stats.heroic_challenges_ssa, 0xDEAD_BEEF);
         assert_eq!(stats.hat_history[0], HatId(9));
-        // SSA uses oldest-first lookup → current = 2011 hat = 9.
+        // Giants uses oldest-first lookup → current = 2011 hat = 9.
         assert_eq!(stats.hat_current, HatId(9));
         assert_eq!(stats.trinket, 0x1F);
         assert_eq!(stats.battlegrounds_flags, 0xCAFEBABE);
         assert_eq!(stats.heroic_challenges_sg, 0x00ABCDEF);
         assert_eq!(stats.quests_giants, 0x12_3456_789A_BCDE_F012);
         assert_eq!(stats.quests_swap_force, 0xAA_BBCC_DDEE_FF00_1122);
-        // SSA level from 5000 xp → level 4.
-        assert_eq!(stats.level, 4);
+        // 5000 XP → level 4.
+        assert_eq!(stats.level(XpSlots::First), 4);
     }
 
     #[test]
@@ -1707,7 +1746,7 @@ mod tests {
         // Giants: oldest-first (2011 → 2012 → 2013 → 2015). If 2011 = 0 but
         // 2012 = 5, current should be 5.
         let bytes = Fixture {
-            variant: 0x2000, // Giants
+            variant: 0x1000, // Giants
             hat_2011: 0,
             hat_2012: 5,
             hat_2013: 7,
@@ -1723,7 +1762,7 @@ mod tests {
     fn hat_lookup_swapforce_prefers_newest() {
         // Swap Force: newest-first. 2015 present → use it (with +256 offset).
         let bytes = Fixture {
-            variant: 0x3000, // Swap Force
+            variant: 0x2000, // Swap Force
             hat_2011: 1,
             hat_2012: 2,
             hat_2013: 3,
@@ -1738,7 +1777,7 @@ mod tests {
     #[test]
     fn hat_lookup_swapforce_falls_through_when_2015_empty() {
         let bytes = Fixture {
-            variant: 0x3000, // Swap Force
+            variant: 0x2000, // Swap Force
             hat_2011: 1,
             hat_2012: 2,
             hat_2013: 3,
@@ -1752,19 +1791,69 @@ mod tests {
     }
 
     #[test]
-    fn xp_level_aggregates_for_later_games() {
-        // Trap Team figure: level derives from xp_2011 + xp_2012 + xp_2013.
+    fn a_level_is_the_sum_of_the_slots_counted() {
         let bytes = Fixture {
-            variant: 0x4000, // Trap Team
-            xp_2011: 32_000,
-            xp_2012: 1_000,
-            xp_2013: 0,
+            xp_2011: 33_000,
+            xp_2012: 63_500,
+            xp_2013: 103_035,
             ..Default::default()
         }
         .build();
         let stats = parse(&bytes).unwrap();
-        // Combined = 33_000 → level 10.
-        assert_eq!(stats.level, 10);
+        assert_eq!(stats.level(XpSlots::First), 10);
+        assert_eq!(stats.level(XpSlots::FirstTwo), 15);
+        assert_eq!(stats.level(XpSlots::All), 20);
+    }
+
+    #[test]
+    fn each_year_code_names_its_game() {
+        use SkyGeneration::{Giants, Imaginators, SuperChargers, SwapForce, TrapTeam, Unknown};
+        let named = [
+            Unknown,
+            Giants,
+            SwapForce,
+            TrapTeam,
+            SuperChargers,
+            Imaginators,
+        ];
+        for code in 0..16u8 {
+            let want = named.get(usize::from(code)).copied().unwrap_or(Unknown);
+            assert_eq!(SkyGeneration::from_year_code(code), want, "code {code}");
+        }
+    }
+
+    #[test]
+    fn a_figures_slots_follow_the_lists_game_and_its_kind() {
+        use GameOfOrigin as G;
+        use XpSlots::{All, First, FirstTwo};
+        for (game, slots) in [
+            (G::SpyrosAdventure, First),
+            (G::Giants, First),
+            (G::SwapForce, FirstTwo),
+            (G::TrapTeam, All),
+            (G::Superchargers, All),
+            (G::Imaginators, All),
+            (G::CrossGame, All),
+        ] {
+            for kind in [
+                Category::Figure,
+                Category::Sidekick,
+                Category::Giant,
+                Category::Kaos,
+                Category::CreationCrystal,
+                Category::Other,
+            ] {
+                assert_eq!(XpSlots::of(game, kind), slots, "{game:?} {kind:?}");
+            }
+            for kind in [
+                Category::Vehicle,
+                Category::Item,
+                Category::AdventurePack,
+                Category::Trap,
+            ] {
+                assert_eq!(XpSlots::of(game, kind), First, "{game:?} {kind:?}");
+            }
+        }
     }
 
     #[test]
@@ -2280,7 +2369,7 @@ mod tests {
         // SSA-gen Chop Chop, set level 10 → xp_2011=33_000, others=0.
         let bytes = Fixture {
             figure_id: 0x00001E,
-            variant: 0x0000, // year_code 0 = Unknown (permissive — sum all 3 slots)
+            variant: 0x0000, // no year code
             xp_2011: 100,
             xp_2012: 7777,   // pre-existing later-game progress that we should wipe
             xp_2013: 999999, // ditto
@@ -2304,10 +2393,7 @@ mod tests {
         assert_eq!(stats.xp_2011, 33_000, "xp_2011 set to level-10 threshold");
         assert_eq!(stats.xp_2012, 0, "xp_2012 wiped for SSA-gen figure");
         assert_eq!(stats.xp_2013, 0, "xp_2013 wiped for SSA-gen figure");
-        assert_eq!(
-            stats.level, 10,
-            "parser should report level 10 for SSA figure with xp_2011=33000"
-        );
+        assert_eq!(stats.level(XpSlots::First), 10);
         assert_eq!(stats.gold, 50, "gold untouched");
         assert!(stats.checksums_valid);
     }
@@ -2320,7 +2406,7 @@ mod tests {
         // unrelated fields should still be intact.
         let bytes = Fixture {
             figure_id: 0x00001E,
-            variant: 0x4000, // year_code high nibble = 4 → TrapTeam → all 3 slots count
+            variant: 0x3000, // Trap Team
             playtime_secs: 12345,
             nickname: "DURABLE".into(),
             ..Default::default()
@@ -2340,7 +2426,7 @@ mod tests {
 
         let stats = parse(&encrypted).unwrap();
         assert_eq!(stats.gold, 9999);
-        assert_eq!(stats.level, 15);
+        assert_eq!(stats.level(XpSlots::All), 15);
         assert_eq!(stats.xp_2011, 33_000);
         assert_eq!(stats.xp_2012, 63_500);
         assert_eq!(stats.xp_2013, 0); // level 15 fills 2011 + 2012 only
@@ -2456,7 +2542,7 @@ mod tests {
         encrypt_figure_preserving_unwritten(&mut edited, &source);
 
         let stats = parse(&edited).unwrap();
-        assert_eq!((stats.level, stats.gold), (5, 300));
+        assert_eq!((stats.level(XpSlots::First), stats.gold), (5, 300));
         assert!(stats.checksums_valid);
 
         // Both mirrors were written and carry their data checksums, though
@@ -2526,7 +2612,7 @@ mod tests {
         encrypt_figure_preserving_unwritten(&mut edited, &saved);
         assert_mirrors_whole(&edited, [true; 4]);
         let stats = parse(&edited).unwrap();
-        assert_eq!((stats.level, stats.gold), (5, 300));
+        assert_eq!((stats.level(XpSlots::First), stats.gold), (5, 300));
         assert!(stats.checksums_valid);
     }
 
@@ -2547,15 +2633,16 @@ mod tests {
     }
 
     #[test]
-    fn unknown_year_code_does_not_panic_on_level() {
+    fn unknown_year_code_counts_every_slot() {
         let bytes = Fixture {
             variant: 0xF000, // unknown year code
             xp_2011: 2200,
+            xp_2013: 1600,
             ..Default::default()
         }
         .build();
         let stats = parse(&bytes).unwrap();
-        // Unknown → falls back to xp_2011 (2200 → level 3).
-        assert_eq!(stats.level, 3);
+        // 2200 + 1600 = 3800 → level 4.
+        assert_eq!(stats.level(stats.source_game_gen), 4);
     }
 }

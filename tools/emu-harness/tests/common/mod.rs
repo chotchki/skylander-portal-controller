@@ -91,7 +91,7 @@ impl World {
             format!(
                 "#!/bin/sh\n\
                  {MARKERS}\n\
-                 case \"$*\" in *--version*) echo 'RPCS3 stand-in'; exit 0;; esac\n\
+                 case \"$*\" in *--version*) echo 'Debugger: 0'; echo 'RPCS3 stand-in'; exit 0;; esac\n\
                  echo $$ > \"$HOME/pid\"\n\
                  for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done > \"$HOME/seen\"\n\
                  {{\n\

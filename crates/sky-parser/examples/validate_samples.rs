@@ -75,7 +75,7 @@ fn main() {
                     truncate(&rel.display().to_string(), 50),
                     format!("0x{:06X}", stats.figure_id.get()),
                     format!("0x{:04X}", stats.variant.get()),
-                    stats.level,
+                    stats.level(stats.source_game_gen),
                     stats.xp_2011,
                     stats.xp_2013,
                     stats.gold,

@@ -14,8 +14,10 @@
 //!  - Shared state lives inside `Arc<AppState>` and an `AtomicUsize` client
 //!    counter that both sides read.
 
+use skylander_server::rpcs3_config::ConfigLayout;
 use skylander_server::{
-    config, gl_fallback, http, library, paths, profiles, startup, state, test_hidden, ui,
+    config, gl_fallback, http, library, paths, profiles, rpcs3_folder, startup, state, test_hidden,
+    ui,
 };
 
 use std::collections::HashMap;
@@ -28,9 +30,10 @@ use anyhow::{Context, Result};
 use skylander_core::{Figure, SLOT_COUNT, SlotState};
 use skylander_rpcs3_control::{PortalDriver, RpcsProcess};
 use tokio::sync::{Mutex, broadcast};
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::config::DriverKind;
+use crate::rpcs3_folder::{GameShelf, Rpcs3Folder};
 use crate::state::{
     AppState, RpcsLifecycle, spawn_connectivity_watchdog, spawn_crash_watchdog,
     spawn_driver_worker, spawn_state_poller,
@@ -256,22 +259,21 @@ fn main() -> Result<()> {
                 }
             };
             rt.block_on(async move {
-                // PLAN 16.10.1 — ensure the user's RPCS3 config.yml carries the
-                // one Net configuration Skylanders games run under: Internet
-                // *Connected* (so the game's hardcoded 8.8.8.8 DNS probe connects
-                // instead of busy-retry-storming the CPU into the freeze-watchdog
-                // "flap") + PSN *Disconnected* (so it never hits the RPCN-required
-                // fatal) + DNS 8.8.8.8. Surgical: sets just those three keys and
-                // preserves every other RPCS3 setting; idempotent. Runs once at
-                // startup, well before the first phone-triggered launch reads the
-                // config. Real-emulator drivers only — demo writes nothing.
-                // Non-fatal: a write failure just leaves the prior config (the
-                // pre-fix behaviour), so log and carry on rather than block boot.
-                if let Err(e) =
-                    skylander_server::rpcs3_config::ensure_net_config_for(driver_kind, &config_dir)
-                {
-                    tracing::warn!("ensure RPCS3 Net config failed (non-fatal): {e}");
-                }
+                // The first look at the RPCS3 folder, well before a phone can
+                // ask for a launch: it writes the three network keys the games
+                // run under (PLAN 16.10.1, `rpcs3_config`) and reads games.yml.
+                // A folder that isn't there yet gets both at a later look.
+                // Demo writes and reads nothing.
+                let games: Arc<GameShelf> = Default::default();
+                let folder = Rpcs3Folder {
+                    driver: driver_kind,
+                    dir: config_dir.clone(),
+                    layout: ConfigLayout::HOST,
+                    games: games.clone(),
+                    status: status_for_task.clone(),
+                    events: events_for_task.clone(),
+                };
+                folder.start();
                 let (driver, test_mock): (Arc<dyn PortalDriver>, _) =
                     match build_driver(driver_kind) {
                         Ok(d) => d,
@@ -334,6 +336,7 @@ fn main() -> Result<()> {
                     status_for_task.clone(),
                     driver_tx.clone(),
                     library_for_task.clone(),
+                    folder,
                     std::time::Duration::from_millis(500),
                 );
                 // Playable-signal source depends on the driver. IPC (PLAN 16.6.3.1):
@@ -401,69 +404,6 @@ fn main() -> Result<()> {
                     info!("Mock RPCS3 lifecycle ready");
                 }
 
-                // PLAN 10.8.4 — read RPCS3's games.yml so /api/launch can
-                // resolve a picked serial to the EBOOT path it needs to spawn
-                // RPCS3 directly into the game. Failure here is non-fatal:
-                // the catalogue ends up empty, picker shows "no games"
-                // and the user can fix games.yml + restart.
-                let games_yml = {
-                    // Phase 16: read games.yml from config_dir (the data/config root),
-                    // which may differ from the exe's location for a patched binary.
-                    let install_dir = Some(config_dir.clone());
-                    match install_dir {
-                        Some(dir) => match skylander_rpcs3_control::games_yml::read_games_yml(
-                            &dir,
-                            skylander_rpcs3_control::ConfigLayout::HOST,
-                        ) {
-                            Ok(map) => {
-                                let path = skylander_rpcs3_control::games_yml::games_yml_path(
-                                    &dir,
-                                    skylander_rpcs3_control::ConfigLayout::HOST,
-                                );
-                                info!(
-                                    entries = map.len(),
-                                    path = %path.display(),
-                                    "loaded RPCS3 games.yml"
-                                );
-                                map
-                            }
-                            Err(e) => {
-                                warn!("read games.yml failed: {e}");
-                                std::collections::HashMap::new()
-                            }
-                        },
-                        None => {
-                            warn!("rpcs3 exe has no parent dir; skipping games.yml read");
-                            std::collections::HashMap::new()
-                        }
-                    }
-                };
-
-                // Game catalogue: filter games.yml against the supported
-                // Skylanders SKYLANDERS_SERIALS list. Mock driver gets the
-                // full list so dev/test on Mac/Linux still sees a populated
-                // picker without needing a games.yml.
-                let games: Vec<skylander_core::InstalledGame> = match driver_kind {
-                    // IPC (patched RPCS3) resolves games from games.yml exactly like UIA.
-                    crate::config::DriverKind::Uia | crate::config::DriverKind::Ipc => {
-                        let serials: Vec<String> = games_yml.keys().cloned().collect();
-                        let catalogue = serials_to_catalogue(&serials);
-                        info!(
-                            installed = catalogue.len(),
-                            yml_entries = serials.len(),
-                            "loaded Skylanders game catalogue from RPCS3 games.yml",
-                        );
-                        catalogue
-                    }
-                    crate::config::DriverKind::Mock => {
-                        let all_serials: Vec<String> = skylander_core::SKYLANDERS_SERIALS
-                            .iter()
-                            .map(|(s, _)| (*s).to_string())
-                            .collect();
-                        serials_to_catalogue(&all_serials)
-                    }
-                };
-
                 let state = Arc::new(AppState {
                     library: library_for_task,
                     driver_kind,
@@ -473,7 +413,6 @@ fn main() -> Result<()> {
                     connected_clients: clients_for_task,
                     launcher_status: status_for_task,
                     games,
-                    games_yml,
                     rpcs3_exe,
                     emulator_dir: skylander_server::firmware::emulator_data_dir(
                         skylander_server::config::System::HOST,
@@ -778,19 +717,6 @@ fn decorate_vehicle_terrain(mut figures: Vec<Figure>, data_root: &Path) -> Vec<F
         "decorated vehicle terrains from data/vehicle_terrain.json",
     );
     figures
-}
-
-/// `SKYLANDERS_SERIALS`. Return order matches `SKYLANDERS_SERIALS` (release
-/// order) so the phone picker is stable across sessions.
-fn serials_to_catalogue(serials: &[String]) -> Vec<skylander_core::InstalledGame> {
-    skylander_core::SKYLANDERS_SERIALS
-        .iter()
-        .filter(|(serial, _)| serials.iter().any(|s| s == serial))
-        .map(|(serial, display)| skylander_core::InstalledGame {
-            serial: skylander_core::GameSerial::new(*serial),
-            display_name: (*display).to_string(),
-        })
-        .collect()
 }
 
 fn build_driver(kind: DriverKind) -> Result<DriverBundle> {

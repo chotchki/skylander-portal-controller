@@ -5,7 +5,7 @@
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -14,6 +14,7 @@ use std::time::Duration;
 use common::fake::*;
 use common::{World, put};
 use skylander_emu_harness::client::Client;
+use skylander_emu_harness::control::Control;
 use skylander_emu_harness::home::{HomeLock, SESSION};
 use skylander_emu_harness::pad::{Ds3Pad, InputScript, Stick};
 use skylander_emu_harness::verbs::{PadRead, Refusal, Reply, ReplyError, Verb};
@@ -320,9 +321,9 @@ fn a_loaded_script_reads_back_frame_by_frame_and_clears() {
     let first = holds(0, 0, (10, 20), (30, 40));
     let left = holds(0x80, 0, (128, 128), (128, 128));
     let pressed = holds(0x08, 0x40, (128, 128), (128, 128));
-    // Flip 102 came before the script: the host's input.
+    // Flip 101 came before the script: the host's input.
     for (flip, port0, port1) in [
-        (102, Ds3Pad::REST, Ds3Pad::REST),
+        (101, Ds3Pad::REST, Ds3Pad::REST),
         (103, first, Ds3Pad::REST),
         (104, first, Ds3Pad::REST),
         (105, first, pressed),
@@ -332,6 +333,13 @@ fn a_loaded_script_reads_back_frame_by_frame_and_clears() {
         assert_eq!(read(&client, 0, flip).pad, port0, "port 0 at {flip}");
         assert_eq!(read(&client, 1, flip).pad, port1, "port 1 at {flip}");
     }
+    // The guest never read the flip the run paused on, and read the next twice.
+    let paused_on = client.send(Verb::PadState {
+        port: 0,
+        flip: Some(102),
+    });
+    assert_eq!(refusal(paused_on), Refusal::NoRead);
+    assert_eq!(read(&client, 0, 103).reads, 2);
     let last = client
         .send(Verb::PadState {
             port: 0,
@@ -569,7 +577,7 @@ fn the_shot_and_the_state_steps_copy_what_the_emulator_wrote() {
 
     let saved = control.savestate(out.path(), STEP).unwrap();
     assert_eq!(std::fs::read(&saved.path).unwrap(), STATE_BYTES);
-    assert_eq!(saved.rebooted.frames, 2);
+    assert_eq!((saved.rebooted.frames, saved.refused), (2, 0));
     assert_eq!(fake.emu.lock().unwrap().reconnects, 1);
 }
 
@@ -584,8 +592,130 @@ fn a_savestate_the_emulator_turns_down_says_so_at_once() {
         .savestate(out.path(), STEP)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("turned the savestate down"), "{err}");
+    assert!(
+        err.contains("turned the savestate down 10 times, last at frame"),
+        "{err}"
+    );
+    assert!(err.contains("Failed to savestate: made up"), "{err}");
     assert!(start.elapsed() < STEP, "waited out the stall instead");
+}
+
+/// Asked again at the same pause RPCS3 turns it down again, so each try is a
+/// flip further on (seen live, openspec AZ.110).
+#[test]
+fn a_savestate_turned_down_at_a_pause_is_asked_for_again_a_flip_on() {
+    let fake = Fake::start(true);
+    let control = fake.control();
+    assert_eq!(control.pause_at(105, STEP).unwrap().frames, 105);
+    fake.set(|e| {
+        e.unsavable_before = 107;
+        e.received.clear();
+    });
+    let out = tempfile::tempdir().unwrap();
+    let saved = control.savestate(out.path(), STEP).unwrap();
+    assert_eq!((saved.saved_at.frames, saved.refused), (107, 2));
+    assert_eq!(std::fs::read(&saved.path).unwrap(), STATE_BYTES);
+    fake.set(|e| {
+        assert_eq!(
+            e.received,
+            [
+                "SAVESTATE",
+                "PAUSE_AT 106",
+                "RESUME",
+                "SAVESTATE",
+                "PAUSE_AT 107",
+                "RESUME",
+                "SAVESTATE",
+            ]
+        );
+    });
+}
+
+/// Seen live: RPCS3 can compile shaders for minutes before its first frame, and
+/// `STATE` says `starting` and nothing else all the while.
+#[test]
+fn a_starting_emulator_is_given_longer_than_the_stall() {
+    let fake = Fake::start(true);
+    let stall = Duration::from_millis(200);
+    fake.set(|e| (e.booting, e.frames) = (20, 0));
+    let start = std::time::Instant::now();
+    assert!(fake.control().wait_rendering(stall).unwrap().frames > 0);
+    assert!(start.elapsed() > 2 * stall, "it never outlasted the stall");
+    // Only there: a paused run that shows no frame is given up on.
+    fake.set(|e| (e.status, e.frames) = (Status::Paused, 0));
+    let err = gives_up(fake.control(), stall);
+    assert!(format!("{err:#}").contains("nothing moved for 200ms"));
+}
+
+/// How `wait_rendering` fails, itself failing when it hasn't by [`STEP`].
+fn gives_up(control: Control, stall: Duration) -> anyhow::Error {
+    let (done, waited) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = done.send(control.wait_rendering(stall));
+    });
+    let waited = waited.recv_timeout(STEP);
+    waited.expect("still waiting").unwrap_err()
+}
+
+/// RPCS3 can die while it still reads `starting` (openspec AZ.123's abort is at
+/// its start). Then nothing answers, and the longer wait isn't for that.
+#[test]
+fn an_emulator_that_dies_while_starting_is_given_up_on_at_the_stall() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("ipc.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let gone = socket.clone();
+    let emulator = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        (&stream)
+            .write_all(b"OK status=starting frames=0 progr=0/0 seg=0/0\n")
+            .unwrap();
+        std::fs::remove_file(gone).unwrap();
+        line
+    });
+    let control = Control::new(&socket, dir.path(), &dir.path().join("RPCS3.log"));
+    let err = gives_up(control, Duration::from_millis(200));
+    assert!(
+        format!("{err:#}").contains("STATE hasn't answered for 200ms"),
+        "{err:#}"
+    );
+    assert_eq!(emulator.join().unwrap(), "STATE\n");
+}
+
+/// Seen live now and then: the state is good, and that one load of it dies in
+/// RPCS3's own code.
+#[test]
+fn a_reboot_that_freezes_is_reported_with_the_states_path() {
+    let fake = Fake::start(true);
+    fake.set(|e| e.restore_freezes = true);
+    let out = tempfile::tempdir().unwrap();
+    let control = fake.control();
+    let start = std::time::Instant::now();
+    let err = format!("{:#}", control.savestate(out.path(), STEP).unwrap_err());
+    assert!(err.contains("the state is written ("), "{err}");
+    assert!(err.contains("RPCS3 reports frozen at frame 0"), "{err}");
+    assert!(start.elapsed() < STEP, "waited out the stall instead");
+    let err = format!("{:#}", control.savestate(out.path(), STEP).unwrap_err());
+    assert!(err.contains("nothing to save"), "{err}");
+}
+
+/// While the modules compile RPCS3 takes the request with its own progress
+/// screen, answers `OK flip=0` and writes nothing.
+#[test]
+fn a_shot_before_the_first_frame_is_refused_and_not_waited_for() {
+    let fake = Fake::start(true);
+    fake.set(|e| e.frames = 0);
+    let out = tempfile::tempdir().unwrap();
+    let start = std::time::Instant::now();
+    let err = fake
+        .control()
+        .screenshot(out.path(), STEP)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("before the game's first frame"), "{err}");
+    assert!(start.elapsed() < STEP, "waited for a file");
 }
 
 // The CLI's pad commands, from the binary to this fake.

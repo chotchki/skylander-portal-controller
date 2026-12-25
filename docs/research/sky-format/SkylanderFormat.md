@@ -26,6 +26,21 @@ The Variant ID is a 16 bit long bit field. Note that with the way some tags were
 | 0x0B  | 0001 | `bool`                | Whether or not this Skylander is reposed, normally meaning it has a Wow Pow (decided from the year code)
 | 0x0C  | 000F | `ESkylandersGame`     | [Year code](../source/ESkylandersGame.hpp)
 
+#### Year code
+
+Read off a pack of 504 figure dumps (2026-12-23, the two header words only). The code counts the games AFTER the first, and it is NOT the figure's game: most first releases carry 0 whatever game they came out with.
+
+| Code | Names         | Dumps with it, by the pack's game folder                   |
+|------|---------------|------------------------------------------------------------|
+| 0    | none          | every folder but Imaginators (all 37 of Spyro's Adventure) |
+| 1    | Giants        | 46 of Giants' 70, 1 item                                   |
+| 2    | SWAP Force    | 53 of SWAP Force's 101, 1 item                             |
+| 3    | Trap Team     | 86 of Trap Team's 138, 1 item                              |
+| 4    | SuperChargers | 27 of SuperChargers' 63                                    |
+| 5    | Imaginators   | all 54 of Imaginators', 2 adventure packs                  |
+
+One tag disagrees with the game it is listed under: Platinum Hidden Treasure, listed as Giants with code 2. Where a figure's game is known from a list, the list's wins: that is what [`XpSlots::of`](../../../crates/sky-parser/src/lib.rs) counts XP by.
+
 ### Web Code
 
 The Web Code is derived from the Trading Card ID.
@@ -267,6 +282,8 @@ Sum of all experience values. In SSCR instead, the experience value for each yea
 | 20    | 199535     |
 
 Note that vehicle experience in SuperChargers Racing uses the exact same experience amounts for levels, but instead of having different bytes for the 2012/13 experience etc... it is all self contained within the initial "2011" `uint24_t`.
+
+**What the app sums** ([`XpSlots::of`](../../../crates/sky-parser/src/lib.rs), for the STATS write and read alike): the 2011 slot for a figure listed under Spyro's Adventure or Giants, 2011 and 2012 under SWAP Force, all three under a later game. A vehicle, item, adventure pack or trap counts the 2011 slot only (a vehicle's third slot is where its Gearbits sit). That is the app's own rule, and no game has been measured reading a level from it (OpenSpec BA.50, BA.51). The two Kaos Traps are trap toys listed as Kaos: STATS refuses them.
 
 ### Write path notes (for the level + gold edit pipeline)
 

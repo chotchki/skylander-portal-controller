@@ -4,7 +4,7 @@ Compact reference for this project. [SPEC.md](SPEC.md) is the authoritative long
 
 ## What it does
 
-A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Skylanders portal from a phone/iPad over Wi-Fi. Launched from Steam Big Picture. Shows a QR code on the TV → phone connects → pick a game → portal-control view with the family's figure collection.
+A Windows + macOS app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Skylanders portal from a phone/iPad over Wi-Fi. Launched from Steam Big Picture. Shows a QR code on the TV → phone connects → pick a game → portal-control view with the family's figure collection.
 
 ## Non-goals
 
@@ -42,7 +42,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 - [`tools/emu-harness/`](tools/emu-harness/) — the dev-only test harness's Rust side (OpenSpec AZ; [`docs/dev/emu-harness.md`](docs/dev/emu-harness.md) owns it): the verbs of the [`rpcs3-patches/harness/`](rpcs3-patches/harness/) series (pause, screenshot, savestate, frame-locked pads, and no emulator dialogs), the `emu-harness` CLI and the launch under it (an isolated HOME, a check that the real RPCS3 folders came through unchanged), paused read-only PINE reads, FLIP picture compare (the `nv-flip` crate builds NVlabs' C++) and RON session scripts that place figures with the product's own `LOAD`/`CLEAR`. A workspace member outside `default-members`, Unix only (empty on Windows), linked by nothing that ships.
 - Threading: main OS thread owns eframe. Dedicated background thread hosts the tokio multi-thread runtime (Axum + driver worker).
 - Driver worker: single tokio task drains `mpsc<DriverJob>`; each load/clear runs inside `spawn_blocking`. Portal state lives in `Arc<Mutex<[SlotState; 8]>>`; changes broadcast through `broadcast::Sender<Event>`.
-- Phone is a dumb client. REST for commands (return 202), WS for state: on connect the portal snapshot, its profile, the running game, the TV's settings screen, whether the RPCS3 folder is missing and any crash or recovery still showing, then one event per change. A phone that falls behind the event channel is sent all of that again on the same socket, and the phone reads no state over REST that the socket also carries (a late reply would undo a newer event). The server subscribes a socket to the event channel before it registers the session or reads anything, so a new event kind must stay harmless when the phone gets it twice or after a snapshot that already holds it, and a new kind of standing state goes into `send_room_state` ([`http.rs`](crates/server/src/http.rs)). The TV's crash screen and what phones are told of it change together, through `LauncherStatus::crash` and `end_crash` ([`state.rs`](crates/server/src/state.rs)), and neither replaces a goodbye or a startup error on the TV. Whoever changes what is running (a launch, the crash supervisor's restarts, a quit, the settings screen opening) holds the one `BootSlot` while it does, and SHUT DOWN or the window closing closes it for good and then kills every emulator the launcher started (`end_emulators`, [`state.rs`](crates/server/src/state.rs)). On a Mac a launcher that dies any other way is covered in [`rpcs3-control`](crates/rpcs3-control/src/process_unix.rs): hooks at `exit()` and on a main-thread panic kill the recorded groups, and what a SIGKILL or an abort leaves the next start ends from the record under the runtime root ([`leftover.rs`](crates/rpcs3-control/src/leftover.rs), which signals only a process it can prove this install launched). A launch or a quit, once it has claimed the slot, runs in a task its request awaits and does not own (`outlive_request`, [`http.rs`](crates/server/src/http.rs)): a phone that locks or loses Wi-Fi drops the request, and nothing on the TV or in the slot may go with it. No `await` may sit between the claim and that hand-off.
+- Phone is a dumb client. REST for commands (return 202), WS for state: on connect the portal snapshot, its profile, the running game, the TV's settings screen, whether the RPCS3 folder is missing and any crash or recovery still showing, then one event per change (the installed games and whether the folder is missing among them; the phone's REST ask for the games is only what makes the server look). A phone that falls behind the event channel is sent all of that again on the same socket, and the phone reads no state over REST that the socket also carries (a late reply would undo a newer event). The server subscribes a socket to the event channel before it registers the session or reads anything, so a new event kind must stay harmless when the phone gets it twice or after a snapshot that already holds it, and a new kind of standing state goes into `send_room_state` ([`http.rs`](crates/server/src/http.rs)). The TV's crash screen and what phones are told of it change together, through `LauncherStatus::crash` and `end_crash` ([`state.rs`](crates/server/src/state.rs)), and neither replaces a goodbye or a startup error on the TV. Whoever changes what is running (a launch, the crash supervisor's restarts, a quit, the settings screen opening) holds the one `BootSlot` while it does, and SHUT DOWN or the window closing closes it for good and then kills every emulator the launcher started (`end_emulators`, [`state.rs`](crates/server/src/state.rs)). On a Mac a launcher that dies any other way is covered in [`rpcs3-control`](crates/rpcs3-control/src/process_unix.rs): hooks at `exit()` and on a main-thread panic kill the recorded groups, and what a SIGKILL or an abort leaves the next start ends from the record under the runtime root ([`leftover.rs`](crates/rpcs3-control/src/leftover.rs), which signals only a process it can prove this install launched). A launch or a quit, once it has claimed the slot, runs in a task its request awaits and does not own (`outlive_request`, [`http.rs`](crates/server/src/http.rs)): a phone that locks or loses Wi-Fi drops the request, and nothing on the TV or in the slot may go with it. No `await` may sit between the claim and that hand-off.
 
 ## Data & paths
 
@@ -58,7 +58,7 @@ A Windows app that wraps RPCS3 (PS3 emulator) so kids can manage the emulated Sk
 - **`DATA_ROOT`** is the tracked-asset root (`./data`: `images/`, `figures.json`, `catalogue.json`, `games/`), never the runtime root. Setting it to `./dev-data` breaks image lookup, because the server then looks for `dev-data/images/...`.
 - **Known dev RPCS3 install:** `C:\emuluators\rpcs3` (note the typo; it's the real path).
 - **Known dev firmware pack:** `C:\Users\chris\workspace\Skylanders Characters Pack for RPCS3`.
-- **The RPCS3 folder is never created by the app.** While it is missing (looked for at start, when a phone asks for the games and before a launch or the settings screen; nothing polls) the TV names it, phones are told only that it's missing and a launch is refused. The games are read once, at start, so a folder that comes back needs a restart. Demo mode needs no folder.
+- **The RPCS3 folder is never created by the app.** While it is missing (looked for at start, when a phone asks for the games, before a launch or the settings screen and before a restart after a crash; nothing polls) the TV names it, phones are told only that it's missing, a launch is refused and a crashed game is not restarted. Every look that finds the folder there re-reads `games.yml` (a changed list goes to every phone over the socket) and writes the three network keys if the folder had been seen missing ([`rpcs3_folder.rs`](crates/server/src/rpcs3_folder.rs)). A phone asks when its game picker shows, when it reconnects on the picker and from LOOK AGAIN. Demo mode needs no folder.
 - **A refused launch is `{"message": …}`**, a sentence the phone shows as it is (a 409 naming the game already starting is the exception; a bad signature or an unreadable body stays plain text). Any other route may answer the same way and its toast then carries the sentence. Never a path or a file name in it; those go to the log.
 - **Phone never sees file paths or filenames** — only stable figure IDs.
 
@@ -136,13 +136,14 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 
 - (1) Unit tests for pure logic (figure indexer, protocol, state machine).
 - (2) Integration tests for DB + filesystem.
+- **A test's runtime folder** is never the user's: a server unit test that sets none gets one under the system temp folder in every feature set ([`paths.rs`](crates/server/src/paths.rs)), while a test under `tests/` or a started binary links the library without `cfg(test)`, so it hands the folder in or builds only with `dev-tools`.
 - (3) E2E: pure-Rust WebDriver drives a headless browser against the phone SPA; test harness reads the QR URL from the log file by pattern. Run locally, not in CI.
   - **The launcher under test is hidden.** `TestServer::spawn` sets `SKYLANDER_TEST_HIDDEN=1` (honoured only in `test-hooks` builds, `crates/server/src/test_hidden.rs`): a small, unfocused, see-through window that takes no mouse or keyboard, so the suite runs while someone is using the Mac. Without it every test opens the launcher fullscreen and focused. The demo recorder is the one caller that keeps it visible.
   - **Run it one test at a time:** `-- --ignored --test-threads=1`. Six servers and six Chromes starting together miss the page's ten-second wait.
 - **The game-magic guard** ([`no_game_bytes.rs`](crates/disc-reader/tests/no_game_bytes.rs)) runs in `cargo test --workspace`, so the pre-push hook runs it: it fails on a game file's magic (or a gzip/zstd of one, a PPC64 EBOOT, bare MP3 frames, a story save's shape) in git's index or in unpushed history.
   When it fires, take the file out (and rewrite the unpushed commit that carried it). Never add an exception without chotchki.
 - **The emulator harness** ([`docs/dev/emu-harness.md`](docs/dev/emu-harness.md)): its fakes run in `cargo test --workspace`, no RPCS3 needed.
-  Its `#[ignore]`d live tests on the Mac's harness build are OpenSpec AZ.8 and AZ.9, NOT written yet: nothing in it has met a real emulator.
+  Its `#[ignore]`d live tests ([`live.rs`](tools/emu-harness/tests/live.rs), OpenSpec AZ.8) boot Giants on the Mac's harness build, hidden, one emulator at a time; the first with a figure is AZ.9, NOT written yet.
 - CI deferred until the app works.
 - **Every change ships with a test — including the C++ emulator patches
   (`rpcs3-patches/`), tested from Rust.** Two layers, so each side of the IPC
@@ -170,7 +171,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 - Skip first-launch config by reading paths from a `.env.dev`.
 - E2E harness can inject a profile and bypass PINs.
 - Release builds physically cannot take these shortcuts.
-- The emulator harness reads `HARNESS_EXE`, `HARNESS_HOME` and `HARNESS_OUT_DIR` from the environment or the worktree's `.env.dev`; `HARNESS_SAVESTATE` and `HARNESS_FIGURE` are for the live tests and nothing reads them yet ([`.env.dev.example`](.env.dev.example) says what each points at).
+- The emulator harness reads `HARNESS_EXE`, `HARNESS_HOME` and `HARNESS_OUT_DIR` from the environment or the worktree's `.env.dev`, its live tests `HARNESS_TITLE` too; nothing reads `HARNESS_SAVESTATE` and `HARNESS_FIGURE` yet ([`.env.dev.example`](.env.dev.example) says what each points at).
 
 ## macOS support
 
@@ -188,8 +189,9 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   pulled from `rpcs3-patched-macos-arm64`) and **defaults to IPC** — the
   wizard persists `Ipc`, so a fresh install drives the real emulator
   (v1.9.19 to v1.10.0 only beside the right Homebrew packages: OpenSpec
-  AY.99, and AY.100 for the Vulkan driver. Both are mended in the build scripts;
-  no published emulator has them until AY.101).
+  AY.99, and AY.100 for the Vulkan driver. Both are mended, and the published
+  `717274790b` emulator was checked and booted without Homebrew, AY.101; no
+  release carries it until the next `v*` tag).
   Demo mode (in-memory portal: demo, family-member play, iOS-Sim e2e, no
   firmware) is the wizard's demo page, saved as `demo_chosen` in
   `config.json` so it outranks the bundled emulator until setup is run
@@ -228,8 +230,10 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
 
 ## Distribution
 
-- GitHub Releases zip + winget MSI. Do **not** bundle `.sky` files or game/firmware
-  content (no piracy).
+- GitHub Releases: the Windows zip and MSI, the signed macOS dmg and a tarball with no
+  emulator. winget's newest was 1.9.21 on 2026-12-24 (the automatic submission has been
+  off since 2026-06-26, [`release.yml`](.github/workflows/release.yml)). Do **not** bundle
+  `.sky` files or game/firmware content (no piracy).
 - **Users supply their own** PS3 firmware + game backups, via their **existing RPCS3
   install** (the v1 model, below).
 - **RPCS3 is vendored + patched (Phase 16).** `vendor/rpcs3` is a git submodule pinned
@@ -249,7 +253,7 @@ Hidden costs to keep in mind: every `@apply` in a component file means class nam
   decoupled from the bundled control binary (the `config_dir` decoupling, 16.9.0). So v1
   ships no firmware/games, and the one RPCS3 config it writes is three `Net` keys (`DNS address:
   8.8.8.8`, `Internet enabled: Connected`, `PSN status: Disconnected`) set in
-  the user's own global config at every start under a real-emulator driver: `<config_dir>/config/config.yml`
+  the user's own global config at every start under a real-emulator driver (and again when a missing folder comes back): `<config_dir>/config/config.yml`
   on Windows (the root `<config_dir>/config.yml` only while no `config/` one exists, which the emulator
   then moves in), `<config_dir>/config.yml` on the Mac
   ([`rpcs3_config.rs`](crates/server/src/rpcs3_config.rs); the file is created if absent but never the folder, never undone, and a game's
