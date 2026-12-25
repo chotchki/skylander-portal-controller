@@ -865,15 +865,16 @@ impl ProfileStore {
         Ok(res.rows_affected() > 0)
     }
 
-    pub async fn reset_pin(&self, id: &str, new_pin: &str) -> Result<()> {
+    /// `false` when there is no such profile.
+    pub async fn reset_pin(&self, id: &str, new_pin: &str) -> Result<bool> {
         validate_pin(new_pin)?;
         let hash = hash_pin(new_pin)?;
-        sqlx::query("UPDATE profiles SET pin_hash = ?1 WHERE id = ?2")
+        let res = sqlx::query("UPDATE profiles SET pin_hash = ?1 WHERE id = ?2")
             .bind(&hash)
             .bind(id)
             .execute(&self.pool)
             .await?;
-        Ok(())
+        Ok(res.rows_affected() > 0)
     }
 
     /// Verify a plaintext PIN against the stored hash. Does **not** consult

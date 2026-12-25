@@ -404,3 +404,247 @@ async fn unlocking_a_deleted_profile_says_it_is_gone() {
 
     phone.close().await.unwrap();
 }
+
+/// Into the manage list the way a grown-up gets there: the menu, then the code.
+async fn open_manage(phone: &Phone) {
+    phone
+        .wait_for(Locator::Css(".kebab-btn"), Duration::from_secs(8))
+        .await
+        .expect("menu button")
+        .click()
+        .await
+        .unwrap();
+    let manage = phone
+        .wait_for(
+            Locator::XPath("//*[normalize-space(text())='MANAGE PROFILES']"),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("MANAGE PROFILES");
+    manage.click().await.unwrap();
+    phone
+        .wait_for(Locator::Css(".konami-gate"), Duration::from_secs(8))
+        .await
+        .expect("the code screen");
+    for key in [
+        ".dpad-btn.up",
+        ".dpad-btn.up",
+        ".dpad-btn.down",
+        ".dpad-btn.down",
+        ".dpad-btn.left",
+        ".dpad-btn.right",
+        ".dpad-btn.left",
+        ".dpad-btn.right",
+        ".ab-btn.ab-b",
+        ".ab-btn.ab-a",
+    ] {
+        assert!(phone.js_click(key).await.unwrap(), "no key {key}");
+    }
+    assert!(phone.js_click(".btn-submit").await.unwrap(), "SUBMIT");
+    phone
+        .wait_for(Locator::Css(".manage-list"), Duration::from_secs(8))
+        .await
+        .expect("the manage list");
+}
+
+/// The names on the picker's cards or the manage list's rows.
+async fn names(phone: &Phone, css: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for name in phone.client.find_all(Locator::Css(css)).await.unwrap() {
+        names.push(name.text().await.unwrap_or_default().to_uppercase());
+    }
+    names.sort();
+    names
+}
+
+const CARDS: &str = ".profile-card:not(.add) .profile-name";
+const ROWS: &str = ".manage-list .profile-name";
+
+async fn wait_names(phone: &Phone, css: &str, expected: &[&str]) {
+    let mut seen = Vec::new();
+    for _ in 0..50 {
+        seen = names(phone, css).await;
+        if seen == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{css} reads {seen:?}, not {expected:?}");
+}
+
+/// The manage-list row for `name`.
+fn row(name: &str, part: &str) -> String {
+    format!(
+        "//div[contains(@class,'profile-row')][.//div[contains(@class,'profile-name') \
+         and normalize-space(text())='{name}']]{part}"
+    )
+}
+
+async fn tap_in_row(phone: &Phone, name: &str, button: &str) {
+    let part = format!("//button[normalize-space(text())='{button}']");
+    phone
+        .client
+        .find(Locator::XPath(&row(name, &part)))
+        .await
+        .unwrap_or_else(|_| panic!("no {button} for {name}"))
+        .click()
+        .await
+        .unwrap();
+}
+
+/// Press and keep pressing `name`'s HOLD TO DELETE.
+async fn hold_delete(phone: &Phone, name: &str) {
+    tap_in_row(phone, name, "DEL").await;
+    let part = "//button[contains(@class,'del-confirm')]";
+    let confirm = phone
+        .client
+        .find(Locator::XPath(&row(name, part)))
+        .await
+        .expect("HOLD TO DELETE");
+    phone
+        .client
+        .execute(
+            "arguments[0].dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}))",
+            vec![serde_json::to_value(&confirm).unwrap()],
+        )
+        .await
+        .unwrap();
+}
+
+const GONE_SAID: &str = "That profile isn't there any more. Pick another one.";
+
+/// Marks the page, so a later look can tell it wasn't loaded again.
+async fn mark_page(phone: &Phone) {
+    phone
+        .client
+        .execute("window.samePage = true", vec![])
+        .await
+        .unwrap();
+}
+
+async fn is_the_same_page(phone: &Phone) -> bool {
+    phone
+        .client
+        .execute("return window.samePage === true", vec![])
+        .await
+        .unwrap()
+        .as_bool()
+        .unwrap()
+}
+
+/// One phone deletes a profile; the other taps its card, is told it is gone,
+/// and the card goes.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn a_card_another_phone_deleted_goes_when_it_is_tapped() {
+    let server = TestServer::spawn().expect("spawn");
+    inject_profile(&server.url, "Gone", "1234", "#39d39f")
+        .await
+        .expect("inject profile");
+    inject_profile(&server.url, "Stays", "1234", "#ff6b2a")
+        .await
+        .expect("inject profile");
+    let phone_url = server.phone_url().await.unwrap();
+    let theirs = Phone::new(&phone_url, &server.chromedriver_url)
+        .await
+        .expect("connect the first phone");
+    let mine = Phone::new(&phone_url, &server.chromedriver_url)
+        .await
+        .expect("connect the second phone");
+    wait_names(&mine, CARDS, &["GONE", "STAYS"]).await;
+    mark_page(&mine).await;
+
+    open_manage(&theirs).await;
+    wait_names(&theirs, ROWS, &["GONE", "STAYS"]).await;
+    hold_delete(&theirs, "GONE").await;
+    wait_names(&theirs, ROWS, &["STAYS"]).await;
+    // Nothing has told the other phone.
+    assert_eq!(names(&mine, CARDS).await, ["GONE", "STAYS"]);
+
+    mine.client
+        .find(Locator::XPath(
+            "//button[contains(@class,'profile-card')][.//*[normalize-space(text())='Gone']]",
+        ))
+        .await
+        .expect("the dead card")
+        .click()
+        .await
+        .unwrap();
+    mine.wait_for(Locator::Css(".pin-keypad-heraldic"), Duration::from_secs(5))
+        .await
+        .expect("pin keypad");
+    type_pin(&mine, "1234").await;
+    toast_says(&mine, GONE_SAID).await;
+    wait_names(&mine, CARDS, &["STAYS"]).await;
+    assert_eq!(count(&mine, ".pin-entry-screen").await, 0);
+    assert!(is_the_same_page(&mine).await, "the page was loaded again");
+
+    theirs.close().await.unwrap();
+    mine.close().await.unwrap();
+}
+
+/// The manage list of a phone another deleted three profiles under: HOLD TO
+/// DELETE, a PIN reset and the Kaos switch each take the dead row away, and the
+/// picker behind LOCK has none of them.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn a_row_another_phone_deleted_goes_when_it_is_used() {
+    let server = TestServer::spawn().expect("spawn");
+    let mut ids = Vec::new();
+    for name in ["Ann", "Bea", "Cal", "Stays"] {
+        ids.push(
+            inject_profile(&server.url, name, "1234", "#39d39f")
+                .await
+                .expect("inject profile"),
+        );
+    }
+    let phone_url = server.phone_url().await.unwrap();
+    let theirs = Phone::new(&phone_url, &server.chromedriver_url)
+        .await
+        .expect("connect the first phone");
+    let mine = Phone::new(&phone_url, &server.chromedriver_url)
+        .await
+        .expect("connect the second phone");
+    let other = theirs.http().await.unwrap();
+    let delete = async |id: &str| {
+        let url = format!("{}/api/profiles/{id}", server.url);
+        assert_eq!(other.delete(url).send().await.unwrap().status(), 200);
+    };
+    open_manage(&mine).await;
+    wait_names(&mine, ROWS, &["ANN", "BEA", "CAL", "STAYS"]).await;
+    mark_page(&mine).await;
+
+    delete(&ids[0]).await;
+    hold_delete(&mine, "ANN").await;
+    toast_says(&mine, GONE_SAID).await;
+    wait_names(&mine, ROWS, &["BEA", "CAL", "STAYS"]).await;
+
+    delete(&ids[1]).await;
+    toasts_clear(&mine).await;
+    tap_in_row(&mine, "BEA", "PIN").await;
+    mine.wait_for(Locator::Css(".pin-keypad-heraldic"), Duration::from_secs(5))
+        .await
+        .expect("new pin keypad");
+    type_pin(&mine, "5555").await;
+    toast_says(&mine, GONE_SAID).await;
+    wait_names(&mine, ROWS, &["CAL", "STAYS"]).await;
+
+    delete(&ids[2]).await;
+    toasts_clear(&mine).await;
+    tap_in_row(&mine, "CAL", "EDIT").await;
+    mine.wait_for(Locator::Css(".edit-toggle"), Duration::from_secs(5))
+        .await
+        .expect("the kaos switch")
+        .click()
+        .await
+        .unwrap();
+    toast_says(&mine, GONE_SAID).await;
+    wait_names(&mine, ROWS, &["STAYS"]).await;
+
+    assert!(mine.js_click(".btn-back").await.unwrap(), "LOCK");
+    wait_names(&mine, CARDS, &["STAYS"]).await;
+    assert!(is_the_same_page(&mine).await, "the page was loaded again");
+
+    theirs.close().await.unwrap();
+    mine.close().await.unwrap();
+}

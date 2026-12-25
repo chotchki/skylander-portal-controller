@@ -127,6 +127,10 @@ windows = { version = "0.61", features = [
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
+[target.'cfg(unix)'.dependencies]
+# `test_exit` only (test-hooks builds): signal handlers and `_exit`.
+libc = "0.2"
+
 # macOS surface-embed (P8 / Phase C): host the RPCS3 game's render layer INSIDE
 # the egui launcher window via the private `CALayerHost` (CARemoteLayer) class.
 # objc2 0.6 family — same versions/features the proven cross-process POC uses
