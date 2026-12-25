@@ -112,12 +112,45 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// The runtime folder of a test whose thread set none: one for the test process,
+/// under the system temp folder, removed when the process exits. Without it a
+/// test build without `dev-tools` answers the user's own app folder (openspec
+/// AX.139). Never `None`: the `Option` keeps the product's branches below
+/// reachable to the compiler.
+#[cfg(test)]
+fn process_test_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    extern "C" fn remove() {
+        if let Some(dir) = DIR.get() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+    // The C runtime's, on macOS and Windows alike. libtest leaves through `exit`.
+    unsafe extern "C" {
+        fn atexit(run: extern "C" fn()) -> std::ffi::c_int;
+    }
+    let dir = DIR.get_or_init(|| {
+        let dir = tempfile::Builder::new()
+            .prefix("skylander-server-tests-")
+            .tempdir()
+            .expect("a runtime folder for the tests")
+            .keep();
+        // SAFETY: `remove` takes nothing, reads a static and can't unwind.
+        unsafe { atexit(remove) };
+        dir
+    });
+    Some(dir.clone())
+}
+
 /// Resolve the base runtime-state directory *without* creating it. Used by
 /// the first-launch wizard so we can test for config presence before
 /// side-effecting the filesystem.
 pub fn runtime_dir_unchecked() -> Result<PathBuf> {
     #[cfg(test)]
-    if let Some(dir) = TEST_RUNTIME_DIR.with(|d| d.borrow().clone()) {
+    if let Some(dir) = TEST_RUNTIME_DIR
+        .with(|d| d.borrow().clone())
+        .or_else(process_test_dir)
+    {
         return Ok(dir);
     }
     #[cfg(feature = "dev-tools")]
@@ -205,6 +238,49 @@ pub(crate) fn working_copy_path(holder: &Holder, figure_id: &str) -> Result<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Prints the folder for the test below, which runs it in a process of its own.
+    const PRINTED: &str = "test runtime folder: ";
+
+    #[test]
+    fn a_test_that_sets_no_folder_gets_the_processs_own() {
+        let dir = runtime_dir_unchecked().unwrap();
+        assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
+        let name = dir.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("skylander-server-tests-"), "{name}");
+        // A handler on another thread gets the same one.
+        let other = std::thread::spawn(|| runtime_dir_unchecked().unwrap());
+        assert_eq!(other.join().unwrap(), dir);
+
+        // A thread's own folder still comes first.
+        TEST_RUNTIME_DIR.with(|d| *d.borrow_mut() = Some(PathBuf::from("mine")));
+        let mine = runtime_dir_unchecked().unwrap();
+        TEST_RUNTIME_DIR.with(|d| *d.borrow_mut() = None);
+        assert_eq!(mine, PathBuf::from("mine"));
+
+        resolve_runtime_dir().unwrap();
+        println!("{PRINTED}{}", dir.display());
+    }
+
+    #[test]
+    fn the_test_processs_folder_is_gone_when_it_exits() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "paths::tests::a_test_that_sets_no_folder_gets_the_processs_own",
+                "--exact",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{out}");
+        let dir = out
+            .lines()
+            .find_map(|l| l.split_once(PRINTED))
+            .map(|(_, dir)| PathBuf::from(dir))
+            .expect("the folder the other run used");
+        assert!(!dir.exists(), "left behind: {}", dir.display());
+    }
 
     #[test]
     fn working_copy_path_shape() {

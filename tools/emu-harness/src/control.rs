@@ -23,6 +23,16 @@ use crate::verbs::{Reply, Verb};
 /// answered `OK`. The emulator stays where it was, so only the log says so.
 pub const SAVESTATE_REFUSED: &str = "Failed to savestate";
 
+/// How many times [`Control::savestate`] asks before it gives up on a run RPCS3
+/// keeps turning down.
+pub const SAVE_TRIES: u32 = 10;
+
+/// How long a wait lets `starting` stand still, whatever its stall, while the
+/// emulator answers. RPCS3 compiles its shader interpreter there before the first
+/// frame and `STATE` shows none of it: seconds as a rule, 106 s in the one slow
+/// boot seen (openspec AZ.125), which is close to the callers' 120 s.
+const STARTING: Duration = Duration::from_secs(300);
+
 /// RPCS3 names a shot to the second and creates it exclusively, so a second one
 /// inside the same second is lost.
 const SHOT_SPACING: Duration = Duration::from_millis(1100);
@@ -38,14 +48,36 @@ pub struct Shot {
 #[derive(Debug, Clone)]
 pub struct Saved {
     pub path: PathBuf,
+    /// Where the run stood when the save was taken: past the frame it was asked
+    /// on by a flip for each refusal at a pause.
     pub saved_at: EmuState,
+    /// How many times RPCS3 turned it down first.
+    pub refused: u32,
     pub rebooted: EmuState,
+}
+
+/// Whether `pid`, a child of this process, has exited. Leaves it to be reaped:
+/// its [`Session`](crate::session::Session) does that, and ends what it left.
+fn has_exited(pid: u32) -> bool {
+    // SAFETY: a zeroed siginfo_t is a valid one, waitid writes no more than it,
+    // and WNOWAIT leaves the child as it was. Signal 0 sends nothing.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        match libc::waitid(libc::P_PID, pid, &mut info, options) {
+            0 => info.si_signo != 0,
+            // Reaped already.
+            _ => libc::kill(pid as libc::pid_t, 0) != 0,
+        }
+    }
 }
 
 pub struct Control {
     socket: PathBuf,
     /// A wait ends when this reads true (a signal handler's flag).
     cancel: Option<&'static AtomicBool>,
+    /// The emulator's pid, when this process started it.
+    emulator: Option<u32>,
     client: Client,
     driver: IpcPortalDriver,
     outputs: Rpcs3Outputs,
@@ -58,6 +90,7 @@ impl Control {
         Self {
             socket: socket.to_path_buf(),
             cancel: None,
+            emulator: None,
             client: Client::new(socket),
             // On a loaded Mac a STATE has taken over 5 s to come back.
             driver: IpcPortalDriver::with_path(socket).with_timeout(Duration::from_secs(15)),
@@ -69,6 +102,11 @@ impl Control {
     /// Ends every wait once `flag` reads true.
     pub(crate) fn cancel_on(&mut self, flag: Option<&'static AtomicBool>) {
         self.cancel = flag;
+    }
+
+    /// Ends a wait as soon as this child of ours has exited.
+    pub(crate) fn watch(&mut self, emulator: u32) {
+        self.emulator = Some(emulator);
     }
 
     /// [`Client::load_script`] on this socket.
@@ -103,8 +141,10 @@ impl Control {
     }
 
     /// Polls `STATE` until `done` holds, failing on `frozen`, on a `check`
-    /// error and when neither status nor frame count has moved for `stall`. A
-    /// `STATE` that fails is retried: RSX is gone while a savestate reboots.
+    /// error and when nothing in it has moved for `stall` ([`STARTING`] while it
+    /// answers `starting`). A `STATE` that fails is retried, since RSX is gone
+    /// while a savestate reboots: until the emulator is seen to have exited, or
+    /// for `stall` when it isn't this process's.
     fn wait_state(
         &self,
         stall: Duration,
@@ -113,10 +153,12 @@ impl Control {
     ) -> Result<EmuState> {
         let mut last: Option<EmuState> = None;
         let mut moved = Instant::now();
+        let mut answered = moved;
         loop {
             self.not_cancelled()?;
             check()?;
             if let Ok(state) = self.state() {
+                answered = Instant::now();
                 if state.status == "frozen" {
                     bail!("RPCS3 reports frozen at frame {}", state.frames);
                 }
@@ -129,9 +171,18 @@ impl Control {
                     moved = Instant::now();
                 }
                 last = Some(state);
+            } else if self.emulator.is_some_and(has_exited) {
+                bail!("the emulator exited (last state {last:?}); its stderr and log say why");
             }
-            if moved.elapsed() > stall {
-                bail!("nothing moved for {stall:?} (last state {last:?})");
+            let limit = match &last {
+                Some(s) if s.status == "starting" => stall.max(STARTING),
+                _ => stall,
+            };
+            if moved.elapsed() > limit {
+                bail!("nothing moved for {limit:?} (last state {last:?})");
+            }
+            if answered.elapsed() > stall {
+                bail!("STATE hasn't answered for {stall:?} (last state {last:?})");
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -187,6 +238,12 @@ impl Control {
         let Reply::Shot { flip } = self.client.send(Verb::Screenshot)? else {
             bail!("SCREENSHOT answered without a flip");
         };
+        // While the game's modules compile, RPCS3 presents its own progress
+        // screen: that takes the request, and with no game frame behind it no
+        // file is written.
+        if flip == 0 {
+            bail!("SCREENSHOT before the game's first frame (flip=0): there is no picture of it");
+        }
         let source = self
             .outputs
             .wait_new(Kind::Screenshot, &before, timeout, || self.not_cancelled())?;
@@ -210,30 +267,72 @@ impl Control {
     /// pause and then P5's `RECONNECT`, so the game talks to the portal again.
     /// The file is copied out as soon as it's whole, since a reboot can die in
     /// the guest after RPCS3 has written it.
+    ///
+    /// RPCS3 turns some down after its `OK` (an SPU thread it can't lock). Asked
+    /// again at the same pause it always does, so a paused run goes one flip on
+    /// before each new try, [`SAVE_TRIES`] in all; [`Saved::saved_at`] says
+    /// where the save was taken.
     pub fn savestate(&self, out_dir: &Path, timeout: Duration) -> Result<Saved> {
+        for refused in 0.. {
+            let saved_at = self.state()?;
+            if saved_at.status == "frozen" {
+                bail!(
+                    "RPCS3 reports frozen at frame {}: nothing to save",
+                    saved_at.frames
+                );
+            }
+            let line = match self.try_savestate(out_dir, timeout, &saved_at, refused)? {
+                Ok(saved) => return Ok(saved),
+                Err(line) => line,
+            };
+            if refused + 1 == SAVE_TRIES {
+                bail!(
+                    "RPCS3 turned the savestate down {SAVE_TRIES} times, last at frame {}: {}",
+                    saved_at.frames,
+                    line.trim()
+                );
+            }
+            if saved_at.status == "paused" {
+                self.pause_at(saved_at.frames + 1, timeout)
+                    .context("a flip on, to ask for the savestate again")?;
+            }
+        }
+        unreachable!("the last try returns")
+    }
+
+    /// One `SAVESTATE`; the inner `Err` is RPCS3's log line turning it down.
+    fn try_savestate(
+        &self,
+        out_dir: &Path,
+        timeout: Duration,
+        saved_at: &EmuState,
+        refused: u32,
+    ) -> Result<Result<Saved, String>> {
         let before: BTreeSet<PathBuf> = self.outputs.list(Kind::SaveState);
-        let saved_at = self.state()?;
         // From here on: a save RPCS3 turns down leaves the run where it was.
         let mut log = LogTail::new(self.log.clone());
         log.lines();
         self.client.send(Verb::SaveState)?;
         // The old session goes first: another status, or the counter starting over.
-        self.wait_state(
+        let mut turned_down = None;
+        let gone = self.wait_state(
             timeout,
             |s| !matches!(s.status.as_str(), "running" | "paused") || s.frames < saved_at.frames,
-            || match log
-                .lines()
-                .into_iter()
-                .find(|l| l.contains(SAVESTATE_REFUSED))
-            {
-                Some(line) => bail!(
-                    "RPCS3 turned the savestate down at frame {}, the run left as it was: {}",
-                    saved_at.frames,
-                    line.trim()
-                ),
-                None => Ok(()),
+            || {
+                turned_down = log
+                    .lines()
+                    .into_iter()
+                    .find(|l| l.contains(SAVESTATE_REFUSED));
+                match turned_down {
+                    Some(_) => bail!("turned down"),
+                    None => Ok(()),
+                }
             },
-        )?;
+        );
+        if let Some(line) = turned_down {
+            return Ok(Err(line));
+        }
+        gone?;
         let source = self
             .outputs
             .wait_new(Kind::SaveState, &before, timeout, || self.not_cancelled())?;
@@ -244,10 +343,11 @@ impl Control {
                 path.display()
             )
         })?;
-        Ok(Saved {
+        Ok(Ok(Saved {
             path,
-            saved_at,
+            saved_at: saved_at.clone(),
+            refused,
             rebooted,
-        })
+        }))
     }
 }

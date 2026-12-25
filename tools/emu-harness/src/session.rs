@@ -77,7 +77,8 @@ impl BootOptions {
             savestate: None,
             gate_off: false,
             hash_contents: false,
-            // A cold home compiles the game's modules before the portal opens.
+            // Seen to open in 3 to 4 s, a cold home included: the game's modules
+            // compile after it.
             ready_timeout: Duration::from_secs(900),
             stall: Duration::from_secs(180),
             cancel: None,
@@ -511,10 +512,11 @@ fn probe(spec: &LaunchSpec, wait: Duration) -> Result<Option<String>> {
             err.trim()
         );
     }
+    // The binary prints `Debugger: 0` ahead of it.
     Ok(out
         .lines()
         .map(str::trim)
-        .find(|l| !l.is_empty())
+        .find(|l| l.starts_with("RPCS3 "))
         .map(str::to_owned))
 }
 
@@ -757,6 +759,7 @@ impl Session {
     fn new_control(&self) -> Control {
         let mut control = Control::new(&self.socket, &self.home.config_dir(), &self.home.log());
         control.cancel_on(self.cancel);
+        control.watch(self.emulator.pid());
         control
     }
 
@@ -960,7 +963,8 @@ mod tests {
         let exe = contents.join("MacOS/stand-in");
         std::fs::write(
             &exe,
-            "#!/bin/sh\necho \"only=${VK_LOADER_SEARCH_ONLY_IN_BUNDLE-unset}\"\n",
+            // As the real binary prints it: the probe keeps only the `RPCS3 ` line.
+            "#!/bin/sh\necho \"Debugger: 0\"\necho \"RPCS3 only=${VK_LOADER_SEARCH_ONLY_IN_BUNDLE-unset}\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -970,11 +974,11 @@ mod tests {
             ..LaunchSpec::default()
         };
         let seen = || probe(&spec, Duration::from_secs(20)).unwrap();
-        assert_eq!(seen().as_deref(), Some("only=unset"));
+        assert_eq!(seen().as_deref(), Some("RPCS3 only=unset"));
         let icd = contents.join("Resources/vulkan/icd.d");
         std::fs::create_dir_all(&icd).unwrap();
         std::fs::write(icd.join("MoltenVK_icd.json"), "{}").unwrap();
-        assert_eq!(seen().as_deref(), Some("only=1"));
+        assert_eq!(seen().as_deref(), Some("RPCS3 only=1"));
     }
 
     /// A `--version` that never exits, as one stuck behind a box would.

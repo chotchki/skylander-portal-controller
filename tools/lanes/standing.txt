@@ -12,6 +12,7 @@ ONE BOX, AND WHAT COUNTS
 - Read a run's own logs for why it ended before you cite it.
 - No game bytes in the repo, ever: no extracted assets, decrypted executables, decompiler or disassembler text, memory dumps, captures, savestates, keys, addresses into an executable or disc strings beyond short names, and never the text of a dialogue line in code, a test, a doc or a note (name a line by what it is). Test fixtures are built in code.
 - No RPCS3 run unless your prompt says this lane is the one that runs it, and then by the rules it gives (a HOME of its own, never the real one; chotchki's RPCS3 folders listed before and after).
+- No test run without the dev-tools feature under the real HOME. With the release feature set (--no-default-features) the runtime root is chotchki's own app folder, and one test there starts the real app unhidden. Run those tests only with HOME set to a folder of your own, and say in your report that you did. (2026-12-24: a lane's run made folders in his and started his app for 30 s; openspec AX.139.)
 
 TESTS AND THE GATE
 - You do NOT run the full gate. Run what you touch: the unit tests, the suites your change meets, your mutations (3-6, each aimed at the path its test guards, on the code as committed). The driver runs fmt, clippy, the workspace test and the e2e as one unattended script on your tip, and comes back to you only if something fails.

@@ -374,7 +374,7 @@ fn a_whole_scripted_session_places_shoots_compares_and_clears() {
     );
     // The guest read the script's press on its frame.
     scripted.fake.set(|e| {
-        let (_, pad) = e.pads[0].history[&121];
+        let (_, pad, _) = e.pads[0].history[&121];
         assert_eq!(pad.digital2, 0x40);
     });
 }
