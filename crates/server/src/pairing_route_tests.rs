@@ -776,11 +776,72 @@ async fn a_wrong_pin_is_not_a_401() {
     }
     assert_eq!(unlock("1111").await, StatusCode::FORBIDDEN);
 
-    let source = include_str!("http.rs");
-    let shipped = source.split("#[cfg(test)]").next().expect("a first part");
-    assert_eq!(
-        shipped.matches("StatusCode::UNAUTHORIZED").count(),
-        1,
-        "the gate's"
-    );
+    // Nor any route in another file: every source of the server but its tests.
+    let mut dirs = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut answers = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") {
+                let text = std::fs::read_to_string(&path).unwrap().replace('\r', "");
+                let shipped = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+                let found = shipped.matches("UNAUTHORIZED").count();
+                answers.extend(std::iter::repeat_n(name, found));
+            }
+        }
+    }
+    assert_eq!(answers, ["http.rs"], "the gate's");
+}
+
+/// What pairs a browser is in requests and replies and never in the log: the
+/// code, a cookie's value, the manifest's token. Each is sent down the paired
+/// path and the refused ones.
+#[test]
+fn nothing_that_pairs_a_browser_is_logged() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (secrets, log) = crate::test_log::logged(|| {
+        runtime.block_on(async {
+            let state = app_state().await;
+            let code = hex::encode(&state.hmac_key);
+            let token = Pairing::new(&state.hmac_key).manifest_token();
+            let good = test_cookie(&state.hmac_key, DeviceId::random());
+            let other = test_cookie(&[9; 32], DeviceId::random());
+            for cookie in [&good, &other] {
+                for from in [OWN, FOREIGN] {
+                    let headers = [
+                        ("cookie", cookie.as_str()),
+                        ("host", HOST),
+                        ("origin", from),
+                    ];
+                    for path in ["/", "/api/figures", "/ws", "/api/nowhere", "/x"] {
+                        for method in ["GET", "POST"] {
+                            let uri = format!("{path}?k={code}&t={token}");
+                            ask(&state, method, &uri, &headers).await;
+                        }
+                    }
+                    let uri = format!("/manifest.webmanifest?t={token}");
+                    ask(&state, "GET", &uri, &headers).await;
+                }
+            }
+            let value = |cookie: &str| cookie.split_once('=').unwrap().1.to_string();
+            vec![code, token, value(&good), value(&other)]
+        })
+    });
+    // Both refusals were logged, so there was a log to look in.
+    for rule in ["refused: not paired", "refused: another origin"] {
+        assert!(log.contains(rule), "{rule}");
+    }
+    for (i, secret) in secrets.iter().enumerate() {
+        assert!(!log.contains(secret.as_str()), "secret {i} is in the log");
+        // A cookie's two halves apart, too.
+        for half in secret.split('.') {
+            assert!(!log.contains(half), "part of secret {i} is in the log");
+        }
+    }
 }

@@ -2,10 +2,10 @@
  * <PairingRequired> overlay (2026-04-24).
  * (PLAN 9.4b — overlays tranche.)
  *
- * Full-screen blocker shown when the phone has no HMAC shared
- * secret. Mutating endpoints all 401 silently without the key, so
- * the app would read as "nothing works" — this overlay names the
- * state and points the user at the QR.
+ * Full-screen blocker shown when the server says this browser isn't
+ * paired. It refuses everything but the page to one that isn't, so the
+ * app would read as "nothing works" — this overlay names the state and
+ * points the user at the QR.
  *
  * Companion to <StaleVersion>; visually similar (gold-bordered
  * card on a dark scrim) but a touch warmer (this is a setup step,

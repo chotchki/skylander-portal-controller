@@ -931,7 +931,8 @@ async fn place_bob_figure(phone: &Phone) -> Result<()> {
 /// box (no game picker). Best-effort: a failure leaves the pip beat as a hold.
 async fn ownership(ctx: &BeatCtx<'_>) -> Result<()> {
     let phone = ctx.phone;
-    match Phone::new(&ctx.server.url, &ctx.server.chromedriver_url).await {
+    // The join address: a phone that opens the bare one isn't paired.
+    match Phone::new(ctx.phone_url, &ctx.server.chromedriver_url).await {
         Ok(bob_phone) => {
             let res = ownership_inner(ctx, &bob_phone).await;
             bob_phone.close().await.ok();
@@ -1758,5 +1759,34 @@ mod tests {
 
         // Unknown beat → None.
         assert!(find_beat(narratives().unwrap(), "no_such_beat").is_none());
+    }
+
+    /// Every phone a beat opens is paired by the join address (OpenSpec BC.43).
+    /// Read from the source: running a beat films the desktop.
+    #[test]
+    fn every_phone_opens_the_join_address() {
+        // Spelled apart so this test doesn't count itself.
+        let call = concat!("Phone::", "new");
+        for (name, source) in [
+            ("beats.rs", include_str!("beats.rs")),
+            ("main.rs", include_str!("main.rs")),
+        ] {
+            let opened: Vec<&str> = source
+                .split(call)
+                .skip(1)
+                .filter(|rest| rest.starts_with('(') || rest.starts_with("_headed_app("))
+                .map(|rest| rest.split_once('(').expect("a call").1)
+                .collect();
+            assert_eq!(opened.len(), 1, "{name}");
+            for args in opened {
+                let first = args.split(',').next().expect("an address").trim();
+                assert!(
+                    ["ctx.phone_url", "&phone_url"].contains(&first),
+                    "{name}: {first}"
+                );
+            }
+        }
+        let main = include_str!("main.rs");
+        assert!(main.contains("let phone_url = server.phone_url().await?;"));
     }
 }

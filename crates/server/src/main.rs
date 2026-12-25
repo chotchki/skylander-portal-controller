@@ -129,10 +129,11 @@ fn main() -> Result<()> {
     // the `mdns` module doc for why both failed in practice.
     let (phone_url, used_mdns) =
         skylander_server::mdns::build_phone_url(ip, cfg.bind_port, &key_hex);
+    let logged = skylander_server::mdns::for_the_log(&phone_url, cfg!(feature = "dev-tools"));
     if used_mdns {
-        info!("phone URL {phone_url}");
+        info!("phone URL {logged}");
     } else {
-        tracing::warn!("OS hostname unavailable; QR will use the raw-IP URL: {phone_url}");
+        tracing::warn!("OS hostname unavailable; QR will use the raw-IP URL: {logged}");
     }
     // Raw-IP form for the PLAN 17.1 connectivity card / 17.4 fallback QR — always
     // the literal IP, even when the QR above uses the `.local` hostname.

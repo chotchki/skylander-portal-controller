@@ -544,7 +544,7 @@ async fn join_qr(State(state): State<Arc<AppState>>) -> Response {
     (
         [
             (header::CONTENT_TYPE, "image/png"),
-            // Boot-id-scoped: URL + HMAC key both change only across
+            // Boot-id-scoped: the URL and its code change only across
             // restarts, so ~1h cache is plenty. Phones re-fetch after
             // a server restart because the WS Welcome event's boot_id
             // mismatch flips them through the reconnect flow anyway.
@@ -1987,8 +1987,8 @@ async fn send_session_state<S>(
 where
     S: Sink<Message> + Unpin,
 {
-    // First: the client's session id, so it can attach it on REST and filter
-    // targeted broadcast events for itself.
+    // First: the client's session number, so it can pick out the broadcast
+    // events meant for it.
     let welcome = Event::Welcome {
         session_id: sid.0,
         boot_id: state.boot_id,

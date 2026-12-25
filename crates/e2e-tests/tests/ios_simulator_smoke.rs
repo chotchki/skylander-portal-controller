@@ -40,7 +40,7 @@ async fn ios_smoke_game_picker_renders() {
         device_name: device.device_name.clone(),
     };
 
-    let phone_url = server.phone_url().await.expect("phone URL with HMAC");
+    let phone_url = server.phone_url().await.expect("the join address");
     ios_inspect::open_url(device, &phone_url)
         .await
         .expect("open SPA URL on sim");

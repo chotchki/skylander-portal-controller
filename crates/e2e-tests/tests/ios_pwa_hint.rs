@@ -53,7 +53,7 @@ async fn ios_pwa_hint_shows_on_iphone_only() {
         .find(|d| d.device_name.to_lowercase().contains("ipad"))
         .expect("iPad sim in session");
 
-    let phone_url = server.phone_url().await.expect("phone URL with HMAC");
+    let phone_url = server.phone_url().await.expect("the join address");
 
     ios_inspect::open_url(iphone, &phone_url)
         .await

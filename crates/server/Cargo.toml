@@ -192,7 +192,7 @@ default = ["dev-tools", "sky-stats"]
 # accepts SKYLANDER_PORTAL_DRIVER=mock, allows insecure helpers, etc.
 dev-tools = ["skylander-rpcs3-control/mock", "mock-driver-runtime"]
 # Allows `DriverKind::Mock` in release builds without pulling in the
-# rest of the dev-tools surface (relaxed HMAC, /api/_dev/log, etc.).
+# rest of the dev-tools surface (.env.dev, /api/_dev/log, etc.).
 # This is what the macOS production build uses (PLAN 10.6) — the Mac
 # binary has no AXUIElement-based equivalent of the UIA driver, so
 # the mock driver is the only DriverKind that can construct on that

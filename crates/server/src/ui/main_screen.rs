@@ -331,7 +331,10 @@ impl LauncherApp {
                         if ui.add(open_btn).clicked()
                             && let Err(e) = open::that(&self.url)
                         {
-                            tracing::warn!(url = %self.url, "failed to open phone URL in browser: {e}");
+                            // The error can quote the command, so the URL and its
+                            // code, back.
+                            let e = e.to_string().replace(self.url.as_str(), "the join address");
+                            tracing::warn!("failed to open phone URL in browser: {e}");
                         }
                         ui.add_space(BTN_GAP);
                         if ui.add(exit_btn).clicked() {

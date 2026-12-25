@@ -104,6 +104,16 @@ pub fn raw_ip_url(ip: Ipv4Addr, port: u16, hex_key: &str) -> String {
     format!("http://{ip}:{port}/?k={hex_key}")
 }
 
+/// A join URL as the log gets it. A dev build logs it whole, which is where the
+/// e2e harness finds the code to pair with. A release build's log is a file
+/// people attach to a bug report, so it holds the address and no code.
+pub fn for_the_log(url: &str, dev_build: bool) -> &str {
+    if dev_build {
+        return url;
+    }
+    url.split_once('?').map_or(url, |(address, _)| address)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +122,22 @@ mod tests {
     fn raw_ip_url_is_literal_ip_form() {
         let url = raw_ip_url(Ipv4Addr::new(192, 168, 1, 147), 8765, "deadbeef");
         assert_eq!(url, "http://192.168.1.147:8765/?k=deadbeef");
+    }
+
+    #[test]
+    fn a_release_log_has_the_address_and_no_code() {
+        let url = raw_ip_url(Ipv4Addr::new(192, 168, 1, 147), 8765, "deadbeef");
+        assert_eq!(for_the_log(&url, false), "http://192.168.1.147:8765/");
+        assert_eq!(for_the_log(&url, true), url);
+        assert_eq!(for_the_log("http://a:1/", false), "http://a:1/");
+
+        // Every line that logs the URL asks, and a dev build is the feature.
+        let main = include_str!("main.rs");
+        assert_eq!(main.matches("for_the_log(").count(), 1);
+        assert!(!main.contains("{phone_url}") && !main.contains("{raw_ip_url}"));
+        assert!(main.contains(r#"for_the_log(&phone_url, cfg!(feature = "dev-tools"))"#));
+        let screen = include_str!("ui/main_screen.rs");
+        assert!(!screen.contains("url = %self.url"));
     }
 
     #[test]

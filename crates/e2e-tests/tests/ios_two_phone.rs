@@ -66,7 +66,7 @@ async fn ios_two_phone_independent_profiles() {
         .find(|d| d.device_name.to_lowercase().contains("ipad"))
         .expect("iPad sim in session");
 
-    let phone_url = server.phone_url().await.expect("phone URL with HMAC");
+    let phone_url = server.phone_url().await.expect("the join address");
 
     // Open the SPA on both. iPhone claims the `pending_unlock` (Alpha)
     // since it connects first; iPad inherits it temporarily but we
