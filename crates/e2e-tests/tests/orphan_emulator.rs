@@ -18,7 +18,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use skylander_e2e_tests::TestServer;
+use skylander_e2e_tests::{TestServer, paired_client};
 
 /// Writes its own pid and a child's beside itself, then waits on the child. The
 /// child takes SIGINT and SIGQUIT again, which bash has a background job ignore.
@@ -138,9 +138,11 @@ async fn rig(body: &str) -> Rig {
     let server = TestServer::spawn_with_stand_in(&exe, &home, &rpcs3).expect("spawn server");
     answer_state(&server.ipc_socket());
     let launcher = pid_of(&server).await;
-    let reply = reqwest::Client::new()
+    let reply = paired_client(&server.url)
+        .await
+        .expect("pair")
         .post(format!("{}/api/launch", server.url))
-        .body(r#"{"serial":"BLUS30968"}"#)
+        .json(&serde_json::json!({ "serial": "BLUS30968" }))
         .send()
         .await
         .expect("launch");
@@ -163,7 +165,9 @@ async fn rig(body: &str) -> Rig {
 }
 
 async fn pid_of(server: &TestServer) -> i32 {
-    let body: serde_json::Value = reqwest::Client::new()
+    let body: serde_json::Value = paired_client(&server.url)
+        .await
+        .expect("pair")
         .get(format!("{}/api/_test/die", server.url))
         .send()
         .await
@@ -177,7 +181,9 @@ async fn pid_of(server: &TestServer) -> i32 {
 impl Rig {
     async fn die(&self, body: serde_json::Value) {
         // The reply can be lost with the process.
-        let _ = reqwest::Client::new()
+        let _ = paired_client(&self.server.url)
+            .await
+            .expect("pair")
             .post(format!("{}/api/_test/die", self.server.url))
             .json(&body)
             .send()
