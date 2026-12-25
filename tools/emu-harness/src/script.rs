@@ -20,7 +20,9 @@
 //!
 //! - `Boot` is the first step and the only one of its kind. `Boot(savestate:
 //!   "x.SAVESTAT.zst")` boots a state and waits for the pause it comes up in,
-//!   where the portal is reconnected (P5).
+//!   where the portal is reconnected (P5). `scale: 200` and `anisotropy: 16`
+//!   are RPCS3's Resolution Scale and Anisotropic Filter Override for this boot;
+//!   left out, neither is set.
 //! - `WaitFrame` runs the emulator to that frame of its flip counter and pauses
 //!   it there.
 //! - `Pads` loads a [pad script](crate::pad) at the pause, its offset 0 on the
@@ -47,6 +49,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 use crate::pad::{InputScript, ScriptError};
 use crate::paths::outside_checkout;
 use crate::picture::{Mask, check_bound};
+use crate::template::{Anisotropy, ResolutionScale, VideoSettings};
 
 const SLOTS: u8 = skylander_core::SLOT_COUNT as u8;
 
@@ -57,6 +60,10 @@ enum Step {
     Boot {
         #[serde(default)]
         savestate: Option<String>,
+        #[serde(default)]
+        scale: Option<u32>,
+        #[serde(default)]
+        anisotropy: Option<u32>,
     },
     WaitFrame {
         frame: u64,
@@ -87,6 +94,7 @@ enum Step {
 pub enum Action {
     Boot {
         savestate: Option<PathBuf>,
+        video: VideoSettings,
     },
     WaitFrame(u64),
     Pads {
@@ -125,11 +133,26 @@ impl Rules {
             _ => {}
         }
         Ok(match step {
-            Step::Boot { savestate } => {
+            Step::Boot {
+                savestate,
+                scale,
+                anisotropy,
+            } => {
+                let video = VideoSettings {
+                    scale: scale
+                        .map(ResolutionScale::new)
+                        .transpose()
+                        .map_err(|e| e.to_string())?,
+                    anisotropy: anisotropy
+                        .map(Anisotropy::new)
+                        .transpose()
+                        .map_err(|e| e.to_string())?,
+                };
                 self.booted = true;
                 self.paused = savestate.is_some();
                 Action::Boot {
                     savestate: savestate.map(|s| file(dir, &s)).transpose()?,
+                    video,
                 }
             }
             Step::WaitFrame { frame: 0 } => return Err("there is no frame 0 to wait for".into()),
@@ -374,7 +397,10 @@ mod tests {
         assert_eq!(
             script.actions(),
             [
-                Action::Boot { savestate: None },
+                Action::Boot {
+                    savestate: None,
+                    video: VideoSettings::default(),
+                },
                 Action::WaitFrame(600),
                 Action::Pads {
                     path: at("pads.ron"),
@@ -402,9 +428,36 @@ mod tests {
         assert_eq!(
             script.actions()[0],
             Action::Boot {
-                savestate: Some(at("state.SAVESTAT.zst"))
+                savestate: Some(at("state.SAVESTAT.zst")),
+                video: VideoSettings::default(),
             }
         );
+    }
+
+    #[test]
+    fn a_boot_takes_a_scale_and_an_anisotropy_rpcs3_would() {
+        let dir = folder();
+        let load = |text: &str| SessionScript::from_ron(text, dir.path());
+        let script = load("(steps: [Boot(scale: 200, anisotropy: 16)])").unwrap();
+        assert_eq!(
+            script.actions(),
+            [Action::Boot {
+                savestate: None,
+                video: VideoSettings {
+                    scale: Some(ResolutionScale::new(200).unwrap()),
+                    anisotropy: Some(Anisotropy::new(16).unwrap()),
+                },
+            }]
+        );
+        for (boot, says) in [
+            ("Boot(scale: 24)", "25 to 800"),
+            ("Boot(scale: 801)", "25 to 800"),
+            ("Boot(anisotropy: 3)", "is one of"),
+        ] {
+            let error = load(&format!("(steps: [\n  {boot},\n])")).unwrap_err();
+            assert_eq!(error.line, 2, "{boot}: {error}");
+            assert!(error.what.contains(says), "{boot}: {error}");
+        }
     }
 
     /// The script with `bad` as its fourth line, after a boot, a wait and a

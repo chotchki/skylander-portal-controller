@@ -31,6 +31,7 @@ use skylander_emu_harness::pad::{Ds3Pad, InputScript, Stick};
 use skylander_emu_harness::picture::{Mask, Picture, differing_pixels, flip};
 use skylander_emu_harness::runner::STEP;
 use skylander_emu_harness::session::{BootOptions, Session, boot};
+use skylander_emu_harness::template::{ResolutionScale, VideoSettings};
 use skylander_emu_harness::verbs::{PadRead, Refusal, Reply, ReplyError, Verb};
 use skylander_rpcs3_control::ShutdownPath;
 
@@ -95,9 +96,17 @@ impl Live {
     }
 
     /// How far a picture's logo is from the title's: 0.14 at most between two
-    /// title shots, 0.33 and up for the screens before it (2026-12-24).
+    /// title shots, 0.33 and up for the screens before it (2026-12-24). A shot at
+    /// a higher Resolution Scale is averaged down to the reference's size first.
     fn off_title(&self, shot: &Path) -> f64 {
-        flip(&self.title, &Picture::load(shot).unwrap(), &AROUND_THE_LOGO).unwrap()
+        let (w, h) = (self.title.width(), self.title.height());
+        let shot = image::open(shot).unwrap().into_rgb8();
+        let shot = match shot.dimensions() {
+            at if at == (w, h) => shot,
+            _ => image::imageops::thumbnail(&shot, w, h),
+        };
+        let shot = Picture::from_rgb8(w, h, shot.into_raw()).unwrap();
+        flip(&self.title, &shot, &AROUND_THE_LOGO).unwrap()
     }
 
     /// Looks every [`LOOK_EVERY`] flips until the title is up, and leaves the
@@ -302,6 +311,31 @@ fn two_shots_of_one_paused_frame_are_the_same_picture() {
         "nothing moved between flips {at} and {next_flip}"
     );
     end(session);
+}
+
+/// BD.1: the picture is taken ahead of the output stretch, so its size is the
+/// size of the frame the game's passes drew into.
+#[test]
+#[ignore = "boots the harness emulator"]
+fn the_resolution_scale_sets_the_size_of_the_titles_held_frame() {
+    let Some(live) = Live::take() else { return };
+    for (percent, size) in [(100, (1280, 720)), (200, (2560, 1440))] {
+        let opts = BootOptions {
+            video: VideoSettings {
+                scale: Some(ResolutionScale::new(percent).unwrap()),
+                anisotropy: None,
+            },
+            ..live.options()
+        };
+        let mut session = live.boot(&live.home, &opts);
+        let at = live.to_title(&mut session);
+        let out = session.out_dir().to_path_buf();
+        let (flip, shot) = picture(&session.control(), &out);
+        println!("scale {percent}, title at flip {at}: {shot:?}");
+        assert_eq!(flip, at, "the frame held");
+        assert_eq!((shot.width(), shot.height()), size, "at scale {percent}");
+        end(session);
+    }
 }
 
 /// PINE's title id, status and nothing else: no address is read here.

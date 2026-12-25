@@ -24,8 +24,8 @@ use crate::session::{self, BootOptions, Ended, Session};
 /// How long a step waits on an emulator that shows no movement.
 pub const STEP: Duration = Duration::from_secs(120);
 
-/// Boots as `opts` says (the script's `Boot` naming the savestate, if any),
-/// plays the rest of the script and ends the session. `say` gets a line a step.
+/// Boots as `opts` says (the script's `Boot` naming the savestate, if any, and
+/// the video settings), plays the rest of the script and ends the session. `say` gets a line a step.
 pub fn run(
     script: &SessionScript,
     home: &HarnessHome,
@@ -33,10 +33,11 @@ pub fn run(
     mut opts: BootOptions,
     say: &mut dyn FnMut(&str),
 ) -> Result<Ended> {
-    let [Action::Boot { savestate }, rest @ ..] = script.actions() else {
+    let [Action::Boot { savestate, video }, rest @ ..] = script.actions() else {
         bail!("the script doesn't start with a boot");
     };
     opts.savestate = savestate.clone();
+    opts.video = *video;
     let cancel = opts.cancel;
     let mut session = session::boot(home, real, &opts)?;
     say(&session.identity().line());
