@@ -184,6 +184,17 @@ async fn toast_says(phone: &Phone, expected: &str) {
     panic!("no toast reads {expected:?}; the toasts read {seen:?}");
 }
 
+/// Wait for every toast to go. The phone skips one that is already up, so the
+/// next refusal proves its own only on a clear screen.
+async fn toasts_clear(phone: &Phone) {
+    phone
+        .wait_until(Duration::from_secs(10), || async {
+            count(phone, ".toast-msg").await == 0
+        })
+        .await
+        .expect("the toasts go");
+}
+
 /// The banner's number, once it shows.
 async fn countdown(phone: &Phone) -> u32 {
     phone
@@ -233,6 +244,7 @@ async fn wrong_pins_lock_the_profile_and_the_phone_counts_it_down() {
 
     // Two wrong PINs are only wrong: no banner, the keypad stays live.
     for _ in 0..2 {
+        toasts_clear(&phone).await;
         type_pin(&phone, "0000").await;
         wait_refused(&phone).await;
         toast_says(&phone, WRONG_PIN_SAID).await;
