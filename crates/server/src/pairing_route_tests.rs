@@ -848,6 +848,15 @@ async fn only_a_lockout_answers_with_seconds_to_wait() {
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!((1..=whole).contains(&secs(&body)), "{body}");
     }
+    // Locked again three seconds ago: what is left, not the whole of it.
+    state.profiles.lockouts.record_success(&profile).await;
+    let ago = std::time::Instant::now() - std::time::Duration::from_secs(3);
+    for _ in 0..crate::profiles::LOCKOUT_STRIKES {
+        state.profiles.lockouts.record_failure(&profile, ago).await;
+    }
+    let (status, body) = unlock("1111").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!((1..=whole - 3).contains(&secs(&body)), "{body}");
 }
 
 /// What pairs a browser is in requests and replies and never in the log: the
