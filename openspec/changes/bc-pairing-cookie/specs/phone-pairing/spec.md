@@ -50,7 +50,7 @@ Whether a phone's request is accepted SHALL NOT depend on the time the phone's c
 
 ### Requirement: An unpaired device gets only the pairing screen
 
-The launcher SHALL refuse every request for data, every command and the live connection from a device that isn't paired, and SHALL serve it only the app's page and static files. The page SHALL then show the pairing screen, which tells the user to scan the code on the TV.
+The launcher SHALL refuse every request for data, every command and the live connection from a device that isn't paired, and SHALL serve it only the app's page, its static files and the check that tells it whether it is paired. The page SHALL then show the pairing screen, which tells the user to scan the code on the TV.
 
 #### Scenario: An unpaired device asks for data
 
@@ -111,7 +111,7 @@ A browser that holds the pairing key an earlier version stored SHALL become pair
 
 ### Requirement: The server decides which phone is calling
 
-The launcher SHALL work out which phone a request comes from by the pairing it issued to that browser, and never from anything the request states about itself. A paired phone SHALL NOT be able to read or change the profile another phone has unlocked.
+The launcher SHALL work out which phone a request comes from by the pairing it issued to that browser, and never from anything the request states about itself. A paired phone SHALL NOT be able to read or change the profile another connected phone has unlocked.
 
 #### Scenario: A phone claims to be the other player
 
