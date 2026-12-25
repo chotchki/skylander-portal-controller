@@ -65,6 +65,7 @@ A Windows + macOS app that wraps RPCS3 (PS3 emulator) so kids can manage the emu
 ## Profiles & PINs
 
 - Up to 4 profiles. Each has a 4-digit PIN (anti-sibling, not real security). PINs stored in SQLite.
+- Three wrong PINs in a row lock that profile for 5 s ([`profiles.rs`](crates/server/src/profiles.rs)). The reply that locks it, and any PIN during it, is a `403` `{"message", "retry_after_secs"}` ([`phone_words::locked_out`](crates/server/src/phone_words.rs)); the phone knows a lockout by the seconds field, never by the words, and counts that number down with the keypad off ([`api.rs`](phone/src/api.rs)). A wrong PIN is a plain-text `403`.
 - Per profile: working copies of `.sky` files (copy-on-first-use from fresh pack), last portal layout.
 - Profile picker is the first screen after connect ("welcome, portal master"). Game picker comes after unlock.
 - Guest mode = post-MVP.
