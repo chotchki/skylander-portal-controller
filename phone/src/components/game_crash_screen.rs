@@ -118,7 +118,7 @@ fn GameCrashTerminal(
         current_game.set(None);
         leptos::task::spawn_local(async move {
             if let Err(e) = post_quit(true).await {
-                push_toast(toasts, &format!("Cleanup quit failed: {e}"));
+                push_toast(toasts, &e.toast("Cleanup quit failed"));
             }
         });
     };

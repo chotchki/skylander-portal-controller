@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use crate::api::{create_profile, fetch_profiles, reset_pin, unlock_profile};
+use crate::api::{create_profile, fetch_profiles, reset_pin, unlock_profile, UnlockRefused};
 use crate::components::{
     BezelSize, BezelState, CreditsOverlay, DisplayHeading, FramedPanel, GoldBezel, HeadingSize,
     PwaHint,
@@ -492,7 +492,7 @@ fn AdminList<F: Fn() + Send + Sync + 'static + Clone>(
                     ToastLevel::Success,
                 ),
                 Err(e) => {
-                    push_toast(toasts, &format!("Window mode change failed: {e}"));
+                    push_toast(toasts, &e.toast("Window mode change failed"));
                     window_mode.set(Some(cur)); // roll back
                 }
             }
@@ -522,7 +522,7 @@ fn AdminList<F: Fn() + Send + Sync + 'static + Clone>(
                     ToastLevel::Success,
                 ),
                 Err(e) => {
-                    push_toast(toasts, &format!("2\u{00d7} render change failed: {e}"));
+                    push_toast(toasts, &e.toast("2\u{00d7} render change failed"));
                     render_2x.set(Some(cur)); // roll back
                 }
             }
@@ -579,7 +579,7 @@ fn AdminList<F: Fn() + Send + Sync + 'static + Clone>(
                                         Err(e) => {
                                             fired.set(false);
                                             deleting.set(false);
-                                            push_toast(toasts, &format!("Delete failed: {e}"));
+                                            push_toast(toasts, &e.toast("Delete failed"));
                                         }
                                     }
                                 });
@@ -728,7 +728,7 @@ fn AdminEdit<F: Fn() + Send + Sync + 'static + Clone>(
         let pid = kaos_profile_id.clone();
         leptos::task::spawn_local(async move {
             if let Err(e) = crate::api::set_kaos_enabled(&pid, new_enabled).await {
-                push_toast(toasts, &format!("Kaos toggle failed: {e}"));
+                push_toast(toasts, &e.toast("Kaos toggle failed"));
                 // Roll back the optimistic flip so the switch stays
                 // truthful when the network call fails.
                 kaos_enabled.update(|v| *v = !*v);
@@ -879,7 +879,7 @@ fn AdminPinReset<F: Fn() + Send + Sync + 'static + Clone>(
                     }
                     Err(e) => {
                         new_pin.set(String::new());
-                        push_toast(toasts, &format!("Reset failed: {e}"));
+                        push_toast(toasts, &e.toast("Reset failed"));
                     }
                 }
                 busy.set(false);
@@ -1084,7 +1084,7 @@ fn CreateProfileForm<F: Fn() + Send + Sync + 'static + Clone>(
                         push_toast_level(toasts, "Profile created.", ToastLevel::Success);
                         on_done();
                     }
-                    Err(e) => push_toast(toasts, &format!("Couldn't create profile: {e}")),
+                    Err(e) => push_toast(toasts, &e.toast("Couldn't create profile")),
                 }
                 busy.set(false);
             });
@@ -1269,19 +1269,17 @@ fn PinEntry<F: Fn() + Send + Sync + 'static + Clone>(
                         // ProfileChanged will unmount this view shortly.
                         success.set(true);
                     }
-                    Err(e) => {
+                    Err(refused) => {
                         pin.set(String::new());
-                        // Check for lockout (429).
-                        if e.contains("429") || e.to_lowercase().contains("too many") {
-                            lockout_secs.set(30);
-                            leptos::task::spawn_local(async move {
-                                while lockout_secs.get() > 0 {
-                                    crate::gloo_timer(1000).await;
-                                    lockout_secs.update(|s| *s = s.saturating_sub(1));
-                                }
-                            });
-                        }
-                        push_toast(toasts, &format!("Unlock failed: {e}"));
+                        let toast = match refused {
+                            UnlockRefused::Locked { secs, toast } => {
+                                lockout_secs.set(secs);
+                                leptos::task::spawn_local(count_down(lockout_secs));
+                                toast
+                            }
+                            UnlockRefused::Failed { toast } => toast,
+                        };
+                        push_toast(toasts, &toast);
                     }
                 }
                 busy.set(false);
@@ -1360,6 +1358,15 @@ fn PinEntry<F: Fn() + Send + Sync + 'static + Clone>(
                 </div>
             </Show>
         </div>
+    }
+}
+
+/// Take a second off until none are left. BACK drops the screen mid-count, and
+/// a plain read of its signal after that panics.
+async fn count_down(secs: RwSignal<u32>) {
+    while secs.try_get_untracked().is_some_and(|s| s > 0) {
+        crate::gloo_timer(1000).await;
+        secs.try_update(|s| *s = s.saturating_sub(1));
     }
 }
 

@@ -4,15 +4,20 @@
 //! steps don't add coverage we can't get more cheaply via the
 //! `inject_profile` test-hook. This test instead exercises the
 //! daily-use flow: an existing profile is on the picker, user taps it,
-//! enters PIN, lands on the game picker.
+//! enters PIN, lands on the game picker. The second test locks a profile
+//! with wrong PINs and sits the countdown out (OpenSpec AX.143). The third
+//! mistypes twice running and reads the one toast (AX.156).
 //!
 //! Prereqs: chromedriver + built phone SPA. See
 //! `crates/e2e-tests/README.md`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fantoccini::Locator;
 use skylander_e2e_tests::{Phone, TestServer, inject_profile};
+
+/// The server's lockout in seconds (`LOCKOUT_DURATION` in `profiles.rs`).
+const LOCKOUT_SECS: u32 = 5;
 
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires chromedriver + built phone SPA"]
@@ -97,6 +102,305 @@ async fn existing_profile_unlock_lands_on_game_picker() {
         "expected six Skylanders game cards in the picker, found {}",
         cards.len()
     );
+
+    phone.close().await.unwrap();
+}
+
+async fn count(phone: &Phone, css: &str) -> usize {
+    phone
+        .client
+        .find_all(Locator::Css(css))
+        .await
+        .unwrap()
+        .len()
+}
+
+async fn open_pin_screen(phone: &Phone) {
+    phone
+        .wait_for(
+            Locator::Css(".profile-card:not(.add)"),
+            Duration::from_secs(8),
+        )
+        .await
+        .expect("profile card")
+        .click()
+        .await
+        .unwrap();
+    phone
+        .wait_for(Locator::Css(".pin-keypad-heraldic"), Duration::from_secs(5))
+        .await
+        .expect("pin keypad");
+}
+
+async fn type_pin(phone: &Phone, pin: &str) {
+    for d in pin.chars() {
+        let xpath =
+            format!("//button[contains(@class,'pin-hkey') and normalize-space(text())='{d}']");
+        phone
+            .client
+            .find(Locator::XPath(&xpath))
+            .await
+            .unwrap_or_else(|_| panic!("no keypad button {d}"))
+            .click()
+            .await
+            .unwrap();
+    }
+}
+
+/// The dots empty again once the server has refused a PIN.
+async fn wait_refused(phone: &Phone) {
+    phone
+        .wait_until(Duration::from_secs(10), || async {
+            count(phone, ".pin-dot.filled").await == 0
+        })
+        .await
+        .expect("the refused PIN's dots clear");
+}
+
+/// What a phone reads after a mistyped PIN (`WRONG_PIN` in `phone_words.rs`).
+const WRONG_PIN_SAID: &str = "That PIN didn't work. Try again.";
+/// And while the profile is locked (`LOCKED_OUT`).
+const LOCKED_SAID: &str = "Locked after wrong PINs. Wait for the countdown, then try again.";
+
+/// Wait for a toast that reads `expected` and nothing else. A toast fades in
+/// from nothing, and WebDriver reads nothing until it has.
+async fn toast_says(phone: &Phone, expected: &str) {
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        seen.clear();
+        for toast in phone
+            .client
+            .find_all(Locator::Css(".toast-msg"))
+            .await
+            .unwrap()
+        {
+            // One that expires between the find and the read is gone.
+            seen.push(toast.text().await.unwrap_or_default());
+        }
+        if seen.iter().any(|said| said.trim() == expected) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no toast reads {expected:?}; the toasts read {seen:?}");
+}
+
+/// Wait for every toast to go. A repeat raises the one already up, so the next
+/// refusal proves its own only on a clear screen.
+async fn toasts_clear(phone: &Phone) {
+    phone
+        .wait_until(Duration::from_secs(10), || async {
+            count(phone, ".toast-msg").await == 0
+        })
+        .await
+        .expect("the toasts go");
+}
+
+/// The banner's number, once it shows.
+async fn countdown(phone: &Phone) -> u32 {
+    phone
+        .wait_for(
+            Locator::Css(".pin-lockout-countdown"),
+            Duration::from_secs(3),
+        )
+        .await
+        .expect("the lockout banner");
+    let text = phone
+        .text_in(Locator::Css(".pin-lockout-countdown"))
+        .await
+        .unwrap();
+    text.trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("banner number: {text:?}"))
+}
+
+async fn disabled_digits(phone: &Phone) -> usize {
+    count(phone, ".pin-hkey:not(.pin-hkey-ghost):disabled").await
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn wrong_pins_lock_the_profile_and_the_phone_counts_it_down() {
+    let server = TestServer::spawn().expect("spawn");
+    let profile = inject_profile(&server.url, "TestKid", "1234", "#39d39f")
+        .await
+        .expect("inject profile");
+    let phone_url = server.phone_url().await.unwrap();
+    let phone = Phone::new(&phone_url, &server.chromedriver_url)
+        .await
+        .expect("connect phone");
+    // A panic in the page doesn't stop it, so nothing else here would see one.
+    phone
+        .client
+        .execute(
+            "window.pageErrors = []; \
+             addEventListener('error', e => pageErrors.push(String(e.message))); \
+             const say = console.error; \
+             console.error = (...a) => { pageErrors.push(String(a[0])); say(...a); };",
+            vec![],
+        )
+        .await
+        .unwrap();
+    open_pin_screen(&phone).await;
+
+    // Two wrong PINs are only wrong: no banner, the keypad stays live.
+    for _ in 0..2 {
+        toasts_clear(&phone).await;
+        type_pin(&phone, "0000").await;
+        wait_refused(&phone).await;
+        toast_says(&phone, WRONG_PIN_SAID).await;
+        assert_eq!(count(&phone, ".pin-lockout-banner").await, 0);
+        assert_eq!(disabled_digits(&phone).await, 0);
+    }
+
+    // The third locks, and the phone counts the server's seconds down.
+    type_pin(&phone, "0000").await;
+    let first = countdown(&phone).await;
+    assert!(
+        (LOCKOUT_SECS - 1..=LOCKOUT_SECS).contains(&first),
+        "{first}"
+    );
+    // Ten digit keys and the backspace.
+    assert_eq!(disabled_digits(&phone).await, 11);
+    toast_says(&phone, LOCKED_SAID).await;
+    phone
+        .wait_until(Duration::from_secs(3), || async {
+            countdown(&phone).await < first
+        })
+        .await
+        .expect("the number goes down");
+
+    // The right PIN is refused while it counts, by the server...
+    let reply = phone
+        .http()
+        .await
+        .unwrap()
+        .post(format!("{}/api/profiles/{profile}/unlock", server.url))
+        .json(&serde_json::json!({ "pin": "1234" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 403);
+    let body: serde_json::Value = reply.json().await.unwrap();
+    let left = body["retry_after_secs"].as_u64().expect("seconds left");
+    assert!((1..u64::from(LOCKOUT_SECS)).contains(&left), "{left}");
+
+    // ...and by a keypad that hasn't counted: leaving the screen drops the
+    // banner, and the next PIN brings back what is left, not the whole count.
+    phone
+        .client
+        .find(Locator::Css(".btn-back"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    open_pin_screen(&phone).await;
+    assert_eq!(count(&phone, ".pin-lockout-banner").await, 0);
+    type_pin(&phone, "1234").await;
+    let again = countdown(&phone).await;
+    assert!((1..LOCKOUT_SECS).contains(&again), "{again}");
+    assert_eq!(count(&phone, ".game-picker").await, 0);
+
+    // The count ends, the keys come back and the right PIN unlocks.
+    phone
+        .wait_until(Duration::from_secs(10), || async {
+            count(&phone, ".pin-lockout-banner").await == 0
+        })
+        .await
+        .expect("the countdown ends");
+    assert_eq!(disabled_digits(&phone).await, 0);
+    type_pin(&phone, "1234").await;
+    phone
+        .wait_for(
+            Locator::Css(".game-picker .game-card"),
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("unlocked");
+    // The screen BACK dropped was still counting.
+    let errors = phone
+        .client
+        .execute("return window.pageErrors;", vec![])
+        .await
+        .unwrap();
+    assert_eq!(errors, serde_json::json!([]), "the page's errors");
+
+    phone.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn a_second_wrong_pin_starts_the_toasts_time_over() {
+    let server = TestServer::spawn().expect("spawn");
+    inject_profile(&server.url, "TestKid", "1234", "#39d39f")
+        .await
+        .expect("inject profile");
+    let phone_url = server.phone_url().await.unwrap();
+    let phone = Phone::new(&phone_url, &server.chromedriver_url)
+        .await
+        .expect("connect phone");
+    open_pin_screen(&phone).await;
+
+    type_pin(&phone, "0000").await;
+    wait_refused(&phone).await;
+    toast_says(&phone, WRONG_PIN_SAID).await;
+    // No earlier than the first toast went up, so its 4 s are over by
+    // `first + 4`.
+    let first = Instant::now();
+
+    tokio::time::sleep_until((first + Duration::from_millis(2500)).into()).await;
+    type_pin(&phone, "0000").await;
+    wait_refused(&phone).await;
+    assert!(
+        first.elapsed() < Duration::from_millis(3500),
+        "the second PIN was too late to find the first toast up: {:?}",
+        first.elapsed()
+    );
+    assert_eq!(count(&phone, ".toast-msg").await, 1);
+
+    tokio::time::sleep_until((first + Duration::from_millis(4700)).into()).await;
+    let read_at = first.elapsed();
+    assert_eq!(count(&phone, ".toast-msg").await, 1, "at {read_at:?}");
+    toast_says(&phone, WRONG_PIN_SAID).await;
+    // And it still goes.
+    toasts_clear(&phone).await;
+
+    phone.close().await.unwrap();
+}
+
+/// Another phone deletes the profile whose PIN is being typed.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver + built phone SPA"]
+async fn unlocking_a_deleted_profile_says_it_is_gone() {
+    let server = TestServer::spawn().expect("spawn");
+    let profile = inject_profile(&server.url, "TestKid", "1234", "#39d39f")
+        .await
+        .expect("inject profile");
+    let phone_url = server.phone_url().await.unwrap();
+    let phone = Phone::new(&phone_url, &server.chromedriver_url)
+        .await
+        .expect("connect phone");
+    open_pin_screen(&phone).await;
+
+    let reply = phone
+        .http()
+        .await
+        .unwrap()
+        .delete(format!("{}/api/profiles/{profile}", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+
+    type_pin(&phone, "1234").await;
+    wait_refused(&phone).await;
+    toast_says(
+        &phone,
+        "That profile isn't there any more. Pick another one.",
+    )
+    .await;
+    assert_eq!(count(&phone, ".pin-lockout-banner").await, 0);
 
     phone.close().await.unwrap();
 }

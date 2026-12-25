@@ -796,6 +796,111 @@ async fn a_wrong_pin_is_not_a_401() {
     assert_eq!(answers, ["http.rs"], "the gate's");
 }
 
+/// A lockout's reply carries the seconds left and a wrong PIN's doesn't, which
+/// is how the phone tells them apart (OpenSpec AX.143).
+#[tokio::test]
+async fn only_a_lockout_answers_with_seconds_to_wait() {
+    let state = app_state().await;
+    let profile = state
+        .profiles
+        .create("Ash", "1111", "#ff0000")
+        .await
+        .unwrap();
+    let cookie = test_cookie(&state.hmac_key, DeviceId::random());
+    let unlock = async |pin: &str| {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/profiles/{profile}/unlock"))
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(format!(r#"{{"pin":"{pin}"}}"#)))
+            .unwrap();
+        let response = router(state.clone(), PathBuf::new())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    };
+    let secs = |body: &str| {
+        let body: serde_json::Value = serde_json::from_str(body).expect(body);
+        assert!(body["message"].is_string(), "{body}");
+        body["retry_after_secs"].as_u64().expect("seconds")
+    };
+    let whole = crate::profiles::LOCKOUT_DURATION.as_secs();
+
+    for _ in 1..crate::profiles::LOCKOUT_STRIKES {
+        assert_eq!(
+            unlock("9999").await,
+            (
+                StatusCode::FORBIDDEN,
+                r#"{"message":"That PIN didn't work. Try again."}"#.to_string()
+            )
+        );
+    }
+    // The strike that locks says the whole lockout...
+    let (status, body) = unlock("9999").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(secs(&body), whole);
+    // ...and every PIN after it, right or wrong, what is left.
+    for pin in ["1111", "9999"] {
+        let (status, body) = unlock(pin).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!((1..=whole).contains(&secs(&body)), "{body}");
+    }
+    // Locked again three seconds ago: what is left, not the whole of it.
+    state.profiles.lockouts.record_success(&profile).await;
+    let ago = std::time::Instant::now() - std::time::Duration::from_secs(3);
+    for _ in 0..crate::profiles::LOCKOUT_STRIKES {
+        state.profiles.lockouts.record_failure(&profile, ago).await;
+    }
+    let (status, body) = unlock("1111").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!((1..=whole - 3).contains(&secs(&body)), "{body}");
+}
+
+/// A profile past the last spot is refused in a sentence the phone can show
+/// (OpenSpec AX.150).
+#[tokio::test]
+async fn a_full_house_refuses_a_profile_in_a_sentence() {
+    let state = app_state().await;
+    for name in ["Ash", "Bea", "Cy", "Dot"] {
+        state
+            .profiles
+            .create(name, "1111", "#ff0000")
+            .await
+            .unwrap();
+    }
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/profiles")
+        .header("cookie", test_cookie(&state.hmac_key, DeviceId::random()))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r##"{"display_name":"Eve","pin":"1111","color":"#ff0000"}"##,
+        ))
+        .unwrap();
+    let response = router(state.clone(), PathBuf::new())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "message": "All 4 profile spots are taken. Delete one to make room."
+        })
+    );
+    assert_eq!(state.profiles.count().await.unwrap(), 4);
+}
+
 /// What pairs a browser is in requests and replies and never in the log: the
 /// code, a cookie's value, the manifest's token. Each is sent down the paired
 /// path and the refused ones.

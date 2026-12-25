@@ -162,6 +162,10 @@ impl Room {
         self.tmp.path().join("runtime").join("working")
     }
 
+    pub(super) fn session(&self) -> SessionId {
+        self.session
+    }
+
     pub(super) async fn unlock(&self, profile: &str) {
         self.state
             .sessions
@@ -897,7 +901,7 @@ async fn a_failed_route_replies_with_a_sentence_not_the_error() {
 }
 
 /// A value the server won't take is the typist's to mend, so the reply says
-/// what is wrong with it.
+/// what is wrong with it. The phone shows it with nothing in front.
 #[tokio::test]
 async fn a_refused_pin_name_or_colour_says_why() {
     let room = Room::new().await;
@@ -905,16 +909,26 @@ async fn a_refused_pin_name_or_colour_says_why() {
         serde_json::json!({ "display_name": name, "pin": pin, "color": color }).to_string()
     };
     let reset_pin = format!("/api/profiles/{}/reset_pin", room.mine);
+    const PIN: &str = "A PIN is 4 numbers. Try again.";
+    const NAME: &str = "That name is too long. Pick a shorter one.";
+    const COLOR: &str = "That color can't be used. Pick another one.";
+    // As many characters as the phone's box takes.
+    let long = "\u{2605}".repeat(16);
     for (uri, body, why) in [
-        ("/api/profiles", create("a", "12", "#ff0000"), "4 digits"),
-        ("/api/profiles", create("", "1111", "#ff0000"), "1-32"),
-        ("/api/profiles", create("a", "1111", "red"), "#aabbcc"),
-        (&reset_pin, r#"{"new_pin":"12"}"#.to_string(), "4 digits"),
+        ("/api/profiles", create("a", "12", "#ff0000"), PIN),
+        (
+            "/api/profiles",
+            create(" ", "1111", "#ff0000"),
+            "Type a name first.",
+        ),
+        ("/api/profiles", create(&long, "1111", "#ff0000"), NAME),
+        ("/api/profiles", create("a", "1111", "red"), COLOR),
+        (&reset_pin, r#"{"new_pin":"12"}"#.to_string(), PIN),
     ] {
         let (status, said) = room.send("POST", uri, &[], &body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {said}");
         a_sentence(&room, &said);
-        assert!(said.contains(why), "{uri}: {said}");
+        assert_eq!(said, serde_json::json!({ "message": why }).to_string());
     }
 }
 

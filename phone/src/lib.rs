@@ -470,6 +470,8 @@ pub(crate) enum ToastLevel {
 #[derive(Clone, Debug)]
 pub(crate) struct ToastMsg {
     pub(crate) id: u64,
+    /// The push that last raised it; only that push's timer takes it down.
+    pub(crate) stamp: u64,
     pub(crate) message: String,
     pub(crate) level: ToastLevel,
 }
@@ -483,19 +485,32 @@ pub(crate) fn push_toast(toasts: RwSignal<Vec<ToastMsg>>, message: &str) {
 #[allow(dead_code)]
 pub(crate) fn push_toast_level(toasts: RwSignal<Vec<ToastMsg>>, message: &str, level: ToastLevel) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    // Deduplicate: if an active toast already has this exact message, skip.
-    // Prevents spam-click patterns (e.g. repeatedly tapping an already-
-    // on-portal card) from stacking identical toasts.
-    if toasts.with_untracked(|v| v.iter().any(|t| t.message == message)) {
-        return;
-    }
-    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let message = message.to_string();
-    toasts.update(|v| v.push(ToastMsg { id, message, level }));
+    let stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    toasts.update(|v| raise_toast(v, message, level, stamp));
     leptos::task::spawn_local(async move {
         gloo_timer(4000).await;
-        toasts.update(|v| v.retain(|t| t.id != id));
+        toasts.update(|v| expire_toast(v, stamp));
     });
+}
+
+/// A message already up stays the one toast and takes the new `stamp`, so its
+/// time starts over. Two of the same never stack.
+fn raise_toast(toasts: &mut Vec<ToastMsg>, message: &str, level: ToastLevel, stamp: u64) {
+    match toasts.iter_mut().find(|t| t.message == message) {
+        Some(up) => up.stamp = stamp,
+        None => toasts.push(ToastMsg {
+            id: stamp,
+            stamp,
+            message: message.to_string(),
+            level,
+        }),
+    }
+}
+
+/// The timer started under `stamp` ran out. One started before the message was
+/// last raised takes nothing down.
+fn expire_toast(toasts: &mut Vec<ToastMsg>, stamp: u64) {
+    toasts.retain(|t| t.stamp != stamp);
 }
 
 pub(crate) async fn gloo_timer(ms: i32) {
@@ -573,4 +588,40 @@ pub(crate) fn event_target_value(e: &leptos::ev::Event) -> String {
 pub fn start() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(App);
+}
+
+#[cfg(test)]
+mod toast_tests {
+    use super::*;
+
+    fn said(toasts: &[ToastMsg]) -> Vec<&str> {
+        toasts.iter().map(|t| t.message.as_str()).collect()
+    }
+
+    #[test]
+    fn a_repeated_message_stays_one_toast_and_starts_over() {
+        let mut up = Vec::new();
+        raise_toast(&mut up, "no", ToastLevel::Error, 0);
+        raise_toast(&mut up, "no", ToastLevel::Error, 1);
+        assert_eq!(said(&up), ["no"]);
+        // The same element on screen.
+        assert_eq!(up[0].id, 0);
+        // The first push's timer no longer takes it down, the second's does.
+        expire_toast(&mut up, 0);
+        assert_eq!(said(&up), ["no"]);
+        expire_toast(&mut up, 1);
+        assert!(up.is_empty());
+    }
+
+    #[test]
+    fn different_messages_keep_their_own_time() {
+        let mut up = Vec::new();
+        raise_toast(&mut up, "a", ToastLevel::Error, 0);
+        raise_toast(&mut up, "b", ToastLevel::Error, 1);
+        expire_toast(&mut up, 0);
+        assert_eq!(said(&up), ["b"]);
+        // Gone, so the same words are a new toast.
+        raise_toast(&mut up, "a", ToastLevel::Error, 2);
+        assert_eq!(said(&up), ["b", "a"]);
+    }
 }
