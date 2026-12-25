@@ -119,7 +119,7 @@ Every server route but the version one wants the pairing cookie and no build ski
 - a socket: `connect_socket(&server.url)`;
 - a browser: `Phone::new(&server.phone_url().await?, …)` is paired, `Phone::new(&server.url, …)` isn't.
 
-The join address uses the `.local` name, which this Mac won't look up for Chrome for Testing, so the harness answers it itself (`--host-resolver-rules`) with the address the server says it serves on. NEVER print the code, a cookie or a key: the harness hides them in the server lines it echoes.
+The join address uses the `.local` name, which this Mac won't look up for Chrome for Testing, so the harness answers it itself (`--host-resolver-rules`) with the address the server says it serves on (a test that builds its own browser adds `resolver_rules()` to its arguments). NEVER print the code, a cookie or a key: the harness hides them in the server lines it echoes.
 
 ### Single-test runs
 

@@ -39,17 +39,14 @@ async fn capture_konami_and_pin_entry_at_iphone_size() {
     // Browser manually configured here (not via Phone::new helper)
     // because we need a narrower iPhone-sized viewport than the
     // harness default (420x900).
-    let caps = serde_json::from_value::<serde_json::Value>(json!({
-        "goog:chromeOptions": {
-            "args": [
-                "--headless=new",
-                "--no-sandbox",
-                "--disable-gpu",
-                format!("--window-size={PHONE_W},{PHONE_H}"),
-            ]
-        }
-    }))
-    .unwrap();
+    let mut args = vec![
+        "--headless=new".to_string(),
+        "--no-sandbox".to_string(),
+        "--disable-gpu".to_string(),
+        format!("--window-size={PHONE_W},{PHONE_H}"),
+    ];
+    args.extend(skylander_e2e_tests::resolver_rules());
+    let caps = json!({"goog:chromeOptions": {"args": args}});
 
     let client = ClientBuilder::native()
         .capabilities(caps.as_object().unwrap().clone())

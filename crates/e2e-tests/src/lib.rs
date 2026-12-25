@@ -543,8 +543,9 @@ fn lan_name(base: &str, join_url: &str) -> Option<(String, SocketAddr)> {
         .then(|| Some((host.to_string(), authority(base)?.parse().ok()?)))?
 }
 
-/// Chrome's argument for every [`lan_name`] the harness has started.
-fn resolver_rules() -> Option<String> {
+/// Chrome's argument for every join name the harness has started. A test that
+/// builds its own browser needs it, or the join address won't resolve.
+pub fn resolver_rules() -> Option<String> {
     let servers = SERVERS.lock().expect("registry");
     let rules: BTreeSet<String> = servers
         .iter()
