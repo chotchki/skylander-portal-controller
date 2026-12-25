@@ -352,9 +352,21 @@ The emulator leads a process group of its own, and dropping its handle (a launch
 that fails or times out, a replaced process) SIGKILLs that group, as the Job
 Object does on Windows. A terminal's Ctrl-C no longer reaches it directly: the
 server passes SIGINT, SIGTERM, SIGHUP and SIGQUIT on. The launcher window
-closing and SHUT DOWN end it too (`end_emulators`, openspec AX.101). A server
-killed outright (SIGKILL), or one that dies some other way without unwinding,
-still leaves it running (openspec AX.121).
+closing and SHUT DOWN end it too (`end_emulators`, openspec AX.101). A quit that
+drops nothing (Cmd-Q, a logout's quit: AppKit ends the process with `exit()`)
+kills it from an `atexit` hook, and a main-thread panic from the panic hook
+(openspec AX.121).
+
+Nothing runs in a server that is SIGKILLed (Force Quit) or aborts, and a signal
+is passed on once with no SIGKILL behind it. For those each launch is written
+down under the runtime root (`emulators/<pid>.emulator`: the emulator's and the
+launcher's pid and start time, and the emulator's executable) and the next start
+of the same install ends it. It signals only a process whose pid, start time and
+executable all match (the group that process leads), before the config is read or
+setup opens, never while the launcher that
+wrote the record still runs, and it never looks for one by name. **Until that
+next start the emulator keeps running**, with no window of its own and its sound
+on, and nothing watches it; Activity Monitor or a logout ends it.
 
 ## The game window on macOS
 

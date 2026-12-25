@@ -40,6 +40,8 @@ pub struct TestServer {
     /// Whether [`TestServer::restart_server`] starts the mock server hidden.
     /// `None` for the live and IPC variants, which it doesn't restart.
     restart_hidden: Option<bool>,
+    /// The mock server's own environment, given again at a restart.
+    server_env: Vec<(String, String)>,
 }
 
 impl TestServer {
@@ -92,6 +94,55 @@ impl TestServer {
         Self::spawn_mock(&lines, true, ANY_PORT, default_mock_pack(), &[])
     }
 
+    /// A hidden server on the real-emulator driver whose "emulator" is `exe`,
+    /// a stand-in the test wrote, with `rpcs3` as its RPCS3 folder and `home`
+    /// as its HOME. The test answers its control socket
+    /// ([`Self::ipc_socket`]).
+    pub fn spawn_with_stand_in(exe: &Path, home: &Path, rpcs3: &Path) -> Result<Self> {
+        let lines = format!(
+            "SKYLANDER_PORTAL_DRIVER=ipc\nRPCS3_EXE={}\nRPCS3_CONFIG_DIR={}\n",
+            exe.display(),
+            rpcs3.display()
+        );
+        // A later line wins, so this RPCS3_EXE replaces the mock's.
+        let mut env = vec![("HOME", home.display().to_string())];
+        // The server starts through cargo, which finds itself by HOME.
+        let real = PathBuf::from(std::env::var("HOME").context("HOME")?);
+        for (key, default) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+            if std::env::var_os(key).is_none() {
+                env.push((key, real.join(default).display().to_string()));
+            }
+        }
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        Self::spawn_mock(&lines, true, ANY_PORT, default_mock_pack(), &env)
+    }
+
+    /// Where the server started by [`Self::spawn_with_stand_in`] looks for the
+    /// emulator's control socket.
+    pub fn ipc_socket(&self) -> PathBuf {
+        self._tmpdir.path().join("no-emulator.sock")
+    }
+
+    /// Another launcher over the same `.env.dev` and `dev-data/`, on a port of
+    /// its own, as a second start of one install is. Dropping what it returns
+    /// kills it.
+    pub fn second_launcher(&self) -> Result<SecondLauncher> {
+        let hidden = self
+            .restart_hidden
+            .context("second_launcher is for the mock server only")?;
+        let server_env: Vec<(&str, &str)> = self
+            .server_env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let (served, guard) =
+            launch_mock_server(&repo_root()?, self._tmpdir.path(), hidden, &server_env)?;
+        Ok(SecondLauncher {
+            url: served.url,
+            _child: guard,
+        })
+    }
+
     fn spawn_mock(
         extra_env: &str,
         hidden: bool,
@@ -134,6 +185,10 @@ impl TestServer {
             _chromedriver: chromedriver_guard,
             _tmpdir: tmp,
             restart_hidden: Some(hidden),
+            server_env: server_env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
         })
     }
 
@@ -194,9 +249,14 @@ impl TestServer {
         std::fs::write(&env_file, with_port(&env, port))?;
 
         let repo = repo_root()?;
+        let server_env: Vec<(&str, &str)> = self
+            .server_env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         let mut deadline = None;
         let (served, guard) = loop {
-            match launch_mock_server(&repo, self._tmpdir.path(), hidden, &[]) {
+            match launch_mock_server(&repo, self._tmpdir.path(), hidden, &server_env) {
                 Ok(started) => break started,
                 Err(e) if is_bind_failure(&e) => {
                     // Counted from the first failure: the launch before it is
@@ -314,6 +374,7 @@ impl TestServer {
             _chromedriver: chromedriver_guard,
             _tmpdir: tmp,
             restart_hidden: None,
+            server_env: Vec::new(),
         })
     }
 
@@ -422,6 +483,7 @@ impl TestServer {
             _chromedriver: chromedriver_guard,
             _tmpdir: tmp,
             restart_hidden: None,
+            server_env: Vec::new(),
         })
     }
 
@@ -439,6 +501,12 @@ impl TestServer {
     pub fn spawn_ipc_cold() -> Result<Self> {
         Self::spawn_ipc_inner(None)
     }
+}
+
+/// See [`TestServer::second_launcher`].
+pub struct SecondLauncher {
+    pub url: String,
+    _child: ChildGuard,
 }
 
 /// `cargo run` the mock-driver server in `tmp` (which holds its `.env.dev`)
@@ -480,6 +548,21 @@ fn launch_mock_server(
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // A suite started in the background of a script inherits signals ignored,
+    // and the server leaves an ignored one alone.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: signal(2) is async-signal-safe and the closure does no more.
+        unsafe {
+            cmd.pre_exec(|| {
+                for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+                    libc::signal(signal, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
+    }
     // Spawn into our own process group so ChildGuard can kill the
     // entire chain (cargo + rustc + the eventual server binary)
     // atomically. Without this, killing `cargo` doesn't reliably

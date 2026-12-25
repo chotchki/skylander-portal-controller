@@ -4900,6 +4900,7 @@ dependencies = [
  "fantoccini",
  "futures-util",
  "ios-inspect",
+ "libc",
  "once_cell",
  "reqwest",
  "serde",

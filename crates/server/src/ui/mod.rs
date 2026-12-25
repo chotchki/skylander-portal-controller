@@ -535,6 +535,9 @@ impl eframe::App for LauncherApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(feature = "test-hooks")]
+        crate::test_exit::on_frame(ctx);
+
         // 60 FPS repaint cadence is requested *per branch* below
         // rather than unconditionally here (PLAN 10.7.9). The
         // launcher's animated surfaces (Main vortex + 3D badge,

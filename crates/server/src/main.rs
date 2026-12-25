@@ -50,7 +50,23 @@ fn kinds_as(driver: config::DriverKind) -> config::DriverKind {
     driver
 }
 
+/// A panic inside the event loop can't unwind out of AppKit's callback: it
+/// aborts, and no drop or exit hook runs. The panic hook still does, so the
+/// emulator is ended from there. Every panic on this thread ends the launcher;
+/// one anywhere else doesn't, and is left alone.
+fn end_emulator_if_this_thread_panics() {
+    let main = std::thread::current().id();
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == main {
+            skylander_rpcs3_control::end_launched();
+        }
+        report(info);
+    }));
+}
+
 fn main() -> Result<()> {
+    end_emulator_if_this_thread_panics();
     // Decide the OpenGL backend BEFORE anything else — `config::load()` can
     // pop the wizard window and the server binds a port; both must happen on
     // the right GL stack. On a GPU-less box (winget validation VM, headless
@@ -70,10 +86,19 @@ fn main() -> Result<()> {
     // wizard) is written down, and a release build says so in a window.
     let default_log_dir = paths::log_dir()
         .unwrap_or_else(|_| std::env::temp_dir().join("skylander-portal-controller-logs"));
+    // What a killed launcher of this runtime root left running is written here.
+    let records = paths::emulator_records_dir().ok();
     let (mut cfg, _log_guard) = startup::load_logged(
         paths::config_json_path().ok().as_deref(),
         &default_log_dir,
-        || config::load(gl.software, reconfigure),
+        || {
+            // Ahead of the config: a leftover plays on through the wizard, and
+            // through a config that can't load.
+            if let Some(dir) = &records {
+                skylander_rpcs3_control::end_leftovers(dir);
+            }
+            config::load(gl.software, reconfigure)
+        },
         startup::show_failure,
     )
     .context("load config")?;
@@ -190,7 +215,10 @@ fn main() -> Result<()> {
         // writes the process env yet (the tokio runtime + RPCS3 spawn come later).
         unsafe { std::env::set_var("SKYLANDER_SURFACE_2X", "1") };
     }
-    let rpcs3_lifecycle = Arc::new(tokio::sync::Mutex::new(RpcsLifecycle::default()));
+    let rpcs3_lifecycle = Arc::new(tokio::sync::Mutex::new(RpcsLifecycle {
+        records,
+        ..Default::default()
+    }));
     let rpcs3_for_task = rpcs3_lifecycle.clone();
     let portal_for_task = portal.clone();
     let events_for_task = events_tx.clone();
@@ -474,7 +502,17 @@ fn main() -> Result<()> {
                 if let Ok(mut st) = status_for_ready.lock() {
                     st.server_ready = true;
                 }
-                if let Err(e) = axum::serve(listener, app).await {
+                let serve = std::future::IntoFuture::into_future(axum::serve(listener, app));
+                #[cfg(feature = "test-hooks")]
+                let serve = async {
+                    tokio::select! {
+                        result = serve => result,
+                        () = skylander_server::test_exit::server_panic_asked() => {
+                            panic!("test: the server thread panics")
+                        }
+                    }
+                };
+                if let Err(e) = serve.await {
                     // axum exits non-cleanly: same surface as a startup
                     // failure (the phone QR no longer points at a live
                     // server, so showing it would be dishonest).

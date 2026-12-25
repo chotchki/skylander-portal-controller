@@ -174,6 +174,7 @@ pub fn router(state: Arc<AppState>, _phone_dist: std::path::PathBuf) -> Router {
             .route("/api/_test/screen", get(screen_testhook))
             .route("/api/_test/boot_gate", get(boot_gate).post(set_boot_gate))
             .route("/api/_test/phone_link", post(set_phone_link))
+            .route("/api/_test/die", get(die_pid).post(die))
             .route("/api/_test/inject_profile", post(inject_profile))
             .route("/api/_test/unlock_session", post(unlock_session_testhook))
             .route(
@@ -1488,6 +1489,26 @@ struct InjectLoadBody {
 struct SetGameBody {
     /// `None` → clear the current game.
     current: Option<GameLaunched>,
+}
+
+/// The launcher's process, for a test that signals it (openspec AX.121).
+#[cfg(feature = "test-hooks")]
+async fn die_pid() -> Response {
+    axum::Json(serde_json::json!({ "pid": std::process::id() })).into_response()
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Deserialize)]
+struct DieBody {
+    how: crate::test_exit::Death,
+    then: Option<crate::test_exit::Death>,
+}
+
+#[cfg(feature = "test-hooks")]
+async fn die(axum::Json(body): axum::Json<DieBody>) -> Response {
+    warn!(how = ?body.how, "test: the launcher is told to die");
+    crate::test_exit::ask(body.how, body.then);
+    StatusCode::ACCEPTED.into_response()
 }
 
 /// Up unless a test cut it (`/api/_test/phone_link`).
