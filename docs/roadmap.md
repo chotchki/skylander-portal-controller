@@ -32,7 +32,7 @@ Known papercuts worth fixing but not blocking release. The `.sky` firmware parse
 
 ## Phase 7 — Packaging and release (done in v1.0.0)
 
-Single-exe distribution. The phone SPA, images, figure metadata, fonts, and icons all embed into the binary via `rust-embed`. A GitHub Actions workflow on version-tag push builds the Windows release exe with `dev-tools` stripped (release builds enforce HMAC signing and don't expose the dev log endpoint), runs the fast test suite, and attaches a zip to a draft release. v1.0.0 was cut on April 25, 2026; v1.1.0 followed the same day with the Phase 8 features.
+Single-exe distribution. The phone SPA, images, figure metadata, fonts, and icons all embed into the binary via `rust-embed`. A GitHub Actions workflow on version-tag push builds the Windows release exe with `dev-tools` stripped (release builds then enforced HMAC signing, since replaced by cookie pairing (OpenSpec BC), and don't expose the dev log endpoint), runs the fast test suite, and attaches a zip to a draft release. v1.0.0 was cut on April 25, 2026; v1.1.0 followed the same day with the Phase 8 features.
 
 ## Phase 8 — Sticky disconnects, Kaos, kid playtest fixes (shipped in v1.1.0)
 

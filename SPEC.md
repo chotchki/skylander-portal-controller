@@ -38,7 +38,7 @@ Research Considerations:
 
 # Security Considerations:  
 - [ ] As an application that is going to accept unauthenticated commands to push buttons and copy files, the application should be very careful how those commands work.   
-- [ ] A weak form of authentication/security could be to encode a key into the qr code and then sign all commands sent to the server. This is probably a decent approach the more I think of it.  
+- [ ] A weak form of authentication/security could be to encode a key into the qr code and then sign all commands sent to the server. This is probably a decent approach the more I think of it.   (2026-12-24, OpenSpec BC: replaced by cookie pairing, nothing is signed; see question 51.)
 - [ ] File names and paths should not be shown remotely.   
 - [ ] Any input should not be directly used to take an action unless validated.  
 - [ ] If custom names are allowed, check to ensure special characters that have meaning to the operating system are rejected or the path through the program does not expose them to be used in a operating system command.
