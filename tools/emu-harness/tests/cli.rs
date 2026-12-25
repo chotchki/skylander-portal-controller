@@ -170,6 +170,31 @@ fn run_refuses_gate_off_before_anything_boots() {
     assert!(!world.home.root().join("pid").exists(), "it booted");
 }
 
+#[test]
+fn a_scale_or_anisotropy_rpcs3_would_not_take_boots_nothing() {
+    let world = World::new();
+    world.stand_in("rpcs3", SERVE);
+    let script = world.root.join("script/run.ron");
+    put(&script, "(steps: [Boot(scale: 801)])");
+    let script = script.to_str().unwrap();
+    for (args, says) in [
+        (["boot", "--scale", "801"], "25 to 800"),
+        (["boot", "--scale", "2x"], "--scale takes a percentage"),
+        (["boot", "--anisotropy", "3"], "is one of"),
+        // `run`'s are the script's own.
+        (
+            ["run", script, "--hash-contents"],
+            "line 1: RPCS3's Resolution",
+        ),
+    ] {
+        let (ok, text) = run(cli(&world).args(args));
+        assert!(!ok && text.contains(says), "{args:?}: {text}");
+    }
+    let (ok, text) = run(cli(&world).args(["run", script, "--scale", "200"]));
+    assert!(!ok, "{text}");
+    assert!(!world.home.root().join("pid").exists(), "it booted");
+}
+
 /// Held by each test that boots, since every boot binds RPCS3's one stock port.
 static BOOTING: Mutex<()> = Mutex::new(());
 
@@ -233,6 +258,25 @@ fn boot_still_takes_gate_off_and_leaves_the_variable_unset() {
         world.seen().lines().any(|l| l == "harness=unset"),
         "{}",
         world.seen()
+    );
+}
+
+#[test]
+fn boots_scale_and_anisotropy_flags_reach_the_config() {
+    let _booting = BOOTING.lock().unwrap_or_else(PoisonError::into_inner);
+    if another_rpcs3_is_running() {
+        return;
+    }
+    let world = World::new();
+    world.stand_in("rpcs3", SERVE);
+    let (ok, text) = run(cli(&world).args(["boot", "--scale", "200", "--anisotropy", "16"]));
+    assert!(ok, "{text}");
+    let config = world.home.config_dir().join("config.yml");
+    let written = std::fs::read_to_string(config).unwrap();
+    assert!(written.contains("\n  Resolution Scale: 200\n"), "{written}");
+    assert!(
+        written.contains("\n  Anisotropic Filter Override: 16\n"),
+        "{written}"
     );
 }
 

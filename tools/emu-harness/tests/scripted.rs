@@ -504,6 +504,32 @@ fn a_booted_state_is_at_its_pause_and_reconnected_before_the_next_step() {
     scripted.ended_properly();
 }
 
+#[test]
+fn a_scripts_boot_carries_its_scale_and_anisotropy_to_the_config() {
+    let scripted = Scripted::new();
+    let script = SessionScript::from_ron(
+        "(steps: [Boot(scale: 300, anisotropy: 8)])",
+        &scripted.folder,
+    )
+    .unwrap();
+    runner::run(
+        &script,
+        &scripted.world.home,
+        &scripted.world.real,
+        scripted.options(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let config = scripted.world.home.config_dir().join("config.yml");
+    let written = std::fs::read_to_string(config).unwrap();
+    assert!(written.contains("  Resolution Scale: 300\n"), "{written}");
+    assert!(
+        written.contains("  Anisotropic Filter Override: 8\n"),
+        "{written}"
+    );
+    scripted.ended_properly();
+}
+
 /// The emulator opens what it loads for writing.
 #[test]
 fn a_read_only_figure_is_placed() {

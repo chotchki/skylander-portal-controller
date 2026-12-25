@@ -13,7 +13,7 @@ use skylander_emu_harness::picture::{self, Mask, Picture};
 use skylander_emu_harness::runner::{self, STEP};
 use skylander_emu_harness::script::SessionScript;
 use skylander_emu_harness::session::{self, BootOptions};
-use skylander_emu_harness::template::GDB_PORT;
+use skylander_emu_harness::template::{Anisotropy, GDB_PORT, ResolutionScale};
 use skylander_emu_harness::verbs::{Reply, Verb};
 
 const USAGE: &str = "\
@@ -23,12 +23,14 @@ usage: emu-harness [--home <dir>] <command>   (the home is $HARNESS_HOME otherwi
       otherwise, only read), the games list from the dump's own title id, a silent
       config. <dir> is the folder holding PS3_GAME
   boot [--savestate <file>] [--ready-secs <n>] [--stall-secs <n>] [--hash-contents]
-       [--gate-off]
+       [--gate-off] [--scale <25-800>] [--anisotropy <0|1|2|4|6|8|10|12|16>]
       boot $HARNESS_EXE in the home, hidden, and hold it until stdin closes (or
       Ctrl-C); then check the real RPCS3 folders are untouched. Output lands in a
       dir of its own under $HARNESS_OUT_DIR. --gate-off leaves SKYLANDER_HARNESS
       unset: every harness verb is refused, and a fatal error opens a DIALOG on
-      the desktop
+      the desktop. --scale and --anisotropy are RPCS3's Resolution Scale (percent)
+      and Anisotropic Filter Override (0 is the game's own) for this boot; left
+      out, neither is set
   state | pause-at <flip> | resume | screenshot | savestate
   pad-load <script.ron> <frame> | pad-clear | pad-state <port> [<frame>]
       against the session `boot` is holding in the home. state prints the product's
@@ -109,8 +111,9 @@ fn home_init(root: &std::path::Path, mut rest: &[&str]) -> Result<()> {
 }
 
 /// The flags `boot` and `run` share, over the keys they both read.
-/// `--savestate` is `boot`'s alone, since a script names its own, and so is
-/// `--gate-off`, which also takes the crash-dialog patch (H3) off.
+/// `--savestate`, `--scale` and `--anisotropy` are `boot`'s alone, since a
+/// script's `Boot` names its own, and so is `--gate-off`, which also takes the
+/// crash-dialog patch (H3) off.
 fn boot_options(mut rest: &[&str], is_boot: bool) -> Result<BootOptions> {
     let mut opts = BootOptions::new(env::require(env::EXE)?, env::require(env::OUT_DIR)?);
     while let [flag, tail @ ..] = rest {
@@ -118,6 +121,16 @@ fn boot_options(mut rest: &[&str], is_boot: bool) -> Result<BootOptions> {
         match (*flag, rest) {
             ("--savestate", [file, tail @ ..]) if is_boot => {
                 opts.savestate = Some(PathBuf::from(file));
+                rest = tail;
+            }
+            ("--scale", [n, tail @ ..]) if is_boot => {
+                let percent = n.parse().context("--scale takes a percentage")?;
+                opts.video.scale = Some(ResolutionScale::new(percent)?);
+                rest = tail;
+            }
+            ("--anisotropy", [n, tail @ ..]) if is_boot => {
+                let level = n.parse().context("--anisotropy takes a number")?;
+                opts.video.anisotropy = Some(Anisotropy::new(level)?);
                 rest = tail;
             }
             ("--ready-secs", [n, tail @ ..]) => {
