@@ -2639,7 +2639,8 @@ async fn reset_pin(
     axum::Json(body): axum::Json<ResetPinBody>,
 ) -> Response {
     match state.profiles.reset_pin(&id, &body.new_pin).await {
-        Ok(()) => (StatusCode::OK, "updated").into_response(),
+        Ok(true) => (StatusCode::OK, "updated").into_response(),
+        Ok(false) => Refusal::ProfileGone.into_response(),
         Err(e) => profiles_failed(&e),
     }
 }
