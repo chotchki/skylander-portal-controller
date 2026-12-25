@@ -93,6 +93,33 @@ async fn spam_click_same_slot() {
     phone.close().await.unwrap();
 }
 
+/// Taps the first card's PLACE and waits for `name` in slot 1. The suite's
+/// server is on the Mac's LAN address, which a Wi-Fi drop takes away for a
+/// couple of seconds (openspec AX.145): the phone then says the request never
+/// got out, and the tap is made again, as a person would.
+async fn place_first_and_see(phone: &Phone, name: &str) {
+    phone.place_first_figure().await.unwrap();
+    phone
+        .wait_until(Duration::from_secs(5), || async {
+            if phone
+                .slot_text(1)
+                .await
+                .is_ok_and(|t| t.to_lowercase().contains(name))
+            {
+                return true;
+            }
+            let banner = phone
+                .inner_text(".detail-errored .detail-error-banner")
+                .await;
+            if banner.is_ok_and(|b| b.is_some_and(|b| b.contains("Failed to fetch"))) {
+                let _ = phone.js_click(".detail-btn-primary").await;
+            }
+            false
+        })
+        .await
+        .unwrap();
+}
+
 // ---- Test 3.6.2: dup_figure_across_slots ----------------------------------
 // Pre-Phase-4: place Spyro on slot 1, try to place Spyro on slot 2 →
 // rejected with toast.
@@ -134,17 +161,7 @@ async fn dup_figure_across_slots() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // Place the first Spyro card. Auto-routes to slot 1.
-    phone.place_first_figure().await.unwrap();
-    phone
-        .wait_until(Duration::from_secs(5), || async {
-            phone
-                .slot_text(1)
-                .await
-                .map(|t| t.to_lowercase().contains("spyro"))
-                .unwrap_or(false)
-        })
-        .await
-        .unwrap();
+    place_first_and_see(&phone, "spyro").await;
 
     // After placement, the same card should now render with the
     // on-portal ribbon (.fig-on-portal-ribbon nested inside the
@@ -162,6 +179,58 @@ async fn dup_figure_across_slots() {
         phone.slot_text(2).await.is_err(),
         "slot 2 should stay empty after placing Spyro on slot 1"
     );
+
+    phone.close().await.unwrap();
+}
+
+// ---- AX.145: the network drops under a placement ----------------------------
+
+/// Every request from the page fails for 2.2 s from the first PLACE, which is
+/// how long the Mac's address was gone when `dup_figure_across_slots` failed.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires chromedriver"]
+async fn a_place_lost_to_the_network_is_tapped_again() {
+    let server = TestServer::spawn().expect("spawn");
+    unlock_default_profile(&server.url).await.unwrap();
+    launch_giants(&server.url).await.unwrap();
+
+    let phone = Phone::new(&server.phone_url().await.unwrap(), &server.chromedriver_url)
+        .await
+        .unwrap();
+    phone
+        .wait_for_portal(Duration::from_secs(10))
+        .await
+        .unwrap();
+    phone.open_search().await.unwrap();
+    phone.search("Spyro").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let drop_the_network = r#"
+        const through = window.fetch;
+        window.__lost = 0;
+        let until = 0;
+        window.fetch = (request, ...rest) => {
+            const url = request.url || String(request);
+            if (!until && url.endsWith('/load')) until = performance.now() + 2200;
+            if (performance.now() < until) {
+                window.__lost += 1;
+                return Promise.reject(new TypeError('Failed to fetch'));
+            }
+            return through.call(window, request, ...rest);
+        };
+    "#;
+    phone
+        .client
+        .execute(drop_the_network, vec![])
+        .await
+        .unwrap();
+
+    place_first_and_see(&phone, "spyro").await;
+    let lost = phone
+        .client
+        .execute("return window.__lost;", vec![])
+        .await
+        .unwrap();
+    assert!(lost.as_u64().unwrap() > 0, "the network never dropped");
 
     phone.close().await.unwrap();
 }
