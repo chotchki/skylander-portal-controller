@@ -403,4 +403,15 @@ async fn a_deleted_profile_is_said_to_be_gone_and_counts_no_wrong_pin() {
         StatusCode::NOT_FOUND,
         GONE,
     );
+    refuses(
+        ask(
+            &room,
+            "POST",
+            &format!("{uri}/reset_pin"),
+            r#"{"new_pin":"3333"}"#,
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        GONE,
+    );
 }

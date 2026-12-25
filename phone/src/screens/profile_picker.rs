@@ -63,6 +63,11 @@ fn random_skylander_name() -> &'static str {
     SKYLANDER_NAMES[idx.min(SKYLANDER_NAMES.len() - 1)]
 }
 
+/// Takes a profile the server says is gone off the picker and the manage list.
+fn forget(profiles: RwSignal<Vec<PublicProfile>>, id: &str) {
+    profiles.update(|all| all.retain(|p| p.id != id));
+}
+
 // --------- Profile picker / admin UI ---------
 
 #[component]
@@ -98,10 +103,15 @@ pub(crate) fn ProfilePicker(
                         />
                     }.into_any()
                 } else if let Some(p) = picked.get() {
+                    let id = p.id.clone();
                     view! {
                         <PinEntry
                             profile=p
                             on_cancel=move || picked.set(None)
+                            on_gone=move || {
+                                forget(profiles, &id);
+                                picked.set(None);
+                            }
                             toasts
                         />
                     }.into_any()
@@ -580,6 +590,9 @@ fn AdminList<F: Fn() + Send + Sync + 'static + Clone>(
                                             fired.set(false);
                                             deleting.set(false);
                                             push_toast(toasts, &e.toast("Delete failed"));
+                                            if e.profile_gone() {
+                                                forget(profiles, &id);
+                                            }
                                         }
                                     }
                                 });
@@ -722,16 +735,21 @@ fn AdminEdit<F: Fn() + Send + Sync + 'static + Clone>(
     // from the kebab overlay).
     let kaos_enabled = RwSignal::new(profile.kaos_enabled);
     let kaos_profile_id = profile.id.clone();
+    let on_gone = on_back.clone();
     let on_toggle_kaos = move |_| {
         let new_enabled = !kaos_enabled.get_untracked();
         kaos_enabled.set(new_enabled);
         let pid = kaos_profile_id.clone();
+        let on_gone = on_gone.clone();
         leptos::task::spawn_local(async move {
             if let Err(e) = crate::api::set_kaos_enabled(&pid, new_enabled).await {
                 push_toast(toasts, &e.toast("Kaos toggle failed"));
                 // Roll back the optimistic flip so the switch stays
                 // truthful when the network call fails.
                 kaos_enabled.update(|v| *v = !*v);
+                if e.profile_gone() {
+                    on_gone();
+                }
             }
         });
     };
@@ -880,6 +898,9 @@ fn AdminPinReset<F: Fn() + Send + Sync + 'static + Clone>(
                     Err(e) => {
                         new_pin.set(String::new());
                         push_toast(toasts, &e.toast("Reset failed"));
+                        if e.profile_gone() {
+                            on_done_inner();
+                        }
                     }
                 }
                 busy.set(false);
@@ -1230,9 +1251,10 @@ fn CreateProfileForm<F: Fn() + Send + Sync + 'static + Clone>(
 // --------- PIN entry (for unlocking a profile) ---------
 
 #[component]
-fn PinEntry<F: Fn() + Send + Sync + 'static + Clone>(
+fn PinEntry<F: Fn() + Send + Sync + 'static + Clone, G: Fn() + Send + Sync + 'static + Clone>(
     profile: PublicProfile,
     on_cancel: F,
+    on_gone: G,
     toasts: RwSignal<Vec<ToastMsg>>,
 ) -> impl IntoView {
     let pin = RwSignal::new(String::new());
@@ -1262,6 +1284,7 @@ fn PinEntry<F: Fn() + Send + Sync + 'static + Clone>(
             busy.set(true);
             let id = id_for_effect.clone();
             let pin_value = p.clone();
+            let on_gone = on_gone.clone();
             leptos::task::spawn_local(async move {
                 match unlock_profile(&id, &pin_value).await {
                     Ok(_) => {
@@ -1278,6 +1301,10 @@ fn PinEntry<F: Fn() + Send + Sync + 'static + Clone>(
                                 toast
                             }
                             UnlockRefused::Failed { toast } => toast,
+                            UnlockRefused::Gone { toast } => {
+                                on_gone();
+                                toast
+                            }
                         };
                         push_toast(toasts, &toast);
                     }

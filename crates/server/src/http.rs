@@ -29,7 +29,7 @@ use crate::profiles::{
     Connection, LockoutCheck, MAX_PROFILES, PublicProfile, RegistrationOutcome, SessionId,
 };
 use crate::rpcs3_config::{ConfigLayout, FOLDER_MISSING_AT_LAUNCH};
-use crate::state::{AppState, Booter, DriverJob};
+use crate::state::{AppState, Booter, DriverJob, set_and_broadcast};
 
 /// Short git hash (+ `-dirty`) baked in by `build.rs`. Surfaced via
 /// `GET /api/version` so the phone can detect it's running a stale
@@ -664,18 +664,6 @@ async fn load_slot(
         figure_id: Some(figure_id.clone()),
         placed_by: placed_by.clone(),
     };
-    {
-        let mut p = state.portal.lock().await;
-        if matches!(p[slot.as_usize()], SlotState::Loading { .. }) {
-            return (StatusCode::TOO_MANY_REQUESTS, "slot busy").into_response();
-        }
-        p[slot.as_usize()] = loading.clone();
-    }
-    let _ = state.events.send(skylander_core::Event::SlotChanged {
-        slot,
-        state: loading,
-    });
-
     let job = DriverJob::LoadFigure {
         slot,
         figure_id,
@@ -683,10 +671,11 @@ async fn load_slot(
         placed_by,
         canonical_name: figure.canonical_name.clone(),
     };
-    if state.driver_tx.send(job).await.is_err() {
-        return Refusal::PortalStopped.into_response();
-    }
-    (StatusCode::ACCEPTED, "queued").into_response()
+    let Some(before) = mark_loading(&state, slot, loading).await else {
+        return (StatusCode::TOO_MANY_REQUESTS, "slot busy").into_response();
+    };
+    // No await between the mark and here.
+    outlive_request(async move { queue_for_slot(&state, slot, before, job).await }).await
 }
 
 #[derive(Deserialize)]
@@ -739,44 +728,66 @@ async fn reset_slot(
         figure_id: Some(figure.id.clone()),
         placed_by: Some(profile_id.clone()),
     };
-    let before = {
-        let mut p = state.portal.lock().await;
-        if matches!(p[slot.as_usize()], SlotState::Loading { .. }) {
-            return (StatusCode::TOO_MANY_REQUESTS, "slot busy").into_response();
-        }
-        std::mem::replace(&mut p[slot.as_usize()], loading.clone())
+    let Some(before) = mark_loading(&state, slot, loading).await else {
+        return (StatusCode::TOO_MANY_REQUESTS, "slot busy").into_response();
     };
+
+    // No await between the mark and here.
+    outlive_request(async move {
+        // Start the working copy over. If this fails the driver never gets
+        // called: the slot goes back as it was and the phone gets a toast.
+        let path = match crate::working_copies::reset_to_fresh(&state.library, &holder, &figure) {
+            Ok((path, _)) => path,
+            Err(e) => {
+                set_and_broadcast(&state.portal, &state.events, slot, before).await;
+                // Every phone saw the slot go to loading and back.
+                if let crate::working_copies::NoCopy::Failed(why) = &e {
+                    phone_words::toast(&state.events, &doing, why);
+                }
+                return no_copy(e, doing);
+            }
+        };
+
+        let job = DriverJob::LoadFigure {
+            slot,
+            figure_id: figure.id.clone(),
+            path,
+            placed_by: Some(profile_id),
+            canonical_name: figure.canonical_name.clone(),
+        };
+        queue_for_slot(&state, slot, before, job).await
+    })
+    .await
+}
+
+/// Marks the slot LOADING and tells the phones, unless it already is, and
+/// returns what it held. The caller hands the rest to [`outlive_request`] with
+/// no `await` in between: a request dropped after this must not leave the slot
+/// with no job to end it.
+async fn mark_loading(state: &AppState, slot: SlotIndex, loading: SlotState) -> Option<SlotState> {
+    let mut portal = state.portal.lock().await;
+    if matches!(portal[slot.as_usize()], SlotState::Loading { .. }) {
+        return None;
+    }
+    let before = std::mem::replace(&mut portal[slot.as_usize()], loading.clone());
+    drop(portal);
     let _ = state.events.send(skylander_core::Event::SlotChanged {
         slot,
         state: loading,
     });
+    Some(before)
+}
 
-    // Start the working copy over. If this fails the driver never gets
-    // called: the slot goes back as it was and the phone gets a toast.
-    let path = match crate::working_copies::reset_to_fresh(&state.library, &holder, &figure) {
-        Ok((path, _)) => path,
-        Err(e) => {
-            state.portal.lock().await[slot.as_usize()] = before.clone();
-            let _ = state.events.send(skylander_core::Event::SlotChanged {
-                slot,
-                state: before,
-            });
-            // Every phone saw the slot go to loading and back.
-            if let crate::working_copies::NoCopy::Failed(why) = &e {
-                phone_words::toast(&state.events, &doing, why);
-            }
-            return no_copy(e, doing);
-        }
-    };
-
-    let job = DriverJob::LoadFigure {
-        slot,
-        figure_id: figure.id.clone(),
-        path,
-        placed_by: Some(profile_id),
-        canonical_name: figure.canonical_name.clone(),
-    };
+/// Queues the job that will end a slot's LOADING. With the driver worker gone
+/// none will, so the slot goes back as it was.
+async fn queue_for_slot(
+    state: &AppState,
+    slot: SlotIndex,
+    before: SlotState,
+    job: DriverJob,
+) -> Response {
     if state.driver_tx.send(job).await.is_err() {
+        set_and_broadcast(&state.portal, &state.events, slot, before).await;
         return Refusal::PortalStopped.into_response();
     }
     (StatusCode::ACCEPTED, "queued").into_response()
@@ -835,27 +846,12 @@ async fn clear_slot(State(state): State<Arc<AppState>>, AxumPath(n): AxumPath<u8
         figure_id: None,
         placed_by: None,
     };
-    {
-        let mut p = state.portal.lock().await;
-        if matches!(p[slot.as_usize()], SlotState::Loading { .. }) {
-            return (StatusCode::TOO_MANY_REQUESTS, "slot busy").into_response();
-        }
-        p[slot.as_usize()] = loading.clone();
-    }
-    let _ = state.events.send(skylander_core::Event::SlotChanged {
-        slot,
-        state: loading,
-    });
-
-    if state
-        .driver_tx
-        .send(DriverJob::ClearSlot { slot })
-        .await
-        .is_err()
-    {
-        return Refusal::PortalStopped.into_response();
-    }
-    (StatusCode::ACCEPTED, "queued").into_response()
+    let Some(before) = mark_loading(&state, slot, loading).await else {
+        return (StatusCode::TOO_MANY_REQUESTS, "slot busy").into_response();
+    };
+    // No await between the mark and here.
+    let job = DriverJob::ClearSlot { slot };
+    outlive_request(async move { queue_for_slot(&state, slot, before, job).await }).await
 }
 
 async fn refresh_portal(State(state): State<Arc<AppState>>) -> Response {
@@ -1141,7 +1137,7 @@ fn firmware_refusal(state: &AppState) -> Option<Response> {
 
 /// Runs `work` to its end whatever happens to the request awaiting it. A phone
 /// that locks or loses Wi-Fi drops its request and the handler with it; what
-/// has been claimed and put on the TV must not go with them.
+/// has been claimed, put on the TV or marked LOADING must not go with them.
 async fn outlive_request(work: impl Future<Output = Response> + Send + 'static) -> Response {
     match tokio::spawn(work).await {
         Ok(response) => response,
@@ -2643,7 +2639,8 @@ async fn reset_pin(
     axum::Json(body): axum::Json<ResetPinBody>,
 ) -> Response {
     match state.profiles.reset_pin(&id, &body.new_pin).await {
-        Ok(()) => (StatusCode::OK, "updated").into_response(),
+        Ok(true) => (StatusCode::OK, "updated").into_response(),
+        Ok(false) => Refusal::ProfileGone.into_response(),
         Err(e) => profiles_failed(&e),
     }
 }
@@ -7127,3 +7124,7 @@ mod refusal_words_tests;
 #[cfg(test)]
 #[path = "pairing_route_tests.rs"]
 mod pairing_route_tests;
+
+#[cfg(test)]
+#[path = "slot_queue_tests.rs"]
+mod slot_queue_tests;
