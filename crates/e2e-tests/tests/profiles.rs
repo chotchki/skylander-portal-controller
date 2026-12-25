@@ -208,8 +208,16 @@ async fn wrong_pins_lock_the_profile_and_the_phone_counts_it_down() {
     );
     // Ten digit keys and the backspace.
     assert_eq!(disabled_digits(&phone).await, 11);
-    let said = phone.text_in(Locator::Css(".toast-stack")).await.unwrap();
-    assert!(said.contains("Locked after wrong PINs"), "{said:?}");
+    // A toast fades in from nothing, and WebDriver reads nothing until it has.
+    phone
+        .wait_until(Duration::from_secs(2), || async {
+            phone
+                .text_in(Locator::Css(".toast-stack"))
+                .await
+                .is_ok_and(|said| said.contains("Unlock failed: Locked after wrong PINs"))
+        })
+        .await
+        .expect("the toast says why");
     phone
         .wait_until(Duration::from_secs(3), || async {
             countdown(&phone).await < first
