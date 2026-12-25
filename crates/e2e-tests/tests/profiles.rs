@@ -156,6 +156,34 @@ async fn wait_refused(phone: &Phone) {
         .expect("the refused PIN's dots clear");
 }
 
+/// What a phone reads after a mistyped PIN (`WRONG_PIN` in `phone_words.rs`).
+const WRONG_PIN_SAID: &str = "That PIN didn't work. Try again.";
+/// And while the profile is locked (`LOCKED_OUT`).
+const LOCKED_SAID: &str = "Locked after wrong PINs. Wait for the countdown, then try again.";
+
+/// Wait for a toast that reads `expected` and nothing else. A toast fades in
+/// from nothing, and WebDriver reads nothing until it has.
+async fn toast_says(phone: &Phone, expected: &str) {
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        seen.clear();
+        for toast in phone
+            .client
+            .find_all(Locator::Css(".toast-msg"))
+            .await
+            .unwrap()
+        {
+            // One that expires between the find and the read is gone.
+            seen.push(toast.text().await.unwrap_or_default());
+        }
+        if seen.iter().any(|said| said.trim() == expected) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no toast reads {expected:?}; the toasts read {seen:?}");
+}
+
 /// The banner's number, once it shows.
 async fn countdown(phone: &Phone) -> u32 {
     phone
@@ -207,6 +235,7 @@ async fn wrong_pins_lock_the_profile_and_the_phone_counts_it_down() {
     for _ in 0..2 {
         type_pin(&phone, "0000").await;
         wait_refused(&phone).await;
+        toast_says(&phone, WRONG_PIN_SAID).await;
         assert_eq!(count(&phone, ".pin-lockout-banner").await, 0);
         assert_eq!(disabled_digits(&phone).await, 0);
     }
@@ -220,16 +249,7 @@ async fn wrong_pins_lock_the_profile_and_the_phone_counts_it_down() {
     );
     // Ten digit keys and the backspace.
     assert_eq!(disabled_digits(&phone).await, 11);
-    // A toast fades in from nothing, and WebDriver reads nothing until it has.
-    phone
-        .wait_until(Duration::from_secs(2), || async {
-            phone
-                .text_in(Locator::Css(".toast-stack"))
-                .await
-                .is_ok_and(|said| said.contains("Unlock failed: Locked after wrong PINs"))
-        })
-        .await
-        .expect("the toast says why");
+    toast_says(&phone, LOCKED_SAID).await;
     phone
         .wait_until(Duration::from_secs(3), || async {
             countdown(&phone).await < first

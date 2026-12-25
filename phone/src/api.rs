@@ -344,26 +344,37 @@ pub async fn delete_profile(id: &str) -> Result<(), String> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum UnlockRefused {
     /// The profile is locked for `secs` more, as the server counts them.
-    /// `said` is what goes after "Unlock failed: ".
-    Locked { secs: u32, said: String },
+    Locked { secs: u32, toast: String },
     /// Anything else, a wrong PIN among them.
-    Failed(String),
+    Failed { toast: String },
+}
+
+impl UnlockRefused {
+    /// No sentence came with it, so the phone says what was being done.
+    fn unexplained(why: impl std::fmt::Display) -> Self {
+        Self::Failed {
+            toast: format!("Unlock failed: {why}"),
+        }
+    }
 }
 
 /// A lockout is a `403` whose body names the seconds left. The words of a
-/// reply are only ever shown, never read.
+/// reply are only ever shown, never read, and the server's sentence is shown
+/// with nothing in front of it.
 fn unlock_refusal(status: u16, body: &str) -> UnlockRefused {
     #[derive(serde::Deserialize)]
     struct Lockout {
         retry_after_secs: u32,
     }
-    let said = refusal(status, body);
+    let Some(toast) = server_reason(body) else {
+        return UnlockRefused::unexplained(format!("HTTP {status}"));
+    };
     match serde_json::from_str::<Lockout>(body) {
         Ok(l) if status == 403 && l.retry_after_secs > 0 => UnlockRefused::Locked {
             secs: l.retry_after_secs,
-            said,
+            toast,
         },
-        _ => UnlockRefused::Failed(said),
+        _ => UnlockRefused::Failed { toast },
     }
 }
 
@@ -372,11 +383,11 @@ pub async fn unlock_profile(id: &str, pin: &str) -> Result<UnlockedProfile, Unlo
     let body = json!({ "pin": pin }).to_string();
     let (status, text) = fetch_status(&url, "POST", Some(&body))
         .await
-        .map_err(UnlockRefused::Failed)?;
+        .map_err(UnlockRefused::unexplained)?;
     if !(200..=299).contains(&status) {
         return Err(unlock_refusal(status, &text));
     }
-    serde_json::from_str(&text).map_err(|e| UnlockRefused::Failed(e.to_string()))
+    serde_json::from_str(&text).map_err(UnlockRefused::unexplained)
 }
 
 pub async fn reset_pin(id: &str, new_pin: &str) -> Result<(), String> {
@@ -642,7 +653,7 @@ mod tests {
                 unlock_refusal(403, &body(&secs.to_string())),
                 UnlockRefused::Locked {
                     secs,
-                    said: "Locked.".into()
+                    toast: "Locked.".into()
                 }
             );
         }
@@ -651,7 +662,7 @@ mod tests {
             unlock_refusal(403, r#"{"message":"Wait 30s","retry_after_secs":4}"#),
             UnlockRefused::Locked {
                 secs: 4,
-                said: "Wait 30s".into()
+                toast: "Wait 30s".into()
             }
         );
     }
@@ -659,6 +670,7 @@ mod tests {
     #[test]
     fn anything_else_starts_no_countdown() {
         for (status, body) in [
+            (403, r#"{"message":"That PIN didn't work. Try again."}"#),
             (403, "wrong pin"),
             // What an older server answered a lockout with.
             (403, "too many attempts; locked out"),
@@ -669,14 +681,33 @@ mod tests {
             (500, r#"{"message":"Locked.","retry_after_secs":5}"#),
         ] {
             assert!(
-                matches!(unlock_refusal(status, body), UnlockRefused::Failed(_)),
+                matches!(unlock_refusal(status, body), UnlockRefused::Failed { .. }),
                 "{status} {body}"
             );
         }
+    }
+
+    #[test]
+    fn a_refused_pin_shows_the_servers_sentence_and_nothing_in_front() {
         assert_eq!(
-            unlock_refusal(403, "wrong pin"),
-            UnlockRefused::Failed("HTTP 403".into())
+            unlock_refusal(403, r#"{"message":"That PIN didn't work. Try again."}"#),
+            UnlockRefused::Failed {
+                toast: "That PIN didn't work. Try again.".into()
+            }
         );
+    }
+
+    #[test]
+    fn a_refused_pin_with_no_sentence_says_what_was_being_done() {
+        for body in ["", "wrong pin"] {
+            assert_eq!(
+                unlock_refusal(403, body),
+                UnlockRefused::Failed {
+                    toast: "Unlock failed: HTTP 403".into()
+                },
+                "{body:?}"
+            );
+        }
     }
 
     #[test]

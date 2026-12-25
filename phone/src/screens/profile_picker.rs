@@ -1271,15 +1271,15 @@ fn PinEntry<F: Fn() + Send + Sync + 'static + Clone>(
                     }
                     Err(refused) => {
                         pin.set(String::new());
-                        let said = match refused {
-                            UnlockRefused::Locked { secs, said } => {
+                        let toast = match refused {
+                            UnlockRefused::Locked { secs, toast } => {
                                 lockout_secs.set(secs);
                                 leptos::task::spawn_local(count_down(lockout_secs));
-                                said
+                                toast
                             }
-                            UnlockRefused::Failed(said) => said,
+                            UnlockRefused::Failed { toast } => toast,
                         };
-                        push_toast(toasts, &format!("Unlock failed: {said}"));
+                        push_toast(toasts, &toast);
                     }
                 }
                 busy.set(false);

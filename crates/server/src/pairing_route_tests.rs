@@ -835,7 +835,10 @@ async fn only_a_lockout_answers_with_seconds_to_wait() {
     for _ in 1..crate::profiles::LOCKOUT_STRIKES {
         assert_eq!(
             unlock("9999").await,
-            (StatusCode::FORBIDDEN, "wrong pin".to_string())
+            (
+                StatusCode::FORBIDDEN,
+                r#"{"message":"That PIN didn't work. Try again."}"#.to_string()
+            )
         );
     }
     // The strike that locks says the whole lockout...
@@ -857,6 +860,45 @@ async fn only_a_lockout_answers_with_seconds_to_wait() {
     let (status, body) = unlock("1111").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!((1..=whole - 3).contains(&secs(&body)), "{body}");
+}
+
+/// A profile past the last spot is refused in a sentence the phone can show
+/// (OpenSpec AX.150).
+#[tokio::test]
+async fn a_full_house_refuses_a_profile_in_a_sentence() {
+    let state = app_state().await;
+    for name in ["Ash", "Bea", "Cy", "Dot"] {
+        state
+            .profiles
+            .create(name, "1111", "#ff0000")
+            .await
+            .unwrap();
+    }
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/profiles")
+        .header("cookie", test_cookie(&state.hmac_key, DeviceId::random()))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r##"{"display_name":"Eve","pin":"1111","color":"#ff0000"}"##,
+        ))
+        .unwrap();
+    let response = router(state.clone(), PathBuf::new())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "message": "All 4 profile spots are taken. Delete one to make room."
+        })
+    );
+    assert_eq!(state.profiles.count().await.unwrap(), 4);
 }
 
 /// What pairs a browser is in requests and replies and never in the log: the

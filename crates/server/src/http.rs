@@ -2442,11 +2442,7 @@ async fn create_profile(
 ) -> Response {
     match state.profiles.count().await {
         Ok(n) if (n as usize) >= MAX_PROFILES => {
-            return (
-                StatusCode::CONFLICT,
-                format!("profile limit reached ({MAX_PROFILES})"),
-            )
-                .into_response();
+            return phone_words::profiles_full(MAX_PROFILES);
         }
         Ok(_) => {}
         Err(e) => return profiles_failed(&e),
@@ -2516,7 +2512,7 @@ async fn unlock_profile(
         if triggered {
             return phone_words::locked_out(crate::profiles::LOCKOUT_DURATION);
         }
-        return (StatusCode::FORBIDDEN, "wrong pin").into_response();
+        return phone_words::wrong_pin();
     }
 
     state.profiles.lockouts.record_success(&id).await;

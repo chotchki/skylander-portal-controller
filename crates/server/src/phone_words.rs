@@ -74,6 +74,24 @@ pub(crate) fn reply(status: StatusCode, doing: &Failed, error: &dyn Display) -> 
     (status, axum::Json(body)).into_response()
 }
 
+/// Read by a child who mistyped: no blame, and what to do next.
+const WRONG_PIN: &str = "That PIN didn't work. Try again.";
+
+/// Answer a PIN that doesn't open the profile. `403`, because `401` is the
+/// pairing gate's alone, and no seconds field, which only a lockout has.
+pub(crate) fn wrong_pin() -> Response {
+    let body = serde_json::json!({ "message": WRONG_PIN });
+    (StatusCode::FORBIDDEN, axum::Json(body)).into_response()
+}
+
+/// Answer a profile asked for when there is no spot left. The phone puts
+/// "Couldn't create profile: " in front.
+pub(crate) fn profiles_full(max: usize) -> Response {
+    let message = format!("All {max} profile spots are taken. Delete one to make room.");
+    let body = serde_json::json!({ "message": message });
+    (StatusCode::CONFLICT, axum::Json(body)).into_response()
+}
+
 const LOCKED_OUT: &str = "Locked after wrong PINs. Wait for the countdown, then try again.";
 
 /// Answer a PIN that a lockout refuses, or that started one. The phone counts
@@ -155,6 +173,25 @@ mod tests {
         }
         // A v1.11.0 page starts a 30 s count of its own on these words.
         assert!(!LOCKED_OUT.to_lowercase().contains("too many"));
+    }
+
+    async fn read(response: Response) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    /// The whole body: a seconds field here would start the phone's count.
+    #[tokio::test]
+    async fn a_wrong_pin_is_a_sentence_and_nothing_else() {
+        let (status, body) = read(wrong_pin()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body, serde_json::json!({ "message": WRONG_PIN }));
+        assert!(!WRONG_PIN.contains(|c: char| c.is_ascii_digit()));
+        // A v1.11.0 page starts a 30 s count of its own on these words.
+        assert!(!WRONG_PIN.to_lowercase().contains("too many"));
     }
 
     fn collect_names(value: &serde_json::Value, into: &mut Vec<String>) {
