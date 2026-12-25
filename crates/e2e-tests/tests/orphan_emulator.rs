@@ -18,7 +18,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -26,11 +26,12 @@ use skylander_e2e_tests::{TestServer, paired_client};
 
 /// Writes its own pid and a child's beside itself, then waits on the child. The
 /// child takes SIGINT and SIGQUIT again, which bash has a background job ignore.
-/// Both leave on SIGQUIT by exiting, where its default files a crash report.
+/// Both leave on SIGQUIT by exiting, where its default files a crash report,
+/// and each says so in a `.quit` file first.
 /// The child writes its own pid once its handlers are in, so a signal sent
 /// after the pid is read finds them.
-const HOLDS: &str = r#"trap 'exit 131' QUIT
-perl -e '$SIG{INT} = "DEFAULT"; $SIG{QUIT} = sub { exit 131 }; open F, ">", $ARGV[0]; print F "$$\n"; close F; sleep 300' "$0.child" &
+const HOLDS: &str = r#"trap 'echo > "$0.pid.quit"; exit 131' QUIT
+perl -e '$SIG{INT} = "DEFAULT"; $SIG{QUIT} = sub { open Q, ">", "$ARGV[0].quit"; exit 131 }; open F, ">", $ARGV[0]; print F "$$\n"; close F; sleep 300' "$0.child" &
 echo $$ > "$0.pid"
 wait
 "#;
@@ -47,6 +48,8 @@ struct Rig {
     launcher: i32,
     leader: i32,
     child: i32,
+    /// The stand-in, beside which it writes its files.
+    exe: PathBuf,
     _tmp: tempfile::TempDir,
 }
 
@@ -168,6 +171,7 @@ async fn rig(body: &str) -> Rig {
         launcher,
         leader,
         child,
+        exe,
         _tmp: tmp,
     };
     // After the launch, which is what installs the handler this goes over.
@@ -212,6 +216,15 @@ impl Rig {
         );
     }
 
+    /// The stand-in and its child left by their handlers: the signal's default
+    /// would have ended them just as well, with a crash report for each.
+    fn emulator_exited_quietly(&self, case: &str) {
+        for who in ["pid.quit", "child.quit"] {
+            let said = self.exe.with_extension(who).is_file();
+            assert!(said, "{case}: no .{who}, so macOS filed a report for it");
+        }
+    }
+
     fn launcher_goes(&self, case: &str) {
         assert!(
             goes(self.launcher, Duration::from_secs(20)),
@@ -237,12 +250,13 @@ impl Rig {
     }
 }
 
-async fn dumps(case: &str, signal: i32, die: impl AsyncFnOnce(&Rig)) {
+async fn dumps(case: &str, signal: i32, die: impl AsyncFnOnce(&Rig)) -> Rig {
     let mut rig = rig(HOLDS).await;
     die(&rig).await;
     rig.launcher_goes(case);
     rig.launcher_exited_quietly(case, signal);
     rig.emulator_is_gone(case);
+    rig
 }
 
 async fn ends_by(case: &str, how: serde_json::Value) {
@@ -287,8 +301,11 @@ dies! {
     sigint_ends_the_emulator => ends_by_signal("INT");
     sigterm_ends_the_emulator => ends_by_signal("TERM");
     sighup_ends_the_emulator => ends_by_signal("HUP");
-    sigquit_ends_the_emulator =>
-        dumps("QUIT", libc::SIGQUIT, async |rig| signal("QUIT", rig.launcher));
+    sigquit_ends_the_emulator => async {
+        dumps("QUIT", libc::SIGQUIT, async |rig| signal("QUIT", rig.launcher))
+            .await
+            .emulator_exited_quietly("QUIT");
+    };
 }
 
 /// Nothing in a killed process runs, so the next start does it.

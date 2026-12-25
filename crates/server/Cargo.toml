@@ -127,6 +127,10 @@ windows = { version = "0.61", features = [
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
+[target.'cfg(unix)'.dependencies]
+# `test_exit` only (test-hooks builds): signal handlers and `_exit`.
+libc = "0.2"
+
 # macOS surface-embed (P8 / Phase C): host the RPCS3 game's render layer INSIDE
 # the egui launcher window via the private `CALayerHost` (CARemoteLayer) class.
 # objc2 0.6 family — same versions/features the proven cross-process POC uses
@@ -134,10 +138,6 @@ winresource = "0.1"
 # raw-window-handle and re-wrap it with our own objc2 0.6 types, make it
 # layer-backed, create a `CALayerHost`, `setContextId:` it to the game's
 # published `CAContextID`, and parent it as a sublayer. See `src/compositor.rs`.
-[target.'cfg(unix)'.dependencies]
-# `test_exit` only (test-hooks builds): signal handlers and `_exit`.
-libc = "0.2"
-
 [target.'cfg(target_os = "macos")'.dependencies]
 # The version eframe 0.29 already builds. Named here only for the macOS
 # event-loop extension (activation policy) the hidden test launcher uses
