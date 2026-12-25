@@ -492,7 +492,7 @@ fn AdminList<F: Fn() + Send + Sync + 'static + Clone>(
                     ToastLevel::Success,
                 ),
                 Err(e) => {
-                    push_toast(toasts, &format!("Window mode change failed: {e}"));
+                    push_toast(toasts, &e.toast("Window mode change failed"));
                     window_mode.set(Some(cur)); // roll back
                 }
             }
@@ -522,7 +522,7 @@ fn AdminList<F: Fn() + Send + Sync + 'static + Clone>(
                     ToastLevel::Success,
                 ),
                 Err(e) => {
-                    push_toast(toasts, &format!("2\u{00d7} render change failed: {e}"));
+                    push_toast(toasts, &e.toast("2\u{00d7} render change failed"));
                     render_2x.set(Some(cur)); // roll back
                 }
             }
@@ -579,7 +579,7 @@ fn AdminList<F: Fn() + Send + Sync + 'static + Clone>(
                                         Err(e) => {
                                             fired.set(false);
                                             deleting.set(false);
-                                            push_toast(toasts, &format!("Delete failed: {e}"));
+                                            push_toast(toasts, &e.toast("Delete failed"));
                                         }
                                     }
                                 });
@@ -728,7 +728,7 @@ fn AdminEdit<F: Fn() + Send + Sync + 'static + Clone>(
         let pid = kaos_profile_id.clone();
         leptos::task::spawn_local(async move {
             if let Err(e) = crate::api::set_kaos_enabled(&pid, new_enabled).await {
-                push_toast(toasts, &format!("Kaos toggle failed: {e}"));
+                push_toast(toasts, &e.toast("Kaos toggle failed"));
                 // Roll back the optimistic flip so the switch stays
                 // truthful when the network call fails.
                 kaos_enabled.update(|v| *v = !*v);
@@ -879,7 +879,7 @@ fn AdminPinReset<F: Fn() + Send + Sync + 'static + Clone>(
                     }
                     Err(e) => {
                         new_pin.set(String::new());
-                        push_toast(toasts, &format!("Reset failed: {e}"));
+                        push_toast(toasts, &e.toast("Reset failed"));
                     }
                 }
                 busy.set(false);
@@ -1084,7 +1084,7 @@ fn CreateProfileForm<F: Fn() + Send + Sync + 'static + Clone>(
                         push_toast_level(toasts, "Profile created.", ToastLevel::Success);
                         on_done();
                     }
-                    Err(e) => push_toast(toasts, &format!("Couldn't create profile: {e}")),
+                    Err(e) => push_toast(toasts, &e.toast("Couldn't create profile")),
                 }
                 busy.set(false);
             });

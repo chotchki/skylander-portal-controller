@@ -114,11 +114,11 @@ pub(crate) fn ResumeModal(
                                             let id = id.clone();
                                             match post_load(slot_1_indexed, &id).await {
                                                 Ok(()) => {}
-                                                Err(e) if e.contains("429") => {}
+                                                Err(e) if e.status() == Some(429) => {}
                                                 Err(e) => {
                                                     push_toast(
                                                         toasts,
-                                                        &format!("Resume slot {slot_1_indexed}: {e}"),
+                                                        &e.toast(&format!("Resume slot {slot_1_indexed}")),
                                                     );
                                                 }
                                             }
@@ -141,7 +141,7 @@ pub(crate) fn ResumeModal(
                                     leptos::task::spawn_local(async move {
                                         if let Err(e) = clear_resume(&profile.id).await {
                                             crate::dev_warn!(
-                                                "clear_resume({}): {e}",
+                                                "clear_resume({}): {e:?}",
                                                 profile.id,
                                             );
                                         }
@@ -235,7 +235,7 @@ pub(crate) fn ResetConfirmModal(
                     None => post_reset_figure(&target.profile_id, &target.figure_id).await,
                 };
                 if let Err(e) = outcome {
-                    push_toast(toasts, &format!("Reset failed: {e}"));
+                    push_toast(toasts, &e.toast("Reset failed"));
                 }
             });
 

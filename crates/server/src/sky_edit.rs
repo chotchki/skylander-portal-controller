@@ -3,7 +3,7 @@
 //! Feature-gated behind `sky-stats` — the read-side stats endpoint is the
 //! natural companion. Both ride on the same `skylander-sky-parser` dep.
 //!
-//! Validation chain (all return 4xx on failure with toast-ready messages):
+//! Validation chain (all return 4xx on failure with a sentence for the phone):
 //! - figure exists in catalog → 404 if not
 //! - `Category` is one of `Figure / Sidekick / Giant / Kaos` → 422 otherwise
 //! - figure NOT currently in any portal slot → 409 otherwise
@@ -16,7 +16,7 @@
 
 use std::sync::Arc;
 
-use crate::phone_words::Failed;
+use crate::phone_words::{self, Failed, Refusal};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -60,9 +60,7 @@ pub async fn edit_figure(
     // 1. Look up figure in catalog.
     let figure = match state.lookup_figure(&figure_id_key) {
         Some(f) => f.clone(),
-        None => {
-            return (StatusCode::NOT_FOUND, "figure not in catalog").into_response();
-        }
+        None => return Refusal::UnknownFigure.into_response(),
     };
 
     // 2. Category check — only player-controllable kinds are editable.
@@ -70,11 +68,10 @@ pub async fn edit_figure(
         figure.category,
         Category::Figure | Category::Sidekick | Category::Giant | Category::Kaos
     ) {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("editing not supported for {:?}", figure.category),
-        )
-            .into_response();
+        return Refusal::NothingToEdit {
+            figure: figure.canonical_name.clone(),
+        }
+        .into_response();
     }
 
     // 3. Portal check — can't edit a figure that's currently on the portal.
@@ -88,7 +85,10 @@ pub async fn edit_figure(
                 _ => None,
             };
             if slot_fig_id == Some(&figure_id_key) {
-                return (StatusCode::CONFLICT, "remove from portal before editing").into_response();
+                return Refusal::OnPortal {
+                    figure: figure.canonical_name.clone(),
+                }
+                .into_response();
             }
         }
     }
@@ -96,11 +96,11 @@ pub async fn edit_figure(
     // 4. Level range validation (gold is always valid as u16).
     let max_level = max_level_for(SkyGeneration::from(figure.game));
     if body.level < 1 || body.level > max_level {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("level must be in 1..={max_level} for this figure"),
-        )
-            .into_response();
+        return Refusal::LevelOutOfRange {
+            figure: figure.canonical_name.clone(),
+            max: max_level,
+        }
+        .into_response();
     }
 
     // 5. Resolve working copy path (made on first edit).
@@ -112,13 +112,18 @@ pub async fn edit_figure(
         }
     };
 
+    let failed = |e: std::io::Error| {
+        let doing = Failed::SaveStats {
+            figure: figure.canonical_name.clone(),
+        };
+        let e = anyhow::Error::new(e).context(path.display().to_string());
+        phone_words::reply(StatusCode::INTERNAL_SERVER_ERROR, &doing, &e)
+    };
+
     // 6. Read encrypted bytes.
     let raw = match tokio::fs::read(&path).await {
         Ok(b) => b,
-        Err(e) => {
-            warn!(path = %path.display(), error = %e, "read failed");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "read failed").into_response();
-        }
+        Err(e) => return failed(e),
     };
     if raw.len() != SKY_FILE_LEN {
         warn!(
@@ -127,11 +132,10 @@ pub async fn edit_figure(
             expected = SKY_FILE_LEN,
             "working copy is wrong size"
         );
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "working copy is wrong size",
-        )
-            .into_response();
+        return Refusal::DamagedSave {
+            figure: figure.canonical_name.clone(),
+        }
+        .into_response();
     }
     // The two Kaos Traps are listed as Kaos, not as traps, and a trap's data
     // area holds its villain where a character holds XP and gold.
@@ -160,14 +164,12 @@ pub async fn edit_figure(
     // 8. Atomic write (tmp file + rename).
     let tmp_path = path.with_extension("sky.tmp");
     if let Err(e) = tokio::fs::write(&tmp_path, &bytes).await {
-        warn!(path = %tmp_path.display(), error = %e, "tmp write failed");
-        return (StatusCode::INTERNAL_SERVER_ERROR, "write failed").into_response();
+        return failed(e);
     }
     if let Err(e) = tokio::fs::rename(&tmp_path, &path).await {
-        warn!(path = %path.display(), error = %e, "rename failed");
         // Best-effort cleanup of the tmp file.
         let _ = tokio::fs::remove_file(&tmp_path).await;
-        return (StatusCode::INTERNAL_SERVER_ERROR, "rename failed").into_response();
+        return failed(e);
     }
 
     info!(
@@ -209,20 +211,17 @@ pub async fn reset_figure(
 
     let figure = match state.lookup_figure(&figure_id_key) {
         Some(f) => f.clone(),
-        None => {
-            return (StatusCode::NOT_FOUND, "figure not in catalog").into_response();
-        }
+        None => return Refusal::UnknownFigure.into_response(),
     };
 
     if !matches!(
         figure.category,
         Category::Figure | Category::Sidekick | Category::Giant | Category::Kaos
     ) {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("reset not supported for {:?}", figure.category),
-        )
-            .into_response();
+        return Refusal::NothingToReset {
+            figure: figure.canonical_name.clone(),
+        }
+        .into_response();
     }
 
     {
@@ -235,8 +234,10 @@ pub async fn reset_figure(
                 _ => None,
             };
             if slot_fig_id == Some(&figure_id_key) {
-                return (StatusCode::CONFLICT, "remove from portal before resetting")
-                    .into_response();
+                return Refusal::OnPortal {
+                    figure: figure.canonical_name.clone(),
+                }
+                .into_response();
             }
         }
     }

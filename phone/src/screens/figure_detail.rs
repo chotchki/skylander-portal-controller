@@ -266,11 +266,11 @@ pub(crate) fn FigureDetail(
                         crate::gloo_timer(620).await;
                         placed_cb.run(());
                     }
-                    Err(e) if e.contains("429") => {
+                    Err(e) if e.status() == Some(429) => {
                         state.set(DetailState::Default);
                     }
                     Err(e) => {
-                        error_msg.set(format!("Failed to place {name}: {e}"));
+                        error_msg.set(e.toast(&format!("Failed to place {name}")));
                         state.set(DetailState::Errored);
                     }
                 }

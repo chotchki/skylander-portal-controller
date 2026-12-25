@@ -162,6 +162,10 @@ impl Room {
         self.tmp.path().join("runtime").join("working")
     }
 
+    pub(super) fn session(&self) -> SessionId {
+        self.session
+    }
+
     pub(super) async fn unlock(&self, profile: &str) {
         self.state
             .sessions

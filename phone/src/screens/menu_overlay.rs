@@ -91,7 +91,7 @@ pub(crate) fn MenuOverlay(
     let on_configure = Callback::new(move |_| {
         leptos::task::spawn_local(async move {
             if let Err(e) = post_open_rpcs3_settings().await {
-                push_toast(toasts, &format!("Couldn't open RPCS3 settings: {e}"));
+                push_toast(toasts, &e.toast("Couldn't open RPCS3 settings"));
             }
         });
         leptos::task::spawn_local(async move {
@@ -106,7 +106,7 @@ pub(crate) fn MenuOverlay(
     let on_switch_games = Callback::new(move |_| {
         leptos::task::spawn_local(async move {
             if let Err(e) = post_quit_for_switch().await {
-                push_toast(toasts, &format!("Quit failed: {e}"));
+                push_toast(toasts, &e.toast("Quit failed"));
             }
         });
         leptos::task::spawn_local(async move {
@@ -122,7 +122,7 @@ pub(crate) fn MenuOverlay(
     let on_shutdown = Callback::new(move |_| {
         leptos::task::spawn_local(async move {
             if let Err(e) = post_shutdown().await {
-                push_toast(toasts, &format!("Shutdown failed: {e}"));
+                push_toast(toasts, &e.toast("Shutdown failed"));
             }
         });
         leptos::task::spawn_local(async move {
